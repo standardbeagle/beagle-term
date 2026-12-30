@@ -425,7 +425,7 @@ export function hostLabelPattern(name: string): RegExp {
  * The status bar's ⋯ menu (App.svelte): the dock, the file tree, plugins, modules, environment and
  * New session live there since the bar was pared down. Opens the menu and picks the item.
  */
-export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env" | "background" | "ports" | "switch-process";
+export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env" | "background" | "ports";
 
 /**
  * The machine the FOREGROUND process runs on, as its pane header names it (core-state UI: every tile and pane header

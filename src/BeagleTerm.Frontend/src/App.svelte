@@ -62,7 +62,6 @@
   import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
   import { replaceFlows } from '$lib/stores/replace-flows.svelte';
   import { taskOrderStore } from '$lib/stores/task-order.svelte';
-  import ProcessPicker from '$lib/components/ProcessPicker.svelte';
   import GotoOverlay from '$lib/components/GotoOverlay.svelte';
   import AgentSummary from '$lib/components/AgentSummary.svelte';
   import type { GotoState } from '$lib/utils/goto-entries';
@@ -318,7 +317,6 @@
     if (action?.confirm && !confirm(action.confirm)) return;
     runPowerAction(id);
   }
-  let showProcessPicker = $state(false);
   let showGoto = $state(false);
   let gotoStates = $state<GotoState[]>([]);
   let gotoQuery = $state('');
@@ -550,7 +548,6 @@
       case 'dock:send': sendFrontToDock(); break;
       case 'dock:focus': focusDock(); break;
       case 'process:kill': desktopStore.killForegroundProcess(); break;
-      case 'process:picker': showProcessPicker = true; break;
       case 'process:new': if (!openTerminalPane()) pickConnection(); break;
       case 'desktop:overview': showDesktopOverview = true; break;
       case 'goto:open': openGoto([]); break;
@@ -1399,7 +1396,7 @@
           data-testid="status-more"
           bind:this={moreButton}
           onclick={() => { showMoreMenu = !showMoreMenu; }}
-          title="More: new session, switch process, ports, projects, file tree, dock, plugins, modules, environment"
+          title="More: new session, ports, projects, file tree, dock, plugins, modules, environment"
           aria-label="More"
           aria-haspopup="menu"
           aria-expanded={showMoreMenu}
@@ -1415,10 +1412,6 @@
             <button type="button" role="menuitem" class="new-session-btn" data-testid="status-menu-new"
               onclick={() => { showMoreMenu = false; pickConnection(); }}>
               New session… <small>a terminal on this computer, WSL or SSH</small>
-            </button>
-            <button type="button" role="menuitem" data-testid="status-menu-switch-process"
-              onclick={() => { showMoreMenu = false; showProcessPicker = true; }}>
-              Switch process… <small>Ctrl+Shift+P</small>
             </button>
             <button type="button" role="menuitemcheckbox" aria-checked={showPorts} class="ports-btn" data-testid="status-menu-ports"
               onclick={() => { showMoreMenu = false; showPorts = !showPorts; }}>
@@ -1503,14 +1496,6 @@
 
   {#if showKeybindingsHelp}
     <KeybindingsHelp onClose={() => (showKeybindingsHelp = false)} />
-  {/if}
-  {#if showProcessPicker && desktopStore.activeDesktop}
-    <ProcessPicker
-      desktop={desktopStore.activeDesktop}
-      onSelect={(pid) => { planView.close(); desktopStore.foregroundProcess(desktopStore.activeDesktopId!, pid); showProcessPicker = false; }}
-      onKill={(pid) => desktopStore.killProcess(desktopStore.activeDesktopId!, pid)}
-      onClose={() => { showProcessPicker = false; }}
-    />
   {/if}
   {#if addWork.isOpen}
     {#await loadAddWork() then { default: AddWork }}<AddWork />

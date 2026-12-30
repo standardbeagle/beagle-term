@@ -172,7 +172,6 @@ const SCREENS: readonly Screen[] = [
   settings('objects', 'Object styles'), settings('addons', 'Add-ons'), settings('commands', 'Commands & widgets', true),
   dialog('goto', 'view', 'goto:open', '[aria-label="Go to terminal"]', true),
   dialog('overview', 'desktop', 'desktop:overview', '.overview-panel', true),
-  dialog('process-picker', 'terminal', 'process:picker', '[aria-label="Switch process"]'),
   dialog('shortcuts', 'system', 'help:toggle', '[aria-label="Keyboard help"]', true),
   dialog('report-problem', 'system', 'app:report', '[aria-label="Report a problem"]'),
   dialog('feedback', 'system', 'app:feedback', '[data-testid="feedback-dialog"]'),

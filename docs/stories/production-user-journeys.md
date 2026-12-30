@@ -350,7 +350,7 @@ As a keyboard or assistive-technology user, I can operate every stage of the wor
 
 Acceptance:
 
-- Traverse create/connect/auth/permissions/editor/file tree/process picker/recovery/settings using the keyboard, with dialog focus containment and restoration.
+- Traverse create/connect/auth/permissions/editor/file tree/Go to/recovery/settings using the keyboard, with dialog focus containment and restoration.
 - Screen readers receive usable status and error messages; color is not the only connection/activity signal.
 - Exercise IME composition, non-US layouts, Unicode graphemes/wide characters, clipboard, multiline/bracketed paste, Ctrl+C/Ctrl+D/Ctrl+Z, mouse reporting, resize, and alternate-screen redraw.
 - Test high DPI, narrow windows, font changes, reduced motion, and the packaged engines on each supported client platform.

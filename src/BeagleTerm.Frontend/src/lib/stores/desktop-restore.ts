@@ -2605,8 +2605,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // reload against a daemon id that is still different. Before this it was permanent:
         // every reload re-rendered every tombstone, one per lost session, forever.
         retire: (sessionId) => deps.forgetInlinePtySession(sessionId),
-        // Restart: the record holds the command as typed (`/x pwsh -NoLogo`, or a bare command); a fresh inline PTY under the same owner, on the same host, is spawned
-        // from it. The record itself is retired by the marker's dismiss that follows.
+        // Restart: the record holds the command as typed (`/x pwsh -NoLogo`, or a bare command);
+        // a fresh inline PTY under the same owner, on the same host, is spawned from it. The record itself is retired by the marker's dismiss that follows.
         // A record with no directory is proven one from its claude conversation where it names
         // one, else asked of the user ("Restart in…", `choice`); never placed by itself.
         restart: (sessionId, choice, byItself) => {

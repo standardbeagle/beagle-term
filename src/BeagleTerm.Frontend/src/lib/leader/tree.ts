@@ -107,7 +107,6 @@ export const LEADER_GROUPS: readonly LeaderGroupSpec[] = [
       { id: 'process:new', label: 'New terminal', detail: 'A terminal pane beside the console', mnemonic: 'nt', seed: 100 },
       { id: 'command:focus', label: 'Command input', detail: 'Put the keyboard in the command input', mnemonic: 'ci', seed: 30 },
       { id: 'console:target', label: 'Run on…', detail: 'Change the machine or shell the next command runs on', mnemonic: 'rm', seed: 22 },
-      { id: 'process:picker', label: 'Process picker', mnemonic: 'pl', seed: 18 },
       { id: 'process:kill', label: 'Kill the front process', detail: 'Ends what it runs (asks first)', mnemonic: 'kx', seed: 8, confirm: true },
     ],
   },
