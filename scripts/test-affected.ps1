@@ -32,6 +32,11 @@ $repo = Split-Path $PSScriptRoot -Parent
 Set-Location $repo
 
 function Get-ChangedFiles {
+    # A ref git cannot read (a runner's copy has no origin/main) must not look like a change of nothing.
+    if ($Since -and -not (git rev-parse --verify --quiet "$Since^{commit}")) {
+        Write-Host "[affected] no commit '$Since' here: git fetch, or name the commit (git merge-base origin/main HEAD)" -ForegroundColor Red
+        exit 2
+    }
     if ($Files) {
         $files = @($Files | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() -replace '\\', '/' })
     } elseif ($Since) {
@@ -120,7 +125,7 @@ $feConfig = @($changed | Where-Object { $_ -like "$feDir/*" -and $_ -match '(pac
 $e2eChanged = @($changed | Where-Object { $_ -like 'tests/playwright/tests/*.spec.ts' })
 $buildChanged = @($changed | Where-Object { $_ -match '\.(csproj|props|targets)$|packages\.lock\.json$' })
 
-Write-Host ("[affected] {0} changed file(s): {1} .cs, {2} frontend" -f $changed.Count, $csChanged.Count, $feChanged.Count) -ForegroundColor Cyan
+Write-Host ("[affected] {0} changed file(s): {1} .cs, {2} frontend, {3} removed" -f $touched.Count, $csChanged.Count, $feChanged.Count, ($touched.Count - $changed.Count)) -ForegroundColor Cyan
 Write-Host ("[affected] .NET: {0} test class(es)" -f $classes.Count) -ForegroundColor Cyan
 if ($broad) { Write-Host "[affected] widely used: $($broad -join ', ')" -ForegroundColor Yellow }
 if ($buildChanged) { Write-Host "[affected] build files changed ($($buildChanged -join ', ')): run tman gate" -ForegroundColor Yellow }
@@ -171,6 +176,7 @@ if ('unused-code' -in $lints.Name -and -not (Test-Path "$feDir/node_modules/knip
 $lints | ForEach-Object -ThrottleLimit 4 -Parallel {
     Set-Location $using:repo
     $program, $arguments = $_.Run -split ' '
+    $arguments = @($arguments)   # one word alone is a string, and @ would pass its letters
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $said = @(& $program @arguments 2>&1 | ForEach-Object { [string]$_ })
     [pscustomobject]@{ Name = $_.Name; Run = $_.Run; Exit = $LASTEXITCODE; Said = $said; Seconds = $clock.Elapsed.TotalSeconds }
