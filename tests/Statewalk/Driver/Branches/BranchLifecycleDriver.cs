@@ -15,13 +15,14 @@ namespace BeagleTerm.Statewalk;
 ///   proposes               git push, an open request, OnExited
 ///   dayPasses, requestLeft the test clock moves on 25 hours
 ///   requestClosed          the request is open no more, and 25 hours
-///   requestMerged          a squash onto the remote's main, from another clone
+///   requestMerged          a squash onto the branch it goes into (main, or trial for branch two), from another clone
+///   mergedShort            a commit that is not pushed, then the same
 ///   settles                a tick in which only this branch's settling item may start; without one waiting, "Merge it" first
 ///   dropped                BranchLedger.DropAsync
 ///   itemRemoved            what backlog.remove and backlog.clear ask first (WorkLeftAsync), and ClearEnded with its answer
 ///   allStarts, allExits    BacklogService.SettleBranches and a tick; OnExited
 ///   startsAtOnce, isHeld, starts   BacklogService.Add and a tick
-/// Observed: git's branches and worktrees, the remote's, main's files, the drop's bundle, and the service's items and their waits.
+/// Observed: git's branches and worktrees, the remote's, the files of main and trial, the drop's bundle, and the service's items and their waits.
 /// </summary>
 sealed class BranchLifecycleDriver : IScenarioDriver
 {
@@ -35,6 +36,7 @@ sealed class BranchLifecycleDriver : IScenarioDriver
     private readonly BacklogService _backlog;
     private readonly Dictionary<string, BacklogItem> _items = [];
     private readonly Dictionary<string, GitHubPullRequest> _open = [];
+    private readonly List<GitHubMergedPullRequest> _merged = [];
     /// <summary>Branches whose request nobody touches any more.</summary>
     private readonly HashSet<string> _quiet = [];
     private readonly HashSet<string> _live = [];
@@ -53,7 +55,7 @@ sealed class BranchLifecycleDriver : IScenarioDriver
         _ledger = new BranchLedger(main, _drops, _time)
         {
             FoldersOf = _ => [Checkout],
-            RequestsOf = (_, _) => Task.FromResult<GitHubWork?>(new GitHubWork(GitHubWorkStates.Ok, PullRequestsTotal: _open.Count) { PullRequests = [.. _open.Values] }),
+            RequestsOf = (_, _) => Task.FromResult<GitHubWork?>(new GitHubWork(GitHubWorkStates.Ok, PullRequestsTotal: _open.Count, DefaultBranch: "main") { PullRequests = [.. _open.Values], Merged = [.. _merged] }),
             WorkersOf = (_, b) => WorkersIn(b.Worktree) with { LastAt = _backlog!.LastWorkOn(b.Name) },
         };
         _backlog = new BacklogService(new BacklogStore(null), _time, maxRunning: 6)
@@ -61,7 +63,7 @@ sealed class BranchLifecycleDriver : IScenarioDriver
             NudgeOnChange = false, InstanceId = "statewalk", ProjectRoot = _ => Checkout, IsLive = _live.Contains,
             // Somebody is in the checkout, so that each item gets a worktree and a branch.
             AgentFolders = () => [Checkout],
-            Worktrees = new GitBacklogWorktrees(), Main = main, Branches = _ledger, FollowedProjects = () => [(Project, "app")],
+            Worktrees = new GitBacklogWorktrees { Main = main }, Main = main, Branches = _ledger, FollowedProjects = () => [(Project, "app")],
         };
         _backlog.Start = (item, _, _, _) =>
         {
@@ -74,6 +76,9 @@ sealed class BranchLifecycleDriver : IScenarioDriver
     private string Checkout => Path.Combine(_root, "app");
     private string Remote => Path.Combine(_root, "remote.git");
     private string Elsewhere => Path.Combine(_root, "elsewhere");
+
+    /// <summary>The branch that a branch's requests go into.</summary>
+    private static string Into(string instance) => instance == "two" ? "trial" : "main";
 
     private BranchWorkers WorkersIn(string? folder)
     {
@@ -96,7 +101,7 @@ sealed class BranchLifecycleDriver : IScenarioDriver
         await Git(_root, "clone", "-q", Remote, Checkout);
         await Git(Checkout, "checkout", "-q", "-B", "main");
         await Git(Checkout, "commit", "-q", "--allow-empty", "-m", "first");
-        await Git(Checkout, "push", "-q", "-u", "origin", "main");
+        await Git(Checkout, "push", "-q", "-u", "origin", "main", "main:trial");
         await Git(_root, "clone", "-q", Remote, Elsewhere);
         foreach (var name in new[] { "one", "two" })
         {
@@ -154,18 +159,29 @@ sealed class BranchLifecycleDriver : IScenarioDriver
                 await Git(tree.Path, "push", "-q", "origin", tree.Branch);
                 _quiet.Remove(tree.Branch);
                 _open[tree.Branch] = new GitHubPullRequest(1, r.Instance, "https://example.com/pr", null, false, 0, 0, tree.Branch, "", false, "yes", null, [],
-                    new GitHubChecks("passed", 1, 0, 0, 0, 0, [], []), null, []);
+                    new GitHubChecks("passed", 1, 0, 0, 0, 0, [], []), null, []) { Base = Into(r.Instance!) };
                 End(SettlerOf(tree.Branch, active: true)?.ProcessId ?? item.ProcessId!, 0);
                 break;
             case "dayPasses": _time.Advance(TimeSpan.FromHours(25)); break;
             case "requestLeft": _quiet.Add(tree.Branch); _time.Advance(TimeSpan.FromHours(25)); break;
             case "requestClosed": _open.Remove(tree.Branch); _time.Advance(TimeSpan.FromHours(25)); break;
+            case "mergedShort":
+                await File.AppendAllTextAsync(Path.Combine(tree.Path, r.Instance + ".txt"), "\nmore");
+                await Git(tree.Path, "commit", "-q", "-a", "-m", "more");
+                goto case "requestMerged";
             case "requestMerged":
-                await Git(Elsewhere, "pull", "-q", "origin", "main");
+                var into = Into(r.Instance!);
+                await Git(Elsewhere, "fetch", "-q", "origin", into);
+                await Git(Elsewhere, "checkout", "-q", "--detach", "FETCH_HEAD");
                 await Git(Elsewhere, "fetch", "-q", "origin", tree.Branch);
-                await Git(Elsewhere, "merge", "-q", "--squash", "FETCH_HEAD");
+                var head = await Git(Elsewhere, "rev-parse", "FETCH_HEAD");
+                await Git(Elsewhere, "merge", "-q", "--squash", "-X", "theirs", "FETCH_HEAD");
+                // With a change made on the way, so that the files don't tell.
+                await File.WriteAllTextAsync(Path.Combine(Elsewhere, r.Instance + ".md"), head);
+                await Git(Elsewhere, "add", r.Instance + ".md");
                 await Git(Elsewhere, "commit", "-q", "-m", $"{r.Instance} (#1)");
-                await Git(Elsewhere, "push", "-q", "origin", "HEAD:main");
+                await Git(Elsewhere, "push", "-q", "origin", "HEAD:refs/heads/" + into);
+                _merged.Add(new(1, r.Instance!, tree.Branch, null, 0, _time.GetUtcNow().ToUnixTimeMilliseconds(), false) { Base = into, HeadCommit = head });
                 _open.Remove(tree.Branch);
                 break;
             case "settles":
@@ -180,7 +196,7 @@ sealed class BranchLifecycleDriver : IScenarioDriver
                 break;
             case "itemRemoved":
                 var left = await _backlog.WorkLeftAsync([_backlog.Store.Get(item.Id)!], CancellationToken.None);
-                if (!left.TryGetValue(item.Id, out var why) || !why.Contains(tree.Branch)) return Reply.Fault("nothing says that the item's work is not on main");
+                if (!left.TryGetValue(item.Id, out var why) || !why.Contains(tree.Branch)) return Reply.Fault("nothing says that the item's work is not merged");
                 _backlog.ClearEnded(Project, left.Keys.ToHashSet());
                 if (_backlog.Store.Get(item.Id) is null) return Reply.Fault("the item was cleared");
                 break;
@@ -239,7 +255,7 @@ sealed class BranchLifecycleDriver : IScenarioDriver
         }
         var tree = _items[instance].Worktree!;
         if (_ledger.Last(Project)!.Branches.FirstOrDefault(b => b.Facts.Name == tree.Branch) is { } there)
-            return Reply.Ok(there.Standing switch
+            return Reply.Ok(_merged.Any(m => m.HeadCommit == there.Facts.Tip) && !_open.ContainsKey(tree.Branch) ? "Asked" : there.Standing switch
             {
                 BranchStanding.AtWork when SettlerOf(tree.Branch, active: true) is not null => "Settling",
                 BranchStanding.AtWork => _live.Contains(_items[instance].ProcessId!) ? "Working" : "Resting",
@@ -247,7 +263,7 @@ sealed class BranchLifecycleDriver : IScenarioDriver
             });
         if (Directory.Exists(tree.Path) || await Has(Checkout, "refs/heads/" + tree.Branch) || await Has(Remote, "refs/heads/" + tree.Branch))
             return Reply.Fault("the branch is still there, and is not listed");
-        if (await Has(Remote, $"main:{instance}.txt")) return Reply.Ok("Merged");
+        if (await Has(Remote, $"{Into(instance)}:{instance}.txt")) return Reply.Ok("Merged");
         return _drops.List().FirstOrDefault(d => d.Branch == tree.Branch) is { } drop
             && (await Git(Checkout, "bundle", "list-heads", _drops.BundleFor(drop.Id))).StartsWith(drop.Tip, StringComparison.Ordinal)
             ? Reply.Ok("Dropped") : Reply.Ok("Lost");

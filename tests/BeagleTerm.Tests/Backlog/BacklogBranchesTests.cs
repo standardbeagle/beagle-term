@@ -404,6 +404,67 @@ public sealed class BacklogBranchesTests : IDisposable
     }
 
     [Fact]
+    public async Task What_was_merged_into_another_branch_holds_nothing_up_and_nobody_is_sent_to_bring_it_to_main()
+    {
+        using var s = await NewService();
+        var item = await Worked(s);
+        var (tree, branch) = (item.Worktree!.Path, item.Worktree.Branch);
+        await Git(Checkout, "push", "-q", "origin", "main:refs/heads/trial");
+        await Git(tree, "push", "-q", "origin", branch);
+        _finished = true;
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogSlot.AnswerGrace);
+        await s.TickAsync(CancellationToken.None);
+        Assert.True(s.SlotOf(s.Store.Get(item.Id)!)!.Finished);
+        _requests = new(GitHubWorkStates.Ok, DefaultBranch: "main")
+        {
+            Merged = [new(7, "work", branch, null, 0, _time.GetUtcNow().ToUnixTimeMilliseconds(), false) { Base = "trial", HeadCommit = await Git(tree, "rev-parse", "HEAD") }],
+        };
+        Assert.Empty((await Look(s)).NotOnMain);
+        Assert.Empty(_asked);
+
+        // More after the merge is asked for, and where it belongs is said.
+        await Git(tree, "commit", "-q", "--allow-empty", "-m", "more");
+        await File.WriteAllTextAsync(Path.Combine(tree, "more.txt"), "more\n");
+        await Git(tree, "add", "more.txt");
+        await Git(tree, "commit", "-q", "-m", "more");
+        await Look(s);
+        Assert.Contains($"2 commits are on {branch}, and not on trial.", Assert.Single(_asked));
+        Assert.Contains("open the pull request into trial", _asked[0]);
+        Assert.Contains("not on trial", await s.WorkLeftAsync(s.Store.Get(item.Id)!, CancellationToken.None));
+        await Git(tree, "reset", "-q", "--hard", "HEAD~2");
+
+        await End(s, item);
+        Assert.Empty((await Look(s, ADay)).NotOnMain);
+        Assert.Null(Settler(s));
+        Assert.Null(await s.WorkLeftAsync(s.Store.Get(item.Id)!, CancellationToken.None));
+        Assert.Equal("removed", s.Store.Get(item.Id)!.WorktreeState);
+        var next = Queue(s, "next");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, s.Store.Get(next)!.State);
+    }
+
+    [Fact]
+    public async Task Who_settles_a_branch_left_with_a_request_into_another_is_told_that_one()
+    {
+        using var s = await NewService();
+        var item = await Worked(s);
+        await Git(Checkout, "push", "-q", "origin", "main:refs/heads/trial");
+        _requests = new(GitHubWorkStates.Ok, PullRequestsTotal: 1, DefaultBranch: "main")
+        {
+            PullRequests = [new GitHubPullRequest(7, "work", "https://example.com/7", null, false, 0, _time.GetUtcNow().ToUnixTimeMilliseconds(), item.Worktree!.Branch, "", false,
+                "yes", null, [], GitHubChecks.None, null, []) { Base = "trial" }],
+        };
+        await End(s, item);
+        await Look(s, ADay);
+        var settler = Settler(s)!;
+        Assert.Equal("trial", settler.BaseBranch);
+        Assert.Contains("and not on trial", settler.Prompt);
+        Assert.DoesNotContain("on main", settler.Prompt);
+        Assert.Contains("not on trial", s.WaitOf(s.Store.Get(Queue(s, "next"))!).Item2);
+    }
+
+    [Fact]
     public async Task A_repository_that_cannot_be_read_goes_on_holding_and_lets_nothing_be_forgotten()
     {
         using var s = await NewService();

@@ -16,10 +16,11 @@ internal sealed record WorkDone(string? Tip, IReadOnlyList<string> Paths, bool U
 /// commit, what an agent changed, and whether that is on main. It changes nothing but the repository's own copy of
 /// <c>origin</c>'s main branch, which it brings up to date at most once in <see cref="FetchEvery"/>.
 /// <para>Main is the repository's own default, or the base branch a caller names (<see cref="BacklogItem.BaseBranch"/>).</para>
+/// <para>Work whose pull request was merged is finished, whatever branch it was merged into (<see cref="MergedBranches"/>).</para>
 /// <para>What cannot be told is never reported as "nothing changed": it is an error, or the whole repository
 /// (<see cref="Everything"/>).</para>
 /// </summary>
-internal sealed class BacklogMain(TimeProvider? time = null)
+internal sealed class BacklogMain(TimeProvider? time = null, MergedBranches? merged = null)
 {
     /// <summary>All of the repository, as a path (<see cref="WorkArea.Normalize"/>).</summary>
     internal static readonly IReadOnlyList<string> Everything = [""];
@@ -47,6 +48,7 @@ internal sealed class BacklogMain(TimeProvider? time = null)
     }
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
+    public MergedBranches Merged { get; } = merged ?? new(null, time);
     private readonly ConcurrentDictionary<(string Repository, string Branch), Fetched> _fetched = new();
 
     /// <summary>Main now, and what changed since <paramref name="since"/> (null: nothing is compared).</summary>
@@ -143,11 +145,15 @@ internal sealed class BacklogMain(TimeProvider? time = null)
 
     /// <summary>
     /// Whether the work up to <paramref name="tip"/> is on main: the commit itself is, or one of main's commits since has
-    /// every file it changed exactly as it left them (a squash merge). False also when it cannot be told.
+    /// every file it changed exactly as it left them (a squash merge). So is work whose pull request was merged, into whatever branch. False
+    /// also when it cannot be told.
     /// </summary>
-    public async Task<bool> HasLandedAsync(string folder, string tip, CancellationToken ct, string? baseBranch = null)
+    /// <param name="of">The branches it is the work of (<see cref="MergedBranches.HeadsOf"/>).</param>
+    public async Task<bool> HasLandedAsync(string folder, string tip, CancellationToken ct, string? baseBranch = null, Func<string, bool>? of = null)
     {
         var (reference, _) = await RepositoryGit.MainOfAsync(folder, ct, baseBranch).ConfigureAwait(false);
+        if (await MergedHeadsAsync(folder, tip, of, ct).ConfigureAwait(false) is { Count: > 0 } merged
+            && await CountAsync(folder, [tip], reference is null ? merged : [reference, .. merged], ct).ConfigureAwait(false) == 0) return true;
         if (reference is null || await RepositoryGit.ForkAsync(folder, tip, reference, ct).ConfigureAwait(false) is not { } fork) return false;
         if (fork == tip) return true;
         var paths = await RepositoryGit.PathsAsync(folder, ["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", fork, tip, "--"], ct).ConfigureAwait(false);
@@ -164,13 +170,41 @@ internal sealed class BacklogMain(TimeProvider? time = null)
         return false;
     }
 
-    /// <summary>How many commits up to any of <paramref name="tips"/>, made after <paramref name="since"/>, main does not hold; null when that cannot be told.</summary>
-    public async Task<int?> NotHeldAsync(string folder, IReadOnlyList<string> tips, string since, CancellationToken ct, string? baseBranch = null)
+    /// <summary>
+    /// How many commits up to any of <paramref name="tips"/>, made on <paramref name="branch"/> after <paramref name="since"/>, are neither merged
+    /// nor on the branch they end on, and which that is, null for the default. No count when that cannot be told.
+    /// </summary>
+    public async Task<(int? Commits, string? Target)> NotHeldAsync(string folder, string branch, IReadOnlyList<string> tips, string since, CancellationToken ct, string? baseBranch = null)
     {
         var (reference, _) = await RepositoryGit.MainOfAsync(folder, ct, baseBranch).ConfigureAwait(false);
-        string[] onMain = reference is null or "HEAD" ? [] : [reference];
-        var own = await RepositoryGit.RunAsync(folder, ["rev-list", "--count", .. tips, "--not", since, .. onMain], ct).ConfigureAwait(false);
-        return own.ExitCode == 0 && int.TryParse(own.Stdout.Trim(), out var count) ? count : null;
+        List<string> held = [since];
+        if (reference is not (null or "HEAD")) held.Add(reference);
+        var target = baseBranch;
+        if (await RepositoryGit.CommonAsync(folder, ct).ConfigureAwait(false) is { } repository && Merged.IntoOf(repository, branch) is { Told: true } request)
+        {
+            target = request.Into;
+            // Read anew: what is left here of a branch that is gone from the remote holds nothing for sure.
+            if (target != baseBranch && await ReadAsync(folder, null, ct, target).ConfigureAwait(false) is { Head: { } head, Branch: not null }) held.Add(head);
+        }
+        held.AddRange(await MergedHeadsAsync(folder, tips[^1], b => b == branch, ct).ConfigureAwait(false));
+        return (await CountAsync(folder, tips, held, ct).ConfigureAwait(false), target);
+    }
+
+    private static async Task<int?> CountAsync(string folder, IReadOnlyList<string> tips, IEnumerable<string> held, CancellationToken ct)
+    {
+        var own = await RepositoryGit.ReadAsync(folder, ["rev-list", "--count", .. tips, "--not", .. held, "--"], ct).ConfigureAwait(false);
+        return own is { ExitCode: 0, TimedOut: false } && int.TryParse(own.Stdout.Trim(), out var count) ? count : null;
+    }
+
+    /// <summary>The merged commits of these branches that the repository has; one it lacks (others pushed to the request too) is fetched, and left out when it can't be had.</summary>
+    public async Task<IReadOnlyList<string>> MergedHeadsAsync(string folder, string tip, Func<string, bool>? of, CancellationToken ct)
+    {
+        if (Merged.IsEmpty || await RepositoryGit.CommonAsync(folder, ct).ConfigureAwait(false) is not { } repository) return [];
+        List<string> there = [];
+        foreach (var head in Merged.HeadsOf(repository, tip, of))
+            if (await ShaAsync(folder, head, ct).ConfigureAwait(false) is not null
+                || await FetchAsync(folder, head, ct, commit: true).ConfigureAwait(false) == Fetch.Done && await ShaAsync(folder, head, ct).ConfigureAwait(false) is not null) there.Add(head);
+        return there;
     }
 
     /// <summary>
@@ -199,7 +233,8 @@ internal sealed class BacklogMain(TimeProvider? time = null)
         };
 
     /// <summary>Brings the copy of a branch of origin up to date, unless that was tried a moment ago.</summary>
-    private async Task<Fetch> FetchAsync(string folder, string branch, CancellationToken ct)
+    /// <param name="commit">It is not a branch but a commit, which is only brought here.</param>
+    private async Task<Fetch> FetchAsync(string folder, string branch, CancellationToken ct, bool commit = false)
     {
         var common = await RepositoryGit.ReadAsync(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], ct).ConfigureAwait(false);
         var state = _fetched.GetOrAdd((common.ExitCode == 0 ? common.Stdout.Trim() : folder, branch), _ => new Fetched());
@@ -208,9 +243,9 @@ internal sealed class BacklogMain(TimeProvider? time = null)
         {
             if (state.At is { } at && _time.GetElapsedTime(at) < FetchEvery) return state.Result;
             var fetch = await RepositoryGit.ReadAsync(folder, ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--no-write-fetch-head",
-                "origin", $"+refs/heads/{branch}:refs/remotes/origin/{branch}"], ct, FetchTimeout).ConfigureAwait(false);
+                "origin", commit ? branch : $"+refs/heads/{branch}:refs/remotes/origin/{branch}"], ct, FetchTimeout).ConfigureAwait(false);
             var result = fetch is { ExitCode: 0, TimedOut: false } ? Fetch.Done
-                : !fetch.TimedOut && await RepositoryGit.ReadAsync(folder, ["ls-remote", "--exit-code", "origin", "refs/heads/" + branch], ct, FetchTimeout).ConfigureAwait(false)
+                : !commit && !fetch.TimedOut && await RepositoryGit.ReadAsync(folder, ["ls-remote", "--exit-code", "origin", "refs/heads/" + branch], ct, FetchTimeout).ConfigureAwait(false)
                     is { ExitCode: 2, TimedOut: false } ? Fetch.NoBranch : Fetch.Failed;
             (state.At, state.Result) = (_time.GetTimestamp(), result);
             // What git says can hold the remote's address, and that can hold a password.

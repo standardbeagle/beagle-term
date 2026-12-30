@@ -2,7 +2,7 @@ package main
 
 import "os"
 
-// The branches of a project whose work is not on main, as `bctl branches` (branches.go).
+// The branches of a project whose work is not merged, as `bctl branches` (branches.go).
 
 func branchesMCPTools() []mcpTool {
 	project := str("A project key, name or path inside a checkout. Default: the project of your working directory.")
@@ -31,7 +31,7 @@ func branchesMCPTools() []mcpTool {
 	return []mcpTool{
 		{
 			Name: "branch_list",
-			Description: "The branches of a project whose work is not on main: commits, files not committed, pull request, who made it, and standing: " +
+			Description: "The branches of a project whose work is not merged: commits, the branch they belong on (target; none: main), files not committed, pull request, who made it, and standing: " +
 				"leftover (untouched for a day, so no new item of the project starts until it is merged or dropped), proposed, at-work or untold. " +
 				"Dropped ones with their reason too. A branch that only keeps pictures or videos and shares no commit with main is left out.",
 			InputSchema: schema(map[string]map[string]any{"project": project}),
@@ -40,7 +40,7 @@ func branchesMCPTools() []mcpTool {
 		},
 		{
 			Name:        "branch_merge",
-			Description: "Queue an agent, before all other items of the project, that brings a left-over branch to main. For a branch of your own: push it and follow its pull request yourself.",
+			Description: "Queue an agent, before all other items of the project, that merges a left-over branch into main, or into the branch it is for. For a branch of your own: push it and follow its pull request yourself.",
 			InputSchema: schema(map[string]map[string]any{"branch": branch, "project": project}, "branch"),
 			handler:     run("merge", "branch"),
 		},

@@ -89,7 +89,7 @@ internal interface IBacklogWorktrees
 /// </summary>
 internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.ItemPrefix) : IBacklogWorktrees
 {
-    /// <summary>Says which commits are on main.</summary>
+    /// <summary>Says which commits are merged.</summary>
     public BacklogMain Main { get; init; } = new();
 
     /// <summary>What the copies of a chat's threads are named with.</summary>
@@ -229,8 +229,9 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
         if (status.ExitCode != 0 || status.TimedOut) return "its state could not be read";
         if (status.Stdout.Trim().Length > 0) return "uncommitted changes";
         // Pushed is not merged: until its work is on main it stays, and goes with its branch then (BranchLedger).
-        if (await Main.NotHeldAsync(wt.Path, tip is null ? ["HEAD"] : ["HEAD", tip], wt.BaseSha, ct, wt.BaseBranch).ConfigureAwait(false) is not { } count) return "its commits could not be read";
-        return count > 0 ? $"{count} commit{(count == 1 ? "" : "s")} not on {wt.BaseBranch ?? "main"}" : null;
+        var (left, target) = await Main.NotHeldAsync(wt.Path, wt.Branch, tip is null ? ["HEAD"] : ["HEAD", tip], wt.BaseSha, ct, wt.BaseBranch).ConfigureAwait(false);
+        if (left is not { } count) return "its commits could not be read";
+        return count > 0 ? $"{count} commit{(count == 1 ? "" : "s")} not on {target ?? "main"}" : null;
     }
 
     private static string FirstLine(string s)

@@ -139,6 +139,8 @@ public sealed record GitHubPullRequest(
     [property: JsonPropertyName("firstCommitAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? FirstCommitAt = null,
     [property: JsonPropertyName("brief"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Brief = false)
 {
+    /// <summary>The branch it is to be merged into; null where GitHub did not say.</summary>
+    [JsonPropertyName("base"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Base { get; init; }
     /// <summary>When it was read (epoch ms), where that is earlier than <see cref="GitHubWork.ReadAt"/>: those past the first 50 are read less often, and one that could not be read again keeps its age.</summary>
     [JsonPropertyName("readAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? ReadAt { get; init; }
     /// <summary>Since when every read found its checks and its place in the merge queue the same, while they were under way; the daemon's own, not in an answer.</summary>
@@ -202,7 +204,13 @@ public sealed record GitHubMergedPullRequest(
     [property: JsonPropertyName("firstCommitAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? FirstCommitAt,
     [property: JsonPropertyName("createdAt")] long CreatedAt,
     [property: JsonPropertyName("mergedAt")] long MergedAt,
-    [property: JsonPropertyName("fromFork")] bool FromFork);
+    [property: JsonPropertyName("fromFork")] bool FromFork)
+{
+    /// <summary>The branch it was merged into; null where GitHub did not say.</summary>
+    [JsonPropertyName("base"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Base { get; init; }
+    /// <summary>The last commit of its branch that was merged.</summary>
+    [JsonPropertyName("headCommit"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? HeadCommit { get; init; }
+}
 
 /// <summary>What the last attempt to read a project's tasks came to (<see cref="TrackedTasks.State"/>).</summary>
 public static class TrackedTaskStates

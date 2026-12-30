@@ -202,7 +202,7 @@ internal sealed partial class BacklogService
         return all.NotOnMain.FirstOrDefault(b => IsToSettle(item, b)) is not { } its ? null
             : its.Request is { State: "open" } request ? new(BacklogKeepsOpen.Request, $"pull request #{request.Number} is {(request.Draft ? "a draft" : "open")}")
             : its.Standing == BranchStanding.Untold ? Untold($"git can't read {its.Facts.Name}")
-            : new(BacklogKeepsOpen.Work, $"{Left(its.Facts)} on {its.Facts.Name}, and not on main");
+            : new(BacklogKeepsOpen.Work, $"{Left(its.Facts)} on {its.Facts.Name}, and not on {its.Facts.TargetName}");
 
         static BacklogKept Untold(string why) => new(BacklogKeepsOpen.Untold, "whether its work is on main can't be told: " + why);
     }

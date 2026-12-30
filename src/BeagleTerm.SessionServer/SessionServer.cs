@@ -1707,7 +1707,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         var settings = _backlogSettings = Backlog.BacklogSettings.In(dir, Environment.GetEnvironmentVariable, m => ServerLog.Log(m, "backlog"));
         // A test's server does not ask the ai-usage of the computer it runs on.
         var accounts = _processHandler.AgentAccounts = _isolatedStateRoot is null ? new(new()) : null;
-        var main = new Backlog.BacklogMain();
+        var main = new Backlog.BacklogMain(merged: new(Path.Combine(dir, "branches", "merged.json")));
         Backlog.BacklogService? backlog = null;
         var ledger = new Branches.BranchLedger(main, new Branches.BranchDrops(Path.Combine(dir, "branches", "dropped")))
         {
@@ -1746,7 +1746,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             CloseFactsOf = _processHandler.CloseFactsOf,
             CloseTerminal = _processHandler.CloseFinishedAsync,
             ProjectRoot = key => Projects.ProjectRegistry.MainCheckoutOf(_projectHandler.Registry.Get(key)),
-            Worktrees = new Backlog.GitBacklogWorktrees(),
+            Worktrees = new Backlog.GitBacklogWorktrees { Main = main },
             CanKeepAgyRules = folder => Backlog.AgyAutoRules.CanBeKept(folder, _processHandler.AgySettingsFile, OperatingSystem.IsWindows()),
             AgentFolders = () => _processHandler.AgentFolders().Concat(_acpHandler.AgentFolders()),
             HasSession = () => _processHandler.CanStartBacklogItem,
@@ -1757,7 +1757,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             AskAgent = async (pid, text, ct) => (await _messageHandler.SendFromDaemonAsync(pid, "BeagleTerm backlog", text, typed: true, ct)).Delivered,
         };
         backlog = service;
-        service.BranchesSeen = (seen, name) => _hostNotices.BranchesLeft(seen.Project, name, [.. seen.Leftovers.Select(b => b.Facts.Name)], told.News(seen));
+        service.BranchesSeen = (seen, name) => _hostNotices.BranchesLeft(seen.Project, name, [.. seen.Leftovers.Select(b => b.Facts.Name)], Branches.BranchFacts.Lacking(seen.Leftovers.Select(b => b.Facts)), told.News(seen));
         _processHandler.ThreadWorkLeft = async thread =>
         {
             if (thread.Root is not { } root) return null;

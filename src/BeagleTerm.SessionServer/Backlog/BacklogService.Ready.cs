@@ -711,9 +711,9 @@ internal sealed partial class BacklogService
             item = kept;
             Settle();
         }
-        if (unknown || !await main.HasLandedAsync(folder, tip, ct, baseBranch).ConfigureAwait(false) || await HasOpenWorkAsync(item, ct).ConfigureAwait(false)) return;
-        foreach (var last in tips.Values)
-            if (!await main.HasLandedAsync(folder, last, ct, baseBranch).ConfigureAwait(false)) return;
+        if (unknown || !await main.HasLandedAsync(folder, tip, ct, baseBranch, b => b == item.Worktree?.Branch || tips.GetValueOrDefault(b) == tip).ConfigureAwait(false) || await HasOpenWorkAsync(item, ct).ConfigureAwait(false)) return;
+        foreach (var (branch, last) in tips)
+            if (!await main.HasLandedAsync(folder, last, ct, baseBranch, b => b == branch).ConfigureAwait(false)) return;
         var worked = item.Worked;
         if (item.IsActive)
         {

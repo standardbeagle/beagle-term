@@ -874,15 +874,21 @@ was, with a host and an agent. Nothing is given away while no window is open.
 Decided by the user on 2026-12-27: every branch of a project ends as merged, or as dropped on record. How it lives:
 [branch-lifecycle](../../states/branch-lifecycle.md), a model that is driven against the service and a real repository.
 
-- **One owner** (`Branches/BranchLedger.cs`, over `BranchReader`): which work of a project's repositories is not on main. It
+- **One owner** (`Branches/BranchLedger.cs`, over `BranchReader`): which work of a project's repositories is not finished. It
   reads every local branch, every worktree, and the remote branches this machine pushed. A squash and a commit of the same
   title count as merged (`BacklogMain.HasLandedAsync`). Where GitHub answers, a branch has its pull request too; without it, a
   branch is on main or not. What could not be read is said (`untold`), never taken for merged.
+- **A merged pull request finishes its branch**, whatever branch it was merged into: all up to the commit that was merged is done, by a merge,
+  a squash or a rebase alike (`Branches/MergedBranches.cs`). A commit or an uncommitted file after it is work again. Each merge heard of is kept in `branches/merged.json`,
+  since GitHub's list holds the last 50 only; it goes 90 days after its branch did, and at once when the branch has an open request again. A merge counts for the
+  branch of that name only. An open request, a closed one, one that could not be read, and a merged commit that can't be fetched finish nothing.
+- **What work is counted against** (`BranchFacts.Target`): the branch its pull request goes into, else its item's base branch, else main. Messages, notices, `bctl branches` and the
+  project's page name that branch. Work that is on the item's base branch or on main is finished all the same.
 - **A base branch is no leftover** (`BranchLedger.BasesOf`), and can't be dropped, while the project or an item the backlog still knows names it. An item's
   branch is merged once it is on that item's base branch; one that is no item's, once it is on main or any of them. One that is gone from the remote holds nothing.
 - **Pictures are no work**: a branch that shares no commit with main, has nothing uncommitted, and whose commits touch only pictures and
   videos (those a pull request shows) can never be merged. It is not listed and holds nothing up, whatever its name. One with any other file is a branch like any other.
-- **Left over**: work that is not on main, that no agent is at, and that nobody has touched for `leftover-after` hours
+- **Left over**: work that is not finished, that no agent is at, and that nobody has touched for `leftover-after` hours
   (`backlog.kdl`, default 24): since its last change, and since the last agent left it. One that only came to settle it doesn't count. An open pull request counts as touched when it was last updated, so one that is green and that
   nobody merges is left over as well.
 - **It holds new work**: no new item of the project starts, and each says for which branches it waits
@@ -909,5 +915,5 @@ Decided by the user on 2026-12-27: every branch of a project ends as merged, or 
   The refusal names the branch and both ways on. Force is no way around it.
 - **Followed**: the projects the backlog has items or sources for, and those the user pinned; looked at every five minutes, when an
   item ends, and when somebody asks.
-- **Surfaces**: "Not on main" in a project's page, a line in All projects, one notice when a branch becomes left over (never again for the same
+- **Surfaces**: "Not on main" ("Not merged" where one belongs elsewhere) in a project's page, a line in All projects, one notice when a branch becomes left over (never again for the same
   commit), `bctl branches`, and the MCP tools `branch_list`, `branch_merge` and `branch_drop`. A paired device can look, and not merge or drop.

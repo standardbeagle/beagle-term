@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** The branches of a project whose work is not on main, and what the user can do about each: have it merged, or drop it for a reason. */
+  /** The branches of a project whose work is not merged, and what the user can do about each: have it merged, or drop it for a reason. */
   import { count } from '$lib/utils/formats.svelte';
   import { hostInText, hostLabelOf } from '$lib/utils/host-name';
   import { ageText } from '$lib/utils/project-plan';
@@ -27,6 +27,8 @@
     }
   });
   const total = $derived(places.reduce((n, p) => n + p.notOnMain, 0));
+  /** Main is not where all of them belong. */
+  const elsewhere = $derived(places.some((p) => branchesStore.of(p.hostKey, p.project)?.branches.some((b) => b.target)));
   const left = $derived(places.reduce((n, p) => n + p.leftovers, 0));
 
   let busy = $state<string | null>(null);
@@ -45,6 +47,7 @@
     const parts = [
       b.commits ? plural(b.commits, 'commit', 'commits') : null,
       b.uncommitted ? `${plural(b.uncommitted, 'file', 'files')} not committed` : null,
+      b.target ? `not on ${b.target}` : null,
       b.request ? `#${b.request.number} ${b.request.state}` : b.requestTold ? null : 'its pull request could not be read',
       b.changedAt ? `changed ${ageText(b.changedAt, now)}` : null,
       b.by ? `by ${b.by}` : null
@@ -64,7 +67,7 @@
 
 {#if places.length > 0}
   <section class="branches" tabindex="-1" aria-labelledby="project-branches" data-testid="project-branches" data-plan-section="project-branches">
-    <div class="sec"><h3 id="project-branches">Not on main</h3><span>{plural(total, 'branch', 'branches')}{left > 0 ? `, ${count(left)} left over` : ''}</span></div>
+    <div class="sec"><h3 id="project-branches">{elsewhere ? 'Not merged' : 'Not on main'}</h3><span>{plural(total, 'branch', 'branches')}{left > 0 ? `, ${count(left)} left over` : ''}</span></div>
     {#if left > 0}<p class="why" data-testid="branches-hold">Nobody has touched {left === total ? (left === 1 ? 'it' : 'them') : left === 1 ? 'one of them' : `${count(left)} of them`} for a while. Nothing new starts in this project until {left === 1 ? 'it is' : 'they are'} merged or dropped.</p>{/if}
     {#each places as p (`${p.hostKey} ${p.project}`)}
       {@const list = branchesStore.of(p.hostKey, p.project)}

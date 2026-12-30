@@ -168,7 +168,7 @@ internal sealed partial class BacklogService
     private string OtherBasesNote(BacklogItem item)
     {
         if (!item.SettlesBranches || Branches?.Last(item.Project) is not { } seen) return "";
-        var other = seen.Leftovers.Select(b => (b.Facts.Name, Base: OwnersBase(item.Project, BranchLedger.NameThere(b.Facts)))).Where(b => b.Base is not null && b.Base != (BaseBranchOf(item) ?? ""))
+        var other = seen.Leftovers.Select(b => (b.Facts.Name, Base: b.Facts.Target ?? OwnersBase(item.Project, BranchLedger.NameThere(b.Facts)))).Where(b => b.Base is not null && b.Base != (BaseBranchOf(item) ?? ""))
             .Select(b => $"{b.Name} into {(b.Base is "" ? "the repository's default branch" : b.Base)}").Take(20).ToList();
         return other.Count == 0 ? "" : $"\n\nNot all of them end on the same branch. Merge {string.Join(", ", other)}.";
     }

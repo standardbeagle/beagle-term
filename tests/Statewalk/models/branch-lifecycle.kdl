@@ -1,8 +1,11 @@
 // The life of a branch the backlog made (BacklogService.Branches.cs, Branches/BranchLedger.cs; docs/design/backlog/DESIGN.md §11).
 //
-// The rule: the work of a branch ends on main, or it is dropped, on record and with a copy of its commits kept. An agent that ends, is
+// The rule: the work of a branch is merged, or it is dropped, on record and with a copy of its commits kept. An agent that ends, is
 // killed or has its request closed leaves a branch behind. After a quiet day that is a leftover: an item that settles it is queued, and
 // nothing new starts in the project until none is left.
+//
+// Branch one's requests go into main, branch two's into another branch, which nobody brings to main here. A merged request finishes its branch
+// wherever it went (`merged-is-finished`), up to the commit that was merged: what came after is work like any other (`mergedShort`).
 //
 // Safety: no branch is gone without one of the two (`never-lost`), and no new item starts over a leftover (`leftovers-first`).
 // One item may settle all that is left over in the project (machine All). It is held by no leftover (`settler-goes`), and while its agent is
@@ -19,17 +22,18 @@ actor "daemon" role="daemon"
 
 machine "Branch" {
     state "Working" initial=#true observe="its item's agent works on it"
-    state "Resting" observe="its agent is gone and its work is not on main; that is not a day ago"
+    state "Resting" observe="its agent is gone and its work is not merged; that is not a day ago"
     state "Leftover" observe="a day later nobody has touched it, or its request; the project says so"
     state "Settling" observe="the agent of a settling item works on it"
     state "Proposed" observe="its pull request is open, and somebody touched it within the day"
-    state "Merged" terminal=#true observe="its work is on main; its worktree, the branch and its copy on the remote are gone"
+    state "Merged" terminal=#true observe="its work is on the branch its request went into; its worktree, the branch and its copy on the remote are gone"
     state "Dropped" terminal=#true observe="it was given up for a reason, and a copy of its commits can be read back; it is gone"
-    state "Lost" terminal=#true observe="it is gone, and its work is neither on main nor on record"
+    state "Lost" terminal=#true observe="it is gone, and its work is neither merged nor on record"
+    state "Asked" terminal=#true observe="all its work was merged by its request, and it still counts as unfinished"
     instance "one"
     instance "two"
 
-    action "agentExits" environment=#true description="its agent ends, or is killed, with a commit that is not on main" {
+    action "agentExits" environment=#true description="its agent ends, or is killed, with a commit that is not merged" {
         move from="Working" to="Resting"
         roles "daemon"
     }
@@ -56,6 +60,11 @@ machine "Branch" {
     action "requestMerged" environment=#true description="its request is merged as one commit" {
         move from="Proposed" to="Merged"
         roles "daemon"
+    }
+    action "mergedShort" environment=#true description="its request is merged as one commit, without a commit made since it was pushed" {
+        move from="Proposed" to="Resting"
+        roles "daemon"
+        requires "count(Branch, Resting) == 0" bound=#true
     }
     action "settles" environment=#true description="the item that settles it starts, also while the other branch is a leftover" {
         move from="Leftover" to="Settling"
@@ -121,6 +130,7 @@ machine "All" {
 }
 
 invariant "never-lost" "count(Branch, Lost) == 0"
+invariant "merged-is-finished" "count(Branch, Asked) == 0"
 invariant "leftovers-first" "count(Next, Over) == 0"
 invariant "settler-goes" "count(All, Held) == 0"
 invariant "one-settler" "count(All, Doubled) == 0"
@@ -130,6 +140,14 @@ variant "removable" expect="never-lost" description="removing the item takes its
         action "goesWithItem" environment=#true description="its item is removed, and the branch with it" {
             move from="Resting" to="Lost"
             move from="Leftover" to="Lost"
+            roles "daemon"
+        }
+    }
+}
+variant "main-only" expect="merged-is-finished" description="only what is on main counts as finished" {
+    add "Branch" {
+        action "mergedElsewhere" environment=#true description="its request is merged into another branch than main" {
+            move from="Proposed" to="Asked"
             roles "daemon"
         }
     }
