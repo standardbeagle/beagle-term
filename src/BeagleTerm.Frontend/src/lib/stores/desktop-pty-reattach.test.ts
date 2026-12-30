@@ -865,6 +865,17 @@ describe('inline PTY reattach on restore', () => {
     await vi.waitFor(() => expect(sent('desktop:forgetSpareShell')).toEqual([expect.objectContaining({ consoleId: 'proc-ps', processId: 'second' })]));
   });
 
+  it('connects a spare again when its restarted daemon does not know the session, and forgets nothing', async () => {
+    restoreWithSecondShell('this build');
+    await vi.waitFor(() => expect(sent('sm:merge-shell').length).toBe(1));
+    const connects = () => mockCreateSessionManager.mock.calls.filter((c: unknown[]) => c[3] === 'second').length;
+    expect(connects()).toBe(1);
+    const [ask] = sent('sm:merge-shell') as { correlationId: string }[];
+    emit('sm:merge-shell:result', { correlationId: ask.correlationId, merged: false, busy: false, found: false });
+    await vi.waitFor(() => expect(connects()).toBe(2));
+    expect(sent('desktop:forgetSpareShell')).toEqual([]);
+  });
+
   it('asks the second shell\'s own session for its terminal, never the console\'s, which would call it gone', async () => {
     restoreWithSecondShell('this build', [{ id: 'pty-2', kind: 'pty', command: 'htop', ownerProcessId: 'second', daemonInstanceId: 'daemon-A' }]);
     await vi.waitFor(() => expect(sent('sm:list-processes').some((p) => p.sessionManagerId === 'sm-second')).toBe(true));

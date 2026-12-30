@@ -141,6 +141,11 @@ function createConsoleStore() {
   const unsupported = new SvelteMap<string, true>();
   /** The shell chosen here for a CLI whose daemon cannot keep one. */
   const shellHere = new SvelteMap<string, ConsoleShell>();
+  /**
+   * Spares only this window knows, by CLI: an older daemon lists each as a console of its own and could not make it a
+   * shell of the CLI ({@link adoptExtra}). Its answers never name them, so they are added to every one.
+   */
+  const sparesHere = new Map<string, { processId: string; hostKey: string }[]>();
   /** Spares being merged, so that several reasons to ask are one request. */
   const merging = new Set<string>();
 
@@ -179,7 +184,11 @@ function createConsoleStore() {
   function apply(cliId: string, next: unknown): ConsoleSettings | null {
     const s = next as ConsoleSettings | undefined;
     if (!s || !Array.isArray(s.hosts)) return null;
-    settings.set(cliId, { hosts: s.hosts, target: s.target ?? null, shell: isShell(s.shell) ? s.shell : null });
+    const here = (sparesHere.get(cliId) ?? []).filter((x) => !s.hosts.some((h) => h.processId === x.processId));
+    sparesHere.set(cliId, here);
+    const last = Math.max(0, ...s.hosts.map((h) => h.number));
+    const hosts = [...s.hosts, ...here.map((x, i) => ({ ...x, number: last + 1 + i, closed: true }))];
+    settings.set(cliId, { hosts, target: s.target ?? null, shell: isShell(s.shell) ? s.shell : null });
     return settings.get(cliId)!;
   }
 
@@ -187,11 +196,28 @@ function createConsoleStore() {
     const outcome = await tryRequest<any>(`desktop:${method}`, payload);
     if (!outcome.ok) {
       const refusal = refusalOf(outcome.error);
-      if (refusal.reason === 'unsupported') unsupported.set(cliId, true);
+      // Forgetting a spare is newer than the rest: a daemon without it still has the others.
+      if (refusal.reason === 'unsupported' && method !== 'forgetSpareShell') unsupported.set(cliId, true);
       return { ok: false, refusal };
     }
     if (outcome.value?.console && !ignoreIf?.()) apply(cliId, outcome.value.console);
     return { ok: true, value: outcome.value };
+  }
+
+  /** Forgets a merged spare's row. A daemon older than that op holds it as an ordinary row, which is taken off as one. */
+  async function forgetSpare(cliId: string, processId: string): Promise<boolean> {
+    const forgotten = await op('forgetSpareShell', cliId, { consoleId: cliId, processId });
+    if (!forgotten.ok) {
+      if (forgotten.refusal.reason !== 'unsupported') return false;
+      if (!(await tryRequest('desktop:removeProcess', { processId })).ok) return false;
+    }
+    const s = settings.get(cliId);
+    const here = sparesHere.get(cliId) ?? [];
+    if (s && here.some((x) => x.processId === processId)) {
+      sparesHere.set(cliId, here.filter((x) => x.processId !== processId));
+      settings.set(cliId, { ...s, hosts: s.hosts.filter((h) => h.processId !== processId) });
+    }
+    return true;
   }
 
   /** Connects a machine shell's session, keyed on its row id so a reload finds the same runspace. */
@@ -442,13 +468,19 @@ function createConsoleStore() {
         if (!spare?.sessionManagerId || spare.status !== 'ready' || !into || merging.has(spare.processId)) continue;
         merging.add(spare.processId);
         try {
-          const outcome = await tryRequest<{ merged?: boolean }>('sm:merge-shell', {
+          const outcome = await tryRequest<{ merged?: boolean; found?: boolean }>('sm:merge-shell', {
             sessionManagerId: spare.sessionManagerId, into,
             ending: endingOf(desktopId, { id: spare.processId, type: 'powershell', sessionKey: spare.sessionKey })
           });
-          if (!outcome.ok || outcome.value?.merged !== true) continue;
-          const forgotten = await op('forgetSpareShell', cli.id, { consoleId: cli.id, processId: spare.processId });
-          if (forgotten.ok) shells.delete(spare.processId);
+          if (!outcome.ok) continue;
+          if (outcome.value?.merged !== true) {
+            // Its daemon restarted and does not know this session: its history is on disk, and a connect under its key brings it.
+            if (outcome.value?.found === false && shells.get(spare.processId)?.sessionManagerId === spare.sessionManagerId) {
+              void this.reconnect(spare.processId);
+            }
+            continue;
+          }
+          if (await forgetSpare(cli.id, spare.processId)) shells.delete(spare.processId);
         } finally {
           merging.delete(spare.processId);
         }
@@ -535,10 +567,9 @@ function createConsoleStore() {
       const r = await op('foldIntoCli', cli.id, { processId: row.id, homeHostKey: homeKeyOf(cli), hostKey });
       if (!r.ok) {
         const s = settings.get(cli.id) ?? { hosts: [{ hostKey: homeKeyOf(cli), number: 1 }], target: null, shell: null };
-        const number = Math.max(...s.hosts.map((h) => h.number)) + 1;
-        if (!s.hosts.some((h) => h.processId === row.id)) {
-          settings.set(cli.id, { ...s, hosts: [...s.hosts, { hostKey, number, processId: row.id, closed: true }] });
-        }
+        const here = sparesHere.get(cli.id) ?? [];
+        sparesHere.set(cli.id, [...here, { processId: row.id, hostKey }]);
+        apply(cli.id, { ...s, hosts: s.hosts.filter((h) => !here.some((x) => x.processId === h.processId)) });
       }
       this.restoreShells([row]);
     },
@@ -642,6 +673,7 @@ function createConsoleStore() {
       stopWatchingLink?.();
       stopWatchingLink = null;
       settings.clear();
+      sparesHere.clear();
       shells.clear();
       unsupported.clear();
       shellHere.clear();

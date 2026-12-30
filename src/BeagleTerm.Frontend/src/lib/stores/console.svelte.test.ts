@@ -347,3 +347,43 @@ describe('a machine added to the console (the Connection picker, /wsl, /workspac
     expect(consoleStore.statusOf(machine(), cli)).toBe('connecting');
   });
 });
+
+describe('a spare an older daemon could not make the CLI\'s', () => {
+  const cli = shell('cli', { cliRole: 'cli', sessionManagerId: 'sm-cli' });
+  const own = { hosts: [{ hostKey: 'local', number: 1 }], target: 'local', shell: 'pwsh' };
+  const refused = (reason: string) => ({ ok: false, error: { code: 'backend', message: 'no', payload: { reason } } });
+
+  /** Two second shells on this computer, both refused by the daemon: spares of this window alone. */
+  async function adoptTwo(): Promise<void> {
+    createSessionManager.mockImplementation(async (...args: unknown[]) => ({ sessionManagerId: `sm-${args[3]}` }));
+    tryRequest.mockResolvedValue(refused('machine-taken'));
+    await consoleStore.adoptExtra(cli, { id: 'x', name: 'x' } as never);
+    await consoleStore.adoptExtra(cli, { id: 'y', name: 'y' } as never);
+    await flush();
+  }
+  const shown = () => consoleStore.machineShellsOf('cli').map((s) => s.processId);
+
+  it('stays through every later answer of that daemon, which never names it', async () => {
+    await adoptTwo();
+    expect(shown()).toEqual(['x', 'y']);
+    consoleStore.applyRow('cli', own);
+    expect(shown()).toEqual(['x', 'y']);
+    expect(consoleStore.shellInfo('x')?.cliId).toBe('cli');
+    // Never a second machine to choose.
+    expect(consoleStore.machinesOf(cli)).toHaveLength(1);
+  });
+
+  it('is taken off as an ordinary row once merged, and the console keeps its machines', async () => {
+    await adoptTwo();
+    consoleStore.applyRow('cli', own);
+    tryRequest.mockReset();
+    tryRequest.mockImplementation(async (method: string, p: { sessionManagerId?: string }) =>
+      method === 'sm:merge-shell' ? { ok: true, value: { merged: p.sessionManagerId === 'sm-x', busy: p.sessionManagerId !== 'sm-x' } }
+        : method === 'desktop:forgetSpareShell' ? refused('unsupported') : { ok: true, value: {} });
+    await consoleStore.mergeSpares(cli, 'd1');
+    expect(tryRequest).toHaveBeenCalledWith('desktop:removeProcess', { processId: 'x' });
+    expect(consoleStore.isUnsupported('cli')).toBe(false);
+    consoleStore.applyRow('cli', own);
+    expect(shown()).toEqual(['y']);
+  });
+});
