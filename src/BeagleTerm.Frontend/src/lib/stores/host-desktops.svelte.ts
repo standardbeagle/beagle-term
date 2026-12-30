@@ -148,6 +148,11 @@ function holdsNothing(record: any): boolean {
     && !attachments.some((a) => HELD_ATTACHMENTS.has(a?.kind));
 }
 
+function records(record: any, daemonProcessId: string): boolean {
+  return (Array.isArray(record?.processes) && record.processes.some((p: any) => p?.daemonProcessId === daemonProcessId))
+    || (Array.isArray(record?.attachments) && record.attachments.some((a: any) => a?.kind === 'pty' && a.id === daemonProcessId));
+}
+
 /** Writes that arrive in bursts (a create and its processes) are read back once. */
 const RELIST_DELAY_MS = 300;
 
@@ -415,6 +420,16 @@ function createHostDesktopsStore() {
     /** The host a desktop was listed on; undefined for this computer's own. */
     ownerOf(id: string): HostListing | undefined {
       return Object.values(listings).find((l) => l.desktops.some((d) => d.id === id));
+    },
+    /** The desktop a terminal is recorded on that is no tab here and can be opened: a tile of it, or a block's terminal. */
+    notOpenWith(daemonProcessId: string): { key: string; id: string; name: string } | undefined {
+      const open = new Set(desktopStore.desktops.map((d) => d.id));
+      for (const l of Object.values(listings)) {
+        if (l.stale) continue;
+        const d = l.desktops.find((x) => !open.has(x.id) && records(x.record, daemonProcessId));
+        if (d) return { key: l.key, id: d.id, name: d.name };
+      }
+      return undefined;
     },
     refresh,
     refreshConnected,

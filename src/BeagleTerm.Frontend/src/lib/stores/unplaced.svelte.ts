@@ -21,6 +21,7 @@ import { connectedHosts, hostDesktopsStore } from './host-desktops.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { connectionStore } from './connection.svelte';
 import { desktopStore } from './desktop.svelte';
+import { hostLinks } from './host-links.svelte';
 import { collectPlaced, type UnplacedProcess } from '$lib/utils/unplaced';
 import { readAttention, shownState, shownWhy, silenced } from '$lib/utils/ask-attention';
 import { readWhy } from '$lib/utils/activity-why';
@@ -59,7 +60,7 @@ function createUnplacedStore() {
   let polling = 0;
   let stopPoll: (() => void) | undefined;
   let inFlight: Promise<void> | null = null;
-  let again = false;
+  let next: Promise<void> | null = null;
   let stopEvents: (() => void) | undefined;
 
   function hostsToAsk(): Array<{ key: string; uri: string | null; label: string | null }> {
@@ -67,7 +68,10 @@ function createUnplacedStore() {
       sessionManagerStore.sessionManagers.values(),
       (key) => connectionStore.getConnectionState(key)?.state
     );
-    return [{ key: LOCAL_KEY, uri: null, label: null }, ...remote];
+    // Also one the window is connected to with no tab there: the backlog starts terminals on it all the same.
+    const tabless = hostLinks.all.flatMap((l) => (l.connectionKey !== LOCAL_KEY && l.uri && !remote.some((h) => h.key === l.connectionKey)
+      ? [{ key: l.connectionKey, uri: l.uri, label: l.hostLabel ?? null }] : []));
+    return [{ key: LOCAL_KEY, uri: null, label: null }, ...remote, ...tabless];
   }
 
   async function askOne(host: { key: string; uri: string | null; label: string | null }, placed: string[]) {
@@ -94,22 +98,22 @@ function createUnplacedStore() {
     await Promise.all(asking.map((h) => askOne(h, placed)));
   }
 
-  /** Asks every host now; a refresh already running is joined, not doubled. */
+  /**
+   * Resolves with answers asked after this call. A refresh already running is never joined: it may have asked before
+   * what the caller wants to hear of. One more follows it, which everybody who calls meanwhile shares.
+   */
   function refresh(): Promise<void> {
-    inFlight ??= refreshNow().finally(() => { inFlight = null; });
+    if (inFlight) {
+      const follow = () => { next = null; return refresh(); };
+      return (next ??= inFlight.then(follow, follow));
+    }
+    inFlight = refreshNow().finally(() => { inFlight = null; });
     return inFlight;
   }
 
-  /**
-   * A daemon said the list may have changed. Unlike {@link refresh} it never joins a refresh already
-   * running — that one asked before the change — but runs once more after it.
-   */
+  /** A daemon said the list may have changed. */
   function onChanged() {
-    if (!pageVisibility.isVisible()) return; // asked on becoming visible
-    if (!inFlight) { void refresh(); return; }
-    if (again) return;
-    again = true;
-    void inFlight.then(() => { again = false; return refresh(); });
+    if (pageVisibility.isVisible()) void refresh(); // else asked on becoming visible
   }
 
   /** Drops a row at once (it was shown or ended here); the next answer confirms it. */
@@ -124,15 +128,11 @@ function createUnplacedStore() {
     if (changed) { hosts = next; flushSync(); }
   }
 
-  function onVisible() {
-    if (pageVisibility.isVisible()) void refresh();
-  }
-
   /** Starts the poll; the returned function stops this caller's share of it. */
   function start(): () => void {
     if (polling++ === 0) {
       void refresh();
-      stopPoll = whileInUse(onVisible, UNPLACED_POLL_MS);
+      stopPoll = whileInUse(onChanged, UNPLACED_POLL_MS);
       stopEvents = on('process:unplacedChanged', onChanged);
     }
     let stopped = false;
@@ -158,7 +158,7 @@ function createUnplacedStore() {
       return Object.values(hosts).reduce((n, h) => n + h.processes.length, 0);
     },
     refresh,
-    /** Something about them changed: asked again, after any refresh already running (it asked before the change). */
+    /** Something about them changed: asked again. */
     changed: onChanged,
     forget,
     start,
