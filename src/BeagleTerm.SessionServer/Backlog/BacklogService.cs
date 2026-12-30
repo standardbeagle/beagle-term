@@ -829,6 +829,13 @@ internal sealed partial class BacklogService : IDisposable
             }
             // Room can take long, and the user may have paused meanwhile. Its source is not asked for work that is not to begin.
             if (MayNotBegin(next) is { } held) throw new BacklogHeldException(held);
+            // The branch it was to be brought to is gone: it ends on the default then, or it would wait for ever and hold the project.
+            if (next.IsBranchSettler && BaseBranchOf(next) is { } end && checkout is not null && Main is { } asks
+                && (await asks.ReadAsync(checkout, null, ct, end).ConfigureAwait(false)).NoBranch)
+            {
+                lock (_gate) _store.Put(next = (_store.Get(next.Id) ?? next) with { BaseBranch = "" });
+                baseBranch = null;
+            }
             // A plan has the commit it was checked against. Without one the branch is read now: it may be there no more.
             string? from = plansFirst && !next.IsBranchSettler ? next.Plan?.CheckedCommit : null;
             if (baseBranch is not null && from is null && checkout is not null)
@@ -924,7 +931,7 @@ internal sealed partial class BacklogService : IDisposable
                     else
                     {
                         opening = next.ProcessId;
-                        var note = BacklogFiles.Note(next) + BaseBranchNote(next) + OtherBasesNote(next) + PlanNote(next) + AnswersNote(next) + StartNote(next);
+                        var note = BacklogFiles.Note(next) + BaseBranchNote(next, inPlace ? BaseBranchOf(next) : baseBranch) + OtherBasesNote(next) + PlanNote(next) + AnswersNote(next) + StartNote(next);
                         var launched = string.IsNullOrEmpty(note) ? next : next with { Prompt = next.Prompt + note };
                         result = await start(launched, BacklogNames.TerminalName(next), worktree?.Path ?? checkout, ct).ConfigureAwait(false);
                     }
@@ -1320,7 +1327,8 @@ internal sealed partial class BacklogService : IDisposable
                 {
                     // What was merged into a branch that is gone from the remote is nowhere else for sure.
                     var gone = wt.BaseBranch is { } its && Main is { } main && Directory.Exists(wt.Path) && (await main.ReadAsync(wt.Path, null, CancellationToken.None, its).ConfigureAwait(false)).NoBranch;
-                    state = gone ? $"kept: the repository has no branch {wt.BaseBranch}" : await worktrees.CleanupAsync(wt, CancellationToken.None).ConfigureAwait(false);
+                    state = gone ? $"kept: the repository has no branch {wt.BaseBranch}"
+                        : BaseBranchesIn(item.Project).All.Contains(wt.Branch) ? $"kept: other work starts from {wt.Branch}" : await worktrees.CleanupAsync(wt, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch (Exception ex) { state = $"kept: cleanup failed ({ex.GetType().Name})"; }
                 ServerLog.Log($"backlog: {item.Id}'s worktree {wt.Path}: {state}");

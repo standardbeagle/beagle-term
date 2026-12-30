@@ -49,18 +49,21 @@ internal sealed partial class BacklogService
     /// The branch an item's work starts from and ends on: its own, else its project's; once it has begun, what its worktree was made from, whatever
     /// the project says since. Null: the repository's default. Wherever main is named of an item, this branch takes its place.
     /// </summary>
-    public string? BaseBranchOf(BacklogItem item) =>
-        item.IsWaiting || item is { State: BacklogStates.Starting, Worktree: null } ? item.BaseBranch ?? PlanSettings.BranchOf(RepositoryOf(item))
-        // Without a worktree it began in the project's checkout, on the default, or in the folder of a branch it settles.
-        : item.Worktree is { } made ? made.BaseBranch : item.BaseBranch;
+    public string? BaseBranchOf(BacklogItem item)
+    {
+        var named = item.IsWaiting || item is { State: BacklogStates.Starting, Worktree: null } ? item.BaseBranch ?? PlanSettings.BranchOf(RepositoryOf(item))
+            // Without a worktree it began in the project's checkout, on the default, or in the folder of a branch it settles.
+            : item.Worktree is { } made ? made.BaseBranch : item.BaseBranch;
+        return named is "" ? null : named;
+    }
 
     /// <summary>The branches other than the default that work of a project ends on, as long as the project or one of its items says so.</summary>
     public BaseBranches BaseBranchesIn(string project)
     {
         var items = _store.List().Where(i => i.Project == project).ToList();
         string[] all = [.. items.SelectMany(i => (i.KeptWorktrees ?? []).Select(k => k.Worktree.BaseBranch).Append(i.Worktree?.BaseBranch).Append(i.BaseBranch).Append(BaseBranchOf(i)))
-            .Append(PlanSettings.BranchOf(project)).OfType<string>().Distinct(StringComparer.Ordinal)];
-        return all.Length == 0 ? BaseBranches.None : new(all, branch => OwnerOf(branch, items, all) is { } owner ? BaseOf(owner, branch) is { } its ? [its] : [] : all);
+            .Append(PlanSettings.BranchOf(project)).OfType<string>().Where(b => b.Length > 0).Distinct(StringComparer.Ordinal)];
+        return all.Length == 0 ? BaseBranches.None : new(all, branch => OwnerOf(branch, items, all) is { } owner ? BaseOf(owner, branch) is { } its ? [its] : [] : null);
     }
 
     /// <summary>
@@ -76,11 +79,13 @@ internal sealed partial class BacklogService
 
     /// <summary>What a branch of an item ends on: one of an earlier start on what that start was made from.</summary>
     private string? BaseOf(BacklogItem owner, string branch) =>
-        owner.KeptWorktrees?.FirstOrDefault(k => k.Worktree.Branch == branch) is { } kept ? kept.Worktree.BaseBranch : BaseBranchOf(owner);
+        // In line again it keeps the last one until its next start.
+        owner.Worktree is { } last && last.Branch == branch ? last.BaseBranch
+        : owner.KeptWorktrees?.FirstOrDefault(k => k.Worktree.Branch == branch) is { } kept ? kept.Worktree.BaseBranch : BaseBranchOf(owner);
 
-    /// <summary>The base branch of the item whose work a branch is; null: there is none, or nobody knows whose it is.</summary>
+    /// <summary>The base branch of the item whose work a branch is, empty for the default; null: nobody knows whose it is.</summary>
     private string? OwnersBase(string project, string branch) =>
-        _store.List().Where(i => i.Project == project).ToList() is var items && OwnerOf(branch, items, []) is { } owner ? BaseOf(owner, branch) : null;
+        _store.List().Where(i => i.Project == project).ToList() is var items && OwnerOf(branch, items, []) is { } owner ? BaseOf(owner, branch) ?? "" : null;
 
     /// <summary>What changed for a plan: all of it, when the plan is for another branch than the item's work starts from now.</summary>
     private IReadOnlyList<string> ChangedFor(BacklogItem item, WorkPlan plan, IReadOnlyList<string> changed) =>

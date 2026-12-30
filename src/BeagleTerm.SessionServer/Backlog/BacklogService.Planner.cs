@@ -158,7 +158,8 @@ internal sealed partial class BacklogService
     }
 
     /// <summary>Where the work of an item with a base branch begins and ends; its agent would go by the repository's default.</summary>
-    private string BaseBranchNote(BacklogItem item) => BaseBranchOf(item) is not { } branch ? ""
+    /// <param name="baseBranch">As it was when the item was taken: the project can say another since.</param>
+    private static string BaseBranchNote(BacklogItem item, string? baseBranch) => baseBranch is not { } branch ? ""
         : item.Settles is { } one ? $"\n\nThe work on {one.Branch} ends on the branch {branch}, not on the repository's default branch: open its pull request into {branch}, or merge it there. Where this text says main, that is {branch}."
         : item.IsBranchSettler ? $"\n\nWork of this project ends on the branch {branch}, not on the repository's default branch. Where this text says main, that is {branch}."
         : $"\n\nThis work starts from the branch {branch} and ends on it, not on the repository's default branch: open its pull request into {branch}, or merge it there. Where this text says main, that is {branch}.";
@@ -167,8 +168,8 @@ internal sealed partial class BacklogService
     private string OtherBasesNote(BacklogItem item)
     {
         if (!item.SettlesBranches || Branches?.Last(item.Project) is not { } seen) return "";
-        var other = seen.Leftovers.Select(b => (b.Facts.Name, Base: OwnersBase(item.Project, BranchLedger.NameThere(b.Facts)))).Where(b => b.Base is not null && b.Base != BaseBranchOf(item))
-            .Select(b => $"{b.Name} into {b.Base}").Take(20).ToList();
+        var other = seen.Leftovers.Select(b => (b.Facts.Name, Base: OwnersBase(item.Project, BranchLedger.NameThere(b.Facts)))).Where(b => b.Base is not null && b.Base != (BaseBranchOf(item) ?? ""))
+            .Select(b => $"{b.Name} into {(b.Base is "" ? "the repository's default branch" : b.Base)}").Take(20).ToList();
         return other.Count == 0 ? "" : $"\n\nNot all of them end on the same branch. Merge {string.Join(", ", other)}.";
     }
 

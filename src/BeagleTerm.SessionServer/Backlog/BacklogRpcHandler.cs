@@ -217,7 +217,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             answers = i.UserAnswers?.Select(a => new { postId = a.PostId, text = a.Text, at = a.At }).ToArray(),
             cwd = i.Cwd,
             // Said of the item itself. Where it says none, its project's holds (backlog.planSettings).
-            baseBranch = i.BaseBranch,
+            baseBranch = NotEmpty(i.BaseBranch),
             priority = i.Priority,
             rank = i.Rank,
             estimate = i.Estimate is { } e ? new { cores = e.Cores, memMb = e.MemMb } : null,

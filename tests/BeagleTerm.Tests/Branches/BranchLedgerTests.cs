@@ -116,12 +116,28 @@ public sealed class BranchLedgerTests : IDisposable
         {
             FoldersOf = _ => [Checkout, Topic],
             WorkersOf = (_, _) => new([], false, null),
-            BasesOf = project => named && project == Project ? new(["develop"], _ => ["develop"]) : BaseBranches.None,
+            BasesOf = project => named && project == Project ? new(["develop"], _ => null) : BaseBranches.None,
         };
         var (left, _) = await ledger.LeftAsync(Project, Checkout, _ => true, CancellationToken.None);
         Assert.Equal(named ? [] : ["develop", "topic"], left.Select(f => f.Name).Order());
         Assert.Equal(named ? 1 : 0, await ledger.TidyAsync(Project, _ => true, CancellationToken.None));
         Assert.Equal(named ? "develop main | develop main" : "develop main topic | develop main topic", await Branches());
+    }
+
+    [Fact]
+    public async Task A_base_branch_that_can_not_be_read_leaves_only_its_own_branches_untold()
+    {
+        await NewRepos();
+        await Git(Checkout, "branch", "-q", "other", "topic");
+        await Git(Checkout, "remote", "set-url", "origin", Path.Combine(_temp.Path, "out-of-reach"));
+        var ledger = new BranchLedger(new BacklogMain(_time), _drops, _time)
+        {
+            FoldersOf = _ => [Checkout], WorkersOf = (_, _) => new([], false, null), BasesOf = _ => new(["release/2"], b => b == "topic" ? ["release/2"] : []),
+        };
+        var read = await ledger.LookAsync(Project, CancellationToken.None);
+        Assert.NotNull(read.Problem);
+        Assert.Null(read.Branches.Single(b => b.Facts.Name == "topic").Facts.Commits);
+        Assert.True(read.Branches.Single(b => b.Facts.Name == "other").Facts.Commits > 0);
     }
 
     [Fact]
@@ -135,7 +151,7 @@ public sealed class BranchLedgerTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(develop, "note.txt"), "x");
         var ledger = new BranchLedger(new BacklogMain(_time), _drops, _time)
         {
-            FoldersOf = _ => [Checkout], WorkersOf = (_, _) => new([], false, null), BasesOf = _ => new(["develop"], _ => ["develop"]),
+            FoldersOf = _ => [Checkout], WorkersOf = (_, _) => new([], false, null), BasesOf = _ => new(["develop"], _ => null),
         };
         Assert.Equal(BranchLedger.DropOutcome.IsBase, (await ledger.DropAsync(Project, "develop", await Git(develop, "rev-parse", "HEAD"), "x", "the user", null, CancellationToken.None)).Outcome);
 

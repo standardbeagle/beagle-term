@@ -176,7 +176,7 @@ internal sealed partial class BacklogRpcHandler
                 request.GetParam("files") is { ValueKind: JsonValueKind.True }, request.GetParam("baseBranch") is { ValueKind: JsonValueKind.True }) : Service.EndMove(id, move);
         if (outcome == BacklogService.Outcome.Changed) await RefuseAsync(client, request, "Somebody chose a host for it or holds it back", "changed", ct);
         else if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
-        // For a move: how it was held before, and the branch its work starts from here: the other host may say another for the project.
+        // For a move: how it was held before, and the branch its work starts from here. With none said here, it goes by what the other host says of the project.
         else if (item!.Move is { } before) await client.ReplyAsync(request, new { item = Wire(item), wasHeld = before.HeldAt is not null, heldByUser = before.HeldByUser, baseBranch = Service.BaseBranchOf(item) }, ct);
         else await client.ReplyAsync(request, new { item = Wire(item) }, ct);
     }

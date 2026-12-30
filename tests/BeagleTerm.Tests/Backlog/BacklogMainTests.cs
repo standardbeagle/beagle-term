@@ -287,10 +287,10 @@ public sealed class BacklogMainTests : IDisposable
         AddTo(s, "release/2");
         var bases = s.BaseBranchesIn("app");
         Assert.Equal(["develop"], bases.For(branch));
-        Assert.Equal(new[] { branch, "develop", "release/2" }.Order(), bases.For("somebodys").Order());
+        Assert.Null(bases.For("somebodys"));
 
         await Save(folders[id], "src/one/b.cs", "2");
-        await Git(folders[id], "push", "-q", "origin", "HEAD:release/2", "HEAD:refs/heads/" + branch);
+        await Git(folders[id], "push", "-q", "origin", "HEAD:release/2", "HEAD:main", "HEAD:refs/heads/" + branch);
         var ledger = new BranchLedger(_main, new BranchDrops(Path.Combine(_temp.Path, "drops"), _time), _time)
         {
             FoldersOf = _ => [Checkout], WorkersOf = (_, _) => new([], false, null), BasesOf = s.BaseBranchesIn,
@@ -306,6 +306,29 @@ public sealed class BacklogMainTests : IDisposable
         await Git(folders[id], "push", "-q", "origin", "HEAD:develop");
         _time.Advance(BacklogMain.FetchEvery);
         Assert.Empty((await ledger.LeftAsync("app", Checkout, b => b == branch, CancellationToken.None)).Left);
+    }
+
+    [Fact]
+    public async Task A_settler_goes_by_the_default_when_the_work_began_there_or_its_branch_is_gone()
+    {
+        await CodeOnAnotherBranch();
+        var folders = new Dictionary<string, string>();
+        var s = OnBranches(folders, plansFirst: false);
+        BranchWork Left(string branch, string tip) => new(new BranchFacts(branch, tip, true, null, null, 1, 0, _time.GetUtcNow().UtcDateTime, "x"), null, false, null, BranchStanding.Leftover);
+        var id = AddTo(s, null);
+        await s.TickAsync(CancellationToken.None);
+        s.SetPlanSettings(null, "app", baseBranch: "develop");
+        var (_, settler) = s.SettleBranch("app", "app", Left("bl/" + id[3..], "t1"), byUser: true);
+        Assert.Null(s.BaseBranchOf(settler!));
+        // Nobody knows whose it is: as the project says.
+        var (_, other) = s.SettleBranch("app", "app", Left("somebodys", "t2"), byUser: true);
+        Assert.Equal("develop", s.BaseBranchOf(other!));
+
+        await Git(Remote, "branch", "-D", "develop");
+        _time.Advance(BacklogMain.FetchEvery);
+        for (var i = 0; i < 4 && !folders.ContainsKey(other!.Id); i++) await s.TickAsync(CancellationToken.None);
+        Assert.Contains(other!.Id, folders);
+        Assert.Null(s.BaseBranchOf(s.Store.Get(other.Id)!));
     }
 
     [Fact]

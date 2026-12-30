@@ -150,8 +150,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
             // On no branch, git writes down the whole commit.
             var detached = on is { Length: 40 or 64 } && on.All(char.IsAsciiHexDigitLower);
             if (on is not null && !detached) names.Add(on);
-            if (await main.HasLandedAsync(folder, tip, ct).ConfigureAwait(false)
-                || baseBranch is not null && await main.HasLandedAsync(folder, tip, ct, baseBranch).ConfigureAwait(false)) continue;
+            if (await main.HasLandedAsync(folder, tip, ct, baseBranch).ConfigureAwait(false)) continue;
             if (await BranchReader.HoldersOfAsync(folder, tip, ct).ConfigureAwait(false) is not { } holders) return (names, null, true, "git can't tell which branch has a commit");
             names.UnionWith(holders);
             // One that a branch had and has no more was amended, rebased or taken back there.

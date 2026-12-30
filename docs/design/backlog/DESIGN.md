@@ -879,7 +879,7 @@ Decided by the user on 2026-12-27: every branch of a project ends as merged, or 
   title count as merged (`BacklogMain.HasLandedAsync`). Where GitHub answers, a branch has its pull request too; without it, a
   branch is on main or not. What could not be read is said (`untold`), never taken for merged.
 - **A base branch is no leftover** (`BranchLedger.BasesOf`), and can't be dropped, while the project or an item the backlog still knows names it. An item's
-  branch is merged once it is on that item's base branch or on main; one that is no item's, once it is on any of them. One that is gone from the remote holds nothing.
+  branch is merged once it is on that item's base branch; one that is no item's, once it is on main or any of them. One that is gone from the remote holds nothing.
 - **Pictures are no work**: a branch that shares no commit with main, has nothing uncommitted, and whose commits touch only pictures and
   videos (those a pull request shows) can never be merged. It is not listed and holds nothing up, whatever its name. One with any other file is a branch like any other.
 - **Left over**: work that is not on main, that no agent is at, and that nobody has touched for `leftover-after` hours
