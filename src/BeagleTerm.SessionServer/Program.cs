@@ -422,6 +422,8 @@ static async Task<int> RunDaemonAsync(string[] args)
     // Leftover processes its terminals' agents leave behind (a Monitor's `tail -F` whose agent ended): noticed every
     // minute from the shared process table, the provable ones ended. Linux only. See Leftovers/LeftoverWatch.
     server.StartLeftoverWatch();
+    // And of the containers nobody uses (Linux only). See Containers/ContainerIdleStop.
+    server.StartContainerIdleStop();
     // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
@@ -697,6 +699,8 @@ static async Task<int> RunLocalAsync(string[] args)
     InstanceDirSweeper.ScheduleAfterStartup();
     // And of the leftover processes its terminals' agents leave (Linux only). See Leftovers/LeftoverWatch.
     server.StartLeftoverWatch();
+    // And of the containers nobody uses (Linux only). See Containers/ContainerIdleStop.
+    server.StartContainerIdleStop();
     // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
     // so one still running is taken back rather than started a second time.
     server.StartAddons();

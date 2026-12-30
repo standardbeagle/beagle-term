@@ -1,0 +1,141 @@
+// The host duty that stops a container nobody uses, and starts it when it is needed (docs/features/container-idle-stop.md; ContainerIdleStop,
+// ContainerRules, ContainerStopLog). One container, `db`, that a setting names and that the runtime starts by itself (restart policy `always`);
+// the mode is auto.
+//
+// Safety: it is stopped only when it is known that nothing uses it (`stopped-only-when-unused`), and whoever starts it, or a stop that was cut
+// off, it gets back what the stop took from it (`runs-as-it-was`). Three things would break that: counting what can't be read as unused,
+// forgetting a stop that was cut off, and starting it without its restart policy.
+//
+// Observed through the container (runs, its restart policy) and the record of the stop.
+//
+// Environment: what uses the container, a run on the host, somebody's own `docker start`, the end of the server in the middle of a stop, and
+// time through a test clock.
+//
+// Not modelled, in unit tests (ContainerIdleStopTests, ContainerRulesTests): report mode, the limit of a pass, a project of several containers,
+// a stop that fails, a container that was removed, a runtime or a record that can't be read, each kind of use.
+model "container-idle-stop"
+fixture "one-container-nobody-connects-to"
+
+actor "user" role="user"
+
+machine "Container" {
+    state "Idle" initial=#true observe="it runs, and nothing uses it"
+    state "Used" observe="it runs, and a connection is open or a run uses it"
+    state "Untold" observe="it runs, and its connections can't be read"
+    state "Stopped" observe="it is stopped, and the record says so"
+    state "CutOff" observe="it runs, and the record says that it was about to be stopped"
+    state "CutOffUsed" observe="as CutOff, and a connection is open"
+    state "CutOffUntold" observe="as CutOff, and its connections can't be read"
+
+    field "running" type="string" initial="yes" observe="the container runs: yes, or no"
+    field "use" type="string" initial="none" observe="what uses it: none, some, or unknown"
+    field "restart" type="string" initial="always" observe="its restart policy: always, or no"
+
+    instance "db"
+
+    action "idleTimePasses" environment=#true description="nobody uses it for long enough, with a pass every two minutes: the idle time, and before it as long again when it was started just now, since a start counts as use" {
+        move from="Idle" to="Stopped"
+        roles "user"
+        set "running" "'no'"
+        set "restart" "'no'"
+        clock by="PT66M"
+    }
+    action "timePassesInUse" environment=#true description="more than the idle time goes by while it is used" {
+        move from="Used" to="Used"
+        roles "user"
+        clock by="PT34M"
+    }
+    action "timePassesUntold" environment=#true description="more than the idle time goes by while its connections can't be read" {
+        move from="Untold" to="Untold"
+        move from="CutOffUntold" to="CutOffUntold"
+        roles "user"
+        clock by="PT34M"
+    }
+    action "serverEndsInTheStop" environment=#true description="nobody uses it for long enough, and the server ends between the line it wrote and the stop; the next one has made no pass yet" {
+        move from="Idle" to="CutOff"
+        roles "user"
+        set "restart" "'no'"
+        clock by="PT66M"
+    }
+    action "nextPassFinishes" environment=#true description="the next server's passes find it still unused, and finish the stop" {
+        move from="CutOff" to="Stopped"
+        roles "user"
+        set "running" "'no'"
+        clock by="PT4M"
+    }
+    action "nextPassTakesBack" environment=#true description="the next server's pass finds it used, and takes the stop back" {
+        move from="CutOffUsed" to="Used"
+        roles "user"
+        set "restart" "'always'"
+        clock by="PT4M"
+    }
+    action "connects" environment=#true description="something connects to it" {
+        move from="Idle" to="Used"
+        move from="CutOff" to="CutOffUsed"
+        roles "user"
+        set "use" "'some'"
+    }
+    action "useEnds" environment=#true description="the last connection closes, and the run ends" {
+        move from="Used" to="Idle"
+        move from="CutOffUsed" to="CutOff"
+        roles "user"
+        set "use" "'none'"
+    }
+    action "cannotBeRead" environment=#true description="its connections can't be read any more" {
+        move from="Idle" to="Untold"
+        move from="CutOff" to="CutOffUntold"
+        roles "user"
+        set "use" "'unknown'"
+    }
+    action "canBeReadAgain" environment=#true description="its connections can be read again, and there are none" {
+        move from="Untold" to="Idle"
+        move from="CutOffUntold" to="CutOff"
+        roles "user"
+        set "use" "'none'"
+    }
+    action "runNeedsIt" environment=#true description="a run starts that says it uses it, and a pass is made" {
+        move from="Stopped" to="Used"
+        move from="CutOff" to="Used"
+        roles "user"
+        set "running" "'yes'"
+        set "restart" "'always'"
+        set "use" "'some'"
+        clock by="PT2M"
+    }
+    action "somebodyStartsIt" environment=#true description="somebody starts it with docker, and a pass is made" {
+        move from="Stopped" to="Idle"
+        roles "user"
+        set "running" "'yes'"
+        set "restart" "'always'"
+        clock by="PT2M"
+    }
+    action "start" description="the user, or an agent, asks the server to start it again" {
+        move from="Stopped" to="Idle"
+        move from="CutOff" to="Idle"
+        move from="CutOffUsed" to="Used"
+        move from="CutOffUntold" to="Untold"
+        roles "user"
+        set "running" "'yes'"
+        set "restart" "'always'"
+        refusal "not-found" from="Idle,Used,Untold" reason="state"
+    }
+
+    invariant "stopped-only-when-unused" "running == 'no' => use == 'none'"
+    invariant "runs-as-it-was" "(self is Idle or self is Used or self is Untold) => restart == 'always'"
+    invariant "stopped-means-stopped" "self is Stopped => running == 'no'"
+}
+
+variant "unprotected" expect="stopped-only-when-unused" description="what can't be read counts as unused" {
+    change "Container.timePassesUntold" "move" from="Untold" to="Stopped"
+    add "Container.timePassesUntold" {
+        set "running" "'no'"
+    }
+}
+
+variant "forgets" expect="runs-as-it-was" description="a stop that was cut off is not taken up again" {
+    remove "Container.nextPassTakesBack" "set"
+}
+
+variant "half-started" expect="runs-as-it-was" description="it is started without its restart policy" {
+    remove "Container.somebodyStartsIt" "set" "restart"
+}
