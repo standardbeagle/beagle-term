@@ -40,7 +40,8 @@ files a day on a Windows box.
 
 **State models are the tests and the state documentation.** A lifecycle (a lease, a message, an answer, a hand-over) gets
 a statewalk model in `tests/Statewalk/models`, driven against the daemon's own handlers (`fleet-run -- testwalk --tier
-models`; `tests/Statewalk/README.md`), and its page in `docs/states/` is generated from it with `tman state-docs`. Never
+models`; `tests/Statewalk/README.md`), and its page in `docs/states/` is generated from it with `tman state-docs`. An application
+model that nothing drives fails that tier: `known-undriven` in `testwalk.kdl` lists the old ones and takes no new line. `kind="concept"` is only for a design with no code yet. Never
 edit a page or describe the same states by hand elsewhere: link the page. `StateDocsTests` (gate) fails when they differ.
 
 **A hang is a named failure, never a silent run.** The full suite used to hang intermittently until
