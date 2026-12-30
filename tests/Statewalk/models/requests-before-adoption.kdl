@@ -8,8 +8,9 @@
 //
 // Safety: `no-answer-without-the-terminals`, and none waits once it is decided who serves (`nobody-waits-for-ever`). Without the
 // protection (variant `unprotected`) statewalk check finds: askEarly.
-// Checked only: LiveUpgradeRequestTests asks a successor that is bound and has nothing yet, in a real hand-over. Not in the model: the
-// time between a failed take-over and the end of its connections, and a program's question, which has a socket of its own.
+// Driven over real session servers in one process, with a real hand-over that stops where the successor is bound
+// (RequestsBeforeAdoptionDriver). `askEarly` and `ask` are one request, and where the successor is decides its end. Not in the model:
+// the time between a failed take-over and the end of its connections, and a program's question, which has a socket of its own.
 model "requests-before-adoption"
 fixture "a-successor-that-is-bound"
 
@@ -43,16 +44,16 @@ machine "Request" {
     instance "list"
     instance "start"
 
-    action "askEarly" description="operation.list, or a start that looks for a running copy first" {
+    action "askEarly" environment=#true description="operation.list, or a start that looks for a running copy first" {
         move from="Unsent" to="Waiting"
         roles "client"
         requires "s is Bound" bound=#true
     }
-    action "leave" description="the client goes away with no answer" {
+    action "leave" environment=#true description="the client goes away with no answer" {
         move from="Waiting" to="Dropped"
         roles "client"
     }
-    action "ask" description="the same once it serves" {
+    action "ask" environment=#true description="the same once it serves" {
         move from="Unsent" to="Answered"
         roles "client"
         requires "s is Serving" bound=#true

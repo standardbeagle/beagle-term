@@ -21,7 +21,7 @@ namespace BeagleTerm.SessionServer.LiveUpgrade;
 /// What acts on a terminal (<see cref="IsOfTerminals"/>) is served here all the while, for the terminals are ours until the
 /// successor has them. <see cref="LetGoAsync"/> ends that before this daemon forgets them: those under way are finished, and the
 /// ones that arrive wait for <see cref="PassOn"/>. A key typed then was refused as if its terminal had ended
-/// (tests/Statewalk/models/checked/terminal-let-go.kdl).
+/// (tests/Statewalk/models/terminal-let-go.kdl).
 /// </para>
 /// <para>
 /// A numbered key is the exception: which numbers were taken is described with the terminal, so from <see cref="DescribingAsync"/>

@@ -99,12 +99,18 @@ internal sealed class FleetRunHistoryFile(string path, Func<string, long?>? free
                 }
                 using (var fs = new FileStream(TempPath, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
+#if STATEWALK_SEAMS
+                    StatewalkSeams.At("fleet.file.stage-open");
+#endif
                     fs.Write(bytes);
                     fs.Flush(flushToDisk: true);
                 }
                 // Verify before the swap: what was staged must read back as the same history.
                 var staged = JsonSerializer.Deserialize<Doc>(File.ReadAllText(TempPath), Json);
                 if (staged?.Hours?.Count != list.Count) throw new IOException("the staged run history did not read back");
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("fleet.file.staged");
+#endif
                 SharedFile.Replace(TempPath, path);
                 return true;
             }

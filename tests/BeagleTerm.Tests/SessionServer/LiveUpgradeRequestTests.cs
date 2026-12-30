@@ -137,7 +137,7 @@ public sealed class LiveUpgradeRequestTests
 
     /// <summary>
     /// The successor is bound and has not taken the terminals over yet. A client that is new there was told that nothing runs, and
-    /// started a second copy of what does (tests/Statewalk/models/checked/requests-before-adoption.kdl).
+    /// started a second copy of what does (tests/Statewalk/models/requests-before-adoption.kdl).
     /// </summary>
     [SkippableFact]
     public async Task ARequestToTheSuccessor_BeforeItHasTheTerminals_IsAnsweredWithThem()
@@ -192,7 +192,7 @@ public sealed class LiveUpgradeRequestTests
 
     /// <summary>
     /// The successor has the terminals and the old daemon has not stopped yet, so the window's connection still leads there: what the
-    /// user types reaches the program, and no list says that the terminal has ended (tests/Statewalk/models/checked/terminal-let-go.kdl).
+    /// user types reaches the program, and no list says that the terminal has ended (tests/Statewalk/models/terminal-let-go.kdl).
     /// </summary>
     [SkippableFact]
     public async Task WhatIsTypedOnAnOldConnection_OnceTheSuccessorServes_ReachesTheTerminal()
@@ -221,7 +221,7 @@ public sealed class LiveUpgradeRequestTests
             using (var bound = new CancellationTokenSource(TestTimeouts.Hang))
                 while (!File.Exists(file) || !(await File.ReadAllTextAsync(file, bound.Token)).Contains("typed")) await Task.Delay(5, bound.Token);
             // An agent is refused as before the upgrade, on its old connection and on a new one: no window is attached yet, and it is still the user's
-            // (tests/Statewalk/models/checked/hold-through-upgrade.kdl).
+            // (tests/Statewalk/models/hold-through-upgrade.kdl).
             foreach (var daemon in new[] { donor, successor })
             {
                 await using var agent = await DaemonWireClient.ConnectAsync(daemon);
@@ -254,7 +254,7 @@ public sealed class LiveUpgradeRequestTests
 
     /// <summary>
     /// A request to type that the old daemon has not finished when the successor serves (a stand-in, held at the gate): its
-    /// terminal is still known, and nothing is passed on before it is done (tests/Statewalk/models/checked/terminal-let-go.kdl).
+    /// terminal is still known, and nothing is passed on before it is done (tests/Statewalk/models/terminal-let-go.kdl).
     /// </summary>
     [SkippableFact]
     public async Task AKeyStillBeingWritten_WhenTheSuccessorServes_FindsItsTerminal()
@@ -391,7 +391,7 @@ public sealed class LiveUpgradeRequestTests
     /// <summary>
     /// The backlog starts work nobody asks for at that moment, so no request gate holds it. An item running before the
     /// hand-over stays running, and one queued during it is started once, by the daemon that serves afterwards
-    /// (tests/Statewalk/models/checked/backlog-handover.kdl).
+    /// (tests/Statewalk/models/backlog-handover.kdl).
     /// </summary>
     [SkippableTheory]
     [InlineData(null)]
@@ -483,7 +483,7 @@ public sealed class LiveUpgradeRequestTests
     /// <summary>
     /// A program that cannot move, and a disk that takes no record of it: the upgrade is refused, everything runs on in the old daemon,
     /// and the next try, with the disk in order, ends the program on record
-    /// (tests/Statewalk/models/checked/upgrade-needs-its-record.kdl).
+    /// (tests/Statewalk/models/upgrade-needs-its-record.kdl).
     /// </summary>
     [SkippableFact]
     public async Task AnUpgradeThatCannotRecordWhatItEnds_IsRefused_AndWorksOnceItCan()

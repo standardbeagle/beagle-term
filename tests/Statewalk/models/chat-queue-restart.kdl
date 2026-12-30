@@ -1,5 +1,3 @@
-// Checked only: ChatQueueServiceTests drives the cases (AfterTheNextDaemon_*, AStoppedQueue_StaysStopped_WhenItsAgentComesBack).
-//
 // A chat's queue is read back by the next daemon, after a restart or a live upgrade, and that one may send its prompts without anybody
 // at the computer. It does so only for a queue that was running, in a chat that kept its conversation. A queue the user stopped waits
 // for Continue, and so does one where a prompt may have been sent already: the file it is read from can be behind.
@@ -9,6 +7,9 @@
 //
 // An agent that ends, by itself or because its server ends, stops nothing: that is not written down, and the queue goes on when the chat
 // is back. A prompt that was being handed over when the server ended is in the file as such, and may have arrived.
+//
+// A prompt on its way to the agent has the chat to itself: a Stop, or an agent that ends, counts once the agent has it.
+// Queue, Record and Mark say what was so when the server ended; the next one writes the file for itself.
 //
 // Left out: a save that works again, which writes the state and takes the mark away (chat-queue-save); a disk on which nothing at all can
 // be written, where the old file is believed; and the reasons other than Stop, which take the same way.
@@ -33,27 +34,37 @@ machine "Server" {
     action "end" environment=#true description="the server is stopped, crashes, or hands over to a newer one" {
         move from="Serving" to="Down"
     }
-    action "read-running" description="the next server reads the queue, and the chat has its conversation again" {
+    action "read-running" environment=#true description="the next server reads the queue, and the chat has its conversation again" {
         move from="Down" to="GoesOn"
         roles "server"
         requires "record is SaysRunning" bound=#true
         requires "mark is None" bound=#true
         requires "not (prompt is Sending)" bound=#true
     }
-    action "read-stopped" description="the same, and the file says that the queue was stopped" {
+    action "read-stopped" environment=#true description="the same, and the file says that the queue was stopped" {
         move from="Down" to="Waits"
         roles "server"
         requires "record is SaysStopped" bound=#true
     }
-    action "read-cannot-tell" description="the same, and the file is marked as behind, doesn't say, or has a prompt that was being handed over" {
+    action "read-behind" environment=#true description="the same, and the file is marked as behind" {
         move from="Down" to="Waits"
         roles "server"
-        requires "mark is Behind or record is SaysNothing or prompt is Sending" bound=#true
+        requires "mark is Behind and not (record is SaysStopped)" bound=#true
+    }
+    action "read-half-sent" environment=#true description="the same, and the file has a prompt that was being handed over" {
+        move from="Down" to="Waits"
+        roles "server"
+        requires "prompt is Sending" bound=#true
+    }
+    action "read-unsaid" environment=#true description="the same, and the file does not say whether the queue was running" {
+        move from="Down" to="Waits"
+        roles "server"
+        requires "record is SaysNothing and mark is None and not (prompt is Sending)" bound=#true
     }
     action "read-fresh" environment=#true description="the agent starts a fresh conversation" {
         move from="Down" to="Fresh"
     }
-    action "continue" description="the user looks at the prompts and presses Continue" {
+    action "continue" environment=#true description="the user looks at the prompts and presses Continue" {
         move from="Waits" to="Continued"
         move from="Fresh" to="Continued"
         roles "user"
@@ -69,33 +80,38 @@ machine "Queue" {
     action "agent-ends" environment=#true description="the agent ends, also in the middle of a turn or because the server is about to" {
         move from="Running" to="Resting"
         requires "server is Serving" bound=#true
+        requires "not (prompt is Sending)" bound=#true
     }
-    action "agent-back" description="the chat's agent runs again and knows the conversation" {
+    action "agent-back" environment=#true description="the chat's agent runs again and knows the conversation" {
         move from="Resting" to="Running"
         roles "server"
         requires "server is Serving" bound=#true
+        requires "not (prompt is Sending)" bound=#true
     }
-    action "stop" description="the user presses Stop, and that is saved" {
+    action "stop" environment=#true description="the user presses Stop, and that is saved" {
         move from="Running" to="Stopped"
         move from="Resting" to="Stopped"
         roles "user"
         requires "server is Serving" bound=#true
+        requires "not (prompt is Sending)" bound=#true
         requires "record is SaysRunning" bound=#true
         requires "mark is None" bound=#true
         effect instance="record" from="SaysRunning" to="SaysStopped"
     }
-    action "stop-not-saved" description="the user presses Stop, and the file cannot be written" {
+    action "stop-not-saved" environment=#true description="the user presses Stop, and the file cannot be written" {
         move from="Running" to="Stopped"
         move from="Resting" to="Stopped"
         roles "user"
         requires "server is Serving" bound=#true
+        requires "not (prompt is Sending)" bound=#true
         requires "mark is Behind" bound=#true
     }
-    action "stop-older-server" description="the user presses Stop in a server that does not record it" {
+    action "stop-older-server" environment=#true description="the user presses Stop in a server that does not record it" {
         move from="Running" to="Stopped"
         move from="Resting" to="Stopped"
         roles "user"
         requires "server is Serving" bound=#true
+        requires "not (prompt is Sending)" bound=#true
         requires "record is SaysNothing" bound=#true
     }
 }
@@ -109,6 +125,7 @@ machine "Record" {
     action "older-server" environment=#true description="the server is from before the state was written" {
         move from="SaysRunning" to="SaysNothing"
         requires "server is Serving" bound=#true
+        requires "not (prompt is Sending)" bound=#true
         requires "mark is None" bound=#true
         requires "queue is Running" bound=#true
     }
@@ -122,6 +139,7 @@ machine "Mark" {
     action "save-fails" environment=#true description="the queue's file cannot be written" {
         move from="None" to="Behind"
         requires "server is Serving" bound=#true
+        requires "not (prompt is Sending)" bound=#true
     }
 }
 
@@ -133,25 +151,32 @@ machine "Prompt" {
     state "SentTwice" terminal=#true observe="the agent got the prompt again, and nobody asked for that"
     instance "prompt"
 
-    action "send" description="its turn comes" {
+    action "send" environment=#true description="its turn comes" {
         move from="Waiting" to="Sending"
         roles "server"
         requires "server is Serving" bound=#true
         requires "queue is Running" bound=#true
         requires "mark is None" bound=#true
     }
-    action "taken" description="the agent has it, and the file no longer lists it" {
+    action "taken" environment=#true description="the agent has it, and the file no longer lists it" {
         move from="Sending" to="Sent"
         roles "server"
         requires "server is Serving" bound=#true
     }
-    action "send-anyway" description="the user sends it although that cannot be saved" {
+    action "taken-not-saved" environment=#true description="the agent has it, and the file cannot be written any more" {
+        move from="Sending" to="SentAndListed"
+        roles "server"
+        requires "server is Serving" bound=#true
+        effect instance="mark" from="None" to="Behind"
+    }
+    action "send-anyway" environment=#true description="the user sends it although that cannot be saved" {
         move from="Waiting" to="SentAndListed"
         roles "user"
         requires "server is Serving" bound=#true
         requires "mark is Behind" bound=#true
+        requires "not (queue is Resting)" bound=#true
     }
-    action "send-by-itself" description="the next server sends what the file lists" {
+    action "send-by-itself" environment=#true description="the next server sends what the file lists" {
         move from="Waiting" to="Sent"
         move from="SentAndListed" to="SentTwice"
         move from="Sending" to="SentTwice"
@@ -165,9 +190,10 @@ invariant "a-queue-nobody-stopped-goes-on" "server is Waits => (queue is Stopped
 invariant "nothing-is-sent-twice-by-itself" "not (prompt is SentTwice)"
 
 variant "unprotected" expect="a-stopped-queue-waits nothing-is-sent-twice-by-itself" description="the next server goes on whatever the file says" {
-    remove "Server.read-running" "requires" from="record is SaysRunning"
-    remove "Server.read-running" "requires" from="mark is None"
-    remove "Server.read-running" "requires" from="not (prompt is Sending)"
+    change "Server.read-stopped" "move" from="Down" to="GoesOn"
+    change "Server.read-behind" "move" from="Down" to="GoesOn"
+    change "Server.read-half-sent" "move" from="Down" to="GoesOn"
+    change "Server.read-unsaid" "move" from="Down" to="GoesOn"
 }
 
 variant "agent-ends" expect="a-queue-nobody-stopped-goes-on" description="an agent that ends is written down as a stop" {
@@ -178,13 +204,13 @@ variant "agent-ends" expect="a-queue-nobody-stopped-goes-on" description="an age
 }
 
 variant "half-sent" expect="nothing-is-sent-twice-by-itself" description="a prompt that was being handed over is not looked for" {
-    remove "Server.read-running" "requires" from="not (prompt is Sending)"
+    change "Server.read-half-sent" "move" from="Down" to="GoesOn"
 }
 
 variant "no-mark" expect="a-stopped-queue-waits nothing-is-sent-twice-by-itself" description="a file that is behind is believed" {
-    remove "Server.read-running" "requires" from="mark is None"
+    change "Server.read-behind" "move" from="Down" to="GoesOn"
 }
 
 variant "no-record" expect="a-stopped-queue-waits" description="a file that does not say is taken for a running queue" {
-    change "Server.read-running" "requires" from="record is SaysRunning" to="not (record is SaysStopped)"
+    change "Server.read-unsaid" "move" from="Down" to="GoesOn"
 }

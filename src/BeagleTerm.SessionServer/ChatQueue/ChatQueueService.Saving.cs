@@ -114,6 +114,9 @@ internal sealed partial class ChatQueueService
                     st.OldQueueIds = st.OldQueueIds.Remove(id);
                     continue;
                 }
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("chat.queue.copied");
+#endif
                 await _store.DeleteAsync(id).ConfigureAwait(false);
                 st.OldQueueIds = st.OldQueueIds.Remove(id);
             }

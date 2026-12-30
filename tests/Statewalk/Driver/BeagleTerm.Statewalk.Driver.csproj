@@ -5,7 +5,7 @@
     and over-use incidents, the mailbox, and program status records. It hosts the daemon's own handlers
     in-process, each scenario on a fresh test clock and a temp directory, and speaks statewalk's driver protocol
     v1 (JSON lines on stdin/stdout) itself, so the repository needs no package from outside nuget.org. It
-    opens no socket but on 127.0.0.1 (the Mosh terminal's host) and never reaches a running daemon. See tests/Statewalk/README.md; testwalk.kdl's `models`
+    opens no socket but on 127.0.0.1 (the Mosh terminal's host) and those of its own session servers (Upgrade/), and never reaches a running daemon. See tests/Statewalk/README.md; testwalk.kdl's `models`
     tier builds and runs it.
   -->
   <PropertyGroup>
@@ -39,12 +39,14 @@
     <ProjectReference Include="..\..\..\src\BeagleTerm\BeagleTerm.csproj" />
   </ItemGroup>
 
-  <!-- The fake host and the jumping clock the unit tests run the same manager with (AwayHostTests). -->
+  <!-- What the unit tests use too: the fake host and the jumping clock (AwayHostTests), and a client on a session server's wire. -->
   <ItemGroup>
     <Compile Include="..\..\BeagleTerm.Tests\Helpers\FakeHostManager.cs" Link="Hosts\FakeHostManager.cs" />
     <Compile Include="..\..\BeagleTerm.Tests\Helpers\JumpingTimeProvider.cs" Link="Hosts\JumpingTimeProvider.cs" />
     <Compile Include="..\..\BeagleTerm.Tests\Helpers\ArmedTime.cs" Link="Secrets\ArmedTime.cs" />
     <Compile Include="..\..\BeagleTerm.Tests\Helpers\TestTimeouts.cs" Link="Secrets\TestTimeouts.cs" />
+    <Compile Include="..\..\BeagleTerm.Tests\Helpers\DaemonWireClient.cs" Link="Upgrade\DaemonWireClient.cs" />
+    <Compile Include="..\..\BeagleTerm.Tests\Integration\UdsTestClient.cs" Link="Upgrade\UdsTestClient.cs" />
     <Compile Include="..\..\BeagleTerm.Tests\Mosh\PretendMoshHost.cs" Link="Hosts\PretendMoshHost.cs" />
     <Compile Include="..\..\BeagleTerm.Tests\Mosh\LoopbackMoshHost.cs" Link="Hosts\LoopbackMoshHost.cs" />
   </ItemGroup>
