@@ -7,14 +7,6 @@
         "resolved": "2.7.0",
         "contentHash": "U+12df8UEWHgBi04YVf/Lgi2dy3SItlIYvHjjEVa/BngCQIzDCDRBk50DDByCfDvSbe5pRNFr3b7UrVK2kMcLw=="
       },
-      "Docker.DotNet": {
-        "type": "Transitive",
-        "resolved": "3.125.15",
-        "contentHash": "XN8FKxVv8Mjmwu104/Hl9lM61pLY675s70gzwSj8KR5pwblo8HfWLcCuinh9kYsqujBkMH4HVRCEcRuU6al4BQ==",
-        "dependencies": {
-          "Newtonsoft.Json": "13.0.1"
-        }
-      },
       "Humanizer.Core": {
         "type": "Transitive",
         "resolved": "2.14.1",
@@ -810,7 +802,6 @@
           "BeagleTerm.Capabilities": "[1.0.0, )",
           "BeagleTerm.Core": "[1.0.0, )",
           "BeagleTerm.Services": "[1.0.0, )",
-          "Docker.DotNet": "[3.*, )",
           "Photino.NET": "[4.*, )",
           "Porta.Pty": "[2.2.6, )",
           "Tmds.Ssh": "[0.90.2, )",

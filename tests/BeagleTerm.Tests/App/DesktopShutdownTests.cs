@@ -315,24 +315,6 @@ public class DesktopShutdownTests
     }
 
     [Fact]
-    public async Task Stop_WaitsForAnAttachedRawPtyExitInsteadOfDeclaringItUnsupported()
-    {
-        var manager = new FakeBridgeManager();
-        var exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var shutdown = new DesktopShutdown(manager, new TransportResolver(manager, manager), stopRawPty: id =>
-        {
-            Assert.Equal("raw-session", id);
-            return exited.Task;
-        });
-        var stop = shutdown.StopAsync(Desktop(Process("raw") with { Type = "pty" }),
-            [new("raw", "raw-session", null)]);
-        Assert.False(stop.IsCompleted);
-        exited.SetResult(true);
-        await stop;
-        Assert.Empty(manager.Bridge.SentRequests);
-    }
-
-    [Fact]
     public async Task Stop_UsesTheLiveManagerIdentityForAnAttachedManagedPty()
     {
         var manager = new FakeBridgeManager();
@@ -636,20 +618,6 @@ public class DesktopShutdownTests
         Assert.Equal("sm.stop", Assert.Single(local.Bridge.SentRequests).Method);
         Assert.Equal(new[] { "tab-local" }, outcome.Stopped);
         Assert.Equal(new[] { "tab-wsl" }, outcome.OnOwnerHost);
-    }
-
-    [Fact]
-    public async Task WithAnOwner_ThisWindowsRawPty_IsStillStoppedHere()
-    {
-        var manager = new FakeBridgeManager();
-        var outcome = await new DesktopShutdown(manager, new TransportResolver(manager, manager),
-                stopRawPty: _ => Task.FromResult(true))
-            .StopAsync(Desktop(Process("raw") with { Type = "pty" }), [new("raw", "raw-session", null)],
-                new DesktopWorkOwner(null));
-
-        Assert.Empty(manager.Bridge.SentRequests);
-        Assert.Equal(new[] { "raw" }, outcome.Stopped);
-        Assert.Empty(outcome.OnOwnerHost);
     }
 
     /// <summary>

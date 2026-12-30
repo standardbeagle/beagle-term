@@ -23,7 +23,7 @@ public static class LaunchUrl
         if (at <= 0 || at + 3 >= trimmed.Length) return null;
         var scheme = trimmed[..at];
         if (!Schemes.Contains(scheme, StringComparer.OrdinalIgnoreCase)) return null;
-        // The session connect refuses ssh:// (raw PTY only, no session server); the host form that
+        // The session connect refuses ssh:// (no session server); the host form that
         // has one is workspace://. Rewrite so the documented `--open ssh://user@host` opens a tab.
         return scheme.Equals("ssh", StringComparison.OrdinalIgnoreCase) ? "workspace" + trimmed[at..] : trimmed;
     }

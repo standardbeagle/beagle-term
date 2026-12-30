@@ -208,7 +208,7 @@ public sealed class BeagleTraceTests : IDisposable
 
     // ---- Emission-site smoke tests (iter-15 extension) ----
     // These tests capture the emission shape used by instrumented sites in
-    // SmHandler, ProcessHandler, PtySessionManager, and WorkspaceConnectionManager.
+    // SmHandler, ProcessHandler and WorkspaceConnectionManager.
     // They don't spin up infrastructure — they simulate the exact Emit call shape
     // each site uses, ensuring the JSONL schema stays stable for downstream tooling.
 
@@ -254,45 +254,6 @@ public sealed class BeagleTraceTests : IDisposable
         Assert.Equal("process_spawn", doc.RootElement.GetProperty("op").GetString());
         Assert.Equal("corr-9", doc.RootElement.GetProperty("correlationId").GetString());
         Assert.Equal(80, doc.RootElement.GetProperty("cols").GetInt32());
-    }
-
-    [Fact]
-    public void PtySessionManager_Create_EmitsPtyCategory()
-    {
-        BeagleTrace.EnvReaderForTests = () => "pty";
-        BeagleTrace.ResetForTests();
-
-        BeagleTrace.Emit(BeagleTrace.Category.Pty, "pty_create", new
-        {
-            sessionId = "pty-1",
-            name = "bash-1",
-            command = "/bin/bash",
-            sessionPid = 4242,
-        });
-
-        var content = File.ReadAllText(Directory.GetFiles(_tempDir.Path).Single()).TrimEnd('\n');
-        using var doc = JsonDocument.Parse(content);
-        Assert.Equal("pty", doc.RootElement.GetProperty("category").GetString());
-        Assert.Equal("pty_create", doc.RootElement.GetProperty("op").GetString());
-        Assert.Equal(4242, doc.RootElement.GetProperty("sessionPid").GetInt32());
-    }
-
-    [Fact]
-    public void PtySessionManager_Exit_EmitsPtyCategoryWithExitCode()
-    {
-        BeagleTrace.EnvReaderForTests = () => "pty";
-        BeagleTrace.ResetForTests();
-
-        BeagleTrace.Emit(BeagleTrace.Category.Pty, "pty_exit", new
-        {
-            sessionId = "pty-1",
-            exitCode = (int?)0,
-        });
-
-        var content = File.ReadAllText(Directory.GetFiles(_tempDir.Path).Single()).TrimEnd('\n');
-        using var doc = JsonDocument.Parse(content);
-        Assert.Equal("pty_exit", doc.RootElement.GetProperty("op").GetString());
-        Assert.Equal(0, doc.RootElement.GetProperty("exitCode").GetInt32());
     }
 
     [Fact]

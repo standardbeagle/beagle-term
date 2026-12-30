@@ -687,4 +687,24 @@ public class PtySessionIntegrationTests : IAsyncLifetime
             _bridge.NotificationReceived -= OnNotification;
         }
     }
+
+    /// <summary>
+    /// One connection carries the PowerShell channel and the terminals of its host: a command and a
+    /// terminal's output at the same time leave each other whole.
+    /// </summary>
+    [Fact]
+    public async Task ACommandAndATerminal_AtTheSameTime_BothArriveOnOneConnection()
+    {
+        using var context = await MultiSessionTestHelpers.ConnectAsync(
+            new TestSessionBridgeManager(_bridge), new WslTransportConfig { Distro = "same-connection" }, "same-connection");
+
+        var said = new List<string>();
+        var terminal = CreateSessionAndWaitForOutputAsync();
+        var command = context.ExecuteAsync("Write-Output 'beside-a-terminal'",
+            o => { lock (said) said.Add(o.Content); }, _ => { }, _ => { });
+        await Task.WhenAll(terminal, command).WaitAsync(TestTimeouts.Hang);
+
+        lock (said) Assert.Contains(said, o => o.Contains("beside-a-terminal"));
+        await _bridge.SendRequestAsync("session.close", new { (await terminal).sessionId });
+    }
 }

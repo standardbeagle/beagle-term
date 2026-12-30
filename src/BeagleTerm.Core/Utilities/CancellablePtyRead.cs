@@ -25,7 +25,7 @@ namespace BeagleTerm.Utilities;
 /// wrapper only bounds the await; the connection teardown reclaims the thread.
 /// </para>
 /// <para>
-/// With Porta.Pty's <c>UseAsyncIo</c> (<see cref="PtyAsyncIo"/>, what both local spawns ask for where the kernel
+/// With Porta.Pty's <c>UseAsyncIo</c> (<see cref="PtyAsyncIo"/>, what the daemon asks for where the kernel
 /// allows) the stream honours the token and dispose completes a parked read, so none of the above applies; the
 /// race remains for the blocking fallback and for the remote transports.
 /// </para>

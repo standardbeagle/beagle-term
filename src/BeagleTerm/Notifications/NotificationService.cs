@@ -7,74 +7,22 @@ using BeagleTerm.PowerShell.Types;
 namespace BeagleTerm.Notifications;
 
 /// <summary>
-/// Central notification service that subscribes to output events from managers,
-/// feeds lines into the watch rule engine, and emits notifications.
+/// What the window tells the user: finished and failed PowerShell jobs, and what the app itself has to say.
 /// </summary>
 public sealed class NotificationService : IDisposable
 {
-    private readonly WatchRuleEngine _watchRuleEngine;
     private readonly ConcurrentQueue<Notification> _recentNotifications = new();
     private const int MaxRecentNotifications = 100;
     private readonly EventSubscriptionTracker _tracker = new(msg => DiagnosticLog.Log(msg));
     private bool _disposed;
 
     /// <summary>
-    /// Fired when a new notification is produced (from watch rules or system events).
+    /// Fired when a new notification is produced.
     /// </summary>
     public event Action<Notification>? NotificationEmitted;
 
-    public WatchRuleEngine WatchRuleEngine => _watchRuleEngine;
-
-    public NotificationService(
-        Pty.PtySessionManager ptySessionManager,
-        BeagleJobManager jobManager)
+    public NotificationService(BeagleJobManager jobManager)
     {
-        _watchRuleEngine = new WatchRuleEngine();
-        BuiltInWatchRules.Register(_watchRuleEngine);
-
-        // Forward watch rule notifications
-        _tracker.Track(
-            () => _watchRuleEngine.NotificationProduced += OnNotificationProduced,
-            () => _watchRuleEngine.NotificationProduced -= OnNotificationProduced);
-
-        // Subscribe to PTY rich output (stripped ANSI text)
-        EventHandler<Pty.PtyRichOutputEventArgs> onRichOutputReceived = (_, e) =>
-        {
-            // Process each line individually
-            foreach (var line in e.Data.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-            {
-                _watchRuleEngine.ProcessLine(e.SessionId, NotificationSource.PtySession, null, line.Trim());
-            }
-        };
-        _tracker.Track(
-            () => ptySessionManager.RichOutputReceived += onRichOutputReceived,
-            () => ptySessionManager.RichOutputReceived -= onRichOutputReceived);
-
-        // PTY session exit notification
-        EventHandler<Pty.PtyExitEventArgs> onSessionExited = (_, e) =>
-        {
-            var severity = e.ExitCode == 0 ? NotificationSeverity.Info : NotificationSeverity.Warning;
-            var title = e.ExitCode == 0 ? "PTY Session Exited"
-                      : e.ExitCode == null ? "PTY Session Exited"
-                      : "PTY Session Failed";
-            var message = e.ExitCode.HasValue
-                ? $"PTY session exited with code {e.ExitCode.Value}"
-                : "PTY session exited (exit code unknown)";
-            EmitNotification(new Notification
-            {
-                Id = Guid.NewGuid().ToString("N")[..12],
-                SourceId = e.SessionId,
-                Source = NotificationSource.PtySession,
-                Severity = severity,
-                Title = title,
-                Message = message,
-                AutoDismissAfter = severity == NotificationSeverity.Info ? TimeSpan.FromSeconds(5) : null
-            });
-        };
-        _tracker.Track(
-            () => ptySessionManager.SessionExited += onSessionExited,
-            () => ptySessionManager.SessionExited -= onSessionExited);
-
         // Subscribe to PowerShell job state changes
         Action<BeagleJob> onJobStateChanged = job =>
         {
@@ -132,11 +80,6 @@ public sealed class NotificationService : IDisposable
     public void TellFirstPage(Notification notification, Action told) => _forFirstPage.Enqueue((notification, told));
 
     internal bool TryTakeForFirstPage(out (Notification What, Action Told) news) => _forFirstPage.TryDequeue(out news);
-
-    private void OnNotificationProduced(Notification notification)
-    {
-        EmitNotification(notification);
-    }
 
     private void EmitNotification(Notification notification)
     {

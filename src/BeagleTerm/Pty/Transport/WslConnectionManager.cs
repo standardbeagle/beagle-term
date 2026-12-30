@@ -2,7 +2,7 @@ namespace BeagleTerm.Pty.Transport;
 
 /// <summary>
 /// Singleton manager for WSL connections. One connection per distro name.
-/// Implements ISessionBridgeManager for use by WorkspacePtyTransport.
+/// Implements ISessionBridgeManager.
 ///
 /// The registries, connect-lock discipline, backoff schedule, attempt ceiling, and reconnect
 /// event ordering live in <see cref="RemoteConnectionManagerBase{TConn,TConfig}"/>. This

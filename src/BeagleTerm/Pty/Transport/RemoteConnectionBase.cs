@@ -965,10 +965,8 @@ public abstract class RemoteConnectionBase : ISessionBridge
 
     // Both guards return a FAULTED task rather than throwing synchronously. A fire-and-forget
     // caller (`_ = SendNotificationAsync(...)`) cannot catch a synchronous throw, and one such
-    // call sat in WorkspacePtyTransport.Dispose: after a bridge drop, Dispose threw at the
-    // detach notification and never reached the exit TCS, the pipe completion or the write
-    // stream — the session then looked alive forever. An awaiting caller sees the same
-    // exception either way.
+    // call in a Dispose once stopped the rest of its clean-up after a bridge drop. An awaiting
+    // caller sees the same exception either way.
 
     public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
         CancellationToken ct = default)

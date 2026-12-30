@@ -39,9 +39,8 @@ internal sealed class ServiceContainer : IDisposable
     {
         _sessionManager = sessionManager;
         _localBridgeManager = new LocalSessionBridgeManager { AttachOnly = localDaemonAttachOnly };
-        PtySessionManager = new PtySessionManager();
         AcpService = new Acp.AcpService(msg => DiagnosticLog.Log(msg));
-        NotificationService = new NotificationService(PtySessionManager, sessionManager.JobManager);
+        NotificationService = new NotificationService(sessionManager.JobManager);
         PluginService = new PluginService();
         PluginService.ScanPlugins();
         TerminalSocketClient.Log ??= msg => DiagnosticLog.Log(msg);
@@ -50,11 +49,6 @@ internal sealed class ServiceContainer : IDisposable
         SessionStore = sessionStore ?? OpenOwnStore();
         // Only a store this container created is a store it may dispose.
         _ownsSessionStore = sessionStore is null;
-        // The engine registers built-in rules with their shipped defaults; the user's persisted
-        // enable/disable overrides are applied on top, so a rule silenced last session stays
-        // silenced this one.
-        Handlers.WatchRuleHandler.ApplyPersistedRuleStates(
-            NotificationService.WatchRuleEngine, SessionStore);
         // The composition root's one list of transports. Everything else is handed the set.
         Bridges = new BridgeManagerSet(
             WorkspaceConnectionManager.Default, WslConnectionManager.Default, _localBridgeManager);
@@ -76,7 +70,6 @@ internal sealed class ServiceContainer : IDisposable
         return store;
     }
 
-    public PtySessionManager PtySessionManager { get; }
     public Acp.AcpService AcpService { get; }
     public NotificationService NotificationService { get; }
     public PluginService PluginService { get; }
@@ -105,8 +98,6 @@ internal sealed class ServiceContainer : IDisposable
         if (_disposed) return;
         _disposed = true;
 
-        PtySessionManager.DetachAllSessions();
-        PtySessionManager.Dispose();
         AcpService.DisposeAsync().AsTask().GetAwaiter().GetResult();
         NotificationService.Dispose();
         MediaServer.Dispose();

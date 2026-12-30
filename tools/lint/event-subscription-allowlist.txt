@@ -22,7 +22,7 @@
 # The number of entries below. The lint fails when there are more, and when there
 # are fewer it asks to lower this line, so a cleared entry stays cleared.
 # Raising it is not a fix: a reviewer refuses that line.
-# max-entries: 73
+# max-entries: 50
 
 src/BeagleTerm.Core/PowerShell/FormatRecordRenderer.cs::output.DataAdded += (sender, e) =>  # per-render PSDataCollection local to Open(); unreachable once that Out-String pipeline is closed
 src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::_currentPipeline.Streams.Debug.DataAdded += (sender, e) =>  # per-execution pipeline stream; disposed per-exec
@@ -46,33 +46,14 @@ src/BeagleTerm/PowerShell/BridgeSessionContext.cs::bridge.Disconnected += OnDisc
 src/BeagleTerm/PowerShell/BridgeSessionContext.cs::bridge.NotificationReceived += OnNotification;  # context lifetime; paired -= in Dispose/finally
 src/BeagleTerm/PowerShell/BridgeSessionContext.cs::bridge.NotificationReceived += handler;  # context lifetime; paired -= in Dispose/finally
 src/BeagleTerm/Program.cs::Console.CancelKeyPress += (_, e) =>  # Console.CancelKeyPress; process lifetime, fires once at shutdown
-src/BeagleTerm/Pty/PtySession.cs::_monitor.ModeChanged += OnMonitorModeChanged;  # session/transport lifetime; paired -= in Dispose/on swap
-src/BeagleTerm/Pty/PtySession.cs::_monitor.RichOutput += OnMonitorRichOutput;  # session/transport lifetime; paired -= in Dispose/on swap
-src/BeagleTerm/Pty/PtySession.cs::_transport.Disconnected += OnTransportDisconnected;  # session/transport lifetime; paired -= in Dispose/on swap
-src/BeagleTerm/Pty/PtySession.cs::_transport.ProcessExited += OnTransportProcessExited;  # session/transport lifetime; paired -= in Dispose/on swap
-src/BeagleTerm/Pty/PtySession.cs::verifying.SessionUnverified += OnTransportSessionUnverified;  # session/transport lifetime; paired -= in Dispose beside ProcessExited
-src/BeagleTerm/Pty/PtySessionManager.cs::session.Exited += OnSessionExited;  # per-session; paired -= on exit/detach
-src/BeagleTerm/Pty/PtySessionManager.cs::session.ModeChanged += OnSessionModeChanged;  # per-session; paired -= on exit/detach
-src/BeagleTerm/Pty/PtySessionManager.cs::session.Unverified += OnSessionUnverified;  # per-session; paired -= in UnsubscribeEvents beside Exited
-src/BeagleTerm/Pty/PtySessionManager.cs::session.OutputReceived += OnSessionOutputReceived;  # per-session; paired -= on exit/detach
-src/BeagleTerm/Pty/PtySessionManager.cs::session.RichOutputReceived += OnSessionRichOutputReceived;  # per-session; paired -= on exit/detach
-src/BeagleTerm/Pty/Transport/LocalPtyTransport.cs::_connection.ProcessExited += OnProcessExited;  # transport lifetime; paired -= in Dispose
 src/BeagleTerm/Pty/Transport/LocalSessionBridge.cs::_bridge.Disconnected += OnBridgeDisconnected;  # bridge lifetime; paired -= in Dispose
 src/BeagleTerm/Pty/Transport/LocalSessionBridge.cs::_bridge.NotificationReceived += OnBridgeNotification;  # bridge lifetime; paired -= in Dispose
 src/BeagleTerm/Pty/Transport/LocalSessionBridgeManager.cs::bridge.Disconnected += OnBridgeDisconnected;  # per-connection; paired -= in OnBridgeDisconnected
 src/BeagleTerm/Pty/Transport/WorkspaceConnectionManager.cs::connection.Disconnected += OnConnectionDisconnected;  # per-connection; paired -= in OnConnectionDisconnected
-src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::_connection.Disconnected += OnDisconnected;  # connection/manager lifetime; paired -= in detach/Dispose
-src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::_connection.NotificationReceived += OnNotification;  # connection/manager lifetime; paired -= in detach/Dispose
-src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::_manager.BridgeReconnectFailed += OnManagerReconnectFailed;  # connection/manager lifetime; paired -= in detach/Dispose
-src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::_manager.BridgeReconnected += OnManagerReconnected;  # connection/manager lifetime; paired -= in detach/Dispose
 src/BeagleTerm/Pty/Transport/WslConnectionManager.cs::connection.Disconnected += OnConnectionDisconnected;  # per-connection; paired -= in OnConnectionDisconnected
 src/BeagleTerm.SessionServer/PipeProcessConnection.cs::_process.Exited += (_, _) =>  # owned child process; connection lifetime, _process disposed in Dispose
 src/BeagleTerm/Program.cs::AppDomain.CurrentDomain.UnhandledException += (_, e) =>  # process lifetime crash hook; fires once, writes crash.log + dialog
 src/BeagleTerm/Program.cs::TaskScheduler.UnobservedTaskException += (_, e) =>  # process lifetime crash hook; fires once, writes crash.log + dialog
-src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::newBridge.Disconnected += OnDisconnected;  # reattach: subscribed before the attach RPC, removed on failure and in Dispose
-src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::newBridge.NotificationReceived += OnNotification;  # reattach: subscribed before the attach RPC, removed on failure and in Dispose
-src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::manager.BridgeReconnected += owed.OnReconnected;  # DeferredSessionClose: one-shot, self-disarming on the first matching reconnect OR on reconnect exhaustion; it must outlive the transport, which is the whole point
-src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::manager.BridgeReconnectFailed += owed.OnReconnectFailed;  # DeferredSessionClose: one-shot, self-disarming on the first matching reconnect OR on reconnect exhaustion; it must outlive the transport, which is the whole point
 src/BeagleTerm.SessionServer/PtyScreen.cs::_terminal.OscReceived += payload => OscObserver?.Invoke(payload);  # the Terminal is created and owned by this PtyScreen and dies with it; the publisher is not longer-lived than the subscriber
 src/BeagleTerm.SessionServer/Fleet/FleetHolds.cs::p.ErrorDataReceived += (_, e) => { if (e.Data is { } d) onLine(d); };  # a Process this class started and owns; it dies with the process it is on (disposed with it)
 src/BeagleTerm.SessionServer/Fleet/FleetHolds.cs::p.Exited += (_, _) =>  # a Process this class started and owns; it dies with the process it is on (disposed with it)

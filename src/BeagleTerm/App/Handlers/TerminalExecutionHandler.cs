@@ -29,7 +29,6 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
     private readonly MessageSender _sender;
     private readonly SessionManager _sessionManager;
     private readonly SessionContextManager _sessionContextManager;
-    private readonly PtySessionManager _ptySessionManager;
     private readonly NotificationService _notificationService;
     private readonly IDesktopBackend _layout;
     private readonly Action<ISessionBridge>? _wireLocalBridge;
@@ -47,13 +46,12 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         MessageSender sender,
         SessionManager sessionManager,
         SessionContextManager sessionContextManager,
-        PtySessionManager ptySessionManager,
         NotificationService notificationService,
         LayoutService layout,
         Action<ISessionBridge>? wireLocalBridge = null,
         Action<string>? retireManager = null,
         Func<IEnumerable<(string SessionManagerId, ISessionBridge? Bridge)>>? connectedManagers = null)
-        : this(sender, sessionManager, sessionContextManager, ptySessionManager,
+        : this(sender, sessionManager, sessionContextManager,
             notificationService, new LocalDesktopBackend(layout), wireLocalBridge, retireManager, connectedManagers)
     {
     }
@@ -62,7 +60,6 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         MessageSender sender,
         SessionManager sessionManager,
         SessionContextManager sessionContextManager,
-        PtySessionManager ptySessionManager,
         NotificationService notificationService,
         IDesktopBackend layout,
         Action<ISessionBridge>? wireLocalBridge = null,
@@ -72,7 +69,6 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         _sender = sender;
         _sessionManager = sessionManager;
         _sessionContextManager = sessionContextManager;
-        _ptySessionManager = ptySessionManager;
         _notificationService = notificationService;
         _layout = layout;
         _wireLocalBridge = wireLocalBridge;
@@ -235,7 +231,6 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         foreach (var (sessionManagerId, _) in stopped) _retireManager?.Invoke(sessionManagerId);
         _sessionContextManager.UnregisterAll();
         _sessionManager.DisposeAll();
-        _ptySessionManager.CloseAllSessions();
 
         // Clear jobs so stale jobs don't re-appear via listJobs on the next page load.
         // Without this, background tests that ran Start-Job leave jobs in the manager,

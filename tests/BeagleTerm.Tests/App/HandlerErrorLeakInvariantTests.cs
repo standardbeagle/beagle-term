@@ -21,7 +21,7 @@ namespace BeagleTerm.Tests.App;
 /// <para>
 /// The sink set is deliberately wider than <c>_sender.*</c>, because the first version of this
 /// lint proved less than its name claimed. It also covers a bare <c>_send(...)</c> delegate (the
-/// shape <c>PortForwardService</c> and <c>PtyEventCoordinator</c> are given instead of a
+/// shape <c>PortForwardService</c> is given instead of a
 /// <c>MessageSender</c>), <c>WriteErrorResponseAsync(...)</c> (<c>ViewFileServer</c>'s HTTP
 /// surface, which reaches the same browser), and any <c>error =</c> / <c>Error =</c> field
 /// assignment — a payload object is often built into a local before it is sent, and the send call

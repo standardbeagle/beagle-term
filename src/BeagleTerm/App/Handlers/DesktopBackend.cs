@@ -501,8 +501,8 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     {
         // The owner's daemon ends the work its rows record on its own host and refuses to forget
         // anything it could not end; `expected` (what the user saw) makes it refuse a desktop that
-        // gained work since, `stopped` names what this window ended (other hosts, legacy bindings,
-        // its raw PTYs), and `onOwnerHost` the records this window routed to the daemon's own host
+        // gained work since, `stopped` names what this window ended (other hosts, legacy
+        // bindings), and `onOwnerHost` the records this window routed to the daemon's own host
         // — a fact a remote daemon cannot work out from a URI. The layout and attachment payloads
         // are left out: the daemon compares identities only.
         var host = OwnerOfDesktop(id);

@@ -8,7 +8,7 @@ namespace BeagleTerm.Tests.Pty;
 /// <summary>
 /// The local bridge manager never ATTEMPTED a reconnect: losing the bridge dropped it and raised
 /// <c>BridgeReconnectFailed</c> on the spot, so <c>BridgeReconnected</c> — wired all the way
-/// through <c>WorkspacePtyTransport</c>'s reattach and EventBridge's "connected" state — could
+/// through to EventBridge's "connected" state — could
 /// never fire. Every local session was declared unrecoverable the instant the daemon blinked,
 /// while the next RPC quietly spawned a fresh daemon behind the user's back.
 ///
