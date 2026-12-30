@@ -1,6 +1,7 @@
 <script lang="ts" module>
   import { MAX_HREF, type PageLink } from './page-links';
   import { ownViewportUnits } from './page-room';
+  import type { PressedKey } from './frame-focus';
 
   /**
    * The empty page a program's page is drawn in (public/frame.html: its policy, and what a page reaches the window through). The same one
@@ -73,7 +74,9 @@
     | { type: 'width'; width: number }
     | { type: 'show'; top: number; height: number; start: boolean }
     | { type: 'here'; n: number }
-    | { type: 'gone' | 'loaded' | 'focused' | 'dropped' }
+    | { type: 'gone' | 'loaded' | 'focused' }
+    | ({ type: 'dropped'; age: number } & PressedKey)
+    | { type: 'letGo'; n: number }
     | { type: 'pressed'; age: number }
     | { type: 'found'; found: boolean }
     | ({ type: 'link' } & PageLink)
@@ -82,8 +85,12 @@
     if (!raw || typeof raw !== 'object') return null;
     const m = raw as { beagle?: unknown; type?: unknown; actionId?: unknown; values?: unknown; height?: unknown; width?: unknown; start?: unknown; top?: unknown; found?: unknown; key?: unknown; n?: unknown; age?: unknown };
     if (m.beagle !== 1) return null;
-    if (m.type === 'here') return typeof m.n === 'number' ? { type: 'here', n: m.n } : null;
-    if (m.type === 'gone' || m.type === 'loaded' || m.type === 'focused' || m.type === 'dropped') return { type: m.type };
+    if (m.type === 'here' || m.type === 'letGo') return typeof m.n === 'number' ? { type: m.type, n: m.n } : null;
+    if (m.type === 'gone' || m.type === 'loaded' || m.type === 'focused') return { type: m.type };
+    if (m.type === 'dropped') {
+      const { key, shiftKey, ctrlKey, altKey, metaKey } = raw as Record<string, unknown>;
+      return typeof key === 'string' && typeof m.age === 'number' && m.age >= 0 ? { type: 'dropped', key, age: m.age, shiftKey: shiftKey === true, ctrlKey: ctrlKey === true, altKey: altKey === true, metaKey: metaKey === true } : null;
+    }
     if (m.type === 'pressed') return typeof m.age === 'number' && m.age >= 0 ? { type: 'pressed', age: m.age } : null;
     if (m.type === 'link') {
       const { href, middle, shiftKey, ctrlKey, metaKey } = raw as Record<string, unknown>;
@@ -201,11 +208,22 @@
     asked = setTimeout(() => { left = 'silent'; }, OPENS_WITHIN_MS);
   }
 
+  function sayLost() {
+    dropped = true;
+    clearTimeout(droppedEnds);
+    droppedEnds = setTimeout(() => { dropped = false; }, DROPPED_SHOWN_MS);
+  }
+
   function drawn(node: HTMLIFrameElement, forLoad: number) {
     iframe = node;
     drawnLoad = forLoad;
     const tell = (message: Record<string, unknown>) => { if (iframe === node) life.tell(message); };
-    const unguard = frameFocus.guard(node, (allowed) => tell({ type: 'keys', allowed }), (press) => tell({ type: 'press', ...press }));
+    const unguard = frameFocus.guard(node, {
+      tell: (allowed) => tell({ type: 'keys', allowed }),
+      hand: (press) => tell({ type: 'press', ...press }),
+      ask: (n) => tell({ type: 'letGo', n }),
+      lost: sayLost
+    });
     if (wasWithin) frameFocus.enter(node);
     wasWithin = false;
     return { destroy: () => { unguard(); if (iframe === node) iframe = null; } };
@@ -375,12 +393,8 @@
     if (m.type === 'gone') return gone();
     if (m.type === 'pressed') return iframe ? frameFocus.pressed(iframe, m.age) : undefined;
     if (m.type === 'focused') return iframe ? frameFocus.arrived(iframe) : undefined;
-    if (m.type === 'dropped') {
-      dropped = true;
-      clearTimeout(droppedEnds);
-      droppedEnds = setTimeout(() => { dropped = false; }, DROPPED_SHOWN_MS);
-      return;
-    }
+    if (m.type === 'dropped') return iframe ? frameFocus.dropped(iframe, m, m.age) : undefined;
+    if (m.type === 'letGo') return iframe ? frameFocus.letGo(iframe, m.n) : undefined;
     if (m.type === 'here') {
       if (m.n === question) clearTimeout(asked);
       return;

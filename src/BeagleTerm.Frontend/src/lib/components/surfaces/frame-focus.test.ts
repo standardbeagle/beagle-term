@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 /** The steps of the model `frame-focus` (tests/Statewalk/models/checked/frame-focus.kdl), driven on the code. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FrameFocus, LOOK_EVERY_MS, ON_THE_WAY_MS, PRESS_WORD_MS, TYPING_MS } from './frame-focus';
+import { centerFocus } from '$lib/stores/center-focus.svelte';
+import { FrameFocus, LET_GO_MS, LOOK_EVERY_MS, ON_THE_WAY_MS, PRESS_WORD_MS, TYPING_MS } from './frame-focus';
 
 let focus: FrameFocus;
 let terminal: HTMLTextAreaElement;
@@ -12,8 +13,10 @@ function frame(hovered = false) {
   el.matches = () => hovered;
   const tell = vi.fn();
   const hand = vi.fn();
-  ends.push(focus.guard(el, tell, hand));
-  return { el, tell, hand };
+  const ask = vi.fn();
+  const lost = vi.fn();
+  ends.push(focus.guard(el, { tell, hand, ask, lost }));
+  return { el, tell, hand, ask, lost };
 }
 const key = (name: string, taken = false) => {
   const e = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
@@ -65,6 +68,192 @@ afterEach(() => {
   for (const end of ends) end();
   vi.useRealTimers();
   document.body.innerHTML = '';
+});
+
+describe('a key typed in the instant a page takes the focus', () => {
+  let typed: string;
+  beforeEach(() => {
+    typed = '';
+    ends.push(centerFocus.registerTypeSink(terminal, (data) => { typed += data; }));
+  });
+  const pressed = (name: string, held: Partial<KeyboardEventInit> = {}) => ({ key: name, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, ...held });
+  /** A key in the terminal: whether the terminal got it itself. */
+  const inWindow = (name: string, init: KeyboardEventInit = {}) =>
+    terminal.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...init }));
+  const question = (page: { ask: ReturnType<typeof vi.fn> }) => page.ask.mock.lastCall![0] as number;
+
+  it('goes to the terminal, before the keys pressed after it', () => {
+    const page = frame();
+    page.el.focus();
+    expect(inWindow('b'), 'it could be there first').toBe(false);
+    focus.dropped(page.el, pressed('a'));
+    expect(inWindow('Enter')).toBe(false);
+    expect(typed).toBe('');
+    focus.letGo(page.el, question(page));
+    expect(typed).toBe('ab\r');
+    expect(inWindow('c'), 'nothing is waited for any more').toBe(true);
+    expect(page.lost).not.toHaveBeenCalled();
+    expect(typed).toBe('ab\r');
+  });
+
+  it('waits for the window to act when the page tells of it first', () => {
+    const page = frame(true);
+    page.el.focus();
+    focus.dropped(page.el, pressed('a'));
+    focus.dropped(page.el, pressed('Backspace'));
+    expect(page.ask).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(PRESS_WORD_MS);
+    focus.letGo(page.el, question(page));
+    expect(typed).toBe('a\x7f');
+  });
+
+  it('stays in order when the page takes the focus again meanwhile', () => {
+    const page = frame();
+    page.el.focus();
+    const first = question(page);
+    focus.dropped(page.el, pressed('a'));
+    inWindow('b');
+    asksAgain(page.el);
+    inWindow('d');
+    focus.letGo(page.el, first);
+    focus.dropped(page.el, pressed('c'));
+    focus.letGo(page.el, question(page));
+    expect(typed).toBe('abcd');
+  });
+
+  it.each([['ArrowUp', {}], ['c', { ctrlKey: true }], ['x', { altKey: true }], ['Enter', { shiftKey: true }], ['Dead', {}]])('is told as lost when it cannot be given back (%s %o)', (name, held) => {
+    const page = frame();
+    page.el.focus();
+    focus.dropped(page.el, pressed(name, held));
+    focus.letGo(page.el, question(page));
+    expect(page.lost).toHaveBeenCalledTimes(1);
+    expect(typed).toBe('');
+  });
+
+  it('is not typed elsewhere when it was meant for the page', () => {
+    const page = frame();
+    focus.enter(page.el);
+    focus.dropped(page.el, pressed('a'));
+    expect(page.lost).toHaveBeenCalledTimes(1);
+    terminal.focus();
+    focus.pressed(page.el);
+    focus.dropped(page.el, pressed('b'));
+    expect(page.lost, 'on the way in').toHaveBeenCalledTimes(2);
+    expect(typed).toBe('');
+  });
+
+  it('holds no key that goes its own way, and lets it go after the ones held', () => {
+    const page = frame();
+    page.el.focus();
+    inWindow('a');
+    expect(inWindow('Shift'), 'the start of a capital').toBe(true);
+    expect(typed).toBe('');
+    expect(inWindow('c', { ctrlKey: true })).toBe(true);
+    expect(typed).toBe('a');
+    focus.dropped(page.el, pressed('z'));
+    expect(page.lost, 'it would be out of order').toHaveBeenCalledTimes(1);
+    focus.letGo(page.el, question(page));
+    expect(typed).toBe('a');
+  });
+
+  it('waits for a busy page only so long', () => {
+    const page = frame();
+    page.el.focus();
+    inWindow('a');
+    vi.advanceTimersByTime(LET_GO_MS);
+    expect(typed).toBe('a');
+    focus.dropped(page.el, pressed('z'));
+    expect(page.lost).toHaveBeenCalledTimes(1);
+    focus.letGo(page.el, question(page));
+    asksAgain(page.el);
+    focus.dropped(page.el, pressed('b'));
+    focus.letGo(page.el, question(page));
+    expect(typed, 'the next time it answers').toBe('ab');
+  });
+
+  it('is typed where the user was when they press elsewhere before the page answers', () => {
+    const page = frame();
+    const next = document.body.appendChild(document.createElement('textarea'));
+    page.el.focus();
+    inWindow('a');
+    next.focus();
+    expect(typed).toBe('a');
+    expect(next.value).toBe('');
+  });
+
+  it('is refused from a page that did not have the focus: it can only be the page\'s own doing', () => {
+    const page = frame();
+    focus.dropped(page.el, pressed('a'));
+    page.el.focus();
+    focus.letGo(page.el, question(page));
+    focus.dropped(page.el, pressed('Enter'));
+    expect(page.lost).toHaveBeenCalledTimes(2);
+    expect(typed).toBe('');
+  });
+
+  it('does not go where the user went after it was pressed', () => {
+    const page = frame();
+    const next = document.body.appendChild(document.createElement('textarea'));
+    vi.advanceTimersByTime(1000);
+    next.focus();
+    vi.advanceTimersByTime(100);
+    page.el.focus();
+    focus.dropped(page.el, pressed('a'), 200);
+    focus.letGo(page.el, question(page));
+    expect(page.lost).toHaveBeenCalledTimes(1);
+    expect(next.value).toBe('');
+  });
+
+  it('stays in order when a busy page tells of two times at once', () => {
+    const page = frame();
+    page.el.focus();
+    vi.advanceTimersByTime(100);
+    inWindow('b');
+    vi.advanceTimersByTime(100);
+    asksAgain(page.el);
+    vi.advanceTimersByTime(100);
+    focus.dropped(page.el, pressed('a'), 310);
+    focus.dropped(page.el, pressed('c'), 100);
+    focus.letGo(page.el, question(page));
+    expect(typed).toBe('abc');
+  });
+
+  it('keeps an Enter in its place in a field, while the page has the focus once more', () => {
+    const page = frame();
+    const field = document.body.appendChild(document.createElement('textarea'));
+    const at: string[] = [];
+    field.addEventListener('keydown', (e) => { if (e.key === 'Enter') at.push(field.value); });
+    field.focus();
+    page.el.focus();
+    const first = question(page);
+    for (const name of ['a', 'Enter', 'b']) field.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+    focus.arrived(page.el);
+    focus.letGo(page.el, first);
+    expect(at).toEqual(['a']);
+    expect(field.value).toBe('ab');
+  });
+
+  it('leaves the keys alone where nobody types', () => {
+    const page = frame();
+    const button = document.body.appendChild(document.createElement('button'));
+    button.focus();
+    page.el.focus();
+    expect(document.activeElement).toBe(button);
+    expect(button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })), 'the button did not get its Enter').toBe(true);
+    focus.dropped(page.el, pressed('a'));
+    expect(page.lost).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not kept from the terminal when the page goes away', () => {
+    const page = frame();
+    page.el.focus();
+    focus.dropped(page.el, pressed('a'));
+    inWindow('b');
+    ends.shift(); // The sink stays.
+    ends.pop()!();
+    expect(typed).toBe('ab');
+    expect(vi.getTimerCount() <= 1, 'a timer is left behind').toBe(true);
+  });
 });
 
 describe('FrameFocus', () => {
