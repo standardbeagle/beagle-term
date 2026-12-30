@@ -77,6 +77,14 @@ internal sealed record PostAsk(IReadOnlyList<PostOption> Options, IReadOnlyList<
 /// </summary>
 internal sealed record PostSurface(string Id, string Kind, string Placement, JsonElement Data, JsonElement Actions, string? PageHash = null)
 {
+    /// <summary>The page's text while the store's file does not have it; null once it does (<see cref="PostStore.InFile"/>).</summary>
+    [JsonIgnore]
+    public string? UnsavedPage { get; init; }
+
+    /// <summary>The page's size in UTF-8 bytes; null when the file has no such page.</summary>
+    [JsonIgnore]
+    public int? PageBytes { get; init; }
+
     /// <summary>Whether <paramref name="other"/> shows the same, wherever it is placed.</summary>
     internal bool Shows(PostSurface other) => Kind == other.Kind && PageHash == other.PageHash
         && Data.GetRawText() == other.Data.GetRawText() && Actions.GetRawText() == other.Actions.GetRawText();
@@ -89,6 +97,9 @@ internal sealed record PostSurface(string Id, string Kind, string Placement, Jso
         && Data.TryGetProperty("app", out var app) && app.ValueKind == JsonValueKind.String
         && !(Data.TryGetProperty("report", out var report) && report.ValueKind == JsonValueKind.True));
 }
+
+/// <summary>A page the store's file holds, by what is known of it without reading its text (<see cref="Post.SavedPage"/>).</summary>
+internal sealed record SavedPage(string Hash, int Bytes);
 
 /// <summary>
 /// The user's answer: the action pressed (<c>answer</c> for a question, a surface action's id), the option ids
@@ -267,8 +278,8 @@ internal sealed record Post(
     {
         if (ReferenceEquals(this, asked)) return true;
         if (State != asked.State || (Asks && Resolved is null != asked.Resolved is null)) return false;
-        // The page is compared by itself: it can be 16 MB, and need not be written out twice to see it is the same.
-        return Html == asked.Html && Said(this) == Said(asked);
+        // The page is compared by itself, by its hash: its text is only in the file once that has it.
+        return HtmlHash == asked.HtmlHash && Said(this) == Said(asked);
 
         string Said(Post p) => JsonSerializer.Serialize(p with
         {
@@ -293,13 +304,24 @@ internal sealed record Post(
         return new PageFacts(Pages.PageUploads.HashOf(utf8), utf8.Length);
     });
 
-    /// <summary>SHA-256 of <see cref="Html"/>: what a window asks for the page by (<c>page.read</c>).</summary>
+    /// <summary>
+    /// Its own page, when the file holds that apart from the row (<see cref="PostStore.MaxPageInRow"/>): <see cref="Html"/> is null then,
+    /// and <see cref="PostStore.HtmlOf"/> reads it. An <see cref="Html"/> that is set is the page, whatever this says.
+    /// </summary>
     [JsonIgnore]
-    public string? HtmlHash => Html is null ? null : FactsOf(Html).Hash;
+    public SavedPage? SavedPage { get; init; }
 
-    /// <summary>The size of <see cref="Html"/> in UTF-8 bytes.</summary>
+    /// <summary>Whether it has a page of its own, in memory or in the file.</summary>
     [JsonIgnore]
-    public int HtmlBytes => Html is null ? 0 : FactsOf(Html).Bytes;
+    public bool HasHtml => Html is not null || SavedPage is not null;
+
+    /// <summary>SHA-256 of its page: what a window asks for the page by (<c>page.read</c>).</summary>
+    [JsonIgnore]
+    public string? HtmlHash => Html is null ? SavedPage?.Hash : FactsOf(Html).Hash;
+
+    /// <summary>The size of its page in UTF-8 bytes.</summary>
+    [JsonIgnore]
+    public int HtmlBytes => Html is null ? SavedPage?.Bytes ?? 0 : FactsOf(Html).Bytes;
 
     /// <summary>What it costs the store's byte bound (a surface's page is counted once per page, by the store).</summary>
     [JsonIgnore]

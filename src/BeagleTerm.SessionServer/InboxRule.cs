@@ -72,7 +72,7 @@ internal static class InboxRule
     internal static bool AsksToAct(Post n) => n.Kind == "action";
 
     /// <summary>Whether there is a page to read, which the terminal does not show.</summary>
-    private static bool HasPage(Post n) => n.Html is not null || n.Surface?.HasPageToRead == true;
+    private static bool HasPage(Post n) => n.HasHtml || n.Surface?.HasPageToRead == true;
 
     /// <summary>
     /// Whether a notice is a question the user must answer in place: it has a question (or is a surface or round

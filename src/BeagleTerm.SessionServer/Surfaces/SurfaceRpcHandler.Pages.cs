@@ -83,11 +83,10 @@ internal sealed partial class SurfaceRpcHandler
     private byte[]? PageBytesOf(string hash)
     {
         // Asked each time, so a page nothing shows any more is not readable from the last read's copy.
-        var post = Delivery.Posts.PageOf(hash);
-        if (post is null && !Store.ShowsPage(hash)) return null;
+        if (!Delivery.Posts.ShowsPage(hash) && !Store.ShowsPage(hash)) return null;
         lock (_reading)
             if (_reading.FirstOrDefault(r => r.Hash == hash).Utf8 is { } held) return held;
-        if ((post ?? Store.PageOf(hash)) is not { } html) return null;
+        if ((Store.PageOf(hash) ?? Delivery.Posts.PageOf(hash)) is not { } html) return null;
         var utf8 = Encoding.UTF8.GetBytes(html);
         lock (_reading)
         {
