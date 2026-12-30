@@ -2028,6 +2028,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
+        // Before the program can answer it. A reply the window gives by itself to a program's question is not typing.
+        if (typist is not null && AnswersOf(client, request) is null) client.TypedIn(processId);
 
         // Every guard is the input writer's (TerminalInputWriter), stated here as a policy:
         // - Owner-checked like process.kill: a second GUI must not type into a terminal another window

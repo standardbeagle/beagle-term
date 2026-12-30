@@ -152,6 +152,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
     public void StartReading()
     {
         _readCts = new CancellationTokenSource();
+        _pump.ReaderStops = _readCts.Token;
 
         // A program that ended before anyone listened (see ManagedProcess.SettleEarlierExit).
         if (_exit.MissedExit(_connection) is { } missed) OnExited(missed);

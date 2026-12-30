@@ -1482,6 +1482,9 @@ internal sealed class PtyOutputPump
         }
     }
 
+    /// <summary>Cancelled when the terminal's reader is to end (a live upgrade, a close): what it has read is then written without waiting for a turn.</summary>
+    internal CancellationToken ReaderStops { get; set; }
+
     /// <summary>
     /// Sends output as one notification and returns its buffer to the pool. A dead
     /// transport (the VPN blip this buffer exists for) releases the client so the unsent chunk is
@@ -1491,7 +1494,7 @@ internal sealed class PtyOutputPump
     {
         try
         {
-            await client.WriteOutputAsync(_frame, output.AsMemory(0, length), number);
+            await client.WriteOutputAsync(_frame, output.AsMemory(0, length), number, ReaderStops);
         }
         catch (Exception ex)
         {
