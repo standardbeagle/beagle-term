@@ -1,0 +1,113 @@
+# What tools/lint/check-unused.mjs finds and accepts.
+#
+# Each entry is `<rule> <name>  # reason`. The reason says who uses the name that the check cannot see (an older
+# window, an outside program, a browser test), or that the code is old and waits to be removed.
+#
+# Print the keys of every finding with:  node tools/lint/check-unused.mjs --keys
+#
+# An entry that matches nothing is an error: whoever removes the code deletes its line here. The background of the
+# older names is docs/reports/old-code-audit.md.
+#
+# The number of entries below. The check fails when there are more, and when there are fewer it asks to lower this
+# line, so a cleared entry stays cleared. Raising it takes a reason a reviewer accepts: a user outside this repository.
+# max-entries: 98
+
+message-unheard filetree:unwatchResult  # the answer to filetree:unwatch, which the page does not wait for
+message-unheard process:resized  # old, nothing waits for it; delete it with its test
+message-unheard pty:modeChanged  # the window's own terminals, removed with them (old-code-audit.md, A5)
+message-unheard sessions:allClosed  # the browser tests wait for it (fixtures/index.ts)
+message-unheard ui:pref:saved  # the answer to ui:pref:set, which the page does not wait for
+message-unsent addon:list  # a browser test sends it (addon-startup.spec.ts)
+message-unsent git:stash:show  # old, no panel shows a stash; delete the route
+message-unsent history:clear  # old, its page function is gone; delete the handler
+message-unsent http:parse  # old, its page function is gone; delete the route
+message-unsent perf:enable  # the performance browser tests send it (fixtures/perf.ts)
+message-unsent perf:events  # single samples for measuring by hand, beside perf:snapshot (performance-profiling.md)
+message-unsent perf:reset  # the performance browser tests send it (fixtures/perf.ts)
+message-unsent perf:snapshot  # the performance browser tests send it (fixtures/perf.ts)
+message-unsent profile:detect-docker  # old, its page function is gone; delete the handler
+message-unsent telemetry:e2eReset  # the browser tests send it (telemetry-consent.spec.ts)
+message-unsent ui:pref:delete  # written for the left rail design; decide when that work ends
+message-unsent ui:pref:list  # written for the left rail design; decide when that work ends
+message-unsent ui:pref:rekey  # written for the left rail design; decide when that work ends
+request-uncalled acp.detach  # an outside program may use it
+request-uncalled browser.unwatch  # an outside program may use it
+request-uncalled events.unsubscribe  # an outside program may use it, beside events.subscribe
+request-uncalled fleet.unsubscribe  # an outside program may use it
+request-uncalled net.listeners  # an outside program may use it
+request-uncalled operation.subscribe  # an outside program may use it
+request-uncalled paste.saveImage  # windows of the 1.2.0 betas send it
+request-uncalled post.wait  # an outside program may use it
+request-uncalled process.detach  # the window of 1.1.0 sends it
+request-uncalled process.list  # the window of 1.1.0 sends it
+request-uncalled ps.getChildren  # the window of 1.1.0 contains it; look again after the next stable release
+request-uncalled ps.getCompletions  # the window of 1.1.0 contains it; look again after the next stable release
+request-uncalled ps.resolveEditor  # the window of 1.1.0 contains it; look again after the next stable release
+request-uncalled secret.revoke  # an outside program may use it; documented
+request-uncalled sm.modules.addPath  # windows of the 1.2.0 betas contain it
+request-uncalled session.rename  # the window does not pass a new name on yet (PtyMessageHandler.cs, "Known gap")
+setting-unread noticeColumn.shown  # read: the last else of load() in notice-column.svelte.ts
+setting-unwritten BEAGLE_TRACE  # a developer sets it by hand in the browser console (messages.ts)
+
+export src/lib/components/plan/plan-fixtures.ts::DROPPED  # unused when the check was added; delete it with the next change of its file
+export src/lib/components/widgets/code-grid.ts::sortIndicator  # unused when the check was added; delete it with the next change of its file
+export src/lib/components/widgets/network-grid.ts::sortIndicator  # unused when the check was added; delete it with the next change of its file
+export src/lib/plugins/types.ts::WidgetProps  # unused when the check was added; delete it with the next change of its file
+export src/lib/preferences/schema.ts::PreferenceType  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/acp-terminals.svelte.ts::AcpTerminals  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/chat-refresh.svelte.ts::ChatRefreshMode  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/desktop-overlay.svelte.ts::PtyCommandType  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/held-elsewhere-watch.ts::HeldView  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/http-client.ts::deleteCollection  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/http-client.ts::deleteEnvironment  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/http-client.ts::saveEnvironment  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/leader.svelte.ts::LeaderStore  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/model-history.svelte.ts::ModelProvider  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/pane-actions.ts::PaneActions  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/panel-views.svelte.ts::CLI_TAB  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/posts.svelte.ts::NoticeAction  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/posts.svelte.ts::NoticeKind  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/posts.svelte.ts::NoticeSeverity  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/posts.svelte.ts::PostAnswer  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/posts.svelte.ts::PostOption  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/posts.svelte.ts::PostState  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/posts.svelte.ts::PostSurface  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/posts.svelte.ts::isCurrent  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/posts.svelte.ts::needsUser  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/posts.svelte.ts::needsYou  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/preferences.svelte.ts::PreferenceStore  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/process-drag.svelte.ts::ProcessDrag  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/process-runtime.ts::ProcessRuntime  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/project-registry.svelte.ts::windowKeyOf  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/prompt-cache.svelte.ts::PromptCacheStore  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/telemetry.svelte.ts::AgentKey  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/telemetry.svelte.ts::PanelKey  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/unplaced.svelte.ts::collectPlaced  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/widget-panel-kinds.svelte.ts::PanelWidgetProps  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/window-command-handlers.ts::OverlayManagerForWindow  # unused when the check was added; delete it with the next change of its file
+export src/lib/stores/work-actions.ts::OutputEntry  # unused when the check was added; delete it with the next change of its file
+export src/lib/types/desktop.ts::BROWSER_PROCESS_TYPE  # unused when the check was added; delete it with the next change of its file
+export src/lib/types/desktop.ts::PANEL_PROCESS_TYPE  # unused when the check was added; delete it with the next change of its file
+export src/lib/types/desktop.ts::VIEWER_PROCESS_TYPE  # unused when the check was added; delete it with the next change of its file
+export src/lib/types/message-payloads.ts::ProcessExitedPayload  # unused when the check was added; delete it with the next change of its file
+export src/lib/types/message-payloads.ts::SessionCreatedPayload  # unused when the check was added; delete it with the next change of its file
+export src/lib/types/project-goals.ts::GoalHistoryAsk  # unused when the check was added; delete it with the next change of its file
+export src/lib/types/project-goals.ts::GoalLinkAsk  # unused when the check was added; delete it with the next change of its file
+export src/lib/types/project-goals.ts::GoalMerge  # unused when the check was added; delete it with the next change of its file
+export src/lib/types/project-goals.ts::GoalRecords  # unused when the check was added; delete it with the next change of its file
+export src/lib/types/session-models.ts::DesktopSnapshot  # unused when the check was added; delete it with the next change of its file
+export src/lib/types/terminal.ts::TerminalSession  # unused when the check was added; delete it with the next change of its file
+export src/lib/utils/command-history-keys.ts::HistoryKeys  # unused when the check was added; delete it with the next change of its file
+export src/lib/utils/console-list.ts::RenderedRow  # unused when the check was added; delete it with the next change of its file
+export src/lib/utils/db-result-grid.ts::sortIndicator  # unused when the check was added; delete it with the next change of its file
+export src/lib/utils/db-result-grid.ts::toggleSort  # unused when the check was added; delete it with the next change of its file
+export src/lib/utils/file-grid.ts::sortIndicator  # unused when the check was added; delete it with the next change of its file
+export src/lib/utils/file-grid.ts::toggleSort  # unused when the check was added; delete it with the next change of its file
+export src/lib/utils/live-shelf.ts::lastOutputAt  # unused when the check was added; delete it with the next change of its file
+export src/lib/utils/process-grid.ts::sortIndicator  # unused when the check was added; delete it with the next change of its file
+export src/lib/utils/pty-setup.ts::ShrinkBuffer  # unused when the check was added; delete it with the next change of its file
+export src/lib/utils/question-files.ts::FileReference  # unused when the check was added; delete it with the next change of its file
+export src/lib/utils/question-files.ts::QuestionFiles  # unused when the check was added; delete it with the next change of its file
+export src/mobile/drag-scroll.ts::PLAIN_INPUT  # unused when the check was added; delete it with the next change of its file
+export src/mobile/needs-round.svelte.ts::NeedsRound  # unused when the check was added; delete it with the next change of its file
+export src/mobile/terminal-view.svelte.ts::TerminalViewStore  # unused when the check was added; delete it with the next change of its file
