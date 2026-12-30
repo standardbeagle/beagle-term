@@ -585,7 +585,10 @@ nobody caused. A service its owner stopped — `tman kill`, a Ctrl+C, a SIGTERM 
 tman ended (a limit, a reap, a move) is not flagged however busy it was: a dev server killed after the E2E run it served
 did a service's job. A record that cannot be read concludes nothing, and nothing is flagged.
 Both kinds go on the snapshot's `serviceFlags` (`FleetServiceFlagWire`: `over-limit` | `build-shaped`, the last
-24 h, at most 64), which `bctl fleet top --json` carries for the fleet state review.
+24 h, at most 64), which `bctl fleet top --json` carries for the fleet state review. A third kind there is not about a
+service: `unproven-process` is a process left behind on the aggregating computer whose owner BeagleTerm could not prove
+(`runId` is `pid N`, with a `reason`). It is left running and nobody is asked: the fault is a server that lost track of a
+terminal. On another host `bctl procs leftover --host H` lists them.
 
 **Detection** (`OveruseRule`, the one policy class). Every running tman run except holds, reservations,
 the `agents` queue and agent/subagent kinds is measured on every poll of its machine. The cores measure is

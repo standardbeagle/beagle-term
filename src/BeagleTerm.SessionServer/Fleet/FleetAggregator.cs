@@ -172,9 +172,10 @@ internal sealed record FleetSnapshotWire(
 /// A run booked as a service (<c>tman run --service</c>, which skips the queue) that did not behave as one: <see cref="Kind"/>
 /// <c>over-limit</c> (it used more than a service may for minutes; <see cref="Cores"/>/<see cref="MemMb"/> as measured then) or
 /// <c>build-shaped</c> (it exited on its own within minutes with a build's cpu; <see cref="CpuSeconds"/> over <see cref="LifeSeconds"/>).
+/// Also <c>unproven-process</c>: a process left behind (<see cref="RunId"/> is <c>pid N</c>) whose owner BeagleTerm could not prove, with the <see cref="Reason"/>.
 /// </summary>
 internal sealed record FleetServiceFlagWire(string Kind, string Machine, string RunId, string? Name, long At,
-    double? Cores, long? MemMb, double? CpuSeconds, long? LifeSeconds, string? Incident);
+    double? Cores, long? MemMb, double? CpuSeconds, long? LifeSeconds, string? Incident, string? Reason = null);
 
 /// <summary>A terminal of this daemon running an agent, as the process index knows it.</summary>
 internal sealed record FleetAgentFact(
