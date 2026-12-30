@@ -50,6 +50,10 @@ The right of one **terminal** to send its next piece of output to a **window**, 
 in last needs none.
 - Avoid: priority, slot.
 
+**Echo prediction**
+Showing a typed letter in a **terminal** before its program has answered, where that answer takes long. Never for text the program hides.
+- Avoid: local echo (that is the program's host doing it), autocomplete.
+
 **Instance**
 One separate set of BeagleTerm data and **session servers** under a name, such as the installed app beside a development build.
 - Avoid: installation. The id a session server gets at each start (`InstanceId`) is another thing.

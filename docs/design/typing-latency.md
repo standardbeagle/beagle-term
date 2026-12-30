@@ -119,5 +119,49 @@ the next step.
 
 ### 3. Letters before the echo
 
-Planned. The prediction that Mosh terminals have ([remote terminals](../features/remote-terminals.md)) for every remote terminal, never
-where the program does not echo.
+On a link whose answers usually take 40 ms or more, the window draws each letter at the cursor as it is typed. It is the typing queue
+(`typing-queue.ts`, `ahead`) that says which: it knows every key that is on its way, the session server tells it whether typing is shown and
+where the next letter goes (`process.typed`: `shows`, `at`), and it already drew letters that were late. After an Enter, a Tab or an arrow
+only a word said since then counts, so nothing typed behind it is drawn until then. Letters in front of such a key stay.
+
+The word that a letter was shown comes just before the output with the letter, or a round trip before it when that was lost on the way. So
+the queue keeps the last places the next letter went to and what was typed since each, and the window draws from the newest one its own
+screen has reached (`typing-spot.ts`, `aheadSpot`). In a shell that is where the terminal's cursor stands; anything else that moved it ends
+the drawing. Letters end at the edge of the row, since only the program knows how it goes on from there: the first letters of a new row
+wait for it. So does all typing while a prompt on the right stands in the row before the first letter.
+
+Nothing is drawn where the session server cannot say that typing is shown: while a program hides it, in full-screen programs, in a second
+`ssh` or a `tmux` inside the terminal, and with an older session server. An agent's message box counts as shown once it has shown a letter.
+The rule is the model `echo-prediction`.
+
+Mosh hosts keep a rule of their own (`EchoPrediction`), since the session server cannot ask their programs.
+
+A letter drawn ahead counts as on the screen in the window's own measurement (`input-latency.ts`), which writes to the debug log when p95 is
+over 120 ms.
+
+bash gives no sign that `stty -echo` was used at its own prompt until it leaves a letter out. There, the first letters show until the
+session server has said so.
+
+### Measured in the product
+
+`perf-typing-latency.spec.ts`, 29 December 2026, all three steps together: from the key event until the letter is in its place on the screen,
+looked at before each frame. bash on an SSH host behind a relay that makes the link slow (10 Mbit/s), with three terminals beside it that
+never stop writing. 108 letters for each run, typed one every 120 ms, in milliseconds.
+
+| Round trip | Loss | Runs | Median | 95th percentile | Slowest |
+|---|---|---|---|---|---|
+| 5 ms | none | 1 | 10 | 16 | 17 |
+| 50 ms | none | 1 | 9 | 24 | 49 |
+| 150 ms | none | 1 | 10 | 25 | 48 |
+| 300 ms | none | 1 | 10 | 28 | 47 |
+| 5 ms | 1 % | 1 | 10 | 18 | 29 |
+| 50 ms | 1 % | 1 | 9 | 22 | 33 |
+| 150 ms | 1 % | 3 | 9 to 10 | 16 to 19 | 34 |
+| 300 ms | 1 % | 4 | 8 to 10 | 17 to 28 | 50 |
+
+The target is met on all of them, for letters typed at a prompt that is on the screen. What this does not say:
+
+- Letters typed right behind an Enter, before the prompt is back, wait for it: at least a round trip. So do the letters named above, as in
+  full-screen programs.
+- The relay delays what is lost by one round trip more, and does not send less afterwards as a real connection does.
+- The keyboard and the screen are not in it. They are the 45 ms counted above.
