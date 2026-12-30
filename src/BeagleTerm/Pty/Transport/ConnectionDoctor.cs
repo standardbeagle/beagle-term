@@ -713,9 +713,7 @@ internal sealed class ConnectionDoctor
         {
             using var dnsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             dnsCts.CancelAfter(timeout);
-            addresses = System.Net.IPAddress.TryParse(host, out var literal)
-                ? [literal]
-                : await System.Net.Dns.GetHostAddressesAsync(host, dnsCts.Token);
+            addresses = await SshAddressDial.Current.AddressesAsync(host, dnsCts.Token);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -731,57 +729,35 @@ internal sealed class ConnectionDoctor
             return new DiagnosticResult("reach", DiagnosticStatus.Error,
                 $"The name {host} has no address. Check the spelling, or use its IP address.");
 
-        // Each address in turn, as the SSH client does: "localhost" is ::1 first on Windows, and a
-        // forwarded port may answer on 127.0.0.1 only.
-        System.Net.IPAddress? answered = null;
-        DiagnosticResult? firstFailure = null;
-        foreach (var candidate in addresses.Take(4))
+        // The connect's own race (SshAddressDial), so this says "answers" exactly when it would connect.
+        using var tcpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        tcpCts.CancelAfter(timeout);
+        var outcome = await SshAddressDial.Current.RaceAsync(addresses, port, tcpCts.Token);
+        using var socket = outcome.Socket;
+        if (socket is null)
         {
-            var failure = await TryTcpAsync(host, candidate, port, timeout, ct);
-            if (failure is null) { answered = candidate; break; }
-            firstFailure ??= failure;
+            ct.ThrowIfCancellationRequested();
+            return new DiagnosticResult("reach", DiagnosticStatus.Error, ReachFailure(host, port, outcome.Failure));
         }
-        if (answered is null) return firstFailure!;
-        var address = answered;
-        var shown = address.ToString() == host ? host : $"{host} ({address})";
+        var shown = outcome.Address!.ToString() == host ? host : $"{host} ({outcome.Address})";
         return new DiagnosticResult("reach", DiagnosticStatus.Ok, $"{shown} answers on port {port}");
     }
 
-    private static async Task<DiagnosticResult?> TryTcpAsync(string host, System.Net.IPAddress address, int port,
-        TimeSpan timeout, CancellationToken ct)
+    private static string ReachFailure(string host, int port, SshAddressDial.Failure failure) => failure.Error switch
     {
-        using var socket = new System.Net.Sockets.Socket(address.AddressFamily,
-            System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
-        using var tcpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        tcpCts.CancelAfter(timeout);
-        try
-        {
-            await socket.ConnectAsync(address, port, tcpCts.Token);
-            return null;
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            return new DiagnosticResult("reach", DiagnosticStatus.Error,
-                $"{host} ({address}) did not answer on port {port}. It may be off or asleep, or a firewall or VPN is in the way.");
-        }
-        catch (System.Net.Sockets.SocketException e) when (e.SocketErrorCode == System.Net.Sockets.SocketError.ConnectionRefused)
-        {
-            return new DiagnosticResult("reach", DiagnosticStatus.Error,
-                $"{host} ({address}) is there, but nothing is listening on port {port}. Check the port, or that SSH (sshd) is installed and running on it.");
-        }
-        catch (System.Net.Sockets.SocketException)
-        {
-            return new DiagnosticResult("reach", DiagnosticStatus.Error,
-                $"{host} ({address}) could not be reached on port {port}. Check the network, or the VPN that reaches it.");
-        }
-    }
+        OperationCanceledException =>
+            $"{host} ({failure.Address}) did not answer on port {port}. It may be off or asleep, or a firewall or VPN is in the way.",
+        System.Net.Sockets.SocketException { SocketErrorCode: System.Net.Sockets.SocketError.ConnectionRefused } =>
+            $"{host} ({failure.Address}) is there, but nothing is listening on port {port}. Check the port, or that SSH (sshd) is installed and running on it.",
+        _ => $"{host} ({failure.Address}) could not be reached on port {port}. Check the network, or the VPN that reaches it.",
+    };
 
     /// <summary>
     /// What host key the server presents and whether this computer knows it, read before any login
     /// (no credential is offered: the probe stops at the key). A new key is a question for the
     /// person, with the fingerprint and a Trust fix; a changed key is an error with no fix.
     /// </summary>
-    private static async Task<DiagnosticResult> CheckHostKeyAsync(WorkspaceTransportConfig config, CancellationToken ct)
+    internal static async Task<DiagnosticResult> CheckHostKeyAsync(WorkspaceTransportConfig config, CancellationToken ct)
     {
         HostKeyFacts? seen = null;
         var settings = new SshClientSettings
@@ -797,6 +773,7 @@ internal sealed class ConnectionDoctor
             HostAuthentication = (ctx, _) => { seen = HostKeyFacts.From(ctx); return ValueTask.FromResult(false); },
         };
         SshSettingsBuilder.ApplyIsolatedKnownHosts(settings);
+        SshAddressDial.EnsureInstalled();
         using var client = new SshClient(settings);
         try
         {

@@ -4,37 +4,53 @@
    * never written into it, so the program's own drawing simply takes their place. Nothing is drawn where the place is not certain
    * (terminal/typing-spot.ts); the note in the header says it all, also to a screen reader.
    *
-   * With `ahead` (a Mosh terminal) letters are drawn at once instead, where terminal/echo-prediction.ts expects them.
+   * On a slow link they are drawn as they are typed (TypingQueue.ahead). On a Mosh host `ahead` does that instead, where
+   * terminal/echo-prediction.ts expects them.
    */
+  import { untrack } from 'svelte';
   import type { Terminal } from '@xterm/xterm';
   import type { EchoLetters } from '$lib/terminal/echo-prediction';
-  import { lettersToDraw, linesOf, rowOf, type SpotLine } from '$lib/terminal/typing-spot';
+  import { aheadSpot, lettersToDraw, linesOf, rowOf, type SpotLine } from '$lib/terminal/typing-spot';
   import { typingQueues } from '$lib/stores/typing-queues.svelte';
 
-  interface Props { processId: string; terminal: Terminal; wrapper: HTMLElement; ahead?: EchoLetters | null }
-  let { processId, terminal, wrapper, ahead = null }: Props = $props();
+  interface Props {
+    processId: string;
+    terminal: Terminal;
+    wrapper: HTMLElement;
+    ahead?: EchoLetters | null;
+    /** Everything typed so far is on the screen, the program's or drawn here. */
+    onalldrawn?: () => void;
+  }
+  let { processId, terminal, wrapper, ahead = null, onalldrawn }: Props = $props();
 
   const view = $derived(typingQueues.viewOf(processId));
+  const typed = $derived(typingQueues.aheadOf(processId));
   const letters = $derived(view ? lettersToDraw(view) : null);
   /** Bumped when the terminal has drawn or scrolled: the place is looked up again. */
   let drawn = $state(0);
+  const watching = $derived(!!letters || !!ahead || !!typed?.from.some((f) => f.text));
   $effect(() => {
-    if (!letters && !ahead) return;
+    if (!watching) return;
     const subs = [terminal.onRender?.(() => drawn++), terminal.onScroll?.(() => drawn++)];
     return () => subs.forEach((s) => s?.dispose());
   });
 
   interface Place { x: number; y: number; w: number; h: number; lines: SpotLine[] }
-  const place = $derived.by((): Place | null => {
+  const spot = $derived.by((): { place: Place | null; all: boolean } => {
     void drawn;
+    const nowhere = { place: null, all: false };
     const buffer = terminal.buffer.active;
-    if (buffer.viewportY !== buffer.baseY) return null;
-    if (!letters || !view?.at) {
-      return ahead ? placeOf([{ row: ahead.row, col: ahead.col, text: ahead.text }]) : null;
-    }
-    const row = rowOf(view.at, terminal.rows, terminal.cols,
-      (r, col) => buffer.getLine(buffer.baseY + r)?.translateToString(false, 0, col) ?? '');
-    return row === null ? null : placeOf(linesOf(letters, row, view.at));
+    if (buffer.viewportY !== buffer.baseY) return nowhere;
+    const text = (row: number, from: number, to: number) => buffer.getLine(buffer.baseY + row)?.translateToString(false, from, to) ?? '';
+    const early = typed && aheadSpot(typed, { rows: terminal.rows, cols: terminal.cols, cursorRow: buffer.cursorY, cursorCol: buffer.cursorX, text });
+    if (early) return { place: early.line && placeOf([early.line]), all: early.all };
+    if (!letters || !view?.at) return ahead ? { place: placeOf([{ row: ahead.row, col: ahead.col, text: ahead.text }]), all: false } : nowhere;
+    const row = rowOf(view.at, terminal.rows, terminal.cols, (r, col) => text(r, 0, col));
+    return row === null ? nowhere : { place: placeOf(linesOf(letters, row, view.at)), all: false };
+  });
+  const place = $derived(spot.place);
+  $effect(() => {
+    if (spot.place && spot.all) untrack(() => onalldrawn?.());
   });
 
   function placeOf(lines: SpotLine[]): Place | null {

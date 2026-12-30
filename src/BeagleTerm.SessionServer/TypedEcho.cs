@@ -16,6 +16,9 @@ internal readonly record struct TypingField(string Text, int Row, int Col, int L
     /// speaks of a secret. Only there may a window show letters the agent has not.
     /// </summary>
     public bool Message { get; init; }
+
+    /// <summary>Spaces between the last letter and the place of the next one.</summary>
+    public int Blanks { get; init; }
 }
 
 /// <summary>
@@ -25,7 +28,8 @@ internal readonly record struct TypingField(string Text, int Row, int Col, int L
 /// <para>
 /// A key counts as shown when the program's own input field holds the text as it is after that key. Spaces and line breaks are
 /// left out of the comparison, since the program wraps the text as it likes. So a window that draws the letters not yet shown
-/// behind the field never shows one twice, whatever the program redraws. A key the field can't prove counts once the
+/// behind the field never shows one twice, whatever the program redraws. Only the spaces at the end of a shell's line count, which draws
+/// them as typed: its next letter goes behind them. A key the field can't prove counts once the
 /// program has read everything and has drawn since, or has had time to.
 /// </para>
 /// Pure: the clock, the field and the count of unread bytes are handed in. The text of the keys is kept only until they are shown.
@@ -52,6 +56,8 @@ internal sealed class TypedEcho
         public DateTime TypedAt => typedAt;
         /// <summary>The field's text after it, without spaces; null when that can't be told.</summary>
         public string? After;
+        /// <summary>The spaces at its end.</summary>
+        public int Blanks;
         /// <summary>It does something other than writing: an Enter, an arrow.</summary>
         public bool Acts;
         /// <summary>Backspace in an empty field.</summary>
@@ -71,6 +77,7 @@ internal sealed class TypedEcho
     private DateTime? _goneAt;
     /// <summary>The field as the shown keys left it.</summary>
     private string _shown = "";
+    private int _shownBlanks;
 
     /// <summary>Keys the program has not shown.</summary>
     public bool Pending => _keys.Count > 0;
@@ -116,7 +123,8 @@ internal sealed class TypedEcho
         if (_keys.Count == 0)
         {
             if (field is { Box: true } box && !Echoes(box)) (BoxEchoes, _foreign) = (false, ActivityClassifier.MentionsSecret(box.Text));
-            _expected = field?.Text;
+            _expected = field is { Box: false } line ? line.Text.TrimEnd() + new string(' ', line.Blanks) : field?.Text;
+            _shownBlanks = field is { Box: false } shell ? shell.Blanks : 0;
             _shown = Bare(_expected);
             _pasting = false;
             Follows = field is { Inside: false };
@@ -129,7 +137,7 @@ internal sealed class TypedEcho
         if (_expected?.Length > MostText) _expected = null;
         _keys.Add(new(name.Seq, now)
         {
-            After = _expected is null ? null : Bare(_expected), Acts = _acted,
+            After = _expected is null ? null : Bare(_expected), Blanks = _expected is null ? 0 : _expected.Length - _expected.TrimEnd().Length, Acts = _acted,
             ChangesNothing = !_acted && before is "" && _expected is "" && bytes.IndexOfAnyExcept((byte)0x7f, (byte)'\b') < 0,
         });
     }
@@ -200,20 +208,28 @@ internal sealed class TypedEcho
             }
             // Only signs, as typed: this may as well be a box that shows one for each letter.
             else if (field.Value.Box && text.Length > _shown.Length && text.AsSpan(_shown.Length).IndexOfAnyExcept("*#•●○◦·▪■") < 0) BoxEchoes = false;
+            _shownBlanks = _keys[at].Blanks;
             _keys.RemoveRange(0, at + 1);
             _shown = text!;
             // The rest is waited for anew: this may have been the first of several draws.
             foreach (var k in _keys) (k.ReadAt, k.DrewAt) = (null, null);
             drew = false;
         }
+        while (!field.Value.Box && text == _shown && _keys.Count > 0 && _keys[0] is var space && space.After == text
+               && space.Blanks > _shownBlanks && space.Blanks <= field.Value.Blanks)
+        {
+            _shownBlanks = space.Blanks;
+            _keys.RemoveAt(0);
+            drew = false;
+        }
         // It has read one input in part, as it may with a long one: the inputs before that are shown, and this one is under way.
         var partly = text == _shown ? -1 : PartlyShown(text!);
         if (partly > 0)
         {
-            _shown = _keys[partly - 1].After!;
+            (_shown, _shownBlanks) = (_keys[partly - 1].After!, _keys[partly - 1].Blanks);
             _keys.RemoveRange(0, partly);
         }
-        Follows = text == _shown && !field.Value.Inside;
+        Follows = text == _shown && !field.Value.Inside && !BehindASpaceNotCounted(field.Value);
         if (_keys.Count == 0) return;
 
         if (unread == 0) foreach (var k in _keys) k.ReadAt ??= now;
@@ -237,7 +253,7 @@ internal sealed class TypedEcho
             // An arrow, a Tab or an Escape put another text there: a recalled line, or a label of a box for something else.
             if (left.After is null && field.Value.Box && text != _shown) (BoxEchoes, BoxDiffers) = (false, true);
             _keys.RemoveRange(0, done + 1);
-            _shown = text!;
+            (_shown, _shownBlanks) = (text!, field.Value.Box ? left.Blanks : field.Value.Blanks);
             if (left.After != text)
             {
                 _expected = null;
@@ -271,6 +287,14 @@ internal sealed class TypedEcho
         foreach (var k in _keys) if (unread is null || k.ReadAt is not null) k.DrewAt ??= gone;
         return false;
     }
+
+    /// <summary>
+    /// The next key is a space, and the place of the next letter may be behind it already: a box is redrawn with more than was looked
+    /// at, and on a new row nothing tells. Whoever draws the keys behind the last one shown from there would leave one blank too many.
+    /// </summary>
+    private bool BehindASpaceNotCounted(TypingField field) =>
+        _keys.Count > 0 && _keys[0] is var next && next.After == _shown && next.Blanks > _shownBlanks
+        && (field.Blanks > _shownBlanks || field.Before.Length == 0);
 
     /// <summary>
     /// The field stands as it stood, or in the middle of an input, and what was typed up to this key should have changed it.

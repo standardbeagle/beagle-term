@@ -39,7 +39,7 @@ internal sealed partial class BacklogService
 
     /// <summary>Which branches hold a project's new work up, by name, for every client alike.</summary>
     private string LeftoversText(string project) => Branches?.Last(project) is { } seen
-        ? !seen.Leftovers.Any() ? "Whether work was left on the project's branches can't be told: " + seen.Problem : $"Work that is not on main is left on {Named([.. seen.Leftovers.Select(b => b.Facts.Name)])}. Merge or drop it first"
+        ? !seen.Leftovers.Any() ? "Whether work was left on the project's branches can't be told: " + seen.Problem : $"Work that is {BranchFacts.Lacking(seen.Leftovers.Select(b => b.Facts))} is left on {Named([.. seen.Leftovers.Select(b => b.Facts.Name)])}. Merge or drop it first"
         : "The project's branches are being read";
 
     internal static string Named(IReadOnlyList<string> names) => names.Count switch
@@ -308,14 +308,14 @@ internal sealed partial class BacklogService
             var branches = group.ToDictionary(i => i.Id, i => Owns(i), StringComparer.Ordinal);
             var (found, problem) = await ledger.LeftAsync(group.Key.Project, group.Key.Checkout, b => branches.Values.Any(own => own(b)), ct).ConfigureAwait(false);
             foreach (var (id, own) in branches)
-                if (problem is not null) left[id] = "Whether its work is on main can't be told: " + problem;
-                else if (found.FirstOrDefault(f => IsOneOf(own, f)) is { } f) left[id] = LeftText(f, BaseBranchOf(group.First(i => i.Id == id)));
+                if (problem is not null) left[id] = $"Whether its work is on {BaseBranchOf(group.First(i => i.Id == id)) ?? "main"} can't be told: {problem}";
+                else if (found.FirstOrDefault(f => IsOneOf(own, f)) is { } f) left[id] = LeftText(f);
         }
         return left;
     }
 
     /// <summary>Why what names a branch may not go yet, and the two ways on.</summary>
-    internal static string LeftText(BranchFacts f, string? baseBranch = null) => $"{Left(f)} on {f.Name}, and not on {baseBranch ?? "main"}. Merge it, or drop it with a reason: bctl branches drop {f.Name}";
+    internal static string LeftText(BranchFacts f) => $"{Left(f)} on {f.Name}, and not on {f.TargetName}. Merge it, or drop it with a reason: bctl branches drop {f.Name}";
 
     /// <summary>
     /// The agent rests with its terminal open and its work is not on main: it is asked to bring it there, once for each commit it got to. Not
@@ -335,10 +335,10 @@ internal sealed partial class BacklogService
         if (work is null || item.AskedToLand == work.Facts.Tip) return;
         // On record first: asked twice is worse than, after a crash, once by the next look at the branch.
         if (Touch(item.Id, i => i.State == BacklogStates.Running && i.ProcessId == pid ? i with { AskedToLand = work.Facts.Tip } : i)?.AskedToLand != work.Facts.Tip) return;
-        if (!await ask(pid, $"Your task is not finished: {Left(work.Facts)} on {work.Facts.Name}, and not on {BaseBranchOf(item) ?? "main"}. Commit what belongs to the task, push it, "
-            + (BaseBranchOf(item) is { } into ? $"open the pull request into {into} if there is none and " : "open the pull request if there is none and ") + "follow it until it is merged. If the work is not wanted after all, drop it on record: "
+        if (!await ask(pid, $"Your task is not finished: {Left(work.Facts)} on {work.Facts.Name}, and not on {work.Facts.TargetName}. Commit what belongs to the task, push it, "
+            + (work.Facts.Target is { } into ? $"open the pull request into {into} if there is none and " : "open the pull request if there is none and ") + "follow it until it is merged. If the work is not wanted after all, drop it on record: "
             + $"bctl branches drop {work.Facts.Name} --reason \"why\".", ct).ConfigureAwait(false))
-            ServerLog.Log($"backlog: the agent of {item.Id} could not be asked to bring its work to main");
+            ServerLog.Log($"backlog: the agent of {item.Id} could not be asked to bring its work to {work.Facts.TargetName}");
     }
 
     /// <summary>What it left on its own branches counts with those left over: that keeps the project from new work just the same.</summary>
@@ -351,11 +351,12 @@ internal sealed partial class BacklogService
         // Those that are gone need no more record. On record first, as with one branch.
         List<string> told = [.. asked.Where(a => now.NotOnMain.Any(b => At(b.Facts) == a)).Union(left.Select(At))];
         if (Touch(item.Id, i => i.State == BacklogStates.Running && i.ProcessId == pid ? i with { AskedToSettle = told } : i)?.AskedToSettle?.SequenceEqual(told) != true) return;
-        if (!await ask(pid, $"Your task is not finished: work is not on main on {Named([.. left.Select(f => f.Name)])}. Merge each, or drop it on record: "
+        if (!await ask(pid, $"Your task is not finished: work is {BranchFacts.Lacking(left)} on {Named([.. left.Select(f => f.Name)])}. Merge each{Into(left)}, or drop it on record: "
             + "bctl branches drop <branch> --reason \"why\". If only the user can decide, ask them.", ct).ConfigureAwait(false))
             ServerLog.Log($"backlog: the agent of {item.Id} could not be asked to go on with the old branches");
 
         static string At(BranchFacts f) => f.Name + " " + f.Tip;
+        static string Into(List<BranchFacts> left) => left.All(f => f.Target is null) ? "" : $" ({string.Join(", ", left.Take(20).Select(f => $"{f.Name} into {f.TargetName}"))})";
     }
 
     internal static string Left(BranchFacts f)
@@ -388,11 +389,11 @@ internal sealed partial class BacklogService
                 Priority = BacklogPriority.Urgent, Rank = BacklogOrder.RankAtTop(items, project),
                 State = PlansFirst ? BacklogStates.Ready : BacklogStates.Queued,
                 Source = new BacklogSource("branch", work.Facts.Name, null), Settles = new(work.Facts.Name, work.Facts.Tip),
-                BaseBranch = OwnersBase(project, BranchLedger.NameThere(work.Facts)) ?? PlanSettings.BranchOf(project),
+                BaseBranch = work.Facts.Target ?? OwnersBase(project, BranchLedger.NameThere(work.Facts)) ?? PlanSettings.BranchOf(project),
             };
             if (!_store.Commit(put: [item])) return (Outcome.NotSaved, null);
         }
-        ServerLog.Log($"backlog: {item.Id} settles {work.Facts.Name}, whose work is not on main");
+        ServerLog.Log($"backlog: {item.Id} settles {work.Facts.Name}, whose work is not on {work.Facts.TargetName}");
         Changed?.Invoke(item);
         Nudge();
         return (Outcome.Done, item);
@@ -461,13 +462,13 @@ internal sealed partial class BacklogService
             _ => "It has no open pull request. If the project works with them, open one; look for a closed one first, and why it was closed.",
         };
         return $"""
-            Bring the branch {f.Name} to its end. {Left(f)} on it, and not on main, and nobody works on it any more.
+            Bring the branch {f.Name} to its end. {Left(f)} on it, and not on {f.TargetName}, and nobody works on it any more.
 
             {where} {request}
 
             Read what was done and what it was for. Then do one of two things:
-            1. Merge it: commit what belongs to it, bring it up to date with main, run the checks the project asks for, push, and follow the pull request until it is on main.
-            2. Drop it, if main has the same by another way or it is of no use any more: bctl branches drop {f.Name} --reason "why". That keeps a copy of the commits for 90 days. Do not delete the branch by hand.
+            1. Merge it: commit what belongs to it, bring it up to date with {f.TargetName}, run the checks the project asks for, push, and follow the pull request until it is on {f.TargetName}.
+            2. Drop it, if {f.TargetName} has the same by another way or it is of no use any more: bctl branches drop {f.Name} --reason "why". That keeps a copy of the commits for 90 days. Do not delete the branch by hand.
 
             Work that is worth something but not finished is finished, not dropped. If only the user can decide, ask them.
             """;

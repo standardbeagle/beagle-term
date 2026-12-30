@@ -165,9 +165,10 @@ internal sealed partial class BacklogService
         var main = baseBranch ?? "main";
         // Compared with main as it is there now: what was merged a minute ago is on it.
         if (Main is null) return Untold("main can't be read");
-        if ((await Main.ReadAsync(folder, null, ct, baseBranch).ConfigureAwait(false)).Error is { } stale) return Untold(stale);
+        var now = await Main.ReadAsync(folder, null, ct, baseBranch).ConfigureAwait(false);
+        if (now.Error is { } stale) return Untold(stale);
         // For the ledger no work can be missing from a main that is not there; here nobody can say that it is on it.
-        if ((await RepositoryGit.MainOfAsync(folder, ct, baseBranch).ConfigureAwait(false)).Reference is null or "HEAD") return Untold("its repository has no main branch");
+        if (now.Branch is null) return Untold("its repository has no main branch");
         // Only what it made itself: a branch whose owner can't be told is listed with the project's (BranchLedger), and holds no session.
         var made = new HashSet<string>(StringComparer.Ordinal);
         // It may have made a branch in its folder that nobody has seen it on.
@@ -192,7 +193,7 @@ internal sealed partial class BacklogService
         var (open, unheard) = await ledger.OpenRequestAsync(item.Project, isOwn, ct).ConfigureAwait(false);
         if (open is not null)
             return new(BacklogKeepsOpen.Request, $"pull request #{open.Number} is {(open.Draft ? "a draft" : "open")}");
-        if (left is [var work, ..]) return new(BacklogKeepsOpen.Work, $"{Left(work)} on {work.Name}, and not on {main}");
+        if (left is [var work, ..]) return new(BacklogKeepsOpen.Work, $"{Left(work)} on {work.Name}, and not on {work.TargetName}");
         if (unheard) return Untold("GitHub did not say which pull requests are open");
         if (!item.SettlesBranches) return null;
         // One look serves every item of a project in one pass.
@@ -201,7 +202,7 @@ internal sealed partial class BacklogService
         return all.NotOnMain.FirstOrDefault(b => IsToSettle(item, b)) is not { } its ? null
             : its.Request is { State: "open" } request ? new(BacklogKeepsOpen.Request, $"pull request #{request.Number} is {(request.Draft ? "a draft" : "open")}")
             : its.Standing == BranchStanding.Untold ? Untold($"git can't read {its.Facts.Name}")
-            : new(BacklogKeepsOpen.Work, $"{Left(its.Facts)} on {its.Facts.Name}, and not on main");
+            : new(BacklogKeepsOpen.Work, $"{Left(its.Facts)} on {its.Facts.Name}, and not on {its.Facts.TargetName}");
 
         static BacklogKept Untold(string why) => new(BacklogKeepsOpen.Untold, "whether its work is on main can't be told: " + why);
     }

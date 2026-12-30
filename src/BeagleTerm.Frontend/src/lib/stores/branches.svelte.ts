@@ -1,5 +1,5 @@
 /**
- * The branches of a project whose work is not on main, as each host's daemon last answered (`backlog:branches`). The daemon says what
+ * The branches of a project whose work is not merged, as each host's daemon last answered (`backlog:branches`). The daemon says what
  * is left over and holds new work up; this holds its answer, and asks for a merge or a drop. How many there are comes with the
  * backlog's own state (`BacklogHost.branches`).
  */
@@ -16,6 +16,8 @@ export interface ProjectBranch {
   /** Null: could not be read. */
   commits: number | null;
   uncommitted: number | null;
+  /** The branch its commits are counted against; null: the default one. */
+  target: string | null;
   changedAt: number | null;
   by: string | null;
   request: { number: number; state: string; url: string | null } | null;
@@ -39,7 +41,7 @@ function parseBranch(raw: unknown): ProjectBranch[] {
   const q = r.request as Record<string, unknown> | null | undefined;
   const number = whole(q?.number);
   return [{
-    name, tip, commits: whole(r.commits), uncommitted: whole(r.uncommitted), changedAt: whole(r.changedAt), by: text(r.by),
+    name, tip, commits: whole(r.commits), uncommitted: whole(r.uncommitted), target: text(r.target), changedAt: whole(r.changedAt), by: text(r.by),
     // A standing this window does not know is not one it may call merged or safe.
     standing: STANDINGS.includes(r.standing as string) ? (r.standing as BranchStanding) : 'untold',
     request: number === null ? null : { number, state: text(q?.state) ?? '', url: text(q?.url) },
@@ -82,7 +84,7 @@ function createBranchesStore() {
     of: (hostKey: string, project: string): ProjectBranchList | null => lists[keyOf(hostKey, project)] ?? null,
     error: (hostKey: string, project: string): string | null => errors[keyOf(hostKey, project)] ?? null,
     load,
-    /** Has an agent bring it to main, before all else in the project. */
+    /** Has an agent merge it, before all else in the project. */
     merge: (hostKey: string, project: string, b: ProjectBranch) => act('backlog:mergeBranch', hostKey, project, { branch: b.name }),
     /** Has one agent settle all that is left over. */
     settleAll: (hostKey: string, project: string) => act('backlog:settleBranches', hostKey, project, {}),

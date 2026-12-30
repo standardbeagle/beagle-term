@@ -153,6 +153,22 @@ public sealed class BacklogCloseTests : IDisposable
     }
 
     [Fact]
+    public async Task It_closes_once_its_request_was_merged_into_another_branch_and_not_for_one_that_is_unread()
+    {
+        using var s = await NewService();
+        var item = await Finished(s, commit: true);
+        await Git(Checkout, "branch", "-q", "trial");
+        var merged = new GitHubWork(GitHubWorkStates.Ok, DefaultBranch: "main")
+        {
+            Merged = [new(7, "work", item.Worktree!.Branch, null, 0, _time.GetUtcNow().ToUnixTimeMilliseconds(), false) { Base = "trial", HeadCommit = await Git(item.Worktree.Path, "rev-parse", "HEAD") }],
+        };
+        _requests = merged with { State = GitHubWorkStates.Error };
+        KeptFor(BacklogKeepsOpen.Work, await Look(s, item));
+        _requests = merged;
+        Assert.Equal((BacklogStates.Finished, BacklogCloseStep.Closed), await Look(s, item) is var now ? (now.State, now.Close!.Step) : default);
+    }
+
+    [Fact]
     public async Task A_file_nobody_committed_keeps_it_open()
     {
         using var s = await NewService();
