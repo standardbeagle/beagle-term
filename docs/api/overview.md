@@ -28,7 +28,7 @@ External processes (the `bctl` command line tool and other programs) communicate
 
 **[Terminal Socket Protocol](/features/terminal-socket-protocol)** -- Feature overview and usage guide.
 
-The protocol specification is defined in [`sdk/protocol/beagle-control.kdl`](https://github.com/standardbeagle/beagle-term/blob/main/sdk/protocol/beagle-control.kdl) and includes these methods:
+The protocol has these methods:
 
 | Method | Description |
 |--------|-------------|
@@ -53,16 +53,3 @@ Only `Send-BeaglePluginMessage` is defined, and it is available only inside the 
 # Send a message to a frontend plugin
 Send-BeaglePluginMessage -PluginName "my-plugin" -Type "data" -Payload @{ key = "value" }
 ```
-
-## SDK Libraries
-
-Clients for the terminal socket (`sdk/protocol/beagle-terminal.kdl`), which is separate from the control socket
-above. Terminals the app opens do not set its variables, so a client must be given a socket and key; see
-[Terminal Socket Protocol](/features/terminal-socket-protocol).
-
-- [Go SDK](https://github.com/standardbeagle/beagle-term/tree/main/sdk/go)
-- [Python SDK](https://github.com/standardbeagle/beagle-term/tree/main/sdk/python)
-- [TypeScript SDK](https://github.com/standardbeagle/beagle-term/tree/main/sdk/typescript)
-- [.NET SDK](https://github.com/standardbeagle/beagle-term/tree/main/sdk/dotnet)
-- [Java SDK](https://github.com/standardbeagle/beagle-term/tree/main/sdk/java)
-- [C/C++ SDK](https://github.com/standardbeagle/beagle-term/tree/main/sdk/c)

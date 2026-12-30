@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using BeagleTerm.SessionServer.Pages;
 using Microsoft.Data.Sqlite;
 
 namespace BeagleTerm.SessionServer.Posts;
@@ -556,8 +557,7 @@ internal sealed partial class PostStore
     public JsonElement DataWithPage(PostSurface s)
     {
         if ((s.UnsavedPage ?? (s.PageHash is { } hash ? ReadSaved(hash) : null)) is not { } html || JsonNode.Parse(s.Data.GetRawText()) is not JsonObject obj) return s.Data;
-        obj["html"] = html;
-        return JsonSerializer.SerializeToElement(obj);
+        return PageJson.WithHtml(obj, html);
     }
 
     /// <summary>A notice's own page, from the file when that holds it; null when it has none, or was removed since <paramref name="n"/> was read.</summary>
