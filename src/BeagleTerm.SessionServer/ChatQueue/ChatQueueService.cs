@@ -397,7 +397,37 @@ internal sealed partial class ChatQueueService : IDisposable
     /// agent is idle — and one that was stopped stays stopped; otherwise it pauses, because the queued prompts were written for a
     /// conversation the agent no longer has.
     /// </summary>
-    public async Task AdoptAsync(string newChatId, string oldChatId, bool contextRestored)
+    public Task AdoptAsync(string newChatId, string oldChatId, bool contextRestored)
+        => MoveAsync(newChatId, oldChatId, async st =>
+        {
+            st.Stopped = contextRestored ? st.Lasting : ChatQueuePauses.FreshSession;
+            st.Paused = st.Stopped;
+            await PersistMovedAsync(st);
+            ResetPauseIfEmpty(st);
+            await TryDrainAsync(st);
+        });
+
+    /// <summary>
+    /// The other way round: the agent that took the queue of <paramref name="oldChatId"/> is about to be stopped for another one, and
+    /// the queue waits with the old chat until that is up and adopts it. Whether the user had stopped it goes along.
+    /// </summary>
+    public Task GiveBackAsync(string oldChatId, string fromChatId)
+        => MoveAsync(oldChatId, fromChatId, async st =>
+        {
+            st.Stopped = st.Lasting;
+            st.Paused = ChatQueuePauses.Exited;
+            await PersistMovedAsync(st);
+            ResetPauseIfEmpty(st);
+        });
+
+    private async Task PersistMovedAsync(ChatState st)
+    {
+        await PersistAsync(st);
+        if (!st.OldThreadIds.IsEmpty) await PersistThreadsAsync(st);
+    }
+
+    /// <summary>Makes the queue of one chat another's. <paramref name="settle"/> says what it does there, under its gate, and saves it.</summary>
+    private async Task MoveAsync(string newChatId, string oldChatId, Func<ChatState, Task> settle)
     {
         if (newChatId == oldChatId) return;
         FollowThread(oldChatId, newChatId);
@@ -423,12 +453,7 @@ internal sealed partial class ChatQueueService : IDisposable
             old.LastCompletedOrdinal = 0;
             old.HeldForUpgrade = false;
             old.Persisted = hadThisId;
-            old.Stopped = contextRestored ? old.Lasting : ChatQueuePauses.FreshSession;
-            old.Paused = old.Stopped;
-            await PersistAsync(old);
-            if (!old.OldThreadIds.IsEmpty) await PersistThreadsAsync(old);
-            ResetPauseIfEmpty(old);
-            await TryDrainAsync(old);
+            await settle(old);
             await RecordStopAsync(old);
             Publish(old);
         }

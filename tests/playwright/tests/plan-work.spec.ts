@@ -7,6 +7,8 @@
  *
  * And what a plan asks: one question answered in the panel, one on the phone, one opened from the project's page. BEAGLE_E2E_FILM
  * names a folder for a film of each.
+ *
+ * And work that waits is changed on the project's page: its priority, its place, its title. Who asked to be told gets one notice when it is planned.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -194,6 +196,12 @@ const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 const itemOf = async (page: Page, title: string) => (await request(page, 'backlog:list')).items.find((i: any) => i.project === key && i.title === title);
 const answersOf = async (page: Page, title: string) => (await itemOf(page, title))?.planning?.answers?.map((a: any) => a.answer) ?? [];
 
+/** Runs a PowerShell script in a terminal of its own. */
+async function inTile(page: Page, script: string) {
+  await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);
+  await textarea(page).press('Enter');
+}
+
 /** The desktop in front. Its terminal may be, and then there is no command bar. */
 const desktop = (p: Page) => p.locator('.desktop-content:not(.hidden)');
 
@@ -209,6 +217,88 @@ async function filmed(browser: Browser, baseURL: string | undefined, film: strin
     if (FILM) await video?.saveAs(path.join(FILM, `${film}.webm`));
   }
 }
+
+test('work that waits is changed on its project’s page, and who asked to be told hears once that it is planned', async ({ page }) => {
+  const settings = path.join(process.env.BEAGLE_DATA_DIR?.trim() || path.join(os.homedir(), '.config', 'beagleterm'), 'instances', (process.env.BEAGLE_E2E_INSTANCE?.trim() || 'e2e').toLowerCase(), 'backlog.kdl');
+  const before = fs.existsSync(settings) ? fs.readFileSync(settings, 'utf8') : null;
+  const repo = path.join(home, name);
+  execFileSync('git', ['-C', repo, '-c', 'user.name=e2e', '-c', 'user.email=e2e@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'start']);
+  const commit = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const bc = `& ${psQuote(buildBctl())} backlog`;
+  const ids: string[] = [];
+  const mine = async () => (await request(page, 'backlog:list')).items.filter((i: any) => ids.includes(i.id));
+  fs.writeFileSync(settings, 'plans "on"\n');
+  await request(page, 'backlog:pause');
+  try {
+    // Nothing is planned by itself here: only what the test does changes an item.
+    // The terminal stays in front of the command bar, so the same script sends the plan once the test has written it.
+    const file = path.join(home, 'three.json');
+    await inTile(page, `Set-Location ${psQuote(repo)}; ${bc} plans --off; while (-not (Test-Path ${psQuote(file)})) { Start-Sleep -Milliseconds 200 }; ${bc} set-plan (Get-Content ${psQuote(`${file}.id`)}) --file ${psQuote(file)}`);
+    await expect.poll(async () => (await request(page, 'backlog:list')).plans?.onItsOwn, { timeout: 60_000 }).toBe(false);
+    for (const title of ['One', 'Two', 'Three']) {
+      const { item } = await request(page, 'backlog:add', { project: key, title: `${title} of ${name}`, prompt: `Do ${title}`, agent: 'claude', notifyOnPlan: title === 'Three' });
+      ids.push(item.id);
+    }
+    await openProject(page, key);
+    const rows = page.getByTestId('work-entered').locator('[data-testid="work-row"]');
+    const order = async () => (await rows.allInnerTexts()).map((t) => /(One|Two|Three) of/.exec(t)?.[1]);
+    const row = (title: string) => rows.filter({ hasText: `${title} of ${name}` });
+    await expect.poll(order, { timeout: 30_000 }).toEqual(['One', 'Two', 'Three']);
+
+    await row('One').getByTestId('work-down').click();
+    await expect.poll(order).toEqual(['Two', 'One', 'Three']);
+    await row('Three').getByTestId('row-priority').selectOption('high');
+    await expect.poll(order).toEqual(['Three', 'Two', 'One']);
+    await shot(page, 'project-work-waiting');
+
+    // Dragged above one of another priority, it takes that priority.
+    // The rows slide to their new places first: measured on the way, the drop would land between two others.
+    await expect.poll(() => page.getByTestId('work-entered').evaluate((el) => el.getAnimations({ subtree: true }).filter((x) => x.playState === 'running' && x.effect?.getTiming().iterations !== Infinity).length)).toBe(0);
+    const from = (await page.getByTestId('work-entered').getByTestId('work-drag').nth(2).boundingBox())!;
+    const to = (await row('Three').boundingBox())!;
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + from.width / 2, to.y + to.height / 2, { steps: 12 });
+    await page.mouse.move(from.x + from.width / 2, to.y + 2, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(order).toEqual(['One', 'Three', 'Two']);
+    expect((await mine()).find((i: any) => i.id === ids[0]).priority).toBe('high');
+
+    await row('Two').getByTestId('row-edit').click();
+    await page.getByTestId('work-edit-title').fill(`Two of ${name}, renamed`);
+    await shot(page, 'work-edit');
+    await page.getByTestId('work-edit-save').click();
+    await expect(page.getByTestId('work-edit-form')).toHaveCount(0);
+    await expect(row('Two')).toContainText('renamed');
+    expect((await mine()).find((i: any) => i.id === ids[1])).toMatchObject({ title: `Two of ${name}, renamed`, prompt: 'Do Two' });
+
+    // The choice is there exactly where the host has an agent that plans.
+    const { plans } = await request(page, 'backlog:list');
+    expect(plans.tellsWhenPlanned).toBe(true);
+    await page.evaluate(async (key) => ((await import('/src/lib/stores/add-work.svelte.ts' as string)) as any).addWork.open({ hostKey: 'local', project: key }), key);
+    await expect(page.getByTestId('add-work-plan-now')).toHaveCount(plans.writer ? 1 : 0);
+    if (plans.writer) await expect(page.getByTestId('add-work-plan-now')).not.toBeChecked();
+    await shot(page, 'add-work-plan-now');
+    await page.keyboard.press('Escape');
+    await page.evaluate(async () => ((await import('/src/lib/stores/plan-view.svelte.ts' as string)) as any).planView.close());
+
+    // A plan from outside ends its planning too.
+    fs.writeFileSync(`${file}.id`, ids[2]);
+    fs.writeFileSync(`${file}.new`, JSON.stringify({ commit, summary: 'Three, in one small file.', touches: ['src/three.ts'], testedBy: 'npm test' }));
+    fs.renameSync(`${file}.new`, file);
+    const told = () => page.evaluate(async (title) => {
+      const { posts } = (await import('/src/lib/stores/posts.svelte.ts' as string)) as any;
+      return posts.inInbox.filter((p: any) => p.title?.includes(title)).map((p: any) => p.title);
+    }, `Three of ${name}`);
+    await expect.poll(told, { timeout: 60_000 }).toEqual([`Planned: Three of ${name}`]);
+    expect((await mine()).find((i: any) => i.id === ids[2]).notifyOnPlan ?? null).toBeNull();
+  } finally {
+    for (const id of ids) await request(page, 'backlog:remove', { id }).catch(() => {});
+    await request(page, 'backlog:resume').catch(() => {});
+    if (before === null) fs.rmSync(settings, { force: true });
+    else fs.writeFileSync(settings, before);
+  }
+});
 
 test('what a plan asks is a question like any other: answered in the panel, on the phone, and from the project’s page', async ({ page, browser, baseURL }) => {
   // The daemon reads its settings again when the file changes (BacklogSettings).
@@ -232,8 +322,7 @@ test('what a plan asks is a question like any other: answered in the panel, on t
       fs.writeFileSync(file, JSON.stringify({ commit, summary: `${w.title}, in one small file.`, touches: [`src/${w.file}.ts`], testedBy: 'npm test', questions: [w.question] }));
       return [`$id = [regex]::Match((${bc} add --title ${psQuote(w.title)} -- ${psQuote(w.title)} | Out-String), 'bl_\\w+').Value`, `${bc} set-plan $id --file ${psQuote(file)}`];
     })].join('; ');
-    await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);
-    await textarea(page).press('Enter');
+    await inTile(page, script);
     for (const w of work) await expect.poll(async () => (await itemOf(page, w.title))?.planning?.asks, { timeout: 90_000 }).toBe(true);
     const [orders, mail, exported] = work.map((w) => w.title);
 

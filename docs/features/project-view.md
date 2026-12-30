@@ -462,7 +462,14 @@ not ready, in the daemon's words ([READY.md](../design/backlog/READY.md)). A row
 Answer, Plan now, Terminal, Try again. The detail beside it has the plan, its questions, what planning used, the lease
 and the folder. Answer opens the plan's round in the question panel, on the phone in the inbox: the page has no form for it. `work-list.ts` turns items and plan into rows, `work-acts.svelte.ts` sends what is pressed and keeps
 what a host refused in sight, and `add-work.svelte.ts` holds the form "Add work", which opens over any page with no
-host and no agent, and with the last chosen project and priority. A move has two steps:
+host and no agent, and with the last chosen project and priority. Its "Plan immediately and notify" (`planNow` and `notifyOnPlan` of `backlog:add`) is
+there where the chosen host has an agent that plans and says when it did (`plans.tellsWhenPlanned`); without a host, where one of them does.
+
+On a project's page (`onEdit` of `WorkLists`) what waits is also changed in its row: its priority, its place by dragging or with Up and Down, and with Edit
+its title and prompt, in the detail (`WorkEdit`). A row dropped among those of another priority takes that priority (`dropTarget`). One with a place in
+the start line shows first what the move does, as below. A changed prompt has the item planned again, and the form says so. Next days has none of these.
+
+A move has two steps:
 `plan:backlog {hostKey, move}` asks that host's daemon what the move does and changes nothing, and `plan:move` makes it with
 the `order` of that answer, so it is refused (`changed`) when the line is no longer the one on screen. The answer holds the
 undo, which stays in sight until it is used or put away. The page works out no place and no time. An item can be placed

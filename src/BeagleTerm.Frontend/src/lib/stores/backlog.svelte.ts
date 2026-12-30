@@ -70,6 +70,10 @@ export interface BacklogAddRequest {
   prompt: string;
   title?: string;
   priority?: BacklogPriority;
+  /** Its plan is written next, ahead of every other. */
+  planNow?: boolean;
+  /** The user gets a notice when its planning ended. */
+  notifyOnPlan?: boolean;
   /** Finished uploads on the host that gets the item, begun for `backlog:add`. */
   files?: { uploadId: string }[];
 }

@@ -85,6 +85,8 @@ export interface BacklogPlans {
   writer: boolean;
   /** Planning rests: an AI account would run out before it refills. */
   accountShort: boolean;
+  /** Work can be added to be planned at once, with a notice when that ended. */
+  tellsWhenPlanned: boolean;
   used: PlanUsage | null;
   usedItems: number;
 }
@@ -169,7 +171,7 @@ export function parsePlans(raw: unknown): BacklogPlans | null {
   const r = obj(raw);
   if (!r) return null;
   return {
-    onItsOwn: r.onItsOwn === true, writer: r.writer === true, accountShort: r.accountShort === true,
+    onItsOwn: r.onItsOwn === true, writer: r.writer === true, accountShort: r.accountShort === true, tellsWhenPlanned: r.tellsWhenPlanned === true,
     used: parseUsage(r.used), usedItems: num(r.usedItems) ?? 0
   };
 }

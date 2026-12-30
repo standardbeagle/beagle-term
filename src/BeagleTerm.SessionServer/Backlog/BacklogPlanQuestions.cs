@@ -35,13 +35,10 @@ internal sealed class BacklogPlanQuestions
     /// <summary>One plan's round. A plan written anew asks under another, so what was answered to this one stays on record.</summary>
     internal static string KeyOf(string itemId, int plan) => $"{KeyPrefix}{itemId}:{plan}";
 
-    /// <summary>Not while the queue is another daemon's, or its file could not be read: an item that is not known then is not gone.</summary>
-    private bool IsServing => !_service.IsFrozen && !_service.IsUnread && (_service.Store.IsPersistent || _service.Store.SaveError is null);
-
     /// <summary>Brings every item's round in line, and withdraws those of items that are gone.</summary>
     internal void SyncAll()
     {
-        if (!IsServing) return;
+        if (!_service.IsServing) return;
         var asked = _posts.List(filter: IsOpenRound).Select(p => p.Work!.ItemId);
         foreach (var id in _service.Store.List().Where(_service.AsksUser).Select(i => i.Id).Concat(asked).Distinct(StringComparer.Ordinal).ToList()) Sync(id);
     }
@@ -51,7 +48,7 @@ internal sealed class BacklogPlanQuestions
     {
         try
         {
-            lock (_lock) if (IsServing) SyncLocked(itemId);
+            lock (_lock) if (_service.IsServing) SyncLocked(itemId);
         }
         catch (Exception ex) { ServerLog.Log($"backlog: the round of {itemId} could not be brought in line ({ex.GetType().Name}: {ex.Message})"); }
     }
@@ -93,7 +90,7 @@ internal sealed class BacklogPlanQuestions
     {
         lock (_lock)
         {
-            if (!IsServing) return (null, _service.NotSavedText, PostRpcHandler.NotSaved);
+            if (!_service.IsServing) return (null, _service.NotSavedText, PostRpcHandler.NotSaved);
             if (_posts.Get(post.Id) is not { } round || !IsOpenRound(round) || _service.Store.Get(round.Work!.ItemId) is not { } item || !_service.AsksUser(item)
                 || KeyOf(item.Id, item.Plan!.Revision) != round.Key)
             {
