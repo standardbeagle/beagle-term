@@ -472,6 +472,30 @@ try {
     if ($exit -eq 0) { $exit = 1 }  # a run whose evidence is unreadable is not a green run
 }
 
+# --- unused code ---------------------------------------------------------------------------
+#
+# The gate also looks for code nobody uses (tools/lint/check-unused.mjs; hygiene.yml runs the same one). After the tests, so
+# that its findings are the last thing on the screen, and as a failure of its own, so that the journal names it.
+if ($Label -eq 'gate') {
+    $frontend = Join-Path $repo 'src/BeagleTerm.Frontend'
+    try {
+        # Only when it is missing: a unit test build does not install the frontend's packages.
+        if (-not (Test-Path (Join-Path $frontend 'node_modules/knip'))) { & pnpm --dir $frontend install --frozen-lockfile | Out-Host }
+        $said = @(& node (Join-Path $repo 'tools/lint/check-unused.mjs') 2>&1 | ForEach-Object { [string]$_ })
+        $unusedExit = $LASTEXITCODE
+    } catch {
+        $said = @("The check could not run: $($_.Exception.Message)")
+        $unusedExit = 2
+    }
+    Write-Host ($said -join "`n") -ForegroundColor ($unusedExit -eq 0 ? 'DarkGray' : 'Red')
+    if ($unusedExit -ne 0) {
+        $failures += [pscustomobject]@{
+            test = '(unused code check)'; message = ($said -join "`n"); stack = 'tools/lint/check-unused.mjs'; durationMs = $null
+        }
+        if ($exit -eq 0) { $exit = 1 }
+    }
+}
+
 # --- timings -------------------------------------------------------------------------------
 #
 # Where the time goes, kept for EVERY run. The artifacts that hold per-test durations are deleted
