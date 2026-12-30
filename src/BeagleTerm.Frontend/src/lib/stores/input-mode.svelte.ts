@@ -28,23 +28,36 @@ export const inputMode = {
   note(pointerType: string) { apply(modeFor(pointerType, mode)); }
 };
 
+/** How long after a finger or pen lifts its click can still come. Without one (a long press) the mode changes then. */
+const CLICK_COMES_MS = 300;
+
 /** Starts listening (once, for the page's life). Returns the teardown. */
 export function startInputMode(): () => void {
   if (typeof window === 'undefined') return () => {};
   document.documentElement.dataset.inputMode = mode;
   // Applied once the press is over, never under it: touch mode enlarges the header controls, and a layout that moved
-  // between a finger's down and its up sent the first tap after a switch to whatever slid under it.
+  // between a finger's down and its click sent the first tap after a switch to whatever slid under it. A mouse's click
+  // comes with its up; a tap's is an event of its own, later, and goes to what is under the finger by then.
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const onUp = (e: PointerEvent) => {
-    const type = e.pointerType;
+  let lifted: string | null = null;
+  const applyIn = (ms: number) => {
     clearTimeout(timer);
-    timer = setTimeout(() => inputMode.note(type), 0);
+    timer = setTimeout(() => {
+      if (lifted !== null) inputMode.note(lifted);
+      lifted = null;
+    }, ms);
   };
-  window.addEventListener('pointerup', onUp, { capture: true, passive: true });
-  window.addEventListener('pointercancel', onUp, { capture: true, passive: true });
+  const onUp = (e: PointerEvent) => { lifted = e.pointerType; applyIn(lifted === 'mouse' ? 0 : CLICK_COMES_MS); };
+  const onCancel = (e: PointerEvent) => { lifted = e.pointerType; applyIn(0); };
+  const onClick = () => { if (lifted !== null) applyIn(0); };
+  const heard = { capture: true, passive: true };
+  window.addEventListener('pointerup', onUp, heard);
+  window.addEventListener('pointercancel', onCancel, heard);
+  window.addEventListener('click', onClick, heard);
   return () => {
     clearTimeout(timer);
-    window.removeEventListener('pointerup', onUp, { capture: true });
-    window.removeEventListener('pointercancel', onUp, { capture: true });
+    window.removeEventListener('pointerup', onUp, heard);
+    window.removeEventListener('pointercancel', onCancel, heard);
+    window.removeEventListener('click', onClick, heard);
   };
 }

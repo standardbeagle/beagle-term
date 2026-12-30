@@ -27,7 +27,8 @@ function encodedPwsh(script: string): string {
 async function startTerminal(page: Page, command: string, label: string): Promise<Locator> {
   await textarea(page).fill(command);
   await textarea(page).press('Enter');
-  const block = page.locator(`${ACTIVE} .exec-slot:not(.parked) .execution-block`).filter({ hasText: label }).last();
+  // By its command line, which its header says only until the daemon names the place it runs in.
+  const block = page.locator(`${ACTIVE} .exec-slot:not(.parked) .execution-block[data-command^="${label}"]`).last();
   await expect(block.locator('[data-testid="execution-stop"]')).toBeVisible({ timeout: 60_000 });
   return block;
 }
