@@ -24,6 +24,11 @@ This computer, a WSL distro and an SSH host each have their own; a host reached 
 Docs for developers also say "daemon" for the same program.
 - Avoid: backend (the window's own .NET part), workspace server.
 
+**Host duty**
+Work a **session server** does by itself, again and again, for the **host** it runs on, such as ending leftover processes. Each has a
+mode: `off`, `report` (it looks and says what it would do) or `auto` (it also does what its rules prove).
+- Avoid: background job, janitor, cleaner.
+
 **Window**
 The BeagleTerm application a person looks at: a client that attaches to **session servers** and owns no work itself.
 - Avoid: GUI (outside developer docs), app shell.
