@@ -1299,6 +1299,8 @@ public sealed partial class SessionServer
             : Task.Run(() => RebuildManagersAsync(manifest.DonorPid, managers, byManager));
         // Last: until here this daemon can still give up, and the donor's backlog would go on.
         ResumeBacklog();
+        // At once, by what the last server kept of their rest, and not at a later look: also of a terminal taken over late after a crash.
+        _processHandler.LookAtThreads();
     }
 
     private static string Short(string id) => id[..Math.Min(8, id.Length)];

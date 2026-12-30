@@ -15,6 +15,8 @@ const hostText = (hostKey: string) => `on ${hostInText(hostLabelOf(hostKey))}`;
 
 function createWorkActs() {
   let busy = $state<Record<string, true>>({});
+  /** Items whose terminal is being looked for and opened. */
+  let opening = $state<Record<string, true>>({});
   /** What was refused, by the item or the host's act it is about. Only the next act on the same, or the user, takes it away. */
   let refused = $state.raw<Record<string, string>>({});
 
@@ -44,14 +46,26 @@ function createWorkActs() {
 
   return {
     isBusy: (key: string): boolean => busy[key] === true,
+    isOpening: (key: string): boolean => opening[key] === true,
     get refused(): Array<{ about: string; text: string }> { return Object.entries(refused).map(([about, text]) => ({ about, text })); },
     /** Says why an act was not even asked for. */
     refuse,
     putAway(about: string) { say(about, null); },
     /** Tests only: forgets what is asked and refused. */
-    reset() { busy = {}; refused = {}; },
+    reset() { busy = {}; opening = {}; refused = {}; },
 
-    async terminal(r: WorkRow) { say(r.key, r.item.processId ? await planShell.openTerminal(r.item.processId) : `"${r.item.title}" has no terminal.`); },
+    async terminal(r: WorkRow) {
+      if (opening[r.key]) return;
+      if (!r.item.processId) return say(r.key, `"${r.item.title}" has no terminal.`);
+      opening = { ...opening, [r.key]: true };
+      say(r.key, null);
+      try {
+        say(r.key, await planShell.openTerminal(r.item.processId));
+      } finally {
+        const { [r.key]: _done, ...rest } = opening;
+        opening = rest;
+      }
+    },
     start: (r: WorkRow) => run(r, 'start', () => backlogStore.startNow(r.hostKey, r.item.id, revision(r.item))),
     plan: (r: WorkRow) => run(r, 'plan', () => backlogStore.planNow(r.hostKey, r.item.id)),
     hold: (r: WorkRow, held: boolean) => run(r, held ? 'put back' : 'let go on', () => backlogStore.hold(r.hostKey, r.item.id, held)),
@@ -60,6 +74,7 @@ function createWorkActs() {
     /** Among the items of its project that have no time a preview could show. */
     reorder: (r: WorkRow, to: ReorderTarget) => run(r, 'move', () => backlogStore.reorder(r.hostKey, r.item.id, to)),
     settle: (r: WorkRow, landed: boolean) => run(r, 'change', () => backlogStore.settle(r.hostKey, r.item.id, landed)),
+    reopen: (r: WorkRow) => run(r, 'reopen', () => backlogStore.reopen(r.hostKey, r.item.id)),
     retry: (r: WorkRow) => run(r, 'try again', () => backlogStore.retry(r.hostKey, r.item.id)),
     setPriority: (r: WorkRow, to: BacklogPriority) => (to === r.item.priority ? Promise.resolve(true) : run(r, 'change the priority of', () => backlogStore.setPriority(r.hostKey, r.item.id, to))),
     /** What was changed of its title and its prompt. Another prompt has it planned again. */

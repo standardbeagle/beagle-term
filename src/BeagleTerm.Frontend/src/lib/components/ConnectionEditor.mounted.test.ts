@@ -336,6 +336,14 @@ describe('ConnectionEditor checks', () => {
 });
 
 describe('ConnectionEditor imported profiles', () => {
+  it('a name too long for the list can be read in full on its row', async () => {
+    const name = 'staging-database-replica-with-a-long-name';
+    store.profiles = [{ id: 'p-long', name, transportKind: 'ssh', hostname: '10.20.30.40', sortOrder: 0 }];
+    await open();
+
+    expect(host!.querySelector('.profile-list-item')?.getAttribute('title')).toBe(name);
+  });
+
   it('shows an imported profile read-only, with where to change it, and offers no Save or Delete', async () => {
     store.profiles = [{
       id: 'p-imp', name: 'box', transportKind: 'ssh', hostname: '10.20.30.40', sshConfigHost: 'box', sortOrder: 0

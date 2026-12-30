@@ -312,6 +312,10 @@ function createBacklogStore() {
     retry(hostKey: string, id: string): Promise<string | null> {
       return itemAct(hostOf(hostKey), 'backlog:retry', { id });
     },
+    /** Has an ended one go on in the conversation and the folder it had. */
+    reopen(hostKey: string, id: string): Promise<string | null> {
+      return itemAct(hostOf(hostKey), 'backlog:reopen', { id });
+    },
     /** Has its plan written now, ahead of every other. */
     planNow(hostKey: string, id: string): Promise<string | null> {
       return itemAct(hostOf(hostKey), 'backlog:planNow', { id });

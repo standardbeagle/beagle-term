@@ -6,7 +6,8 @@
  *
  *  - on an open desktop: that desktop, that pane, with the keyboard in it;
  *  - on a detached desktop: the desktop comes back as a tab, and then the same;
- *  - on no desktop: it is put on the desktop in front, and then the same.
+ *  - on another host's desktop that is no tab here: that desktop is opened, and then the same;
+ *  - on no desktop: it is put on the desktop in front (a new one when none is open), and then the same.
  *
  * It never types into the terminal and never answers for the user.
  */
@@ -16,6 +17,7 @@ import { connectionKindFromUri } from '$lib/utils/connection';
 import { requestRevealLatest } from '$lib/utils/reveal-latest';
 import { centerFocus } from './center-focus.svelte';
 import { desktopStore } from './desktop.svelte';
+import { hostDesktopsStore } from './host-desktops.svelte';
 import { hostLinks } from './host-links.svelte';
 import { readonlyTerminals } from './readonly-terminals.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
@@ -120,26 +122,56 @@ export function showTerminal(processId: string, opts: ShowOptions = {}): boolean
   return !!found && !!desktopId && placeAndGo(desktopId, found.process, found.host, opts);
 }
 
-/** Why {@link showTerminal} could not, in the user's words. */
-export function whyNotShown(processId: string, name = 'It'): string {
-  if (unplaced(processId)) return 'There is no open desktop to show it on. Open a new tab, then press again.';
-  return `${name} is on no desktop open in this window. Its desktop may be closed: open it from the sidebar. Or it has just ended.`;
+/** Why {@link pressShowTerminal} could not, in the user's words. */
+function whyNotShown(processId: string, name = 'It'): string {
+  if (unplaced(processId)) return `${name} could not be put on this desktop. Open a new tab, then press again.`;
+  return `${name} is on no desktop, and no connected host lists it as running. It has probably just ended.`;
 }
+
+/** Presses that are still looking, by terminal. */
+const opening = new Map<string, Promise<string | null>>();
 
 /**
- * The press of a "show it" button: `show` (a panel's own, which also closes the panel), then once more after asking
- * the hosts — a terminal started seconds ago is not in the list this window last read. Null when it worked, otherwise
+ * The press of a "show it" button: `show` (a panel's own, which also closes the panel), then what `show` cannot do at
+ * once: ask the hosts (a terminal started a moment ago is not in the list this window last read), open the desktop it is
+ * recorded on, or make one to put it on. Pressed again meanwhile, it is the same press. Null when it worked, otherwise
  * what to tell the user.
  */
-export async function pressShowTerminal(processId: string, show: () => boolean, name?: string): Promise<string | null> {
-  if (show()) return null;
-  await unplacedStore.refresh();
-  return show() ? null : whyNotShown(processId, name);
+export function pressShowTerminal(processId: string, show: () => boolean, name?: string): Promise<string | null> {
+  const same = opening.get(processId);
+  if (same) return same;
+  if (show()) return Promise.resolve(null);
+  const looking = lookAndShow(processId, show, name).finally(() => opening.delete(processId));
+  opening.set(processId, looking);
+  return looking;
 }
 
-/** Whether {@link showTerminal} has a place to go to, as this window knows it now. */
+async function lookAndShow(processId: string, show: () => boolean, name?: string): Promise<string | null> {
+  await unplacedStore.refresh();
+  if (show()) return null;
+  if (unplaced(processId) && !desktopStore.activeDesktopId) {
+    desktopStore.createDesktop();
+    if (show()) return null;
+  }
+  // No host lists it as unplaced, so a desktop has it: one made since the hosts' desktops were last read, perhaps.
+  if (!unplaced(processId) && !hostDesktopsStore.notOpenWith(processId)) {
+    await hostDesktopsStore.refreshConnected();
+    if (show()) return null;
+  }
+  const away = hostDesktopsStore.notOpenWith(processId);
+  if (!away) return whyNotShown(processId, name);
+  if (!await hostDesktopsStore.attach(away.key, away.id)) {
+    const why = hostDesktopsStore.listingFor(away.key)?.attachError?.message;
+    return `${name ?? 'It'} is on “${away.name}”, which could not be opened${why ? `: ${why.replace(/\.$/, '')}` : ''}. Press again, or open it from the sidebar.`;
+  }
+  show();
+  return null;
+}
+
+/** Whether {@link pressShowTerminal} has a place to go to, as this window knows it now. */
 export const canShowTerminal = (processId: string): boolean =>
-  !!desktopStore.locateDaemonProcessPane(processId) || !!desktopStore.detachedDesktopShowing(processId) || !!unplaced(processId);
+  !!desktopStore.locateDaemonProcessPane(processId) || !!desktopStore.detachedDesktopShowing(processId) || !!unplaced(processId)
+  || !!hostDesktopsStore.notOpenWith(processId);
 
 /** The desktop a terminal on none would be put on, by name; null when a desktop already shows it. */
 export function wouldPlaceOn(processId: string): string | null {

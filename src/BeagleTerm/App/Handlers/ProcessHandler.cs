@@ -393,6 +393,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         }
 
         var placement = PlacementOf(payload);
+        // The console an inline terminal is for: the daemon ends it with that one's desktop, also before the window has recorded it there.
+        if (placement is not null) rpcParams["ownerProcessId"] = placement.OwnerProcessId;
         var continued = new DrainContinuation();
         var reply = await SpawnHoldingForDrainAsync(sessionManagerId, rpcParams, scope, ids.CorrelationId, command, placement, continued);
         if (mosh is not null && !reply.Answered && reply.Refusal?.Code == JsonRpcProtocol.MoshStartRequired)

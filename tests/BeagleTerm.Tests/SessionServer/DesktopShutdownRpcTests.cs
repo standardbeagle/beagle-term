@@ -152,6 +152,118 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
         Assert.DoesNotContain("work", await DesktopIds());
     }
 
+    /// <summary>
+    /// An inline terminal is recorded by a second message from its window. A shutdown before that one ends it too, by the
+    /// console it was started for; not when another desktop shows it by then.
+    /// </summary>
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Shutdown_EndsAnInlineTerminalNoWindowHasRecordedYet_UnlessAnotherDesktopShowsIt(bool shownElsewhere)
+    {
+        var id = await Connect("shell");
+        var pty = new RecordingPty();
+        AddChild(_managers[id], "typed", pty);
+        await Desktop("desktop.create", new { id = "main", name = "Main" });
+        await Desktop("desktop.create", new { id = "work", name = "Work" });
+        await AddProcess("work", new { id = "shell", name = "pwsh", type = "powershell" });
+        if (shownElsewhere) await AddProcess("main", new { id = "tile", name = "x", type = "pty", daemonProcessId = "typed" });
+        var starts = InlineStarts("typed");
+        _desktops.WorkStop = new DesktopWorkStop(_sm, acp: null, localHost: true, onAnother: _desktops.IsOnAnotherDesktop, inlineOf: starts.InlineOf);
+
+        var reply = await Desktop("desktop.shutdown", new { id = "work" });
+
+        Assert.False(reply.TryGetProperty("error", out _), reply.ToString());
+        Assert.Equal(!shownElsewhere, pty.Killed);
+        Assert.Equal(!shownElsewhere, Strings(reply.GetProperty("result").GetProperty("stopped")).Contains("typed"));
+        Assert.DoesNotContain("work", await DesktopIds());
+    }
+
+    /// <summary>One that is started while the rest is being stopped was not named: the rows stay, and say so.</summary>
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Shutdown_WithAnInlineTerminalStartedMeanwhile_KeepsTheDesktop()
+    {
+        var id = await Connect("shell");
+        await Desktop("desktop.create", new { id = "main", name = "Main" });
+        await Desktop("desktop.create", new { id = "work", name = "Work" });
+        await AddProcess("work", new { id = "shell", name = "pwsh", type = "powershell" });
+        var starts = new TileStarts();
+        var asked = 0;
+        _desktops.WorkStop = new DesktopWorkStop(_sm, acp: null, localHost: true, inlineOf: console =>
+        {
+            if (++asked == 2)
+            {
+                AddChild(_managers[id], "typed", new RecordingPty());
+                NoteInline(starts, "typed");
+            }
+            return starts.InlineOf(console);
+        });
+        AddChild(_managers[id], "another's", new RecordingPty()); // keeps the session, so that the stop looks again
+
+        var reply = await Desktop("desktop.shutdown", new { id = "work" });
+
+        Assert.True(reply.TryGetProperty("error", out var error), reply.ToString());
+        Assert.True(error.GetProperty("data").GetProperty("kept").GetBoolean());
+        Assert.Contains("work", await DesktopIds());
+    }
+
+    /// <summary>Once a window has recorded it, its row says whose it is: one that was taken off the desktop again is not ended with it.</summary>
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Shutdown_LeavesATerminalThatWasRecordedAndTakenOffTheDesktop()
+    {
+        var id = await Connect("shell");
+        var pty = new RecordingPty();
+        AddChild(_managers[id], "typed", pty);
+        await Desktop("desktop.create", new { id = "main", name = "Main" });
+        await Desktop("desktop.create", new { id = "work", name = "Work" });
+        await AddProcess("work", new { id = "shell", name = "pwsh", type = "powershell" });
+        var starts = InlineStarts("typed");
+        _desktops.TerminalRecorded = starts.Recorded;
+        _desktops.WorkStop = new DesktopWorkStop(_sm, acp: null, localHost: true, onAnother: _desktops.IsOnAnotherDesktop, inlineOf: starts.InlineOf);
+        await Desktop("desktop.recordAttachment", new { desktopId = "work", id = "typed", kind = "pty", ownerProcessId = "shell" });
+        await Desktop("desktop.forgetAttachment", new { id = "typed" });
+
+        var reply = await Desktop("desktop.shutdown", new { id = "work" });
+
+        Assert.False(reply.TryGetProperty("error", out _), reply.ToString());
+        Assert.False(pty.Killed);
+        Assert.Contains("typed", Strings(reply.GetProperty("result").GetProperty("keptForOtherDesktops")));
+    }
+
+    /// <summary>A record for a desktop that is gone writes no row, so the daemon's note stays the only thing that leads to the terminal.</summary>
+    [Fact]
+    public async Task ATerminalIsRecorded_OnlyWhenItsDesktopIsThere()
+    {
+        await Desktop("desktop.create", new { id = "work", name = "Work" });
+        await AddProcess("work", new { id = "shell", name = "pwsh", type = "powershell" });
+        var recorded = new List<string>();
+        _desktops.TerminalRecorded = recorded.Add;
+
+        await Desktop("desktop.recordAttachment", new { desktopId = "gone", id = "t1", kind = "pty", ownerProcessId = "shell" });
+        await Desktop("desktop.recordAttachment", new { desktopId = "work", id = "t2", kind = "pty", ownerProcessId = "shell" });
+
+        Assert.Equal(["t2"], recorded);
+        Assert.True(_desktops.HasProcess("shell"));
+        Assert.False(_desktops.HasProcess("elsewhere"));
+    }
+
+    private static TileStarts InlineStarts(string processId)
+    {
+        var starts = new TileStarts();
+        NoteInline(starts, processId);
+        return starts;
+    }
+
+    private static void NoteInline(TileStarts starts, string processId)
+    {
+        using var start = starts.StartingInline("shell")!;
+        start.Begin(processId);
+        start.Keep();
+    }
+
     /// <summary>Its stop went well and it was started again while the next was being stopped: the rows stay, and say so.</summary>
     [Fact]
     [Trait("Category", "Integration")]

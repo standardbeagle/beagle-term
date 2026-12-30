@@ -128,6 +128,12 @@ describe('what a row offers', () => {
     expect(acts(f)).toEqual(['retry']);
     expect(acts(f, { start: true, manage: false })).toEqual([]);
   });
+  it('one whose agent can go on is reopened first, also from a device that starts agents', () => {
+    const f = item('f', { state: 'finished', canReopen: true });
+    expect(acts(f)).toEqual(['reopen', 'retry']);
+    expect(acts(f, { start: true, manage: false })).toEqual(['reopen']);
+    expect(acts(f, { start: false, manage: false })).toEqual([]);
+  });
 });
 
 describe('a row dropped among the others', () => {

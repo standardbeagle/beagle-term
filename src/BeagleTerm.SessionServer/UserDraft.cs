@@ -85,6 +85,7 @@ internal sealed class UserDraft
     private long _otherSeq;
     private long _answerSeq;
     private long _interruptSeq;
+    private long _sentSeq;
     /// <summary>Reads the keys in what others write (an agent's send may hold an arrow too); null in that reader itself.</summary>
     private readonly UserDraft? _others;
 
@@ -110,6 +111,9 @@ internal sealed class UserDraft
 
     /// <summary>Bumped on every write anyone but the user's window makes (<see cref="ObserveOther"/>), Enter or not.</summary>
     internal long OtherInputSeq { get { lock (_lock) return _otherSeq; } }
+
+    /// <summary>Bumped on every Enter, by anyone, that sends the line.</summary>
+    internal long SentSeq { get { lock (_lock) return _sentSeq + (_others?.SentSeq ?? 0); } }
 
     /// <summary>
     /// Bumped on every key, by anyone, that can answer or dismiss a question on the screen: Enter, a character (the
@@ -428,6 +432,7 @@ internal sealed class UserDraft
             _count = 0;
             if (code is not (21 or 117)) _answerSeq++; // Ctrl-U only empties the line
             if (code is 3 or 99) _interruptSeq++;
+            if (code is 13 or 10) _sentSeq++;
             return;
         }
         if (bits == 0 && code == 27) { _answerSeq++; return; } // Esc, as kitty and win32 input mode send it

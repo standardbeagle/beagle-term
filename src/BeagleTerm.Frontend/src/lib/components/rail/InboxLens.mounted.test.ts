@@ -354,7 +354,7 @@ describe('the Inbox from the keyboard', () => {
 
   it.each([
     ['on the desktop that shows it', 'asker', undefined, 'dB'],
-    ['or says there is none', 'closed', '"Which one?": It is on no desktop open in this window. Its desktop may be closed: open it from the sidebar. Or it has just ended.', 'dA']
+    ['or says there is none', 'closed', '"Which one?": It is on no desktop, and no connected host lists it as running. It has probably just ended.', 'dA']
   ])("a question's terminal is its asker's, %s", async (_name, asker, said, active) => {
     desktopStore.cleanup();
     desktopStore.initialize();

@@ -320,6 +320,36 @@ public sealed class SlotRetakeTests
     }
 
     [Fact]
+    public async Task AWindowToldWhileTheNewBookingIsStillBeingMade_HearsTheReason()
+    {
+        using var rig = await NewRig(holdWait: true);
+        var told = new List<string?>();
+        var gate = rig.Alloc.AdmitAgentAsync("claude", null, null, null,
+            (_, retaken) => { lock (told) told.Add(retaken); return Task.CompletedTask; }, CancellationToken.None);
+        var hold = await Until(() => rig.Alloc.Holds.List().FirstOrDefault());
+        rig.Launcher.Last().Say("""{"event":"waiting","id":"tm-old","position":2}""");
+        await rig.AdvanceAsync(TimeSpan.FromSeconds(3));
+        int before;
+        lock (told) before = told.Count;
+        Assert.True(before > 0);
+
+        // Ending the old booking takes a while, and the gate's loop reports in the meantime.
+        var release = new TaskCompletionSource<TmanResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Alloc.Holds.RunTman = (_, _, _, _) => release.Task;
+        var retake = rig.Alloc.Holds.RetakeAsync(hold.Id, "retry");
+        await rig.AdvanceAsync(TimeSpan.FromSeconds(3));
+        await UntilTrue(() => { lock (told) return told.Count > before; });
+        release.SetResult(new TmanResult(0, "", "", false, false));
+        Assert.True(await retake.WaitAsync(Bound));
+        await rig.AdvanceAsync(TimeSpan.FromSeconds(3));
+
+        // Said once, with the reason: not lost, and not repeated once the booking is made.
+        lock (told) Assert.Equal(new[] { "retry" }, told.Skip(before).Where(r => r is not null));
+        rig.Launcher.Last().Exit.TrySetResult(0);
+        Assert.True((await gate.WaitAsync(Bound)).Start);
+    }
+
+    [Fact]
     public async Task ACancelDuringAReTake_StartsNothingAndLeavesNoBooking()
     {
         using var rig = await NewRig(holdWait: true);

@@ -157,7 +157,9 @@ daemon running as root or elevated keeps no records unless `BEAGLE_RESUME_ALLOW_
 | Codex | `notify` program: turn complete -> idle + a notification |
 | Gemini CLI | notification hook -> needs-input, after-agent hook -> idle (event names vary by release; check your version) |
 
-On native Windows there is no `/dev/tty`; use `bctl activity report --state working|needs-input|idle
+On native Windows there is no `/dev/tty`. For Claude Code, install the BeagleTerm agent plugin, whose hooks run `bctl activity hook <event>`.
+Don't call `bctl activity report --state needs-input` from its hooks: that is an agent's own word that you must type at its prompt, and it
+keeps a finished backlog item's terminal open until you have. For another program use `bctl activity report --state working|needs-input|idle
 [--status text] [--progress N] [--notify body] [--notify-title title]` instead. It reads `BEAGLE_PROCESS_ID` from the
 terminal's environment.
 
