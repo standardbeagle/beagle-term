@@ -437,33 +437,6 @@ public sealed class GuiBackendGrowthTests
         Assert.Empty(coordinator.BackgroundedPtySessions);
     }
 
-    // ── Background processes are capped, completed ones first ───────────────────
-
-    [Fact]
-    public void BackgroundProcesses_AreCapped_EvictingCompletedBeforeRunning()
-    {
-        var manager = new BackgroundProcessManager();
-        var running = manager.Create("running", "sleep 1000", "s");
-        for (var i = 0; i < BackgroundProcessManager.MaxProcesses * 2; i++)
-        {
-            var p = manager.Create($"done-{i}", "echo", "s");
-            manager.Complete(p.Id, 0);
-        }
-
-        Assert.Equal(BackgroundProcessManager.MaxProcesses, manager.Count);
-        Assert.NotNull(manager.Get(running.Id));
-    }
-
-    [Fact]
-    public void BackgroundProcesses_AllRunning_StillStayWithinTheCap()
-    {
-        var manager = new BackgroundProcessManager();
-        for (var i = 0; i < BackgroundProcessManager.MaxProcesses + 10; i++)
-            manager.Create($"r-{i}", "sleep", "s");
-
-        Assert.Equal(BackgroundProcessManager.MaxProcesses, manager.Count);
-    }
-
     // ── A line that never ends is not held forever ──────────────────────────────
 
     [Fact]

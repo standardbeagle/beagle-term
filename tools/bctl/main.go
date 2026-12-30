@@ -181,7 +181,7 @@ func printUsage() {
 Usage:
   bctl exec <command>          Execute a PowerShell command, get JSON output
   bctl var <name>              Read a PowerShell variable value
-  bctl list [sessions|bg|jobs] List active resources
+  bctl list [sessions|jobs]    List active resources
   bctl status                  Terminal status (cwd, git, running state)
   bctl status set|clear|list   This terminal's status-bar items (bctl status help)
   bctl action register|list|run|remove|get|result   Commands in the window's menus and palette, run on

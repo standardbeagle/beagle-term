@@ -150,7 +150,7 @@ function createDockStore() {
 
   /*
    * Whether the rail is on screen. It is the one place for everything running out of the way —
-   * docked processes, tasks, background commands, PowerShell jobs, unplaced terminals. It shows
+   * docked processes, tasks, PowerShell jobs, unplaced terminals. It shows
    * itself only for what the USER put there (a docked process, a task), unless they put it away.
    * Background work and unplaced terminals come and go with process state; they are
    * counted (`contentCount`: the status bar's ⋯ dot) and never move

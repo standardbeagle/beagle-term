@@ -26,7 +26,6 @@ public sealed class NotificationService : IDisposable
     public WatchRuleEngine WatchRuleEngine => _watchRuleEngine;
 
     public NotificationService(
-        BackgroundProcessManager backgroundManager,
         Pty.PtySessionManager ptySessionManager,
         BeagleJobManager jobManager)
     {
@@ -37,50 +36,6 @@ public sealed class NotificationService : IDisposable
         _tracker.Track(
             () => _watchRuleEngine.NotificationProduced += OnNotificationProduced,
             () => _watchRuleEngine.NotificationProduced -= OnNotificationProduced);
-
-        // Subscribe to background process output
-        Action<string, TerminalOutput> onOutputReceived = (processId, output) =>
-        {
-            if (output is TextOutput text)
-            {
-                var proc = backgroundManager.Get(processId);
-                var command = proc?.Command;
-                _watchRuleEngine.ProcessLine(processId, NotificationSource.BackgroundProcess, command, text.Block.Content);
-            }
-            else if (output is ErrorOutput error)
-            {
-                _watchRuleEngine.ProcessLine(processId, NotificationSource.BackgroundProcess, null, error.Message);
-            }
-        };
-        _tracker.Track(
-            () => backgroundManager.OutputReceived += onOutputReceived,
-            () => backgroundManager.OutputReceived -= onOutputReceived);
-
-        // Background process completion notification
-        Action<BackgroundProcess> onProcessCompleted = proc =>
-        {
-            var severity = proc.WasCancelled ? NotificationSeverity.Warning
-                         : proc.ExitCode == 0 ? NotificationSeverity.Success
-                         : NotificationSeverity.Error;
-            var title = proc.WasCancelled ? "Process Cancelled"
-                      : proc.ExitCode == 0 ? "Process Completed"
-                      : "Process Failed";
-            var message = $"`{TruncateCommand(proc.Command)}` exited with code {proc.ExitCode}";
-
-            EmitNotification(new Notification
-            {
-                Id = Guid.NewGuid().ToString("N")[..12],
-                SourceId = proc.Id,
-                Source = NotificationSource.BackgroundProcess,
-                Severity = severity,
-                Title = title,
-                Message = message,
-                AutoDismissAfter = severity == NotificationSeverity.Success ? TimeSpan.FromSeconds(5) : null
-            });
-        };
-        _tracker.Track(
-            () => backgroundManager.ProcessCompleted += onProcessCompleted,
-            () => backgroundManager.ProcessCompleted -= onProcessCompleted);
 
         // Subscribe to PTY rich output (stripped ANSI text)
         EventHandler<Pty.PtyRichOutputEventArgs> onRichOutputReceived = (_, e) =>
@@ -191,11 +146,6 @@ public sealed class NotificationService : IDisposable
             _recentNotifications.TryDequeue(out _);
 
         NotificationEmitted?.Invoke(notification);
-    }
-
-    private static string TruncateCommand(string command, int maxLength = 50)
-    {
-        return command.Length <= maxLength ? command : command[..(maxLength - 3)] + "...";
     }
 
     public void Dispose()

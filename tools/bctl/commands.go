@@ -73,12 +73,10 @@ func cmdList(args []string) {
 	switch resource {
 	case "sessions":
 		method = "session.list"
-	case "bg":
-		method = "bg.list"
 	case "jobs":
 		method = "job.list"
 	default:
-		fatal(fmt.Sprintf("unknown resource %q (expected: sessions, bg, jobs)", resource))
+		fatal(fmt.Sprintf("unknown resource %q (expected: sessions, jobs)", resource))
 	}
 
 	client, err := ConnectAndAuth()

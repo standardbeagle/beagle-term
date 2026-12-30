@@ -1,18 +1,15 @@
 <script lang="ts">
   /**
-   * One thing that runs in the background (a terminal shown nowhere, a command, a PowerShell job), drawn among the
+   * One thing that runs in the background (a terminal shown nowhere, a PowerShell job), drawn among the
    * docked terminals as one of them: the project in its own colour, the activity ring, the state badge, the hover card.
    * What differs is the mark: a drawing of what kind of work it is (WorkGlyph).
    *
    * As a miniature it shows the end of its output, or the whole screen of a terminal program; as an icon its name and
    * state only. Pressing it opens its output (a terminal is shown on this desktop); the menu holds the rest.
-   *
-   * Red is for what broke (`item.alarm`). Failed tests and lint findings say so in words, in the plain tone.
    */
   import { untrack } from 'svelte';
   import type { WorkEntry } from '$lib/stores/work-items.svelte';
-  import { itemLines, itemOrb, itemState, jobTail, outputTail, WORK_KIND_LABEL, type WorkView } from '$lib/utils/work-items';
-  import { backgroundCommands } from '$lib/stores/background-commands.svelte';
+  import { itemLines, itemOrb, itemState, jobTail, WORK_KIND_LABEL, type WorkView } from '$lib/utils/work-items';
   import { backgroundJobs } from '$lib/stores/background-jobs.svelte';
   import { processPreview } from '$lib/stores/process-preview.svelte';
   import { humanClock } from '$lib/stores/human-clock.svelte';
@@ -64,18 +61,12 @@
   $effect(() => {
     if (!mini) return;
     const { source, ref } = item;
-    return untrack(() => {
-      if (source === 'terminal') return processPreview.watch(ref, sessionManagerId);
-      if (source === 'job') return backgroundJobs.watch(ref);
-      backgroundCommands.read(ref);
-      return undefined;
-    });
+    return untrack(() => source === 'terminal' ? processPreview.watch(ref, sessionManagerId) : backgroundJobs.watch(ref));
   });
   const preview = $derived(mini && item.source === 'terminal' ? processPreview.get(item.ref) : undefined);
   const screen = $derived(miniatureOf(preview?.screen));
   const tail = $derived.by((): string[] => {
     if (!mini) return [];
-    if (item.source === 'command') return outputTail(backgroundCommands.outputOf(item.ref).items, LINES);
     if (item.source === 'job') return jobTail(backgroundJobs.outputOf(item.ref), LINES);
     return (preview?.lines ?? []).filter((l) => l.trim() !== '').slice(-LINES);
   });
@@ -91,7 +82,7 @@
   });
   const rows = $derived.by((): HoverRow[] => hover.open ? [
     { key: 'program', label: 'Command', value: item.commandLine },
-    { key: 'state', label: 'State', value: stateWords, attention: item.needsUser || item.alarm },
+    { key: 'state', label: 'State', value: stateWords, attention: item.needsUser },
     ...(item.asks ? [{ key: 'asks', label: 'Asks', value: item.asks, attention: true } as const] : []),
     ...(item.host ? [{ key: 'host', label: 'Host', value: item.host } as const] : []),
     { key: 'desktop', label: 'Desktop', value: item.source === 'terminal' ? 'On no desktop' : 'In the background' }
@@ -150,7 +141,6 @@
   data-process-id={item.id}
   data-state={item.ended === null ? 'running' : item.failed ? 'failed' : 'ended'}
   class:project={!!face}
-  class:alarm={item.alarm}
   style:--project-color={face?.color ?? null}
   tabindex="-1"
   bind:this={el}
@@ -245,7 +235,6 @@
     border-color: color-mix(in srgb, var(--project-color) 60%, transparent);
   }
 
-  .alarm .work-face { border: 2px solid var(--st-error); }
 
   /* Whose work it is, in letters: the drawing took the project mark's place. */
   .work-project {
@@ -329,7 +318,6 @@
   .work-state.needs { color: var(--tx-needs); font-weight: 600; }
   /* A finding is words, readable at a glance; red is for what broke. */
   .dock-work[data-state='failed'] .work-state { color: var(--text-primary); font-weight: 600; }
-  .dock-work.alarm .work-state { color: var(--st-error); }
 
   /* The miniature: a card like the docked ones, its head one line of who and one of what. */
   .dock-work[data-view='mini'] {
@@ -344,7 +332,6 @@
 
   .dock-work[data-view='mini']:hover { --ring-body: var(--bg-hover, var(--bg-secondary)); }
   .dock-work[data-view='mini'].project { border-color: color-mix(in srgb, var(--project-color) 60%, transparent); }
-  .dock-work[data-view='mini'].alarm { border-color: var(--st-error); }
 
   .mini-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .dock-work[data-view='mini'] .work-face { width: 34px; height: 34px; border-radius: 9px; border-width: 1px; }

@@ -649,35 +649,6 @@ State that must survive GUI restart:
 
 ---
 
-## 8. Background Execution
-
-### US-8.1: Background a running command
-
-**As a** user who started a long-running command,
-**I want** to background it so I can run other commands,
-**so that** I'm not blocked waiting for completion.
-
-**Flow:**
-1. User triggers background on an in-flight execution
-2. Frontend sends `backgroundExecution { executionId, command, sessionId }`
-3. `BackgroundExecutionHandler` creates a `BackgroundProcess` entry
-4. Execution continues on server; output buffered by `BackgroundProcessManager`
-5. User can check status via `listBackgroundProcesses`
-6. Completion triggers notification
-
-**Acceptance criteria:**
-- [ ] Background process output is captured and retrievable
-- [ ] `getBackgroundOutput { processId }` returns buffered output
-- [ ] `killBackgroundProcess { processId }` terminates the server-side process
-- [ ] Notification fires when background process completes
-- [ ] Background panel in sidebar shows process list with status
-
-**Test anchors:**
-- E2E: `background.spec.ts`
-- Backend: `BackgroundExecutionHandler` tests
-
----
-
 ## 9. File Operations (via Bridge)
 
 ### US-9.1: View and edit files through the session bridge
@@ -1760,71 +1731,6 @@ Same for PTY:
 
 ## 19. Background Process Lifecycle
 
-### US-19.1: Background process completes while user is elsewhere
-
-**As a** user who backgrounded a command and is working on something else,
-**I want** to be notified when the background process finishes,
-**so that** I can review its output and act on the result.
-
-**Scenario:** User starts `dotnet build` on Tab 1, backgrounds it, switches to Tab 2:
-1. Build runs in background on the server
-2. Output accumulates in `BackgroundProcessManager`
-3. Build completes with exit code 0
-4. Notification appears: "dotnet build completed (exit 0)" — visible regardless of which tab is active
-5. Background sidebar shows the completed process with output available
-6. User clicks the notification or sidebar entry to review full output
-
-**Acceptance criteria:**
-- [ ] Background process runs to completion on server even if tab is hidden
-- [ ] `BackgroundProcessManager` captures all output (stdout, stderr, objects)
-- [ ] Notification fires on completion with process name and exit code
-- [ ] Notification is visible from ANY tab (not just the originating tab)
-- [ ] Output retrievable via `getBackgroundOutput { processId }`
-- [ ] Failed processes (non-zero exit) show error notification style
-- [ ] Completed background processes are retained (not auto-cleaned) until user dismisses
-
-**Tests needed:**
-- [ ] E2E: background command, switch tabs, verify notification appears
-- [ ] E2E: retrieve background output after completion
-- [ ] Integration: background process completes, verify output in manager
-
----
-
-### US-19.2: Multiple background processes from different tabs
-
-**As a** user running builds on multiple projects simultaneously,
-**I want** background processes from all tabs tracked in one place,
-**so that** I have a unified view of all running work.
-
-**Scenario:** User has 3 tabs, each with a backgrounded build:
-- Tab 1: `dotnet build` (running)
-- Tab 2: `npm test` (completed, exit 0)
-- Tab 3: `cargo build` (failed, exit 1)
-
-**Expected behavior:**
-1. Background sidebar shows all 3 processes regardless of which tab is active
-2. Each entry shows: command, originating tab/session, state, exit code
-3. Running processes show elapsed time
-4. Completed processes show duration and exit code
-5. User can kill a running background process from the sidebar
-6. User can view output of any background process
-7. User can remove completed/failed entries from the list
-
-**Acceptance criteria:**
-- [ ] Background sidebar aggregates processes from ALL desktops
-- [ ] Each process linked to its originating sessionId/desktopId
-- [ ] `listBackgroundProcesses` returns all processes with state
-- [ ] `killBackgroundProcess` works for running processes
-- [ ] `removeBackgroundProcess` works for completed processes
-- [ ] Process state updates in real-time (running -> completed)
-
-**Tests needed:**
-- [ ] E2E: background processes from 2 tabs, verify both appear in sidebar
-- [ ] E2E: kill background process from sidebar
-- [ ] E2E: remove completed background process
-
----
-
 ### US-19.3: Background PTY sessions
 
 **As a** user who backgrounded a PTY session (htop, vim, long-running server),
@@ -2234,7 +2140,6 @@ Window drag produces dozens of resize events per second. The frontend debounces 
 | US-6.4 Desktop persistence | SessionStoreTests | | | desktop-persistence |
 | US-7.1 Connection profiles | ConnectionProfileServiceTests | | | session-profiles |
 | US-7.2 Connection history | SessionStoreTests | | connection-autocomplete.test.ts | connections |
-| US-8.1 Background execution | | | | background |
 | US-9.1 File view/edit | FileMessageHandlerTests | SshFilesystemTests | ViewerOverlay.test.ts | slash-commands |
 | US-10.1 File transfer | TransferMessageHandlerTests | | transfer-commands.test.ts | |
 | US-11.1 Environment info | | | | execute |
@@ -2264,8 +2169,6 @@ Window drag produces dozens of resize events per second. The frontend debounces 
 | US-18.1 Tab switch state | | | desktop.test.ts | multi-desktop, store-reactivity |
 | US-18.2 Hidden tab output | | | | multi-desktop |
 | US-18.3 Hidden tab resources | | | | |
-| US-19.1 BG process completion | | | | background |
-| US-19.2 Multi-tab BG processes | | | | |
 | US-19.3 Background PTY | | | | pty-desktop-switch |
 | US-19.4 BG process reconnect | | SessionReconciliationTests | | |
 | US-20.1 Desktop overview | | | | |
@@ -2294,24 +2197,22 @@ Window drag produces dozens of resize events per second. The frontend debounces 
 ### Missing test coverage:
 1. No E2E test for multi-process desktop with mixed local + remote processes
 2. No E2E test for GUI crash recovery (detach all sessions, restart, reattach)
-3. No integration test for `BackgroundExecutionHandler` output retrieval
-4. No test for concurrent AI sessions on different desktops
-5. Process watch and notification system has no E2E coverage
-6. Plugin command execution has no E2E coverage
-7. Docker container connections have no integration or E2E tests
-8. No laptop sleep/wake tests (local or remote)
-9. No test for output accumulation on hidden tabs (does frontend process messages for non-active desktops?)
-10. No test for PTY buffer replay after background->foreground transition
-11. No test for session reconciliation with mixed alive/exited/lost sessions
-12. No test for typing during disconnect (keystrokes lost or replayed?)
-13. No test for remote default shell selection (verifying `$SHELL` is used)
-14. No test for multiple independent reconnect loops running concurrently
-15. No performance test for tab switching with many tabs
+3. No test for concurrent AI sessions on different desktops
+4. Process watch and notification system has no E2E coverage
+5. Plugin command execution has no E2E coverage
+6. Docker container connections have no integration or E2E tests
+7. No laptop sleep/wake tests (local or remote)
+8. No test for output accumulation on hidden tabs (does frontend process messages for non-active desktops?)
+9. No test for PTY buffer replay after background->foreground transition
+10. No test for session reconciliation with mixed alive/exited/lost sessions
+11. No test for typing during disconnect (keystrokes lost or replayed?)
+12. No test for remote default shell selection (verifying `$SHELL` is used)
+13. No test for multiple independent reconnect loops running concurrently
+14. No performance test for tab switching with many tabs
 
 ### API surface gaps:
 1. `session.create` on `SessionServer` handles PTY only — no direct PS session creation via RPC (PS sessions are created implicitly by `ps.execute`)
 2. No `desktop.*` RPC namespace on `SessionServer` — desktop layout is GUI-side persistence only
 3. No `history.*` RPC for execution history — output stream is frontend memory only
 4. `file.serve` has no streaming support for large files (50MB hard cap)
-5. No RPC for querying background process output after reconnect (output is in GUI-side `BackgroundProcessManager`)
-6. No notification channel for "process completed on hidden tab" that works across reconnect
+5. No notification channel for "process completed on hidden tab" that works across reconnect

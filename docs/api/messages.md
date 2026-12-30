@@ -103,7 +103,6 @@ the historical `sessionId` spelling (`RequestIds.RoutingSessionId` accepts eithe
 | `sm:daemon-stopped` | `{ sessionId: string, reason: string, instanceId: string, pid: number }` | The daemon on that host answered `server.shutdown` and broadcast `server.shuttingDown` before tearing down — a `tman stop-daemon`, an install, an explicit replace. Relayed verbatim through `SmHandler`'s notification map, so `sessionId` is the bridge's **session manager id** injected by `CorrelationTuple` (read `sessionManagerId` first, then `sessionId`; the two names are interchanged on this path, see `RequestIds.RoutingSessionId`). Distinct from a crash or a dropped link on purpose: the sessions are gone and a retry cannot bring them back, so `lib/stores/interruptions.svelte.ts` records it as a daemon-wide `daemon-stopped` notice — attributed, deduplicated on `instanceId`, and never deleting layout state |
 | `sm:active-list` | `{ sessionManagers: { sessionManagerId, connectionKind, connectionUri }[] }` | Reply to `sm:list-active` |
 | `terminal:clear` | `{ sessionId: string, executionId?: string }` | Terminal should clear its display. `sessionId` is the session-manager id; `executionId` is the clear block's id and names the process to clear (several processes can ride one manager) |
-| `terminal:backgrounded` | `{ executionId: string, processId: string }` | Execution moved to background |
 | `environment:info` | `EnvironmentInfo & { sessionId: string \| null }` | Environment state (reply to `getEnvironment`, also pushed after `env:set`/`env:delete`; `fallback: true` when the session server did not answer and it is a guess) |
 | `getEnvironment:error` / `getHistory:error` | `{ error: string, correlationId?: string }` | Unknown session, or "No local session available yet" during startup |
 | `completions:result` | `{ requestId: string, result: CompletionResult[] \| null }` | Tab completion results |
@@ -189,34 +188,6 @@ A change sent with a `correlationId` is answered: `{type}:result`, or `{type}:er
 | `desktop:restore:error` | `{ error: "Could not load the saved desktop layout", correlationId?: string }` | The layout could not be read. Retryable: nothing was changed. `BEAGLE_E2E_FAIL_RESTORE=3` on the backend sets the number of restore requests to fail (the frontend makes 3 attempts, so `1` is absorbed and `3` surfaces the error + Retry UI) — the real cause cannot be provoked on demand |
 | `desktop:reattached` | `{ id: string, desktops: [Desktop], correlationId?: string }` | Reply to a `desktop:reattach` that actually re-attached; the one desktop in the restored shape |
 | `desktop:reattach:error` | `{ error: "Unknown desktop" \| "Desktop is already attached" \| "desktop:reattach requires an id" \| "That host could not be reached", correlationId?: string }` | The reattach did not happen; no tab is rebuilt |
-
-## Background Processes
-
-Long-running command management.
-
-### Frontend to Backend
-
-| Type | Payload | Description |
-|------|---------|-------------|
-| `backgroundExecution` | `{ executionId: string, command: string, sessionId?: string, existingOutputs?: Output[] }` | Move a running execution to background |
-| `listBackgroundProcesses` | *(none)* | List all background processes |
-| `getBackgroundOutput` | `{ processId: string }` | Get buffered output for a background process |
-| `killBackgroundProcess` | `{ processId: string }` | Kill a background process |
-| `background:markSeen` | `{ processId: string }` | The user has seen how it ended. Kept with its record and listed as `seen`; ignored while it runs |
-| `removeBackgroundProcess` | `{ processId: string }` | Remove a completed background process |
-
-### Backend to Frontend
-
-| Type | Payload | Description |
-|------|---------|-------------|
-| `background:created` | `{ processId: string, executionId: string, command: string, sessionId: string }` | Background process created |
-| `background:list` | `{ processes: BackgroundProcess[] }` | List of background processes |
-| `background:output` | `{ processId: string, outputs: Output[], isRunning: boolean, exitCode?: number }` | Buffered output for a process |
-| `background:output:stream` | `{ processId: string, output: Output }` | Real-time output from a running process |
-| `background:completed` | `{ processId: string, exitCode: number, cancelled: boolean }` | Background process finished |
-| `background:killed` | `{ processId: string }` | Background process was killed |
-| `background:seen` | `{ processId: string }` | The user has seen how it ended |
-| `background:removed` | `{ processId: string, success: boolean }` | Background process was removed |
 
 ## PowerShell Jobs
 

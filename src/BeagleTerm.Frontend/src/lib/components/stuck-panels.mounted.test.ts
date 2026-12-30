@@ -45,7 +45,7 @@ import { SvelteMap } from 'svelte/reactivity';
 import AttachSessionDialog from './AttachSessionDialog.svelte';
 import PluginsPanel from './PluginsPanel.svelte';
 import WorkOutputPanel from './WorkOutputPanel.svelte';
-import { backgroundCommands } from '$lib/stores/background-commands.svelte';
+import { backgroundJobs } from '$lib/stores/background-jobs.svelte';
 import ConnectionDoctor from './ConnectionDoctor.svelte';
 
 let host: HTMLElement | null = null;
@@ -120,14 +120,15 @@ describe('a panel waiting on a reply that never comes ends in an error with a re
     expect(sentOf('plugins:refresh')).toHaveLength(1);
   });
 
-  it('background processes: a process\'s output', async () => {
-    const release = backgroundCommands.start();
+  it('background work: a job\'s output', async () => {
+    const release = backgroundJobs.start();
+    deliver('job:list', { sessionManagerId: 'sm-1', jobs: [{ id: 1, instanceId: 'bg-1', name: 'Job1', state: 'Running', hasMoreData: false }] });
     render(WorkOutputPanel, {
       entry: {
-        source: 'command', command: { id: 'bg-1' },
+        source: 'job', job: { instanceId: 'bg-1' },
         item: {
-          id: 'command:bg-1', source: 'command', ref: 'bg-1', commandLine: 'sleep 99', name: null, project: null, host: null,
-          kind: 'command', view: 'icon', commandKey: 'sleep', running: true, needsUser: false, failed: false, seen: false, alarm: false,
+          id: 'job:bg-1', source: 'job', ref: 'bg-1', commandLine: 'sleep 99', name: null, project: null, host: null,
+          kind: 'job', view: 'icon', commandKey: 'sleep', running: true, needsUser: false, failed: false, seen: false,
           state: 'working', ended: null, startedAt: Date.now(), endedAt: null, agent: null
         }
       },
@@ -145,7 +146,8 @@ describe('a panel waiting on a reply that never comes ends in an error with a re
 
     (panel.querySelector('[data-testid="work-output-refresh"]') as HTMLButtonElement).click(); // ↻ refresh
     await settle();
-    deliver('background:output', { processId: 'bg-1', outputs: [], droppedOutputCount: 0 });
+    const { correlationId } = sentOf('getJobOutput')[1];
+    deliver('job:output', { instanceId: 'bg-1', correlationId, output: [], errors: [], warnings: [], hasMoreData: false, droppedCount: 0 });
     await settle();
     expect(panel.querySelector('[data-testid="background-output-error"]')).toBeNull();
     expect(panel.textContent).toContain('No output yet');

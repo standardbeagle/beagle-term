@@ -1,6 +1,5 @@
 /** What the user can do to background work from the dock: show a terminal on a desktop, stop work, take a finished one off its list. */
 import type { WorkEntry } from './work-items.svelte';
-import { backgroundCommands } from './background-commands.svelte';
 import { backgroundJobs } from './background-jobs.svelte';
 import { neverSent } from './late-delivery';
 import { send } from './messages';
@@ -25,7 +24,6 @@ export function showTerminal(desktopId: string, entry: TerminalEntry): void {
 
 /** Ends work that runs. A terminal asks first: it may hold a shell with more in it than its name says. */
 export function stopWork(entry: WorkEntry): void {
-  if (entry.source === 'command') return backgroundCommands.stop(entry.command.id);
   if (entry.source === 'job') return backgroundJobs.stop(entry.job.instanceId);
   if (!routeTo(entry)) return;
   const { process: p, host } = entry;
@@ -41,6 +39,5 @@ export function stopWork(entry: WorkEntry): void {
 
 /** Takes finished work, and its output, off its host's list. */
 export function removeWork(entry: WorkEntry): void {
-  if (entry.source === 'command') backgroundCommands.remove(entry.command.id);
-  else if (entry.source === 'job') backgroundJobs.remove(entry.job.instanceId);
+  if (entry.source === 'job') backgroundJobs.remove(entry.job.instanceId);
 }

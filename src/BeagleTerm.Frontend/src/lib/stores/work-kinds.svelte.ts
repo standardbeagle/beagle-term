@@ -1,5 +1,5 @@
 /**
- * What kind of work each background command and job is, as the session server on its host says
+ * What kind of work each job and docked terminal is, as the session server on its host says
  * (`process.describeWork`, the daemon's `WorkKindRule`). Asked once per command line and kept: the answer depends on
  * the command, its folder and that host's config, none of which change while it runs. Until it is known, and with a
  * session server too old to say, a command is a plain one (work-items.ts `parseWorkDescription`).

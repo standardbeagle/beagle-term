@@ -9,7 +9,7 @@
 // (`failure-is-seen`). The unprotected variant lets every ended one go at once, which is
 // what a terminal whose exit code is not recorded got: a failure while the user was away was never shown to them.
 //
-// Background work in the dock (a command, a job) follows the same rule through the same code (stores/dock-work.svelte.ts):
+// Background work in the dock (a PowerShell job) follows the same rule through the same code (stores/dock-work.svelte.ts):
 // opening its output is seeing it, and its record stays, listed in the dock's menu. That it was seen is kept with the
 // record, by whoever holds it, and comes back in the same answer: a page that reloads draws nothing that ended before that
 // answer, and never a failure the user has already seen (`seen-is-not-redrawn`). `Page` and `Redrawn` are that part.

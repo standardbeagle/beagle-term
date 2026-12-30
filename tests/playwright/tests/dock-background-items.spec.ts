@@ -1,6 +1,6 @@
 // e2e: linux
 /**
- * Background work in the dock: a monitor, a linter, a dev server, a script and a job, beside two agents. Each is an item
+ * Background work in the dock: a terminal that monitors, and jobs that lint, serve, import and back up, beside two agents. Each is an item
  * among the docked terminals, with the mark of its kind, as a miniature or an icon.
  *
  * Needs only the frontend, like dock-list.spec.ts: the page's socket is answered from fixtures/fixed-desktop.ts, which
@@ -31,7 +31,7 @@ async function open(browser: Browser, baseURL: string | undefined, over: {
   const page = await context.newPage();
   const now = Date.now();
   const background = fixedBackground(now);
-  if (over.testRun) background.commands!.push(fixedTestRun(now, over.testRun === 'failed'));
+  if (over.testRun) background.jobs!.push(fixedTestRun(now, over.testRun === 'failed'));
   const host: FixedHost = { terminals: fixedTerminals(now).slice(0, 2), background, seen: [], sent: [],
     prefs: { 'sidebar.width': '264', 'sidebar.introSeen': 'true', 'dock.view': 'both', ...over.prefs } };
   await routeFixedHost(page, host);
@@ -41,9 +41,9 @@ async function open(browser: Browser, baseURL: string | undefined, over: {
 }
 
 /** The column that holds the test run, and what is in it from the top: the docked terminals, then work by when it started. */
-const runColumn = (page: Page) => sidebar(page).locator('.dock-column', { has: page.locator('[data-process-id="command:b-test"]') });
+const runColumn = (page: Page) => sidebar(page).locator('.dock-column', { has: page.locator('[data-process-id="job:b-test"]') });
 const columnOrder = (page: Page) => runColumn(page).locator('.dock-card').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.processId));
-const STORED_ORDER = ['t-ask', 't-work', 'terminal:u-htop', 'command:b-lint', 'command:b-script', 'command:b-test'];
+const STORED_ORDER = ['t-ask', 't-work', 'terminal:u-htop', 'job:b-lint', 'job:b-script', 'job:b-test'];
 
 const item = (page: Page, id: string) => workItems(page).and(page.locator(`[data-process-id="${id}"]`));
 
@@ -82,15 +82,14 @@ for (const colorScheme of ['dark', 'light'] as const) {
     await close();
   });
 
-  test(`a test run that failed, ${colorScheme}: in its own place, in words, not red`, async ({ browser, baseURL }) => {
+  test(`a test run that failed, ${colorScheme}: in its own place, in words`, async ({ browser, baseURL }) => {
     mkdirSync(SHOTS, { recursive: true });
     const { page, close } = await open(browser, baseURL, { colorScheme, testRun: 'failed' });
     // A failure moves nothing (list-order.ts): it is marked where it stands, and counted with its column.
     await expect.poll(() => columnOrder(page)).toEqual(STORED_ORDER);
     await expect(runColumn(page).locator('.dock-count')).toHaveText(String(STORED_ORDER.length));
-    const failed = item(page, 'command:b-test');
-    await expect(failed.getByTestId('dock-work-state')).toHaveText('2 failed');
-    await expect(failed).not.toHaveClass(/\balarm\b/);
+    const failed = item(page, 'job:b-test');
+    await expect(failed.getByTestId('dock-work-state')).toHaveText('failed');
     expect(await overflowing(page)).toEqual([]);
     await page.screenshot({ path: join(SHOTS, `window-failed-${colorScheme}.png`) });
     await close();
@@ -100,8 +99,8 @@ for (const colorScheme of ['dark', 'light'] as const) {
 test('each is what it is, project first, a miniature where there is something to watch', async ({ browser, baseURL }) => {
   const { page, close } = await open(browser, baseURL);
   const expected = {
-    'terminal:u-htop': ['monitor', 'mini'], 'command:b-lint': ['lint', 'mini'], 'command:b-script': ['script', 'mini'],
-    'command:b-dev': ['server', 'icon'], 'job:j-backup': ['job', 'icon']
+    'terminal:u-htop': ['monitor', 'mini'], 'job:b-lint': ['lint', 'mini'], 'job:b-script': ['script', 'mini'],
+    'job:b-dev': ['server', 'icon'], 'job:j-backup': ['job', 'icon']
   };
   for (const [id, [kind, view]] of Object.entries(expected)) {
     await expect(item(page, id)).toHaveAttribute('data-kind', kind);
@@ -110,9 +109,9 @@ test('each is what it is, project first, a miniature where there is something to
   await expect(item(page, 'terminal:u-htop').getByTestId('dock-work-lead')).toHaveText('storefront');
   await expect(item(page, 'terminal:u-htop').getByTestId('dock-work-about')).toHaveText('htop');
   // The end of what it wrote, where it is a miniature.
-  await expect(item(page, 'command:b-lint').getByTestId('dock-preview')).toContainText('Watching for changes...');
+  await expect(item(page, 'job:b-lint').getByTestId('dock-preview')).toContainText('Watching for changes...');
   // Lines too long for it end in an ellipsis, not mid-letter; each keeps its height.
-  const lines = await item(page, 'command:b-lint').getByTestId('dock-preview').evaluate((el) =>
+  const lines = await item(page, 'job:b-lint').getByTestId('dock-preview').evaluate((el) =>
     [...el.children].map((l) => ({ text: l.textContent!, cut: l.scrollWidth > l.clientWidth, end: getComputedStyle(l).textOverflow, height: l.clientHeight })));
   expect(lines.filter((l) => l.cut).map((l) => l.text.trim())).toEqual([
     expect.stringContaining('is assigned but never used'), expect.stringContaining('Missing return type on function')]);
@@ -125,7 +124,7 @@ test('each is what it is, project first, a miniature where there is something to
   expect(frame!.height).toBeGreaterThanOrEqual(screen!.height - 1);
   await expect(sidebar(page).getByTestId('dock-background')).toHaveCount(0);
   expect(await overflowing(page)).toEqual([]);
-  await expect(dockOpen(item(page, 'command:b-lint'))).toHaveAttribute('aria-label', /^[^:]+: work, running 31m, pnpm eslint/);
+  await expect(dockOpen(item(page, 'job:b-lint'))).toHaveAttribute('aria-label', /^[^:]+: work, running 31m, pnpm eslint/);
   // Every card of the dock, a docked terminal's (as a miniature and as an icon) and background work's. The name rule is an
   // experimental one of axe's, off unless it is asked for. It reads a control's own text, and a card's button has none (its
   // words lie under it), so what the button is called is held to the card's words below.
@@ -145,7 +144,7 @@ test('each is what it is, project first, a miniature where there is something to
 
 test('"Always show as" moves it to the other list and is kept for that command', async ({ browser, baseURL }) => {
   const { page, host, close } = await open(browser, baseURL);
-  const dev = item(page, 'command:b-dev');
+  const dev = item(page, 'job:b-dev');
   await workMenu(page, dev, 'view');
   await expect(dev).toHaveAttribute('data-view', 'mini');
   await expect(dev.getByTestId('dock-preview')).toContainText('ready in 412 ms');
@@ -155,19 +154,19 @@ test('"Always show as" moves it to the other list and is kept for that command',
   }).toEqual({ 'pnpm dev': 'mini' });
   await close();
   const again = await open(browser, baseURL, { prefs: { 'dock.itemViews': JSON.stringify({ 'pnpm dev': 'mini' }) } });
-  await expect(item(again.page, 'command:b-dev')).toHaveAttribute('data-view', 'mini');
+  await expect(item(again.page, 'job:b-dev')).toHaveAttribute('data-view', 'mini');
   await again.close();
 });
 
 test('pressing one opens its output, and one press of X closes it', async ({ browser, baseURL }) => {
   const { page, close } = await open(browser, baseURL);
-  await item(page, 'command:b-dev').click();
+  await item(page, 'job:b-dev').click();
   const panel = page.getByTestId('work-output');
   await expect(panel.getByTestId('work-output-text')).toContainText('hmr update /src/cart/Total.tsx');
   await expect(panel.getByTestId('work-output-stop')).toBeVisible();
   await panel.getByTestId('work-output-close').click();
   await expect(panel).toHaveCount(0);
-  await expect(item(page, 'command:b-dev')).toBeVisible();
+  await expect(item(page, 'job:b-dev')).toBeVisible();
   // The same from the keyboard.
   await dockOpen(item(page, 'job:j-backup')).focus();
   await page.keyboard.press('Enter');
@@ -177,14 +176,13 @@ test('pressing one opens its output, and one press of X closes it', async ({ bro
 
 test('tests that fail stay in their place, marked and counted, until they are seen', async ({ browser, baseURL }) => {
   const { page, host, close } = await open(browser, baseURL, { testRun: 'running' });
-  const run = item(page, 'command:b-test');
+  const run = item(page, 'job:b-test');
   await expect(run).toHaveAttribute('data-state', 'running');
   await expect.poll(() => columnOrder(page)).toEqual(STORED_ORDER);
-  await host.push!('background:completed', { processId: 'b-test', ...FAILED_RUN });
+  await host.push!('job:stateChanged', { instanceId: 'b-test', ...FAILED_RUN, endTime: new Date().toISOString() });
   await expect(run).toHaveAttribute('data-state', 'failed');
-  await expect(run.getByTestId('dock-work-state')).toHaveText('2 failed');
-  await expect(dockOpen(run)).toHaveAttribute('aria-label', /2 failed/);
-  await expect(run).not.toHaveClass(/\balarm\b/);
+  await expect(run.getByTestId('dock-work-state')).toHaveText('failed');
+  await expect(dockOpen(run)).toHaveAttribute('aria-label', /failed/);
   expect(await columnOrder(page), 'the failure moved something').toEqual(STORED_ORDER);
   await expect(runColumn(page).locator('.dock-count')).toHaveText(String(STORED_ORDER.length));
   // Opened is seen: it goes when the output is closed.
@@ -196,11 +194,11 @@ test('tests that fail stay in their place, marked and counted, until they are se
 
 test('a failure the user has seen is not drawn again after a reload; one they have not seen is', async ({ browser, baseURL }) => {
   const { page, close } = await open(browser, baseURL, { testRun: 'failed' });
-  const run = item(page, 'command:b-test');
+  const run = item(page, 'job:b-test');
   // Every frame from here on: a failure drawn for a moment and taken away again is what this is about.
   await page.addInitScript(() => {
     const w = window as unknown as { drewFailedRun?: boolean };
-    new MutationObserver(() => { if (document.querySelector('[data-process-id="command:b-test"]')) w.drewFailedRun = true; })
+    new MutationObserver(() => { if (document.querySelector('[data-process-id="job:b-test"]')) w.drewFailedRun = true; })
       .observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-process-id'] });
   });
   const drewIt = () => page.evaluate(() => !!(window as unknown as { drewFailedRun?: boolean }).drewFailedRun);
@@ -221,13 +219,14 @@ test('a failure the user has seen is not drawn again after a reload; one they ha
   await close();
 });
 
-test('a run that broke is red; a clean finish is not drawn', async ({ browser, baseURL }) => {
+test('a job that failed says so; a clean finish is not drawn', async ({ browser, baseURL }) => {
   const { page, host, close } = await open(browser, baseURL);
-  await host.push!('background:completed', { processId: 'b-script', exitCode: 127, cancelled: false, outcome: { outcome: 'infra-failed', cause: 'tool-missing', alerts: true } });
-  await expect(item(page, 'command:b-script')).toHaveClass(/\balarm\b/);
-  await expect(item(page, 'command:b-script').getByTestId('dock-work-state')).toHaveText('failed · exit 127');
-  await host.push!('background:completed', { processId: 'b-lint', exitCode: 0, cancelled: false, outcome: { outcome: 'passed', cause: '', alerts: false } });
-  await expect(item(page, 'command:b-lint')).toHaveCount(0, { timeout: 15_000 });
+  const ends = (instanceId: string, state: string) =>
+    host.push!('job:stateChanged', { instanceId, state, hasMoreData: false, endTime: new Date().toISOString() });
+  await ends('b-script', 'Failed');
+  await expect(item(page, 'job:b-script').getByTestId('dock-work-state')).toHaveText('failed');
+  await ends('b-lint', 'Completed');
+  await expect(item(page, 'job:b-lint')).toHaveCount(0, { timeout: 15_000 });
   await close();
 });
 

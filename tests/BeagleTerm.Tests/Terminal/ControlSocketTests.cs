@@ -50,7 +50,6 @@ public class ControlSocketTests : IAsyncLifetime
             Pid = Environment.ProcessId
         });
 
-        _socket.BgListHandler = () => [];
         _socket.JobListHandler = _ => Task.FromResult<IReadOnlyList<object>>([]);
 
         await _socket.StartAsync();

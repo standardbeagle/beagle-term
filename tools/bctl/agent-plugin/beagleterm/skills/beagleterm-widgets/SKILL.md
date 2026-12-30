@@ -17,7 +17,7 @@ publish <name> --json -` or `widget_publish` (skill `beagleterm-surfaces`).
     bctl var LASTEXITCODE                  # a PowerShell variable from the window's session
     bctl widget <id>                       # the data behind a widget the window drew
     bctl status                            # cwd, git branch/state, whether a command is running
-    bctl list sessions|bg|jobs             # sessions, background executions, PowerShell jobs
+    bctl list sessions|jobs                # sessions, PowerShell jobs
     bctl report                            # open the problem-report form in the window
 
 All take `--pretty` for indented JSON and `--session <id>` to pick a session other than the

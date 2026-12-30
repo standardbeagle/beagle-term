@@ -138,19 +138,6 @@ internal sealed class ControlSocketHandler
                 .ToList();
         };
 
-        Socket.BgListHandler = () =>
-        {
-            return _services.BackgroundManager.List()
-                .Select(p => (object)new
-                {
-                    id = p.Id,
-                    command = p.Command,
-                    isRunning = p.IsRunning,
-                    exitCode = p.ExitCode
-                })
-                .ToList();
-        };
-
         Socket.JobListHandler = async sessionId =>
         {
             var proxy = await RuntimeProxyAsync(sessionId).ConfigureAwait(false);

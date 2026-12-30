@@ -9,7 +9,6 @@
 import { untrack } from 'svelte';
 import type { WorkEntry } from './work-items.svelte';
 import type { WorkItem } from '$lib/utils/work-items';
-import { backgroundCommands } from './background-commands.svelte';
 import { backgroundJobs } from './background-jobs.svelte';
 import { createEndedLeave } from './ended-leave';
 
@@ -49,8 +48,7 @@ function createDockWork() {
   });
 
   function markSeen(item: WorkItem): void {
-    if (item.source === 'command') backgroundCommands.markSeen(item.ref);
-    else if (item.source === 'job') backgroundJobs.markSeen(item.ref);
+    if (item.source === 'job') backgroundJobs.markSeen(item.ref);
   }
 
   const isDrawn = (e: WorkEntry) => settled.has(e.item.id) && (e.item.running || (e.item.failed && !e.item.seen));

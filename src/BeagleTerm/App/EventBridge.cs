@@ -56,7 +56,6 @@ internal sealed class EventBridge : IDisposable
         // implementation serves both a local agent and one running inside the session server
         // (see IAcpChannel). Wiring it here as well delivered every acp:delta twice, which
         // rendered as each streamed chunk doubled: "WhichWhich one one would would...".
-        WireBackgroundManagerEvents();
         WireConnectionEvents();
         WireLocalHolderEvents();
         WireJobManagerEvents();
@@ -129,39 +128,6 @@ internal sealed class EventBridge : IDisposable
             catch (Exception ex) { DiagnosticLog.Log($"Failed to send pty:iframe:message for session {e.SessionId}: {ex.Message}"); }
         };
         _tracker.Track(() => mgr.IframePostMessageReceived += onIframeMsg, () => mgr.IframePostMessageReceived -= onIframeMsg);
-
-        EventHandler<BackgroundStartRequestEventArgs> onBgStart = (_, e) =>
-        {
-            try { _services.BackgroundManager.Create(e.RequestId, e.Command, e.SessionId); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to start background process for session {e.SessionId}: {ex.Message}"); }
-        };
-        _tracker.Track(() => mgr.BackgroundStartRequested += onBgStart, () => mgr.BackgroundStartRequested -= onBgStart);
-    }
-
-    private void WireBackgroundManagerEvents()
-    {
-        var bm = _services.BackgroundManager;
-
-        Action<BackgroundProcess> onCompleted = proc =>
-        {
-            try
-            {
-                _sender.Send("background:completed", new { processId = proc.Id, exitCode = proc.ExitCode, cancelled = proc.WasCancelled, outcome = proc.Outcome?.Wire() });
-            }
-            catch (Exception ex) { DiagnosticLog.Log($"[EventBridge] Event handler error: {ex}"); }
-        };
-        _tracker.Track(() => bm.ProcessCompleted += onCompleted, () => bm.ProcessCompleted -= onCompleted);
-
-        Action<string, TerminalOutput> onOutput = (processId, output) =>
-        {
-            try
-            {
-                var outputData = BackgroundExecutionHandler.ConvertTerminalOutput(output);
-                _sender.Send("background:output:stream", new { processId, output = outputData });
-            }
-            catch (Exception ex) { DiagnosticLog.Log($"[EventBridge] Event handler error: {ex}"); }
-        };
-        _tracker.Track(() => bm.OutputReceived += onOutput, () => bm.OutputReceived -= onOutput);
     }
 
     /// <summary>
