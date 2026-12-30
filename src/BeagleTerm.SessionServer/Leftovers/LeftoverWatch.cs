@@ -16,8 +16,11 @@ internal interface ILeftoverHost
     /// <summary>The daemon's own cgroup path (<c>0::/…</c>), or null.</summary>
     string? OwnCgroup { get; }
 
-    /// <summary>The shared process table (<see cref="AgentProcessDetector.SharedSnapshot"/>): pid, parent, name, arguments.</summary>
-    IReadOnlyList<AgentProcessDetector.ProcInfo> Snapshot();
+    /// <summary>
+    /// The process table: pid, parent, name, arguments, processor time. The shared one (<see cref="AgentProcessDetector.SharedSnapshot"/>),
+    /// or, <paramref name="fresh"/>, one taken now, for the look right before a signal.
+    /// </summary>
+    IReadOnlyList<AgentProcessDetector.ProcInfo> Snapshot(bool fresh = false);
 
     /// <summary>The rest of what <see cref="LeftoverRules"/> needs about one process; null when it is gone or unreadable.</summary>
     ProcFacts? Read(AgentProcessDetector.ProcInfo info);
@@ -29,43 +32,49 @@ internal interface ILeftoverHost
     SignalOutcome Signal(int pid, ulong startTicks, int signal);
 
     bool IsAlive(int pid, ulong startTicks);
+
+    /// <summary>Whether any of them has an established network connection, or may have one that cannot be seen. Listening is not being connected.</summary>
+    bool MayBeConnected(IReadOnlyCollection<int> pids);
 }
 
-/// <summary>One leftover as the RPC, the CLI, the MCP tool and the notices show it.</summary>
+/// <summary>One leftover as the RPC, the CLI and the MCP tool show it.</summary>
 /// <param name="Kind">
-/// <c>clear</c> only when the process AND every leftover in its subtree are followers; a follower under a server (or
-/// above one) is <c>uncertain</c>, because ending it could break the server.
+/// What becomes of its whole tree: <c>clear</c> is ended after the grace; <c>detached</c> was meant to outlive its owner and is
+/// left alone while it works; <c>unproven</c> is left alone, because nothing shows that its owner ended.
 /// </param>
-/// <param name="Root">The topmost leftover of its subtree: what the notice names, Keep remembers and Clean up ends.</param>
+/// <param name="Root">The topmost leftover of its tree.</param>
 internal sealed record LeftoverEntry(
     int Pid, string Command, string Kind, string Reason, string? Terminal, string? AgentSession,
     long RssBytes, double ForSeconds, int Root = 0);
 
-/// <summary>One process the daemon ended.</summary>
-internal sealed record ReapedEntry(int Pid, string Command, string Signal, string Reason, string? Terminal, string? AgentSession, long RssBytes);
+/// <summary>One process the server ended: whose it was (<paramref name="Terminal"/>, <paramref name="AgentSession"/>), what proved it over, and when.</summary>
+/// <param name="Command">The command's name, never its arguments: this is kept, logged and handed on.</param>
+internal sealed record ReapedEntry(int Pid, string Command, string Signal, string Reason, string? Terminal, string? AgentSession, long RssBytes,
+    DateTimeOffset At);
+
+/// <summary>What a server hands its successor in a live upgrade: the terminals it saw end, and what it ended.</summary>
+internal sealed record HandedLeftovers(List<string> EndedTerminals, List<ReapedEntry> Ended);
 
 /// <summary>
-/// Notices leftover processes of the daemon's own terminals' agents and ends the provable ones. The ownership rule is
-/// <see cref="LeftoverRules"/>; the mode, the settings file and the periodic pass are the <see cref="HostDuty"/>'s:
+/// Finds the leftover processes of the server's own terminals and their agents, and ends the provable ones by itself. The
+/// ownership rule is <see cref="LeftoverRules"/>; the mode, the settings file and the periodic pass are the <see cref="HostDuty"/>'s:
 ///
 /// <list type="bullet">
+/// <item>It judges nothing while the server does not know which terminals run (<see cref="HostDuty.Settled"/>): while it hands them
+/// over, and until it has taken over its predecessor's or a crashed one's. That is asked after the terminals are read, and again
+/// before each tree is signalled.</item>
 /// <item>A sweep every <see cref="Interval"/> reads the SHARED process table the activity poll already takes and reads
 /// <c>/proc</c> facts (uid, start time, a few environment markers, cgroup) once per new process — a process it has
 /// seen is never read again, so a sweep costs the table plus what changed.</item>
-/// <item>A clear leftover must have been one for <see cref="Grace"/> across sweeps before it is ended — except one whose
+/// <item>Leftovers are judged and ended as whole trees (<see cref="LeftoverRules.JudgeTree"/>). A tree with a running agent, an open
+/// terminal or other live work in it is refused on every path, a named pid too.</item>
+/// <item>A clear tree must have been one for <see cref="Grace"/> before it is ended — except one whose
 /// terminal ended just now (<see cref="OnTerminalEnded"/>), which is swept at once with no grace.</item>
-/// <item>Ending is SIGTERM, then SIGKILL after <see cref="KillAfter"/>, each through a pidfd opened and checked against
-/// the process's start time, so a reused pid is never signalled. Each is logged with pid, command, terminal and agent
-/// session, and the window's host notices say what was done (<see cref="Posts.HostNotices"/>).</item>
-/// <item>Uncertain leftovers are only reported: a notice with Clean up / Keep, <c>leftover.list</c>, and the person's own
-/// <c>bctl procs leftover --reap --pid</c>.</item>
-/// <item>Leftovers are grouped by subtree (<see cref="LeftoverVerdict.Root"/>): one line per root ("… and 3 helpers"),
-/// and a subtree is auto-ended only when every member is a follower. The notice is ONE per host (its key), re-raised only
-/// when a root it has never asked about appears — a helper that comes and goes under a root already asked about changes
-/// nothing — and quietly corrected in place when roots go. Clean up ends exactly the subtrees the notice showed; Keep
-/// remembers those roots (saved beside the mode) and so covers every child they spawn later.</item>
-/// <item>A server that handed its terminals over in a live upgrade judges, reports and ends nothing any more: it knows no
-/// terminal, and its successor has them all. A notice it left up is corrected or withdrawn by the successor's first sweep.</item>
+/// <item>A detached tree becomes clear after <see cref="IdleFor"/> without processor time and without an established connection.</item>
+/// <item>Ending is SIGTERM, then SIGKILL after <see cref="KillAfter"/>. The tree is judged again on a fresh table first, and each signal
+/// goes through a pidfd opened and checked against the process's start time, so a reused pid is never signalled. Each is logged
+/// with its owner, the proof and the command's name, and kept (<see cref="Ended"/>); one quiet notice says what was done.</item>
+/// <item>Nobody is asked. What cannot be proven is a fault of BeagleTerm's: it is left alone and handed to <see cref="Unproven"/>.</item>
 /// </list>
 /// </summary>
 internal sealed class LeftoverWatch : IDisposable
@@ -73,10 +82,14 @@ internal sealed class LeftoverWatch : IDisposable
     internal const string EnvVar = "BEAGLE_LEFTOVERS";
     internal static readonly TimeSpan Interval = TimeSpan.FromSeconds(60);
     internal static readonly TimeSpan Grace = TimeSpan.FromMinutes(2);
+    internal static readonly TimeSpan IdleFor = TimeSpan.FromMinutes(30);
+    /// <summary>The most one look adds to a tree's idle time: a computer that slept saw nothing in between.</summary>
+    internal static readonly TimeSpan MaxIdleStep = Interval * 2;
     internal static readonly TimeSpan KillAfter = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan EndedSweepDelay = TimeSpan.FromSeconds(2);
     internal const int MaxEnded = 4096;
     internal const int MaxKept = 1024;
+    internal const int MaxHistory = 200;
     internal const int MaxReapPerSweep = 256;
     private const int SigTerm = 15, SigKill = 9;
 
@@ -88,14 +101,15 @@ internal sealed class LeftoverWatch : IDisposable
     private readonly string _instance;
     private readonly Lock _gate = new();
     private readonly Dictionary<int, ProcFacts?> _facts = [];
-    private readonly Dictionary<(int Pid, ulong Start), DateTimeOffset> _firstSeen = [];
+    private readonly Dictionary<(int Pid, ulong Start), (TreeStanding Standing, DateTimeOffset At)> _since = [];
+    private readonly Dictionary<(int Pid, ulong Start), Idling> _idling = [];
     private readonly HashSet<string> _ended = new(StringComparer.Ordinal);
     private readonly Queue<string> _endedOrder = new();
     private readonly Dictionary<string, DateTimeOffset> _endedAt = new(StringComparer.Ordinal);
     private readonly HashSet<(int Pid, ulong Start)> _kept = [];
-    private readonly HashSet<(int Pid, ulong Start)> _asked = [];
-    private readonly HashSet<(int Pid, ulong Start)> _shown = [];
-    private bool _noticeUp = true; // the server before this one may have left it up: the first look puts it right
+    private readonly HashSet<((int Pid, ulong Start) Root, TreeStanding Standing)> _said = [];
+    private readonly Queue<ReapedEntry> _history = new();
+    private bool _questionWithdrawn;
 
     public LeftoverWatch(ILeftoverHost host, Func<IReadOnlySet<string>> liveTerminals, Func<IReadOnlySet<int>> liveTerminalPids,
         string? instance = null, string? settingsPath = null, TimeProvider? time = null, string? envMode = null,
@@ -113,20 +127,24 @@ internal sealed class LeftoverWatch : IDisposable
     /// <summary>The host notices that show what the watch did (null: log only).</summary>
     public Posts.HostNotices? Notices { get; set; }
 
+    /// <summary>What the server can find out about a terminal it neither runs nor saw end. Default: nothing.</summary>
+    public Func<string, TerminalFate>? FateOf { get; set; }
+
+    /// <summary>Told once of each tree whose owner could not be proven, for whoever looks after BeagleTerm: never a question to the user.</summary>
+    public Action<LeftoverEntry>? Unproven { get; set; }
+
+    /// <summary>What this server and those before it in its live upgrades ended, newest last.</summary>
+    public IReadOnlyList<ReapedEntry> Ended { get { lock (_gate) return [.. _history]; } }
+
     /// <summary>Set when <see cref="EnvVar"/> fixes the mode: <see cref="SetModeAsync"/> then refuses.</summary>
     public bool PinnedByEnvironment => _duty.PinnedByEnvironment;
 
     public HostDutyMode Mode => _duty.Mode;
 
     /// <summary>Changes the mode and saves it for this instance. False when the environment pins it.</summary>
-    public async Task<bool> SetModeAsync(HostDutyMode mode, CancellationToken ct = default)
-    {
-        if (!await _duty.SetModeAsync(mode, ct).ConfigureAwait(false)) return false;
-        if (mode == HostDutyMode.Off) WithdrawNotice();
-        return true;
-    }
+    public Task<bool> SetModeAsync(HostDutyMode mode, CancellationToken ct = default) => _duty.SetModeAsync(mode, ct);
 
-    /// <summary>The roots a person chose to keep, beside the mode in the settings file.</summary>
+    /// <summary>The roots a person chose to keep when the server still asked, beside the mode in the settings file.</summary>
     private void AddKept(JsonObject settings)
     {
         lock (_gate)
@@ -153,16 +171,7 @@ internal sealed class LeftoverWatch : IDisposable
     {
         lock (_gate)
         {
-            if (_ended.Add(processId))
-            {
-                _endedOrder.Enqueue(processId);
-                while (_endedOrder.Count > MaxEnded)
-                {
-                    var old = _endedOrder.Dequeue();
-                    _ended.Remove(old);
-                    _endedAt.Remove(old);
-                }
-            }
+            NoteEnded(processId);
             _endedAt[processId] = _time.GetUtcNow();
         }
         if (!_duty.Started || Mode == HostDutyMode.Off) return;
@@ -177,118 +186,119 @@ internal sealed class LeftoverWatch : IDisposable
         });
     }
 
-    /// <summary>The leftovers right now (both kinds), oldest first. Reads the table; ends nothing.</summary>
-    public IReadOnlyList<LeftoverEntry> List()
+    // Under _gate.
+    private void NoteEnded(string processId)
     {
-        var (found, _) = Evaluate();
-        return found.Select(f => f.Entry).ToList();
+        if (!_ended.Add(processId)) return;
+        _endedOrder.Enqueue(processId);
+        while (_endedOrder.Count > MaxEnded)
+        {
+            var old = _endedOrder.Dequeue();
+            _ended.Remove(old);
+            _endedAt.Remove(old);
+        }
     }
 
+    // Under _gate.
+    private void Remember(ReapedEntry entry)
+    {
+        _history.Enqueue(entry);
+        while (_history.Count > MaxHistory) _history.Dequeue();
+    }
+
+    /// <summary>What the next server needs to know of what this one saw.</summary>
+    public HandedLeftovers Export()
+    {
+        lock (_gate) return new([.. _endedOrder], [.. _history]);
+    }
+
+    public void Import(HandedLeftovers handed)
+    {
+        lock (_gate)
+        {
+            foreach (var id in handed.EndedTerminals.TakeLast(MaxEnded)) NoteEnded(id);
+            foreach (var entry in handed.Ended.TakeLast(MaxHistory)) Remember(entry);
+        }
+    }
+
+    /// <summary>The leftovers right now, of every kind, oldest first. Reads the table; ends nothing.</summary>
+    public IReadOnlyList<LeftoverEntry> List() => Evaluate().SelectMany(t => t.Members.Select(m => EntryOf(t, m))).ToList();
+
     /// <summary>
-    /// One sweep: evaluate, and in auto mode end the clear leftovers whose grace has passed (or whose terminal just ended).
-    /// Reports the rest. Returns what it ended.
+    /// One sweep: evaluate, and in auto mode end the clear trees whose grace has passed (or whose terminal just ended).
+    /// Returns what it ended.
     /// </summary>
     public Task<IReadOnlyList<ReapedEntry>> SweepAsync(CancellationToken ct) => _duty.AloneAsync(async () =>
     {
-        var (found, now) = Evaluate();
-        var mode = Mode;
-        var due = mode == HostDutyMode.Auto
-            ? found.Where(f => f.Clear && (f.Since + Grace <= now || TerminalJustEnded(f.Verdict.Terminal, now)))
-                .Take(MaxReapPerSweep).ToList()
-            : [];
-        var reaped = await ReapAsync(due, ct).ConfigureAwait(false);
-        ReportRest(found.Where(f => !due.Contains(f)).ToList(), mode);
-        return reaped;
+        var trees = Evaluate();
+        if (!_duty.Settled) return [];
+        if (!_questionWithdrawn)
+        {
+            // The server before this one may have put its question up after this one started.
+            _questionWithdrawn = true;
+            Notices?.WithdrawLeftoverQuestion();
+        }
+        SayNew(trees);
+        if (Mode != HostDutyMode.Auto) return [];
+        return await ReapAsync(trees.Where(Due), Due, null, ct).ConfigureAwait(false);
     }, ct);
 
     /// <summary>
-    /// A person's (or an operator's) explicit clean-up: the clear leftovers, or exactly the listed pids among the current
-    /// leftovers (uncertain ones included — the person decided). A pid that is not a leftover now is skipped and said.
+    /// A person's (or an operator's) explicit clean-up: the clear trees now, or exactly the listed pids among the current
+    /// leftovers, detached ones included — the person decided. A pid that is no leftover, is in a tree with live work, or whose
+    /// owner is unproven is skipped and said.
     /// </summary>
     public Task<(IReadOnlyList<ReapedEntry> Reaped, IReadOnlyList<int> Skipped)> ReapNowAsync(IReadOnlyCollection<int>? pids, CancellationToken ct) =>
         _duty.AloneAsync<(IReadOnlyList<ReapedEntry>, IReadOnlyList<int>)>(async () =>
     {
-        var (found, _) = Evaluate();
-        List<Found> chosen;
-        var skipped = new List<int>();
-        if (pids is { Count: > 0 })
+        var trees = Evaluate();
+        if (pids is not { Count: > 0 })
         {
-            chosen = found.Where(f => pids.Contains(f.Facts.Pid)).ToList();
-            skipped.AddRange(pids.Where(p => chosen.All(c => c.Facts.Pid != p)));
+            static bool Clear(Tree t) => t.Verdict.Standing == TreeStanding.Clear;
+            return (await ReapAsync(trees.Where(Clear), Clear, null, ct).ConfigureAwait(false), []);
         }
-        else chosen = found.Where(f => f.Clear).ToList();
-        var reaped = await ReapAsync(chosen.Take(MaxReapPerSweep).ToList(), ct).ConfigureAwait(false);
-        ReportRest(found.Where(f => !chosen.Contains(f)).ToList(), Mode);
-        return (reaped, skipped);
+        bool Named(Tree t) => t.Verdict.Standing is TreeStanding.Clear or TreeStanding.Detached && t.Members.Any(m => pids.Contains(m.Pid));
+        var chosen = trees.Where(Named).ToList();
+        var skipped = pids.Where(p => !chosen.Any(t => t.Members.Any(m => m.Pid == p))).ToList();
+        return (await ReapAsync(chosen, Named, pids, ct).ConfigureAwait(false), skipped);
     }, ct);
 
-    /// <summary>
-    /// The person chose Keep: the roots the notice showed (none shown: the current uncertain ones) and every process
-    /// under them, now or later, are no longer reported or ended by a sweep. Saved, so a restarted server remembers.
-    /// </summary>
-    public void KeepCurrent()
-    {
-        if (!_duty.Settled) return;
-        var (found, _) = Evaluate();
-        lock (_gate)
-        {
-            var roots = _shown.Count > 0 ? _shown.ToList() : found.Where(f => !f.Clear).Select(f => f.RootKey).Distinct().ToList();
-            foreach (var r in roots)
-                if (_kept.Count < MaxKept) _kept.Add(r);
-            _shown.Clear();
-        }
-        ServerLog.Log("leftover: kept by the user; their roots and children are no longer reported", "leftover");
-        WithdrawNotice();
-        _ = _duty.SaveAsync(CancellationToken.None);
-    }
+    /// <summary>A leftover and everything under it, the topmost first.</summary>
+    private sealed record Tree((int Pid, ulong Start) Key, IReadOnlyList<ProcFacts> Members, LeftoverVerdict Owner, TreeVerdict Verdict, DateTimeOffset Since);
 
-    /// <summary>
-    /// The notice's buttons. Clean up ends exactly the subtrees the notice showed — never a process that appeared after
-    /// it was raised, which the person did not see (a press used to end whatever was found at that moment).
-    /// </summary>
-    public async Task ChooseAsync(string action)
-    {
-        if (action == Posts.HostNotices.ActKeepLeftovers) { KeepCurrent(); return; }
-        if (action != Posts.HostNotices.ActReapLeftovers) return;
-        HashSet<(int, ulong)> shown;
-        lock (_gate) shown = [.. _shown];
-        if (shown.Count == 0)
-        {
-            // A notice of the server before this one: ask again about what is left over now, or withdraw it.
-            await SweepAsync(CancellationToken.None).ConfigureAwait(false);
-            return;
-        }
-        var (found, _) = Evaluate();
-        var pids = found.Where(f => shown.Contains(f.RootKey)).Select(f => f.Facts.Pid).ToList();
-        if (pids.Count > 0) await ReapNowAsync(pids, CancellationToken.None).ConfigureAwait(false);
-    }
+    /// <summary>How long a detached tree has done nothing, as far as this server saw.</summary>
+    private sealed record Idling(long Cpu, HashSet<int> Pids, DateTimeOffset At, TimeSpan For);
 
-    /// <param name="Clear">The process is a follower and so is every leftover of its subtree: the only kind a sweep ends.</param>
-    private sealed record Found(ProcFacts Facts, LeftoverVerdict Verdict, DateTimeOffset Since, LeftoverEntry Entry,
-        (int Pid, ulong Start) RootKey, bool Clear);
+    private bool Due(Tree t) => t.Verdict.Standing == TreeStanding.Clear
+        && (t.Since + Grace <= _time.GetUtcNow() || TerminalJustEnded(t.Owner.Terminal));
 
-    private (List<Found> Found, DateTimeOffset Now) Evaluate()
+    /// <summary>The leftover trees without live work in them, oldest first; none while the server is not settled.</summary>
+    private List<Tree> Evaluate(bool fresh = false)
     {
         var now = _time.GetUtcNow();
-        var table = _host.Snapshot();
+        var table = _host.Snapshot(fresh);
         var byPid = new Dictionary<int, AgentProcessDetector.ProcInfo>(table.Count);
         foreach (var p in table) byPid[p.Pid] = p;
 
         lock (_gate)
         {
             // O(changed): a process seen before keeps its facts (its parent is refreshed from the table, the one field that
-            // moves when it is orphaned); only a new pid, or one whose command changed (a reused pid), is read.
+            // moves when it is orphaned); only a new pid, one whose command changed (a reused pid), or one that could not be
+            // read is read.
             foreach (var pid in _facts.Keys.Where(k => !byPid.ContainsKey(k)).ToList()) _facts.Remove(pid);
             foreach (var p in table)
             {
-                if (_facts.TryGetValue(p.Pid, out var known) && (known is null || (known.Name == p.Name && known.Args.SequenceEqual(p.Args))))
+                if (_facts.TryGetValue(p.Pid, out var known) && known is not null && known.Name == p.Name && known.Args.SequenceEqual(p.Args))
                 {
-                    if (known is not null && known.ParentPid != p.ParentPid) _facts[p.Pid] = known with { ParentPid = p.ParentPid };
+                    if (known.ParentPid != p.ParentPid) _facts[p.Pid] = known with { ParentPid = p.ParentPid };
                     continue;
                 }
                 _facts[p.Pid] = _host.Read(p);
             }
 
+            var openTerminals = _facts.Values.Where(f => f is { IsOpenTerminal: true }).Select(f => f!.Get(LeftoverRules.TerminalVar))
+                .OfType<string>().ToHashSet(StringComparer.Ordinal);
+            var fates = new Dictionary<string, TerminalFate>(StringComparer.Ordinal);
             var ctx = new LeftoverContext
             {
                 Uid = _host.Uid,
@@ -298,143 +308,162 @@ internal sealed class LeftoverWatch : IDisposable
                 LiveTerminalPids = _liveTerminalPids(),
                 EndedTerminals = new HashSet<string>(_ended, StringComparer.Ordinal),
                 Lookup = pid => _facts.TryGetValue(pid, out var f) ? f : null,
+                Unreadable = pid => _facts.TryGetValue(pid, out var f) && f is null,
+                FateOf = id =>
+                {
+                    if (openTerminals.Contains(id)) return TerminalFate.Open;
+                    if (!fates.TryGetValue(id, out var fate)) fates[id] = fate = FateOf?.Invoke(id) ?? TerminalFate.Unknown;
+                    return fate;
+                },
             };
-            var leftovers = new List<(ProcFacts Facts, LeftoverVerdict Verdict, (int, ulong) RootKey)>();
+            // Asked after the terminals were read: a server that has handed them over, or has not taken them yet, knows none, so
+            // every session would look left over. Nothing seen meanwhile counts towards a grace.
+            if (!_duty.Settled) return [];
+
+            var children = table.ToLookup(p => p.ParentPid, p => p.Pid);
+            var trees = new List<Tree>();
+            var seen = new HashSet<(int, ulong)>();
+            var roots = new HashSet<int>();
             foreach (var facts in _facts.Values)
             {
                 if (facts is null || facts.Pid == Environment.ProcessId) continue;
                 var verdict = LeftoverRules.Judge(facts, ctx);
-                if (!verdict.IsLeftover) continue;
-                // One that has exited stays in the table, with the command line remembered for it, until its parent (init,
-                // for an orphan) collects it. Listed, it would be ended and told of a second time.
-                if (!_host.IsAlive(facts.Pid, facts.StartTicks)) continue;
-                var root = verdict.Root is { } r && ctx.Lookup(r) is { } rf ? rf : facts;
-                var rootKey = (root.Pid, root.StartTicks);
-                if (_kept.Contains(rootKey) || _kept.Contains((facts.Pid, facts.StartTicks))) continue;
-                leftovers.Add((facts, verdict, rootKey));
+                // One that has exited stays in the table until its parent collects it; it is nobody's leftover any more.
+                if (!verdict.IsLeftover || !_host.IsAlive(facts.Pid, facts.StartTicks)) continue;
+                var root = verdict.Root ?? facts.Pid;
+                if (!roots.Add(root)) continue;
+                if (MembersOf(root, children) is not { Count: > 0 } members || members.Any(m => _kept.Contains(KeyOf(m)))) continue;
+                var owner = LeftoverRules.Judge(members[0], ctx) is { IsLeftover: true } own ? own : verdict;
+                var tree = LeftoverRules.JudgeTree(owner, members, ctx, now);
+                if (tree.Standing == TreeStanding.Live) continue;
+                var key = KeyOf(members[0]);
+                if (tree is { Standing: TreeStanding.Detached, Until: null } && IdleTime(key, members, byPid, now) >= IdleFor)
+                    tree = new(TreeStanding.Clear, $"{tree.Reason}, and has done nothing for {IdleFor.TotalMinutes:0} minutes");
+                foreach (var m in members)
+                {
+                    seen.Add(KeyOf(m));
+                    if (!_since.TryGetValue(KeyOf(m), out var s) || s.Standing != tree.Standing) _since[KeyOf(m)] = (tree.Standing, now);
+                }
+                trees.Add(new(key, members, owner, tree, _since[key].At));
             }
-            // A subtree is clear only when all of it is: a follower feeding a live server, or a tool shell waiting on one,
-            // is not a follower whose reader is gone.
-            var unclearRoots = leftovers.Where(l => l.Verdict.Kind != LeftoverKind.Clear).Select(l => l.RootKey).ToHashSet();
-            var found = new List<Found>();
-            var seenKeys = new HashSet<(int, ulong)>();
-            foreach (var (facts, verdict, rootKey) in leftovers)
-            {
-                var key = (facts.Pid, facts.StartTicks);
-                seenKeys.Add(key);
-                if (!_firstSeen.TryGetValue(key, out var since)) _firstSeen[key] = since = now;
-                var clear = verdict.Kind == LeftoverKind.Clear && !unclearRoots.Contains(rootKey);
-                found.Add(new Found(facts, verdict, since, new LeftoverEntry(facts.Pid, facts.Command, clear ? "clear" : "uncertain",
-                    verdict.Reason, verdict.Terminal, verdict.AgentSession, _host.RssBytes(facts.Pid), (now - since).TotalSeconds, rootKey.Item1),
-                    rootKey, clear));
-            }
-            foreach (var key in _firstSeen.Keys.Where(k => !seenKeys.Contains(k)).ToList()) _firstSeen.Remove(key);
-            bool Gone((int Pid, ulong Start) k) => !_facts.TryGetValue(k.Pid, out var f) || f is null || f.StartTicks != k.Start;
+            foreach (var gone in _since.Keys.Where(k => !seen.Contains(k)).ToList()) _since.Remove(gone);
+            foreach (var gone in _idling.Keys.Where(k => !seen.Contains(k)).ToList()) _idling.Remove(gone);
+            bool Gone((int Pid, ulong Start) k) => !_facts.TryGetValue(k.Pid, out var f) || (f is not null && f.StartTicks != k.Start);
             _kept.RemoveWhere(Gone);
-            _asked.RemoveWhere(Gone);
-            // Asked after the terminals were read: a server that has handed them over knows none, so every session looks left over.
-            if (!_duty.Settled) return ([], now);
-            found.Sort((a, b) => a.Since.CompareTo(b.Since));
-            return (found, now);
+            _said.RemoveWhere(k => Gone(k.Root));
+            trees.Sort((a, b) => a.Since.CompareTo(b.Since));
+            return trees;
         }
     }
 
-    private bool TerminalJustEnded(string? terminal, DateTimeOffset now)
+    /// <summary>The living processes of a tree, its top first; null when one of them could not be read: then the tree is not judged now.</summary>
+    private List<ProcFacts>? MembersOf(int root, ILookup<int, int> children)
+    {
+        var members = new List<ProcFacts>();
+        var visited = new HashSet<int> { root };
+        var next = new Queue<int>(visited);
+        while (next.TryDequeue(out var pid))
+        {
+            if (!_facts.TryGetValue(pid, out var facts) || facts is null) return null;
+            if (_host.IsAlive(pid, facts.StartTicks)) members.Add(facts);
+            foreach (var child in children[pid])
+                if (visited.Add(child)) next.Enqueue(child);
+        }
+        return members;
+    }
+
+    private TimeSpan IdleTime((int, ulong) key, IReadOnlyList<ProcFacts> members, Dictionary<int, AgentProcessDetector.ProcInfo> table, DateTimeOffset now)
+    {
+        var pids = members.Select(m => m.Pid).ToHashSet();
+        // Its own and its reaped children's; -1 when it cannot be read, and then nothing shows that it is idle.
+        var ticks = members.Select(m => table[m.Pid].CpuTicks).ToList();
+        var cpu = ticks.Sum();
+        var idle = TimeSpan.Zero;
+        if (_idling.TryGetValue(key, out var last) && last.Cpu == cpu && last.Pids.SetEquals(pids) && !ticks.Contains(-1) && !_host.MayBeConnected(pids))
+        {
+            var step = now - last.At;
+            idle = last.For + (step > MaxIdleStep ? MaxIdleStep : step);
+        }
+        _idling[key] = new(cpu, pids, now, idle);
+        return idle;
+    }
+
+    private static (int Pid, ulong Start) KeyOf(ProcFacts p) => (p.Pid, p.StartTicks);
+
+    private bool TerminalJustEnded(string? terminal)
     {
         if (terminal is null) return false;
-        lock (_gate) return _endedAt.TryGetValue(terminal, out var at) && now - at <= Interval + EndedSweepDelay;
+        lock (_gate) return _endedAt.TryGetValue(terminal, out var at) && _time.GetUtcNow() - at <= Interval + EndedSweepDelay;
     }
 
-    private async Task<IReadOnlyList<ReapedEntry>> ReapAsync(IReadOnlyList<Found> chosen, CancellationToken ct)
+    /// <summary>
+    /// Ends trees, one after the other. Each is judged again on a fresh table right before: one that has got live work in it, is
+    /// no longer <paramref name="wanted"/>, or is found by a server that began to hand over, is left alone.
+    /// </summary>
+    /// <param name="only">Of each tree, only these pids; null: all of it.</param>
+    private async Task<IReadOnlyList<ReapedEntry>> ReapAsync(IEnumerable<Tree> chosen, Func<Tree, bool> wanted, IReadOnlyCollection<int>? only, CancellationToken ct)
     {
-        if (chosen.Count == 0) return [];
-        var termed = new List<(Found F, long Rss)>();
-        foreach (var f in chosen)
+        var termed = new List<(Tree Tree, ProcFacts Facts, long Rss)>();
+        foreach (var key in chosen.Select(t => t.Key).ToList())
         {
-            var rss = _host.RssBytes(f.Facts.Pid);
-            if (_host.Signal(f.Facts.Pid, f.Facts.StartTicks, SigTerm) == SignalOutcome.Sent) termed.Add((f, rss));
+            if (termed.Count >= MaxReapPerSweep) break;
+            if (Evaluate(fresh: true).FirstOrDefault(t => t.Key == key) is not { } tree || !wanted(tree)) continue;
+            foreach (var m in tree.Members.Where(m => only is null || only.Contains(m.Pid)))
+            {
+                var rss = _host.RssBytes(m.Pid);
+                if (_host.Signal(m.Pid, m.StartTicks, SigTerm) == SignalOutcome.Sent) termed.Add((tree, m, rss));
+            }
         }
+        if (termed.Count == 0) return [];
         var deadline = _time.GetUtcNow() + KillAfter;
-        while (termed.Any(t => _host.IsAlive(t.F.Facts.Pid, t.F.Facts.StartTicks)) && _time.GetUtcNow() < deadline)
+        while (termed.Any(t => _host.IsAlive(t.Facts.Pid, t.Facts.StartTicks)) && _time.GetUtcNow() < deadline)
             await Task.Delay(TimeSpan.FromMilliseconds(200), _time, ct).ConfigureAwait(false);
 
         var reaped = new List<ReapedEntry>();
-        foreach (var (f, rss) in termed)
+        foreach (var (tree, facts, rss) in termed)
         {
             var signal = "SIGTERM";
-            if (_host.IsAlive(f.Facts.Pid, f.Facts.StartTicks))
+            if (_host.IsAlive(facts.Pid, facts.StartTicks))
             {
-                if (_host.Signal(f.Facts.Pid, f.Facts.StartTicks, SigKill) != SignalOutcome.Sent) continue;
+                if (!_duty.Settled || _host.Signal(facts.Pid, facts.StartTicks, SigKill) != SignalOutcome.Sent) continue;
                 signal = "SIGKILL";
             }
-            var entry = new ReapedEntry(f.Facts.Pid, f.Facts.Command, signal, f.Verdict.Reason, f.Verdict.Terminal, f.Verdict.AgentSession, rss);
+            var entry = new ReapedEntry(facts.Pid, CommandLog.Name(facts.Command), signal, tree.Verdict.Reason, OwnerOf(tree, facts), SessionOf(tree, facts), rss,
+                _time.GetUtcNow());
             reaped.Add(entry);
+            lock (_gate) Remember(entry);
             ServerLog.Log($"leftover: ended pid={entry.Pid} ({signal}) terminal={entry.Terminal ?? "-"} agentSession={entry.AgentSession ?? "-"} "
-                + $"rss={rss / 1024}KB reason=\"{entry.Reason}\" cmd=\"{CommandLog.Name(entry.Command)}\"", "leftover");
-            lock (_gate) _firstSeen.Remove((f.Facts.Pid, f.Facts.StartTicks));
+                + $"rss={rss / 1024}KB reason=\"{entry.Reason}\" cmd=\"{entry.Command}\"", "leftover");
         }
         if (reaped.Count > 0)
         {
             ServerLog.Log($"leftover: ended {reaped.Count} process(es), {reaped.Sum(r => r.RssBytes) / 1024} KB", "leftover");
-            Notices?.LeftoversReaped(reaped.Count, reaped.Sum(r => r.RssBytes), reaped.Select(Line).ToList());
+            Notices?.LeftoversReaped(reaped.Count, reaped.Sum(r => r.RssBytes), reaped.Select(r => $"pid {r.Pid} `{r.Command}` — {r.Reason}").ToList());
         }
         return reaped;
     }
 
-    /// <summary>
-    /// The one notice for this host. Each subtree is one line, named by its root. It is raised (re-opened, unread) only
-    /// when a root it has never asked about appears; roots that end are taken out of it quietly; none left withdraws it.
-    /// A root already asked about is never asked about again, however its helpers come and go.
-    /// </summary>
-    private void ReportRest(IReadOnlyList<Found> rest, HostDutyMode mode)
+    /// <summary>Logs each tree once per standing, and hands on the ones that stayed unproven.</summary>
+    private void SayNew(IReadOnlyList<Tree> trees)
     {
-        if (!_duty.Settled) return; // the notice is the next server's now
-        // In auto, a clear subtree still in its grace is about to be ended: not a question. In report mode, it is.
-        var groups = rest.Where(f => mode == HostDutyMode.Report || !f.Clear)
-            .GroupBy(f => f.RootKey)
-            .Select(g => (Root: g.Key, Members: g.ToList(), Head: g.FirstOrDefault(f => (f.Facts.Pid, f.Facts.StartTicks) == g.Key) ?? g.First()))
-            .ToList();
-        if (groups.Count == 0)
+        var now = _time.GetUtcNow();
+        foreach (var t in trees)
         {
-            bool wasUp;
-            lock (_gate) wasUp = _noticeUp;
-            if (wasUp) WithdrawNotice();
-            return;
+            // One look may come between a terminal's end and the news of it.
+            if (t.Verdict.Standing == TreeStanding.Unproven && t.Since + Grace > now) continue;
+            lock (_gate) if (!_said.Add((t.Key, t.Verdict.Standing))) continue;
+            var entry = EntryOf(t, t.Members[0]);
+            ServerLog.Log($"leftover: found pid={entry.Pid} (+{t.Members.Count - 1} under it) kind={entry.Kind} terminal={entry.Terminal ?? "-"} "
+                + $"agentSession={entry.AgentSession ?? "-"} reason=\"{entry.Reason}\" cmd=\"{CommandLog.Name(entry.Command)}\"", "leftover");
+            if (t.Verdict.Standing == TreeStanding.Unproven) Unproven?.Invoke(entry with { Command = CommandLog.Name(entry.Command) });
         }
-        List<(int, ulong)> fresh;
-        lock (_gate)
-        {
-            fresh = groups.Select(g => g.Root).Where(r => !_asked.Contains(r)).ToList();
-            // Nothing new and the same roots: nothing to say (a helper of a root already shown came or went).
-            // Roots only went, and the notice is down (Keep, dismissed, withdrawn): it stays down.
-            if (fresh.Count == 0 && (_shown.SetEquals(groups.Select(g => g.Root)) || !_noticeUp)) return;
-            foreach (var r in fresh) _asked.Add(r);
-            _shown.Clear();
-            foreach (var g in groups) _shown.Add(g.Root);
-            _noticeUp = true;
-        }
-        foreach (var g in groups.Where(g => fresh.Contains(g.Root)))
-            ServerLog.Log($"leftover: found pid={g.Head.Facts.Pid} (+{g.Members.Count - 1} under it) kind={(g.Members.All(m => m.Clear) ? "clear" : "uncertain")} "
-                + $"terminal={g.Head.Verdict.Terminal ?? "-"} agentSession={g.Head.Verdict.AgentSession ?? "-"} reason=\"{g.Head.Verdict.Reason}\" "
-                + $"cmd=\"{CommandLog.Name(g.Head.Facts.Command)}\"", "leftover");
-        var lines = groups.Select(g =>
-        {
-            var helpers = g.Members.Count - 1;
-            var more = helpers > 0 ? $" and {helpers} process{(helpers == 1 ? "" : "es")} under it" : "";
-            return $"pid {g.Head.Facts.Pid} `{Short(g.Head.Facts.Command)}`{more} — {g.Head.Verdict.Reason}";
-        }).ToList();
-        Notices?.LeftoversFound(groups.Count, lines, reopen: fresh.Count > 0);
     }
 
-    private void WithdrawNotice()
-    {
-        lock (_gate) { _shown.Clear(); _noticeUp = false; }
-        Notices?.LeftoversFound(0, []);
-    }
+    private LeftoverEntry EntryOf(Tree t, ProcFacts m) => new(m.Pid, m.Command, t.Verdict.Standing.ToString().ToLowerInvariant(), t.Verdict.Reason,
+        OwnerOf(t, m), SessionOf(t, m), _host.RssBytes(m.Pid), (_time.GetUtcNow() - t.Since).TotalSeconds, t.Key.Pid);
 
-    private static string Line(ReapedEntry r) => $"pid {r.Pid} `{Short(r.Command)}` — {r.Reason}";
-
-    private static string Short(string s) => s.Length <= 80 ? s : s[..79] + "…";
+    private static string? OwnerOf(Tree t, ProcFacts m) => m.Get(LeftoverRules.TerminalVar) ?? t.Owner.Terminal;
+    private static string? SessionOf(Tree t, ProcFacts m) => m.Get(LeftoverRules.AgentSessionVar) ?? t.Owner.AgentSession;
 
     public void Dispose() => _duty.Dispose();
 }

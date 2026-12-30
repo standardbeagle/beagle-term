@@ -46,7 +46,7 @@ public class LeftoverRulesTests
     private static LeftoverVerdict Judge(ProcFacts p, LeftoverContext ctx) => LeftoverRules.Judge(p, ctx);
 
     [Fact]
-    public void MonitorTail_WhoseAgentEnded_InALiveTerminal_IsClear()
+    public void MonitorTail_WhoseAgentEnded_InALiveTerminal_HasEnded()
     {
         // claude (pid 50) ran in terminal t1 and exited; its Monitor's tail and ugrep were reparented to init.
         var shell = P(10, 1, "/bin/bash", start: 10);
@@ -57,11 +57,11 @@ public class LeftoverRulesTests
         var ctx = Ctx([shell, tail, ugrep], live: ["t1"], livePids: [10]);
 
         var v = Judge(tail, ctx);
-        Assert.Equal(LeftoverKind.Clear, v.Kind);
+        Assert.Equal(LeftoverKind.Ended, v.Kind);
         Assert.Equal("t1", v.Terminal);
         Assert.Equal("s1", v.AgentSession);
         Assert.Contains("agent (pid 50) has ended", v.Reason);
-        Assert.Equal(LeftoverKind.Clear, Judge(ugrep, ctx).Kind);
+        Assert.Equal(LeftoverKind.Ended, Judge(ugrep, ctx).Kind);
     }
 
     [Fact]
@@ -79,25 +79,24 @@ public class LeftoverRulesTests
         // pid 50 belongs to something that started AFTER the tail: the tail's claude is gone.
         var impostor = P(50, 1, "python3", start: 900);
         var tail = P(70, 1, "tail", start: 60, env: [Term("t1"), Inst("default"), Agent(50)]);
-        Assert.Equal(LeftoverKind.Clear, Judge(tail, Ctx([impostor, tail], live: ["t1"])).Kind);
+        Assert.Equal(LeftoverKind.Ended, Judge(tail, Ctx([impostor, tail], live: ["t1"])).Kind);
     }
 
     [Fact]
-    public void AgentToolShell_WhoseAgentEnded_IsClear()
+    public void AgentToolShell_WhoseAgentEnded_HasEnded()
     {
         var shell = P(80, 1, "/bin/bash", start: 60,
             args: ["-c", "source /home/u/.claude/shell-snapshots/snapshot-bash-1797-abc.sh 2>/dev/null || true && sleep 600"],
             env: [Term("t1"), Inst("default"), Agent(50)]);
-        Assert.Equal(LeftoverKind.Clear, Judge(shell, Ctx([shell], live: ["t1"])).Kind);
+        Assert.Equal(LeftoverKind.Ended, Judge(shell, Ctx([shell], live: ["t1"])).Kind);
     }
 
     [Fact]
-    public void NonFollower_WhoseAgentEnded_IsOnlyUncertain()
+    public void AServer_WhoseAgentEnded_HasEndedToo()
     {
-        // A dev server an agent started may be meant to outlive it: reported, never ended by the daemon.
         var server = P(90, 1, "python3", start: 60, args: ["-m", "http.server", "8766"], env: [Term("t1"), Inst("default"), Agent(50)]);
         var v = Judge(server, Ctx([server], live: ["t1"]));
-        Assert.Equal(LeftoverKind.Uncertain, v.Kind);
+        Assert.Equal(LeftoverKind.Ended, v.Kind);
         Assert.True(v.IsLeftover);
     }
 
@@ -106,9 +105,9 @@ public class LeftoverRulesTests
     {
         var tail = P(70, 1, "tail", start: 60, args: ["-f", "build.log"], env: [Term("t1"), Inst("default")]);
         Assert.Equal(LeftoverKind.Live, Judge(tail, Ctx([tail], live: ["t1"])).Kind);
-        Assert.Equal(LeftoverKind.Clear, Judge(tail, Ctx([tail], ended: ["t1"])).Kind);
+        Assert.Equal(LeftoverKind.Ended, Judge(tail, Ctx([tail], ended: ["t1"])).Kind);
         // A terminal this daemon never knew (it restarted without a handover) proves nothing.
-        Assert.Equal(LeftoverKind.NotOurs, Judge(tail, Ctx([tail])).Kind);
+        Assert.Equal(LeftoverKind.Unproven, Judge(tail, Ctx([tail])).Kind);
     }
 
     [Fact]
@@ -150,7 +149,7 @@ public class LeftoverRulesTests
 
         // No instance variable is the default instance, as BeagleTermPaths reads it.
         var defaulted = P(72, 1, "tail", start: 60, env: [Term("t1"), Agent(50)]);
-        Assert.Equal(LeftoverKind.Clear, Judge(defaulted, Ctx([defaulted], ended: ["t1"])).Kind);
+        Assert.Equal(LeftoverKind.Ended, Judge(defaulted, Ctx([defaulted], ended: ["t1"])).Kind);
     }
 
     [Theory]
@@ -180,7 +179,7 @@ public class LeftoverRulesTests
             Uid = ctx.Uid, Instance = ctx.Instance, LiveTerminals = ctx.LiveTerminals, LiveTerminalPids = ctx.LiveTerminalPids,
             EndedTerminals = ctx.EndedTerminals, Lookup = ctx.Lookup, OwnCgroup = scope,
         };
-        Assert.Equal(LeftoverKind.Clear, Judge(p, own).Kind);
+        Assert.Equal(LeftoverKind.Ended, Judge(p, own).Kind);
     }
 
     [Theory]
@@ -194,10 +193,54 @@ public class LeftoverRulesTests
         Assert.Equal(follower, LeftoverRules.IsFollower(P(1, 1, name)));
 
     [Fact]
-    public void UnreadableAgentMarker_IsUncertain()
+    public void UnreadableAgentMarker_IsUnproven()
     {
         var p = P(70, 1, "tail", start: 60, env: [Term("t1"), Inst("default"), ("CLAUDE_PID", "x")]);
-        Assert.Equal(LeftoverKind.Uncertain, Judge(p, Ctx([p], ended: ["t1"])).Kind);
+        Assert.Equal(LeftoverKind.Unproven, Judge(p, Ctx([p], ended: ["t1"])).Kind);
+    }
+
+    // ---- what becomes of a tree ------------------------------------------------------------------------------------
+
+    private static TreeStanding Tree(ProcFacts root, params ProcFacts[] under)
+    {
+        ProcFacts[] all = [root, .. under];
+        var ctx = Ctx(all, live: ["t1"]);
+        return LeftoverRules.JudgeTree(Judge(root, ctx), all, ctx, new(2026, 12, 30, 12, 0, 0, TimeSpan.Zero)).Standing;
+    }
+
+    private static ProcFacts Left(int pid, int ppid, string name, int session, params string[] args) =>
+        S(pid, ppid, name, session, start: (ulong)pid, args: args, env: [Term("t1"), Inst("default"), Agent(50)]);
+
+    [Fact]
+    public void OnlyWhatWasDetached_MayOutliveItsOwner()
+    {
+        Assert.Equal(TreeStanding.Clear, Tree(Left(90, 1, "node", session: 80)));
+        Assert.Equal(TreeStanding.Detached, Tree(Left(90, 1, "node", session: 90)));                                 // setsid
+        Assert.Equal(TreeStanding.Detached, Tree(Left(90, 1, "node", session: 80) with { IgnoresHangup = true }));   // nohup
+        Assert.Equal(TreeStanding.Detached, Tree(Left(90, 1, "bash", session: 80), Left(91, 90, "node", session: 91))); // under a script
+        // A follower feeds a reader that is gone, however it was started; and Claude Code gives every tool shell its own session.
+        Assert.Equal(TreeStanding.Clear, Tree(Left(90, 1, "tail", session: 90)));
+        Assert.Equal(TreeStanding.Clear, Tree(Left(90, 1, "bash", session: 90, "-c", "source /h/shell-snapshots/snapshot-bash-1.sh; node x"),
+            Left(91, 90, "node", session: 90)));
+    }
+
+    [Theory]
+    [InlineData("claude", nameof(TreeStanding.Live))]
+    [InlineData("codex", nameof(TreeStanding.Live))]
+    [InlineData("docker", nameof(TreeStanding.Live))]
+    [InlineData("BeagleTerm.SessionServer", nameof(TreeStanding.Live))]
+    [InlineData("node", nameof(TreeStanding.Clear))]
+    public void WhatRunsUnderIt_Decides(string under, string expected) =>
+        Assert.Equal(expected, Tree(Left(90, 1, "bash", session: 80), Left(91, 90, under, session: 80)).ToString());
+
+    [Theory]
+    [InlineData("2026-12-30T12:00:01Z", nameof(TreeStanding.Detached))]
+    [InlineData("2026-12-30T11:59:59Z", nameof(TreeStanding.Clear))]
+    [InlineData("tomorrow-ish", nameof(TreeStanding.Clear))]
+    public void AnEndGiven_IsKept(string until, string expected)
+    {
+        var p = Left(90, 1, "node", session: 80);
+        Assert.Equal(expected, Tree(p with { Env = new Dictionary<string, string>(p.Env) { [LeftoverRules.UntilVar] = until } }).ToString());
     }
 
     // ---- a process belongs to the parent that holds it ------------------------------------------------------------
@@ -244,7 +287,7 @@ public class LeftoverRulesTests
         var reaper = S(adopterPid, 0, adopter, session: adopterPid, start: 1, envReadable: readable);
         var tail = S(70, adopterPid, "tail", session: 70, start: 60, args: ["-F", "x.output"], env: [Term("t1"), Inst("default"), Agent(50)]);
         var v = Judge(tail, Ctx([reaper, tail], live: ["t1"]));
-        Assert.Equal(LeftoverKind.Clear, v.Kind);
+        Assert.Equal(LeftoverKind.Ended, v.Kind);
         Assert.Equal(70, v.Root);
     }
 
@@ -253,7 +296,7 @@ public class LeftoverRulesTests
     {
         var adopter = S(800, 1, "supervisor", session: 70, start: 900, envReadable: false);
         var tail = S(70, 800, "tail", session: 70, start: 60, env: [Term("t1"), Inst("default"), Agent(50)]);
-        Assert.Equal(LeftoverKind.Clear, Judge(tail, Ctx([adopter, tail], live: ["t1"])).Kind);
+        Assert.Equal(LeftoverKind.Ended, Judge(tail, Ctx([adopter, tail], live: ["t1"])).Kind);
     }
 
     [Fact]
@@ -265,18 +308,30 @@ public class LeftoverRulesTests
         var tail = S(92, 91, "tail", session: 90, start: 62, env: [Term("t1"), Inst("default"), Agent(50)]);
         var ctx = Ctx([server, worker, tail], live: ["t1"]);
 
-        Assert.Equal((LeftoverKind.Uncertain, 90), (Judge(server, ctx).Kind, Judge(server, ctx).Root!.Value));
-        Assert.Equal((LeftoverKind.Uncertain, 90), (Judge(worker, ctx).Kind, Judge(worker, ctx).Root!.Value));
-        // By its own name a follower; the watch decides a subtree is clear only when all of it is.
-        Assert.Equal((LeftoverKind.Clear, 90), (Judge(tail, ctx).Kind, Judge(tail, ctx).Root!.Value));
+        Assert.Equal((LeftoverKind.Ended, 90), (Judge(server, ctx).Kind, Judge(server, ctx).Root!.Value));
+        Assert.Equal((LeftoverKind.Ended, 90), (Judge(worker, ctx).Kind, Judge(worker, ctx).Root!.Value));
+        Assert.Equal((LeftoverKind.Ended, 90), (Judge(tail, ctx).Kind, Judge(tail, ctx).Root!.Value));
+    }
+
+    [Fact]
+    public void EstablishedInodes_TakesNeitherListenersNorClosedOnes()
+    {
+        string[] table =
+        [
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+            "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 111 1 0 100 0 0 10 0",
+            "   1: 0100007F:1F90 0100007F:C350 01 00000000:00000000 00:00000000 00000000  1000        0 222 1 0 20 4 30 10 -1",
+            "   2: 0100007F:1F90 0100007F:C351 06 00000000:00000000 03:00000000 00000000     0        0 0 3 0",
+        ];
+        Assert.Equal(["222"], LinuxLeftoverHost.EstablishedInodes(table));
     }
 
     [Fact]
     public void ParseSession_ReadsField6()
     {
         const string stat = "4242 (we (ird) name) S 1 4240 4239 0 -1 4194560 120 0 0 0 1 2 0 0 20 0 1 0 987654 1000 200";
-        Assert.Equal(4239, LinuxLeftoverHost.ParseSession(stat));
-        Assert.Null(LinuxLeftoverHost.ParseSession("garbage"));
+        Assert.Equal(4239, LinuxLeftoverHost.ParseStatInt(stat, LinuxLeftoverHost.SessionField));
+        Assert.Null(LinuxLeftoverHost.ParseStatInt("garbage", LinuxLeftoverHost.SessionField));
     }
 
     [Fact]

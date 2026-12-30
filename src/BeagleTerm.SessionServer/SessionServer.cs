@@ -1268,12 +1268,11 @@ public sealed partial class SessionServer : IAsyncDisposable
                 () => _processHandler.LiveProcesses().Select(p => p.Id).ToHashSet(StringComparer.Ordinal),
                 () => _processHandler.LiveProcesses().Select(p => p.Model.Pid).OfType<int>().ToHashSet(),
                 settingsPath: BeagleTermPaths.LeftoverSettingsPath, envMode: Environment.GetEnvironmentVariable(Leftovers.LeftoverWatch.EnvVar),
-                settled: () => !HandedOver)
-            { Notices = _hostNotices }
+                settled: KnowsItsTerminals)
+            { Notices = _hostNotices, FateOf = FateOfTerminal, Unproven = found => _processHandler.Allocations?.NoteUnproven(found.Pid, found.Command, found.Reason) }
             : null;
         _leftoverHandler = new Leftovers.LeftoverRpcHandler(_leftovers);
         if (_leftovers is not { } watch) return;
-        _hostNotices.LeftoverChoice = watch.ChooseAsync;
         // A terminal that ended: what it left is provably its leftovers, swept at once (after the backlog's observer).
         var before = _processHandler.ExitObserved;
         _processHandler.ExitObserved = (id, code) =>
@@ -1281,6 +1280,24 @@ public sealed partial class SessionServer : IAsyncDisposable
             before?.Invoke(id, code);
             watch.OnTerminalEnded(id);
         };
+    }
+
+    /// <summary>
+    /// Every terminal of this computer that is to be this server's is, and none is on its way to another: only then does "not one of
+    /// mine" say anything about a process. A holder of remote terminals that is silent does not matter here; <see cref="FateOfTerminal"/> asks for it.
+    /// </summary>
+    private bool KnowsItsTerminals() => Volatile.Read(ref _upgrading) == 0 && !HandedOver && !_displaced && Volatile.Read(ref _disposed) == 0
+        && (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver) && NothingLeftHere;
+
+    /// <summary>What became of a terminal this server neither runs nor saw end: asked of the holders that still run some, then of the saved ones.</summary>
+    private Leftovers.TerminalFate FateOfTerminal(string id)
+    {
+        var left = LeftRunning;
+        if (left.StillRunning.Contains(id) || left.Remote.Contains(id)) return Leftovers.TerminalFate.Open;
+        // One that cannot be named yet may be this one.
+        if (left.Unnamed || left.UnnamedRemote || !_heldElsewhere.IsEmpty) return Leftovers.TerminalFate.Unknown;
+        return _transcripts?.Exists(ManagedProcess.TranscriptKind, id) == true || _processHandler.Ledger?.Peek(id) is not null
+            ? Leftovers.TerminalFate.Ended : Leftovers.TerminalFate.Unknown;
     }
 
     /// <summary>Starts the leftover-process sweep (<see cref="Leftovers.LeftoverWatch"/>). Called by Program for the real daemon only.</summary>

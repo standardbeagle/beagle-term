@@ -732,6 +732,7 @@ public sealed partial class SessionServer
                 StatusItems = _statusHandler.Store.ExportPushed(moved) is { Count: > 0 } statusItems ? statusItems : null,
                 UiActions = _uiActionHandler.Store.ExportTerminal(moved) is { Count: > 0 } uiActions ? uiActions : null,
                 Starts = _processHandler.TileStarts.Export() is { Count: > 0 } starts ? starts : null,
+                Leftovers = _leftovers?.Export(),
             };
 
             await channel.SendAsync("manifest", manifest, step.Token).ConfigureAwait(false);
@@ -1276,6 +1277,7 @@ public sealed partial class SessionServer
             if (!_sessionHandler.AdoptHandedOver(session))
                 ServerLog.Log($"live-upgrade: session {handed.Id} was already registered; the handed copy is not adopted");
         }
+        if (manifest.Leftovers is { } leftovers) _leftovers?.Import(leftovers);
         // Not before every terminal is here: files of one that is missing would be cleared away (OldestProgram).
         _hasHandedTerminals = true;
         // The pass above may have run before that was said, and then did nothing.

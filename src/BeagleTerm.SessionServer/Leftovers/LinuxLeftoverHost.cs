@@ -22,10 +22,10 @@ internal sealed class LinuxLeftoverHost : ILeftoverHost
     private const long SysPidfdSendSignal = 424, SysPidfdOpen = 434;
     private const int FirstEnvironBytes = 16 * 1024, MaxEnvironBytes = 256 * 1024;
     private readonly string _proc;
-    private readonly Func<IReadOnlyList<AgentProcessDetector.ProcInfo>> _snapshot;
+    private readonly Func<bool, IReadOnlyList<AgentProcessDetector.ProcInfo>> _snapshot;
     private bool _noPidfd;
 
-    private LinuxLeftoverHost(string proc, Func<IReadOnlyList<AgentProcessDetector.ProcInfo>> snapshot)
+    private LinuxLeftoverHost(string proc, Func<bool, IReadOnlyList<AgentProcessDetector.ProcInfo>> snapshot)
     {
         _proc = proc;
         _snapshot = snapshot;
@@ -33,13 +33,15 @@ internal sealed class LinuxLeftoverHost : ILeftoverHost
 
     /// <param name="snapshot">The process table; the daemon's shared one by default (a test passes its own read).</param>
     public static LinuxLeftoverHost? Create(string proc = "/proc", Func<IReadOnlyList<AgentProcessDetector.ProcInfo>>? snapshot = null) =>
-        OperatingSystem.IsLinux() && Directory.Exists(proc) ? new LinuxLeftoverHost(proc, snapshot ?? AgentProcessDetector.SharedSnapshot) : null;
+        OperatingSystem.IsLinux() && Directory.Exists(proc) 
+            ? new LinuxLeftoverHost(proc, snapshot is not null ? _ => snapshot() : fresh => fresh ? AgentProcessDetector.FreshSnapshot() : AgentProcessDetector.SharedSnapshot())
+            : null;
 
     public uint Uid => geteuid();
 
     public string? OwnCgroup => ReadCgroup(Path.Combine(_proc, "self"));
 
-    public IReadOnlyList<AgentProcessDetector.ProcInfo> Snapshot() => _snapshot();
+    public IReadOnlyList<AgentProcessDetector.ProcInfo> Snapshot(bool fresh = false) => _snapshot(fresh);
 
     public ProcFacts? Read(AgentProcessDetector.ProcInfo info)
     {
@@ -48,11 +50,12 @@ internal sealed class LinuxLeftoverHost : ILeftoverHost
         {
             var stat = File.ReadAllText(Path.Combine(dir, "stat"));
             if (ParseStartTicks(stat) is not { } start) return null;
-            var uid = ReadUid(dir);
-            if (uid is null) return null;
+            if (ReadStatus(dir) is not { } status) return null;
+            var uid = status.Uid;
             var env = uid == Uid ? ReadEnv(dir) : null;
-            return new ProcFacts(info.Pid, info.ParentPid, uid.Value, start, info.Name, info.Args,
-                ReadCgroup(dir), env ?? new Dictionary<string, string>(), ParseSession(stat) ?? 0, EnvReadable: env is not null);
+            return new ProcFacts(info.Pid, info.ParentPid, uid, start, info.Name, info.Args,
+                ReadCgroup(dir), env ?? new Dictionary<string, string>(), ParseStatInt(stat, SessionField) ?? 0, EnvReadable: env is not null,
+                HasTty: ParseStatInt(stat, TtyField) is not (null or 0), IgnoresHangup: status.IgnoresHangup);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
@@ -121,14 +124,16 @@ internal sealed class LinuxLeftoverHost : ILeftoverHost
         return f.Length > 19 && ulong.TryParse(f[19], NumberStyles.Integer, CultureInfo.InvariantCulture, out var start) ? start : null;
     }
 
-    /// <summary>Field 6 of <c>stat</c>, the session id. Pure parse.</summary>
-    internal static int? ParseSession(string stat)
+    internal const int SessionField = 6, TtyField = 7;
+
+    /// <summary>A whole-number field of <c>stat</c> by its number in proc(5), from 4 on. Pure parse.</summary>
+    internal static int? ParseStatInt(string stat, int field)
     {
         var close = stat.LastIndexOf(')');
         if (close < 0) return null;
         var f = stat[(close + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        // After the name: [0]=state [1]=ppid [2]=pgrp [3]=session.
-        return f.Length > 3 && int.TryParse(f[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var sid) ? sid : null;
+        // After the name: [0] is field 3, the state.
+        return f.Length > field - 3 && int.TryParse(f[field - 3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : null;
     }
 
     /// <summary>Only the listed keys of a NUL-separated environment block. Pure.</summary>
@@ -163,15 +168,56 @@ internal sealed class LinuxLeftoverHost : ILeftoverHost
         return close >= 0 && close + 2 < stat.Length && stat[close + 2] is 'Z' or 'X';
     }
 
-    private static uint? ReadUid(string dir)
+    /// <summary>The user a process runs as, and whether it ignores SIGHUP (bit 0 of <c>SigIgn</c>).</summary>
+    private static (uint Uid, bool IgnoresHangup)? ReadStatus(string dir)
     {
+        uint? uid = null;
+        var ignores = false;
         foreach (var line in File.ReadLines(Path.Combine(dir, "status")))
             if (line.StartsWith("Uid:", StringComparison.Ordinal))
             {
                 var f = line[4..].Split('\t', ' ', StringSplitOptions.RemoveEmptyEntries);
-                return f.Length > 0 && uint.TryParse(f[0], out var uid) ? uid : null;
+                if (f.Length > 0 && uint.TryParse(f[0], out var u)) uid = u;
             }
-        return null;
+            else if (line.StartsWith("SigIgn:", StringComparison.Ordinal))
+            {
+                ignores = ulong.TryParse(line.AsSpan(7).Trim(), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var mask) && (mask & 1) != 0;
+                break;
+            }
+        return uid is { } known ? (known, ignores) : null;
+    }
+
+    public bool MayBeConnected(IReadOnlyCollection<int> pids)
+    {
+        foreach (var pid in pids)
+        {
+            var dir = Path.Combine(_proc, pid.ToString(CultureInfo.InvariantCulture));
+            try
+            {
+                var sockets = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var fd in Directory.EnumerateFileSystemEntries(Path.Combine(dir, "fd")))
+                    if (new FileInfo(fd).LinkTarget is { } to && to.StartsWith("socket:[", StringComparison.Ordinal)) sockets.Add(to[8..^1]);
+                if (sockets.Count == 0) continue;
+                // The process's own view: it may be in another network namespace.
+                foreach (var table in (string[])["tcp", "tcp6"])
+                    if (Path.Combine(dir, "net", table) is var path && File.Exists(path) && EstablishedInodes(File.ReadLines(path)).Any(sockets.Contains))
+                        return true;
+            }
+            catch (UnauthorizedAccessException) { return true; }
+            catch (IOException) { } // it is gone, or a descriptor closed while we looked
+        }
+        return false;
+    }
+
+    /// <summary>The socket inodes of a <c>/proc/net/tcp</c> table's established connections. Pure parse.</summary>
+    internal static IEnumerable<string> EstablishedInodes(IEnumerable<string> table)
+    {
+        foreach (var line in table)
+        {
+            var f = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            // [3] is the state, 01 = established; [9] the inode.
+            if (f.Length > 9 && f[3] == "01") yield return f[9];
+        }
     }
 
     private static string? ReadCgroup(string dir)
