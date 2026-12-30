@@ -631,6 +631,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             return;
         }
 
+        client.TypedIn(sessionId);
         try
         {
             session.WriteInput(data);

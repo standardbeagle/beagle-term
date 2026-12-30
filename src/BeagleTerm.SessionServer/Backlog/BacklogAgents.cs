@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>The agent CLIs a backlog item may start, the models and efforts each is known to take, and the argv it is started with.</summary>
@@ -54,10 +52,11 @@ internal static class BacklogAgents
     /// With no prompt, the CLI alone: an interactive session at its own prompt.
     /// </summary>
     /// <param name="ownFolder">The worktree this server made for the item, or null when it works in the checkout.</param>
-    /// <param name="skipPermissions">Without permission questions; only in <paramref name="ownFolder"/>, and only agy. Claude has no option
-    /// to trust a folder: <see cref="ClaudeWorktreeTrust"/>.</param>
+    /// <param name="autoRules">With <see cref="AgyAutoRules"/>: it asks only before what is risky. Only in <paramref name="ownFolder"/>, and only
+    /// agy. Claude has no option to trust a folder: <see cref="ClaudeWorktreeTrust"/>.</param>
+    /// <param name="agySettings">The user's own settings file of agy, whose rules stay in force beside those.</param>
     public static (string Command, string[] Args) Argv(string agent, string prompt, string? model = null, string? effort = null,
-        string? ownFolder = null, bool skipPermissions = false)
+        string? ownFolder = null, bool autoRules = false, string? agySettings = null)
     {
         var args = new List<string>();
         if (model is not null) args.AddRange(["--model", model]);
@@ -71,10 +70,9 @@ internal static class BacklogAgents
         }
         if (ownFolder is not null)
         {
-            if (skipPermissions) args.Add("--dangerously-skip-permissions");
             // agy asks for every folder it does not know, whatever folder that is in, and this one was made a moment ago. For
             // this session only: agy saves nothing of it.
-            args.AddRange(["--settings", JsonSerializer.Serialize(new { trustedWorkspaces = new[] { ownFolder } })]);
+            args.AddRange(["--settings", AgyAutoRules.Settings(ownFolder, autoRules, agySettings, OperatingSystem.IsWindows())]);
         }
         if (hasPrompt) args.AddRange(["-i", prompt]);
         return (Agy, [.. args]);

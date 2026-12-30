@@ -203,7 +203,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             notifyOnPlan = i.NotifyOnPlan ? true : (bool?)null,
             model = i.Model,
             effort = i.Effort,
-            // Only for an item that is to run without permission questions: whether its last start did, in words to show. One that
+            // Only for an item that is to ask before risky commands only: whether its last start did, in words to show. One that
             // started without a word on it asks, whatever would be so now.
             permissions = i.PermissionsSkipped is not null || i.IsWaiting && Service.MaySkipPermissions(i) ? new { skipped = i.PermissionsSkipped, text = PermissionsText(i.PermissionsSkipped) } : null,
             // Told to ask, for a move to another host. `permissions` can't say it: a host from before 2026-12-29 has none where nobody chose.
@@ -257,9 +257,10 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
 
     private static string PermissionsText(bool? skipped) => skipped switch
     {
-        true => "Antigravity runs without permission questions, in a worktree of its own",
-        false => "Antigravity asks for permission: it has no worktree of its own",
-        null => "Antigravity will run without permission questions if it can have a worktree of its own",
+        true when OperatingSystem.IsWindows() => "Antigravity works in its own Auto mode, which decides what it asks, in a worktree of its own",
+        true => "Antigravity asks only before risky commands, in a worktree of its own",
+        false => "Antigravity asks for permission each time: it has no worktree of its own, or its rules could not be set there",
+        null => "Antigravity will ask only before risky commands if it can have a worktree of its own",
     };
 
     /// <summary>What each agent can be started with, so that no client keeps a list of its own.</summary>

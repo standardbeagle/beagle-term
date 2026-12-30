@@ -128,8 +128,8 @@ public sealed class ClaudeResumeFromListTests : IDisposable
         public async Task<JsonElement> ListAsync(string? query = null, string? cursor = null, int? limit = null) =>
             Ok(await client.RequestAsync("claudeconv.list", new { cwd = test.Repo, query, cursor, limit }), "claudeconv.list");
 
-        public Task<JsonElement> ResumeAsync(string id, string? folder = null) => client.RequestAsync("process.claudeResume",
-            new { sessionManagerId = sm, sessionId = id, command = claude, args = StreamArgs, cwd = test.Repo, folder });
+        public Task<JsonElement> ResumeAsync(string id, string? folder = null, string? command = null) => client.RequestAsync("process.claudeResume",
+            new { sessionManagerId = sm, sessionId = id, command = command ?? claude, args = StreamArgs, cwd = test.Repo, folder });
 
         public async Task<string> AttachAsync(JsonElement resumed)
         {
@@ -342,5 +342,27 @@ public sealed class ClaudeResumeFromListTests : IDisposable
         Assert.Equal("closed", Row(await w.ListAsync(), id).GetProperty("state").GetString());
         Assert.Equal("not-resumed", Refused(await w.ResumeAsync(id, "copy")));
         Assert.Empty(Directory.Exists(Path.Combine(_temp.Path, ".worktrees")) ? Directory.GetDirectories(Path.Combine(_temp.Path, ".worktrees")) : []);
+    }
+
+    /// <summary>
+    /// One that ends as it starts can be gone before the daemon speaks to it, or while it does. Which of them it is, is up
+    /// to the machine, so it is asked many times: the answer is the same each time, never "Internal error".
+    /// </summary>
+    [SkippableFact]
+    public async Task ACliThatEndsAtOnce_IsARefusalToo()
+    {
+        await using var w = await OpenAsync();
+        var (pid, id) = await w.TalkAsync(Repo, "cannot be read");
+        await w.CloseAsync(pid);
+        var gone = Path.Combine(Directory.CreateDirectory(Path.Combine(_temp.Path, "gone")).FullName, "claude");
+        await File.WriteAllTextAsync(gone, "#!/bin/sh\nexit 1\n");
+        File.SetUnixFileMode(gone, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        var refusals = new List<string>();
+        for (var i = 0; i < 60; i++)
+            refusals.Add((await w.ResumeAsync(id, command: gone)).GetProperty("error").GetProperty("message").GetString()!);
+
+        Assert.Equal(["Claude could not resume this conversation. Nothing in it was changed."], refusals.Distinct());
+        await UntilAsync(() => w.LiveClaudes == 0, "the end of the CLIs that had no conversation");
     }
 }

@@ -85,8 +85,37 @@ twice the CPU time; remembering 1 MB sends no less and takes about four times th
 
 ### 2. The terminal typed in goes first
 
-Planned. Replies and the focused terminal are sent before other terminals' output, and only so much output is on its way as the link carries
-in one round trip.
+`OutputTurns` and `LinkWindow` in the session server, one of each per connection. The terminal the user typed in last writes its
+answer to a key at once, up to 16 KB for each key, and so do replies and notifications. All other output takes turns, one piece for each
+terminal, and only while the link has room: what it carried
+lately times its shortest round trip, plus 15 ms, and never less than 16 KB. A terminal that has no turn is not read, so its program waits
+instead of losing output. The limit for each key is there because a build started in the terminal typed in last would otherwise keep all others
+waiting. A terminal whose reader is to end, for a live upgrade, waits for no turn.
+
+What the link carries is learnt only from round trips in which it was full. A full round trip in which no queue stood shows that it carries
+more, and the next may then have a quarter more on its way.
+
+Once in 10 seconds the queue is let run empty, to measure the delay without it: otherwise a link that became slower would look longer, and
+get a longer queue. On a link of 300 ms, the second in which this happens carries about half as much.
+
+The window says what it has received (`$/received`). It offers that at its health request (`countReceived`), over SSH only, and begins when
+the session server asks (`$/countReceived`), so an older window or an older session server works as before. A window that says nothing for
+10 seconds while output waits is not waited for until it speaks again.
+
+`TypingLatencyProbe` keeps it so: the real `OutputTurns` on a calculated link and a calculated clock, at 5, 50, 150 and 300 ms, with and
+without 1 % loss. It has the same result on every machine.
+
+Calculated there: key press to echo with four other terminals that never stop writing, on a link of 10 Mbit/s, in milliseconds.
+
+| Round trip | Without turns, median | Median | 95th percentile | With 1 % loss, 95th percentile |
+|---|---|---|---|---|
+| 5 ms | 374 | 21 | 21 | 24 |
+| 50 ms | 396 | 66 | 66 | 127 |
+| 150 ms | 446 | 166 | 166 | 371 |
+| 300 ms | 521 | 315 | 316 | 674 |
+
+An echo cannot be quicker than the round trip, and a lost packet in front of it costs one more: past 50 ms, and with loss, the target needs
+the next step.
 
 ### 3. Letters before the echo
 

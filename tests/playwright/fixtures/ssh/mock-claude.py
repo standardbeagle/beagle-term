@@ -4,7 +4,7 @@
 It speaks stream-json over stdio and keeps its conversations as the real CLI does (2.1.358): one file per conversation in
 ~/.claude/projects, in a folder named after the one it was started in.
   initialize                          -> answered, once it has the conversation
-  a user message                      -> "Echo: <text>"
+  a user message                      -> its init, then "Echo: <text>"
   --resume <id>                       -> goes on with that conversation, from any folder; exit 1 when there is none
   --fork-session --session-id <new>   -> goes on with a copy of it
 A conversation that holds the words "mock: do not resume" is there and cannot be read.
@@ -71,7 +71,6 @@ def init():
     send({"type": "system", "subtype": "init", "session_id": session, "model": "mock-claude-test", "cwd": os.getcwd(), "tools": []})
 
 
-init()
 for line in sys.stdin:
     try:
         msg = json.loads(line)
@@ -82,6 +81,9 @@ for line in sys.stdin:
     elif msg.get("type") == "user":
         content = (msg.get("message") or {}).get("content")
         text = content if isinstance(content, str) else "".join(b.get("text", "") for b in content or [] if isinstance(b, dict))
+        # As the real CLI does, driven over stream-json: with each turn, never before the first prompt. Sent as it starts, a
+        # thread's conversation was named before the daemon knew whose thread it is, and never again.
+        init()
         record("user", text)
         answer = [{"type": "text", "text": "Echo: " + text}]
         record("assistant", answer)

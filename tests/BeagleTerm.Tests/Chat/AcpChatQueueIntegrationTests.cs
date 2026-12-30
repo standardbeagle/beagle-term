@@ -279,9 +279,6 @@ public sealed class AcpChatQueueIntegrationTests : IAsyncLifetime
 
         Assert.Contains("Continue what you were doing", Continued(second));
         Assert.Null(Continued(first));
-
-        static string? Continued(Conn conn) => conn.Notifications.First(e => Method(e) == "acp.created")
-            .GetProperty("params").TryGetProperty("continued", out var c) ? c.GetString() : null;
     }
 
     /// <summary>The agent Retry asked for does not start, and the first one comes up after that: the next Retry finds the queue.</summary>
@@ -311,6 +308,216 @@ public sealed class AcpChatQueueIntegrationTests : IAsyncLifetime
         Assert.Equal(["the next thing"], Sent(third.Notifications));
         Assert.Empty(Sent(first.Notifications));
     }
+
+    /// <summary>
+    /// The first agent is up and has taken what waited before the link drops, and only then is Retry pressed: the second agent takes over
+    /// from it. The first is at a prompt of the queue, so the next one still waits with it.
+    /// </summary>
+    [SkippableFact]
+    public async Task TheQueueAFirstAgentHadTaken_GoesToTheAgentRetryStarted_AndTheFirstIsStopped()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+        var conversation = await ConversationAsync(command!);
+        await StartFirstWithQueueAsync(command!, conversation, dropLink: true);
+        await using var second = await ConnectAsync();
+
+        Assert.False((await RestartAsync(second, "taken-second", command!, conversation)).TryGetProperty("error", out _));
+
+        await ReadUntilAsync(second, n => Deltas(n).Contains("Echo: the next thing"));
+        Assert.Equal(["the next thing"], Sent(second.Notifications));
+        Assert.False(await RunsAsync(second, "taken-first"), "the first agent must not run on beside the second");
+    }
+
+    /// <summary>The same for the continuation, whose turn the first agent had not finished.</summary>
+    [SkippableFact]
+    public async Task TheContinuationAFirstAgentHadNotFinished_GoesToTheAgentRetryStarted()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+        using var temp = TestTempDir.Create("continuation-taken");
+        var conversation = await ConversationAsync(command!);
+        Handler.Ledger = Acp.AcpReconnectSurvivalTests.CutOffMidTurn(conversation, temp.Path);
+        await using (var first = await ConnectAsync())
+        {
+            // This agent keeps every turn open.
+            Assert.False((await RestartAsync(first, "taken-first", command + " --hold-turns", conversation)).TryGetProperty("error", out _));
+            await ReadUntilAsync(first, n => n.Any(e => Method(e) == "acp.created"));
+            Assert.Contains("Continue what you were doing", Continued(first));
+        }
+        await WaitUntilUnheldAsync("taken-first");
+        await using var second = await ConnectAsync();
+
+        Assert.False((await RestartAsync(second, "taken-second", command!, conversation)).TryGetProperty("error", out _));
+
+        await ReadUntilAsync(second, n => n.Any(e => Method(e) == "acp.created"));
+        Assert.Contains("Continue what you were doing", Continued(second));
+        Assert.False(await RunsAsync(second, "taken-first"));
+    }
+
+    /// <summary>A continuation whose turn ended is done: the agent that takes over is not told again.</summary>
+    [SkippableFact]
+    public async Task TheContinuationAFirstAgentHadFinished_IsNotSentAgain()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+        using var temp = TestTempDir.Create("continuation-finished");
+        var conversation = await ConversationAsync(command!);
+        Handler.Ledger = Acp.AcpReconnectSurvivalTests.CutOffMidTurn(conversation, temp.Path);
+        await using (var first = await ConnectAsync())
+        {
+            await RestartAsync(first, "taken-first", command!, conversation);
+            await ReadUntilAsync(first, n => Deltas(n).Any(d => d.Contains("Continue what you were doing", StringComparison.Ordinal)));
+            var answered = first.Notifications.FindIndex(e => Method(e) == "acp.delta"
+                && e.GetRawText().Contains("Continue what you were doing", StringComparison.Ordinal));
+            await ReadUntilAsync(first, n => n.Skip(answered).Any(e => Method(e) == "acp.idle"));
+        }
+        await WaitUntilUnheldAsync("taken-first");
+        await using var second = await ConnectAsync();
+
+        await RestartAsync(second, "taken-second", command!, conversation);
+
+        await ReadUntilAsync(second, n => n.Any(e => Method(e) == "acp.created"));
+        Assert.Null(Continued(second));
+    }
+
+    /// <summary>Only the page's link dropped: the first agent is held by the connection that asks again, for the same old chat.</summary>
+    [SkippableFact]
+    public async Task AFirstAgentTheAskingConnectionHolds_IsTakenOver()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+        var conversation = await ConversationAsync(command!);
+        await using var conn = (await StartFirstWithQueueAsync(command!, conversation, dropLink: false))!;
+
+        Assert.False((await RestartAsync(conn, "taken-second", command!, conversation)).TryGetProperty("error", out _));
+
+        await ReadUntilAsync(conn, n => Deltas(n).Contains("Echo: the next thing"));
+        Assert.False(await RunsAsync(conn, "taken-first"));
+    }
+
+    [SkippableFact]
+    public async Task AFirstAgentAnotherWindowHolds_KeepsItsWorkAndItsQueue()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+        var conversation = await ConversationAsync(command!);
+        await using var first = (await StartFirstWithQueueAsync(command!, conversation, dropLink: false))!;
+        await using var second = await ConnectAsync();
+
+        Assert.False((await RestartAsync(second, "taken-second", command!, conversation)).TryGetProperty("error", out _));
+
+        Assert.True(await RunsAsync(second, "taken-first"));
+        Assert.Equal(["the next thing"], Handler.QueueForTest.Snapshot("taken-first").Items.Select(i => (string?)i["text"]));
+        Assert.Empty(Handler.QueueForTest.Snapshot("taken-second").Items);
+    }
+
+    /// <summary>
+    /// The window had the first agent's chat and closed the old one. Much later that agent runs with no window: a resume of its
+    /// conversation does not end it, and its queue does not go to a chat that is long closed.
+    /// </summary>
+    [SkippableFact]
+    public async Task ARestartedChatAWindowHad_IsNotTakenBack()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+        var conversation = await ConversationAsync(command!);
+        await using (var first = (await StartFirstWithQueueAsync(command!, conversation, dropLink: false))!)
+            Assert.False((await RequestAsync(first, "acp.close", new { sessionId = "old-chat" })).TryGetProperty("error", out _));
+        await WaitUntilUnheldAsync("taken-first");
+        await using var second = await ConnectAsync();
+
+        Assert.False((await RequestAsync(second, "acp.create", new
+        {
+            sessionId = "taken-second", command, cwd = AppContext.BaseDirectory, resumeAgentSessionId = conversation, adoptQueueOf = "taken-first",
+        })).TryGetProperty("error", out _));
+
+        Assert.True(await RunsAsync(second, "taken-first"));
+        Assert.Equal(["the next thing"], Handler.QueueForTest.Snapshot("taken-first").Items.Select(i => (string?)i["text"]));
+    }
+
+    /// <summary>The window asks again at once, without a wait for the server to notice that its last connection ended.</summary>
+    [SkippableFact]
+    public async Task ARetryRightAfterTheLinkDropped_TakesOver()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+        var conversation = await ConversationAsync(command!);
+        var first = (await StartFirstWithQueueAsync(command!, conversation, dropLink: false))!;
+        await using var second = await ConnectAsync();
+        await first.DisposeAsync();
+
+        Assert.False((await RestartAsync(second, "taken-second", command!, conversation)).TryGetProperty("error", out _));
+
+        await ReadUntilAsync(second, n => Deltas(n).Contains("Echo: the next thing"));
+        Assert.False(await RunsAsync(second, "taken-first"));
+    }
+
+    /// <summary>The agent Retry asked for does not start: what the first had taken waits for the next Retry.</summary>
+    [SkippableFact]
+    public async Task WhatAFirstAgentHadTaken_WaitsForTheNextRetry_WhenOneWasRefused()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+        using var temp = TestTempDir.Create("taken-refused");
+        var conversation = await ConversationAsync(command!);
+        Handler.Ledger = Acp.AcpReconnectSurvivalTests.CutOffMidTurn(conversation, temp.Path);
+        await Handler.QueueForTest.ApplyAsync("old-chat", "add", "the next thing", null);
+        await using (var first = await ConnectAsync())
+        {
+            await RestartAsync(first, "taken-first", command + " --hold-turns", conversation);
+            await ReadUntilAsync(first, n => n.Any(e => Method(e) == "acp.created"));
+        }
+        await WaitUntilUnheldAsync("taken-first");
+        await using var second = await ConnectAsync();
+
+        Handler.AfterCreateForTest = () => throw new InvalidOperationException("Injected start failure");
+        Assert.True((await RestartAsync(second, "taken-second", command!, conversation)).TryGetProperty("error", out _));
+        Handler.AfterCreateForTest = null;
+        Assert.Equal(["the next thing"], Handler.QueueForTest.Snapshot("old-chat").Items.Select(i => (string?)i["text"]));
+
+        Assert.False((await RestartAsync(second, "taken-third", command!, conversation)).TryGetProperty("error", out _));
+        await ReadUntilAsync(second, n => Deltas(n).Contains("Echo: the next thing"));
+        Assert.Contains("Continue what you were doing", Continued(second));
+    }
+
+    /// <summary>A first agent that restarted "old-chat", is at the queue's first prompt and has "the next thing" waiting behind it.</summary>
+    private async Task<Conn?> StartFirstWithQueueAsync(string command, string conversation, bool dropLink)
+    {
+        await Handler.QueueForTest.ApplyAsync("old-chat", "add", "/slow 600000", null);
+        await Handler.QueueForTest.ApplyAsync("old-chat", "add", "the next thing", null);
+        var first = await ConnectAsync();
+        Assert.False((await RestartAsync(first, "taken-first", command, conversation)).TryGetProperty("error", out _));
+        await ReadUntilAsync(first, n => Deltas(n).Contains("Slow: start"));
+        if (!dropLink) return first;
+        await first.DisposeAsync();
+        await WaitUntilUnheldAsync("taken-first");
+        return null;
+    }
+
+    private Task<JsonElement> RestartAsync(Conn conn, string sessionId, string command, string conversation)
+        => RequestAsync(conn, "acp.create", new
+        {
+            sessionId, command, cwd = AppContext.BaseDirectory, resumeAgentSessionId = conversation, adoptQueueOf = "old-chat",
+        });
+
+    private async Task<JsonElement?> ListedAsync(Conn conn, string sessionId)
+        => (await RequestAsync(conn, "acp.list", new { })).GetProperty("result").GetProperty("sessions").EnumerateArray()
+            .Where(e => e.GetProperty("sessionId").GetString() == sessionId).Select(e => (JsonElement?)e).FirstOrDefault();
+
+    private async Task<bool> RunsAsync(Conn conn, string sessionId)
+        => await ListedAsync(conn, sessionId) is { } chat && !chat.GetProperty("exited").GetBoolean();
+
+    /// <summary>The daemon lets go of a dropped connection's chats a moment after the drop.</summary>
+    private async Task WaitUntilUnheldAsync(string sessionId)
+    {
+        await using var conn = await ConnectAsync();
+        using var timeout = TestTimeouts.HangToken();
+        while ((await ListedAsync(conn, sessionId))!.Value.GetProperty("attached").GetBoolean()) await Task.Delay(20, timeout.Token);
+    }
+
+    private static string? Continued(Conn conn) => conn.Notifications.Last(e => Method(e) == "acp.created")
+        .GetProperty("params").TryGetProperty("continued", out var c) ? c.GetString() : null;
 
     /// <summary>A conversation the mock agent can load again: its id at the agent.</summary>
     private async Task<string> ConversationAsync(string command)
