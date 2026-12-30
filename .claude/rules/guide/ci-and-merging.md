@@ -16,6 +16,12 @@ join gets a comment or a notice with the reason. The command that runs the slow 
 merged by a maintainer. `scripts/ci/windows-checks-needed.sh` holds the rule. On a pull request no check is then named `test`, so the
 required `test` stays pending: that is how a merge past the batch shows. A new check goes in a workflow `merge-batch.yml` calls, and
 its job name in the service's list of jobs a batch must have run.
+**The queue blames a pull request for a browser spec only when main ran that spec at the same commit and passed it.** So
+`browser (linux)` logs `ran-json: {"specs":["tests/x.spec.ts"]}`, the specs that ran to their end (`batch-browser-report.ps1`), also
+after a failure. To ask main, the queue pushes an empty commit on main's tip to `merge-batch/<id>` whose message has a line
+`only-specs: tests/a.spec.ts tests/b.spec.ts`: `browser` runs exactly these, every other job is skipped, and only then does
+`batch-gate` accept a skipped job. A merge commit's line never counts: a pull request's title is in it.
+A new job in `merge-batch.yml` needs `only-specs` and its `if`, as the others have.
 **The rules run first.** `hygiene` (hygiene.yml, hosted, about 3 minutes) runs every test under `Hygiene/` and the tree scans on each
 ready pull request merged with main, and in each merge batch, where a failure stops the whole run. Before you label a pull request, check
 that this is green on its latest commit; if main has moved a lot since, update the branch first.

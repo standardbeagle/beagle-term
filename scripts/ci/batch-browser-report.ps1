@@ -5,10 +5,15 @@
 #   exit 0   every test passed; or the run could not judge: it did not get the machine or its fixtures, or ran out of time with no
 #            failed test. That does not stop a batch and is never called green: the summary's first line says "Not judged", and the
 #            step output `not_judged` has the reason. The job's step "Not judged" then says it, where the merge queue reads it.
+#
+# The step output `ran` has the specs that ran to their end, as JSON: ["tests/dock.spec.ts"]. The job's step "Which specs ran" says
+# them. A spec in it that is not among the failures counts as passed, so what is not known to have ended is left out: the
+# journal's notRun, a batch that Playwright failed without naming a test, and everything when the run judged nothing.
 param([string]$WhyFile, [string]$Runs = (Join-Path $PSScriptRoot '../../test-results/e2e'))
 $ErrorActionPreference = 'Stop'
 $md = [System.Collections.Generic.List[string]]::new()
-function Stop-Report([int]$Code) { Add-Content $env:GITHUB_STEP_SUMMARY $md; $md; exit $Code }
+$ran = @()
+function Stop-Report([int]$Code) { Add-Content $env:GITHUB_OUTPUT "ran=$(ConvertTo-Json -Compress -InputObject $ran)"; Add-Content $env:GITHUB_STEP_SUMMARY $md; $md; exit $Code }
 
 $run = Get-ChildItem $Runs -Directory -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
 $journal = if ($run) { Join-Path $run.FullName 'run.json' }
@@ -26,6 +31,11 @@ $notJudged = if ($failed -or $j.exit -in 1, 4) { $null }
     elseif ($cutShort) { 'the step ran out of its time' }
     elseif ($j.notJudged -or $j.notRun) { $j.reason }
 $red = -not $notJudged -and ($failed -or $j.exit -ne 0 -or -not $passed)
+
+if (-not $notJudged) {
+    $ran = @($batches | Where-Object { $_.exitCode -eq 0 -or $_.failed } | ForEach-Object { $_.specs } |
+        Where-Object { $_ -and (Split-Path $_ -Leaf) -notin $j.notRun } | Select-Object -Unique)
+}
 
 $counts = if ($passed + $failed) { "$passed passed, $failed failed, $skipped skipped" } else { "no test ran, $skipped skipped" }
 $md.Add("### $(if ($notJudged) { "Not judged: $notJudged" } elseif ($red) { 'Failed' } else { 'Passed' })")
