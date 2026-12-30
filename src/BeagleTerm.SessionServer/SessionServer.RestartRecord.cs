@@ -156,11 +156,13 @@ public sealed partial class SessionServer
             RestartRecordReadForTests?.Invoke();
             // A stop that began meanwhile ends terminals while they are being read.
             if (RestartRecordStands) return;
+            // Before the record is read: a shell opened again leaves the ledger only once the record names it, so one of the two always shows it here.
+            var toOpenAgain = _restartLedger?.ShellsToOpenAgain() ?? [];
             // The record first: it is small, and the screens can take long. Then again if a terminal now has a screen of its own.
             var leadsTo = _restartRecord.Write(running, _restartScreens.Has);
             if (SaveScreens(changed) && !RestartRecordStands) leadsTo = _restartRecord.Write(running, _restartScreens.Has);
             if (leadsTo is not null && !RestartRecordStands)
-                _restartScreens.Sweep(leadsTo.Concat(_restartLedger?.ShellsToOpenAgain() ?? []).ToHashSet(StringComparer.Ordinal), running.Keys);
+                _restartScreens.Sweep(leadsTo.Concat(toOpenAgain).ToHashSet(StringComparer.Ordinal), running.Keys);
         }
         catch (Exception ex) { ServerLog.Log($"restart-record: the pass failed ({ex.GetType().Name})"); }
         finally { Monitor.Exit(_restartRecordPass); }

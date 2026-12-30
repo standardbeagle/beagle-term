@@ -107,6 +107,31 @@ public sealed class RestartRecordTests : IDisposable
         Assert.NotNull(next.Peek("p-2"));
     }
 
+    /// <summary>A power cut between the two writes must leave one of them leading to the lines the lost terminal showed.</summary>
+    [Fact]
+    public void ARestart_IsInTheRecord_BeforeTheLedgerLetsGoOfTheTerminal()
+    {
+        Server("old").Write(Running("p-1"));
+        new ShutdownLedger(LedgerPath, "old").Record(ShutdownPlanner.ActionReplace, [new("p-1", ActivityClassifier.Working, null, "make")]);
+        var ledger = new ShutdownLedger(LedgerPath, "new");
+        var ledgerNamesIt = new List<bool>();
+        // The record asks for the time as it is about to write.
+        var clock = new ClockThatTells(_time, () => ledgerNamesIt.Add(new ShutdownLedger(LedgerPath, "starts-now").Peek("p-1") is not null));
+        using var handler = new HandlerUnderTest(ledger, new RestartRecord(PathOf, _ => false, _ => false, instanceId: "new", boot: Tuesday, time: clock));
+
+        Assert.NotNull(handler.Processes.TakeContinuation("p-1", heldBy: "p-2"));
+
+        Assert.NotEmpty(ledgerNamesIt);
+        Assert.DoesNotContain(false, ledgerNamesIt);
+        Assert.Null(ledger.Peek("p-1"));
+        Assert.Contains("p-2", File.ReadAllText(PathOf));
+    }
+
+    private sealed class ClockThatTells(TimeProvider time, Action asked) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() { asked(); return time.GetUtcNow(); }
+    }
+
     [Fact]
     public void ARestart_TakesTheTerminalOutOfBoth_SoItIsNeverStartedTwice()
     {
