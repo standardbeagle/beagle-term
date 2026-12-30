@@ -520,6 +520,34 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.False(payload.GetProperty("removed").GetBoolean());
     }
 
+    /// <summary>A console's spare shell is merged by its daemon, which says whether it was, or why not yet.</summary>
+    [Fact]
+    public async Task MergeShell_ForwardsToTheDaemon_AndAnswersWhatItSaid()
+    {
+        _bridge.NextResult = """{ "merged": false, "busy": true, "found": false }""";
+
+        await Dispatch("sm:merge-shell", """{ "sessionManagerId": "sm-1", "correlationId": "c1", "into": "sm-2" }""");
+
+        Assert.Equal(new[] { "sm.mergeShell" }, _bridge.Sent);
+        Assert.Equal("sm-2", Assert.Single(_bridge.SentParams).GetProperty("into").GetString());
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:merge-shell:result", type);
+        Assert.False(payload.GetProperty("merged").GetBoolean());
+        Assert.True(payload.GetProperty("busy").GetBoolean());
+        Assert.False(payload.GetProperty("found").GetBoolean());
+    }
+
+    /// <summary>A daemon that predates the merge keeps the shell: the window is told, and nothing else is tried.</summary>
+    [Fact]
+    public async Task MergeShell_OnAnOlderDaemon_IsAnError()
+    {
+        _bridge.UnknownMethods.Add("sm.mergeShell");
+        await Dispatch("sm:merge-shell", """{ "sessionManagerId": "sm-1", "correlationId": "c1", "into": "sm-2" }""");
+        Assert.Equal(new[] { "sm.mergeShell" }, _bridge.Sent);
+        var (type, _) = SingleMessage();
+        Assert.Equal("sm:merge-shell:error", type);
+    }
+
     /// <summary>A reply that does not name the line is not a success the caller can act on.</summary>
     [Fact]
     public async Task MarkCleared_ResultWithoutThroughSeq_IsAnError()

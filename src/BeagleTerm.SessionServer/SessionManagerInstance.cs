@@ -2802,7 +2802,7 @@ internal sealed class ConsoleProcess
     // Bound the retained console history so long-lived sessions don't grow without limit
     // (and GetHistory's per-call snapshot copy stays bounded). Matches the frontend
     // MAX_OUTPUTS=10000 cap. A Queue gives O(1) oldest-entry eviction.
-    private const int MaxHistoryEntries = 10000;
+    internal const int MaxHistoryEntries = 10000;
 
     private readonly object _lock = new();
     // Each entry with the estimated size it is charged against the byte budget
@@ -2814,6 +2814,8 @@ internal sealed class ConsoleProcess
     // The highest seq evicted by either cap (0 = none). Seqs never go backwards, so a client
     // holding entries at or below it knows the daemon no longer has what lay before them.
     private long _evictedThroughSeq;
+    // A transcript under this key could not be read or continued, so there may be history on disk this timeline does not have.
+    private bool _historyUnavailable;
     private long _nextSeq = 1;
 
     /// <summary>
@@ -2898,6 +2900,7 @@ internal sealed class ConsoleProcess
             ServerLog.Log($"!! console transcript load failed for key {key}; connecting without history: {ex.GetType().Name}");
             lock (_lock)
             {
+                _historyUnavailable = true;
                 AppendLocked(HistoryEntryKind.System, new
                 {
                     @event = "history-unavailable",
@@ -2947,6 +2950,7 @@ internal sealed class ConsoleProcess
                 // a file that still holds the old transcript, so connect WITHOUT persistence;
                 // the file is retried by the next connect under this key.
                 ServerLog.Log($"!! console transcript reset rejected for key {key}; connecting unpersisted: {ex.GetType().Name}");
+                _historyUnavailable = true;
                 AppendLocked(HistoryEntryKind.System, new
                 {
                     @event = "history-unavailable",
@@ -2959,6 +2963,7 @@ internal sealed class ConsoleProcess
             _storeKey = key;
             _storeHeader = header;
             _persistedThroughSeq = _nextSeq - 1;
+            _historyUnavailable = false;
         }
     }
 
@@ -2996,6 +3001,8 @@ internal sealed class ConsoleProcess
             catch (JsonException) { unreadable.Add(line); /* one bad line does not cost the transcript */ }
         }
         if (entries.Count == 0) return unreadable;
+        // An entry taken over twice, because the first time was not confirmed (Absorb), counts once.
+        entries = entries.DistinctBy(e => e.Entry.Id).ToList();
 
         // In the order the previous daemon numbered them, not the order their lines landed: a
         // file written before appends were enqueued atomically with their seq can hold N+1 ahead
@@ -3199,6 +3206,126 @@ internal sealed class ConsoleProcess
             };
         }
         return null;
+    }
+
+    /// <summary>Whether everything this timeline ever held is in memory now: nothing evicted, nothing archived, nothing unread on disk.</summary>
+    public bool HoldsAll
+    {
+        get
+        {
+            lock (_lock)
+                return !_historyUnavailable && _evictedThroughSeq == 0 && !(_store is { } store && _storeKey is { } key && store.HasArchive(TranscriptKind, key));
+        }
+    }
+
+    /// <summary>
+    /// Takes over the timeline of another shell on this machine, whose session ends next (<c>sm.mergeShell</c>): its
+    /// executions are appended here with their own ids and times, in memory and in the transcript. What is here already is
+    /// skipped, so asking again after a failure adds the rest. When both do not fit, the newest of the two stay in memory.
+    /// The other shell's place in a console's order means nothing here and is left out, as are its own markers; the
+    /// commands and executions it had cleared stay cleared.
+    /// </summary>
+    /// <returns>Completes when every line is in the transcript. Faults if one is not: nothing was taken over then.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// This timeline is not persisted and the other one is, or the other one's saved history could not be read: it is not
+    /// known to be empty, so it is not taken over as if it were.
+    /// </exception>
+    public async Task AbsorbAsync(ConsoleProcess other)
+    {
+        List<HistoryEntryModel> theirs;
+        bool persisted;
+        lock (other._lock)
+        {
+            theirs = other._history.Select(h => h.Entry).ToList();
+            persisted = other._store is not null;
+            if (other._historyUnavailable) throw new InvalidOperationException("The history to take over could not be read");
+        }
+        var hidden = ViewClearedThroughSeq(theirs);
+        var cleared = theirs.Where(e => e.Seq < hidden && e.ExecutionId is not null).Select(e => e.ExecutionId!)
+            .Concat(ClearedExecutionIds(theirs)).ToHashSet(StringComparer.Ordinal);
+        var typed = ClearedCommands(theirs);
+
+        var written = new List<Task>();
+        var added = new HashSet<string>(StringComparer.Ordinal);
+        lock (_lock)
+        {
+            if (persisted && _store is null) throw new InvalidOperationException("The history to merge into is not saved");
+            var here = _history.Select(h => h.Entry.Id).ToHashSet(StringComparer.Ordinal);
+            var open = new HashSet<string>(StringComparer.Ordinal);
+            var taken = new List<(HistoryEntryModel Entry, long Bytes)>();
+            void Take(HistoryEntryKind kind, object? data, string? executionId, string? id = null, DateTime? at = null, string? enhanced = null) =>
+                taken.Add((new HistoryEntryModel
+                {
+                    Id = id ?? Guid.NewGuid().ToString("N"), Seq = 0, Timestamp = at ?? DateTime.UtcNow, Kind = kind, Data = data,
+                    ExecutionId = executionId, Enhanced = enhanced,
+                }, ConsoleHistoryBudget.EntryBytes(data)));
+            foreach (var e in theirs)
+            {
+                if (e.Kind == HistoryEntryKind.System || here.Contains(e.Id)) continue;
+                if (e.ExecutionId is { } xid)
+                {
+                    if (e.Kind == HistoryEntryKind.Command) open.Add(xid);
+                    else if (e.Kind == HistoryEntryKind.Complete) open.Remove(xid);
+                }
+                Take(e.Kind, e.Data, e.ExecutionId, e.Id, e.Timestamp, e.Enhanced);
+            }
+            // Nothing runs there now: a command with no end was cut off by a restart, and this timeline has no other word of it.
+            foreach (var xid in open) Take(HistoryEntryKind.Complete, -1, xid);
+            if (cleared.Count > 0 && taken.Count > 0)
+                Take(HistoryEntryKind.System, new Dictionary<string, object?> { ["event"] = ExecutionsClearedEvent, ["executionIds"] = cleared.ToList(), ["at"] = DateTime.UtcNow }, null);
+            var mine = ClearedCommands(_history.Select(h => h.Entry));
+            var recall = typed.Except(mine, StringComparer.Ordinal).Concat(mine).ToList();
+            if (recall.Count > mine.Count)
+                Take(HistoryEntryKind.System, new Dictionary<string, object?> { ["event"] = CommandsClearedEvent, ["commands"] = recall.TakeLast(MaxClearedCommands).ToList() }, null);
+            if (taken.Count == 0) return;
+
+            // Oldest first out of either, until both caps hold.
+            var bytes = _bytes + taken.Sum(t => t.Bytes);
+            var count = _history.Count + taken.Count;
+            var from = 0;
+            while (count > MaxHistoryEntries || (bytes > _maxBytes && count > 1))
+            {
+                long gone;
+                if (from < taken.Count && (_history.Count == 0 || taken[from].Entry.Timestamp <= _history.Peek().Entry.Timestamp))
+                    gone = taken[from++].Bytes;
+                else
+                {
+                    var (evicted, evictedBytes) = _history.Dequeue();
+                    gone = evictedBytes;
+                    _bytes -= gone;
+                    _evictedThroughSeq = evicted.Seq;
+                }
+                bytes -= gone;
+                count--;
+            }
+            for (var i = 0; i < taken.Count; i++)
+            {
+                var e = taken[i].Entry;
+                var entry = new HistoryEntryModel
+                {
+                    Id = e.Id, Seq = _nextSeq++, Timestamp = e.Timestamp, Kind = e.Kind, Data = e.Data, ExecutionId = e.ExecutionId, Enhanced = e.Enhanced,
+                };
+                if (i >= from)
+                {
+                    _history.Enqueue((entry, taken[i].Bytes));
+                    _bytes += taken[i].Bytes;
+                    added.Add(entry.Id);
+                }
+                if (_store is { } store && _storeKey is { } key) written.Add(store.AppendAsync(TranscriptKind, key, Serialize(entry)));
+            }
+        }
+        try { await Task.WhenAll(written).ConfigureAwait(false); }
+        catch
+        {
+            lock (_lock)
+            {
+                var kept = _history.Where(h => !added.Contains(h.Entry.Id)).ToList();
+                _history.Clear();
+                foreach (var item in kept) _history.Enqueue(item);
+                _bytes = kept.Sum(h => h.Bytes);
+            }
+            throw;
+        }
     }
 
     /// <summary>

@@ -16,7 +16,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, isWindows, runCommand, textarea, waitForSession, addShellProcess } from '../fixtures';
+import { closeAllSessions, isWindows, runCommand, textarea, waitForSession, addTerminalBeside } from '../fixtures';
 import { blockProblems, DOCK_COLUMNS, expectBlocksReachable } from '../fixtures/blocks';
 import { e2eTmpdir } from '../fixtures/temp';
 
@@ -29,7 +29,7 @@ const scroller = (page: Page) => page.locator(`${active} .output-container`);
 // so the header's text no longer names the command.
 const blockOf = (page: Page, command: string) =>
   page.locator(`${active} .exec-slot:not(.parked) .execution-block[data-command*="${command}"]`).filter({ has: page.locator('.xterm') }).last();
-const agentBlock = (page: Page) => page.locator(`${active} .exec-slot:not(.parked) .execution-block.stretched`);
+const agentBlock = (page: Page, within: Locator = page.locator(active)) => within.locator('.exec-slot:not(.parked) .execution-block.stretched');
 
 /** A program named `name`: prints `lines` numbered lines, `everyMs` apart, then stays running. */
 function writeProgram(name: string, lines: number, everyMs: number): string {
@@ -108,9 +108,9 @@ async function wheelOver(page: Page, target: Locator, deltaY: number, times = 1)
  * Starts a terminal at the prompt and waits until it has the keyboard: what is typed before that is
  * typed ahead into the program (center-focus), so a next command typed at once would go to it.
  */
-async function start(page: Page, path: string) {
+async function start(page: Page, path: string, within: Locator = page.locator(active)) {
   await runCommand(page, `/x ${path}`);
-  const newest = page.locator(`${active} .exec-slot:not(.parked) .execution-block`).last();
+  const newest = within.locator('.exec-slot:not(.parked) .execution-block').last();
   await expect(newest.locator('.xterm-helper-textarea')).toBeFocused({ timeout: 30_000 });
 }
 
@@ -529,44 +529,38 @@ test.describe('output above a terminal stays reachable', () => {
     expect(await size(agentBlock(page))).toBe(before);
   });
 
-  test('in split panes, only the pane a command runs in goes back to its end', async ({ page }) => {
+  test('in a pane beside a terminal, a command goes back to its end, and the output above an agent is reachable', async ({ page }) => {
     await open(page);
     await page.setViewportSize({ width: 1900, height: 820 });
-    await print(page, 'left', 200);
-    await addShellProcess(page);
-    await expect(page.locator(`${active} .execution-block`)).toHaveCount(0, { timeout: 30_000 });
     await print(page, 'right', 200);
+    const { console: shell } = await addTerminalBeside(page);
     await page.keyboard.press('Control+Alt+s');
-    const [left, right] = [page.getByTestId('pane-main'), page.getByTestId('pane-split')];
-    // An idle pane is drawn as a strip: move the border (its keys) until both are drawn live.
+    const right = page.locator(`[data-testid="layout-pane"][data-process-id="${shell}"]`).locator('[data-testid="pane-main"], [data-testid="pane-split"]');
+    // An idle pane is drawn as a strip: move the border (its keys) until the console is drawn wide.
     await page.getByTestId('split-handle').focus();
     await expect(async () => {
       await page.keyboard.press('ArrowRight');
-      expect((await left.boundingBox())?.width ?? 0).toBeGreaterThan(500);
+      expect((await right.boundingBox())?.width ?? 0).toBeGreaterThan(500);
     }).toPass({ timeout: 30_000, intervals: [100] });
-    await expect(left).toBeVisible({ timeout: 5_000 });
     await page.waitForTimeout(800);
     await scrollUp(page, right);
-    await scrollUp(page, left);
-    const leftTop = await left.evaluate((el) => el.scrollTop);
-    await runCommand(page, slowly('late', 60)); // the right pane is the foreground
+    await runCommand(page, slowly('late', 60));
     await expect(right).toContainText('late-60', { timeout: 30_000 });
     await page.waitForTimeout(500);
     await shoot(page, 'follow-split');
     expect(await seen(page, 'late-60'), 'the new output ran on out of view').toBe(true);
-    expect(await left.evaluate((el) => el.scrollTop), 'the other pane was moved').toBe(leftTop);
 
     // Two agents in a narrow pane.
-    await start(page, writeProgram('claude', 5, 20));
-    await expect(agentBlock(page)).toHaveCount(1, { timeout: 45_000 });
+    await start(page, writeProgram('claude', 5, 20), right);
+    await expect(agentBlock(page, right)).toHaveCount(1, { timeout: 45_000 });
     // An agent in a pane: the output above it is reachable there too.
-    await start(page, writeProgram('claude', 5, 20));
-    await expect(agentBlock(page)).toHaveCount(1, { timeout: 45_000 });
-    await expect.poll(() => offView(agentBlock(page))).toBeLessThanOrEqual(2);
+    await start(page, writeProgram('claude', 5, 20), right);
+    await expect(agentBlock(page, right)).toHaveCount(1, { timeout: 45_000 });
+    await expect.poll(() => offView(agentBlock(page, right))).toBeLessThanOrEqual(2);
     await expectBlocksReachable(page);
     await wheelOver(page, right, 20_000);
     // Past the first agent's block, to the end of the command above it.
-    await wheelOver(page, agentBlock(page).locator('[data-block-header]'), -700);
+    await wheelOver(page, agentBlock(page, right).locator('[data-block-header]'), -700);
     await expect.poll(() => seen(page, 'late-60'), { message: 'the output above the agent cannot be scrolled to' }).toBe(true);
   });
 

@@ -1,6 +1,6 @@
 /**
  * What the lists and headers say of a desktop's console beside its name: the machine its next command runs on, and
- * whether that machine is connected. Only the daemon's `cli` row is one (`cliRole`): an extra shell, or a
+ * whether that machine is connected. Only the daemon's `cli` row is one (`cliRole`): a machine's shell, or a
  * machine added to the console, is not.
  */
 import type { DesktopProcess } from '$lib/types/desktop';

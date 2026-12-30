@@ -50,7 +50,7 @@ public sealed partial class LayoutService
         foreach (var (id, value, desktopId) in writes)
             _log?.Invoke(value
                 ? $"[LayoutService] desktop {desktopId}: process {id} is its CLI"
-                : $"[LayoutService] desktop {desktopId}: process {id} is not its CLI (another console is); it stays as an extra shell");
+                : $"[LayoutService] desktop {desktopId}: process {id} is not its CLI (another console is)");
     }
 
     /// <summary>Brings one desktop's in-memory <c>IsCli</c> flags into line with <see cref="CliRoles"/>.</summary>
@@ -60,6 +60,140 @@ public sealed partial class LayoutService
         for (var i = 0; i < d.Processes.Count; i++)
             if (assignment.Mark.TryGetValue(d.Processes[i].Id, out var value))
                 d.Processes[i] = d.Processes[i] with { IsCli = value };
+    }
+
+    /// <summary>
+    /// Carries every other shell of a desktop into its CLI, in memory: the row and its session stay, it becomes a
+    /// machine shell, and the CLI holds its machine. A machine the CLI already has a shell on keeps that shell, and the
+    /// carried one is a <b>spare</b>: its row stays under a closed machine entry, so what runs in it stays reachable
+    /// until a window has merged it and says so (<see cref="ForgetSpareShell"/>). Answers the consoles whose queue and
+    /// moves belong to the CLI now, or null when there was nothing to carry.
+    /// </summary>
+    private static List<string>? CarryShellsLocked(DesktopEntry d)
+    {
+        if (CliRoles.Assign(d.Processes).CliId is not { } cliId) return null;
+        List<string>? carried = null;
+        // The machines as consoles that are no longer the CLI held them: the window knew their keys, a URI is only a guess.
+        var known = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var j = 0; j < d.Processes.Count; j++)
+        {
+            var p = d.Processes[j];
+            if (p.Id == cliId || p.Type != CliRoles.ConsoleType || p.ConsoleOf == cliId) continue;
+            foreach (var h in p.Console?.Hosts ?? []) known[h.ProcessId ?? p.Id] = h.HostKey;
+            (carried ??= []).Add(p.Id);
+        }
+        if (carried is null) return null;
+
+        var i = d.Processes.FindIndex(p => p.Id == cliId);
+        var settings = d.Processes[i].Console is { Hosts.Count: > 0 } s ? s
+            // No shell yet: the first window to open the console says its old choice (EnsureConsole).
+            : new ConsoleSettings([new ConsoleHost(CliRoles.HostKeyOf(d.Processes[i]), 1)], CliRoles.HostKeyOf(d.Processes[i]),
+                d.Processes[i].Console?.Shell);
+        foreach (var id in carried)
+        {
+            var j = d.Processes.FindIndex(p => p.Id == id);
+            var key = known.GetValueOrDefault(id) ?? CliRoles.HostKeyOf(d.Processes[j]);
+            var taken = settings.Open(key, CliRoles.HostKeyOf(d.Processes[i])) is not null;
+            settings = settings with
+            {
+                Hosts = [.. settings.Hosts, new ConsoleHost(key, settings.Hosts.Max(h => h.Number) + 1, id, Closed: taken)],
+            };
+            d.Processes[j] = d.Processes[j] with { ConsoleOf = cliId, IsCli = false, IsForeground = false, Console = null };
+            if (d.ForegroundProcessId == id) d.ForegroundProcessId = cliId;
+        }
+        d.Processes[i] = d.Processes[i] with { Console = settings };
+        return carried;
+    }
+
+    /// <summary>
+    /// <see cref="CarryShellsLocked"/> for every desktop as it is loaded: the rows, and a former CLI's accepted
+    /// commands and moves, change in one transaction. A failed write is logged and leaves the rows as stored; the next
+    /// load carries them again.
+    /// </summary>
+    private void CarryStoredShellsLocked()
+    {
+        foreach (var d in _desktops)
+        {
+            var rows = d.Processes.ToList();
+            var foreground = d.ForegroundProcessId;
+            if (CarryShellsLocked(d) is not { } carried) continue;
+            var cliId = CliRoles.Assign(d.Processes).CliId;
+            var cli = d.Processes.First(p => p.Id == cliId);
+            try
+            {
+                _store.InTransaction(() =>
+                {
+                    foreach (var p in d.Processes.Where(p => p.Id == cli.Id || carried.Contains(p.Id)))
+                        _store.UpsertDesktopProcess(p with { DesktopId = d.Id, IsForeground = p.Id == d.ForegroundProcessId });
+                    foreach (var id in carried)
+                        _store.HandOverConsole(id, cli.Id, key => cli.Console!.Open(key, CliRoles.HostKeyOf(cli))?.HostKey ?? key, DateTime.UtcNow);
+                });
+            }
+            catch (Exception ex)
+            {
+                d.Processes.Clear();
+                d.Processes.AddRange(rows);
+                d.ForegroundProcessId = foreground;
+                _log?.Invoke($"[LayoutService] desktop {d.Id}: carrying its other shells into its CLI failed: {ex.GetType().Name}");
+                continue;
+            }
+            foreach (var id in carried)
+                _log?.Invoke($"[LayoutService] desktop {d.Id}: shell {id} is now its CLI's"
+                    + (cli.Console!.Hosts.Any(h => h.ProcessId == id && h.Closed) ? " (a spare: the CLI has a shell on that machine)" : ""));
+        }
+    }
+
+    /// <summary>
+    /// A console's shells stay on their desktop (docs/features/cli.md, Decision 7): closing the CLI is closing the
+    /// desktop, and a machine shell is part of it.
+    /// </summary>
+    private static void RefuseShellMove(DesktopEntry from, string processId)
+    {
+        if (CliRoles.Assign(from.Processes).CliId == processId)
+            throw new ConsoleOpException("The desktop's console cannot be moved", "cli-not-movable");
+        if (from.Processes.Any(p => p.Id == processId && !string.IsNullOrEmpty(p.ConsoleOf)))
+            throw new ConsoleOpException("A machine of the desktop's console cannot be moved", "machine-shell-not-movable");
+    }
+
+    /// <summary>
+    /// The CLI without the machine whose shell row is gone, in memory: the machine is closed as
+    /// <see cref="CloseMachineShell"/> closes it, and a spare's entry goes with it. Answers the machine's key when it
+    /// was open, for its waiting commands.
+    /// </summary>
+    private static (string ConsoleId, string HostKey)? DropShellLocked(DesktopEntry d, DesktopProcess removed)
+    {
+        var i = d.Processes.FindIndex(p => p.Id == removed.ConsoleOf);
+        if (i < 0 || d.Processes[i].Console is not { } settings) return null;
+        if (settings.Hosts.FirstOrDefault(h => h.ProcessId == removed.Id) is not { } host) return null;
+        d.Processes[i] = d.Processes[i] with
+        {
+            Console = host.Closed
+                ? settings with { Hosts = settings.Hosts.Where(h => h != host).ToList() }
+                : settings with
+                {
+                    Hosts = settings.Hosts.Select(h => h == host ? h with { Closed = true } : h).ToList(),
+                    Target = settings.Target == host.HostKey ? settings.Hosts.First(h => h.ProcessId is null).HostKey : settings.Target,
+                },
+        };
+        return host.Closed ? null : (removed.ConsoleOf!, host.HostKey);
+    }
+
+    /// <summary>
+    /// Forgets a spare (<see cref="CarryShellsLocked"/>) once its session has ended, by name. Refused for any other shell;
+    /// a spare already forgotten answers null.
+    /// </summary>
+    public (string DesktopId, DesktopProcess? Removed, ConsoleSettings? Settings) ForgetSpareShell(string consoleId, string processId)
+    {
+        lock (_lock)
+        {
+            Load();
+            var (d, i) = CliLocked(consoleId);
+            if (d.Processes.FirstOrDefault(p => p.Id == processId) is not { } spare) return (d.Id, null, d.Processes[i].Console);
+            if (spare.ConsoleOf != consoleId || d.Processes[i].Console?.Hosts.Any(h => h.ProcessId == processId && h.Closed) != true)
+                throw new ConsoleOpException("That shell is not a spare", "not-spare");
+            RemoveProcess(processId);
+            return (d.Id, spare, _desktops.First(x => x.Id == d.Id).Processes.First(p => p.Id == consoleId).Console);
+        }
     }
 
     private (DesktopEntry Desktop, int Index) CliLocked(string consoleId)
@@ -99,6 +233,9 @@ public sealed partial class LayoutService
             Load();
             var (d, i) = CliLocked(consoleId);
             var settings = EnsureSettings(d.Processes[i], homeHostKey, shell);
+            // Settings a carry-over made have no shell: the first window to ask settles it, with its old choice if it has one.
+            if (settings.Shell is null)
+                settings = settings with { Shell = ConsoleSettings.IsShell(shell) ? shell : ConsoleSettings.PsBash };
             if (!ReferenceEquals(settings, d.Processes[i].Console)) WriteCliLocked(d, i, settings);
             return (d.Id, settings);
         }
@@ -219,36 +356,21 @@ public sealed partial class LayoutService
     }
 
     /// <summary>
-    /// Folds an extra shell into the CLI as its shell for that machine (same session, nothing restarts). Refused
-    /// when the CLI already has a shell on that machine — the CLI holds one per machine.
+    /// What an older window asks for a shell it still draws as a second console. The shell is the CLI's already
+    /// (<see cref="CarryShellsLocked"/>), so this only answers: its machine, or that the CLI has another shell there.
     /// </summary>
-    public (string DesktopId, ConsoleHost Host, ConsoleSettings Settings) FoldIntoCli(string extraShellId, string homeHostKey, string hostKey)
+    public (string DesktopId, ConsoleHost Host, ConsoleSettings Settings) FoldIntoCli(string shellId, string homeHostKey, string hostKey)
     {
         lock (_lock)
         {
             Load();
-            var d = _desktops.FirstOrDefault(x => x.Processes.Any(p => p.Id == extraShellId))
+            var d = _desktops.FirstOrDefault(x => x.Processes.Any(p => p.Id == shellId))
                 ?? throw new ConsoleOpException("Unknown shell", "unknown-shell");
-            var cliId = CliRoles.Assign(d.Processes).CliId;
-            var extra = d.Processes.First(p => p.Id == extraShellId);
-            if (cliId is null || CliRoles.RoleOf(extra, cliId) != CliRoles.ExtraShell)
+            var settings = d.Processes.FirstOrDefault(p => p.Id == CliRoles.Assign(d.Processes).CliId)?.Console;
+            if (settings?.Hosts.FirstOrDefault(h => h.ProcessId == shellId) is not { } host)
                 throw new ConsoleOpException("That shell is not an extra shell", "not-extra-shell");
-            var i = d.Processes.FindIndex(p => p.Id == cliId);
-            var settings = EnsureSettings(d.Processes[i], homeHostKey, null);
-            if (settings.Open(hostKey, homeHostKey) is not null)
-                throw new ConsoleOpException("The CLI already has a shell on that machine", "machine-taken");
-            if (settings.Hosts.Count >= ConsoleSettings.MaxHosts)
-                throw new ConsoleOpException("This CLI has too many machines", "too-many-machines");
-
-            var host = new ConsoleHost(hostKey, settings.Hosts.Max(h => h.Number) + 1, extraShellId);
-            var next = settings with { Hosts = [.. settings.Hosts, host] };
-            var before = CaptureLocked();
-            d.Processes[i] = d.Processes[i] with { Console = next };
-            var j = d.Processes.FindIndex(p => p.Id == extraShellId);
-            d.Processes[j] = d.Processes[j] with { ConsoleOf = cliId, IsCli = false };
-            try { PersistLocked(d.Id); }
-            catch { RestoreLocked(before); throw; }
-            return (d.Id, host, next);
+            if (host.Closed) throw new ConsoleOpException("The CLI already has a shell on that machine", "machine-taken");
+            return (d.Id, host, settings);
         }
     }
 

@@ -156,13 +156,13 @@ describe('a browser panel is a desktop process', () => {
   });
 
   it('closing the focused panel of a layout hands the front to its neighbour pane: the layout stays on screen', async () => {
-    // A shell that is not one of the panes, and two shells side by side with the page beside them.
+    // A shell that is not one of the panes, and two terminals side by side with the page beside them.
     // The fallback front (a PowerShell process first) is the shell outside the layout: handing it
     // the front hid the whole layout and showed that shell alone.
     seed([
       shell,
-      { id: 'a', name: 'A', type: 'powershell', command: 'pwsh', isForeground: false },
-      { id: 'b', name: 'B', type: 'powershell', command: 'pwsh', isForeground: false }
+      { id: 'a', name: 'A', type: 'pty', command: 'htop', args: [], isForeground: false },
+      { id: 'b', name: 'B', type: 'pty', command: 'htop', args: [], isForeground: false }
     ]);
     desktopStore.foregroundProcess('d1', 'a');
     desktopStore.tileProcess('d1', 'b');

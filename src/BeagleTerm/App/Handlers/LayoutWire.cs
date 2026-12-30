@@ -96,7 +96,7 @@ internal static class LayoutWire
             // Where it was last seen working (JSON the window recorded): the Projects lens keeps a
             // terminal under its project while its host cannot be reached. Null = never reported.
             place = p.Place,
-            // What the row is to the desktop's console ("cli" | "extra-shell" | "machine-shell"; CliRoles). A machine
+            // What the row is to the desktop's console ("cli" | "machine-shell"; CliRoles). A machine
             // shell is never a tab: without this the window drew one for it, and the console never connected it.
             role = p.Role,
             // The console's machines, target and shell; on its own row only.

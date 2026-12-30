@@ -11,7 +11,7 @@
  */
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
-import { addDesktop, clearBackgroundWork, resetAppState, sidebar as dock, statusMenu, tabs, textarea, unfoldActiveDesktop } from '../fixtures';
+import { addDesktop, addTerminalBeside, clearBackgroundWork, resetAppState, sidebar as dock, statusMenu, tabs, textarea, unfoldActiveDesktop } from '../fixtures';
 import { dockOpen } from '../fixtures/dock';
 
 const columns = (page: Page) => dock(page).locator('[data-testid="dock-column"]');
@@ -33,21 +33,17 @@ async function addProcess(page: Page): Promise<void> {
     await page.keyboard.press('ArrowRight');
   }
   const before = await rows(page).count();
-  await statusMenu(page, 'new');
-  const autocomplete = page.locator('.autocomplete-input');
-  await expect(autocomplete).toBeVisible({ timeout: 5_000 });
-  await autocomplete.fill('local');
-  await page.locator('.autocomplete-item').first().click();
+  await addTerminalBeside(page);
   await expect(rows(page)).toHaveCount(Math.max(before + 1, 2), { timeout: 30_000 });
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 }
 
-/** Docks the first process that is not docked yet, from its row's menu; returns its id. */
+/** Docks the first terminal that is not docked yet, from its row's menu; returns its id. The console, row 0, stays. */
 async function dockOne(page: Page): Promise<string> {
   // A reload folds the rail.
   await unfoldActiveDesktop(page);
   const menu = page.locator('.context-menu');
-  for (let i = 0; i < await rows(page).count(); i++) {
+  for (let i = 1; i < await rows(page).count(); i++) {
     const id = (await rows(page).nth(i).getAttribute('data-process-id'))!;
     await rows(page).nth(i).click({ button: 'right' });
     await expect(menu).toBeVisible({ timeout: 3_000 });
@@ -59,7 +55,7 @@ async function dockOne(page: Page): Promise<string> {
     await page.keyboard.press('Escape');
     await expect(menu).toBeHidden({ timeout: 3_000 });
   }
-  throw new Error('no undocked process on the active desktop');
+  throw new Error('no undocked terminal on the active desktop');
 }
 
 async function dockView(page: Page, view: 'both' | 'icons' | 'minis'): Promise<void> {

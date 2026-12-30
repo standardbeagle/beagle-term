@@ -559,11 +559,19 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         // the old owner's row, and the work the process runs there, must not stay behind for a
         // shutdown of the old desktop to stop. Same-host moves are the daemon's to carry.
         var knownFrom = _processHost.TryGetValue(p.Id, out var fh);
+        if (knownFrom && fh != host && await FindProcessAsync(fh, p.Id).ConfigureAwait(false) is { } leaving) RefuseShellMove(leaving);
         await CallAsync(host, "desktop.addProcess", new { desktopId, process = p }).ConfigureAwait(false);
         if (knownFrom && fh != host)
             await LeaveHostAsync(fh, host, p.Id, desktopId).ConfigureAwait(false);
         _processHost[p.Id] = host;
         _processDesktop[p.Id] = desktopId;
+    }
+
+    /// <summary>A console's shells stay on their desktop: each daemon refuses the move among its own, and this between two.</summary>
+    private static void RefuseShellMove(ProcessSnapshot row)
+    {
+        if (row.Role is CliRoles.Cli or CliRoles.MachineShell)
+            throw new DesktopHostException("The desktop's console stays on its desktop");
     }
 
     /// <summary>
@@ -654,6 +662,7 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
             // between them leaves the process on both desktops, never on neither.
             var row = await FindProcessAsync(from, processId).ConfigureAwait(false)
                 ?? throw new DesktopHostException("That host refused the request");
+            RefuseShellMove(row);
             await CallAsync(to, "desktop.addProcess", new { desktopId = toDesktopId, process = AsProcess(row) }).ConfigureAwait(false);
             await LeaveHostAsync(from, to, processId, toDesktopId).ConfigureAwait(false);
             if (row.Placement is { } placement)

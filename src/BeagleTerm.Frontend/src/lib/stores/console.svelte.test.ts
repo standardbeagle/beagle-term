@@ -66,7 +66,7 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe('cliOf', () => {
   it('is the row the daemon marked, else (an older daemon) the first shell', () => {
-    expect(cliOf({ processes: [shell('a', { cliRole: 'extra-shell' }), shell('b', { cliRole: 'cli' })] })?.id).toBe('b');
+    expect(cliOf({ processes: [shell('a'), shell('b', { cliRole: 'cli' })] })?.id).toBe('b');
     expect(cliOf({ processes: [{ ...shell('t'), type: 'pty' }, shell('a'), shell('b')] })?.id).toBe('a');
     expect(cliOf({ processes: [] })).toBeUndefined();
   });
@@ -82,13 +82,13 @@ describe('consoleStore', () => {
     });
     expect(consoleStore.machinesOf(cli).map((m) => [m.number, m.label, m.home])).toEqual([[1, 'This PC', true], [3, 'b3', false]]);
     expect(consoleStore.targetOf(cli)?.hostKey).toBe('b3');
-    expect(consoleStore.shellOf(cli, true)).toBe('pwsh');
+    expect(consoleStore.shellOf(cli)).toBe('pwsh');
   });
 
-  it('before the daemon answers, the CLI is its own machine and the old toggle is its shell', () => {
+  it('before the daemon answers, the CLI is its own machine and ps-bash is its shell', () => {
     const cli = shell('cli');
     expect(consoleStore.machinesOf(cli).map((m) => m.number)).toEqual([1]);
-    expect(consoleStore.shellOf(cli, true)).toBe('ps-bash');
+    expect(consoleStore.shellOf(cli)).toBe('ps-bash');
   });
 
   it('accepts with the daemon, and falls back to no order against an older daemon', async () => {
@@ -345,5 +345,45 @@ describe('a machine added to the console (the Connection picker, /wsl, /workspac
     await consoleStore.addMachine(cli, { kind: 'ssh', uri: 'workspace://flaky', label: 'flaky', detail: 'SSH' });
     expect(createSessionManager).toHaveBeenCalledTimes(2);
     expect(consoleStore.statusOf(machine(), cli)).toBe('connecting');
+  });
+});
+
+describe('a spare an older daemon could not make the CLI\'s', () => {
+  const cli = shell('cli', { cliRole: 'cli', sessionManagerId: 'sm-cli' });
+  const own = { hosts: [{ hostKey: 'local', number: 1 }], target: 'local', shell: 'pwsh' };
+  const refused = (reason: string) => ({ ok: false, error: { code: 'backend', message: 'no', payload: { reason } } });
+
+  /** Two second shells on this computer, both refused by the daemon: spares of this window alone. */
+  async function adoptTwo(): Promise<void> {
+    createSessionManager.mockImplementation(async (...args: unknown[]) => ({ sessionManagerId: `sm-${args[3]}` }));
+    tryRequest.mockResolvedValue(refused('machine-taken'));
+    await consoleStore.adoptExtra(cli, { id: 'x', name: 'x' } as never);
+    await consoleStore.adoptExtra(cli, { id: 'y', name: 'y' } as never);
+    await flush();
+  }
+  const shown = () => consoleStore.machineShellsOf('cli').map((s) => s.processId);
+
+  it('stays through every later answer of that daemon, which never names it', async () => {
+    await adoptTwo();
+    expect(shown()).toEqual(['x', 'y']);
+    consoleStore.applyRow('cli', own);
+    expect(shown()).toEqual(['x', 'y']);
+    expect(consoleStore.shellInfo('x')?.cliId).toBe('cli');
+    // Never a second machine to choose.
+    expect(consoleStore.machinesOf(cli)).toHaveLength(1);
+  });
+
+  it('is taken off as an ordinary row once merged, and the console keeps its machines', async () => {
+    await adoptTwo();
+    consoleStore.applyRow('cli', own);
+    tryRequest.mockReset();
+    tryRequest.mockImplementation(async (method: string, p: { sessionManagerId?: string }) =>
+      method === 'sm:merge-shell' ? { ok: true, value: { merged: p.sessionManagerId === 'sm-x', busy: p.sessionManagerId !== 'sm-x' } }
+        : method === 'desktop:forgetSpareShell' ? refused('unsupported') : { ok: true, value: {} });
+    await consoleStore.mergeSpares(cli, 'd1');
+    expect(tryRequest).toHaveBeenCalledWith('desktop:removeProcess', { processId: 'x' });
+    expect(consoleStore.isUnsupported('cli')).toBe(false);
+    consoleStore.applyRow('cli', own);
+    expect(shown()).toEqual(['y']);
   });
 });

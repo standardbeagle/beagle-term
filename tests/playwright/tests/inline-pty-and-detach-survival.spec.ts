@@ -12,6 +12,7 @@
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
 import {
+  addTerminalBeside,
   resetAppState,
   textarea,
   tabs,
@@ -22,7 +23,7 @@ import {
   chatMessages,
   focusXterm,
   readXtermContent,
-  clickNewDesktop, statusMenu
+  clickNewDesktop
 } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
@@ -33,26 +34,8 @@ test.beforeEach(async ({ localPage }) => {
 
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 
-/**
- * Add a second process to the ACTIVE desktop (not a second desktop) — the same path
- * dock.spec.ts uses. The taskbar only renders once a desktop has more than one process.
- */
-async function addSecondProcess(page: Page): Promise<void> {
-  const before = await processTabs(page).count();
-  await statusMenu(page, 'new');
 
-  const autocomplete = page.locator('.autocomplete-input');
-  await expect(autocomplete).toBeVisible({ timeout: 5_000 });
-  await autocomplete.fill('local');
-  // Click the entry rather than pressing Enter: with an empty filter list Enter falls
-  // through to onRunCommand and executes "local" as a shell command instead.
-  await page.locator('.autocomplete-item').first().click();
-
-  await expect(processTabs(page)).toHaveCount(Math.max(before + 1, 2), { timeout: 30_000 });
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
-}
-
-test('inline PTY survives switching PowerShell tabs within the same desktop', async ({ localPage: page }) => {
+test('inline PTY survives switching processes within the same desktop', async ({ localPage: page }) => {
   const marker = 'beagle-proc-tab-marker-4e7b2';
 
   await textarea(page).fill('/x pwsh -NoProfile');
@@ -72,10 +55,9 @@ test('inline PTY survives switching PowerShell tabs within the same desktop', as
   const ownTab = await processTabs(page).evaluateAll((els) =>
     Math.max(0, els.findIndex((el) => el.classList.contains('active'))));
 
-  // A second PowerShell process on the SAME desktop takes the foreground.
-  await addSecondProcess(page);
-  const count = await processTabs(page).count();
-  await expect(processTabs(page).nth(count - 1)).toHaveClass(/foreground/);
+  // A terminal on the SAME desktop takes the foreground.
+  const { terminal } = await addTerminalBeside(page, 'terminal');
+  await expect(processTabs(page).and(page.locator(`[data-process-id="${terminal}"]`))).toHaveClass(/foreground/);
 
   // Back to the first process tab: the terminal must come back with its buffer intact.
   await processTabs(page).nth(ownTab).click();

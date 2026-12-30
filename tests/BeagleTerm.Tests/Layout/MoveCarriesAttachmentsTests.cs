@@ -36,10 +36,9 @@ public sealed class MoveCarriesAttachmentsTests : IDisposable
         var svc = new LayoutService(_store);
         var a = svc.CreateDesktop("A", "desk-a");
         var b = svc.CreateDesktop("B", "desk-b");
-        // Desktop A's console (its CLI) comes first: the CLI is never moved (docs/features/cli.md), so the process
-        // these cases move is a second shell beside it.
+        // A console's shells never move (docs/features/cli.md), so the process these cases move is a terminal beside it.
         svc.AddProcess(a, Proc("CLI", a));
-        svc.AddProcess(a, Proc("P", a));
+        svc.AddProcess(a, Proc("P", a) with { Type = "pty" });
         svc.RecordAttachment(a, "pty-1", DesktopAttachmentKinds.Pty, command: "vim", ownerProcessId: "P");
         svc.RecordAttachment(a, "claude-1", DesktopAttachmentKinds.Claude, command: "claude", ownerProcessId: "P");
         svc.RecordAttachment(a, "acp-1", DesktopAttachmentKinds.Acp, command: "opencode", ownerProcessId: "P");

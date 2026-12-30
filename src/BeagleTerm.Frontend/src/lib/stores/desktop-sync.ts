@@ -60,6 +60,7 @@ interface Row {
   processes?: Array<{
     id: string; type?: string | null; name?: string | null; command?: string | null; sessionKey?: string | null;
     placement?: { kind?: string; column?: string | null } | null;
+    role?: string | null; console?: unknown; sourceKind?: string | null; sourceUri?: string | null; connectionProfileId?: string | null;
   }>;
   /** The desktop's dock columns (dock-columns.ts); absent from a daemon that predates them. */
   dockColumns?: unknown;
@@ -318,6 +319,11 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     }
   }
 
+  /** The desktop's console as its daemon has it: a daemon updated under this window made its other shells the console's. */
+  function matchConsole(row: Row) {
+    deps.remote.matchConsole?.(row.id, (row.processes ?? []).map((p) => ({ ...p, name: p.name ?? undefined })));
+  }
+
   /** Reconciles one host's desktops with a fresh listing: the answer to a gap or a new daemon. */
   function relist(host: string | null): Promise<void> {
     const key = hostKey(host);
@@ -345,6 +351,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
       moveToWhereTheyAre(rows, at);
       // A panel heard of since would be taken for one that is gone, or the other way round.
       if (!outrun.has(listed)) matchPanels(rows);
+      for (const row of rows) if (isTab(row.id)) matchConsole(row);
       applyPlacements(rows, at);
       for (const row of rows) if (isTab(row.id) && row.attachments) deps.paneTabs?.restore(row.id, row.attachments);
       for (const id of open) {
@@ -451,6 +458,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
         break;
       // A panel peeled out of (or put back into) its pane's tabs elsewhere: part of how the tabs are grouped.
       case 'addProcess':
+        for (const r of rows) if (isTab(r.id)) matchConsole(r);
         for (const r of rows) for (const p of r.processes ?? []) if (p.type === 'panel') deps.remote.addPanel?.(r.id, p);
         break;
       case 'removeProcess':

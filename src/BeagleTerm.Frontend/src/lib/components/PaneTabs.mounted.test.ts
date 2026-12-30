@@ -108,7 +108,7 @@ describe('PaneTabs', () => {
     expect(el.querySelector('[data-testid="pane-cli-view"]')!.hasAttribute('inert')).toBe(false);
   });
 
-  it.each([['cli', true], ['extra-shell', false], [undefined, false]])('the tab of a %s host wears the console\'s icon: %s', (cliRole, is) => {
+  it.each([['cli', true], [undefined, false]])('the tab of a %s host wears the console\'s icon: %s', (cliRole, is) => {
     h.panels = [usage];
     h.processes = [{ id: 'tile-1', name: 'pwsh', type: 'powershell', cliRole }];
     const [cliTab] = tabs(render());

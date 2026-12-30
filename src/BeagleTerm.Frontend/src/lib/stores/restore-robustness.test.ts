@@ -747,21 +747,6 @@ describe('a failed sm:connect during restore', () => {
     expect(shell).toMatchObject({ sessionManagerId: 'sm-1', connectionStatus: undefined });
   });
 
-  it('its retry connects the tab on the desktop it was moved to since', async () => {
-    mockCreateSessionManager.mockRejectedValueOnce(new Error('bridge down'));
-    answerActiveList();
-    emit('desktop:restored', { desktops: [desktopWire(), desktopWire({ id: 'other', isActive: false, processes: [] })] });
-    await settle();
-    expect(desktopStore.moveProcess('proc-1', 'other')).toBe(true);
-
-    mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-1' });
-    restoreStatus.retryConnect('proc-1');
-    await settle();
-
-    const moved = desktopStore.desktops.find((d) => d.id === 'other')?.processes.find((p) => p.id === 'proc-1');
-    expect(moved?.sessionManagerId).toBe('sm-1');
-    expect(restoreStatus.connectFailure('proc-1')).toBeUndefined();
-  });
 });
 
 // --- a process killed while its restore connect is out ---
@@ -770,7 +755,7 @@ describe('a restored process killed while its connect is out', () => {
   function twoProcessDesktop() {
     return desktopWire({
       processes: [
-        { id: 'proc-1', name: 'PowerShell', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'local' },
+        { id: 'proc-1', name: 'htop', type: 'pty', command: 'htop', args: [], state: 'running', isForeground: true, sourceKind: 'local' },
         { id: 'proc-2', name: 'Ubuntu', type: 'powershell', state: 'running', isForeground: false,
           sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu' }
       ]

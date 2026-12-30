@@ -50,7 +50,6 @@ const cli = (over: Partial<DesktopProcess> = {}) => make({ cliRole: 'cli', ...ov
 
 /** Everything that is not the console, however like it. A machine shell is never a row; were it one, it has no role here. */
 const others: Array<[string, DesktopProcess]> = [
-  ['an extra shell', make({ cliRole: 'extra-shell' })],
   ['a machine shell', make({ name: MACHINE })],
   ['a terminal', make({ type: 'pty', name: 'bash', command: 'bash', daemonProcessId: 'd1' })],
   ['an agent terminal', make({ type: 'pty', name: 'claude', command: 'claude', daemonProcessId: 'd1' })]

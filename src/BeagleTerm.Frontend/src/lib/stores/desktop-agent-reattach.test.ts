@@ -859,15 +859,15 @@ describe('agent chat reattach on restore', () => {
       expect(sent('desktop:forgetAttachment')).toHaveLength(0);
     });
 
-    it('binds each ACP chat to its own pane and host when two processes own one each', async () => {
-      mockCreateSessionManager.mockReset()
-        .mockResolvedValueOnce({ sessionManagerId: 'sm-left' })
-        .mockResolvedValueOnce({ sessionManagerId: 'sm-right' });
+    it('brings both chats of a console with two machines back in it, each on the machine it runs on', async () => {
+      mockCreateSessionManager.mockReset().mockImplementation(async (...args: any[]) =>
+        ({ sessionManagerId: args[3] === 'right' ? 'sm-right' : 'sm-left' }));
       emit('desktop:restored', { desktops: [{
-        id: 'd1', name: 'Two panes', isActive: true,
+        id: 'd1', name: 'Two machines', isActive: true,
         processes: [
-          { id: 'left', name: 'Remote', type: 'powershell', sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu', isForeground: true },
-          { id: 'right', name: 'Local', type: 'powershell', sourceKind: 'local', isForeground: false }
+          { id: 'left', name: 'Remote', type: 'powershell', role: 'cli', sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu', isForeground: true,
+            console: { hosts: [{ hostKey: 'Ubuntu', number: 1 }, { hostKey: 'local', number: 2, processId: 'right' }], target: 'Ubuntu', shell: 'pwsh' } },
+          { id: 'right', name: 'Local', type: 'powershell', role: 'machine-shell', sourceKind: 'local', isForeground: false }
         ],
         attachments: [
           { id: 'chat-left', kind: 'acp', ownerProcessId: 'left', command: 'opencode' },
@@ -885,7 +885,7 @@ describe('agent chat reattach on restore', () => {
       }>;
       expect(restores.map((r) => [r.sessionId, r.ownerProcessId, r.sessionManagerId]).sort()).toEqual([
         ['chat-left', 'left', 'sm-left'],
-        ['chat-right', 'right', 'sm-right']
+        ['chat-right', 'left', 'sm-right']
       ]);
     });
 

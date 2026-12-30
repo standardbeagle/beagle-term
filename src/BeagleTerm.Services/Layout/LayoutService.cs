@@ -486,6 +486,9 @@ public sealed partial class LayoutService
             var target = _desktops.FirstOrDefault(d => d.Id == desktopId);
             if (target is null) return;
 
+            if (_desktops.FirstOrDefault(d => d.Id != desktopId && d.Processes.Any(p => p.Id == process.Id)) is { } elsewhere)
+                RefuseShellMove(elsewhere, process.Id);
+
             // Remove any existing copy (possibly on a different desktop). A copy found on some
             // OTHER desktop means this call moved it — that other desktop's own row set changed
             // too, so the persist below must cover it, not just the target.
@@ -535,14 +538,17 @@ public sealed partial class LayoutService
             target.Processes.Add(stored);
             // The desktop's first terminal names its home machine, for good: nothing later moves it (DesktopHomeHost).
             target.HomeHostKey ??= DesktopHomeHost.KeyOf(stored);
-            // A desktop's first console becomes its CLI as it is added (a new desktop's first shell); a second
-            // CLI arriving from another desktop loses the mark to the one already here (CliRoles).
+            // A desktop's first console becomes its CLI as it is added (a new desktop's first shell).
             ApplyCliMarksLocked(target);
             if (stored.DaemonProcessId is { Length: > 0 } dpid && dpid != prior?.DaemonProcessId)
                 bound = (dpid, stored.Tags);
 
             if (stored.IsForeground || target.ForegroundProcessId is null)
                 target.ForegroundProcessId = stored.Id;
+            // Any later one is a machine of that CLI, whoever adds it: there is no second command window.
+            CarryShellsLocked(target);
+            if (stored.ConsoleOf is { Length: > 0 } console && target.ForegroundProcessId == stored.Id)
+                target.ForegroundProcessId = console;
 
             // A re-add onto another desktop is how the frontend moves a process: what the process
             // runs inline goes with it, in the same transaction (see CarryOwnedSessionsLocked).
@@ -781,10 +787,12 @@ public sealed partial class LayoutService
             var before = CaptureLocked();
             var wasPending = _removedProcessIds.Contains(processId);
             var changed = false;
+            (string ConsoleId, string HostKey)? closed = null;
             foreach (var d in _desktops)
             {
-                var removed = d.Processes.RemoveAll(p => p.Id == processId) > 0;
-                if (!removed) continue;
+                if (d.Processes.FirstOrDefault(p => p.Id == processId) is not { } removed) continue;
+                d.Processes.Remove(removed);
+                closed ??= DropShellLocked(d, removed);
                 changed = true;
                 _removedProcessIds.Add(processId);
                 if (d.ForegroundProcessId == processId)
@@ -803,6 +811,8 @@ public sealed partial class LayoutService
                 if (!wasPending) _removedProcessIds.Remove(processId);
                 throw;
             }
+            if (closed is { } machine)
+                _store.SettleWaitingConsoleCommands(machine.ConsoleId, machine.HostKey, ConsoleQueueStates.Cancelled, "machine-closed", DateTime.UtcNow);
         }
     }
 
@@ -824,9 +834,7 @@ public sealed partial class LayoutService
             if (source is null) return null;
             if (source.Id == target.Id) return source.Id;
 
-            // The desktop's CLI is never moved (docs/features/cli.md, Decision 7): closing it is closing the desktop.
-            if (CliRoles.Assign(source.Processes).CliId == processId)
-                throw new ConsoleOpException("The desktop's console cannot be moved", "cli-not-movable");
+            RefuseShellMove(source, processId);
             var before = CaptureLocked();
             var moving = source.Processes.First(p => p.Id == processId);
             source.Processes.RemoveAll(p => p.Id == processId);
@@ -936,7 +944,9 @@ public sealed partial class LayoutService
             Load();
             var target = _desktops.FirstOrDefault(d => d.Id == desktopId);
             if (target is null) return;
-            if (target.Processes.All(p => p.Id != processId)) return;
+            if (target.Processes.FirstOrDefault(p => p.Id == processId) is not { } asked) return;
+            // A machine shell is never in front: its console is.
+            if (asked.ConsoleOf is { Length: > 0 } console && target.Processes.Any(p => p.Id == console)) processId = console;
             if (target.ForegroundProcessId == processId) return;
             target.ForegroundProcessId = processId;
             PersistLocked(desktopId);
@@ -1136,6 +1146,7 @@ public sealed partial class LayoutService
 
             RepairStrandedAttachmentsLocked();
             AssignClisLocked();
+            CarryStoredShellsLocked();
 
             _activeDesktopId = ResolveActiveAfterLoad(remembered, storedActive);
             // Agreeing with the store means there is nothing to write back for it; anything else

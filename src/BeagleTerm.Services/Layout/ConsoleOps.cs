@@ -20,6 +20,7 @@ public static class ConsoleOps
     public const string CloseMachineShell = "closeMachineShell";
     public const string SetTarget = "setConsoleTarget";
     public const string FoldIntoCli = "foldIntoCli";
+    public const string ForgetSpare = "forgetSpareShell";
     public const string Accept = "consoleAccept";
     public const string Claim = "consoleClaim";
     public const string Read = "consoleRead";
@@ -28,10 +29,10 @@ public static class ConsoleOps
     public const string ForgetMove = "forgetConsoleMove";
 
     public static readonly IReadOnlyList<string> All =
-        [Ensure, AddMachineShell, CloseMachineShell, SetTarget, FoldIntoCli, Accept, Claim, Read, RecordMove, EndMove, ForgetMove];
+        [Ensure, AddMachineShell, CloseMachineShell, SetTarget, FoldIntoCli, ForgetSpare, Accept, Claim, Read, RecordMove, EndMove, ForgetMove];
 
     /// <summary>Ops that change the console's rows (machines, target, a shell row), as opposed to its queue or trail.</summary>
-    private static bool ChangesRows(string op) => op is Ensure or AddMachineShell or CloseMachineShell or SetTarget or FoldIntoCli;
+    private static bool ChangesRows(string op) => op is Ensure or AddMachineShell or CloseMachineShell or SetTarget or FoldIntoCli or ForgetSpare;
 
     private const int MaxIdChars = 128;
     private const int MaxHostKeyChars = 512;
@@ -49,6 +50,7 @@ public static class ConsoleOps
             CloseMachineShell => DoClose(layout, p),
             SetTarget => DoTarget(layout, p),
             FoldIntoCli => DoFold(layout, p),
+            ForgetSpare => DoForgetSpare(layout, p),
             Accept => DoAccept(layout, p),
             Claim => DoClaim(layout, p),
             Read => DoRead(layout, p),
@@ -112,6 +114,12 @@ public static class ConsoleOps
     {
         var (desktopId, host, settings) = layout.FoldIntoCli(Id(p, "processId"), HostKey(p, "homeHostKey"), HostKey(p, "hostKey"));
         return new(desktopId, new { host, console = settings }, true);
+    }
+
+    private static ConsoleOpResult DoForgetSpare(LayoutService layout, JsonElement p)
+    {
+        var (desktopId, removed, settings) = layout.ForgetSpareShell(Id(p, "consoleId"), Id(p, "processId"));
+        return new(desktopId, new { forgotten = removed is not null, console = settings }, true);
     }
 
     private static ConsoleOpResult DoAccept(LayoutService layout, JsonElement p)

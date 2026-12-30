@@ -93,6 +93,7 @@ afterEach(async () => {
   handlers.clear();
   mockSend.mockReset();
   mockAdopt.mockReset();
+  mockAdopt.mockResolvedValue({ processId: 'p' });
   mockAdoptPty.mockReset();
   vi.useRealTimers();
 });
@@ -142,7 +143,7 @@ describe('attaching a remote session waits for the answer', () => {
   });
 
   it('says a session held by another window is in use, and Take over resends naming that holder', async () => {
-    mockAdopt.mockReturnValue('p-adopted');
+    mockAdopt.mockResolvedValue({ processId: 'p-adopted' });
     const { el, onClose } = await openSessionList();
     const correlationId = await pickSession(el);
     expect(sentOf('connection:attach')[0]).not.toHaveProperty('takeover');
@@ -177,7 +178,7 @@ describe('attaching a remote session waits for the answer', () => {
   });
 
   it('stays open with an error when the reply cannot be adopted, instead of opening a fresh shell', async () => {
-    mockAdopt.mockReturnValue(null);
+    mockAdopt.mockResolvedValue({ refused: 'The host did not identify the session to attach.' });
     const { el, onClose } = await openSessionList();
     const correlationId = await pickSession(el);
     deliver('session:created', { correlationId, sessionId: 'remote-1', type: 'ps' });

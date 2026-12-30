@@ -73,8 +73,6 @@ export interface DatabaseOverlayTarget {
 }
 
 export interface DesktopOverlayState {
-  // Input mode toggle (bash transpilation on/off)
-  bashMode: boolean;
   // File editor overlay
   editingFilePath: string | null;
   editorOwnerProcessId: string | null;
@@ -268,7 +266,6 @@ export interface ViewerReturn { path: string; ownerProcessId: string | null; hos
 export type ViewerHost = { kind: SourceKind; uri: string };
 
 export function createDesktopOverlayState(onBackground?: () => void): DesktopOverlayState {
-  let _bashMode = $state(true);
   let _editingFilePath = $state<string | null>(null);
   let _editorOwnerProcessId = $state<string | null>(null);
   let _editorContent = $state<string | null>(null);
@@ -448,8 +445,6 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
   }
 
   return {
-    get bashMode() { return _bashMode; },
-    set bashMode(v) { _bashMode = v; },
     get editingFilePath() { return _editingFilePath; },
     set editingFilePath(v) { _editingFilePath = v; },
     get editorOwnerProcessId() { return _editorOwnerProcessId; },

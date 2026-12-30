@@ -173,6 +173,12 @@ describe('attaching a discovered PowerShell session', () => {
     emit('desktop:restored', { desktops: [{ id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, processes: [] }] });
   });
 
+  async function adopt(reply: typeof attachReply): Promise<string> {
+    const adopted = await desktopStore.adoptAttachedSession(reply);
+    if ('refused' in adopted) throw new Error(adopted.refused);
+    return adopted.processId;
+  }
+
   it('an attach reply on the bus opens no tab; only the window that asked adopts it', async () => {
     emit('session:created', attachReply);
     await flush();
@@ -180,7 +186,7 @@ describe('attaching a discovered PowerShell session', () => {
   });
 
   it('connects under the adopted manager\'s key and binds the original manager, not a fresh one', async () => {
-    const processId = desktopStore.adoptAttachedSession(attachReply)!;
+    const processId = await adopt(attachReply);
     expect(processId).toBeTruthy();
     // The new tab is its own process; its identity on the daemon is the adopted session's key.
     expect(processId).not.toBe(ORIGINAL_KEY);
@@ -201,7 +207,7 @@ describe('attaching a discovered PowerShell session', () => {
   });
 
   it('persists the key, so a reload reconnects to the same manager', async () => {
-    const processId = desktopStore.adoptAttachedSession(attachReply)!;
+    const processId = await adopt(attachReply);
     await flush();
     const [added] = sent('desktop:addProcess');
     expect(added).toMatchObject({ desktopId: 'd1', process: { id: processId, type: 'powershell', sessionKey: ORIGINAL_KEY } });
@@ -228,7 +234,7 @@ describe('attaching a discovered PowerShell session', () => {
 
   it('opens no tab for a reply that does not name the session\'s key', async () => {
     const { sessionKey: _omitted, ...keyless } = attachReply;
-    expect(desktopStore.adoptAttachedSession(keyless)).toBeNull();
+    expect(await desktopStore.adoptAttachedSession(keyless)).toHaveProperty('refused');
     await flush();
     expect(desktopStore.desktops[0].processes).toHaveLength(0);
     expect(mockCreateSessionManager).not.toHaveBeenCalled();

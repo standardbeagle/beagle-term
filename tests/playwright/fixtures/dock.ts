@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import { statusMenu, textarea } from './index';
+import { addTerminalBeside, statusMenu, textarea } from './index';
 import { countAttachments, waitForLayoutPersisted } from './layout-signals';
 
 /** What the dock specs share: a second process to dock, the dock's own parts, and its row's menu. */
@@ -9,9 +9,9 @@ export const dockCards = (page: Page) => page.locator('aside.dock-sidebar .dock-
 export const dockOpen = (card: Locator) => card.getByTestId('dock-open');
 
 /**
- * Add a second process to the ACTIVE desktop (not a second desktop). The process taskbar only
- * renders once a desktop has more than one process, and the taskbar is where docking is
- * reached — so every test here needs two.
+ * Add a second process to the ACTIVE desktop (not a second desktop): a terminal, with the console in
+ * front again and first in the list. The process taskbar only renders once a desktop has more than one process, and the taskbar is where docking is
+ * reached — so every test here needs two. Row 1 is a terminal.
  */
 export async function addSecondProcess(page: Page): Promise<number> {
   // The rail unfolds a desktop by itself only when it goes from one process to two, and the
@@ -28,19 +28,7 @@ export async function addSecondProcess(page: Page): Promise<number> {
   // asserting an absolute count of 2 passes only for whichever test happens to run first.
   const before = await page.locator('.children[data-active] [data-testid="process-row"]').count();
 
-  await statusMenu(page, 'new');
-
-  const autocomplete = page.locator('.autocomplete-input');
-  await expect(autocomplete).toBeVisible({ timeout: 5_000 });
-  await autocomplete.fill('local');
-
-  // Click the matching entry rather than pressing Enter. Enter picks
-  // `filteredItems[selectedIndex]` ONLY while something matches the filter; with an empty
-  // list it falls through to onRunCommand, which would silently execute "local" as a shell
-  // command and add no process at all.
-  const localItem = page.locator('.autocomplete-item').first();
-  await expect(localItem).toBeVisible({ timeout: 5_000 });
-  await localItem.click();
+  await addTerminalBeside(page);
 
   // `before` is 0 when the taskbar was hidden (it only renders past one process), so the
   // first added process takes the desktop to two.

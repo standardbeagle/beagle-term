@@ -43,8 +43,9 @@ import { railStore } from '$lib/stores/rail.svelte';
  * The list of desktops is a new array with every change to any of them. One that gains or loses a row
  * shifts those under it: they are laid out anew, they did not move.
  */
-const proc = (id: string) => ({
-  id, name: id, type: 'powershell', state: 'running', isForeground: false, sourceKind: 'local'
+const proc = (id: string, i: number) => ({
+  id, name: id, state: 'running', isForeground: false, sourceKind: 'local',
+  ...(i === 0 ? { type: 'powershell' } : { type: 'pty', command: id, args: [], daemonProcessId: `dp-${id}`, daemonInstanceId: 'i1' })
 });
 const desktop = (id: string, sortOrder: number, processes: string[]) => ({
   id, name: id, sortOrder, isActive: id === 'dA', foregroundProcessId: processes[0], processes: processes.map(proc), attachments: []

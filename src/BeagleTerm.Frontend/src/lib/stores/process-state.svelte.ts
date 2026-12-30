@@ -28,6 +28,7 @@ import { agentProcesses } from './agent-processes.svelte';
 import { browserPanelStore } from './browser-panels.svelte';
 import { servedPageLinks } from './served-page-links.svelte';
 import { viewerSourceOf } from './viewer-host-lookup';
+import { cliOf, type MachineConnectHooks, type OtherMachine } from './console.svelte';
 import type { ConnectStanding, DesktopContext } from './desktop-shared';
 import { endingOf, inlinePtyProcessOf, processPresence, successorForegroundProcessId } from './desktop-shared';
 import type { ConnectionKind } from '$lib/types/session-models';
@@ -55,6 +56,8 @@ export interface ProcessStateDeps {
   addPane?(desktopId: string, processId: string, targetId: string | null, opts?: SplitOptions): boolean;
   /** Whether `processId` is one of the desktop's panes now (desktop-panes `layoutOf`). */
   isPane?(desktopId: string, processId: string): boolean;
+  /** A shell asked for on a desktop that has its console `cli`: a machine of that console (console-add.ts). */
+  openInConsole(desktopId: string, cli: DesktopProcess, other: OtherMachine, opts?: MachineConnectHooks): void;
   /** Opens a PowerShell process's session as a correlated request (process-session.ts). */
   openSession(processId: string, request: OpenSessionRequest): void;
   /**
@@ -129,9 +132,22 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     };
   }
 
-  function createPowerShellProcess(desktopId: string, sessionManagerId?: string, processId?: string): void {
+  /**
+   * Opens a shell on this computer, or shows the session `sessionManagerId`: the console of a desktop that has none.
+   * A desktop has one console, so one that has it uses it (docs/features/cli.md): this computer is then a machine of
+   * that console, and a session made for the call, in which nothing ran, ends. Answers the console's process id.
+   */
+  function createPowerShellProcess(desktopId: string, sessionManagerId?: string, processId?: string): string | undefined {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
-    if (!desktop) return;
+    if (!desktop) return undefined;
+    const cli = cliOf(desktop);
+    if (cli) {
+      if (sessionManagerId) {
+        void sessionManagerStore.disconnect(sessionManagerId, { desktopId, processId: processId ?? sessionManagerId, type: 'powershell' });
+      }
+      deps.openInConsole(desktopId, cli, { kind: 'local', uri: '', label: 'This computer', detail: 'this computer' });
+      return cli.id;
+    }
 
     if (!sessionManagerId) {
       // Generate the process id up front so it doubles as the local session's stable
@@ -181,7 +197,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
           // problem, not one per host.
           { demand: 'Decide', groupKey: 'connection:failed' });
       });
-      return;
+      return pid;
     }
 
     const resolvedProcessId = processId ?? crypto.randomUUID();
@@ -216,8 +232,10 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       sessionManagerId,
       host: isRemote && sm?.connectionUri ? sm.connectionUri : null
     });
+    return resolvedProcessId;
   }
 
+  // On a desktop that has its console the host becomes a machine of it; the id answered is then the console's.
   // Creates a visible process stub immediately, then connects the session manager in the
   // background. This keeps the Terminal on screen during the connection so progress steps
   // are visible rather than being hidden behind ConnectionAutocomplete.
@@ -251,6 +269,14 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       byUser?: boolean;
     } = {}
   ): string {
+    const cli = kind === 'mosh' ? undefined : cliOf(ctx.getDesktops().find((d) => d.id === desktopId));
+    if (cli) {
+      deps.openInConsole(desktopId, cli, {
+        kind, uri, label: displayName || uriHost(uri), detail: kind === 'wsl' ? 'WSL' : 'SSH',
+        ...(opts.profileId ? { profileId: opts.profileId } : {})
+      }, { ...(opts.onConnected ? { onConnected: opts.onConnected } : {}), ...(opts.onFailed ? { onFailed: opts.onFailed } : {}) });
+      return cli.id;
+    }
     const processId = crypto.randomUUID();
     const hostname = uriHost(uri);
     const stub: DesktopProcess = {

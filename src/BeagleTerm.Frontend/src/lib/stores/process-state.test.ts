@@ -462,19 +462,6 @@ describe('a pending connection that completes after it was cancelled', () => {
     expect(mockDisconnect).not.toHaveBeenCalled();
   });
 
-  it.each(['local', 'remote'])('a %s shell moved to another desktop while it connects gets its session there', async (where) => {
-    if (where === 'local') desktopStore.createPowerShellProcess('d1');
-    else desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
-    const { id } = procsOf('d1').at(-1)!;
-    expect(desktopStore.moveProcess(id, 'd2')).toBe(true);
-
-    resolveConnect({ sessionManagerId: 'sm-moved' });
-    await settle();
-
-    expect(mockDisconnect).not.toHaveBeenCalled();
-    expect(procsOf('d2').find((p) => p.id === id)).toMatchObject({ sessionManagerId: 'sm-moved', connectionStatus: undefined });
-  });
-
   it.each(['local', 'remote'])('a %s shell another window moves to a desktop that is no tab here while it connects runs on', async (where) => {
     if (where === 'local') desktopStore.createPowerShellProcess('d1');
     else desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
@@ -499,25 +486,13 @@ describe('a pending connection that completes after it was cancelled', () => {
 
   // The user moves a tab that is still connecting. Its first desktop alone would read as "closed", which ended the
   // session on screen on the other desktop and left the tab at "Connecting..." for good.
+  // A console stays on its desktop; a Mosh tab is a terminal, which can be moved.
   describe('for a tab moved to another desktop meanwhile', () => {
     const tabOn = (desktopId: string) => desktopStore.desktops.find((d) => d.id === desktopId)!.processes[0];
 
-    it('binds a remote tab where it is now, and ends nothing', async () => {
-      const id = desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+    it('binds a terminal tab where it is now, and ends nothing', async () => {
+      const id = desktopStore.createAndConnectProcess('d1', 'mosh', 'mosh://dev@devbox', 'devbox');
       expect(desktopStore.moveProcess(id, 'd2')).toBe(true);
-
-      resolveConnect({ sessionManagerId: 'sm-moved' });
-      await settle();
-
-      expect(mockDisconnect).not.toHaveBeenCalled();
-      expect(tabOn('d2')).toMatchObject({ id, sessionManagerId: 'sm-moved', connectionStatus: undefined });
-      expect(mockSend.mock.calls.find((c) => c[0] === 'workspace:openTab')![1]).toMatchObject({ sessionManagerId: 'sm-moved' });
-    });
-
-    it('binds a local tab where it is now, and ends nothing', async () => {
-      desktopStore.createPowerShellProcess('d1');
-      const id = tabOn('d1').id;
-      desktopStore.moveProcess(id, 'd2');
 
       resolveConnect({ sessionManagerId: 'sm-moved' });
       await settle();
@@ -529,7 +504,7 @@ describe('a pending connection that completes after it was cancelled', () => {
     it('shows a failed connect on the moved tab, with its Retry', async () => {
       let fail!: (e: Error) => void;
       mockCreateSessionManager.mockReturnValue(new Promise((_, rej) => { fail = rej; }));
-      const id = desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+      const id = desktopStore.createAndConnectProcess('d1', 'mosh', 'mosh://dev@devbox', 'devbox');
       desktopStore.moveProcess(id, 'd2');
 
       fail(new Error('host unreachable'));
@@ -540,7 +515,7 @@ describe('a pending connection that completes after it was cancelled', () => {
     });
 
     it('leaves the session to the window that shows it, when another client moved it to a desktop that is no tab here', async () => {
-      const id = desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+      const id = desktopStore.createAndConnectProcess('d1', 'mosh', 'mosh://dev@devbox', 'devbox');
       desktopStore.remote.leaveProcess(id);
 
       resolveConnect({ sessionManagerId: 'sm-moved' });
@@ -551,7 +526,7 @@ describe('a pending connection that completes after it was cancelled', () => {
 
     // A new tab's session has run nothing yet, so it follows the rule of one that never moved (above).
     it('ends its unused session when the desktop it was moved to is closed, as for a tab that stayed', async () => {
-      const id = desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+      const id = desktopStore.createAndConnectProcess('d1', 'mosh', 'mosh://dev@devbox', 'devbox');
       desktopStore.moveProcess(id, 'd2');
       desktopStore.closeDesktop('d2');
 
@@ -562,7 +537,7 @@ describe('a pending connection that completes after it was cancelled', () => {
     });
 
     it('still ends the session of a tab closed on the desktop it was moved to', async () => {
-      const id = desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+      const id = desktopStore.createAndConnectProcess('d1', 'mosh', 'mosh://dev@devbox', 'devbox');
       desktopStore.moveProcess(id, 'd2');
       desktopStore.killProcess('d2', id);
 
@@ -768,8 +743,8 @@ describe('an auto-session opened onto a restored desktop', () => {
       desktops: [{
         id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
         processes: [{
-          id: 'restored-wsl', name: 'beagle-e2e', type: 'powershell', command: 'pwsh', state: 'running',
-          isForeground: true, sourceKind: 'wsl', sourceUri: 'wsl://beagle-e2e'
+          id: 'restored-wsl', name: 'beagle-e2e', type: 'pty', command: 'bash', args: [], state: 'running',
+          isForeground: true, sourceKind: 'wsl', sourceUri: 'wsl://beagle-e2e', daemonProcessId: 'dp-1', daemonInstanceId: 'i1'
         }]
       }]
     }));

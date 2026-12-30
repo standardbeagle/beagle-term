@@ -19,7 +19,6 @@ import type { Page } from '@playwright/test';
 const active = '.desktop-content:not(.hidden) ';
 const bar = (page: Page) => page.locator(`${active}.command-input`);
 const failedLine = (page: Page) => bar(page).getByTestId('command-failed');
-const modeToggle = (page: Page) => bar(page).locator('.mode-toggle');
 const lastBlock = (page: Page) => page.locator(`${active}.execution-block`).last();
 
 async function expectFailed(page: Page, code: number) {
@@ -36,10 +35,8 @@ test.describe.configure({ mode: 'serial' });
 test.describe('bash mode reports bash\'s status', () => {
   test.beforeEach(async ({ localPage }) => {
     await resetAppState(localPage);
-    // The default; a toggle left in PowerShell mode by another spec is put back.
-    if ((await modeToggle(localPage).count()) > 0 && !(await modeToggle(localPage).evaluate((el) => el.classList.contains('bash-active')))) {
-      await modeToggle(localPage).click();
-    }
+    // A fresh console's shell is ps-bash.
+    await expect(bar(localPage).getByTestId('console-target')).toContainText('ps-bash');
   });
 
   test('false, a grep with no match and a nested exit 3 are failures, and echo $? agrees', async ({ localPage: page }) => {
