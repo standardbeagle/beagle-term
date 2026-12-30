@@ -87,22 +87,29 @@ public sealed class PluginService
         return _plugins.TryGetValue(name, out var manifest) ? manifest : null;
     }
 
-    public void EnablePlugin(string name)
-    {
-        if (_plugins.TryGetValue(name, out var manifest))
-        {
-            manifest.Enabled = true;
-            PersistDisabledSet();
-        }
-    }
+    /// <summary>False when no plugin has this name. Throws, with the plugin as it was, when the choice could not be saved.</summary>
+    public bool EnablePlugin(string name) => SetEnabled(name, true);
 
-    public void DisablePlugin(string name)
+    /// <inheritdoc cref="EnablePlugin"/>
+    public bool DisablePlugin(string name) => SetEnabled(name, false);
+
+    private bool SetEnabled(string name, bool enabled)
     {
-        if (_plugins.TryGetValue(name, out var manifest))
+        if (!_plugins.TryGetValue(name, out var manifest))
+            return false;
+
+        var before = manifest.Enabled;
+        manifest.Enabled = enabled;
+        try
         {
-            manifest.Enabled = false;
             PersistDisabledSet();
         }
+        catch
+        {
+            manifest.Enabled = before;
+            throw;
+        }
+        return true;
     }
 
     public void RefreshPlugins()
@@ -184,23 +191,15 @@ public sealed class PluginService
     /// </summary>
     private void PersistDisabledSet()
     {
-        try
-        {
-            var configDir = Path.GetDirectoryName(_configPath)!;
-            if (!System.IO.Directory.Exists(configDir))
-                System.IO.Directory.CreateDirectory(configDir);
+        var configDir = Path.GetDirectoryName(_configPath)!;
+        if (!System.IO.Directory.Exists(configDir))
+            System.IO.Directory.CreateDirectory(configDir);
 
-            var lines = _plugins.Values
-                .Where(p => !p.Enabled)
-                .Select(p => $"disabled \"{p.Name}\"")
-                .ToList();
+        var lines = _plugins.Values
+            .Where(p => !p.Enabled)
+            .Select(p => $"disabled \"{p.Name}\"")
+            .ToList();
 
-            File.WriteAllLines(_configPath, lines);
-        }
-        catch (Exception ex)
-        {
-            BeagleTerm.App.DiagnosticLog.Log(
-                $"Failed to write plugin config: {ex.Message}");
-        }
+        File.WriteAllLines(_configPath, lines);
     }
 }
