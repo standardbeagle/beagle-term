@@ -27,6 +27,8 @@
   let opened = $state<Record<string, boolean>>({});
   let busy = $state<string | null>(null);
   let problems = $state<Record<string, string | null>>({});
+  /** The last look in the plugin folder: under way, or how it ended. */
+  let scan = $state<{ busy: boolean; error: string | null; done: boolean }>({ busy: false, error: null, done: false });
 
   const items = $derived(hooked.items);
   const manyHosts = $derived(hooked.hosts.length > 1);
@@ -39,6 +41,13 @@
     problems[item.key] = null;
     problems[item.key] = await what();
     busy = null;
+  }
+
+  async function rescan() {
+    if (scan.busy) return;
+    scan = { busy: true, error: null, done: false };
+    const error = await hooked.rescanPlugins();
+    scan = { busy: false, error, done: !error };
   }
 
   function editDraft(item: PlacedItem): AddDraft {
@@ -194,6 +203,14 @@
       {row}
       editor={form}
     />
+    <div class="rescan">
+      <button type="button" class="sk-btn" data-testid="plugins-rescan" disabled={scan.busy} onclick={rescan}>{scan.busy ? 'Rescanning…' : 'Rescan plugins'}</button>
+      {#if scan.error}
+        <p class="sk-error" role="alert" data-testid="plugins-rescan-error">{scan.error}</p>
+      {:else}
+        <p class="note" role="status">{scan.done ? `Plugins found: ${items.filter((i) => i.kind === 'plugin').length}` : 'Looks in the plugin folder again.'}</p>
+      {/if}
+    </div>
   </div>
 </SettingGroup>
 
@@ -201,4 +218,6 @@
   .addons { display: flex; flex-direction: column; gap: 6px; width: 100%; }
   .note { margin: 0; font-size: 0.88em; line-height: 1.45; overflow-wrap: anywhere; }
   .note { color: var(--text-muted); }
+  .rescan { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+  .rescan p { margin: 0; }
 </style>

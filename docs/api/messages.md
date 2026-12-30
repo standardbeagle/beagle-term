@@ -38,7 +38,7 @@ structured `error` (`code: "unknown_type"`, see [Global Error](#global-error)):
 | `pty:list` | `sm:list-processes` |
 | `pty:closeAll` | `closeAllSessions` |
 | `pty:analyzeCommand` | `pty:resolveCommand` |
-| `session:list` | `sm:list-active` (session managers) / `connection:listSessions` (remote sessions) |
+| `session:list` | `sm:list-active` (session managers) |
 | `desktop:layout-changed` (bulk replace) | granular `desktop:*` commands; `desktop:reattach` is answered by `desktop:reattached` |
 | `claude:create` / `claude:input` / `claude:close` | `process:spawn` with `usePty: false` (a pipes process), `process:input`, `process:kill` |
 | `watchRule:list` / `watchRule:toggle` | none — watch rules have no frontend surface |
@@ -137,7 +137,6 @@ Local PowerShell session lifecycle (GUI-side registration of a session manager).
 | `createSession` | `{ name?: string, sessionManagerId?: string, processId?: string, correlationId?: string }` | Create a local session (waits for the local session server) |
 | `closeSession` | `{ sessionId: string }` | Close a session |
 | `closeAllSessions` | *(none)* | Close every session, including the daemon-side session managers (each bound session gets `sm.disconnect` before the GUI state is cleared — a reset that left them alive leaked their runspaces for the daemon's life). On a test instance (`e2e`, its lanes, `ci`) each daemon is then asked to end every terminal it still has (`sm.resetForTests`), including those no desktop shows; the daemon of any other instance, `default` and `dev` among them, does not have that method. Test-harness only: sent by `tests/playwright/fixtures` (`resetAppState`), never by the app |
-| `session:rename` | `{ sessionId: string, name: string }` | Rename a session |
 | `session:reconcile` | `{ ... }` | Reconcile GUI process state against the daemon after a reconnect |
 | `bashMode:status` | `{ sessionId?: string, correlationId }` | Whether the PsBash module loaded for a session. Answered `bashMode:status:result { loaded, error, sessionId }` or `bashMode:status:error`, both echoing the request's ids |
 
@@ -262,7 +261,6 @@ inline terminals render. Creation, resize and listing moved to `process:*` above
 | `pty:background` | `{ sessionId: string }` | Background a PTY session |
 | `pty:foreground` | `{ sessionId: string }` | Foreground a PTY session |
 | `pty:reattach` | `{ sessionId: string, correlationId: string }` | Retry for a pane frozen by `pty:unverified`. Makes the transport re-run its `session.attach` against the manager's CURRENT bridge (reconnecting first if none is up, bounded at 30 s), naming the lost holder in `takeover`. Not `pty:foreground`, which only resolves an already-live session and cannot re-attach anything. Handled by `ConnectionHandler` — this is connection lifecycle, not terminal I/O |
-| `pty:detach` | `{ sessionId: string }` | Detach the client; the session keeps running |
 | `pty:close` | `{ sessionId: string }` | Close a PTY session |
 | `pty:resolveCommand` | `{ command: string, requestId?: string, sessionId?: string }` | Ask the backend whether a command needs PTY mode (single source of truth — the frontend keeps no TUI list). Command submit no longer sends it: `sm:exec { routePty: true }` decides the route in the same request |
 | `pty:iframe:postMessage` | `{ sessionId: string, data: any }` | Forward a postMessage to a terminal socket client |
@@ -534,9 +532,9 @@ Plugin lifecycle management. See also [Plugin API](plugin-api.md) for the fronte
 | Type | Payload | Description |
 |------|---------|-------------|
 | `plugins:list` | *(none)* | List all discovered plugins |
-| `plugins:enable` | `{ name: string }` | Enable a plugin |
-| `plugins:disable` | `{ name: string }` | Disable a plugin |
-| `plugins:refresh` | *(none)* | Re-scan plugin directories |
+| `plugins:enable` | `{ name: string, correlationId?: string }` | Enable a plugin |
+| `plugins:disable` | `{ name: string, correlationId?: string }` | Disable a plugin |
+| `plugins:refresh` | `{ correlationId?: string }` | Re-scan the plugin directory |
 | `plugin:<name>:<type>` | *(any)* | Custom plugin message (routed to PowerShell) |
 
 ### Backend to Frontend
@@ -544,9 +542,9 @@ Plugin lifecycle management. See also [Plugin API](plugin-api.md) for the fronte
 | Type | Payload | Description |
 |------|---------|-------------|
 | `plugins:list:result` | `{ plugins: PluginInfo[] }` | Discovered plugins with widget metadata |
-| `plugins:enable:result` | `{ name: string, success: boolean, error?: string }` | Enable result |
-| `plugins:disable:result` | `{ name: string, success: boolean, error?: string }` | Disable result |
-| `plugins:refresh:result` | `{ success: boolean, error?: string }` | Refresh result |
+| `plugins:enable:result` | `{ name: string, success: boolean, error?: string, correlationId?: string }` | Enable result; `success: false` for an unknown name and for a choice that could not be saved |
+| `plugins:disable:result` | `{ name: string, success: boolean, error?: string, correlationId?: string }` | Disable result, as for enable |
+| `plugins:refresh:result` | `{ success: boolean, error?: string, correlationId?: string }` | Refresh result, sent after the new `plugins:list:result` |
 | `plugin:<name>:<type>` | *(any)* | Custom plugin response (from PowerShell) |
 | `plugin:<name>:error` | `{ error: string, originalType: string }` | Plugin message error |
 

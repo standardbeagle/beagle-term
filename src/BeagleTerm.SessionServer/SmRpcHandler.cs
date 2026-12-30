@@ -1046,8 +1046,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         "This session was not opened under a stable key, so it cannot be attached from another window";
 
     /// <summary>
-    /// <c>sm.attach {sessionManagerId, force?}</c> — adopt an EXISTING manager, named by its id, as
-    /// the attach dialog's "resume this shell" does.
+    /// <c>sm.attach {sessionManagerId, force?}</c> — adopt an EXISTING manager, named by its id. No
+    /// current window sends it: it stays for the attach dialog of older windows on this daemon.
     ///
     /// <para>
     /// The dialog used to verify the id with a <c>ps.execute</c> and then open a tab whose connect

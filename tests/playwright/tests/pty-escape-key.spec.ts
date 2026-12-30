@@ -11,7 +11,7 @@ import { closeDockedProcesses, resetAppState, textarea, statusMenu } from '../fi
  * the same block full screen, a docked terminal once it is brought back, a desktop `/tile`), and
  * its xterm key handler took Escape as "leave the terminal": it blurred the terminal, focused the
  * command input and told xterm not to send the key. Claude Code could not be interrupted and vim
- * could not leave insert mode. A side panel (ENV / MOD / PLG) beside a focused terminal also
+ * could not leave insert mode. A side panel (ENV / MOD) beside a focused terminal also
  * closed on that Escape, through its own window listener.
  *
  * The program is a pwsh key echo: `[Console]::ReadKey` prints each key's code and name, so

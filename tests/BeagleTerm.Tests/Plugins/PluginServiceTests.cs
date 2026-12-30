@@ -241,8 +241,7 @@ public class PluginServiceTests : IDisposable
     {
         _service.ScanPlugins();
 
-        // Should not throw
-        _service.DisablePlugin("does-not-exist");
+        Assert.False(_service.DisablePlugin("does-not-exist"));
         Assert.False(File.Exists(_configPath));
     }
 
@@ -251,8 +250,7 @@ public class PluginServiceTests : IDisposable
     {
         _service.ScanPlugins();
 
-        // Should not throw
-        _service.EnablePlugin("does-not-exist");
+        Assert.False(_service.EnablePlugin("does-not-exist"));
     }
 
     // --- GetPluginAsset ---

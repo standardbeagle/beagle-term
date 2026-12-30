@@ -150,7 +150,7 @@ public sealed class PtyReattachTests : IDisposable
         return (transport, bridge, manager, unverified);
     }
 
-    /// <summary>A terminal the window attached to by its id on the host (the attach dialog).</summary>
+    /// <summary>A terminal the window attached to by its id on the host.</summary>
     private static async Task<(PtySession session, ReattachBridge bridge, ReattachManager manager,
         ConcurrentQueue<int?> exits, SemaphoreSlim output)> AttachedAsync(int? endedWith = null)
     {
@@ -356,7 +356,7 @@ public sealed class PtyReattachTests : IDisposable
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         // The context manager is untouched by pty:reattach — the session is resolved from the
         // PtySessionManager and the re-attach is the transport's own.
-        var handler = new ConnectionHandler(sender, null!, sessions);
+        var handler = new ConnectionHandler(sender, sessions);
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((type, h) => routes[type] = h);
         return (routes, wire);
