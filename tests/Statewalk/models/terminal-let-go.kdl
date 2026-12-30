@@ -7,9 +7,11 @@
 //
 // Safety: `no-key-is-refused`: what is typed into a terminal that runs reaches it. `nobody-waits-for-ever`. Without the protection
 // (variant `unprotected`) statewalk check finds: serve, forget, typeAfter.
-// Checked only: HandoverGateTests forces both orders, LiveUpgradeRequestTests types after a real hand-over, and holds a
-// request to type at the gate during one. Not in the model: the 1 s bound on a key that cannot be written (an agent's Enter behind the
-// user's unfinished line), and a successor that cannot be reached, for which the client is told `upgrading`, or nothing.
+// Driven over real session servers in one process, with a real hand-over (TerminalLetGoDriver). Each key is on a connection of its own:
+// the keys of one stand behind one another. Only `forget` can be refused, and it has no role, since nobody asks for it: a key is one
+// request, and where the hand-over is decides its end. Not in the model: the 1 s bound on a key that cannot be written (an agent's
+// Enter behind the user's unfinished line), a numbered key, which waits from when the terminals are described (typed-once.kdl), and a
+// successor that cannot be reached, for which the client is told `upgrading`, or nothing.
 model "terminal-let-go"
 fixture "old-daemon-with-a-window"
 
@@ -23,17 +25,16 @@ machine "Terminals" {
     state "Forgotten" terminal=#true observe="the old daemon does not know them; its connections still last"
     instance "t"
 
-    action "serve" description="the successor says that it serves" {
+    action "serve" environment=#true description="the successor says that it serves" {
         move from="Ours" to="Theirs"
         roles "daemon"
     }
-    action "letGo" description="HandoverGate.LetGoAsync" {
+    action "letGo" environment=#true description="HandoverGate.LetGoAsync" {
         move from="Theirs" to="LettingGo"
         roles "daemon"
     }
     action "forget" description="nothing is being typed: the terminals are forgotten, and what waited is sent to the successor" {
         move from="LettingGo" to="Forgotten"
-        roles "daemon"
         requires "count(Key, Writing) == 0" bound=#true
         effect machine="Key" from="Waiting" to="Typed"
     }
@@ -48,22 +49,22 @@ machine "Key" {
     instance "one"
     instance "two"
 
-    action "type" description="process.input on the old connection" {
+    action "type" environment=#true description="process.input on the old connection" {
         move from="Unsent" to="Writing"
         roles "user"
         requires "t in (Ours, Theirs)" bound=#true
     }
-    action "write" description="the terminal is found and the key written: both daemons hold its master" {
+    action "write" environment=#true description="the terminal is found and the key written: both daemons hold its master" {
         move from="Writing" to="Typed"
         roles "daemon"
         requires "not (t is Forgotten)" bound=#true
     }
-    action "typeMeanwhile" description="the same while the old daemon lets go" {
+    action "typeMeanwhile" environment=#true description="the same while the old daemon lets go" {
         move from="Unsent" to="Waiting"
         roles "user"
         requires "t is LettingGo" bound=#true
     }
-    action "typeAfter" description="the same once it has: sent to the successor" {
+    action "typeAfter" environment=#true description="the same once it has: sent to the successor" {
         move from="Unsent" to="Typed"
         roles "user"
         requires "t is Forgotten" bound=#true

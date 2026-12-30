@@ -192,7 +192,7 @@ public sealed class LiveUpgradeRequestTests
 
     /// <summary>
     /// The successor has the terminals and the old daemon has not stopped yet, so the window's connection still leads there: what the
-    /// user types reaches the program, and no list says that the terminal has ended (tests/Statewalk/models/checked/terminal-let-go.kdl).
+    /// user types reaches the program, and no list says that the terminal has ended (tests/Statewalk/models/terminal-let-go.kdl).
     /// </summary>
     [SkippableFact]
     public async Task WhatIsTypedOnAnOldConnection_OnceTheSuccessorServes_ReachesTheTerminal()
@@ -254,7 +254,7 @@ public sealed class LiveUpgradeRequestTests
 
     /// <summary>
     /// A request to type that the old daemon has not finished when the successor serves (a stand-in, held at the gate): its
-    /// terminal is still known, and nothing is passed on before it is done (tests/Statewalk/models/checked/terminal-let-go.kdl).
+    /// terminal is still known, and nothing is passed on before it is done (tests/Statewalk/models/terminal-let-go.kdl).
     /// </summary>
     [SkippableFact]
     public async Task AKeyStillBeingWritten_WhenTheSuccessorServes_FindsItsTerminal()
