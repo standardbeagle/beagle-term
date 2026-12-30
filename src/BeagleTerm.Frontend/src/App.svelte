@@ -95,7 +95,6 @@
   } from '$lib/stores/server-replace-prompt.svelte';
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
-  import { subscribeIframeRouting } from '$lib/stores/iframe-routing';
   import CommandFormOverlay from '$lib/components/forms/CommandFormOverlay.svelte';
   import MessagesPopover from '$lib/components/marks/MessagesPopover.svelte';
   import QuestionsPill from '$lib/components/QuestionsPill.svelte';
@@ -1095,7 +1094,6 @@
         // A pane showing a chat (main or split): a click on the chat's background must not hand
         // the keyboard to the terminal's input.
         o?.anyChatShown ||
-        o?.iframeState != null ||
         planView.isOpen;
       if (overlayActive) return;
       const target = event.target as HTMLElement | null;
@@ -1122,8 +1120,6 @@
         if (why) console.warn('[window:command]', why);
         flushSync();
       }),
-      // An embedded page a PTY asked for goes on the overlay of the desktop that PTY is on.
-      ...subscribeIframeRouting(() => desktopStore.desktops, overlayManager),
       // Credential and replace-the-server questions (auth-prompts.svelte.ts).
       ...authPromptStore.subscribe(),
       // What other clients (a CLI on any host, another window) did to the desktops (desktop-sync.ts).

@@ -70,7 +70,6 @@ survive GUI reloads and reconnects but not a daemon restart.
 |---|---|---|
 | `mcp` | `bctl mcp` tools (`surface_post`, `surface_update`, `surface_close`, `note_pin`, `surface_ask`, `surface_wait_event`) | done |
 | `rpc` | anything speaking JSON-RPC to the daemon (`surface.post {as, carrier:"rpc", …}`), including `bctl surface`, `docs` and `top` | done |
-| `socket` | the terminal socket (`BEAGLE_TERMINAL_SOCKET`) | not yet: daemon-hosted terminals have no socket yet |
 | `osc` | `OSC 1337;BeagleSurface=` | not yet. A frame is refused from it even then. |
 
 ## Actions and what a press does
@@ -555,7 +554,7 @@ simulated, not yet in the window.
 
 ## Not done yet
 
-- OSC and terminal-socket carriers, including the socket's token and `beagle-terminal.kdl` entries.
+- The OSC carrier.
 - Overlay and inline placements, and moving a surface between placements.
 - A `surface` keymap context (action `key`s are shown in tooltips but not bound).
 - E2E on WSL and SSH. A local daemon + `bctl mcp` round trip (post, pin, refuse, ask → press →

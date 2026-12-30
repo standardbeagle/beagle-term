@@ -8,7 +8,7 @@ namespace BeagleTerm.Terminal;
 
 /// <summary>
 /// App-level Unix domain socket providing JSON-RPC 2.0 access for CLI tools (bctl).
-/// Unlike TerminalSocket (per-PTY), this is a singleton for the entire BeagleTerm instance.
+/// One for the entire BeagleTerm instance.
 /// Methods: auth, exec, var.get, session.list, job.list, status, widget.get, send, browser, window
 /// </summary>
 public sealed class ControlSocket : IAsyncDisposable

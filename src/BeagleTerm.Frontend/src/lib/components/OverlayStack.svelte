@@ -19,7 +19,6 @@
   import { openNode } from '$lib/utils/rail-open';
   import LegacyCopilotChat from '$lib/components/LegacyCopilotChat.svelte';
   import AcpChat from '$lib/components/AcpChat.svelte';
-  import IframeView from '$lib/components/IframeView.svelte';
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
   import WidgetPanelView from '$lib/components/widgets/WidgetPanelView.svelte';
   import { peeledKeys } from '$lib/stores/panel-views.svelte';
@@ -171,8 +170,7 @@
   const hasOverlay = $derived(
     overlay.editingFilePath != null ||
     overlay.viewerFilePath != null ||
-    overlay.database != null ||
-    overlay.iframeState != null
+    overlay.database != null
   );
 
   // A layer opening hides the terminal layer (visibility: hidden), which blurs whatever the user
@@ -841,7 +839,7 @@
       binding={overlay.viewerBinding}
       cache={overlay.viewerCache}
       onCacheChange={(cache, binding) => { if (binding === overlay.viewerBinding) overlay.viewerCache = cache; }}
-      topmost={!overlay.database && !overlay.iframeState}
+      topmost={!overlay.database}
       onClose={() => overlayManager.closeViewer(overlay)}
       onResolvedPath={(path) => overlayManager.pinViewerPath(overlay, path)}
       onOpenUrl={(url) => { if (desktopId) void browserPanelStore.open(desktopId, url).catch(() => {}); }}
@@ -1019,20 +1017,6 @@
   {/each}
 </div>
 
-<!-- Iframe overlay (from terminal socket API) -->
-{#if overlay.iframeState}
-  <div class="overlay-layer iframe-layer">
-    <IframeView
-      sessionId={overlay.iframeState.sessionId}
-      mode={overlay.iframeState.mode}
-      content={overlay.iframeState.content}
-      url={overlay.iframeState.url}
-      title={overlay.iframeState.title}
-      onRelease={() => overlayManager.releaseIframe(overlay)}
-    />
-  </div>
-{/if}
-
 <style>
   .overlay-layer {
     flex: 1;
@@ -1097,14 +1081,6 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-  }
-
-  .iframe-layer {
-    z-index: 5;
-    display: flex;
-    flex-direction: column;
-    transition: none;
-    opacity: 1;
   }
 
   .editor-layer {

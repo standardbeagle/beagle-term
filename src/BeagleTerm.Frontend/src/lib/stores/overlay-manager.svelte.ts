@@ -123,7 +123,7 @@ export interface OverlayManager {
   /** Access the null AI session placeholder. */
   readonly nullAiChatSession: AiChatSession;
 
-  /** Direct access to the overlayStates map (for iframe routing). */
+  /** Direct access to the overlayStates map. */
   readonly overlayStates: Map<string, DesktopOverlayState>;
 
   /**
@@ -219,9 +219,6 @@ export interface OverlayManager {
 
   /** Close the database browser (its component closes the daemon connection on unmount). */
   closeDatabase(overlay: DesktopOverlayState): void;
-
-  /** Release an iframe overlay. */
-  releaseIframe(overlay: DesktopOverlayState): void;
 
   /** Handle editor buffer changes. */
   updateEditorBuffer(overlay: DesktopOverlayState, content: string, dirty: boolean): void;
@@ -1173,12 +1170,6 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     returnFocus(overlay, 'database');
   }
 
-  function releaseIframe(overlay: DesktopOverlayState): void {
-    overlay.iframeState = null;
-    // The embedded page covered the center; the center has the keyboard back.
-    centerFocus.request(desktopIdFor(overlay));
-  }
-
   function updateEditorBuffer(overlay: DesktopOverlayState, content: string, dirty: boolean): void {
     overlay.editorContent = content;
     overlay.editorDirty = dirty;
@@ -1256,7 +1247,6 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     pinViewerPath,
     openDatabase,
     closeDatabase,
-    releaseIframe,
     updateEditorBuffer,
     updateEditorIdentity,
     registerEditorController,

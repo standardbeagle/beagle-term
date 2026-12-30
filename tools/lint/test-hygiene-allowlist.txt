@@ -42,16 +42,6 @@ R4::tests/BeagleTerm.Tests/SessionServer/ServerClientFramingTests.cs::Assert.Nul
 R4::tests/BeagleTerm.Tests/SessionServer/ServerClientFramingTests.cs::Assert.Null(await client.ReadLineAsync())  # debt: ServerClient over an in-memory stream that ends in EOF; cannot block
 R4::tests/BeagleTerm.Tests/SessionServer/ServerClientFramingTests.cs::foreach (var expected in frames) Assert.Equal(expected, await client.ReadLineAsync())  # debt: ServerClient over an in-memory stream that ends in EOF; cannot block
 R4::tests/BeagleTerm.Tests/Sessions/LocalServerDiscoveryNamespaceTests.cs::doomed.WaitForExit()  # debt: short-lived child process that exits on its own; a hang would be named by blame-hang (4m)
-R4::tests/BeagleTerm.Tests/Terminal/TerminalEventHubTests.cs::var line = await reader1.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
-R4::tests/BeagleTerm.Tests/Terminal/TerminalEventHubTests.cs::var line1 = await reader1.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
-R4::tests/BeagleTerm.Tests/Terminal/TerminalEventHubTests.cs::var line2 = await reader2.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
-R4::tests/BeagleTerm.Tests/Terminal/TerminalSocketTests.cs::await pubReader.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
-R4::tests/BeagleTerm.Tests/Terminal/TerminalSocketTests.cs::await r.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
-R4::tests/BeagleTerm.Tests/Terminal/TerminalSocketTests.cs::await subReader.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
-R4::tests/BeagleTerm.Tests/Terminal/TerminalSocketTests.cs::var authResponse = await reader.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
-R4::tests/BeagleTerm.Tests/Terminal/TerminalSocketTests.cs::var infoResponse = await reader.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
-R4::tests/BeagleTerm.Tests/Terminal/TerminalSocketTests.cs::var notification = await subReader.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
-R4::tests/BeagleTerm.Tests/Terminal/TerminalSocketTests.cs::var response = await reader.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
 
 # R5 — static connection-manager singleton outside a serial collection
 R5::tests/BeagleTerm.Tests/App/WorkspaceMessageHandlerSubscriptionTests.cs::class WorkspaceMessageHandlerSubscriptionTests  # debt: asserts only on its OWN delegates in the invocation list, so parallel subscribers cannot change the outcome
