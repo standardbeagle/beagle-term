@@ -29,7 +29,6 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
     private readonly MessageSender _sender;
     private readonly SessionManager _sessionManager;
     private readonly SessionContextManager _sessionContextManager;
-    private readonly BackgroundProcessManager _backgroundManager;
     private readonly PtySessionManager _ptySessionManager;
     private readonly NotificationService _notificationService;
     private readonly IDesktopBackend _layout;
@@ -48,14 +47,13 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         MessageSender sender,
         SessionManager sessionManager,
         SessionContextManager sessionContextManager,
-        BackgroundProcessManager backgroundManager,
         PtySessionManager ptySessionManager,
         NotificationService notificationService,
         LayoutService layout,
         Action<ISessionBridge>? wireLocalBridge = null,
         Action<string>? retireManager = null,
         Func<IEnumerable<(string SessionManagerId, ISessionBridge? Bridge)>>? connectedManagers = null)
-        : this(sender, sessionManager, sessionContextManager, backgroundManager, ptySessionManager,
+        : this(sender, sessionManager, sessionContextManager, ptySessionManager,
             notificationService, new LocalDesktopBackend(layout), wireLocalBridge, retireManager, connectedManagers)
     {
     }
@@ -64,7 +62,6 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         MessageSender sender,
         SessionManager sessionManager,
         SessionContextManager sessionContextManager,
-        BackgroundProcessManager backgroundManager,
         PtySessionManager ptySessionManager,
         NotificationService notificationService,
         IDesktopBackend layout,
@@ -75,7 +72,6 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         _sender = sender;
         _sessionManager = sessionManager;
         _sessionContextManager = sessionContextManager;
-        _backgroundManager = backgroundManager;
         _ptySessionManager = ptySessionManager;
         _notificationService = notificationService;
         _layout = layout;
@@ -245,11 +241,6 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         // Without this, background tests that ran Start-Job leave jobs in the manager,
         // which causes sidebar auto-open in subsequent tests.
         _sessionManager.JobManager.ClearAllJobs();
-
-        // Clear background processes so completed/running processes from prior
-        // test runs don't pollute the background:list response and auto-open
-        // the sidebar in subsequent tests.
-        _backgroundManager.ClearAll();
 
         // Clear buffered notifications so the notification:list response
         // doesn't return stale notifications from prior test runs, which

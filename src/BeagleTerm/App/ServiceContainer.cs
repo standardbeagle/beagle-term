@@ -39,10 +39,9 @@ internal sealed class ServiceContainer : IDisposable
     {
         _sessionManager = sessionManager;
         _localBridgeManager = new LocalSessionBridgeManager { AttachOnly = localDaemonAttachOnly };
-        BackgroundManager = new BackgroundProcessManager();
         PtySessionManager = new PtySessionManager();
         AcpService = new Acp.AcpService(msg => DiagnosticLog.Log(msg));
-        NotificationService = new NotificationService(BackgroundManager, PtySessionManager, sessionManager.JobManager);
+        NotificationService = new NotificationService(PtySessionManager, sessionManager.JobManager);
         PluginService = new PluginService();
         PluginService.ScanPlugins();
         TerminalSocketClient.Log ??= msg => DiagnosticLog.Log(msg);
@@ -77,7 +76,6 @@ internal sealed class ServiceContainer : IDisposable
         return store;
     }
 
-    public BackgroundProcessManager BackgroundManager { get; }
     public PtySessionManager PtySessionManager { get; }
     public Acp.AcpService AcpService { get; }
     public NotificationService NotificationService { get; }

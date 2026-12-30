@@ -134,7 +134,6 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         ["sessionManagers"] = _sessionTransportRegistry.Count,
         ["sessionContexts"] = _services.SessionContextManager.Count,
         ["sessionAliases"] = _services.SessionContextManager.AliasCount,
-        ["backgroundProcesses"] = _services.BackgroundManager.Count,
         ["ptySessions"] = _services.PtySessionManager.SessionCount,
         ["smWiredBridges"] = _smHandler?.WiredBridgeCount ?? 0,
         ["processWiredBridges"] = _processHandler?.WiredBridgeCount ?? 0,
@@ -407,7 +406,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         _smHandler.FindDesktop = id => desktopBackend.FindDesktopAsync(id);
         _terminalHandler = new TerminalExecutionHandler(
             _dispatcher.Sender, _sessionManager, _services.SessionContextManager,
-            _services.BackgroundManager, _services.PtySessionManager, _services.NotificationService,
+            _services.PtySessionManager, _services.NotificationService,
             desktopBackend,
             bridge =>
             {
@@ -558,10 +557,6 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             new TransferMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
             new ProfileMessageHandler(_dispatcher.Sender, _services.ConnectionProfileService, _services.SessionStore, remembered),
-
-            new BackgroundExecutionHandler(
-                _dispatcher.Sender, _services.BackgroundManager, _services.SessionContextManager,
-                _dispatcher.JsonOptions),
 
             new HistoryHandler(_dispatcher.Sender, _services.SessionContextManager),
 
