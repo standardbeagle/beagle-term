@@ -1189,6 +1189,26 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // silence is expected (ActivityQuiet). Under _activityLock.
     private readonly AgentWork _work = new();
 
+    // What the agent itself said that shows a turn of its, and whether it would say so at all (agy asks what this terminal
+    // understands before it says anything). Under _activityLock.
+    private bool _agentWorked;
+    private bool _askedForStatus;
+
+    /// <summary>
+    /// Whether the agent has begun its work, by its own reports and never by its screen; null: that cannot be told now, because it
+    /// thinks about its first prompt, or does not report such things.
+    /// </summary>
+    internal bool? HasBegun(bool agy)
+    {
+        lock (_activityLock)
+        {
+            // An account handed over by the daemon before this one is of a turn that ended.
+            if (_agentWorked || (_stopAccount ?? AgyAccountLocked()) is not null) return true;
+            if (agy) return _askedForStatus || _programStatus.Snapshot.Any(r => AgentStatusApps.IsAgents(r.EffectiveApp)) ? false : null;
+            return _lifecycle is { State: not ActivityClassifier.Idle } ? null : false;
+        }
+    }
+
     /// <summary>
     /// One hook of the agent's, as <c>bctl activity hook</c> relays it (<c>process.reportActivity {event}</c>): what it
     /// says starts or ends — a tool call, a subagent, the turn, the whole session. It decides no state on its own (the
@@ -1202,6 +1222,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             // The agent's own hook, or a subagent's (IsSubagentLocked): an agent_id alone does not say, since a session
             // started as `claude --agent x` carries one on every hook of its own.
             var main = !IsSubagentLocked(hook.AgentId);
+            // Not UserPromptSubmit: a Claude that is not signed in sends that too, and StopFailure at once after it.
+            if (hook.Event is "PreToolUse" or "PostToolUse" or "PostToolUseFailure" or "SubagentStart" or "PermissionRequest" or "Stop" or "Interrupt")
+                _agentWorked = true;
             switch (hook.Event)
             {
                 case "PreToolUse":
@@ -2142,6 +2165,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     statusChanged = _programStatus.ApplyStatusAlias(st.Text, StatusClock.GetUtcNow().UtcDateTime);
                     break;
                 case OscSignals.ProgramStatus { Parsed: ProgramStatusProtocol.Query }:
+                    _askedForStatus = true;
                     ReplyToStatusQuery();
                     return;
                 case OscSignals.ProgramStatus { Parsed: ProgramStatusProtocol.Report report }:
@@ -2155,6 +2179,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     statusChanged = _programStatus.Apply(report, saidAt);
                     var app = report.State == ProgramStatusProtocol.Clear ? had : AppOf(report.Id) ?? report.App;
                     _promptHold.Reported(report, app, saidAt);
+                    if (report.State is ProgramStatusProtocol.Working or ProgramStatusProtocol.Done && AgentStatusApps.IsAgents(app)) _agentWorked = true;
                     // An agent without hooks says only by this that a turn began.
                     if (_lifecycle is null && report.State == ProgramStatusProtocol.Working && AgentStatusApps.IsAgents(app)) _promptHold.Prompted(saidAt);
                     break;

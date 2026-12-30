@@ -236,6 +236,8 @@ public class BackgroundReportTests
         var rig = Make();
         await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
         await ShowAsync(rig, "❯ do it\r\n  ⎿  You've hit your weekly limit · resets 5pm\r\n" + IdleClaude, "bypass permissions");
+        Assert.Null(BegunOf(rig)); // the hook's word holds for a moment
+        rig.Handler.ActivityClock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddMinutes(1));
         Assert.False(BegunOf(rig));
     }
 

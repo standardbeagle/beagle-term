@@ -325,7 +325,7 @@ internal sealed partial class BacklogService
         {
             opening = Commit(i => i with
             {
-                State = BacklogStates.Running, Reopened = true, ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, Owner = _owner,
+                State = BacklogStates.Running, Reopened = true, Begin = null, ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, Owner = _owner,
                 RanIn = ended.RanIn ?? folder, WorktreeState = i.Worktree is null ? i.WorktreeState : "active",
                 EndedAt = null, ExitCode = null, Reason = null, Close = null, Landing = null, LandingSaid = null, Unsolved = false,
                 StayOpen = new(Now + BacklogStayOpen.Most, Now, UntilTyped: true),

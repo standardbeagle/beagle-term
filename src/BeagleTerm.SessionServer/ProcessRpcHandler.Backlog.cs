@@ -236,8 +236,21 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>The settings file of the Claude the user works with, which their agents' accounts are prepared from; a test names another.</summary>
     internal string NormalClaudeConfigFile { get; set; } = ClaudeWorktreeTrust.ConfigFile("");
 
+    /// <summary>Whether the agent an item starts now will say when it begins: agy does by itself, claude by the hooks it is given.</summary>
+    internal bool TellsBeginning(BacklogItem item) => item.Agent == BacklogAgents.Agy || AnyLocalManager is { GivesAgentPlugin: true };
+
     /// <summary>What is known of the beginning of an item's agent; null when its terminal is gone.</summary>
-    internal BacklogBeginFacts? BacklogBeginOf(BacklogItem item) => null;
+    internal BacklogBeginFacts? BacklogBeginOf(BacklogItem item)
+    {
+        if (item.ProcessId is not { } id || !TryGetLiveProcess(id, out var p)) return null;
+        var begun = p.HasBegun(agy: item.Agent == BacklogAgents.Agy);
+        if (begun == true) return new(true, BacklogStartScreen.Read(null));
+        var screen = BacklogStartScreen.Read(p.ScreenTextForSummary(BacklogStartScreen.Lines));
+        // Its prompt was submitted and no hook said how that ended: a used-up limit on a screen where nothing goes on does.
+        if (begun is null && screen.Page == BacklogStartPage.Limit
+            && p.CurrentActivity(ActivityClock.GetUtcNow().UtcDateTime) is not { State: ActivityClassifier.Working, Busy: true }) begun = false;
+        return new(begun, screen);
+    }
 
     /// <summary>
     /// Gets the account folder a claude is about to start on ready, so that it begins at its prompt. In the default folder, which the user
