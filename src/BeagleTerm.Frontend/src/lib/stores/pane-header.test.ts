@@ -39,6 +39,12 @@ describe('paneHeaderFacts — a console pane', () => {
     expect(h.state.orb).toBe('idle');
   });
 
+  it('a remote tab that is still connecting is named after its address, never after this computer', () => {
+    const uri = 'psremote://u@10.0.0.9:2232?transport=ssh';
+    const h = paneHeaderFacts({ process: proc({ cliRole: 'cli', source: { kind: 'psremote', uri } }), homeHost: null });
+    expect(h.machine).toMatchObject({ text: 'u@10.0.0.9:2232', title: 'u@10.0.0.9:2232' });
+  });
+
   it('a terminal tile\'s pane still says its own place', () => {
     terminalPlaces.note('dp-1', { project: { key: 'k2', name: 'tool', branch: 'main' }, folder: null, cwd: '/w/tool', cwdSource: 'foreground' });
     const h = paneHeaderFacts({ process: proc({ id: 't1', type: 'pty', name: 'claude', daemonProcessId: 'dp-1' }), homeHost: null });
