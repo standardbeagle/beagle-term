@@ -806,6 +806,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.TileStarts.RowProcess = _desktopHandler.DaemonProcessOfTile;
         _processHandler.TileStarts.RowTile = _desktopHandler.TileOfDaemonProcess;
+        _processHandler.TileStarts.HasConsole = _desktopHandler.HasProcess;
+        _desktopHandler.TerminalRecorded = _processHandler.TileStarts.Recorded;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         // A terminal's name (docs/design/terminal-names.md): the user's names on this daemon's desktop rows, a rename's
         // way onto them, and each agent conversation's last title, kept beside desktops.db across restarts.
@@ -838,7 +840,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             own: new OwnHostProof(Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, OwnHostProof.LedgerFile), _transcripts,
                 byAddress: OwnHostProof.AnswersSshHere(_localMode)), startOf: _processHandler.TileStarts.Of,
             tileOf: id => _desktopHandler.TileOfDaemonProcess(id) ?? _processHandler.TileStarts.TileOf(id),
-            continuedBy: _processHandler.TileStarts.ContinuedBy, onAnother: _desktopHandler.IsOnAnotherDesktop)
+            continuedBy: _processHandler.TileStarts.ContinuedBy, onAnother: _desktopHandler.IsOnAnotherDesktop,
+            inlineOf: _processHandler.TileStarts.InlineOf)
             { Ended = ForgetForRestart };
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
@@ -942,6 +945,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.TileStarts.RowProcess = _desktopHandler.DaemonProcessOfTile;
         _processHandler.TileStarts.RowTile = _desktopHandler.TileOfDaemonProcess;
+        _processHandler.TileStarts.HasConsole = _desktopHandler.HasProcess;
+        _desktopHandler.TerminalRecorded = _processHandler.TileStarts.Recorded;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         // A terminal's name (docs/design/terminal-names.md): the user's names on this daemon's desktop rows, a rename's
         // way onto them, and each agent conversation's last title, kept beside desktops.db across restarts.
@@ -974,7 +979,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             own: new OwnHostProof(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, OwnHostProof.LedgerFile), _transcripts,
                 byAddress: OwnHostProof.AnswersSshHere(_localMode)), startOf: _processHandler.TileStarts.Of,
             tileOf: id => _desktopHandler.TileOfDaemonProcess(id) ?? _processHandler.TileStarts.TileOf(id),
-            continuedBy: _processHandler.TileStarts.ContinuedBy, onAnother: _desktopHandler.IsOnAnotherDesktop)
+            continuedBy: _processHandler.TileStarts.ContinuedBy, onAnother: _desktopHandler.IsOnAnotherDesktop,
+            inlineOf: _processHandler.TileStarts.InlineOf)
             { Ended = ForgetForRestart };
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
