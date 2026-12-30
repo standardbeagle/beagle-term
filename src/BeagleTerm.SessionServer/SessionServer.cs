@@ -2253,7 +2253,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _idleTrim?.Active();
     }
 
-    // Compacts and trims memory once the daemon has been client-less for a while. Only Program
+    // Compacts and trims memory once the daemon has been client-less for a while, and in a lull. Only Program
     // enables it, for the reason it alone enables the spare host: the suite creates servers
     // constantly, and each would schedule blocking collections in the test host.
     private IdleMemoryTrimmer? _idleTrim;
@@ -2262,6 +2262,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         if (!MemoryTrim.Enabled) return;
         _idleTrim = new IdleMemoryTrimmer(() => _clients.IsEmpty);
+        _idleTrim.WatchForLulls();
     }
 
     private bool _idleKeptLogged;
@@ -2710,6 +2711,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                     client.HeardReceived(request);
                     continue;
                 }
+
+                if (request.Method is "process.input" or "session.input" or "acp.input") _idleTrim?.Typed();
 
                 // NOT awaited: this loop is the only reader of the connection, so awaiting a
                 // handler here made every slow request block the ones behind it — an agent turn
