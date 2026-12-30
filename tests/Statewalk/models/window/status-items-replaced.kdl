@@ -9,7 +9,6 @@
 //
 // Not covered: an answer the old server sent before it was replaced and the window reads after the new one's. It puts the
 // old items back in place of the new ones, never beside them, until the new server's next change, which carries its whole list.
-// Checked only: status-items.svelte.test.ts drives it.
 model "status-items-replaced"
 fixture "one-host-replaced"
 
@@ -27,7 +26,7 @@ machine "NewItems" {
     state "Shown" terminal=#true observe="the new server's items are on the status bar"
     instance "new"
 
-    action "hear" description="the new server's list arrives on one of the host's session managers" {
+    action "hear" environment=#true description="the new server's list arrives on one of the host's session managers" {
         move from="Unheard" to="Shown"
         roles "window"
         effect instance="old" from="Shown" to="Dropped"
