@@ -1,7 +1,7 @@
-# Run the tests that can see what you changed — the inner loop between an edit and `tman gate`.
+# Run the checks that can see what you changed: the inner loop after an edit, and the one command before a push.
 #
-#   tman affected                 # uncommitted changes (staged, unstaged, untracked); else HEAD's commit
-#   tman affected -Since main     # everything since a ref
+#   tman affected                       # uncommitted changes (staged, unstaged, untracked); else HEAD's commit
+#   tman affected -Since origin/main    # everything since a ref: before a push
 #   tman affected -List           # print the plan, run nothing
 #   tman affected src/BeagleTerm.Core/PowerShell/HistoryFileReader.cs   # just these files
 #
@@ -10,16 +10,20 @@
 # [Fact]/[Theory]) is followed one hop further, to the test files that use IT. Frontend: changed
 # files go to `vitest related`, which follows the import graph itself.
 #
+# The rules over the whole tree mention no changed type, so they come from scripts/ci/checks.txt, the table the
+# pull request's workflows read too: the Hygiene tests join the same test run (one build), and the lints run beside
+# each other before it. The last lines name the checks of a pull request that did not run here.
+#
 # This is a narrowing, not a proof: a test that reaches the change only through DI, reflection or a
-# wire message it never names is not selected. It is for the edit-run loop; `tman gate` is still
-# the gate. Both halves are recorded by run-tests.ps1 under the label `affected`.
+# wire message it never names is not selected. `tman gate` is still the gate. Both test runs are
+# recorded by run-tests.ps1 under the label `affected`.
 param(
     # Explicit files instead of asking git (repo-relative), as the remaining arguments.
     [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
     [string[]]$Files,
     [string]$Since,
     [switch]$List,
-    # Above this many test classes the selection is not narrow; say so instead of running it.
+    # Above this many test classes the selection is not narrow; say so and run the rules alone.
     [int]$MaxClasses = 200
 )
 
@@ -31,19 +35,21 @@ function Get-ChangedFiles {
     if ($Files) {
         $files = @($Files | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() -replace '\\', '/' })
     } elseif ($Since) {
-        $files = @(git diff --name-only "$Since...HEAD") + @(git diff --name-only HEAD) + @(git ls-files --others --exclude-standard)
+        $files = @(git diff --no-renames --name-only "$Since...HEAD") + @(git diff --no-renames --name-only HEAD) + @(git ls-files --others --exclude-standard)
     } else {
-        $files = @(git diff --name-only HEAD) + @(git ls-files --others --exclude-standard)
+        $files = @(git diff --no-renames --name-only HEAD) + @(git ls-files --others --exclude-standard)
         if (-not ($files | Where-Object { $_ })) {
             Write-Host '[affected] no uncommitted changes; using the last commit' -ForegroundColor DarkGray
-            $files = @(git diff --name-only 'HEAD~1..HEAD')
+            $files = @(git diff --no-renames --name-only 'HEAD~1..HEAD')
         }
     }
-    @($files | Where-Object { $_ } | Sort-Object -Unique | Where-Object { Test-Path -LiteralPath $_ })
+    @($files | Where-Object { $_ } | Sort-Object -Unique)
 }
 
-$changed = Get-ChangedFiles
-if (-not $changed) { Write-Host '[affected] nothing changed'; exit 0 }
+# A removed file declares no type and has no test to run, but a rule may be about its absence.
+$touched = @(Get-ChangedFiles)
+if (-not $touched) { Write-Host '[affected] nothing changed'; exit 0 }
+$changed = @($touched | Where-Object { Test-Path -LiteralPath $_ })
 
 $typeDecl = [regex]'(?m)^\s*(?:(?:public|internal|private|protected|static|sealed|abstract|partial|readonly|file|unsafe)\s+)*(?:record\s+(?:class|struct)|class|record|struct|interface|enum)\s+([A-Za-z_]\w*)'
 $testMarker = [regex]'\[(?:Fact|Theory|SkippableFact|SkippableTheory)\b'
@@ -121,32 +127,69 @@ if ($buildChanged) { Write-Host "[affected] build files changed ($($buildChanged
 if ($feConfig) { Write-Host "[affected] frontend config changed ($($feConfig -join ', ')): run tman vitest" -ForegroundColor Yellow }
 foreach ($s in $e2eChanged) { Write-Host "[affected] E2E spec changed: tman e2e1 $($s -replace '^tests/playwright/', '')" -ForegroundColor Yellow }
 
-if ($classes.Count -gt $MaxClasses) {
-    Write-Host "[affected] $($classes.Count) test classes is not a narrow selection: run tman gate" -ForegroundColor Yellow
-    exit 3
+$tooBroad = $classes.Count -gt $MaxClasses
+if ($tooBroad) {
+    Write-Host "[affected] $($classes.Count) test classes is not a narrow selection: run tman gate; only the rules run here" -ForegroundColor Yellow
+    $classes.Clear()
 }
 
-# Same exclusions as the gate for what cannot run here (Live hosts, SSH fixtures, perf probes);
-# Integration-category tests of the affected code DO run — they are the ones that see it.
-$filter = $null
+# The rules, in the test run of the affected classes. Same exclusions as the gate for what cannot run here (Live hosts,
+# SSH fixtures, perf probes); Integration-category tests of the affected code DO run — they are the ones that see it.
+$checksFor = Join-Path $PSScriptRoot 'ci/checks-for.ps1'
+$selected = "($(& $checksFor -RulesFilter))"
 if ($classes.Count -gt 0) {
     $names = @($classes | Sort-Object)
-    $filter = '(' + (($names | ForEach-Object { "FullyQualifiedName~.$_." }) -join '|') + ')&Category!=Live&Category!=SshIntegration&Category!=Perf'
+    $selected += '|((' + (($names | ForEach-Object { "FullyQualifiedName~.$_." }) -join '|') + ')&Category!=SshIntegration)'
     Write-Host ('  ' + ($names -join ' ')) -ForegroundColor DarkGray
 }
+$filter = "(Category!=Live&Category!=Perf)&($selected)"
 if ($feChanged) { Write-Host "[affected] vitest related: $($feChanged -join ' ')" -ForegroundColor Cyan }
 
-if ($List) { if ($filter) { Write-Host "`nfilter: $filter" }; exit 0 }
+$lints = @()
+$notRun = @()
+foreach ($check in @(& $checksFor -Paths $touched | Where-Object Applies)) {
+    if ($check.Left) { $notRun += "$($check.Name): $($check.Left)"; continue }
+    if (-not $check.Run) { continue }
+    $missing = @($check.Needs, ($check.Run -split ' ')[0]) | Where-Object { $_ -and -not (Get-Command $_ -CommandType Application -ErrorAction SilentlyContinue) } |
+        Select-Object -First 1
+    if ($missing) { $notRun += "$($check.Name): $missing is not on PATH ($($check.Run))" } else { $lints += $check }
+}
+Write-Host "[affected] rules over the whole tree: the Hygiene tests$(($lints | ForEach-Object { ", $($_.Name)" }) -join '')" -ForegroundColor Cyan
+
+function Write-NotRun {
+    Write-Host "`n[affected] checks of a pull request that did not run here:" -ForegroundColor Yellow
+    foreach ($line in $notRun) { Write-Host "  $line" -ForegroundColor Yellow }
+}
+
+if ($List) { Write-Host "`nfilter: $filter"; Write-NotRun; exit 0 }
 
 $exit = 0
-if ($filter) {
-    & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'run-tests.ps1') dotnet affected test 'tests/BeagleTerm.Tests/' --filter $filter
-    if ($LASTEXITCODE -ne 0) { $exit = $LASTEXITCODE }
+# check-unused.mjs reads the frontend's packages; a unit test build does not install them.
+if ('unused-code' -in $lints.Name -and -not (Test-Path "$feDir/node_modules/knip")) {
+    & pnpm --dir $feDir install --frozen-lockfile --ignore-scripts | Out-Host
 }
+$lints | ForEach-Object -ThrottleLimit 4 -Parallel {
+    Set-Location $using:repo
+    $program, $arguments = $_.Run -split ' '
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $said = @(& $program @arguments 2>&1 | ForEach-Object { [string]$_ })
+    [pscustomobject]@{ Name = $_.Name; Run = $_.Run; Exit = $LASTEXITCODE; Said = $said; Seconds = $clock.Elapsed.TotalSeconds }
+} | ForEach-Object {
+    $ok = $_.Exit -eq 0
+    Write-Host ('[affected] {0}: {1} in {2:n1}s' -f $_.Name, ($ok ? 'passed' : "FAILED ($($_.Run))"), $_.Seconds) -ForegroundColor ($ok ? 'DarkGray' : 'Red')
+    if (-not $ok) { Write-Host ($_.Said -join "`n"); $exit = 1 }
+}
+
+& pwsh -NoProfile -File (Join-Path $PSScriptRoot 'run-tests.ps1') dotnet affected test 'tests/BeagleTerm.Tests/' --filter $filter
+if ($LASTEXITCODE -ne 0) { $exit = $LASTEXITCODE }
 if ($feChanged) {
     $abs = @($feChanged | ForEach-Object { (Resolve-Path $_).Path })
     & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'run-tests.ps1') vitest affected --dir $feDir exec vitest related --run --passWithNoTests @abs
     if ($LASTEXITCODE -ne 0 -and $exit -eq 0) { $exit = $LASTEXITCODE }
 }
-if (-not $filter -and -not $feChanged) { Write-Host '[affected] no unit tests reach these changes' }
+if ($tooBroad) {
+    $notRun = @("the $($seenTypes.Count) changed types' own tests: too many for a narrow run (tman gate)") + $notRun
+    if ($exit -eq 0) { $exit = 3 }
+}
+Write-NotRun
 exit $exit

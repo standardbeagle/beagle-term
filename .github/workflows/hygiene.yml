@@ -10,7 +10,8 @@ name: Hygiene
 #
 # GitHub's machines: text scans and one build, nothing of ours.
 on:
-  # A draft runs the lints only; this starts when it is marked ready.
+  # A draft runs the lints only; this starts when it is marked ready. It takes 2 to 4 minutes (median 187 s, 25 runs, 2026-12-30), and
+  # `tman affected` runs the same rules before a push.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
@@ -64,10 +65,9 @@ jobs:
       - name: Run the rules
         timeout-minutes: 15
         run: |
-          scans=$(awk '$1 == "scan" { printf "|FullyQualifiedName~.%s", $3 }' scripts/ci/dotnet-suite-reads.txt)
-          [ -n "$scans" ] || { echo "no scan lines in scripts/ci/dotnet-suite-reads.txt"; exit 1; }
+          rules=$(pwsh -NoProfile -File scripts/ci/checks-for.ps1 -RulesFilter)   # the same rules `tman affected` runs
           dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj -c Debug -p:SkipFrontend=true -p:SkipSessionServer=true \
-            --filter "(Category!=Live&Category!=Perf)&(FullyQualifiedName~BeagleTerm.Tests.Hygiene.$scans)" \
+            --filter "(Category!=Live&Category!=Perf)&($rules)" \
             --blame-hang-timeout 4m --blame-hang-dump-type none | tee rules.log
           # a filter that matches nothing passes: it must not pass here
           grep -qE 'Passed! .*Total: +[1-9][0-9]+,' rules.log

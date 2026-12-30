@@ -43,7 +43,7 @@ jobs:
   # Which files the pull request touches. A pull_request path filter would skip the whole workflow,
   # and a required check that never reports leaves the pull request blocked; a SKIPPED job counts as
   # passed. So the workflow always runs, and the job below is skipped when nothing it checks changed.
-  # Fails open: any doubt (API error, 3000+ files, a push or dispatch) runs the checks.
+  # Fails open: any doubt (API error, 3000+ files, an unreadable table, a push or dispatch) runs the checks.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -54,6 +54,11 @@ jobs:
       relevant: ${{ steps.files.outputs.relevant }}
       packaging: ${{ steps.files.outputs.packaging }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      # Which paths: scripts/ci/checks.txt, the table `tman affected` reads too.
       - id: files
         shell: bash
         env:
@@ -61,19 +66,13 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          relevant=true packaging=true
-          if [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
-             && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
-            relevant=false packaging=false
-            while IFS= read -r f; do
-              for p in 'src/*' 'tests/*' 'third_party/XTerm.NET/*' 'scripts/*' 'tools/lint/*' 'Directory.Build.props' 'Directory.Build.targets' 'Directory.Packages.props' 'global.json' 'nuget.config' '.tman.kdl' '.github/workflows/fast-checks.yml'; do
-                # shellcheck disable=SC2254 # $p is a path glob on purpose
-                case "$f" in $p) relevant=true ;; esac
-              done
-              case "$f" in
-                Precompile.targets|Directory.Build.*|Directory.Packages.props|global.json|*.csproj|scripts/build.sh|scripts/publish-windows.ps1|scripts/verify-package.ps1|scripts/tests/precompiled.test.sh|.github/workflows/fast-checks.yml) packaging=true ;;
-              esac
-            done <<< "$files"
+          relevant=true packaging=true files="$RUNNER_TEMP/files.txt"
+          if [ "$EVENT" = pull_request ] \
+             && gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > "$files" \
+             && [ "$(grep -c . "$files")" -lt 3000 ] \
+             && checks=$(pwsh -NoProfile -File scripts/ci/checks-for.ps1 -PathsFrom "$files") && grep -qx hygiene <<< "$checks"; then
+            grep -qx frontend <<< "$checks" || relevant=false
+            grep -qx precompiled <<< "$checks" || packaging=false
           fi
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
           echo "packaging=$packaging" >> "$GITHUB_OUTPUT"

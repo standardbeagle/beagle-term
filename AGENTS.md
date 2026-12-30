@@ -37,8 +37,10 @@ tman e2e                                   # full suite: supervised, batched, jo
 tman e2e resume | status | detach          # carry on a stopped run / read its journal / run it detached
 tman e2e1 tests/pty.spec.ts                # one spec (args forwarded to playwright; no --)
 
-tman affected                                  # the edit-run loop: unit tests that mention what changed
-                                               # (uncommitted, else last commit; -Since <ref>, -List, or files)
+tman affected -Since origin/main               # THE command before a push: unit tests that mention what changed, the rules over
+                                               # the whole tree (hygiene, lints), and what of the pull request it did not run
+tman affected                                  # the edit-run loop: the same for uncommitted changes, else the last commit
+                                               # (-List, or files)
 tman timings                                   # where test time went: slowest groups/tests/specs of the last runs
 tman testf "FullyQualifiedName~FileTree"       # focused unit filter (no --)
 tman unlock                                    # free Debug DLL locks
