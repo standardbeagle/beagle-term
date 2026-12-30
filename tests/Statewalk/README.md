@@ -63,6 +63,28 @@ At its end a model declares variants: itself without a protection, as the few ed
 fits the model. `statewalk expand <model> --variant <name>` prints one as a whole model. How to write one:
 [statewalk's README](https://github.com/standardbeagle/statewalk#variants).
 
+## State spaces
+
+Each model is one state space, kept small enough to go through completely: every transition, every pair of them and every refusal. Counted on
+2026-12-30, with states as `statewalk check` reaches them and requests as the steps of the scenarios `statewalk gen` writes:
+
+| Models | Spaces | States | Requests of a full run |
+|---|---|---|---|
+| driven against the daemon | 125 | 7,630 | 121,780 |
+| driven against the window | 9 | 1,257 | 8,463 |
+| not driven | 218 | 35,480 | 1,069,560 |
+
+A page under `docs/states` gives its own space's size. Half the spaces have at most 17 states, and all but nine at most 1,000. A driver of a space up to about 3,000
+states runs all of it: the largest that is driven, `follow-resumed-agent`, has 2,700 states and 52,006 requests.
+
+Two are too large for that, and hold most of the requests of what is not driven: `backlog-ready` (11,740 states, 536,771 requests) and `backlog-rehost`
+(6,356 and 201,294). They follow two items or two hosts at once. Until they are split where the parts are independent, statewalk's search and TLC prove the
+design, which says nothing about the code; the runs that drive the code are the ordinary tests their headers name, or for `backlog-ready` the tests of the backlog's
+planner and of its Ready state (`BacklogReadyServiceTests`). These pick orders by hand, so the other orders of a plan, a start and a landing are not covered.
+
+A space that cannot be made small gets the evidence that fits, and says here which and what it leaves open: a part of the scenarios, random walks with a seed that repeats
+them, or a proof of the design. Neither a proof nor a concept is a test of the application, so the runs that drive the code are named beside it.
+
 ## The window driver
 
 `src/BeagleTerm.Frontend/scripts/statewalk-driver.mjs` speaks the same protocol on node. Vite loads the window's modules
