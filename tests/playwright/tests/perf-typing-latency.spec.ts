@@ -8,9 +8,9 @@
  *   BEAGLE_E2E_PERF=1 tman e2e1 tests/perf-typing-latency.spec.ts
  *
  * Each letter counts from its key until it is in its place on the screen, drawn ahead of the echo or by it. `product` is the window's own
- * measure of the same (input-latency.ts). `blinks`: frames in which a letter was gone
- * again. `slow`: letters over 100 ms, each with the longest
- * time between two frames meanwhile; `gone`: what stood there when one was gone. `linkUsed`: the share of the link the busy terminals filled meanwhile. They end up in test-results/perf/typing-latency.jsonl. BEAGLE_PERF_LINKS="5:0,300:1" chooses links (round trip in ms : loss in %).
+ * measure of the same (input-latency.ts). `blinks`: frames in which a letter was gone again; `gone`: what stood there then. `slow`:
+ * letters over 100 ms, each with the longest time between two frames meanwhile. `linkUsed`: the share of the link the busy terminals
+ * filled. They end up in test-results/perf/typing-latency.jsonl. BEAGLE_PERF_LINKS="5:0,300:1" chooses links (round trip in ms : loss in %).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -58,20 +58,7 @@ async function typedIn(page: Page): Promise<Locator> {
  * ahead. A letter counts only in its place, behind all those typed before it. Blanks are not looked for.
  */
 async function watchLetters(page: Page): Promise<void> {
-  await (await typedIn(page)).evaluate(async (el) => {
-    const { typingQueues } = (await import('/src/lib/stores/typing-queues.svelte.ts' as string));
-    /** What was typed into this terminal and what its session server said of it, the newest last. */
-    const said: string[] = [];
-    let processId = '';
-    for (const what of ['type', 'answered', 'shown'] as const) {
-      const was = typingQueues[what];
-      typingQueues[what] = function (this: unknown, id: string, ...rest: unknown[]) {
-        if (what === 'type') processId = id;
-        if (id === processId) said.push(`${Math.round(performance.now())} ${what} ${JSON.stringify(rest)}`);
-        said.splice(0, said.length - 40);
-        return was.call(this, id, ...rest);
-      };
-    }
+  await (await typedIn(page)).evaluate((el) => {
     const terminal = (el as HTMLElement & { __beagleXterm: { cols: number; rows: number; buffer: { active: { baseY: number; cursorX: number; cursorY: number; getLine(i: number): { translateToString(trim: boolean): string } | undefined } } } }).__beagleXterm;
     const letters = { took: [] as number[], lost: 0, blinks: 0, slow: [] as object[], gone: [] as object[], next };
     let [lastFrame, blinking] = [performance.now(), false];
@@ -112,8 +99,7 @@ async function watchLetters(page: Page): Promise<void> {
       const gone = !!seen && !row.includes(seen);
       if (gone) letters.blinks++;
       if (gone && !blinking && letters.gone.length < 3) {
-        const from = typingQueues.aheadOf(processId)?.from.map((f: { at: { row: number; col: number }; text: string }) => `${f.at.row}:${f.at.col} ${f.text}`);
-        letters.gone.push({ seen, echoed, drawn: ahead?.textContent ?? null, cursor: `${buffer.cursorY}:${buffer.cursorX}`, from: from ?? null, now: Math.round(performance.now()), said: [...said] });
+        letters.gone.push({ seen, echoed, drawn: ahead?.textContent ?? null, cursor: `${buffer.cursorY}:${buffer.cursorX}`, size: `${terminal.rows}x${terminal.cols}` });
       }
       blinking = gone;
       waiting = waiting.filter((w) => {

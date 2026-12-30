@@ -58,6 +58,12 @@ describe('where typed letters are drawn', () => {
       expect(spot([{ at: shell(2, '$'), text: 'a' }], ['', '$ ab'], [1, 4])).toBeNull(); // the b is on its way out
     });
 
+    it('stays at the shell\'s cursor when the terminal gets lower, and not when it gets narrower', () => {
+      const from = [{ at: shell(4, '$ ab'), text: 'c' }];
+      expect(spot(from, ['', '$ ab'], [1, 4], [4, 10])).toEqual({ line: { row: 1, col: 4, text: 'c' }, all: true });
+      expect(spot(from, ['', '$ ab'], [1, 4], [5, 9])).toBeNull();
+    });
+
     it('ends at the edge, and finds the row the shell went on in', () => {
       expect(spot([{ at: shell(8, '$ 123456'), text: 'xyz' }], ['', '$ 123456'], [1, 8])).toEqual({ line: { row: 1, col: 8, text: 'xy' }, all: false });
       const wrapped = [{ at: at({ row: 2, col: 0, left: 0, before: '', box: false }), text: 'z' }, { at: shell(8, '$ 123456'), text: 'xyz' }];

@@ -52,10 +52,11 @@ export function aheadSpot(ahead: TypingAhead, screen: ScreenNow): { line: SpotLi
       const shown = screen.text(row, at.col, at.col + fits.length);
       while (there < fits.length && shown[there] === fits[there]) there++;
     } else {
-      // The shell writes at the terminal's own cursor. Whatever else moved it, these letters do not belong there.
+      // The shell writes at the terminal's own cursor. Whatever else moved it, these letters do not belong there. A terminal that
+      // got lower or higher meanwhile keeps its line, so the rows are not compared.
       row = screen.cursorRow;
       there = screen.cursorCol - at.col;
-      if (at.rows !== screen.rows || at.cols !== screen.cols || there < 0 || there > fits.length) continue;
+      if (at.cols !== screen.cols || there < 0 || there > fits.length) continue;
       if (screen.text(row, 0, at.col).trimEnd() !== at.before.trimEnd()) continue;
       if (screen.text(row, at.col, at.col + there) !== fits.slice(0, there)) continue;
     }
