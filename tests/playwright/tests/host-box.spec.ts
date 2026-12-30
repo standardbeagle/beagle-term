@@ -309,6 +309,7 @@ async function rpc(page: Page, method: string, payload: Record<string, unknown> 
 /**
  * Ends the SSH connection to the password fixture, so the next connect logs in afresh rather than
  * reusing the one an earlier test (or the first half of this one) left open.
+ * The backend holds it as the user's own disconnect: only opening the host from the page connects it again.
  */
 async function dropPasswordHostConnection(page: Page): Promise<void> {
   await page.evaluate(async () => {
@@ -401,9 +402,24 @@ test.describe('Remember this password (beagle-test-ssh-password)', () => {
       await second.close();
       for (const name of await rememberedPasswords(localPage)) await rpc(localPage, 'secret:delete', { name });
       await closeAllSessions();
-      // The open connection outlives its sessions: a later spec on this host would reuse it and never be asked.
-      await dropPasswordHostConnection(localPage);
       await waitForSession(localPage, '/?auto-session');
+    }
+
+    // Forgotten, it is asked for again. This also leaves the host as a later spec needs it: the connection outlives its
+    // sessions and would be reused without a question, and a disconnected host refuses every connect until the user
+    // opens it, which this does.
+    await dropPasswordHostConnection(localPage);
+    try {
+      await openPicker(localPage);
+      await hostBox(localPage).fill('testuser@127.0.0.1:2223');
+      await expect(resolved(localPage)).toContainText('Host beagle-test-ssh-password', { timeout: 5_000 });
+      await hostBox(localPage).press('Enter');
+      await expect(localPage.locator('.auth-card')).toBeVisible({ timeout: 60_000 });
+      await localPage.locator('.auth-card .cancel-btn').click();
+      await expect(localPage.locator('.auth-card')).toHaveCount(0);
+      await expect(target(localPage)).not.toHaveAttribute('data-status', 'connecting', { timeout: 30_000 });
+    } finally {
+      await removeConsoleMachines(localPage);
     }
   });
 });
