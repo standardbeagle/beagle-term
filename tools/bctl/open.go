@@ -54,17 +54,16 @@ func validOpenURL(raw string) error {
 }
 
 // The targets an open can name. openDefault leaves the choice to the window, which owns the user's
-// "Open web pages in" setting (browser.openPagesIn); the other two are an explicit request that the
-// setting never overrides. The daemon carries the target through unchanged and decides nothing.
+// "Open web pages in" setting (browser.openPagesIn); openPanel and "system" (--system) are an explicit
+// request that the setting never overrides. The daemon carries the target through unchanged and decides nothing.
 const (
 	openDefault = "default"
-	openSystem  = "system"
 	openPanel   = "panel"
 )
 
 // openOptions is one `open` invocation.
 type openOptions struct {
-	target  string // openDefault, openSystem or openPanel
+	target  string // openDefault, openPanel or "system" (--system)
 	address string
 	asJSON  bool // print the result as one JSON line (always, with --panel)
 	fresh   bool // --new: a panel of its own, even when one already shows the site

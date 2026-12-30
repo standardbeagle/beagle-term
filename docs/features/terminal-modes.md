@@ -80,6 +80,27 @@ program shows something else, the letter goes away.
 The rules are in [echo-prediction](../states/echo-prediction.md), the reasons and measurements in
 [typing-latency](../design/typing-latency.md).
 
+### Which shell and environment
+
+A terminal opened without a command runs the default shell of the host it is on
+(`ShellResolver.GetDefaultShell`):
+
+- **Linux and WSL:** `$SHELL` when that file exists, otherwise bash, zsh or sh.
+- **macOS:** zsh, otherwise bash or sh.
+- **Windows:** PowerShell 7, otherwise Windows PowerShell or Command Prompt.
+
+On Linux and macOS the session server also asks your shell, in the background, which variables
+and aliases it has after its profile and rc files have run (`UserShellEnvironment`). So tools that are on
+`PATH` only through `~/.bashrc` are found on an SSH or WSL host too. If the shell does not answer
+in 10 seconds, the session starts without them and gets them once it has.
+
+### When a folder is gone
+
+- A command sent with a folder that cannot be entered is not run. The error names the folder.
+- A terminal asked to start in a folder that is not there is refused.
+- When the folder a console session is in is deleted, bash command lines are refused until you leave it with a plain `cd`,
+  such as `cd ~`.
+
 ### Session commands
 
 These are the slash commands that exist for PTY sessions (`BUILTIN_SLASH_COMMANDS` in

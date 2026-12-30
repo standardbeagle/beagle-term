@@ -14,7 +14,7 @@ The migration is complete; there is no "blocked on LocalSessionBridge" work left
 ## Key files
 
 **GUI** — `PowerShell/SessionContextManager.cs` (routes by sessionId) ·
-`PowerShell/RemoteSessionContext.cs` (ISessionContext over the bridge) ·
+`PowerShell/BridgeSessionContext.cs` (ISessionContext over the bridge) ·
 `App/Handlers/TerminalExecutionHandler.cs` · `WorkspaceMessageHandler.cs` · `SmHandler.cs`
 
 **Server** — `SessionServer.cs` (RPC daemon, ~1250 lines) · `SessionManagerInstance.cs`
@@ -43,7 +43,7 @@ Create:   createSession {desktopId, correlationId} → TerminalExecutionHandler
           → SessionContextManager.RegisterLocalBridgeSession → bridge session.create
           → SessionManagerInstance (PowerShellHost + CWD + env)
           → sessionCreated {correlationId}
-Execute:  execute {command, sessionId} → RemoteSessionContext.ExecuteAsync
+Execute:  execute {command, sessionId} → BridgeSessionContext.ExecuteAsync
           → ps.execute → PsRpcHandler → SessionManagerInstance → PowerShellHost
           → streamed ps.output / ps.object / ps.error / ps.complete
 Detach:   GUI disconnect → session survives; reconnect rediscovers via session.list

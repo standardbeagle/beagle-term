@@ -2,7 +2,7 @@
 
 Date: 2026-10-18  
 Status: acceptance catalog proposed by the production review; implementation is not declared complete.  
-Related: [existing 66 session stories](session-user-stories.md). The production review that proposed this catalog (2026-10-18) is historical and was removed; `git log --diff-filter=D -- docs/production-readiness-review-2026-10-18.md` recovers it.
+The production review that proposed this catalog (2026-10-18) is historical and was removed; `git log --diff-filter=D -- docs/production-readiness-review-2026-10-18.md` recovers it.
 
 The product promise is a persistent workspace for local and remote work: the user knows where an action will happen, leaves work running, returns to the same work, and can act on the items that need attention. Shells, files, widgets, ports, and agents must form one coherent journey.
 
@@ -40,7 +40,7 @@ Apply these invariants throughout:
 
 ## Existing story coverage map
 
-This preserves all 66 existing stories by their original area and identifiers. “Anchors” identify useful existing coverage; acceptance also requires the cross-cutting stories below.
+This keeps the areas and identifiers of an earlier catalog of 66 session stories. That catalog described code that is gone and was removed; `git log --diff-filter=D -- docs/stories/session-user-stories.md` finds the commit. “Anchors” identify useful existing coverage; acceptance also requires the cross-cutting stories below.
 
 | Existing area | Existing IDs | Anchors and production completion work |
 | --- | --- | --- |
