@@ -38,9 +38,4 @@ internal sealed partial class BacklogService
     {
         lock (_gate) _completing.Remove(id);
     }
-
-    private BacklogItem WithOutcome(BacklogItem before, BacklogItem after, string landing) =>
-        landing == BacklogLanding.GivenUp ? after.Unsolved || !MaySayUnsolved(before) ? after : after with { Unsolved = true }
-        // It was solved after all.
-        : after.Unsolved && (after.Landing == landing || after.LandingSaid == landing) ? after with { Unsolved = false } : after;
 }

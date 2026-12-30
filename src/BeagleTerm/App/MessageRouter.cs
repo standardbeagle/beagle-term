@@ -425,6 +425,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             new SecretMessageHandler(_dispatcher.Sender, VaultBridgeAsync, _secretBroker, _secretConsent),
             new FleetMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window, Home = desktopBackend.FleetHomeAsync, Grants = _windowGrants },
             new HostResourcesMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
+            // The containers each connected host's session server stops when nobody uses them, and starts again (container.*).
+            new ContainerMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             // The project view: every connected host's own project summary (project.summary), merged by the page.
             new ProjectSummaryMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window },
             // The planning pages: projects, work, machines, accounts and the line of work of every connected host.

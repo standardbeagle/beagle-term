@@ -120,6 +120,7 @@ func init() {
 		{name: "events", run: cmdEvents},
 		{name: "shutdown", run: cmdShutdown},
 		{name: "procs", run: cmdProcs},
+		{name: "containers", aliases: []string{"container"}, run: cmdContainers},
 		{name: "addon", aliases: []string{"addons"}, run: cmdAddon},
 		{name: "service", aliases: []string{"services"}, run: cmdService},
 		{name: "tag", run: cmdTag},
@@ -304,6 +305,8 @@ Usage:
                                 operator's (bctl shutdown --help)
   bctl procs leftover [--reap [--pid N]...] | mode [off|report|auto]   Processes this host's terminals'
                                 agents left running after they ended, and their clean-up (bctl procs --help)
+  bctl containers list|start <name>|stop-idle|setting   Containers this host's session server stops when nobody
+                                uses them: why each stays, what was stopped, and starting one again (bctl containers --help)
   bctl addon list|add|remove|enable|disable|restart   Programs that start with this host's session server and
                                 keep running (a status-bar feed, a watcher): started once, restarted after a crash,
                                 stopped and reported after three crashes in ten minutes (bctl addon --help)

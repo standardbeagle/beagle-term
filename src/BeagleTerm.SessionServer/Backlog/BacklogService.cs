@@ -2175,7 +2175,7 @@ internal sealed partial class BacklogService : IDisposable
                 if (!_displaced && GoesOn(was, slot) && _store.Get(id) is { IsFreed: true } freed)
                 {
                     if (freed.LandingSaid is not null) _saidBefore[id] = freed;
-                    var holds = HoldAgain(freed);
+                    var holds = BacklogClosingWord.TakeBack(freed);
                     _store.Put(holds);
                     wentOn.Add(holds);
                 }

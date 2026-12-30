@@ -20,6 +20,7 @@
   import FleetHostCard from './FleetHostCard.svelte';
   import HostRows from '../hosts/HostRows.svelte';
   import HostDetails from '../hosts/HostDetails.svelte';
+  import ContainerStops from '../hosts/ContainerStops.svelte';
   import { machineViews } from '../hosts/host-rows';
   import { hostResourcesStore } from '$lib/stores/host-resources.svelte';
   import { hostViews } from './fleet-host-view';
@@ -265,6 +266,8 @@
 
         <FleetStats />
       {/if}
+
+      <ContainerStops {now} onNotice={(t) => (notice = t)} />
 
       <section aria-labelledby="fleet-leases">
         <h3 id="fleet-leases" class="section-label">Leases</h3>

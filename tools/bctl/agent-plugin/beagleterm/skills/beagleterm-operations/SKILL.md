@@ -337,6 +337,14 @@ live work, never yours to clean up. The user is asked once per job, as one entry
 `bctl procs leftover --reap` (MCP: `leftover_reap`) ends the clear ones now. Anything you want to outlive you
 belongs in `bctl op start` or a tman run, which own their processes.
 
+## Containers: started when you need them, stopped when nobody does
+
+The session server may stop a container that nobody has used for a while (never remove it). Before you use one that is down, ask for it:
+`bctl containers start <name>` (MCP: `container_start`) returns when its health check passes. A long run that needs one only now and then says so
+with the label `container=<name>` on its tman run; that keeps it up, and starts it. When you make a container for a project, label it
+`beagleterm.owner=<project>`, and `beagleterm.used-by=<repo>` when the repository's runs use it: without either nobody knows whom it is for.
+`bctl containers` (MCP: `container_list`) says why each one stays up.
+
 ## Add-ons: something that starts with the session server
 
 A program that should run whenever this host's session server runs - a status-bar feed (`bctl status set` in a loop),
