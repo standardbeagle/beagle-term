@@ -37,6 +37,7 @@
   const note = $derived(rowNote(row, now, manyHosts, plans));
   const when = $derived(rowWhen(row, now));
   const busy = $derived(workActs.isBusy(row.key));
+  const opening = $derived(workActs.isOpening(row.key));
   const may = $derived({ start: planAccess.mayMove, manage: planAccess.mayManage });
   const asked = $derived(planning?.asks ? (plan?.questions ?? []) : []);
   const canPlan = $derived(may.start && (part === 'entered' || (part === 'ready' && !planning?.startAsked)) && !item.unassignedHost && !!planning && !planning.now && !planning.asked && plans?.writer !== false && (planning.why?.code !== 'question' || !!planning.problem));
@@ -108,7 +109,7 @@
 
     <div class="acts">
       {#if may.start && part === 'ready' && planning && !planning.startAsked}<button type="button" class="plan-btn primary" disabled={busy} onclick={() => workActs.start(row)}>Start now</button>{/if}
-      {#if hasTerminal(item)}<button type="button" class="plan-btn" onclick={() => workActs.terminal(row)}>Terminal</button>{/if}
+      {#if hasTerminal(item)}<button type="button" class="plan-btn" data-testid="work-detail-terminal" disabled={opening} onclick={() => workActs.terminal(row)}>{opening ? 'Opening…' : 'Terminal'}</button>{/if}
       {#if canPlan}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.plan(row)}>{plan ? 'Plan again' : 'Plan now'}</button>{/if}
       {#if may.start && planning && part === 'ready'}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, true)}>Back to entered</button>{/if}
       {#if may.start && (planning ? planning.why?.code === 'held' : part === 'entered' && item.waitingFor === 'held')}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, false)}>Let it go on</button>{/if}
