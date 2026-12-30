@@ -166,4 +166,44 @@ public sealed class TypedEchoWatchTests
         Assert.False(watch.Pending);
         watch.End();
     }
+
+    /// <summary>A shell at its prompt that has read all there is.</summary>
+    private sealed class Shell : ITypedTerminal
+    {
+        public TypingField? Field() => new("$ jum", 0, 5, 0, 80, 24, "$ jum", Box: false, Inside: false);
+        public int? Unread() => 0;
+        public bool EchoesItself() => false;
+        public string Shows() => "shown";
+        public string? Place(string? typist = null) => "100.runs";
+        public Task TellAsync(string notification) => Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// The link takes nothing for a moment, so the read loop is held up with what the shell drew before, and the echo of the last key
+    /// is unread. That is no shell that hides what is typed.
+    /// </summary>
+    [Fact]
+    public async Task AnEchoNobodyCouldRead_IsNotMissing()
+    {
+        var clock = new FakeTimeProvider();
+        var watch = new TypedEchoWatch("held-up", new Shell(), clock);
+        watch.Listens(true);
+        watch.Typed(Name(1), "p"u8);
+        watch.Settled(Name(1));
+        watch.Listens(false);
+        await watch.LookAsync(drew: true);
+
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await watch.LookAsync(drew: false);
+        Assert.True(watch.Pending);
+        Assert.False(watch.LineHides);
+
+        watch.Listens(true);
+        await watch.LookAsync(drew: false);
+        Assert.False(watch.LineHides);
+        clock.Advance(TypedEcho.SettlePrompt);
+        await watch.LookAsync(drew: false);
+        Assert.True(watch.LineHides);
+        watch.End();
+    }
 }

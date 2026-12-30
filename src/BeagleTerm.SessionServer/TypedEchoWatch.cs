@@ -59,6 +59,30 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
     private volatile bool _open;
     /// <summary>Something without a number was typed that does more than write, and the program has not answered it.</summary>
     private volatile bool _anotherActs;
+    /// <summary>For how long nobody has read what the program draws, and since when that is so now.</summary>
+    private TimeSpan _deaf;
+    private DateTime? _deafSince;
+
+    /// <summary>
+    /// The time in which the program could be heard. A key is given up when no echo came for a while, and behind a link that takes nothing
+    /// the read loop waits with its last output, so an echo may be there and unread.
+    /// </summary>
+    private DateTime HeardUntil()
+    {
+        var now = clock.GetUtcNow().UtcDateTime;
+        lock (_echo) return now - _deaf - (_deafSince is { } since ? now - since : TimeSpan.Zero);
+    }
+
+    /// <summary>Read loop: it waits for output, or it has some and is busy with it.</summary>
+    public void Listens(bool listens)
+    {
+        var now = clock.GetUtcNow().UtcDateTime;
+        lock (_echo)
+        {
+            if (listens && _deafSince is { } since) _deaf += now - since;
+            _deafSince = listens ? null : _deafSince ?? now;
+        }
+    }
 
     /// <summary>It does more than write a letter or take one back, and the terminal did not say it by itself.</summary>
     internal static bool Acts(ReadOnlySpan<byte> bytes) => bytes.IndexOfAnyInRange((byte)0, (byte)0x1f) >= 0 && !TypedEcho.IsReport(bytes);
@@ -96,7 +120,7 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
             _numbered++;
             _newest = name;
             _unreadBefore = unread;
-            _echo.Typed(name, bytes, before, clock.GetUtcNow().UtcDateTime);
+            _echo.Typed(name, bytes, before, HeardUntil());
             _pending = _followed = true;
         }
         Watch();
@@ -240,7 +264,7 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
                 if (unwritten) unread = 1;
                 _drew |= drew;
                 var before = _echo.Shown;
-                _echo.Look(field, unread, echoed, _drew, clock.GetUtcNow().UtcDateTime);
+                _echo.Look(field, unread, echoed, _drew, HeardUntil());
                 // Its write may be over all the same, and this the program's answer: the draw counts in the next look too, unless
                 // it was the answer to a key before.
                 _drew &= unwritten && _echo.Pending && _echo.Shown == before;

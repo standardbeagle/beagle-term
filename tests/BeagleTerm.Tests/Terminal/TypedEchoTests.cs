@@ -444,6 +444,33 @@ public sealed class TypedEchoTests
         Assert.False(echo.LineHides);
     }
 
+    /// <summary>
+    /// After a slow link's pause several keys come at once, and the shell has echoed more of them than were looked at. The place of the
+    /// next letter is behind the space, so the space is shown: a window would draw it a second time.
+    /// </summary>
+    [Fact]
+    public void ASpaceAShellLineShows_IsShown_WithTheLetterInFrontOfItAndAlone()
+    {
+        static TypingField Line(string row) => new(row.TrimEnd(), 0, row.Length, 0, 80, 24, row.TrimEnd(), Box: false, Inside: false)
+            { Blanks = row.Length - row.TrimEnd().Length };
+        var echo = new TypedEcho();
+        var now = DateTime.UnixEpoch;
+        foreach (var (key, i) in "k  b".Select((c, i) => (c, i))) echo.Typed(new TypedName("page", 1, i + 1, false), [(byte)key], Line("$ quic"), now);
+        echo.Look(Line("$ quick "), unread: 1, echoed: false, drew: true, now);
+        Assert.Equal(2, echo.Shown!.Value.Through);
+        echo.Look(Line("$ quick  "), unread: 1, echoed: false, drew: true, now);
+        Assert.Equal(3, echo.Shown!.Value.Through);
+        echo.Look(Line("$ quick  b"), unread: 0, echoed: false, drew: true, now);
+        Assert.False(echo.Pending);
+        Assert.False(echo.LineHides);
+
+        // A space and a Backspace that nobody has read look like the line as it is.
+        echo.Typed(new TypedName("page", 1, 5, false), " "u8, Line("$ quick  b"), now);
+        echo.Typed(new TypedName("page", 1, 6, false), "\x7f"u8, Line("$ quick  b"), now);
+        echo.Look(Line("$ quick  b"), unread: 2, echoed: false, drew: false, now);
+        Assert.Equal(4, echo.Shown!.Value.Through);
+    }
+
     /// <summary>The same with a sign in place of each letter.</summary>
     [Fact]
     public void AShellLineThatShowsSomethingElseForALetter_Hides()

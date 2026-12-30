@@ -3764,7 +3764,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     // so a flood backs up into the program rather than into its window (PtyOutputPump).
                     // Once the program has ended this wait is not timed against it: only the read is (ExitDrain).
                     await _pump.WaitForOutputWindowAsync(cancellationToken);
+                    _typedEcho?.Listens(true);
                     bytesRead = await _drain.ReadAsync(read, cancellationToken);
+                    _typedEcho?.Listens(false);
                 }
                 catch (OperationCanceledException) { break; }
                 // A dispose that lands on a parked read (UseAsyncIo) is the end of the stream, like EOF.
