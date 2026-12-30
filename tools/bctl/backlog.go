@@ -372,6 +372,10 @@ type backlogItem struct {
 	Activity    *string `json:"activity"`
 	// Slot is set while a running item's agent is not working: whether it still counts towards the running cap.
 	Slot *backlogSlot `json:"slot"`
+	// NotBegun is set while a running item's agent has done nothing yet: what its screen waits for, in the daemon's words.
+	NotBegun *struct {
+		Text string `json:"text"`
+	} `json:"notBegun"`
 	// Close is what becomes of the session of a finished item, in the daemon's words: what keeps it open, or that it closed itself.
 	Close *struct {
 		Step string `json:"step"`
@@ -524,6 +528,9 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 			if a := deref(it.Activity); a != "" && it.State == "running" {
 				state += "/" + a
 			}
+			if it.NotBegun != nil {
+				state = "not begun"
+			}
 			note := deref(it.WaitingText)
 			if note == "" {
 				note = deref(it.WaitingFor)
@@ -531,7 +538,9 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 			if it.State == "entered" {
 				note = it.Planning.note()
 			}
-			if it.Slot != nil && it.State == "running" {
+			if it.NotBegun != nil {
+				note = it.NotBegun.Text
+			} else if it.Slot != nil && it.State == "running" {
 				if it.Close != nil {
 					it.Slot.Text = &it.Close.Text
 				}
