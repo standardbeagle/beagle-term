@@ -83,6 +83,7 @@ internal sealed class LeftoverWatch : IDisposable
     private readonly TimeProvider _time;
     private readonly Func<IReadOnlySet<string>> _liveTerminals;
     private readonly Func<IReadOnlySet<int>> _liveTerminalPids;
+    private readonly Func<bool> _handedOver;
     private readonly string _instance;
     private readonly string? _settingsPath;
     private readonly Lock _gate = new();
@@ -101,11 +102,13 @@ internal sealed class LeftoverWatch : IDisposable
     private LeftoverMode _mode;
 
     public LeftoverWatch(ILeftoverHost host, Func<IReadOnlySet<string>> liveTerminals, Func<IReadOnlySet<int>> liveTerminalPids,
-        string? instance = null, string? settingsPath = null, TimeProvider? time = null, string? envMode = null)
+        string? instance = null, string? settingsPath = null, TimeProvider? time = null, string? envMode = null,
+        Func<bool>? handedOver = null)
     {
         _host = host;
         _liveTerminals = liveTerminals;
         _liveTerminalPids = liveTerminalPids;
+        _handedOver = handedOver ?? (static () => false);
         _instance = BeagleTermPaths.Normalize(instance ?? BeagleTermPaths.InstanceName);
         _settingsPath = settingsPath;
         _time = time ?? TimeProvider.System;
