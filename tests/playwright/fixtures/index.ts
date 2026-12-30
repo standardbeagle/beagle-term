@@ -1543,6 +1543,9 @@ export async function resetAppState(page: Page): Promise<void> {
   // A chat is a desktop process now: a docked one is off screen but still a tab, and would ride
   // into the next spec on this shared page. Middle-click is a row's Close: on a running chat it docks
   // it (the view closes, the agent keeps running), on a docked one it ends it after one question.
+  // The rows exist only while the desktop is unfolded, and a reload folds it: `claude-queue` ends with one, so
+  // its chat stayed, and `slash-commands` then found two.
+  if ((await page.locator(`${active}.ai-chat`).count()) > 0) await unfoldActiveDesktop(page);
   const agentTabs = page.locator('.children[data-active] [data-testid="process-row"][data-process-type="agent"]');
   const acceptEnd = (d: { accept: () => Promise<void> }) => { void d.accept().catch(() => {}); };
   page.on("dialog", acceptEnd);
