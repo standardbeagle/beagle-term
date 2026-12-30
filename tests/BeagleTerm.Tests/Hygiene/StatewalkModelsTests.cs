@@ -6,7 +6,7 @@ namespace BeagleTerm.Tests.Hygiene;
 /// <summary>
 /// The state models under tests/Statewalk/models are found by looking in the folder, and so are their drivers. Nothing lists
 /// them, so branches that each add one merge; this fails when one is there and would not be run, checked or shown: a driven model without a driver (or a driver without a model), a model that declares no variant, a whole copy of a model, a
-/// folder of models that no tier names. That each variant breaks the rule it names is the models tier's to hold
+/// folder of models that no tier names. Which models may be without a driver is <see cref="TestwalkFileTests"/>' to hold. That each variant breaks the rule it names is the models tier's to hold
 /// (<c>statewalk check --variants</c>).
 /// </summary>
 public partial class StatewalkModelsTests
