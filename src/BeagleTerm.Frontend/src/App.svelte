@@ -138,6 +138,7 @@
   import { portForwardStore } from '$lib/stores/port-forward.svelte';
   import { transferStore } from '$lib/stores/transfer.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { openPageOnHost } from '$lib/stores/console-add';
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { ptyStore } from '$lib/stores/pty.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
@@ -830,19 +831,10 @@
 
           const kind = connectionKindFromString(scheme);
 
-          // A remote auto-session is a visible tab from the first frame: a "Connecting..." stub,
-          // made the foreground NOW, whose own session binds when the connect lands
-          // (createAndConnectProcess — what /ssh and /wsl do). It used to be added only AFTER
-          // the connect resolved, seconds later; until then the restored layout's foreground —
-          // any process on Desktop 1, local or another host — was the one in front, ready and
-          // typeable. A command typed in that window ran on that other session, and the late
-          // addProcess then took the foreground, hiding the block it had just produced.
-          // A failed connect removes the stub: the open did not happen, the toast says why.
+          // The host's own desktop, in front from the first frame as a "Connecting..." stub, so nothing typed
+          // meanwhile runs on the session the restored layout had in front.
           if (kind !== 'local') {
-            desktopStore.createAndConnectProcess(did, kind, autoSessionUri, '', {
-              removeOnFailure: true,
-              failureTitle: 'Could not open session'
-            });
+            openPageOnHost(did, kind, autoSessionUri);
             return;
           }
 

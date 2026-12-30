@@ -352,5 +352,6 @@ reader, and it cannot be renamed. It is listed first on its desktop.
   a host row's `New desktop on …` — still make that desktop.
 
 A page opened with a local `?auto-session` uses (and connects) the desktop's console when the desktop has one,
-leaving in front whatever was in front; only a desktop without a console gets a new shell. A remote `?auto-session=wsl://…` still opens a tab on that
-machine.
+leaving in front whatever was in front; only a desktop without a console gets a new shell. A remote `?auto-session=wsl://…` opens that
+machine's desktop: the open one whose console is on it, else the active one while it has no console, else a new one.
+A new one whose connect fails is removed again, and the toast says why.

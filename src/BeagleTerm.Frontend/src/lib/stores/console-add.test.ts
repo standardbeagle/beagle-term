@@ -28,11 +28,15 @@ vi.mock('../utils/first-install', () => ({
 const showToast = vi.hoisted(() => vi.fn());
 vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast } }));
 vi.mock('../utils/host-name', () => ({ hostLabelOf: (key: string) => (key === 'local' ? 'This PC' : key) }));
-const desk = vi.hoisted(() => ({ cli: null as unknown, input: '', failed: [] as unknown[][], fronted: [] as unknown[][], made: [] as unknown[][] }));
+const desk = vi.hoisted(() => ({ cli: null as unknown, input: '', failed: [] as unknown[][], fronted: [] as unknown[][], made: [] as unknown[][],
+  desktops: null as null | { id: string; processes: unknown[] }[], active: [] as string[], rebound: [] as string[], shut: [] as string[] }));
 vi.mock('./desktop.svelte', () => ({
   desktopStore: {
     get activeDesktop() { return { processes: [desk.cli] }; },
-    get desktops() { return [{ id: 'd', processes: [desk.cli] }]; },
+    get desktops() { return desk.desktops ?? [{ id: 'd', processes: [desk.cli] }]; },
+    setActiveDesktop: (id: string) => { desk.active.push(id); },
+    rebindProcess: async (id: string) => { desk.rebound.push(id); return 'sm'; },
+    shutdownDesktop: async (id: string) => { desk.shut.push(id); },
     inputOf: () => desk.input,
     setInputOf: (_id: string, value: string) => { desk.input = value; },
     addConnectFailed: (...args: unknown[]) => { desk.failed.push(args); },
@@ -43,7 +47,7 @@ vi.mock('./desktop.svelte', () => ({
   }
 }));
 
-import { addMachineTo, backToMachine, connectFailedActs, connectLineOf, editConnect, firstInstallNow, openInConsole, plainInsteadOf, sendHelperTo } from './console-add';
+import { addMachineTo, backToMachine, connectFailedActs, connectLineOf, editConnect, firstInstallNow, openInConsole, openPageOnHost, plainInsteadOf, sendHelperTo } from './console-add';
 import { consoleStore, type OtherMachine } from './console.svelte';
 import type { DesktopProcess } from '../types/desktop';
 import type { ConnectFailed } from '../types/terminal';
@@ -66,6 +70,7 @@ beforeEach(() => {
   desk.failed = [];
   desk.fronted = [];
   desk.made = [];
+  Object.assign(desk, { desktops: null, active: [], rebound: [], shut: [] });
   daemon = { hosts: [{ hostKey: 'local', number: 1 }], target: 'local' };
   onTarget = undefined;
   Object.assign(install, { sending: false, stage: 'bootstrap:upload', port: '', answers: [] });
@@ -256,5 +261,39 @@ describe('a shell asked for on a desktop that has its console', () => {
     vi.spyOn(consoleStore, 'isUnsupported').mockReturnValue(true);
     await openInConsole('d', cli, DEAD);
     expect(desk.made).toHaveLength(1);
+  });
+});
+
+describe('a page opened for a host', () => {
+  const HOST = 'workspace://me@box';
+  const onHost = { ...cli, id: 'there', sessionManagerId: undefined, source: { kind: 'ssh', uri: HOST } } as unknown as DesktopProcess;
+  const optsOf = () => desk.made[0][4] as { onFailed?: () => void };
+
+  it('makes a desktop on the host when the active one has its console, and never a machine of that console', () => {
+    openPageOnHost('d', 'ssh', HOST);
+    expect(desk.made).toEqual([['new', 'ssh', HOST, '', expect.objectContaining({ removeOnFailure: true })]]);
+    expect(tryRequest).not.toHaveBeenCalled();
+  });
+
+  it('uses the active desktop while it has no console, and keeps it when the connect fails', () => {
+    desk.desktops = [{ id: 'd', processes: [] }];
+    openPageOnHost('d', 'ssh', HOST);
+    expect(desk.made[0][0]).toBe('d');
+    expect(optsOf().onFailed).toBeUndefined();
+  });
+
+  it('finds the host\'s desktop again after a reload', () => {
+    desk.desktops = [{ id: 'd', processes: [cli] }, { id: 'h', processes: [onHost] }];
+    openPageOnHost('d', 'ssh', HOST);
+    expect(desk.made).toEqual([]);
+    expect([desk.active, desk.fronted, desk.rebound]).toEqual([['h'], [['h', 'there']], ['there']]);
+  });
+
+  it.each([['empty', [], ['new']], ['in use', [cli], []]])('a new desktop whose connect fails goes only while it is %s', async (_n, processes, shut) => {
+    openPageOnHost('d', 'ssh', HOST);
+    desk.desktops = [{ id: 'd', processes: [cli] }, { id: 'new', processes }];
+    optsOf().onFailed!();
+    await Promise.resolve();
+    expect(desk.shut).toEqual(shut);
   });
 });

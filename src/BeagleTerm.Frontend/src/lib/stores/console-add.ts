@@ -4,8 +4,8 @@
  * CLI, becomes its target, and connects in the background; its connecting / failed / cancelled states live on the
  * target button and the dialog's row, never on a tab.
  *
- * Programmatic paths that NAME a new desktop on a host (`?auto-session`, `bctl desktop new --host`, a host
- * row's "New desktop on …") keep making that desktop; they do not come here.
+ * A page opened for a host (`?auto-session`) gets that host's desktop: {@link openPageOnHost}. The other paths that
+ * name a new desktop on a host (`bctl desktop new --host`, a host row's "New desktop on …") make it themselves.
  */
 import { connectionStore, processConnectionKey, type HostSetup } from './connection.svelte';
 import { desktopStore } from './desktop.svelte';
@@ -13,6 +13,7 @@ import { notificationStore } from './notifications.svelte';
 import { cliOf, consoleStore, type ConsoleRefusal, type MachineConnectHooks, type OtherMachine } from './console.svelte';
 import type { ConsoleMachine } from '../utils/console-target';
 import type { DesktopProcess } from '../types/desktop';
+import type { ConnectionKind } from '../types/session-models';
 import type { ConnectFailed } from '../types/terminal';
 import { isFirstInstall, TEXT } from '../utils/first-install-text';
 import { plainInstead, sendHelper } from '../utils/first-install';
@@ -78,6 +79,36 @@ export async function openInConsole(desktopId: string, cli: DesktopProcess, othe
   if (consoleStore.isUnsupported(cli.id)) return elsewhere();
   notificationStore.showToast('Could not add the machine', `${other.label}: ${r.message}`, 'error',
     { demand: 'Decide', groupKey: 'connection:failed' });
+}
+
+/**
+ * The desktop of a page opened for the host at `uri`, brought to the front on that host: the open one whose console is
+ * already there (a reload of the page finds it again), else the active one while it has no console, else a new one.
+ * The host never becomes a machine of another computer's console here: the page is about the host. A new desktop whose
+ * connect fails goes again; the toast says why.
+ */
+export function openPageOnHost(activeId: string, kind: ConnectionKind, uri: string): void {
+  const key = processConnectionKey({ source: { kind, uri } });
+  for (const d of desktopStore.desktops) {
+    const cli = cliOf(d);
+    if (!cli?.source?.uri || processConnectionKey({ source: cli.source }) !== key) continue;
+    desktopStore.setActiveDesktop(d.id);
+    desktopStore.foregroundProcess(d.id, cli.id);
+    if (!cli.sessionManagerId) void desktopStore.rebindProcess(cli.id);
+    return;
+  }
+  const taken = kind !== 'mosh' && cliOf(desktopStore.desktops.find((d) => d.id === activeId)) !== undefined;
+  const desktopId = taken ? desktopStore.createDesktop() : activeId;
+  desktopStore.createAndConnectProcess(desktopId, kind, uri, '', {
+    removeOnFailure: true,
+    failureTitle: 'Could not open session',
+    ...(taken ? {
+      // After the failed stub is gone, and only while nothing else was opened there meanwhile.
+      onFailed: () => queueMicrotask(() => {
+        if (desktopStore.desktops.find((d) => d.id === desktopId)?.processes.length === 0) void desktopStore.shutdownDesktop(desktopId);
+      })
+    } : {})
+  });
 }
 
 const cliById = (cliId: string): DesktopProcess | undefined =>
