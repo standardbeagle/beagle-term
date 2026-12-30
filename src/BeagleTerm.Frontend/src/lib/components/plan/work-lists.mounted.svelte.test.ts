@@ -1258,7 +1258,7 @@ describe('the trackers a project imports from', () => {
 
   const TRACKER = { kind: 'worktrack', settings: [{ name: 'workspace', required: true, help: 'its workspace' }] };
 
-  it('imports with a model of its own, other agents for a tag, and agy without questions only when that is ticked', async () => {
+  it('imports with a model of its own, other agents for a tag, and agy asking only before risky commands when that is ticked', async () => {
     await seed([]);
     backlogStore.stateChanged({ sessionManagerId: 'sm1', agents: AGENTS });
     await answer('backlog:listSources', { sources: [], kinds: [TRACKER] });
@@ -1276,14 +1276,14 @@ describe('the trackers a project imports from', () => {
     await type(one('source-rule')!.querySelector('input')!, ' neon ');
     await choose(one<HTMLSelectElement>('rule-model')!, 'gemini-4-neon-high');
     expect(one<HTMLInputElement>('source-skip')!.checked).toBe(true);
-    expect(words(one('work-source-form'))).toContain('any command as you, also outside its worktree');
+    expect(words(one('work-source-form'))).toContain('What a script does is not checked');
     await submit();
     const start = { agent: 'claude', model: 'opus', effort: null, rules: [{ tag: 'neon', agent: 'agy', model: 'gemini-4-neon-high', effort: null }], skipPermissions: true };
     expect(sent('backlog:addSource').at(-1)).toMatchObject(start);
     const source = { id: 'src_2', kind: 'worktrack', project: APP, projectName: 'app', settings: { workspace: 'beta' }, ...start };
     await answer('backlog:addSource', { source });
     expect(words(one('work-source'))).toContain('New ones run with Claude, opus');
-    expect(words(one('work-source-rules'))).toBe('Tagged neon: Antigravity, gemini-4-neon-high. Antigravity runs without permission questions, in a worktree of its own');
+    expect(words(one('work-source-rules'))).toBe('Tagged neon: Antigravity, gemini-4-neon-high. Antigravity asks only before risky commands, in a worktree of its own');
 
     // Changed later, with what it has filled in.
     await click(one('work-source-change'));

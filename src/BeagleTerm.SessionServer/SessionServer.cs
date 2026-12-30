@@ -1738,6 +1738,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             CloseTerminal = _processHandler.CloseFinishedAsync,
             ProjectRoot = key => Projects.ProjectRegistry.MainCheckoutOf(_projectHandler.Registry.Get(key)),
             Worktrees = new Backlog.GitBacklogWorktrees(),
+            CanKeepAgyRules = folder => Backlog.AgyAutoRules.CanBeKept(folder, _processHandler.AgySettingsFile, OperatingSystem.IsWindows()),
             AgentFolders = () => _processHandler.AgentFolders().Concat(_acpHandler.AgentFolders()),
             HasSession = () => _processHandler.CanStartBacklogItem,
             ServerEnds = () => IsEnding,
@@ -2693,6 +2694,12 @@ public sealed partial class SessionServer : IAsyncDisposable
                     cancellations.Cancel(request);
                     continue;
                 }
+                // The same: it says when the next output may be written.
+                if (request.Method == OutputTurns.ReceivedMethod)
+                {
+                    client.HeardReceived(request);
+                    continue;
+                }
 
                 // NOT awaited: this loop is the only reader of the connection, so awaiting a
                 // handler here made every slow request block the ones behind it — an agent turn
@@ -3183,6 +3190,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         client.TakeOutputCodec(request);
+        await client.OfferTurnsAsync(request);
         if (request.IsNotification)
             return;
 
@@ -3636,6 +3644,7 @@ internal sealed class ServerClient : IAsyncDisposable
     internal void MarkReadLoopEnded()
     {
         Interlocked.Exchange(ref _readLoopEnded, 1);
+        _turns?.End(); // it will not say any more what it received, and its terminals must be free for the next window
         _readLoopOver.TrySetResult();
     }
 
@@ -4001,7 +4010,52 @@ internal sealed class ServerClient : IAsyncDisposable
     /// written in the order they were made. The caller keeps <paramref name="output"/> until the task completes; as with
     /// <see cref="WriteUtf8Async"/>, <see cref="IsFaulted"/> says afterwards whether it was sent.
     /// </summary>
-    internal async Task WriteOutputAsync(OutputNotificationFrame frame, ReadOnlyMemory<byte> output, long? number)
+    /// <param name="stop">Cancelled when the terminal's reader is to end: its output then waits for no turn (<see cref="OutputTurns"/>).</param>
+    internal async Task WriteOutputAsync(OutputNotificationFrame frame, ReadOnlyMemory<byte> output, long? number, CancellationToken stop = default)
+    {
+        if (_turns is not { } turns)
+        {
+            await WriteOutputNowAsync(frame, output, number);
+            return;
+        }
+        var inTurn = await turns.TakeAsync(frame.Id, output.Length, stop);
+        try { await WriteOutputNowAsync(frame, output, number); }
+        finally { if (inTurn) turns.Written(); }
+    }
+
+    private volatile OutputTurns? _turns;
+    internal OutputTurns? Turns => _turns;
+
+    /// <summary>A window that offers to say what it receives is told to, once, and its terminals take turns from then on.</summary>
+    internal async Task OfferTurnsAsync(JsonRpcRequest request)
+    {
+        if (request.GetParam(OutputTurns.Param) is not { ValueKind: System.Text.Json.JsonValueKind.True }
+            || Interlocked.Exchange(ref _turnsOffered, 1) == 1) return;
+        var turns = new OutputTurns(Time);
+        // Under the write lock, so that both sides count from the same line on.
+        await WriteCoreAsync(null, null, default, () => CountReceivedLine, 0, CancellationToken.None, written: () =>
+        {
+            turns.Start();
+            _turns = turns;
+        });
+        if (IsFaulted || Volatile.Read(ref _readLoopEnded) == 1) turns.End();
+    }
+
+    private int _turnsOffered;
+
+    private static readonly ReadOnlyMemory<byte> CountReceivedLine =
+        Encoding.UTF8.GetBytes(JsonRpcProtocol.SerializeNotification(OutputTurns.CountMethod, new { }) + "\n");
+
+    internal void HeardReceived(JsonRpcRequest request)
+    {
+        if (request.GetParam("bytes") is { ValueKind: System.Text.Json.JsonValueKind.Number } said && said.TryGetInt64(out var bytes))
+            _turns?.Received(bytes);
+    }
+
+    /// <summary>The user typed in a terminal: its output goes first from here on.</summary>
+    internal void TypedIn(string terminal) => _turns?.TypedIn(terminal);
+
+    private async Task WriteOutputNowAsync(OutputNotificationFrame frame, ReadOnlyMemory<byte> output, long? number)
     {
         if (_wantsCompressedOutput && output.Length <= CompressedOutput.MaxOutputBytes && Settings.ServerSettings.Current.CompressOutput)
         {
@@ -4022,7 +4076,7 @@ internal sealed class ServerClient : IAsyncDisposable
     /// good until the next ones are) is the frame.
     /// </summary>
     private async Task WriteCoreAsync(Func<string>? serialize, string? line, ReadOnlyMemory<byte> utf8, Func<ReadOnlyMemory<byte>>? encode,
-        long retainedBytes, CancellationToken cancellationToken)
+        long retainedBytes, CancellationToken cancellationToken, Action? written = null)
     {
         if (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _faulted) == 1) return;
 
@@ -4081,7 +4135,11 @@ internal sealed class ServerClient : IAsyncDisposable
                 // Past the StreamWriter, so whatever it holds must reach the stream first. The
                 // production writer auto-flushes every line, so this is only a test writer's case.
                 if (!_writer.AutoFlush) await _writer.FlushAsync(timeout);
-                await _rawOut.WriteAsync(encode?.Invoke() ?? utf8, timeout);
+                var bytesOut = encode?.Invoke() ?? utf8;
+                // Before the write: the window may say it has the line before the write returns.
+                _turns?.Sending(bytesOut.Length);
+                await _rawOut.WriteAsync(bytesOut, timeout);
+                written?.Invoke();
             }
             else
             {
@@ -4093,6 +4151,7 @@ internal sealed class ServerClient : IAsyncDisposable
                     ServerLog.Log($"Client {Id}: a {line.Length}-char notification is over the {MaxSendChars}-char frame limit; not sent");
                     return;
                 }
+                _turns?.Sending(Encoding.UTF8.GetByteCount(line) + 1);
                 await _writer.WriteLineAsync(line.AsMemory(), timeout);
             }
         }
@@ -4183,6 +4242,7 @@ internal sealed class ServerClient : IAsyncDisposable
     private void MarkFaulted(string why)
     {
         if (Interlocked.Exchange(ref _faulted, 1) == 1) return;
+        _turns?.End();
         ServerLog.Log($"client {Id[..8]}: {why}; its connection is closed");
 
         if (_socket is not null)
@@ -4207,6 +4267,7 @@ internal sealed class ServerClient : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        _turns?.End();
 
         try { _reader.Dispose(); } catch { }
         try { _writer.Dispose(); } catch { }

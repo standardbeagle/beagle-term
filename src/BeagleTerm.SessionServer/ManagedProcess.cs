@@ -2634,6 +2634,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     public void StartReading()
     {
         _readCts = new CancellationTokenSource();
+        _pump.ReaderStops = _readCts.Token;
         // Indexed, with its pane and its owner: what its program asked meanwhile is answered now.
         ProcessTokens.Started(Model.Id);
         SettleEarlierExit();
@@ -4012,6 +4013,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (Volatile.Read(ref _disposed) == 1) return;
         var old = _readCts;
         _readCts = new CancellationTokenSource();
+        _pump.ReaderStops = _readCts.Token;
         old?.Dispose();
         SettleEarlierExit();
         _readTask = ReadOutputAsync(_readCts.Token);

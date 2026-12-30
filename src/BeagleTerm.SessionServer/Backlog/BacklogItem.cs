@@ -79,7 +79,7 @@ internal sealed record BacklogItem
     /// started with the questions when none can be made (<see cref="PermissionsSkipped"/>).
     /// </summary>
     public bool AsksPermissions { get; init; }
-    /// <summary>Of its last start: whether the agent was started without permission questions. Null when it is to ask, or is another agent, or has not started.</summary>
+    /// <summary>Of its last start: whether the agent was started with <see cref="AgyAutoRules"/>, to ask only before what is risky. Null when it is to ask, or is another agent, or has not started.</summary>
     public bool? PermissionsSkipped { get; init; }
     public required string Prompt { get; init; }
     public required string Title { get; init; }
