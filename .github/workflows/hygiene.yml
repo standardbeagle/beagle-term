@@ -6,6 +6,8 @@ name: Hygiene
 # for jobs in the other). A pull request's run is of its merge with main, so most of that shows here before it is in a batch; in a
 # batch (merge-batch.yml) this runs beside the slow jobs, and a failure ends them all at once.
 #
+# It also looks for code nobody uses: exports, messages and settings without a counterpart (tools/lint/check-unused.mjs).
+#
 # GitHub's machines: text scans and one build, nothing of ours.
 on:
   # A draft runs the lints only; this starts when it is marked ready.
@@ -36,6 +38,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/private-temp
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: ${{ !startsWith(github.ref, 'refs/heads/merge-batch/') && 'pnpm' || '' }}
+          cache-dependency-path: src/BeagleTerm.Frontend/pnpm-lock.yaml
+      # Before the build: seconds, and it says what to do. `tman gate` runs the same check.
+      - name: Look for code nobody uses
+        timeout-minutes: 5
+        run: |
+          pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile --ignore-scripts
+          node tools/lint/check-unused.mjs
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
