@@ -6,7 +6,7 @@ namespace BeagleTerm.Tests.Sessions;
 
 /// <summary>
 /// A terminal handed over in a live upgrade is guarded as the user's until the window that held it is back
-/// (tests/Statewalk/models/checked/hold-through-upgrade.kdl).
+/// (tests/Statewalk/models/hold-through-upgrade.kdl).
 /// </summary>
 public class PtyOutputPumpKeptForWindowTests
 {

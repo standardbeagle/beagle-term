@@ -9,9 +9,11 @@
 //
 // Safety: `the-users-terminal-is-not-touched`: nothing an agent does reaches it unasked while the window is there or on its way
 // back. Without the protection (variant `unprotected`) statewalk check finds: handOver, actMeanwhile.
-// Checked only: PtyOutputPumpKeptForWindowTests forces the steps, LiveUpgradeRequestTests acts after a real hand-over. Not in the
-// model: a terminal of the agent's own pane session, which it may act on throughout, the user's Allow, and a client that is neither a
-// window nor sends a token, which may attach: the window's connection attaches before it has said what it is.
+// Driven over real session servers in one process, with a real hand-over (HoldThroughUpgradeDriver): typing, attaching and ending. A
+// stop of its session is SmStopTests'. What an agent asks is one request, and whose the terminal is decides its end, so no step is
+// probed where another is due. Not in the model: a terminal of the agent's own pane session, which it may act on throughout, the user's
+// Allow, and a client that is neither a window nor sends a token, which may attach: the window's connection attaches before it has said
+// what it is.
 model "hold-through-upgrade"
 fixture "a-window-holds-a-terminal"
 
@@ -26,19 +28,19 @@ machine "Terminal" {
     state "Free" terminal=#true observe="held by nobody: the window did not come back"
     instance "t"
 
-    action "handOver" description="the new daemon adopts it" {
+    action "handOver" environment=#true description="the new daemon adopts it" {
         move from="Held" to="Kept"
         roles "daemon"
     }
-    action "attach" description="process.attach on the window's new connection" {
+    action "attach" environment=#true description="process.attach on the window's new connection" {
         move from="Kept" to="Attached"
         roles "window"
     }
-    action "attachLate" {
+    action "attachLate" environment=#true {
         move from="Free" to="Attached"
         roles "window"
     }
-    action "giveUp" description="WindowReturnLimit has passed" {
+    action "giveUp" environment=#true description="WindowReturnLimit has passed" {
         move from="Kept" to="Free"
         roles "daemon"
     }
@@ -51,12 +53,17 @@ machine "Act" {
     state "DoneToAFreeOne" terminal=#true observe="typed into, or ended, when nobody holds it"
     instance "a"
 
-    action "act" description="process.input, process.kill, a process.attach with the agent's token, or a stop of its session, from an agent" {
+    action "act" environment=#true description="process.input, process.kill, a process.attach with the agent's token, or a stop of its session, from an agent" {
         move from="Unsent" to="Refused"
         roles "agent"
-        requires "not (t is Free)" bound=#true
+        requires "t in (Held, Attached)" bound=#true
     }
-    action "actOnFree" {
+    action "actMeanwhile" environment=#true description="the same while nobody is attached to the new daemon yet" {
+        move from="Unsent" to="Refused"
+        roles "agent"
+        requires "t is Kept" bound=#true
+    }
+    action "actOnFree" environment=#true {
         move from="Unsent" to="DoneToAFreeOne"
         roles "agent"
         requires "t is Free" bound=#true
@@ -66,12 +73,5 @@ machine "Act" {
 invariant "the-users-terminal-is-not-touched" "count(Act, DoneToTheUsers) == 0"
 
 variant "unprotected" expect="the-users-terminal-is-not-touched" description="the new daemon does not know who held the terminal" {
-    change "Act.act" "requires" from="not (t is Free)" to="t in (Held, Attached)"
-    add "Act" {
-        action "actMeanwhile" description="the same while nobody is attached to the new daemon yet" {
-            move from="Unsent" to="DoneToTheUsers"
-            roles "agent"
-            requires "t is Kept" bound=#true
-        }
-    }
+    change "Act.actMeanwhile" "move" from="Unsent" to="DoneToTheUsers"
 }
