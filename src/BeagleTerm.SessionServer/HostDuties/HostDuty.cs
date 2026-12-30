@@ -10,7 +10,7 @@ internal enum HostDutyMode { Off, Report, Auto }
 /// <summary>
 /// The lifecycle of a host duty: work the session server does by itself, again and again, for the host it runs on
 /// (<see cref="Leftovers.LeftoverWatch"/> is one). It owns the mode with its environment pin, the settings file, and the
-/// periodic pass, which never overlaps another one and is not made by a server that handed its terminals over. What the
+/// periodic pass, which never overlaps another one and is not made by a server whose terminals are in motion (<see cref="Settled"/>). What the
 /// duty looks for, what it does and what it says stay with the duty.
 /// </summary>
 internal sealed class HostDuty : IDisposable
@@ -18,7 +18,7 @@ internal sealed class HostDuty : IDisposable
     private readonly string _name;
     private readonly string? _settingsPath;
     private readonly TimeProvider _time;
-    private readonly Func<bool> _handedOver;
+    private readonly Func<bool> _settled;
     private readonly Lock _gate = new();
     private readonly SemaphoreSlim _alone = new(1, 1);
     private HostDutyMode _mode;
@@ -29,12 +29,12 @@ internal sealed class HostDuty : IDisposable
     /// <param name="envMode">What the environment says the mode is; a valid one pins it.</param>
     /// <param name="settingsPath">Where the mode and the duty's own settings are kept; null keeps them in memory only.</param>
     public HostDuty(string name, HostDutyMode defaultMode, string? envMode = null, string? settingsPath = null,
-        TimeProvider? time = null, Func<bool>? handedOver = null)
+        TimeProvider? time = null, Func<bool>? settled = null)
     {
         _name = name;
         _settingsPath = settingsPath;
         _time = time ?? TimeProvider.System;
-        _handedOver = handedOver ?? (static () => false);
+        _settled = settled ?? (static () => true);
         Saved = ReadSaved(settingsPath);
         _savedMode = Saved.TryGetProperty("mode", out var saved) && saved.ValueKind == JsonValueKind.String ? ParseMode(saved.GetString()) : null;
         var pinned = ParseMode(envMode);
@@ -57,10 +57,10 @@ internal sealed class HostDuty : IDisposable
     public bool Started { get { lock (_gate) return _loop is not null; } }
 
     /// <summary>
-    /// A live upgrade gave this server's terminals to the next one. This one knows none any more, so a duty that judges by
-    /// them asks this again AFTER it read them.
+    /// This server knows which terminals of its host run: it has taken over all it was to take over, and hands none on. While it
+    /// does not, "not one of mine" proves nothing, so a duty that judges by the terminals asks this again AFTER it read them.
     /// </summary>
-    public bool HandedOver => _handedOver();
+    public bool Settled => _settled();
 
     internal static HostDutyMode? ParseMode(string? value) => value?.Trim().ToLowerInvariant() switch
     {
@@ -133,7 +133,7 @@ internal sealed class HostDuty : IDisposable
                 try
                 {
                     if (!await timer.WaitForNextTickAsync(token).ConfigureAwait(false)) return;
-                    if (Mode != HostDutyMode.Off && !HandedOver) await pass(token).ConfigureAwait(false);
+                    if (Mode != HostDutyMode.Off && Settled) await pass(token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { return; }
                 catch (Exception ex) { Log($"sweep failed: {ex.GetType().Name}: {ex.Message}"); }

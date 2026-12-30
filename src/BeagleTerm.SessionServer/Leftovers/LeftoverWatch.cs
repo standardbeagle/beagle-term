@@ -99,14 +99,14 @@ internal sealed class LeftoverWatch : IDisposable
 
     public LeftoverWatch(ILeftoverHost host, Func<IReadOnlySet<string>> liveTerminals, Func<IReadOnlySet<int>> liveTerminalPids,
         string? instance = null, string? settingsPath = null, TimeProvider? time = null, string? envMode = null,
-        Func<bool>? handedOver = null)
+        Func<bool>? settled = null)
     {
         _host = host;
         _liveTerminals = liveTerminals;
         _liveTerminalPids = liveTerminalPids;
         _instance = BeagleTermPaths.Normalize(instance ?? BeagleTermPaths.InstanceName);
         _time = time ?? TimeProvider.System;
-        _duty = new HostDuty("leftover", HostDutyMode.Auto, envMode, settingsPath, _time, handedOver) { AddSettings = AddKept };
+        _duty = new HostDuty("leftover", HostDutyMode.Auto, envMode, settingsPath, _time, settled) { AddSettings = AddKept };
         foreach (var k in ReadKept(_duty.Saved)) _kept.Add(k);
     }
 
@@ -228,7 +228,7 @@ internal sealed class LeftoverWatch : IDisposable
     /// </summary>
     public void KeepCurrent()
     {
-        if (_duty.HandedOver) return;
+        if (!_duty.Settled) return;
         var (found, _) = Evaluate();
         lock (_gate)
         {
@@ -333,7 +333,7 @@ internal sealed class LeftoverWatch : IDisposable
             _kept.RemoveWhere(Gone);
             _asked.RemoveWhere(Gone);
             // Asked after the terminals were read: a server that has handed them over knows none, so every session looks left over.
-            if (_duty.HandedOver) return ([], now);
+            if (!_duty.Settled) return ([], now);
             found.Sort((a, b) => a.Since.CompareTo(b.Since));
             return (found, now);
         }
@@ -388,7 +388,7 @@ internal sealed class LeftoverWatch : IDisposable
     /// </summary>
     private void ReportRest(IReadOnlyList<Found> rest, HostDutyMode mode)
     {
-        if (_duty.HandedOver) return; // the notice is the next server's now
+        if (!_duty.Settled) return; // the notice is the next server's now
         // In auto, a clear subtree still in its grace is about to be ended: not a question. In report mode, it is.
         var groups = rest.Where(f => mode == HostDutyMode.Report || !f.Clear)
             .GroupBy(f => f.RootKey)

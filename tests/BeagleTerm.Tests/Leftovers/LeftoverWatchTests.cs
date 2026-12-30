@@ -467,7 +467,7 @@ public class LeftoverWatchTests
         var store = new PostStore(null, time);
         var live = new HashSet<string> { "t1", "t2" };
         var handed = false;
-        var watch = new LeftoverWatch(host, () => live, () => new HashSet<int>(), instance: "default", time: time, handedOver: () => handed)
+        var watch = new LeftoverWatch(host, () => live, () => new HashSet<int>(), instance: "default", time: time, settled: () => !handed)
             { Notices = new HostNotices(store, time, "box") };
         host.Add(Shell(80, "t1"));
         host.Add(Server(90, "t2", agentPid: 50)); // a real leftover, asked about before the upgrade

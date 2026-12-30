@@ -1268,7 +1268,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 () => _processHandler.LiveProcesses().Select(p => p.Id).ToHashSet(StringComparer.Ordinal),
                 () => _processHandler.LiveProcesses().Select(p => p.Model.Pid).OfType<int>().ToHashSet(),
                 settingsPath: BeagleTermPaths.LeftoverSettingsPath, envMode: Environment.GetEnvironmentVariable(Leftovers.LeftoverWatch.EnvVar),
-                handedOver: () => HandedOver)
+                settled: () => !HandedOver)
             { Notices = _hostNotices }
             : null;
         _leftoverHandler = new Leftovers.LeftoverRpcHandler(_leftovers);
