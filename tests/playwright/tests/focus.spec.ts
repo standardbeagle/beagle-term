@@ -642,7 +642,8 @@ test.describe('c. nothing the user did not start takes the keyboard', () => {
     await textarea(page).click();
     const typed = 'typing-through-the-split';
     await Promise.all([page.keyboard.type(typed, { delay: 60 }), ctlAsync('term', 'split', terminal)]);
-    await expect(page.locator('.desktop-content:not(.hidden) [data-testid="pane-split"]')).toBeVisible({ timeout: 10_000 });
+    // The pane, not its terminal: one too narrow for it, without the focus, shows a glance of it.
+    await expect(page.locator(`.desktop-content:not(.hidden) [data-testid="layout-pane"][data-process-id="${terminal}"]`)).toBeVisible({ timeout: 10_000 });
     expect(await focusedWhere(page)).toMatch(new RegExp(`^input:${d1}$`));
     await expect.poll(() => textarea(page).inputValue()).toBe(typed);
     await ctlAsync('term', 'split', '--off');

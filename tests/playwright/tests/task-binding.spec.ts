@@ -331,10 +331,14 @@ test.describe('task binding across hosts', () => {
     await expectDiff(page, distro, 3);
 
     // End the console's shell on WSL, then add the machine again: another shell on the same host.
-    await page.evaluate(async ({ desktopId, id }) => {
+    const refused = await page.evaluate(async (id) => {
       const { desktopStore } = await import('/src/lib/stores/desktop.svelte.ts' as string);
-      desktopStore.killProcess(desktopId, id);
-    }, { desktopId, id: pids.wsl });
+      const { consoleStore } = await import('/src/lib/stores/console.svelte.ts' as string);
+      const cli = desktopStore.activeDesktop.processes.find((p: { cliRole?: string }) => p.cliRole === 'cli');
+      const machine = consoleStore.machinesOf(cli).find((m: { processId?: string }) => m.processId === id);
+      return consoleStore.closeMachine(cli, machine.hostKey) as Promise<unknown>;
+    }, pids.wsl);
+    expect(refused).toBeNull();
     await waitForLayoutPersisted(page, (ds) => !ds.find((x) => x.id === desktopId)?.processes.some((p) => p.id === pids.wsl), 30_000);
     await addMachine(page, `wsl://${distro}`, distro);
     const adopter = processIds(await ourDesktop(page, desktopId)).wsl;
