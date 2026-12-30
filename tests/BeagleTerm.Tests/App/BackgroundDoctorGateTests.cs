@@ -35,7 +35,7 @@ public sealed class BackgroundDoctorGateTests
     public async Task ATriggerRaisedByTheDoctorsOwnProbe_DoesNotStartAnotherRun()
     {
         var sender = new MessageSender(new NullTransport(), new JsonSerializerOptions());
-        var handler = new WorkspaceMessageHandler(sender, null!, null!,
+        var handler = new WorkspaceMessageHandler(sender, null!,
             new TransportResolver(new NullBridgeManager(), new NullBridgeManager()));
         var config = new WorkspaceTransportConfig { Hostname = "100.64.0.10", Username = "beagle" };
 

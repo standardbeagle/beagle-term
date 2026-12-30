@@ -4,7 +4,7 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.App.Handlers;
 
 /// <summary>
-/// The read-only <c>sm:*</c> relays: history, mark-cleared, the process list, completions,
+/// The read-only <c>sm:*</c> relays: history, clear and merge, the process list, completions,
 /// tree children and the active-manager list. Each is one RPC to the host that owns the session
 /// manager, its answer stamped with the manager and the request's ids. Split out of
 /// <see cref="SmHandler"/> so the relays are not interleaved with the connect and execution paths.
@@ -36,10 +36,6 @@ internal sealed class SmQueryRelay : IMessageHandler
         register("sm:get-history", HandleSmGetHistoryAsync);
         register("sm:clear-output", RelayClearOutputAsync);
         register("sm:merge-shell", RelayMergeShellAsync);
-        register("sm:mark-cleared", p => RelayMarkClearedAsync(p, "sm:mark-cleared", "sm.markCleared"));
-        // Single outputs: the same mark, naming executions instead of drawing a line.
-        register("sm:mark-executions-cleared",
-            p => RelayMarkClearedAsync(p, "sm:mark-executions-cleared", "sm.markExecutionsCleared", "executionIds"));
         register("sm:list-processes", HandleSmListProcessesAsync);
         register("sm:completions", HandleSmCompletionsAsync);
         register("sm:children", HandleSmChildrenAsync);
@@ -147,6 +143,9 @@ internal sealed class SmQueryRelay : IMessageHandler
         var ids = RequestIds.From(payload);
         var sessionManagerId = ResolveSessionManagerId(ids);
         var scope = MethodScope("sm:clear-output", ids, sessionManagerId);
+        // The page says only WHICH process asks (`ending`); what that names is read from the layout record by
+        // DesktopStopNames, and the daemon decides. Naming nothing is the safe side: the daemon refuses a clear
+        // that does not name the shell.
         var rpcParams = SessionParams(sessionManagerId);
         if (await _nameEnding(payload).ConfigureAwait(false) is { Count: > 0 } named) rpcParams["processIds"] = named;
         var one = payload.TryGetProperty("executionIds", out var executionIds) && executionIds.ValueKind == JsonValueKind.Array;
@@ -210,50 +209,6 @@ internal sealed class SmQueryRelay : IMessageHandler
             ["merged"] = result.TryGetProperty("merged", out var merged) && merged.ValueKind == JsonValueKind.True,
             ["busy"] = result.TryGetProperty("busy", out var busy) && busy.ValueKind == JsonValueKind.True,
             ["found"] = !result.TryGetProperty("found", out var found) || found.ValueKind != JsonValueKind.False,
-        });
-    }
-
-    /// <summary>
-    /// "Clear" that holds across a reload without deleting anything. The frontend's clear folds the
-    /// view, and <c>sm:get-history</c> rebuilds the view from the daemon's console timeline — so the
-    /// daemon is told where the user cleared (<c>sm.markCleared</c>), and its history reply names the
-    /// line (<c>clearedThroughSeq</c>). Answers <c>sm:mark-cleared:result { throughSeq }</c>. Every
-    /// entry stays on the host: a clear is a view act, never the end of a session.
-    /// </summary>
-    private async Task RelayMarkClearedAsync(JsonElement payload, string route, string method, string? forward = null)
-    {
-        var ids = RequestIds.From(payload);
-        var sessionManagerId = ResolveSessionManagerId(ids);
-        var scope = MethodScope(route, ids, sessionManagerId);
-
-        // The daemon marks a timeline only for a caller that names its shell (the stop rule's
-        // `processIds`). The page says only WHICH process asks (`ending`); what that names is read
-        // from the layout record by DesktopStopNames, and the daemon decides. Naming nothing is the
-        // safe side: the daemon refuses a mark that does not name the shell.
-        var rpcParams = SessionParams(sessionManagerId);
-        if (await _nameEnding(payload).ConfigureAwait(false) is { Count: > 0 } named) rpcParams["processIds"] = named;
-        if (forward is not null && payload.TryGetProperty(forward, out var forwarded)) rpcParams[forward] = forwarded.Clone();
-        var reply = await _pipeline.SendAsync(sessionManagerId, method, rpcParams, scope);
-        if (reply.Answered) return;
-        if (reply.IsRefused)
-        {
-            scope.Error(reply.Refusal!.Message ?? $"{method} failed");
-            return;
-        }
-        if (!reply.TryGetResult(out var result)
-            || !result.TryGetProperty("throughSeq", out var throughEl)
-            || throughEl.ValueKind != JsonValueKind.Number
-            || !throughEl.TryGetInt64(out var throughSeq))
-        {
-            // Not a silent success: without throughSeq the caller cannot know the line was drawn.
-            scope.Error(BridgeRefusals.NoResult(method));
-            return;
-        }
-
-        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
-        {
-            ["sessionManagerId"] = sessionManagerId,
-            ["throughSeq"] = throughSeq,
         });
     }
 

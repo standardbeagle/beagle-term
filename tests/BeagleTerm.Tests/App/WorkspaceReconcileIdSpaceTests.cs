@@ -38,7 +38,7 @@ public sealed class WorkspaceReconcileIdSpaceTests
         var registry = new SessionTransportRegistry();
         using var sessions = new SessionManager();
         using var contexts = new SessionContextManager(managers, managers);
-        using var handler = new WorkspaceMessageHandler(sender, null!, contexts,
+        using var handler = new WorkspaceMessageHandler(sender, contexts,
             new TransportResolver(managers, managers), registry: registry);
 
         var key = BridgeSessionContext.ComputeConnectionKey(Host);
@@ -82,7 +82,7 @@ public sealed class WorkspaceReconcileIdSpaceTests
         var registry = new SessionTransportRegistry();
         using var sessions = new SessionManager();
         using var contexts = new SessionContextManager(managers, managers);
-        using var handler = new WorkspaceMessageHandler(sender, null!, contexts,
+        using var handler = new WorkspaceMessageHandler(sender, contexts,
             new TransportResolver(managers, managers), registry: registry);
 
         var key = BridgeSessionContext.ComputeConnectionKey(Host);

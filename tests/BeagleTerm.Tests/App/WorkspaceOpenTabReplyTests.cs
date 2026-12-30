@@ -26,7 +26,7 @@ public sealed class WorkspaceOpenTabReplyTests
         var unused = new AnsweringBridgeManager();
         using var sessions = new SessionManager();
         using var contexts = new SessionContextManager(unused, wsl);
-        using var handler = new WorkspaceMessageHandler(sender, null!, contexts,
+        using var handler = new WorkspaceMessageHandler(sender, contexts,
             new TransportResolver(unused, wsl));
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((t, h) => routes[t] = h);

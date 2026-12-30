@@ -103,7 +103,7 @@ is refused with `too-many-runs` (a running run is never forgotten). A refusal is
 
 `action.resulted {daemonInstanceId, run}` goes to the window that started the run (for a run a
 terminal started: the window holding that terminal), when the command reports a result and when it
-ends. The GUI relays `action:list`, `action:run`, `action:remove`, `action:get` and forwards
+ends. The GUI relays `action:list`, `action:run`, `action:remove` and forwards
 `action.changed` / `action.resulted` as `action:changed` / `action:resulted`.
 
 ### Context

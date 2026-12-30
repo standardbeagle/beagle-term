@@ -53,7 +53,7 @@ public sealed class WslIsolationTests : IDisposable
         WorkspaceMessageHandler.ConnectionsListWslWait = TimeSpan.FromMilliseconds(100);
         var transport = new CreateSessionDispatchTests.RecordingTransport();
         var sender = new MessageSender(transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-        var handler = new WorkspaceMessageHandler(sender, null!, null!,
+        var handler = new WorkspaceMessageHandler(sender, null!,
             new TransportResolver(new RefusingBridgeManager(), new RefusingBridgeManager()));
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((type, h) => routes[type] = h);

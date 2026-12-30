@@ -21,7 +21,6 @@ internal sealed class SecretMessageHandler : IMessageHandler
     private static readonly Dictionary<string, (string Method, bool Mutates)> Routes = new()
     {
         ["secret:list"] = ("secret.list", false),
-        ["secret:status"] = ("secret.status", false),
         ["secret:put"] = ("secret.put", true),
         ["secret:update"] = ("secret.update", true),
         ["secret:delete"] = ("secret.delete", true),

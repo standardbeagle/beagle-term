@@ -136,13 +136,7 @@ internal sealed class PtyMessageHandler : IMessageHandler
 
         _sessionContextManager.UnregisterSession(sessionId);
 
-        var closed = _ptySessionManager.CloseSession(sessionId);
-
-        if (closed)
-        {
-            _sender.Send("pty:closed", new { sessionId });
-        }
-        else
+        if (!_ptySessionManager.CloseSession(sessionId))
         {
             _sender.ReplyError("pty:close", RequestIds.From(payload), $"PTY session not found: {sessionId}");
         }
@@ -168,7 +162,6 @@ internal sealed class PtyMessageHandler : IMessageHandler
         {
             _sender.ReplyError("pty:detach", ids, $"Failed to detach PTY session: {sessionId}");
         }
-        // pty:detached is sent by the SessionDetached event handler
     }
 
 
@@ -388,10 +381,6 @@ internal sealed class PtyMessageHandler : IMessageHandler
         // handler has, and the daemon would reject it. Forwarding needs the transport to expose
         // its remote session id first.
         session.Name = name;
-        _sender.ReplyAs("session:renamed", ids, new Dictionary<string, object?>
-        {
-            ["sessionId"] = sessionId, ["name"] = name,
-        });
     }
 
 }

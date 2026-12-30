@@ -45,7 +45,6 @@ internal sealed class ProfileMessageHandler : IMessageHandler
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         register("profile:list", p => _chain.Enqueue(() => HandleProfileList(p)));
-        register("profile:get", p => _chain.Enqueue(() => HandleProfileGet(p)));
         register("profile:create", p => _chain.Enqueue(() => HandleProfileCreate(p)));
         register("profile:update", p => _chain.Enqueue(() => HandleProfileUpdate(p)));
         register("profile:delete", p => _chain.Enqueue(() => HandleProfileDelete(p)));
@@ -78,35 +77,6 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileList failed: {ex}");
-            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
-        }
-    }
-
-    private void HandleProfileGet(JsonElement payload)
-    {
-        var ids = RequestIds.From(payload);
-        var id = payload.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
-
-        if (string.IsNullOrEmpty(id))
-        {
-            _sender.ReplyErrorAs("profile:error", ids, "profile:get requires an id");
-            return;
-        }
-
-        try
-        {
-            var profile = _profileService.Get(id);
-            if (profile is null)
-            {
-                _sender.ReplyErrorAs("profile:error", ids, $"Profile '{id}' not found");
-                return;
-            }
-
-            _sender.ReplyAs("profile:get:result", ids, new Dictionary<string, object?> { ["profile"] = ProfileWire.Of(profile) });
-        }
-        catch (Exception ex)
-        {
-            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileGet failed: {ex}");
             _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
     }

@@ -184,7 +184,6 @@ State that must survive GUI restart:
 **Test anchors:**
 - E2E: `pty-desktop-switch.spec.ts`
 - E2E: `background.spec.ts`
-- Backend: `PtySessionManager.SessionDetached` event tests
 
 ---
 
@@ -252,13 +251,13 @@ State that must survive GUI restart:
 
 **Flow:**
 1. User selects an SSH profile or types `ssh://user@host` in connection picker
-2. Frontend sends `workspace:connect { host: "workspace://user@host", correlationId }`
+2. Frontend sends `workspace:openTab { host: "workspace://user@host", correlationId }`
 3. `WorkspaceMessageHandler` parses URI into `TransportConfig`
 4. `WorkspaceConnectionManager` establishes SSH connection
 5. Auto-deploys `SessionServer` binary to remote if needed
 6. Creates remote `SessionBridge` over SSH exec channel (stdin/stdout)
 7. Bridge health check (`health` RPC) validates server is running
-8. Frontend receives `workspace:connected { connectionKey, sessionId }`
+8. Frontend receives `session:created { sessionId, name, host, correlationId }`
 9. Remote `SessionServer` handles all ps.*, session.*, file.* RPCs
 
 **Acceptance criteria:**
@@ -343,7 +342,7 @@ State that must survive GUI restart:
 
 **Flow:**
 1. User selects WSL profile or types `wsl://Ubuntu`
-2. Frontend sends `workspace:connect { host: "wsl://Ubuntu" }`
+2. Frontend sends `workspace:openTab { host: "wsl://Ubuntu" }`
 3. `WorkspaceMessageHandler` routes to `WslConnectionManager`
 4. WSL connection spawns `wsl.exe` with stdin/stdout bridge
 5. Auto-deploys `SessionServer` linux-x64 binary into WSL

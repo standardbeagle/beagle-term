@@ -140,7 +140,7 @@ internal sealed class MessageDispatcher : IDisposable
             }
 
             // Fire-and-forget: handlers run concurrently so a slow one (e.g. a 120s
-            // workspace:connect that awaits the bridge) doesn't block unrelated input.
+            // workspace:openTab that awaits the bridge) doesn't block unrelated input.
             // Per-stream ordering (PTY input/resize) is enforced downstream by the
             // session's execution queue, not here.
             // Payload-level ids are what the frontend actually stamps (the envelope-level
@@ -205,7 +205,7 @@ internal sealed class MessageDispatcher : IDisposable
 
         // Backend-side service time for this message, keyed by type. This is the single
         // inbound chokepoint, so one site covers every journey (pty:input keystrokes,
-        // execute, workspace:connect) on every transport.
+        // execute, workspace:openTab) on every transport.
         using var _perf = PerfTrace.Span("msg.in", PerfKey(type));
         try
         {

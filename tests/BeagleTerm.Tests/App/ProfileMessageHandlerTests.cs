@@ -57,7 +57,7 @@ public class ProfileMessageHandlerTests : IDisposable
     {
         var expectedTypes = new[]
         {
-            "profile:list", "profile:get", "profile:create", "profile:update",
+            "profile:list", "profile:create", "profile:update",
             "profile:delete", "profile:pin", "profile:import-ssh", "profile:detect-wsl",
             "profile:detect-docker", "profile:connect",
             "history:recent", "history:clear", "history:add"
@@ -136,11 +136,6 @@ public class ProfileMessageHandlerTests : IDisposable
         Assert.Null(keys["here"]); // no session server, no key
         Assert.All(list.GetProperty("grouped").GetProperty("ssh").EnumerateArray(),
             p => Assert.True(p.TryGetProperty("connectionKey", out _)));
-
-        var id = created.GetProperty("id").GetString();
-        await InvokeHandler("profile:get", $$"""{ "id": "{{id}}" }""");
-        Assert.Equal("beagle@box.lan:2222",
-            GetLastMessage().Payload.GetProperty("profile").GetProperty("connectionKey").GetString());
     }
 
     [Fact]
@@ -288,38 +283,6 @@ public class ProfileMessageHandlerTests : IDisposable
     }
 
     [Fact]
-    public async Task ProfileGet_ExistingProfile_ReturnsProfile()
-    {
-        var created = _profileService.Create(MakeSshProfile("MyServer"));
-
-        await InvokeHandler("profile:get", $"{{ \"id\": \"{created.Id}\" }}");
-
-        var msg = GetLastMessage();
-        Assert.Equal("profile:get:result", msg.Type);
-        Assert.Equal("MyServer", msg.Payload.GetProperty("profile").GetProperty("name").GetString());
-    }
-
-    [Fact]
-    public async Task ProfileGet_MissingId_ReturnsError()
-    {
-        await InvokeHandler("profile:get", "{}");
-
-        var msg = GetLastMessage();
-        Assert.Equal("profile:error", msg.Type);
-        Assert.Contains("requires an id", msg.Payload.GetProperty("error").GetString());
-    }
-
-    [Fact]
-    public async Task ProfileGet_NonexistentId_ReturnsError()
-    {
-        await InvokeHandler("profile:get", """{ "id": "nonexistent" }""");
-
-        var msg = GetLastMessage();
-        Assert.Equal("profile:error", msg.Type);
-        Assert.Contains("not found", msg.Payload.GetProperty("error").GetString());
-    }
-
-    [Fact]
     public async Task ProfileUpdate_ValidUpdate_ReturnsUpdatedProfile()
     {
         var created = _profileService.Create(MakeSshProfile("Original"));
@@ -432,11 +395,7 @@ public class ProfileMessageHandlerTests : IDisposable
         Assert.Equal("profile:list:result", listMsg.Type);
         var profiles = listMsg.Payload.GetProperty("profiles");
         Assert.Equal(1, profiles.GetArrayLength());
-
-        // Get
-        await InvokeHandler("profile:get", $"{{ \"id\": \"{id}\" }}");
-        var getMsg = GetLastMessage();
-        Assert.Equal("profile:get:result", getMsg.Type);
+        Assert.Equal(id, profiles[0].GetProperty("id").GetString());
 
         // Update
         await InvokeHandler("profile:update", $$"""

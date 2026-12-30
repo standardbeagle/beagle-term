@@ -71,7 +71,7 @@ public class WorkspaceMessageHandlerSubscriptionTests
 
     private static WorkspaceMessageHandler CreateHandler() =>
         new(new MessageSender(new NullTransport(), new JsonSerializerOptions()),
-            null!, null!,
+            null!,
             new TransportResolver(new NullBridgeManager(), new NullBridgeManager()));
 
     /// <summary>

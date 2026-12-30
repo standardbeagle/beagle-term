@@ -126,7 +126,7 @@ public sealed class RemoteHostGateTests
     [Theory]
     [InlineData("sm:connect")]
     [InlineData("connection:replaceServer")]
-    [InlineData("workspace:connect")]
+    [InlineData("workspace:openTab")]
     [InlineData("auth:respond")]
     public void NothingThatConnectsOrChangesAHost_IsOnAnyList(string type)
     {

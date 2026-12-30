@@ -7,11 +7,18 @@
  *   status bar while no dock is drawn.
  * - One that keeps crashing stands under Needs you in the Inbox, and first in the list the line opens.
  * - Stop and Restart work from that list: a stopped one stays stopped, a restarted one is another process.
+ *
+ * They are added and removed as a user's agent does it, with `bctl service` in a terminal: each time the window asks, and
+ * the test presses Allow.
  */
 import { test, expect, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, desktopSidebar, showDock, waitForSession, workItems } from '../fixtures';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { closeAllSessions, desktopSidebar, showDock, textarea, waitForSession, workItems } from '../fixtures';
+import { buildBctl } from '../fixtures/bctl';
 import { unfoldDock } from '../fixtures/dock';
+import { testTempDir } from '../fixtures/temp';
 
 interface Outcome<T> { ok: boolean; value?: T; error?: { message: string } }
 async function ask<T = unknown>(page: Page, type: string, payload: object): Promise<Outcome<T>> {
@@ -24,8 +31,34 @@ async function ask<T = unknown>(page: Page, type: string, payload: object): Prom
 interface Listed { name: string; state: string; processId: string | null }
 const listed = async (page: Page): Promise<Listed[]> => (await ask<{ services: Listed[] }>(page, 'service:list', {})).value?.services ?? [];
 
+const psQuote = (text: string): string => `'${text.replaceAll("'", "''")}'`;
+const read = (path: string): string => { try { return readFileSync(path, 'utf8').trim(); } catch { return ''; } };
+
+/** A terminal that runs `bctl service` once per name, one step after another, each step when the test says so. */
+async function serviceTerminal(page: Page, dir: string, steps: Record<string, { names: string[]; line: (name: string) => string }>) {
+  const script = [
+    `$bctl = ${psQuote(buildBctl())}; Set-Location -LiteralPath ${psQuote(dir)}`,
+    ...Object.entries(steps).flatMap(([step, { names, line }]) => [
+      `while (-not (Test-Path '${step}.go')) { Start-Sleep -Milliseconds 200 }`,
+      ...names.map((name) => `& $bctl service ${line(name)} *> '${step}-${name}.said'; Set-Content '${step}-${name}.exit' $LASTEXITCODE`),
+    ]),
+  ].join('\n');
+  await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);
+  await textarea(page).press('Enter');
+  return async (step: string): Promise<void> => {
+    writeFileSync(join(dir, `${step}.go`), '');
+    for (const name of steps[step].names) {
+      const question = page.getByTestId('consent-dialog').filter({ hasText: name });
+      await expect(question, `the window did not ask about ${name}`).toBeVisible({ timeout: 60_000 });
+      await question.getByTestId('consent-allow').click();
+      await expect.poll(() => read(join(dir, `${step}-${name}.exit`)), { timeout: 45_000 }).not.toBe('');
+      expect(read(join(dir, `${step}-${name}.exit`)), read(join(dir, `${step}-${name}.said`))).toBe('0');
+    }
+  };
+}
+
 test('fourteen healthy services are one line; a crashing one needs you; Stop and Restart work from the list', async ({ page }, testInfo) => {
-  test.setTimeout(240_000);
+  test.setTimeout(360_000);
   const t = randomUUID().slice(0, 6);
   const healthy = Array.from({ length: 14 }, (_, i) => `steady-${String(i + 1).padStart(2, '0')}-${t}`);
   const crash = `crashing-${t}`;
@@ -38,14 +71,19 @@ test('fourteen healthy services are one line; a crashing one needs you; Stop and
     await testInfo.attach(name, { path, contentType: 'image/png' });
   };
 
+  const add = (script: string) => (name: string) => `add ${name} --direct -- sh -c ${psQuote(script)}`;
+  const dir = testTempDir('services-dock');
+  let run: ((step: string) => Promise<void>) | undefined;
+
   await closeAllSessions();
   await waitForSession(page, '/?auto-session');
   try {
-    const add = async (name: string, script: string) => {
-      const r = await ask(page, 'service:add', { name, command: 'sh', args: ['-c', script], booking: false });
-      expect(r.ok, r.error?.message).toBe(true);
-    };
-    for (const name of healthy) await add(name, 'echo watching; exec sleep 3600');
+    run = await serviceTerminal(page, dir.path, {
+      healthy: { names: healthy, line: add('echo watching; exec sleep 3600') },
+      crash: { names: [crash], line: add('echo no such account; exit 3') },
+      remove: { names: [...healthy, crash], line: (name) => `remove ${name}` },
+    });
+    await run('healthy');
     await expect.poll(async () => (await mine()).filter((s) => s.state === 'running').length, { timeout: 60_000 }).toBe(14);
 
     // ---- one line, and nothing else ----------------------------------------------------------------------
@@ -72,7 +110,7 @@ test('fourteen healthy services are one line; a crashing one needs you; Stop and
     await shot('1-one-line');
 
     // ---- keeps crashing ----------------------------------------------------------------------------------
-    await add(crash, 'echo no such account; exit 3');
+    await run('crash');
     await expect.poll(async () => (await one(crash))?.state, { timeout: 120_000, message: 'it was never stopped as a crash loop' }).toBe('crash-loop');
     await desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="inbox"]').click();
     const entry = desktopSidebar(page).locator('[data-testid="inbox-needs"] li').filter({ hasText: crash });
@@ -101,8 +139,12 @@ test('fourteen healthy services are one line; a crashing one needs you; Stop and
 
     await page.keyboard.press('Escape');
     await expect(panel).toHaveCount(0);
+    await run('remove');
+    expect(await mine(), 'a removed service is still listed').toEqual([]);
   } finally {
-    for (const name of [...healthy, crash]) await ask(page, 'service:remove', { name }).catch(() => {});
+    // After a failure the declarations stay with the test's daemon: nothing of them may run on.
+    for (const s of await mine().catch(() => [])) await ask(page, 'service:stop', { name: s.name }).catch(() => {});
     await closeAllSessions().catch(() => {});
+    dir.dispose();
   }
 });

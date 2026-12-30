@@ -6,7 +6,7 @@ using BeagleTerm.Tests.Helpers;
 namespace BeagleTerm.Tests.App;
 
 /// <summary>
-/// workspace:connect / workspace:openTab run a silence deadline around the connect. It used to
+/// workspace:openTab runs a silence deadline around the connect. It used to
 /// count time a PERSON spent answering — a 3-minute password prompt, the 60s replace-server
 /// question — so the connect was cancelled at 30s with the dialog still on screen, although the
 /// manager's own budget was suspended for exactly that wait.
