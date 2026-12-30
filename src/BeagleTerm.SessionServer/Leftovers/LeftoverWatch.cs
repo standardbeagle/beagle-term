@@ -65,6 +65,8 @@ internal sealed record ReapedEntry(int Pid, string Command, string Signal, strin
 /// when a root it has never asked about appears — a helper that comes and goes under a root already asked about changes
 /// nothing — and quietly corrected in place when roots go. Clean up ends exactly the subtrees the notice showed; Keep
 /// remembers those roots (saved beside the mode) and so covers every child they spawn later.</item>
+/// <item>A server that handed its terminals over in a live upgrade judges, reports and ends nothing any more: it knows no
+/// terminal, and its successor has them all. A notice it left up is corrected or withdrawn by the successor's first sweep.</item>
 /// </list>
 /// </summary>
 internal sealed class LeftoverWatch : IDisposable
@@ -96,7 +98,7 @@ internal sealed class LeftoverWatch : IDisposable
     private readonly HashSet<(int Pid, ulong Start)> _kept = [];
     private readonly HashSet<(int Pid, ulong Start)> _asked = [];
     private readonly HashSet<(int Pid, ulong Start)> _shown = [];
-    private bool _noticeUp;
+    private bool _noticeUp = true; // the server before this one may have left it up: the first look puts it right
     private LeftoverMode? _savedMode;
     private CancellationTokenSource? _loop;
     private LeftoverMode _mode;
@@ -312,6 +314,7 @@ internal sealed class LeftoverWatch : IDisposable
     /// </summary>
     public void KeepCurrent()
     {
+        if (_handedOver()) return;
         var (found, _) = Evaluate();
         lock (_gate)
         {
@@ -335,7 +338,12 @@ internal sealed class LeftoverWatch : IDisposable
         if (action != Posts.HostNotices.ActReapLeftovers) return;
         HashSet<(int, ulong)> shown;
         lock (_gate) shown = [.. _shown];
-        if (shown.Count == 0) return;
+        if (shown.Count == 0)
+        {
+            // A notice of the server before this one: ask again about what is left over now, or withdraw it.
+            await SweepAsync(CancellationToken.None).ConfigureAwait(false);
+            return;
+        }
         var (found, _) = Evaluate();
         var pids = found.Where(f => shown.Contains(f.RootKey)).Select(f => f.Facts.Pid).ToList();
         if (pids.Count > 0) await ReapNowAsync(pids, CancellationToken.None).ConfigureAwait(false);
@@ -410,6 +418,8 @@ internal sealed class LeftoverWatch : IDisposable
             bool Gone((int Pid, ulong Start) k) => !_facts.TryGetValue(k.Pid, out var f) || f is null || f.StartTicks != k.Start;
             _kept.RemoveWhere(Gone);
             _asked.RemoveWhere(Gone);
+            // Asked after the terminals were read: a server that has handed them over knows none, so every session looks left over.
+            if (_handedOver()) return ([], now);
             found.Sort((a, b) => a.Since.CompareTo(b.Since));
             return (found, now);
         }
@@ -464,6 +474,7 @@ internal sealed class LeftoverWatch : IDisposable
     /// </summary>
     private void ReportRest(IReadOnlyList<Found> rest, LeftoverMode mode)
     {
+        if (_handedOver()) return; // the notice is the next server's now
         // In auto, a clear subtree still in its grace is about to be ended: not a question. In report mode, it is.
         var groups = rest.Where(f => mode == LeftoverMode.Report || !f.Clear)
             .GroupBy(f => f.RootKey)

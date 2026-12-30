@@ -13,6 +13,9 @@
 // tail's only terminal state is Ended once the agent has ended (`statewalk check` reports a deadlock otherwise).
 // The unprotected variant notices by orphanhood alone, as a ppid==1 sweep would:
 // statewalk check finds the live Monitor ended.
+//
+// A live upgrade: the server hands its terminals to the next one and sweeps on until it exits. It knows no terminal then, and that is
+// no proof that one ended (the hub, 30 Dec 2026: 36 running sessions offered for Clean up). Variant swept-after-handover does so.
 // Checked only: LeftoverRulesTests / LeftoverWatchTests drive the same cases through the rule and the watch on fake
 // process tables, and LeftoverReapLinuxTests on this host's real /proc.
 model "leftover-reaper"
@@ -97,6 +100,42 @@ machine "Server" {
     }
 }
 
+machine "Terminals" {
+    state "Held" initial=#true terminal=#true observe="this server has the terminals"
+    state "HandedOver" terminal=#true observe="the log says: live-upgrade: handed N terminal(s)"
+    instance "terminals"
+
+    action "handOver" environment=#true description="a live upgrade: the next server has them now; this one has not exited yet" {
+        move from="Held" to="HandedOver"
+        roles "daemon"
+    }
+}
+
+machine "Shell" {
+    state "Open" initial=#true terminal=#true observe="a terminal's shell with a session under it; its parent is init since an earlier upgrade"
+    state "Closed" terminal=#true observe="this server saw the terminal end; something it started still runs"
+    instance "shell"
+
+    action "closes" environment=#true description="the terminal ends" {
+        move from="Open" to="Closed"
+        roles "user"
+    }
+}
+
+machine "ShellNotice" {
+    state "None" initial=#true terminal=#true
+    state "Asked" terminal=#true observe="the host notice lists it: Clean up / Keep"
+    instance "shellNotice"
+
+    action "noticeShell" description="a sweep judges it: its terminal ended while this server had it" {
+        move from="None" to="Asked"
+        roles "daemon"
+        requires "shell is Closed"
+        requires "terminals is Held"
+    }
+}
+
+invariant "no-open-terminal-is-a-leftover" "shellNotice is Asked => shell is Closed"
 invariant "no-live-work-reaped" "(tail is Termed or tail is Ended or server is Ended) => agent is Ended"
 invariant "proven-only-when-owner-ended" "(tail is Proven or tail is Due or server is Reported) => agent is Ended"
 
@@ -105,4 +144,9 @@ variant "unprotected" expect="no-live-work-reaped proven-only-when-owner-ended" 
         description "a sweep judges it: it is a follower whose parent is init"
     }
     change "Tail.noticeTail" "requires" from="agent is Ended" to="wrapper is Gone"
+}
+
+variant "swept-after-handover" expect="no-open-terminal-is-a-leftover" description="a server that takes a terminal it does not know for one that ended, and sweeps after it handed all of them over" {
+    change "ShellNotice.noticeShell" "requires" from="shell is Closed" to="shell is Closed or terminals is HandedOver"
+    remove "ShellNotice.noticeShell" "requires" from="terminals is Held"
 }
