@@ -1,9 +1,10 @@
 // e2e: windows: needs bctl beside the dev daemon (the bundled actions run it), which only a Windows Debug build makes
-import { test, expect, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { test, expect } from '../fixtures/shared';
 import { gotoApp, readXtermContent, readXtermGeometry, runCommand, statusMenu, textarea } from '../fixtures';
 
 /**
@@ -32,19 +33,18 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-async function openFileTree(page: Page): Promise<string> {
+/** Stands the shell in `dir` and opens the file tree, whose root is the shell's folder. */
+async function openFileTreeAt(page: Page, dir: string): Promise<void> {
+  await runCommand(page, `Set-Location -LiteralPath '${dir.replace(/'/g, "''")}'`);
   if (!(await fileTree(page).isVisible())) await statusMenu(page, 'filetree');
-  await expect(fileTree(page).locator('.header')).toBeVisible({ timeout: 15_000 });
-  const root = (await fileTree(page).locator('.header .root-label').getAttribute('title'))?.trim();
-  expect(root, 'the file tree names its root').toBeTruthy();
-  return root!;
+  await expect(fileTree(page).locator('.header .root-label')).toHaveAttribute('title', dir, { timeout: 15_000 });
 }
 
 /**
  * `<root>/<name>/repo`: a clone of a bare `<root>/<name>/remote/repo.git` with one pushed commit. Returns `<root>/<name>`.
  * The remote is named for the repository, as a real one is: the window names a project after its remote.
  */
-async function makeRepo(page: Page, root: string, name: string): Promise<string> {
+function makeRepo(root: string, name: string): string {
   // Made by the test process itself, which runs on the app's machine: the fixture is not what is under test, and
   // typed into the console it raced the prompt's 30s on a busy box.
   const b = path.join(root, name);
@@ -56,11 +56,7 @@ async function makeRepo(page: Page, root: string, name: string): Promise<string>
   git('clone', '-q', remote, repo);
   git('-C', repo, '-c', 'user.email=e2e@example.invalid', '-c', 'user.name=e2e', 'commit', '--allow-empty', '-qm', 'init');
   git('-C', repo, 'push', '-q', 'origin', 'HEAD');
-  return path.join(root, name);
-}
-
-async function removeDir(page: Page, root: string, name: string): Promise<void> {
-  await runCommand(page, `Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path '${root}' '${name}')`);
+  return b;
 }
 
 /** Right-clicks a folder row and waits for its host's actions to join the menu. */
@@ -85,97 +81,87 @@ test.beforeEach(async ({ page }) => {
   await gotoApp(page);
 });
 
-test('a repository folder\'s "New agent here" asks in one form, makes the worktree and opens the agent focused in it', async ({ page }) => {
+// `tempDir` is removed by the test process once this has run, and Windows keeps a folder a shell stands in. The agent's
+// terminal may be in front: bring the shell's tab back first.
+test.afterEach(async ({ page }) => {
+  await page.locator('.children[data-active] [data-testid="process-row"][data-process-type="powershell"]').first()
+    .click({ timeout: 5_000 }).catch(() => {});
+  await textarea(page).focus().catch(() => {});
+  await runCommand(page, 'Set-Location $HOME');
+});
+
+test('a repository folder\'s "New agent here" asks in one form, makes the worktree and opens the agent focused in it', async ({ page, tempDir }) => {
   test.setTimeout(180_000);
-  const root = await openFileTree(page);
-  const name = `nah-${Date.now()}`;
-  await makeRepo(page, root, name);
-  try {
-    await expect(rowByName(page, name).first()).toBeVisible({ timeout: 15_000 });
-    await rowByName(page, name).first().locator('.row').click();
-    await folderMenu(page, 'repo');
-    await shot(page, '1-folder-menu');
-    await newAgentItem(page).click();
+  const name = 'nah';
+  makeRepo(tempDir.path, name);
+  await openFileTreeAt(page, tempDir.path);
+  await expect(rowByName(page, name).first()).toBeVisible({ timeout: 15_000 });
+  await rowByName(page, name).first().locator('.row').click();
+  await folderMenu(page, 'repo');
+  await shot(page, '1-folder-menu');
+  await newAgentItem(page).click();
 
-    const form = await expectForm(page);
-    const branch = await form.getByRole('textbox', { name: 'Branch' }).inputValue();
-    expect(branch).toMatch(/^agent\//);
-    // Choose only once the card has settled (its markdown rendered): an earlier choice can be reset by its first render.
-    await expect(form.locator('code').first()).toBeVisible({ timeout: 10_000 });
-    const agent = form.getByRole('combobox', { name: 'Agent' });
-    await agent.selectOption('shell');
-    await expect(agent).toHaveValue('shell');
-    await shot(page, '2-form');
-    await queue(page).getByRole('button', { name: /^Start$/ }).click();
+  const form = await expectForm(page);
+  const branch = await form.getByRole('textbox', { name: 'Branch' }).inputValue();
+  expect(branch).toMatch(/^agent\//);
+  // Choose only once the card has settled (its markdown rendered): an earlier choice can be reset by its first render.
+  await expect(form.locator('code').first()).toBeVisible({ timeout: 10_000 });
+  const agent = form.getByRole('combobox', { name: 'Agent' });
+  await agent.selectOption('shell');
+  await expect(agent).toHaveValue('shell');
+  await shot(page, '2-form');
+  await queue(page).getByRole('button', { name: /^Start$/ }).click();
 
-    // A toast says what was made, and where.
-    await expect(page.locator('.toast', { hasText: 'New agent here' }).filter({ hasText: branch })).toBeVisible({ timeout: 60_000 });
-    await shot(page, '3-opened-terminal'); // while the toast is up
-    // The agent's terminal took the keyboard...
-    await expect.poll(() => page.evaluate(() => document.activeElement?.classList.contains('xterm-helper-textarea') ?? false),
-      { timeout: 30_000, message: 'the opened terminal is focused' }).toBe(true);
-    // ...and stands in <repo-parent>/<repo>-wt/<branch's last part>.
-    const slug = branch.split('/').pop()!;
-    // The form's column closes a moment later and the tile grows into its place. What a shell prints before that stays
-    // broken at a dozen columns. The two folder names then fit on one line, if the shell was told its new size.
-    await expect(queue(page)).toBeHidden({ timeout: 15_000 });
-    await expect.poll(async () => (await readXtermGeometry(page))?.cols ?? 0,
-      { timeout: 15_000, message: 'the tile grew when the form closed' }).toBeGreaterThan(40);
-    await page.keyboard.type("($PWD.Path -split '[\\\\/]')[-2..-1] -join '/'");
-    await page.keyboard.press('Enter');
-    await expect.poll(() => readXtermContent(page), { timeout: 20_000 }).toMatch(new RegExp(`repo-wt[\\\\/]${escapeRe(slug)}`));
-    await shot(page, '4-terminal-in-worktree');
-    // End the shell, so the worktree folder is not held open when it is removed.
-    await page.keyboard.type('exit');
-    await page.keyboard.press('Enter');
-  } finally {
-    // The opened terminal is in front now (as it should be): bring the shell's tab back to type the cleanup.
-    await page.locator('.children[data-active] [data-testid="process-row"][data-process-type="powershell"]').first()
-      .click({ timeout: 5_000 }).catch(() => {});
-    await textarea(page).focus().catch(() => {});
-    await removeDir(page, root, name);
-  }
+  // A toast says what was made, and where.
+  await expect(page.locator('.toast', { hasText: 'New agent here' }).filter({ hasText: branch })).toBeVisible({ timeout: 60_000 });
+  await shot(page, '3-opened-terminal'); // while the toast is up
+  // The agent's terminal took the keyboard...
+  await expect.poll(() => page.evaluate(() => document.activeElement?.classList.contains('xterm-helper-textarea') ?? false),
+    { timeout: 30_000, message: 'the opened terminal is focused' }).toBe(true);
+  // ...and stands in <repo-parent>/<repo>-wt/<branch's last part>.
+  const slug = branch.split('/').pop()!;
+  // The form's column closes a moment later and the tile grows into its place. What a shell prints before that stays
+  // broken at a dozen columns. The two folder names then fit on one line, if the shell was told its new size.
+  await expect(queue(page)).toBeHidden({ timeout: 15_000 });
+  await expect.poll(async () => (await readXtermGeometry(page))?.cols ?? 0,
+    { timeout: 15_000, message: 'the tile grew when the form closed' }).toBeGreaterThan(40);
+  await page.keyboard.type("($PWD.Path -split '[\\\\/]')[-2..-1] -join '/'");
+  await page.keyboard.press('Enter');
+  await expect.poll(() => readXtermContent(page), { timeout: 20_000 }).toMatch(new RegExp(`repo-wt[\\\\/]${escapeRe(slug)}`));
+  await shot(page, '4-terminal-in-worktree');
+  // End the shell, so the worktree folder is not held open when it is removed.
+  await page.keyboard.type('exit');
+  await page.keyboard.press('Enter');
 });
 
-test('the palette offers "New agent here" for the focused terminal\'s folder and opens the same form', async ({ page }) => {
+test('the palette offers "New agent here" for the focused terminal\'s folder and opens the same form', async ({ page, tempDir }) => {
   test.setTimeout(120_000);
-  const root = await openFileTree(page);
-  const name = `nah-p-${Date.now()}`;
-  const base = await makeRepo(page, root, name);
-  try {
-    await runCommand(page, `Set-Location '${path.join(base, 'repo')}'`);
-    await textarea(page).focus();
-    await page.keyboard.press('Control+Alt+G');
-    const goto = page.getByRole('dialog', { name: 'Go to terminal' });
-    await expect(goto).toBeVisible({ timeout: 5_000 });
-    await goto.getByRole('textbox', { name: 'Search terminals' }).fill('New agent here');
-    const hit = goto.locator('.row.hit', { hasText: 'New agent here' });
-    await expect(hit).toBeVisible({ timeout: 10_000 });
-    await shot(page, 'palette');
-    await hit.click();
+  const repo = path.join(makeRepo(tempDir.path, 'nah-p'), 'repo');
+  await runCommand(page, `Set-Location -LiteralPath '${repo.replace(/'/g, "''")}'`);
+  await textarea(page).focus();
+  await page.keyboard.press('Control+Alt+G');
+  const goto = page.getByRole('dialog', { name: 'Go to terminal' });
+  await expect(goto).toBeVisible({ timeout: 5_000 });
+  await goto.getByRole('textbox', { name: 'Search terminals' }).fill('New agent here');
+  const hit = goto.locator('.row.hit', { hasText: 'New agent here' });
+  await expect(hit).toBeVisible({ timeout: 10_000 });
+  await shot(page, 'palette');
+  await hit.click();
 
-    const form = await expectForm(page);
-    await expect(form.getByRole('textbox', { name: 'Branch' })).toHaveValue(/^agent\//);
-    await queue(page).getByRole('button', { name: /^Cancel$/ }).click();
-  } finally {
-    await runCommand(page, `Set-Location '${root}'`);
-    await removeDir(page, root, name);
-  }
+  const form = await expectForm(page);
+  await expect(form.getByRole('textbox', { name: 'Branch' })).toHaveValue(/^agent\//);
+  await queue(page).getByRole('button', { name: /^Cancel$/ }).click();
 });
 
-test('a folder in no repository asks once whether to start the agent there without a worktree', async ({ page }) => {
+test('a folder in no repository asks once whether to start the agent there without a worktree', async ({ page, tempDir }) => {
   test.setTimeout(120_000);
-  const root = await openFileTree(page);
-  const name = `nah-plain-${Date.now()}`;
-  await runCommand(page, `New-Item -ItemType Directory -Path (Join-Path '${root}' '${name}') | Out-Null`);
-  try {
-    await folderMenu(page, name);
-    await newAgentItem(page).click();
-    await expect(queue(page)).toBeVisible({ timeout: 30_000 });
-    await expect(queue(page)).toContainText(/without a worktree/i);
-    await shot(page, 'no-repo-question');
-    await queue(page).locator('[data-testid="post-card"]').getByRole('button', { name: 'Dismiss' }).click();
-  } finally {
-    await removeDir(page, root, name);
-  }
+  const name = 'nah-plain';
+  fs.mkdirSync(tempDir.file(name));
+  await openFileTreeAt(page, tempDir.path);
+  await folderMenu(page, name);
+  await newAgentItem(page).click();
+  await expect(queue(page)).toBeVisible({ timeout: 30_000 });
+  await expect(queue(page)).toContainText(/without a worktree/i);
+  await shot(page, 'no-repo-question');
+  await queue(page).locator('[data-testid="post-card"]').getByRole('button', { name: 'Dismiss' }).click();
 });

@@ -1,4 +1,5 @@
 // e2e: windows: drives WSL
+import fs from 'node:fs';
 import type { BrowserContext, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import {
@@ -7,6 +8,8 @@ import {
   focusXterm, xtermContainer,
   PS_TEMP_DIR, PS_HOME_DIR, PS_ROOT_DIR, isWindows,
 } from '../fixtures';
+
+const cdTo = (dir: string) => `cd '${dir.replace(/'/g, "''")}'`;
 
 // ── Directory navigation ────────────────────────────────────────────────────
 
@@ -38,12 +41,15 @@ test.describe('Directory navigation', () => {
     expect(text.trim()).not.toMatch(/[/\\]tmp$/i);
   });
 
-  test('ls after cd shows contents of new directory', async ({ localPage: page }) => {
-    const setup = `$d = Join-Path ${PS_TEMP_DIR} 'beagle-e2e-ls'; New-Item -ItemType Directory -Path $d -Force | Out-Null; New-Item -ItemType File -Path (Join-Path $d 'probe.txt') -Force | Out-Null`;
-    await runCommand(page, setup);
-    await runCommand(page, `cd (Join-Path ${PS_TEMP_DIR} 'beagle-e2e-ls'); ls`);
-    await expect(executionOutput(page).first()).toBeVisible({ timeout: 15_000 });
-    await runCommand(page, `Remove-Item -Path (Join-Path ${PS_TEMP_DIR} 'beagle-e2e-ls') -Recurse -Force -ErrorAction SilentlyContinue`);
+  test('ls after cd shows contents of new directory', async ({ localPage: page, tempDir }) => {
+    fs.writeFileSync(tempDir.file('probe.txt'), '');
+    try {
+      await runCommand(page, `${cdTo(tempDir.path)}; ls`);
+      await expect(executionOutput(page).first()).toBeVisible({ timeout: 15_000 });
+    } finally {
+      // Windows keeps a folder a shell stands in, and `tempDir` is removed next.
+      await runCommand(page, `cd ${PS_HOME_DIR}`);
+    }
   });
 });
 
@@ -59,7 +65,8 @@ test.describe('Cross-connection folder tests', () => {
     try {
       await waitForSession(page, '/?auto-session');
       await runCommand(page, `cd (Split-Path ${PS_HOME_DIR}); ls`);
-      await expect(executionOutput(page).first()).toBeVisible({ timeout: 15_000 });
+      // The last: the desktop is a restored one, and what earlier tests left on it may be collapsed.
+      await expect(executionOutput(page).last()).toBeVisible({ timeout: 15_000 });
     } finally {
       await context.close();
     }
@@ -155,19 +162,20 @@ test.describe('Path persistence', () => {
     });
   });
 
-  test('Relative paths resolve correctly', async ({ localPage: page }) => {
+  test('Relative paths resolve correctly', async ({ localPage: page, tempDir }) => {
     const testDir = 'test-beagle-e2e';
-    await runCommand(
-      page,
-      `cd ${PS_TEMP_DIR}; New-Item -ItemType Directory -Path ${testDir} -Force | Out-Null; cd ${testDir}; (Get-Location).Path`,
-    );
-    await expect(executionOutput(page)).toContainText(testDir, {
-      timeout: 15_000,
-    });
-    await runCommand(
-      page,
-      `cd ${PS_ROOT_DIR}; Remove-Item -Path (Join-Path ${PS_TEMP_DIR} '${testDir}') -Recurse -Force -ErrorAction SilentlyContinue`,
-    );
+    try {
+      await runCommand(
+        page,
+        `${cdTo(tempDir.path)}; New-Item -ItemType Directory -Path ${testDir} | Out-Null; cd ${testDir}; (Get-Location).Path`,
+      );
+      await expect(executionOutput(page)).toContainText(testDir, {
+        timeout: 15_000,
+      });
+    } finally {
+      // Windows keeps a folder a shell stands in, and `tempDir` is removed next.
+      await runCommand(page, `cd ${PS_HOME_DIR}`);
+    }
   });
 
   test('Absolute paths work', async ({ localPage: page }) => {
