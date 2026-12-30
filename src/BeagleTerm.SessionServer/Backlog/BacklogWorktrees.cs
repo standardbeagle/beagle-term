@@ -89,6 +89,9 @@ internal interface IBacklogWorktrees
 /// </summary>
 internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.ItemPrefix) : IBacklogWorktrees
 {
+    /// <summary>Says which commits are on main.</summary>
+    public BacklogMain Main { get; init; } = new();
+
     /// <summary>What the copies of a chat's threads are named with.</summary>
     internal const string ThreadPrefix = "thread";
     /// <summary>What those of backlog items are named with.</summary>
@@ -220,17 +223,13 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
     }
 
     /// <summary>What would be lost with the worktree and its branch, or null: nothing. A check that failed is a reason too.</summary>
-    private static async Task<string?> WhatItHoldsAsync(BacklogWorktree wt, string? tip, CancellationToken ct)
+    private async Task<string?> WhatItHoldsAsync(BacklogWorktree wt, string? tip, CancellationToken ct)
     {
         var status = await RepositoryGit.RunAsync(wt.Path, ["status", "--porcelain", "--untracked-files=all"], ct).ConfigureAwait(false);
         if (status.ExitCode != 0 || status.TimedOut) return "its state could not be read";
         if (status.Stdout.Trim().Length > 0) return "uncommitted changes";
         // Pushed is not merged: until its work is on main it stays, and goes with its branch then (BranchLedger).
-        var (reference, _) = await RepositoryGit.MainOfAsync(wt.Path, ct, wt.BaseBranch).ConfigureAwait(false);
-        string[] onMain = reference is null or "HEAD" ? [] : [reference];
-        string[] tips = tip is null ? ["HEAD"] : ["HEAD", tip];
-        var own = await RepositoryGit.RunAsync(wt.Path, ["rev-list", "--count", .. tips, "--not", wt.BaseSha, .. onMain], ct).ConfigureAwait(false);
-        if (own.ExitCode != 0 || !int.TryParse(own.Stdout.Trim(), out var count)) return "its commits could not be read";
+        if (await Main.NotHeldAsync(wt.Path, tip is null ? ["HEAD"] : ["HEAD", tip], wt.BaseSha, ct, wt.BaseBranch).ConfigureAwait(false) is not { } count) return "its commits could not be read";
         return count > 0 ? $"{count} commit{(count == 1 ? "" : "s")} not on {wt.BaseBranch ?? "main"}" : null;
     }
 
