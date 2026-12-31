@@ -172,6 +172,14 @@ Something a program shows beside its terminal: a note, table, chart, form, plan 
 An agent's question whether it may use a tool or change a file, asked in its chat or terminal.
 - Avoid: approval prompt, consent (another client asking to act on a terminal).
 
+**Proposed change**
+The lines a **permission request** would add to and remove from a file, compared with the file as it is.
+- Avoid: preview, patch.
+
+**Agent's plan**
+What an agent intends to do, handed over in its **chat** for approval before it changes anything.
+- Avoid: plan alone where the **plan** of a backlog item could be meant, proposal.
+
 **Permission level**
 How much an agent chat may do without a **permission request**, from asking each time to Allow all.
 - Avoid: permission mode (Claude Code's own setting).

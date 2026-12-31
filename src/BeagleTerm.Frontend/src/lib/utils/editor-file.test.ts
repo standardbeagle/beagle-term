@@ -84,6 +84,18 @@ describe('diffLines', () => {
     const big = (tag: string) => Array.from({ length: 1500 }, (_, i) => `${tag}${i}`).join('\n');
     expect(diffLines(big('x'), big('y'))).toBeNull();
   });
+
+  it('finds a few changes however far apart they are', () => {
+    const disk = Array.from({ length: 5000 }, (_, i) => `line ${i % 7}`);
+    const draft = [...disk];
+    draft[1] = 'one';
+    draft.splice(2500, 1);
+    draft.splice(4000, 0, 'new', 'newer');
+    const found = diffLines(disk.join('\n'), draft.join('\n'))!;
+    expect(found.filter((l) => l.kind !== 'draft').map((l) => l.text)).toEqual(disk);
+    expect(found.filter((l) => l.kind !== 'disk').map((l) => l.text)).toEqual(draft);
+    expect(found.filter((l) => l.kind !== 'same')).toHaveLength(5);
+  });
 });
 
 describe('identity payload', () => {

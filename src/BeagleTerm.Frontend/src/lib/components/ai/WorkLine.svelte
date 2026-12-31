@@ -19,8 +19,10 @@
     waiting?: 'user' | 'turn';
     /** What stands under the line when it is open; without it there is nothing to open. */
     detail?: Snippet;
+    /** What stands under the line folded or not. */
+    stays?: Snippet;
   }
-  let { entry, session, icon, title, target = '', outcome = '', waiting, detail }: Props = $props();
+  let { entry, session, icon, title, target = '', outcome = '', waiting, detail, stays }: Props = $props();
 
   const running = $derived(entry.state === 'running');
   const open = $derived(!!detail && session.isFoldOpen(entry.id));
@@ -39,6 +41,8 @@
       case 'interrupted': return `interrupted after ${took}`;
       case 'failed': return `failed after ${took}`;
       case 'done': return took;
+      // Nothing ran: how long the user took is not the call's time.
+      case 'denied': return '';
     }
   });
 </script>
@@ -59,6 +63,7 @@
   {:else}
     <div class="line">{@render line()}</div>
   {/if}
+  {#if stays}<div class="detail" data-testid="chat-work-stays">{@render stays()}</div>{/if}
   {#if open}
     <div class="detail" data-testid="chat-work-detail">{@render detail?.()}</div>
   {/if}

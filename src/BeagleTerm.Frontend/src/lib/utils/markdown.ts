@@ -356,6 +356,24 @@ function momentLink(href: string): string | false {
 // HTML posts a sandboxed `frame`) — no image loads, and heading ids are not emitted, so two
 // surfaces on one page cannot collide or be targeted.
 
+/** How a program's code blocks and task boxes are drawn. */
+const strictParts: NonNullable<MarkedExtension['renderer']> = {
+  code({ text, lang }) {
+    const encoded = btoa(unescape(encodeURIComponent(text)));
+    const langLabel = lang ? `<span class="code-lang">${escapeHtml(lang)}</span>` : '';
+    return `<div class="code-block">
+      <div class="code-toolbar">
+        ${langLabel}
+        <button class="code-btn" data-action="copy" data-code="${encoded}">Copy</button>
+      </div>
+      <pre><code>${escapeHtml(text)}</code></pre>
+    </div>`;
+  },
+  checkbox({ checked }) {
+    return `<span class="task-box${checked ? ' checked' : ''}" role="img" aria-label="${checked ? 'done' : 'not done'}">${checked ? '\u2611' : '\u2610'}</span> `;
+  },
+};
+
 const surfaceMarked = new Marked(
   {
     gfm: true,
@@ -367,20 +385,7 @@ const surfaceMarked = new Marked(
       link({ href }) {
         return momentLink(href);
       },
-      code({ text, lang }) {
-        const encoded = btoa(unescape(encodeURIComponent(text)));
-        const langLabel = lang ? `<span class="code-lang">${escapeHtml(lang)}</span>` : '';
-        return `<div class="code-block">
-          <div class="code-toolbar">
-            ${langLabel}
-            <button class="code-btn" data-action="copy" data-code="${encoded}">Copy</button>
-          </div>
-          <pre><code>${escapeHtml(text)}</code></pre>
-        </div>`;
-      },
-      checkbox({ checked }) {
-        return `<span class="task-box${checked ? ' checked' : ''}" role="img" aria-label="${checked ? 'done' : 'not done'}">${checked ? '\u2611' : '\u2610'}</span> `;
-      },
+      ...strictParts,
     },
   },
   { extensions: [mathDisplayExtension, mathInlineExtension] },
@@ -391,6 +396,50 @@ export function renderSurfaceMarkdown(content: string): string {
   const html = surfaceMarked.parse(content, { async: false }) as string;
   const clean = sanitizeDocument(html);
   if (clean === null) return `<pre class="markdown-refused">${escapeHtml(content)}</pre>`;
+  return wrapTables(resolveImages(clean, undefined).html);
+}
+
+// --- Plans (components/ai/PlanCard.svelte) ---
+//
+// The user approves a plan by reading it, so formatting may leave nothing of it out: no formulas (between two dollar signs
+// stand shell variables), and a link, a picture or a link's definition is the text it was written as, with where it goes.
+
+const planMarked = new Marked({
+  gfm: true,
+  breaks: true,
+  renderer: {
+    ...strictParts,
+    html: ({ text }) => escapeHtml(text),
+    link: ({ raw, text, href }) => (text === href ? false : escapeHtml(raw)),
+    image: ({ raw }) => escapeHtml(raw),
+  },
+  tokenizer: { def: () => undefined },
+});
+
+/** Its letters and digits, in order: what formatting must not lose. */
+const lettersOf = (text: string): string => text.replace(/[^\p{L}\p{N}]+/gu, '');
+
+/** Of Markdown, without what a list draws itself: numbers and task boxes. */
+const withoutListMarks = (text: string): string =>
+  text.replace(/^[ \t>]*(?:(?:[-+*]|\d+[.)])[ \t]+)*(?:\[[ xX]\][ \t]+)?/gm, '');
+
+/** A plan as sanitized HTML, or null when its formatted form would leave out some of what is written: show it as it is. */
+export function renderPlan(content: string): string | null {
+  const html = (planMarked.parse(content, { async: false }) as string)
+    // `&#x202e;` stays what it is written as: the browser would make the hidden character of it.
+    .replace(/&(?!(?:amp|lt|gt|quot|#39);)/g, '&amp;');
+  const clean = sanitizeDocument(html);
+  if (clean === null) return null;
+  const drawn = document.createElement('template');
+  drawn.innerHTML = clean;
+  for (const button of drawn.content.querySelectorAll('.code-btn')) button.remove();
+  const has = lettersOf(drawn.content.textContent ?? '');
+  let at = 0;
+  for (const letter of lettersOf(withoutListMarks(content))) {
+    at = has.indexOf(letter, at);
+    if (at < 0) return null;
+    at += letter.length;
+  }
   return wrapTables(resolveImages(clean, undefined).html);
 }
 
