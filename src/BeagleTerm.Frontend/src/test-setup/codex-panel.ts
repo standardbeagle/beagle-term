@@ -9,12 +9,11 @@ import { createAcpSessionLink } from '$lib/stores/acp-session-link.svelte';
 import { createAiChatSession } from '$lib/stores/ai-chat.svelte';
 import { createChatStop } from '$lib/stores/chat-stop.svelte';
 import { send } from '$lib/stores/messages';
+import { createTurnCount } from './opencode-chat';
 import type { BackendMessage, ScenarioHost } from './statewalk/scenarios';
 
 type Update = { sessionUpdate: string } & Record<string, unknown>;
 type Ending = 'completed' | 'stopped' | 'failed';
-
-const CHAT = 'chat-1';
 
 /** codex-acp's setting for plan mode, as far as the window reads it. */
 const settings = (mode: 'default' | 'plan') => [{
@@ -25,6 +24,9 @@ const settings = (mode: 'default' | 'plan') => [{
 export const text = (sessionUpdate: string, words: string): Update => ({ sessionUpdate, content: { type: 'text', text: words } });
 
 export function openCodexPanel({ link }: ScenarioHost, resumeAgentSessionId?: string) {
+  // Its own: the turns of an earlier scenario's chat are still counted under its id.
+  const chatId = crypto.randomUUID();
+  const turns = createTurnCount();
   const sent: BackendMessage[] = [];
   link.sent = (message) => { sent.push(message); };
 
@@ -47,7 +49,7 @@ export function openCodexPanel({ link }: ScenarioHost, resumeAgentSessionId?: st
     }
   });
 
-  const tell = (type: string, payload: Record<string, unknown> = {}) => link.deliver({ type, payload: { sessionId: CHAT, ...payload } });
+  const tell = (type: string, payload: Record<string, unknown> = {}) => link.deliver({ type, payload: { sessionId: chatId, ...payload } });
 
   /** The turn's calls, as ChatTurnFold keeps them. */
   let rows: { id: string; kind: string; title: string; status: string }[] = [];
@@ -71,7 +73,8 @@ export function openCodexPanel({ link }: ScenarioHost, resumeAgentSessionId?: st
     /** codex-acp ended. */
     exited() { tell('acp:exited', { correlationId: session.correlationId }); },
     signedOut() { tell('acp:signedOut', { reason: 'auth-required', agentId: 'codex', agentName: 'Codex', message: 'Codex is signed out.' }); },
-    idle() { tell('acp:idle'); },
+    /** `session/load` replayed the conversation: no turn ran. */
+    idle() { tell('acp:idle', { turnState: turns.now() }); },
 
     /** The mode in the settings Codex sent with its session, or with a change of them. */
     mode(value: 'default' | 'plan') { tell('acp:configOptions', { options: settings(value) }); },
@@ -83,6 +86,7 @@ export function openCodexPanel({ link }: ScenarioHost, resumeAgentSessionId?: st
       session.messages = [...session.messages, { id: crypto.randomUUID(), role: 'user', content: words, timestamp: new Date() }];
       session.isProcessing = true;
       send('acp:input', { sessionId: session.sessionId, content: words });
+      tell('acp:turnBegan', { turnState: turns.begin() });
       ordinal++;
       rows = [];
       segment++;
@@ -121,7 +125,7 @@ export function openCodexPanel({ link }: ScenarioHost, resumeAgentSessionId?: st
       rows = rows.map((row) => (row.status === 'in_progress' ? { ...row, status: 'interrupted' } : row));
       fold(ending);
       if (error) tell('acp:error', { error });
-      tell('acp:idle');
+      tell('acp:idle', { turnState: turns.end() });
     },
 
     /** The turn's first call, as the chat shows it. */
