@@ -13,7 +13,7 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// </list>
 /// Only the local daemon (the vault's) does any of it, except a restore on a host without a vault, which
 /// is relayed to the window exactly as <c>secret.store</c> is. The recovery key goes out once, in the
-/// reply to <c>create</c>; nothing logs it, and no error carries it or a value.
+/// reply to <c>create</c>, never to a terminal; nothing logs it, and no error carries it or a value.
 /// </summary>
 internal sealed partial class SecretRpcHandler
 {
@@ -55,6 +55,7 @@ internal sealed partial class SecretRpcHandler
 
     private async Task HandleRecoveryCreate(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
+        if (await RefusedTerminalAsync(client, request, ct)) return;
         if (await BackupHereAsync(client, request, ct) is not { } here) return;
         var (vault, _) = (here.Vault, here.Service);
         var replaces = vault.Recovery is not null;
