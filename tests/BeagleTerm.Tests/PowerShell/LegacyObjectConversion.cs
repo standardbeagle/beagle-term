@@ -87,6 +87,17 @@ internal static class LegacyObjectConversion
         }
 
         var (columns, columnValues) = GetTableColumns(baseObject, kind);
+        // Intended wire change: an object a script made has its properties as columns (it had none, so no grid).
+        if (baseObject is PSCustomObject)
+        {
+            columns = props.Select(p => new ColumnDef
+            {
+                Name = p.Key,
+                Label = p.Key,
+                Align = p.Value is int or long or double or float or decimal ? ColumnAlign.Right : ColumnAlign.Left
+            }).ToList();
+            columnValues = props.Select(p => FormatSummaryValue(p.Value)).ToList();
+        }
 
         return new ObjectData
         {

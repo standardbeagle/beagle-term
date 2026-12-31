@@ -40,7 +40,7 @@ public static class CommandLineValues
         // `$sel | Cmd …`: the form's pipeline parameter takes the selection.
         var fromSelection = pipeline.PipelineElements.Count == 2
             && pipeline.PipelineElements[0] is CommandExpressionAst { Expression: VariableExpressionAst v }
-            && string.Equals(v.VariablePath.UserPath, "sel", StringComparison.OrdinalIgnoreCase);
+            && string.Equals(v.VariablePath.UserPath, PowerShellValue.Selection, StringComparison.OrdinalIgnoreCase);
         var command = pipeline.PipelineElements.OfType<CommandAst>().FirstOrDefault();
         if (command?.GetCommandName() is not { Length: > 0 } name) return null;
 
