@@ -69,7 +69,7 @@
   function goTo(ranges: Range[]) {
     const range = ranges[place];
     mark(ranges, range);
-    const box = (range.getBoundingClientRect ? range : range.startContainer.parentElement!).getBoundingClientRect();
+    const box = range.getBoundingClientRect();
     const frame = view.getBoundingClientRect();
     if (box.top < frame.top + 8 || box.bottom > frame.bottom - 8) scrollTo(view.scrollTop + box.top - frame.top - view.clientHeight / 3);
   }
