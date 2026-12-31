@@ -73,8 +73,11 @@ public sealed class AcpChatHistoryTests : IAsyncLifetime
 
     private async Task SayAsync((ServerClient Client, WireCapture Wire) window, string text, string answer)
     {
+        var ended = window.Wire.Notifications("acp.idle").Count;
         await CallAsync(window, "acp.input", new { sessionId = Chat, content = text });
         await window.Wire.WaitForAsync(f => f.GetRawText().Contains(answer, StringComparison.Ordinal), TestTimeouts.Hang);
+        using var hang = TestTimeouts.HangToken();
+        while (window.Wire.Notifications("acp.idle").Count == ended) await Task.Delay(5, hang.Token);
     }
 
     /// <summary>The entries of the record among <paramref name="frames"/>: id, time and what was told.</summary>
@@ -147,7 +150,7 @@ public sealed class AcpChatHistoryTests : IAsyncLifetime
         var window = await OpenAsync();
         await CallAsync(window, "acp.input", new { sessionId = Chat, content = "/permission" });
         var asked = (await window.Wire.WaitForAsync(f => f.TryGetProperty("method", out var m) && m.GetString() == "acp.permissionRequest", TestTimeouts.Hang)).GetProperty("params");
-        await CallAsync(window, "acp.permissionResponse", new { sessionId = Chat, requestId = asked.GetProperty("request").GetProperty("requestId").GetString(), optionId = "allow" });
+        await CallAsync(window, "acp.permissionResponse", new { sessionId = Chat, requestId = JsonDocument.Parse(asked.GetProperty("request").GetString()!).RootElement.GetProperty("requestId").GetString(), optionId = "allow" });
         await window.Wire.WaitForAsync(f => f.GetRawText().Contains("PERMISSION: ", StringComparison.Ordinal), TestTimeouts.Hang);
         await _store.FlushAsync();
 
