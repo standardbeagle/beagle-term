@@ -36,6 +36,9 @@ internal static class DefaultSessionState
     /// <summary>Has the next caller load again, for a test that emptied the SDK's caches.</summary>
     internal static void ForgetLoadForTests() => Volatile.Write(ref s_load, NewLoad());
 
+    /// <summary>How many builds the guard holds back now.</summary>
+    internal static int WaitingForLoadForTests => Volatile.Read(ref s_load).Waiting;
+
     private static LoadOnce NewLoad() => new(static () =>
     {
         var started = Stopwatch.GetTimestamp();
