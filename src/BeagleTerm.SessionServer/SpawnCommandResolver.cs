@@ -34,7 +34,18 @@ internal static class SpawnCommandResolver
     /// refusal is E2E's: a real agent CLI (<see cref="AgentStandInMissingException"/>).
     /// </remarks>
     public static string Resolve(string command, IReadOnlyDictionary<string, string>? childEnvironment,
-        Action<string>? log = null) => Resolve(command, childEnvironment, log, AgentStandIns.Current);
+        Action<string>? log = null, string? cwd = null) =>
+        Resolve(OperatingSystem.IsWindows() ? InFolder(command, cwd) : command, childEnvironment, log, AgentStandIns.Current);
+
+    /// <summary>
+    /// <paramref name="command"/> with a relative path (<c>.\build.cmd</c>) taken from <paramref name="cwd"/>, the folder
+    /// the program starts in. Windows looks such a path up from the CALLER's folder, which is the daemon's; elsewhere the
+    /// child has changed folder before it is found.
+    /// </summary>
+    internal static string InFolder(string command, string? cwd) =>
+        string.IsNullOrWhiteSpace(command) || IsBareName(command) || Path.IsPathRooted(command) || cwd is null || !Path.IsPathFullyQualified(cwd)
+            ? command
+            : Path.GetFullPath(command, cwd);
 
     internal static string Resolve(string command, IReadOnlyDictionary<string, string>? childEnvironment,
         Action<string>? log, AgentStandIns standIns)

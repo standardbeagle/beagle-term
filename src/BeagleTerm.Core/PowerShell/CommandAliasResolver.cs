@@ -217,7 +217,7 @@ public static class CommandAliasResolver
             '"' => true,    // Strings: "hello"
             '\'' => true,   // Strings: 'hello'
             '&' => true,    // Call operator: & { ... }
-            '.' => true,    // Dot-sourcing: . ./script.ps1
+            '.' => !IsProgramPath(token),    // Dot-sourcing: . ./script.ps1, never the program ./build.sh
             _ => char.IsDigit(token[0]),  // Numeric literals: 42, 3.14
         };
     }
@@ -244,6 +244,31 @@ public static class CommandAliasResolver
 
     /// <summary>Whether the line's first word is a <c>NAME=value</c> assignment (bash syntax PowerShell has no reading of).</summary>
     public static bool StartsWithAssignment(string command) => EnvAssignment.IsMatch(command.TrimStart());
+
+    /// <summary>
+    /// A program named by a path from the current folder (<c>./build.sh</c>, <c>../tools/run</c>). A <c>.ps1</c> is not
+    /// one: it runs in the session, whose objects and variables it is written for.
+    /// </summary>
+    private static bool IsProgramPath(string token) =>
+        (token.StartsWith("./", StringComparison.Ordinal) || token.StartsWith("../", StringComparison.Ordinal)
+            || token.StartsWith(".\\", StringComparison.Ordinal) || token.StartsWith("..\\", StringComparison.Ordinal))
+        && !token.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Get-Command answers a path to ANY file as an application; a document, or a script without the execute
+    /// permission, is no program a terminal could start.
+    /// </summary>
+    private static bool CanStart(System.Management.Automation.ApplicationInfo file)
+    {
+        if (OperatingSystem.IsWindows())
+            return Path.GetExtension(file.Path).ToLowerInvariant() is ".exe" or ".com" or ".cmd" or ".bat";
+        try
+        {
+            return (File.GetUnixFileMode(file.Path)
+                & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
 
     private static bool IsPowerShellCmdletName(string token)
     {
@@ -446,6 +471,11 @@ public static class CommandAliasResolver
             return new PtyRoutingDecision(false, null);
 
         var found = FindCommand(token, runspace);
+        // A path is looked up nowhere else, so a terminal would find nothing more: the session says what is wrong with it
+        // (no such file, permission denied, a folder).
+        if (IsProgramPath(token) && !(found.Count > 0
+                && found[0].BaseObject is System.Management.Automation.ApplicationInfo program && CanStart(program)))
+            return new PtyRoutingDecision(false, null);
         // Not found by Get-Command — route to PTY: the shell has its own PATH. Nothing to expand, unless it is a
         // Windows script's `curl.exe` on a host whose curl has no .exe (NativeExeAliases): the terminal runs curl.
         if (found.Count == 0) return new PtyRoutingDecision(true, ExeAliasLine(token, userArgs, runspace));

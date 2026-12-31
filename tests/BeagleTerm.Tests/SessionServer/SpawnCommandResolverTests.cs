@@ -45,6 +45,20 @@ public sealed class SpawnCommandResolverTests : IDisposable
         return script;
     }
 
+    // Windows finds a relative path from the caller's folder: `.\build.cmd` was looked for beside the daemon.
+    [Theory]
+    [InlineData("./build", true)]
+    [InlineData("../tools/run", true)]
+    [InlineData("sub/run", true)]
+    [InlineData("build", false)]     // a bare name is found on the PATH
+    [InlineData("", false)]
+    public void InFolder_TakesARelativePathFromTheFolderTheProgramStartsIn(string command, bool fromFolder)
+    {
+        string folder = _dir;
+        Assert.Equal(fromFolder ? Path.GetFullPath(command, folder) : command, SpawnCommandResolver.InFolder(command, folder));
+        Assert.Equal(command, SpawnCommandResolver.InFolder(command, null));
+    }
+
     [Fact]
     public async Task BareName_OnTheChildsPathOnly_IsResolved_AndStarts()
     {

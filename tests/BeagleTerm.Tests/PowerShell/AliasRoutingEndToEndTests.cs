@@ -49,6 +49,38 @@ public class AliasRoutingEndToEndTests : IDisposable
             shellAliases: shellAliases), home);
     }
 
+    // Every word that began with a dot was read as dot-sourcing, so `./build.sh` held the prompt until it ended.
+    [Theory]
+    [InlineData("./{0}", true)]
+    [InlineData("./{0} --fast 'two words'", true)]
+    [InlineData("../work/{0}", true)]
+    [InlineData("./deploy.ps1", false)]      // returns objects to the session
+    [InlineData(". ./deploy.ps1", false)]    // dot-sourcing
+    [InlineData("./notes.txt", false)]       // not a program: the session says so
+    [InlineData("./missing", false)]
+    [InlineData("./sub", false)]
+    [InlineData("./{0} | sort", false)]
+    public void AProgramByRelativePath_GetsATerminal(string line, bool terminal)
+    {
+        var work = _tmp.Directory("work");
+        Directory.CreateDirectory(Path.Combine(work, "sub"));
+        var name = OperatingSystem.IsWindows() ? "build.cmd" : "build.sh";
+        File.WriteAllText(Path.Combine(work, name), OperatingSystem.IsWindows() ? "@echo off\r\n" : "#!/bin/sh\n");
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(Path.Combine(work, name), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        File.WriteAllText(Path.Combine(work, "deploy.ps1"), "1");
+        File.WriteAllText(Path.Combine(work, "notes.txt"), "a note");
+        var (host, _) = HostWithRc("");
+        using (host)
+        {
+            Assert.Null(host.SetCurrentDirectory(work));
+
+            var typed = string.Format(line, name);
+            Assert.NotEqual(true, CommandAliasResolver.TryResolveWithoutRunspace(typed));
+            Assert.Equal(terminal, CommandAliasResolver.ResolveForPty(typed, host.GetRunspace()).UsePty);
+        }
+    }
+
     // ps-bash implements these in the transpiler, so Get-Command finds no `export`: the line went to a
     // terminal as a program, "'export' was not found on the host's PATH", and nothing was set.
     [Theory]
