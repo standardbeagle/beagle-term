@@ -344,7 +344,7 @@ public class CheckOutputParserTests
             FAILED test_ratings.py::test_product_without_ratings - ZeroDivisionError: division by zero
             1 failed, 2 passed in 0.02s
             """);
-        Assert.Equal((2, 1), (p.Counts.Passed, p.Counts.Failed));
+        Assert.Equal((2, 1, 0), (p.Counts.Passed, p.Counts.Failed, p.Counts.Errors));
         var d = Assert.Single(p.Diagnostics);
         Assert.Equal(("ratings.py", 4, "ZeroDivisionError: division by zero"), (d.File, d.Line, d.Message));
         Assert.Single(p.FailedTests);
