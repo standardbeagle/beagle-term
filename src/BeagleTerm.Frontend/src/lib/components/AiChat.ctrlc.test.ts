@@ -207,6 +207,33 @@ describe('Escape in an agent chat at rest', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it('takes it back at a key that moves through the transcript too, for Ctrl+C as well', async () => {
+    const onClose = vi.fn(), onEnd = vi.fn();
+    const el = mountChat(connected(), { onClose, onEnd });
+    await tick();
+    const input = el.querySelector('textarea')!;
+    press(input, 'Escape');
+    press(input, 'PageUp');
+    press(input, 'Escape');
+    ctrlC(input);
+    press(input, 'PageUp');
+    ctrlC(input);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onEnd).not.toHaveBeenCalled();
+  });
+
+  it('held down is one press', async () => {
+    const onClose = vi.fn(), onEnd = vi.fn();
+    const el = mountChat(connected(), { onClose, onEnd });
+    await tick();
+    const input = el.querySelector('textarea')!;
+    for (const [key, init] of [['Escape', {}], ['c', { ctrlKey: true }]] as const)
+      for (const repeat of [false, true, true])
+        input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, repeat, ...init }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onEnd).not.toHaveBeenCalled();
+  });
+
   it('is not the second press of Ctrl+C, nor the other way round', async () => {
     const onClose = vi.fn();
     const onEnd = vi.fn();

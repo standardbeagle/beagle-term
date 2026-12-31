@@ -69,6 +69,11 @@
     onFindClosed();
   }
 
+  /** Whether `el` is what {@link page} scrolls. */
+  export function isView(el: Element): boolean {
+    return el === messagesRef;
+  }
+
   /** One view up or down, less a little to read on from. */
   export function page(back: boolean) {
     stick?.restore(messagesRef.scrollTop + (back ? -0.9 : 0.9) * messagesRef.clientHeight);

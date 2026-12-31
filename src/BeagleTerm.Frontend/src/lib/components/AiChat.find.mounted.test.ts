@@ -125,6 +125,12 @@ describe('finding in a chat', () => {
     expect(session.isFoldOpen('t1'), 'and folded again').toBe(false);
   });
 
+  it('shows the cut part of a long output also when the part on show holds it', async () => {
+    const { el, field } = await finding('line');
+    for (let i = 0; i < 3 && !el.querySelector('[data-entry="t1"] pre'); i++) { press(field, 'Enter'); await settle(); }
+    expect(el.querySelector('[data-entry="t1"]')!.textContent).toContain('line 59');
+  });
+
   it('says when there is nothing', async () => {
     const { count, field } = await finding('zebra');
     expect(count()).toBe('Not found');
@@ -179,6 +185,20 @@ describe('moving through a chat by key', () => {
       seen.push(view.scrollTop);
     }
     expect(seen).toEqual([600, 300, 0, 0, 300, 600, 800]);
+  });
+
+  it('leaves Page Down to what scrolls by itself, such as the command of an approval', async () => {
+    const { view } = await laidOut();
+    const card = document.createElement('div');
+    card.style.overflowY = 'auto';
+    Object.defineProperties(card, { clientHeight: { value: 50 }, scrollHeight: { value: 500 } });
+    const button = card.appendChild(document.createElement('button'));
+    view.after(card);
+    press(button, 'PageUp');
+    expect(view.scrollTop).toBe(800);
+    card.style.overflowY = 'visible';
+    press(button, 'PageUp');
+    expect(view.scrollTop).toBe(710);
   });
 
   it('leaves Ctrl+Page Up to the window', async () => {

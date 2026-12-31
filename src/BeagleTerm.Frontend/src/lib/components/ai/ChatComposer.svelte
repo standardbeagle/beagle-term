@@ -149,6 +149,8 @@
       sendMessage(event.ctrlKey || event.metaKey, event.altKey);
     }
     if (event.key === 'Escape') {
+      // Held down is one press: neither the second one, nor a stop and then the way out.
+      if (event.repeat) return;
       // resolveChatEscapeAction: abort > background > close. A processing turn with no
       // interrupt behind it (a provider that passes no onAbortRequest) must background, never
       // close: closing kills the agent and forgets its transcript, so one "get me out"
@@ -179,7 +181,8 @@
   let asked = $state<'Escape' | 'Ctrl+C' | null>(null);
   let askedTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function disarm() {
+  /** Any other key in the chat takes the first press back. */
+  export function disarm() {
     if (askedTimer) clearTimeout(askedTimer);
     askedTimer = null;
     asked = null;
@@ -223,6 +226,7 @@
       if (action === 'copy') return;
       event.preventDefault();
       event.stopPropagation();
+      if (event.repeat) return;
       switch (action) {
         case 'abort': disarm(); onStop(); break;
         case 'clear': disarm(); session.inputValue = ''; handleInput(); break;

@@ -1411,6 +1411,16 @@ describe('ClaudeChat turn state', () => {
       expect(session.stats.turns).toBe(3);
     });
 
+    it('says that the next turn failed, also after one that was stopped in the terminal', async () => {
+      const session = await reloaded(turn(2, 1, 1), prompt('first'),
+        { ...prompt(''), message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+      type('second', session);
+      await settle();
+      output('proc-1', { type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['The disk is full'] });
+      await settle();
+      expect(session.messages.filter((m) => m.role === 'system').map((m) => m.content)).toEqual(['This turn failed: The disk is full']);
+    });
+
     it('counts a turn that still runs once', async () => {
       const session = await reloaded(turn(3, 2, 1), prompt('first'), answer('a1'), done, prompt('second'), answer('a2'));
       expect(session.isProcessing).toBe(true);

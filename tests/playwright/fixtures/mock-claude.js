@@ -168,6 +168,7 @@ if (resumedId && !interactive) emitResponse(resumedId, 'Resumed session: ');
 //   /slow <ms>   a turn that ends normally after <ms> milliseconds ("Slow: done"), or by an interrupt
 //   /fail        a turn that ends at once with an error result (is_error: true) and its reason
 //   /tools       a turn as the real CLI sends one: text, a tool call, text, the blocks of a message under one id
+//   /output N    a call that printed N lines (default 500), then "Printed."
 //   /work        a turn of work: thinking, an edit, a command that fails, a long output, two subagents, prices in the answer
 //   /write <ms>  an answer written word by word, <ms> apart, as pieces (`stream_event`, with --include-partial-messages) and
 //                then whole. An interrupt cuts it off as the real CLI does: the part it has with `aborted`, a result of zeroes
@@ -480,6 +481,13 @@ function onUserMessage(content) {
     work();
   } else if (content.startsWith('/write ')) {
     write(Number(content.slice(7)) || 200);
+  } else if (content.startsWith('/output ')) {
+    // A call that printed so many lines.
+    const id = 'toolu_mock_' + (++seq);
+    block('msg_mock_' + seq, { type: 'tool_use', id, name: 'Bash', input: { command: 'print' } });
+    toolResult(id, Array.from({ length: Number(content.slice(8)) || 500 }, (_, i) => `output line ${i + 1}`).join('\n'));
+    emitText('Printed.');
+    emitResult('Printed.');
   } else if (content === '/tools') {
     const first = 'msg_mock_' + (++seq);
     block(first, { type: 'text', text: 'Before the tool.' });
