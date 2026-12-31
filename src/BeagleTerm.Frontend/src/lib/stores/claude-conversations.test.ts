@@ -32,6 +32,7 @@ describe('flagsToPassOn', () => {
     expect(flagsToPassOn(args, {})).toEqual(['--effort', 'high', ...dirs]);
     expect(flagsToPassOn(args, { effort: 'low' })).toEqual([...dirs, '--effort', 'low']);
     expect(flagsToPassOn(args, { effort: null })).toEqual(dirs);
+    expect(flagsToPassOn(['--effort', 'default'], {}), 'no level the CLI takes').toEqual([]);
   });
 });
 

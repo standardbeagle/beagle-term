@@ -117,7 +117,8 @@ export function flagsToPassOn(args: readonly string[], now: { model?: string | n
       if (!replaced) out.push(flag);
     } else if (flag === '--model' || flag === '--permission-mode' || flag === '--effort') {
       const value = inline ?? args[++i];
-      if (value !== undefined && !replaced) out.push(flag, value);
+      // `default` is what a thread is told (argsForThread), no level the CLI takes.
+      if (value !== undefined && !replaced && !(flag === '--effort' && value === 'default')) out.push(flag, value);
     } else if (flag === '--add-dir') {
       if (inline) out.push(flag, inline);
       while (i + 1 < args.length && !args[i + 1].startsWith('-')) out.push(flag, args[++i]);

@@ -161,6 +161,10 @@ export function createClaudeControls(chat: ClaudeChatContext, parts: Pick<Claude
     pendingControls.clear();
   }
 
+  const argsNow = () => flagsToPassOn(chat.args, {
+    model: runningModel ?? chosenModel, permissionMode: cliPermissionMode, effort: effortChosen ? effort : undefined
+  });
+
   return {
     /** What the CLI offers; null until it answers. */
     get offered() { return offered; },
@@ -177,9 +181,12 @@ export function createClaudeControls(chat: ClaudeChatContext, parts: Pick<Claude
     /** What this chat answers on its own. */
     get permissionMode() { return permissionMode; },
     /** The flags that start another CLI set up as this one is now. */
-    argsNow: () => flagsToPassOn(chat.args, {
-      model: runningModel ?? chosenModel, permissionMode: cliPermissionMode, effort: effortChosen ? effort : undefined
-    }),
+    argsNow,
+    /**
+     * The same for a thread. The daemon starts it with the flags it knows of this chat, so an effort set back to the default
+     * is said: left out, it would keep the one the chat was started with.
+     */
+    argsForThread: () => [...argsNow(), ...(effortChosen && effort === null ? ['--effort', 'default'] : [])],
     requestControls,
     answered,
     reset,

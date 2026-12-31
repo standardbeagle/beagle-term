@@ -25,6 +25,8 @@ public sealed class ChatThreadArgvTests
             Line("claude --model=opus --permission-mode=bypassPermissions", "claude --model sonnet --permission-mode default"));
         Assert.Equal("claude --effort low --append-system-prompt NOTE", Line("claude --effort high", "claude --effort low"));
         Assert.Equal("claude --effort high --append-system-prompt NOTE", Line("claude --effort high", "claude"));
+        Assert.Equal("claude --append-system-prompt NOTE", Line("claude --effort high", "claude --effort default"));
+        Assert.Equal("claude --append-system-prompt NOTE", Line("claude --effort=high", "claude --effort default"));
     }
 
     [Fact]

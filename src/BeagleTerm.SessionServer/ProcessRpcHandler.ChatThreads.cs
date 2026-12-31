@@ -90,7 +90,7 @@ internal sealed partial class ProcessRpcHandler
 
     /// <summary>
     /// The thread's command line: the flags its chat was started with (never the chat's conversation), at the model, effort and
-    /// permission level the chat has NOW, which only the window's <paramref name="asked"/> says, and the note.
+    /// permission level the chat has NOW, which only the window's <paramref name="asked"/> says, and the note. The effort <c>default</c> is none: the CLI's own.
     /// </summary>
     internal static IReadOnlyList<string> ThreadArgv(IReadOnlyList<string> chat, IReadOnlyList<string> asked, string note)
     {
@@ -119,7 +119,7 @@ internal sealed partial class ProcessRpcHandler
         }
         if (model is not null) argv.AddRange(["--model", model]);
         if (mode is not null) argv.AddRange(["--permission-mode", mode]);
-        if (effort is not null) argv.AddRange(["--effort", effort]);
+        if (effort is not null and not "default") argv.AddRange(["--effort", effort]);
         argv.AddRange(["--append-system-prompt", note]);
         return argv;
     }
