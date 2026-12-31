@@ -66,6 +66,10 @@ internal sealed partial class AcpRpcHandler
                 if (!string.IsNullOrEmpty(old) && _latestRestarts.GetValueOrDefault(old) == sessionId) _latestRestarts.Remove(old);
     }
 
+    /// <summary>Whether no request after that of <paramref name="sessionId"/> asked for <paramref name="old"/>. Under <see cref="_restartLock"/>.</summary>
+    private bool IsLatestRestart(string sessionId, [NotNullWhen(true)] string? old) =>
+        !string.IsNullOrEmpty(old) && _latestRestarts.GetValueOrDefault(old) == sessionId;
+
     private bool IsBeingRestarted(string oldChat)
     {
         lock (_restartLock) return _latestRestarts.ContainsKey(oldChat);
@@ -79,9 +83,8 @@ internal sealed partial class AcpRpcHandler
     {
         lock (_restartLock)
         {
-            bool IsLatest([NotNullWhen(true)] string? old) =>
-                !string.IsNullOrEmpty(old) && _latestRestarts.GetValueOrDefault(old) == sessionId;
-            var restart = new Restart(sessionId, IsLatest(oldChat) && oldChat != sessionId ? oldChat : null, IsLatest(conversation) ? conversation : null);
+            var restart = new Restart(sessionId, IsLatestRestart(sessionId, oldChat) && oldChat != sessionId ? oldChat : null,
+                IsLatestRestart(sessionId, conversation) ? conversation : null);
             if (restart.OldChat is null && restart.Conversation is null) return null;
             if (restart.OldChat is not null) _restarts[restart.OldChat] = restart;
             if (restart.Conversation is not null) _restarts[restart.Conversation] = restart;
@@ -123,13 +126,14 @@ internal sealed partial class AcpRpcHandler
     /// Before the agent of a new request loads the conversation: an earlier agent that took over from the same old chat gives back
     /// what it took and is stopped, so two never write one conversation. An agent another client holds is left alone with what it
     /// has; so is one the asking client holds when only the conversation is the same, since that can be another open chat of its.
+    /// A request that is not the latest any more takes nothing back: the agent that is up can be the later request's.
     /// </summary>
     /// <returns>The chats whose agent was stopped here. Their transcripts are kept: <see cref="ForgetReplacedAsync"/>.</returns>
     private async Task<IReadOnlyList<string>> TakeBackAsync(string sessionId, string? oldChat, string? conversation, ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         List<Restart> earlier;
         lock (_restartLock)
-            earlier = [.. new[] { oldChat, conversation }.Where(old => !string.IsNullOrEmpty(old))
+            earlier = [.. new[] { oldChat, conversation }.Where(old => IsLatestRestart(sessionId, old))
                 .Select(old => _restarts.GetValueOrDefault(old!)).OfType<Restart>().Where(r => r.ChatId != sessionId).Distinct()];
 
         var stopped = new List<string>();
