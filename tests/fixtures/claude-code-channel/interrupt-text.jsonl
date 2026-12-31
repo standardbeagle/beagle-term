@@ -1,0 +1,21 @@
+{"version":"2.1.358"}
+{"to":{"type":"user","message":{"role":"user","content":"text"}}}
+{"from":{"type":"system","subtype":"init","session_id":"id-1","model":"claude-haiku-5-5","permissionMode":"default","claude_code_version":"2.1.358","output_style":"default","uuid":"id-2"}}
+{"from":{"type":"system","subtype":"status","status":"requesting","session_id":"id-1","uuid":"id-3"}}
+{"from":{"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-haiku-5-5","id":"id-4","type":"message","role":"assistant","content":[],"stop_reason":null}},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-5"}}
+{"from":{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-6"}}
+{"from":{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-7"}}
+{"from":{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta"}},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-8"}}
+{"from":{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"id-4","type":"message","role":"assistant","content":[{"type":"thinking","thinking":""}],"stop_reason":null},"parent_tool_use_id":null,"session_id":"id-1","uuid":"id-9","timestamp":"2026-01-01T00:00:00.000Z","request_id":"id-10"}}
+{"from":{"type":"stream_event","event":{"type":"content_block_stop","index":0},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-11"}}
+{"from":{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-12"}}
+{"from":{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"text"}},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-13"}}
+{"to":{"type":"control_request","request_id":"id-14","request":{"subtype":"interrupt"}}}
+{"from":{"type":"control_response","response":{"subtype":"success","request_id":"id-14","response":{"still_queued":[]}}}}
+{"from":{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"id-4","type":"message","role":"assistant","content":[{"type":"text","text":"text"}],"stop_reason":null},"parent_tool_use_id":null,"session_id":"id-1","uuid":"id-15","timestamp":"2026-01-01T00:00:00.000Z","request_id":"id-10","aborted":true}}
+{"from":{"type":"stream_event","event":{"type":"content_block_stop","index":1},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-16"}}
+{"from":{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":null}},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-17"}}
+{"from":{"type":"stream_event","event":{"type":"message_stop"},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-18"}}
+{"from":{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"parent_tool_use_id":null,"session_id":"id-1","uuid":"id-19","timestamp":"2026-01-01T00:00:00.000Z"}}
+{"from":{"stop_reason":null,"session_id":"id-1","total_cost_usd":0,"permission_denials":[],"terminal_reason":"aborted_streaming","is_error":true,"num_turns":2,"subtype":"error_during_execution","errors":["text"],"type":"result","duration_ms":0,"uuid":"id-20","queued_turn_count":0,"result_index":0}}
+{"exit":1}

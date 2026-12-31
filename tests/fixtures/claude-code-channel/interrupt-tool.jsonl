@@ -1,0 +1,23 @@
+{"version":"2.1.358"}
+{"to":{"type":"user","message":{"role":"user","content":"text"}}}
+{"from":{"type":"system","subtype":"init","session_id":"id-1","model":"claude-haiku-5-5","permissionMode":"default","claude_code_version":"2.1.358","output_style":"default","uuid":"id-2"}}
+{"from":{"type":"system","subtype":"status","status":"requesting","session_id":"id-1","uuid":"id-3"}}
+{"from":{"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-haiku-5-5","id":"id-4","type":"message","role":"assistant","content":[],"stop_reason":null}},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-5"}}
+{"from":{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"id-6","name":"Bash","input":{},"caller":{"type":"direct"}}},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-7"}}
+{"from":{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta"}},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-8"}}
+{"from":{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta"}},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-9"}}
+{"from":{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"id-4","type":"message","role":"assistant","content":[{"type":"tool_use","id":"id-6","name":"Bash","input":{"command":"text","description":"text"},"caller":{"type":"direct"}}],"stop_reason":null},"parent_tool_use_id":null,"session_id":"id-1","uuid":"id-10","timestamp":"2026-01-01T00:00:00.000Z","request_id":"id-11"}}
+{"from":{"type":"stream_event","event":{"type":"content_block_stop","index":0},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-12"}}
+{"from":{"type":"control_request","request_id":"id-13","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"text","description":"text"},"description":"text","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"text","ruleContent":"text"}],"behavior":"allow","destination":"localSettings"},{"type":"addDirectories","directories":["text"],"destination":"session"},{"type":"setMode","mode":"acceptEdits","destination":"session"}],"tool_use_id":"id-6"}}}
+{"to":{"type":"control_response","response":{"subtype":"success","request_id":"id-13","response":{"behavior":"allow","updatedInput":{"command":"text","description":"text"}}}}}
+{"from":{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"}},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-14"}}
+{"from":{"type":"stream_event","event":{"type":"message_stop"},"session_id":"id-1","parent_tool_use_id":null,"uuid":"id-15"}}
+{"from":{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":0,"rateLimitType":"seven_day"},"uuid":"id-16","session_id":"id-1"}}
+{"from":{"type":"system","subtype":"task_started","task_id":"id-17","run_id":"id-18","tool_use_id":"id-6","description":"text","is_backgrounded":false,"task_type":"local_bash","uuid":"id-19","session_id":"id-1"}}
+{"to":{"type":"control_request","request_id":"id-20","request":{"subtype":"interrupt"}}}
+{"from":{"type":"control_response","response":{"subtype":"success","request_id":"id-20","response":{"still_queued":[]}}}}
+{"from":{"type":"system","subtype":"task_notification","task_id":"id-17","run_id":"id-18","tool_use_id":"id-6","status":"stopped","summary":"text","duration_ms":0,"uuid":"id-21","session_id":"id-1"}}
+{"from":{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"text","is_error":true,"tool_use_id":"id-6"}]},"parent_tool_use_id":null,"session_id":"id-1","uuid":"id-22","timestamp":"2026-01-01T00:00:00.000Z"}}
+{"from":{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]},"parent_tool_use_id":null,"session_id":"id-1","uuid":"id-23","timestamp":"2026-01-01T00:00:00.000Z"}}
+{"from":{"stop_reason":"tool_use","session_id":"id-1","total_cost_usd":0,"permission_denials":[],"terminal_reason":"aborted_tools","is_error":true,"num_turns":3,"subtype":"error_during_execution","errors":["text"],"type":"result","duration_ms":0,"uuid":"id-24","queued_turn_count":0,"result_index":0}}
+{"exit":1}

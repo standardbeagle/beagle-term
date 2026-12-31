@@ -1,0 +1,6 @@
+{"version":"2.1.358"}
+{"to":{"type":"control_request","request_id":"id-1","request":{"subtype":"initialize"}}}
+{"from":{"type":"control_response","response":{"subtype":"success","request_id":"id-1","response":{"commands":[],"output_style":"default","models":[{"value":"default","resolvedModel":"claude-opus-5-6","displayName":"text","description":"text","supportsEffort":true,"supportedEffortLevels":["text","text","text","text","text"],"supportsAutoMode":true},{"value":"opus","resolvedModel":"claude-opus-5-6","displayName":"text","description":"text","supportsEffort":true,"supportedEffortLevels":["text","text","text","text","text"],"supportsAutoMode":true},{"value":"text","resolvedModel":"claude-fable-5-2","displayName":"text","description":"text","supportsEffort":true,"supportedEffortLevels":["text","text","text","text","text"],"supportsAutoMode":true}],"claude_code_version":"2.1.358","current_permission_mode":"default"},"pending_permission_requests":[]}}}
+{"to":{"type":"control_request","request_id":"id-2","request":{"subtype":"interrupt"}}}
+{"from":{"type":"control_response","response":{"subtype":"success","request_id":"id-2","response":{"still_queued":[]}}}}
+{"exit":0}
