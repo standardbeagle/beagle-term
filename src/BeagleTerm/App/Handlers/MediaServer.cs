@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using BeagleTerm.PowerShell;
@@ -25,7 +24,7 @@ internal sealed class MediaServer : IDisposable
 {
     private readonly ViewFileServer _files;
     private readonly SessionContextManager _contexts;
-    /// <summary>The listener that is bound; null until one is. A failed <c>Start</c> closes its listener for good on Linux.</summary>
+    /// <summary>The listener that is bound; null until one is.</summary>
     private HttpListener? _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly byte[] _token = RandomNumberGenerator.GetBytes(24);
@@ -54,7 +53,7 @@ internal sealed class MediaServer : IDisposable
     }
 
     /// <summary>Picks the port to try next. A test hands back one that is taken.</summary>
-    internal Func<int> ChoosePort { get; init; } = FreePort;
+    internal Func<int> ChoosePort { get; init; } = LoopbackListener.FreePort;
 
     private bool EnsureStarted()
     {
@@ -62,28 +61,12 @@ internal sealed class MediaServer : IDisposable
         {
             if (_disposed) return false;
             if (_started) return true;
-            for (var attempt = 0; attempt < 8; attempt++)
-            {
-                var port = ChoosePort();
-                var listener = new HttpListener();
-                listener.Prefixes.Add($"http://127.0.0.1:{port}/");
-                try
-                {
-                    listener.Start();
-                }
-                catch (HttpListenerException)
-                {
-                    // The port was taken between choosing it and binding it: choose again, with a new listener.
-                    listener.Close();
-                    continue;
-                }
-                _port = port;
-                _listener = listener;
-                _started = true;
-                _ = Task.Run(() => AcceptLoopAsync(listener, _cts.Token));
-                return true;
-            }
-            return false;
+            try { (_listener, _port) = LoopbackListener.StartOnFreePort(ChoosePort, "127.0.0.1"); }
+            catch (HttpListenerException) { return false; }
+            _started = true;
+            var listener = _listener;
+            _ = Task.Run(() => AcceptLoopAsync(listener, _cts.Token));
+            return true;
         }
     }
 
@@ -138,15 +121,6 @@ internal sealed class MediaServer : IDisposable
         context.Response.StatusCode = status;
         context.Response.ContentLength64 = 0;
         context.Response.Close();
-    }
-
-    internal static int FreePort()
-    {
-        var l = new TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        var port = ((IPEndPoint)l.LocalEndpoint).Port;
-        l.Stop();
-        return port;
     }
 
     public void Dispose()
