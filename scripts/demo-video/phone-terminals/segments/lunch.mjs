@@ -20,8 +20,14 @@ export default async (d, {labels}) => {
   // Halves, as a drag on the border makes them; else the pane that waits for an answer takes most of the room.
   await setup.evaluate(async () => {
     const {desktopStore} = await import('/src/lib/stores/desktop.svelte.ts');
-    desktopStore.setSplitRatio(desktopStore.activeDesktopId, 0.5);
+    const id = desktopStore.activeDesktopId;
+    for (let i = 0; !desktopStore.splitPairFor(id); i++) {
+      if (i > 50) throw new Error('the two terminals are not side by side');
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    desktopStore.setSplitRatio(id, 0.5);
   });
+  await setup.waitForTimeout(1000);   // the daemon keeps it for the window the film opens
   const assistant = await findTerminal(['claude', 'api']);
   const screenOf = async () => bctl('term', 'read', assistant.processId);
   await setup.close();

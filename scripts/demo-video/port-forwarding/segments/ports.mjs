@@ -18,6 +18,7 @@ export default async (d) => {
   await connectHost(page, HOST);
   await runCommand(page, 'cd ~/shop', {delay: 0, jitter: 0});
   await runCommand(page, 'Clear-Host', {delay: 0, jitter: 0, wait: false});
+  await page.locator(sel.block).first().waitFor({state: 'detached'});
   await waitReady(page);
 
   await page.locator(sel.textarea).click();
@@ -26,11 +27,11 @@ export default async (d) => {
   const n1 = say(d, 'n1', {wait: false});
   const moveOut = await moveIn(page, {x: bar.x, y: bar.y + bar.height}, {scale: 1.8, ms: 2400});
   await runCommand(page, 'npm run dev', {wait: 'started', focus: false});
+  await moveOut();   // the output comes at the top, away from the command bar
   await waitForPty(page);
   await waitScreen(page, /localhost:5173/);
   d.mark('dev');
   await n1;
-  await moveOut();
 
   const n2 = say(d, 'n2', {wait: false});
   if ((await fetchHere()).trim() !== 'nothing') throw new Error('localhost:5173 answers here before anything is forwarded');

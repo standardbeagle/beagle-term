@@ -74,7 +74,7 @@ try {
       page, env: {UPSTREAM_URL: base}, viewport,
       sleep: (ms) => page.waitForTimeout(ms),
       // Engine pacing calls, as no-ops or plain waits (no voice here).
-      say: (_id, {wait = true} = {}) => (wait ? page.waitForTimeout(1500) : Promise.resolve(page.waitForTimeout(1500))),
+      say: (_id, {wait = true} = {}) => page.waitForTimeout(1500).catch((e) => { if (wait) throw e; }),
       hold: (_why, ms) => page.waitForTimeout(ms),
       beat: () => {}, sfx: () => {},
       mark: async (m) => {
