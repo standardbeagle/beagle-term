@@ -17,12 +17,25 @@ there is generated from the same registry the commands dispatch from.
 | Command | Opens | Backed by |
 |---------|-------|-----------|
 | `/claude [prompt]` | Claude chat | The `claude` CLI, run on a PTY/pipe process |
+| `/claude [options] [prompt]` | Claude chat, started that way: `--model`, `--effort`, `--permission-mode`, `--add-dir` | The same |
 | `/claude --resume [id \| words]` | An earlier conversation, from the list | The same |
 | `/claude --continue` | The newest conversation of this folder | The same |
 | `/acp [agent [args]]` | ACP agent chat | An Agent Client Protocol agent CLI (`copilot`, `agy`, `opencode`, `codex`, `cursor`, or any other) |
 
 Text after `/claude` becomes the first prompt (`/claude Review my script`). There are no
 aliases (`/c`, `/cp`) and no `/pilot` or `/copilot` command: GitHub Copilot is `/acp copilot`.
+
+### The message box
+
+The same in every agent chat, `/claude` and `/acp`:
+
+- **What you have not sent is kept**: through a reload, a closed window, another desktop and a restart of the agent, on the
+  computer BeagleTerm's window runs from. It goes when you send or delete it, and when you close the chat. One nobody came back to
+  goes after 60 days. Attached files are not kept.
+- **Earlier prompts**: ↑ in an empty box brings back what you last sent to an agent in this folder on this host, ↑ and ↓ go on
+  from there. Ctrl+R searches them for the words in the box; Enter puts one in the box, Escape closes the list. What you wrote yourself is
+  never replaced by ↑. The last 100 are kept, none longer than 4,000 characters.
+- **`@`** offers the files of the agent's folder, without those git ignores.
 
 ### Claude (`/claude`)
 
@@ -47,8 +60,21 @@ that host, not on the Windows GUI machine.
 - **Copy in the same folder** goes on with a copy beside the original. **Copy to new worktree** gives the copy
   a worktree and branch of its own.
 
-`--cwd <dir>` or a folder comes before these. `/claude` refuses any other option with a message. To start with
-words that look like an option, write `/claude -- --like this`.
+**How Claude starts.** These come before the message, `--resume` and `--continue`, in any order:
+
+| Option | Takes |
+|--------|-------|
+| `--cwd <dir>`, or just a folder | Where Claude works |
+| `--model <name>` | An alias (`opus`) or a full name |
+| `--effort <level>` | `low`, `medium`, `high`, `xhigh`, `max` |
+| `--permission-mode <mode>` | `default`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`, `manual` |
+| `--add-dir <dir>` | One more folder Claude may work in; repeat it for more |
+
+A folder that is not on the host, a value Claude does not know and any other option are refused with a message, and nothing
+starts. To start with words that look like an option, write `/claude -- --like this`. In the chat, model, effort and
+permission mode are in the header at any time. Extra folders can be added while nothing has been said yet: Claude is
+started again with them, and what you have typed stays. A restart, a resume and a new thread keep all of these.
+`/acp` agents have no such options: what an agent offers is in its chat's header.
 
 **Signed out.** When Claude refuses a message because its sign-in has expired, the header says "Signed out" and the
 message stays in the chat's queue. **Sign in** starts Claude Code's own sign-in on the chat's host and opens its page in

@@ -2,6 +2,7 @@
  * A `/claude` chat's session controls: which model, effort and permission mode its CLI runs, what it offers, and the
  * requests that change them.
  */
+import { flagsToPassOn } from './claude-conversations';
 import type { ClaudeChatContext, ClaudeChatParts } from './claude-process-link.svelte';
 import {
   detectPermissionMode, buildInitializeRequest, buildGetSettingsRequest, buildSetModelRequest,
@@ -38,6 +39,8 @@ export function createClaudeControls(chat: ClaudeChatContext, parts: Pick<Claude
   let chosenModel = $state<string | null>(null);
   /** The session's effort level; null is the CLI's default. */
   let effort = $state<string | null>(null);
+  /** The user chose it here: from then on it is not the one the chat was started with. */
+  let effortChosen = false;
   let cliPermissionMode = $state<string | null>(null);
   /** The process the controls were last asked of: once per bound CLI. Plain: nothing renders it. */
   let controlsRequestedFor: string | null = null;
@@ -125,11 +128,13 @@ export function createClaudeControls(chat: ClaudeChatContext, parts: Pick<Claude
     const next = value || null;
     if (next === effort) return;
     const previous = effort;
+    const chosenBefore = effortChosen;
     effort = next;
+    effortChosen = true;
     const sent = sendControl((id) => buildSetEffortRequest(id, next), (answer) => {
-      if (!answer.ok) { effort = previous; noteControlRefused('effort level', answer.error); }
+      if (!answer.ok) { effort = previous; effortChosen = chosenBefore; noteControlRefused('effort level', answer.error); }
     });
-    if (!sent) effort = previous;
+    if (!sent) { effort = previous; effortChosen = chosenBefore; }
   }
 
   function choosePermissionMode(value: string) {
@@ -171,6 +176,10 @@ export function createClaudeControls(chat: ClaudeChatContext, parts: Pick<Claude
     get permissionModes() { return permissionModes; },
     /** What this chat answers on its own. */
     get permissionMode() { return permissionMode; },
+    /** The flags that start another CLI set up as this one is now. */
+    argsNow: () => flagsToPassOn(chat.args, {
+      model: runningModel ?? chosenModel, permissionMode: cliPermissionMode, effort: effortChosen ? effort : undefined
+    }),
     requestControls,
     answered,
     reset,

@@ -103,22 +103,29 @@ export function parseResumeCommand(text: string): { pick: string } | { query: st
   return resumeWanted(typed[1] ?? '');
 }
 
-/** The flags of this chat that a conversation it opens starts with: its model, effort and permission level, as they are now. */
-export function flagsToPassOn(args: readonly string[], now: { model?: string | null; permissionMode?: string | null }): string[] {
+/**
+ * The flags of this chat that another CLI for it, or a conversation it opens, starts with: its model, effort, permission level and
+ * extra directories, as they are now. An effort of null was chosen: the CLI's default. Undefined: the one it started with.
+ */
+export function flagsToPassOn(args: readonly string[], now: { model?: string | null; permissionMode?: string | null; effort?: string | null }): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const [flag, inline] = args[i].split(/=(.*)/s, 2);
-    const replaced = (flag === '--model' && now.model)
+    const replaced = (flag === '--model' && now.model) || (flag === '--effort' && now.effort !== undefined)
       || ((flag === '--permission-mode' || flag === '--dangerously-skip-permissions') && now.permissionMode);
     if (flag === '--dangerously-skip-permissions') {
       if (!replaced) out.push(flag);
     } else if (flag === '--model' || flag === '--permission-mode' || flag === '--effort') {
       const value = inline ?? args[++i];
       if (value !== undefined && !replaced) out.push(flag, value);
+    } else if (flag === '--add-dir') {
+      if (inline) out.push(flag, inline);
+      while (i + 1 < args.length && !args[i + 1].startsWith('-')) out.push(flag, args[++i]);
     }
   }
   if (now.model) out.push('--model', now.model);
   if (now.permissionMode) out.push('--permission-mode', now.permissionMode);
+  if (now.effort) out.push('--effort', now.effort);
   return out;
 }
 

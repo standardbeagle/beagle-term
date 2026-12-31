@@ -23,6 +23,8 @@ public sealed class ChatThreadArgvTests
             Line("claude --model opus --dangerously-skip-permissions --print", "claude --print --model sonnet --permission-mode plan"));
         Assert.Equal("claude --model sonnet --permission-mode default --append-system-prompt NOTE",
             Line("claude --model=opus --permission-mode=bypassPermissions", "claude --model sonnet --permission-mode default"));
+        Assert.Equal("claude --effort low --append-system-prompt NOTE", Line("claude --effort high", "claude --effort low"));
+        Assert.Equal("claude --effort high --append-system-prompt NOTE", Line("claude --effort high", "claude"));
     }
 
     [Fact]

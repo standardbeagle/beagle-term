@@ -91,3 +91,33 @@ test('an answer is there while it is written, and says so when it is overtaken',
   await expect(chatMessages(page).locator('.message.assistant').nth(1)).not.toContainText('all of it is there');
   await expect(chatMessages(page).locator('.message-usage'), 'the first answer and the last have figures').toHaveCount(2);
 });
+
+test('an unsent message and earlier prompts are there after a reload, and Claude starts as the line says', async ({ localPage: page }) => {
+  await textarea(page).fill('/claude --effort huge');
+  await textarea(page).press('Enter');
+  await expect(page.getByText('--effort needs one of low, medium, high, xhigh, max')).toBeVisible();
+  await expect(claudeChat(page), 'nothing started').toHaveCount(0);
+
+  await textarea(page).fill('/claude --model opus --add-dir /tmp');
+  await textarea(page).press('Enter');
+  const chat = claudeChat(page);
+  await expect(chat).toBeVisible({ timeout: 8_000 });
+  await expect(chat.getByTestId('claude-extra-folders')).toContainText('/tmp', { timeout: 20_000 });
+
+  const box = chat.locator('.input-area textarea');
+  await say(page, 'the first prompt');
+  await expect(chatMessages(page)).toContainText('Echo: the first prompt', { timeout: 15_000 });
+  await box.fill('half a question');
+  await waitForLayoutPersisted(page);
+  await page.reload();
+  await expect(box).toHaveValue('half a question', { timeout: 20_000 });
+
+  await box.fill('');
+  await box.press('ArrowUp');
+  await expect(box).toHaveValue('the first prompt');
+  await box.fill('first');
+  await box.press('Control+r');
+  await expect(chat.getByRole('option')).toHaveText(['the first prompt']);
+  await box.press('Escape');
+  await expect(box).toHaveValue('first');
+});

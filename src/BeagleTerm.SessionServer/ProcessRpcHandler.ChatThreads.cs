@@ -89,7 +89,7 @@ internal sealed partial class ProcessRpcHandler
         + (place.Uncommitted > 0 ? $" The project folder has {place.Uncommitted} uncommitted files that are not in your copy." : "");
 
     /// <summary>
-    /// The thread's command line: the flags its chat was started with (never the chat's conversation), at the model and
+    /// The thread's command line: the flags its chat was started with (never the chat's conversation), at the model, effort and
     /// permission level the chat has NOW, which only the window's <paramref name="asked"/> says, and the note.
     /// </summary>
     internal static IReadOnlyList<string> ThreadArgv(IReadOnlyList<string> chat, IReadOnlyList<string> asked, string note)
@@ -102,20 +102,24 @@ internal sealed partial class ProcessRpcHandler
         }
         var model = Asked("--model");
         var mode = Asked("--permission-mode");
+        var effort = Asked("--effort");
         var argv = new List<string>();
         for (var i = 0; i < from.Count; i++)
         {
             var a = from[i];
             if (model is not null && a.StartsWith("--model=", StringComparison.Ordinal)) continue;
+            if (effort is not null && a.StartsWith("--effort=", StringComparison.Ordinal)) continue;
             // The level the chat is at now replaces the one it was started with, in either spelling.
             if (mode is not null && (a == "--dangerously-skip-permissions" || a.StartsWith("--permission-mode=", StringComparison.Ordinal))) continue;
-            if ((model is not null && a == "--model") || (mode is not null && a == "--permission-mode")) { i++; continue; }
+            if ((model is not null && a == "--model") || (mode is not null && a == "--permission-mode")
+                || (effort is not null && a == "--effort")) { i++; continue; }
             // The user's own addition to the prompt stays: the CLI takes the option once.
             if (a == "--append-system-prompt" && i + 1 < from.Count) { note = from[++i] + "\n\n" + note; continue; }
             argv.Add(a);
         }
         if (model is not null) argv.AddRange(["--model", model]);
         if (mode is not null) argv.AddRange(["--permission-mode", mode]);
+        if (effort is not null) argv.AddRange(["--effort", effort]);
         argv.AddRange(["--append-system-prompt", note]);
         return argv;
     }

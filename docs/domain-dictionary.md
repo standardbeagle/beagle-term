@@ -194,6 +194,14 @@ A coding program that works from prompts, such as Claude Code or Copilot CLI, in
 A conversation with an **agent** in its own **pane**, owned by the **session server**.
 - Avoid: session (the agent's own conversation id is one), overlay.
 
+**Draft**
+What the user has written in a **chat**'s message box and not sent. It is kept until it is sent or deleted, or the chat is closed.
+- Avoid: unsent message, pending message (a **chat**'s queue holds those that were sent).
+
+**Prompt history**
+What the user sent to **agents** in one folder of one **host**, walked and searched from the message box.
+- Avoid: command history (the lines typed in a terminal), transcript.
+
 **Chat phase**
 What a **chat** can do now, said in its header: starting, ready, working, refuses, not ready or ended. The code's type for a Claude chat is
 `ClaudePhase`.

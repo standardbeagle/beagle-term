@@ -2801,4 +2801,16 @@ describe('ClaudeChat /resume', () => {
     await settle();
     expect(list()).not.toBeNull();
   });
+
+  it('can be given extra folders until something is said, and Claude starts again as it is set now', async () => {
+    const onRestart = vi.fn();
+    const session = await liveChat('proc-1', { ...props(), args: ['--effort', 'high', '--add-dir', '/a'], onRestart });
+    const form = () => host!.querySelector<HTMLFormElement>('[data-testid="claude-extra-folders"]');
+    expect(form()!.textContent).toContain('/a');
+    form()!.querySelector<HTMLButtonElement>('[aria-label="Remove /a"]')!.click();
+    expect(onRestart).toHaveBeenCalledWith({ args: ['--effort', 'high', '--model', 'm'], cwd: '/home/dev/app' });
+    type(session, 'hello');
+    await settle();
+    expect(form()).toBeNull();
+  });
 });
