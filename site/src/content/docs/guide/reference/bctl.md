@@ -406,7 +406,7 @@ Queue agent sessions (`claude` or `agy`) for a project; the host's session serve
 
 ### `secret`
 
-Use and manage secrets stored in **Settings > Secrets**. There is no command that prints a secret value.
+Use and manage secrets stored in **Settings > Secrets**. There is no command that prints a secret value. From a terminal, `set`, `import`, `delivery` and `backup-hook set` wait until you approve them in the BeagleTerm window.
 
 | Command | Effect |
 | --- | --- |
@@ -489,7 +489,7 @@ The table lists `bctl`'s own exit codes. `ask` and `edit` use different codes, a
 | `1` | General error, invalid usage (`activity status` exits `2` instead), refusal, secret not held (`secret has`), conflicting secret aliases (`secret run`), or failed delivery (`msg deliver`). | Most commands; `ask` and `edit` use their own codes (below). |
 | `2` | Dismissed by the user (`surface ask`, `interview`, `docs review`), missing named secret (`secret run`), unset variable (`secret set`/`import`/`restore`), failing backups (`secret backup-status`), or invalid arguments (`activity status`). | `surface`, `interview`, `docs`, `secret`, `activity status`. |
 | `3` | Secret already stored (without `--replace`), undecided restore conflicts, changes requested (`docs review`), nothing withdrawn (`notice withdraw`), or the notice ended without an answer to you (`notice wait`: dismissed, withdrawn, replaced, expired, `poster-gone` because its terminal ended, or answered to another terminal). | `secret set`, `secret import`, `secret restore`, `docs review`, `notice withdraw`, `notice wait`. |
-| `4` | User declined or did not answer the window approval prompt. | `secret set`, `secret import`, `secret restore`. |
+| `4` | User declined or did not answer the window approval prompt. | `secret set`, `secret import`, `secret delivery`, `secret backup-hook set`, `secret restore`. |
 | `122` | The session server stopped while the operation ran, and it was not run again. | `op wait`, `op start --wait`. |
 | `124` | Timed out before the condition was reached. | `op wait`, `op start --wait`, `term wait`, `term watch`, `msg recv --wait`, `msg wait`, `msg channel wait`, `notice wait`, `surface ask`, `surface wait`, `interview`, `events watch`, `browser watch`, `docs review`, `fleet lease`, `fleet reserve --wait`. |
 | `125` | Target not found (unknown, exited, reaped, or the daemon restarted). | `op get`/`wait`/`cancel`, `term read`/`wait`/`watch`, `desktop`, `backlog`, window verbs (`editor`, `viewer`, `panel`, `chat`, `overlay`, `dock`, `window`, `screenshot`), `browser`, `http`. |

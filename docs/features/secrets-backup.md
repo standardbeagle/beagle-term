@@ -102,7 +102,8 @@ bctl secret backup-hook show | test | log | clear
 ```
 
 You can only set it on the computer that runs BeagleTerm, because it runs commands as you there. A
-WSL or SSH host's `bctl` is refused.
+WSL or SSH host's `bctl` is refused. From a terminal, `backup-hook set` waits until you press **Set the
+command** in the BeagleTerm window, which shows the whole command and the secrets it gets.
 
 **What it gets:** environment variables, and nothing on the command line.
 
