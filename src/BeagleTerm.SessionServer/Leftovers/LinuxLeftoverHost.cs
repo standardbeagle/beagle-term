@@ -20,6 +20,8 @@ namespace BeagleTerm.SessionServer.Leftovers;
 internal sealed class LinuxLeftoverHost : ILeftoverHost
 {
     private const long SysPidfdSendSignal = 424, SysPidfdOpen = 434;
+    private const int OpenWriteOnly = 1, OpenNonBlocking = 0x800, OpenCloseOnExec = 0x80000;
+    private const short PollError = 8;
     private const int FirstEnvironBytes = 16 * 1024, MaxEnvironBytes = 256 * 1024;
     private readonly string _proc;
     private readonly Func<bool, IReadOnlyList<AgentProcessDetector.ProcInfo>> _snapshot;
@@ -209,6 +211,29 @@ internal sealed class LinuxLeftoverHost : ILeftoverHost
         return false;
     }
 
+    /// <summary>
+    /// Asks the kernel about the pipe itself: opened once more for writing, it polls as an error exactly when no read end is open
+    /// anywhere. Looking through every process's descriptors would miss a reader that is non-dumpable or another user's.
+    /// </summary>
+    public bool OutputIsUnread(int pid)
+    {
+        var output = Path.Combine(_proc, pid.ToString(CultureInfo.InvariantCulture), "fd", "1");
+        try
+        {
+            // Only an unnamed pipe: a FIFO has a name, by which a reader may still come.
+            if (new FileInfo(output).LinkTarget is not { } to || !to.StartsWith("pipe:[", StringComparison.Ordinal)) return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        var fd = open(output, OpenWriteOnly | OpenNonBlocking | OpenCloseOnExec);
+        if (fd < 0) return false;
+        try
+        {
+            var asked = new PollFd { Fd = fd };
+            return poll(ref asked, 1, 0) == 1 && (asked.Returned & PollError) != 0;
+        }
+        finally { close(fd); }
+    }
+
     /// <summary>The socket inodes of a <c>/proc/net/tcp</c> table's established connections. Pure parse.</summary>
     internal static IEnumerable<string> EstablishedInodes(IEnumerable<string> table)
     {
@@ -271,6 +296,16 @@ internal sealed class LinuxLeftoverHost : ILeftoverHost
         }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PollFd
+    {
+        public int Fd;
+        public short Asked;
+        public short Returned;
+    }
+
+    [DllImport("libc", SetLastError = true)] private static extern int open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern int poll(ref PollFd fds, nuint count, int timeoutMs);
     [DllImport("libc", SetLastError = true)] private static extern uint geteuid();
     [DllImport("libc", SetLastError = true)] private static extern long syscall(long number, int a, int b);
     [DllImport("libc", SetLastError = true)] private static extern long syscall(long number, int a, int b, IntPtr c, int d);

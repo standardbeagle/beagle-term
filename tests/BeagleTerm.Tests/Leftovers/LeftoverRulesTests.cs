@@ -73,6 +73,70 @@ public class LeftoverRulesTests
         Assert.Equal(LeftoverKind.Live, Judge(tail, Ctx([claude, tail], live: ["t1"], livePids: [10])).Kind);
     }
 
+    /// <summary>A follower under a living agent: over only when nobody holds it and nobody can read it.</summary>
+    [Theory]
+    [InlineData("tail", 1, true, true)]
+    [InlineData("/usr/bin/grep", 1, true, true)]
+    [InlineData("tail", 30, true, true)]     // adopted by a subreaper
+    [InlineData("tail", 1, false, false)]    // read, or it writes to a file: the host says that much
+    [InlineData("tail", 50, true, false)]    // its parent, the agent, runs
+    [InlineData("tail", 40, true, false)]    // some other parent runs
+    [InlineData("tail", 41, true, false)]    // its parent cannot be read
+    [InlineData("sleep", 1, true, false)]    // it never writes
+    [InlineData("node", 1, true, false)]
+    public void AFollowerNobodyReads_IsOver_ThoughItsAgentRuns(string name, int parent, bool unread, bool over)
+    {
+        var claude = P(50, 10, "claude", start: 40);
+        var systemd = P(30, 1, "/usr/lib/systemd/systemd", start: 1);
+        var other = P(40, 1, "python3", start: 50);
+        var p = P(70, parent, name, start: 60, args: ["-f", "x"], env: [Term("t1"), Inst("default"), Agent(50)]);
+        var verdict = Judge(p, Unread(unread, claude, systemd, other, p));
+        Assert.Equal(over ? LeftoverKind.Ended : LeftoverKind.Live, verdict.Kind);
+        Assert.Equal(over, verdict.Unread);
+    }
+
+    [Theory]
+    [InlineData("TMAN_RUN_ID", "r1")]
+    [InlineData("BEAGLETERM_INSTANCE", "another")]
+    public void AFollowerNobodyReads_ThatIsNotOurs_IsNotJudged(string key, string value)
+    {
+        var p = P(70, 1, "tail", start: 60, env: [Term("t1"), Agent(50), (key, value)]);
+        Assert.Equal(LeftoverKind.NotOurs, Judge(p, Unread(true, p)).Kind);
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("-a", true)]
+    [InlineData("kept.log", false)]
+    public void ATeeThatWritesAFile_IsNotOver(string argument, bool over)
+    {
+        var claude = P(50, 10, "claude", start: 40);
+        var p = P(70, 1, "tee", start: 60, args: argument.Length > 0 ? [argument] : [], env: [Term("t1"), Inst("default"), Agent(50)]);
+        Assert.Equal(over, Judge(p, Unread(true, claude, p)).Unread);
+    }
+
+    [Theory]
+    [InlineData("2999-01-01T00:00:00Z", "Detached")]
+    [InlineData("2001-01-01T00:00:00Z", "Clear")]
+    public void AFollowerNobodyReads_IsKeptUntilTheTimeItWasGiven(string until, string expected)
+    {
+        var claude = P(50, 10, "claude", start: 40);
+        var p = P(70, 1, "tail", start: 60, env: [Term("t1"), Inst("default"), Agent(50), ("BEAGLE_UNTIL", until)]);
+        var ctx = Unread(true, claude, p);
+        Assert.Equal(expected, LeftoverRules.JudgeTree(Judge(p, ctx), [p], ctx, DateTimeOffset.UtcNow).Standing.ToString());
+    }
+
+    private static LeftoverContext Unread(bool unread, params ProcFacts[] table) => new()
+    {
+        Uid = Me,
+        Instance = Instance,
+        LiveTerminals = new HashSet<string> { "t1" },
+        LiveTerminalPids = new HashSet<int> { 10 },
+        EndedTerminals = new HashSet<string>(),
+        Lookup = pid => table.FirstOrDefault(p => p.Pid == pid),
+        OutputIsUnread = _ => unread,
+    };
+
     [Fact]
     public void AgentPid_ReusedByAYoungerProcess_IsNotTheAgent()
     {

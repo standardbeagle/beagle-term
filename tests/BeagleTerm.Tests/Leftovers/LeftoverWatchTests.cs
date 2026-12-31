@@ -25,6 +25,7 @@ public class LeftoverWatchTests
         public readonly Dictionary<int, long> Cpu = [];
         public readonly HashSet<int> Connected = [];
         public readonly HashSet<int> CannotRead = [];
+        public readonly HashSet<int> Unread = [];
 
         /// <summary>Called when a table is taken for the look right before a signal.</summary>
         public Action? BeforeSignals;
@@ -40,6 +41,8 @@ public class LeftoverWatchTests
         }
 
         public bool MayBeConnected(IReadOnlyCollection<int> pids) => pids.Any(Connected.Contains);
+
+        public bool OutputIsUnread(int pid) => Unread.Contains(pid);
 
         public ProcFacts? Read(AgentProcessDetector.ProcInfo info)
         {
@@ -243,6 +246,7 @@ public class LeftoverWatchTests
         public string? OwnCgroup => null;
         public IReadOnlyList<AgentProcessDetector.ProcInfo> Snapshot(bool fresh = false) => inner.Snapshot(fresh);
         public bool MayBeConnected(IReadOnlyCollection<int> pids) => false;
+        public bool OutputIsUnread(int pid) => false;
         public ProcFacts? Read(AgentProcessDetector.ProcInfo info) => inner.Read(info);
         public long RssBytes(int pid) => 0;
 
@@ -754,6 +758,72 @@ public class LeftoverWatchTests
         var pressed = store.Press(Assert.Single(FoundNotices(store)).Id, "reap");
         Assert.True(watch.Notices.OnPressed(pressed!));
         Assert.Empty(FoundNotices(store));
+        Assert.Empty(host.Signals);
+    }
+
+    /// <summary>31 Dec 2026: followers without parent and reader, whose agent runs on.</summary>
+    [Fact]
+    public async Task AFollowerNobodyReads_IsEndedByTheNextSweep_WhileItsAgentRuns()
+    {
+        var (watch, host, time) = Make(live: ["t1"]);
+        host.Add(new ProcFacts(50, 10, 1000, 40, "claude", [], null, new Dictionary<string, string>()));
+        host.Add(Tail(70, "t1", agentPid: 50));
+        host.Add(Tail(71, "t1", agentPid: 50));
+        host.Unread.Add(70);
+
+        Assert.Empty(await watch.SweepAsync(CancellationToken.None));
+        Assert.Equal((70, "clear"), Assert.Single(watch.List().Select(e => (e.Pid, e.Kind))));
+        time.Advance(LeftoverWatch.UnreadGrace - TimeSpan.FromSeconds(1));
+        Assert.Empty(await watch.SweepAsync(CancellationToken.None));
+        time.Advance(LeftoverWatch.Interval - LeftoverWatch.UnreadGrace + TimeSpan.FromSeconds(1));
+        Assert.Equal(70, Assert.Single(await watch.SweepAsync(CancellationToken.None)).Pid);
+        Assert.Equal([(70, 15)], host.Signals);
+    }
+
+    [Fact]
+    public async Task AFollowerThatIsReadAtTheLastLook_IsLeftAlone()
+    {
+        var (watch, host, time) = Make(live: ["t1"]);
+        host.Add(new ProcFacts(50, 10, 1000, 40, "claude", [], null, new Dictionary<string, string>()));
+        host.Add(Tail(70, "t1", agentPid: 50));
+        host.Unread.Add(70);
+        await watch.SweepAsync(CancellationToken.None);
+        host.BeforeSignals = () => host.Unread.Clear();
+        time.Advance(LeftoverWatch.Interval);
+        Assert.Empty(await watch.SweepAsync(CancellationToken.None));
+        Assert.Empty(host.Signals);
+    }
+
+    [Fact]
+    public async Task ManyEqualProcesses_AreToldToTheirTerminal_OnceAnHour_AndNotEnded()
+    {
+        var (watch, host, time) = Make(live: ["t1", "t2"]);
+        var told = new List<(string Terminal, string Text)>();
+        watch.Tell = (terminal, text, _) => { told.Add((terminal, text)); return Task.CompletedTask; };
+        host.Add(new ProcFacts(50, 10, 1000, 40, "claude", [], null, new Dictionary<string, string>()));
+        ProcFacts Worker(int pid, string terminal, string argument) => Server(pid, terminal, agentPid: 50) with { Args = [argument] };
+        for (var i = 0; i < LeftoverWatch.ManyEqual - 1; i++)
+        {
+            host.Add(Worker(1000 + i, "t1", "--key=not-for-mail"));
+            host.Add(Worker(2000 + i, "t2", "same"));
+            host.Add(Worker(3000 + i, "t1", $"different-{i}"));
+        }
+        await watch.SweepAsync(CancellationToken.None);
+        Assert.Empty(told);
+
+        host.Add(Worker(1999, "t1", "--key=not-for-mail"));
+        await watch.SweepAsync(CancellationToken.None);
+        var (to, text) = Assert.Single(told);
+        Assert.Equal("t1", to);
+        Assert.Contains($"{LeftoverWatch.ManyEqual} `node` processes", text);
+        Assert.DoesNotContain("not-for-mail", text);
+
+        time.Advance(LeftoverWatch.TellAgainAfter - TimeSpan.FromSeconds(1));
+        await watch.SweepAsync(CancellationToken.None);
+        Assert.Single(told);
+        time.Advance(TimeSpan.FromSeconds(1));
+        await watch.SweepAsync(CancellationToken.None);
+        Assert.Equal(2, told.Count);
         Assert.Empty(host.Signals);
     }
 }

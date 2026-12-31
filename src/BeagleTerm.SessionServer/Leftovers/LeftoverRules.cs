@@ -65,6 +65,9 @@ internal sealed class LeftoverContext
     /// <summary>A process of the snapshot by pid, or null when it is gone.</summary>
     public required Func<int, ProcFacts?> Lookup { get; init; }
 
+    /// <summary>Whether a process's output is a pipe that nobody can read any more (<see cref="ILeftoverHost.OutputIsUnread"/>). Default: not known to be.</summary>
+    public Func<int, bool> OutputIsUnread { get; init; } = static _ => false;
+
     /// <summary>Verdicts already reached against this table: a parent is judged once however many children ask.</summary>
     internal Dictionary<int, LeftoverVerdict> Judged { get; } = [];
 }
@@ -91,7 +94,7 @@ internal enum LeftoverKind
     /// <summary>Its terminal or its agent is still running: live work.</summary>
     Live,
 
-    /// <summary>Its owner has provably ended.</summary>
+    /// <summary>Its owner has provably ended, or it is a follower that nobody holds and nobody reads (<see cref="LeftoverVerdict.Unread"/>).</summary>
     Ended,
 
     /// <summary>A terminal of this instance started it, and nothing shows whether that owner ended.</summary>
@@ -103,7 +106,9 @@ internal enum LeftoverKind
 /// For a leftover: the topmost leftover of its subtree (itself when its parent is not one). The watch reports, keeps
 /// and cleans up a subtree by its root, never per short-lived pid.
 /// </param>
-internal sealed record LeftoverVerdict(LeftoverKind Kind, string Reason, string? Terminal = null, string? AgentSession = null, int? Root = null)
+/// <param name="Unread">It is a follower whose parent is gone and whose output nobody reads: over, whether its agent runs or not.</param>
+internal sealed record LeftoverVerdict(LeftoverKind Kind, string Reason, string? Terminal = null, string? AgentSession = null, int? Root = null,
+    bool Unread = false)
 {
     public bool IsLeftover => Kind is LeftoverKind.Ended or LeftoverKind.Unproven;
 }
@@ -117,7 +122,7 @@ internal enum TreeStanding
     Detached,
     /// <summary>Whose it is could not be proven: left alone, and reported as a fault of BeagleTerm's.</summary>
     Unproven,
-    /// <summary>Its owner ended and nothing says it may outlive it.</summary>
+    /// <summary>Its owner ended, or nobody reads it any more, and nothing says it may outlive that.</summary>
     Clear,
 }
 
@@ -149,6 +154,11 @@ internal sealed record TreeVerdict(TreeStanding Standing, string Reason, DateTim
 /// (a session of its own, as <c>setsid</c> makes, or SIGHUP ignored, as <c>nohup</c> does), or with <see cref="UntilVar"/>.
 /// Followers (<c>tail</c>, the <c>ugrep</c>/<c>grep</c> a Monitor pipes it into, an agent's tool shell) feed a reader that
 /// is gone, and Claude Code gives every tool shell a session of its own: for them detached means nothing.
+/// </para>
+/// <para>
+/// One thing is over while its owner still runs: a follower whose parent is gone and whose output is a pipe that no process can
+/// read (<see cref="IsUnread"/>). It can only wait to write to nobody. On 31 Dec 2026 a living agent's shell had left 169 of them.
+/// A reader anywhere, output to anything but a pipe, or a living parent keeps it.
 /// </para>
 /// <para>
 /// <b>A process belongs to the parent that holds it.</b> The markers are inherited, so a long job an agent detached
@@ -195,6 +205,10 @@ internal static class LeftoverRules
     /// <summary>Processes that exist only to feed a reader.</summary>
     private static readonly HashSet<string> Followers = new(StringComparer.Ordinal)
         { "tail", "ugrep", "grep", "rg", "sleep", "cat", "stdbuf", "tee" };
+
+    /// <summary>The followers that do nothing but write what they read to their output. Not <c>sleep</c>, which never writes.</summary>
+    private static readonly HashSet<string> StreamFollowers = new(StringComparer.Ordinal)
+        { "tail", "ugrep", "grep", "rg", "cat", "stdbuf", "tee" };
 
     /// <summary>Init and the subreapers that adopt orphans: a process they hold was not started by them.</summary>
     internal static readonly HashSet<string> Adopters = new(StringComparer.Ordinal)
@@ -305,6 +319,7 @@ internal static class LeftoverRules
         var session = p.Get(AgentSessionVar);
         if (ctx.LiveTerminalPids.Contains(p.Pid)) return new(LeftoverKind.Live, "a running terminal", terminal, session);
         if (UnderLiveTerminal(p, ctx)) return new(LeftoverKind.Live, "under a running terminal", terminal, session);
+        if (IsUnread(p, ctx)) return new(LeftoverKind.Ended, "its parent is gone and nobody reads its output", terminal, session, Unread: true);
 
         string ended;
         if (p.Get(AgentPidVar) is { } agentText)
@@ -359,6 +374,19 @@ internal static class LeftoverRules
         // An agent's tool shell: Claude Code runs every Bash call as `bash -c source <…/shell-snapshots/snapshot-…> …`.
         return name is "bash" or "sh" or "zsh"
             && p.Args.Count >= 2 && p.Args[0] == "-c" && p.Args[1].Contains("/shell-snapshots/snapshot-", StringComparison.Ordinal);
+    }
+
+    /// <summary>A follower that init or a subreaper adopted, and whose output nobody can read. The host is asked last: only of the few that fit.</summary>
+    private static bool IsUnread(ProcFacts p, LeftoverContext ctx)
+    {
+        var name = Path.GetFileName(p.Name);
+        if (!StreamFollowers.Contains(name)) return false;
+        // tee writes the files it names too, whoever reads its output.
+        if (name == "tee" && p.Args.Any(a => !a.StartsWith('-'))) return false;
+        // Stricter than IsAdopter: a parent that merely may have adopted it is a living parent here.
+        var parentGone = p.ParentPid <= 1 || (ctx.Lookup(p.ParentPid) is { } parent
+            && (Adopters.Contains(Path.GetFileName(parent.Name)) || parent.StartTicks > p.StartTicks));
+        return parentGone && ctx.OutputIsUnread(p.Pid);
     }
 
     private static bool UnderLiveTerminal(ProcFacts p, LeftoverContext ctx)
