@@ -5,7 +5,7 @@
     and over-use incidents, the mailbox, and program status records. It hosts the daemon's own handlers
     in-process, each scenario on a fresh test clock and a temp directory, and speaks statewalk's driver protocol
     v1 (JSON lines on stdin/stdout) itself, so the repository needs no package from outside nuget.org. It
-    opens no socket but on 127.0.0.1 (the Mosh terminal's host) and those of its own session servers (Upgrade/), and never reaches a running daemon. See tests/Statewalk/README.md; testwalk.kdl's `models`
+    opens no socket but on 127.0.0.1 (the Mosh terminal's host) and those of its own session servers (Upgrade/, Chat/ChatCrashDriver) and their PTY host, and never reaches a running daemon. See tests/Statewalk/README.md; testwalk.kdl's `models`
     tier builds and runs it.
   -->
   <PropertyGroup>
@@ -37,7 +37,17 @@
     <ProjectReference Include="..\..\..\src\BeagleTerm.SessionServer\BeagleTerm.SessionServer.csproj" />
     <!-- The window's side: RemoteConnectionManagerBase, for the host-* models. -->
     <ProjectReference Include="..\..\..\src\BeagleTerm\BeagleTerm.csproj" />
+    <!-- The PTY host's binaries in ptyhost/ beside the driver, as beside the daemon (ChatCrashDriver). -->
+    <ProjectReference Include="..\..\..\src\BeagleTerm.PtyHost\BeagleTerm.PtyHost.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="PtyHostAssembly" />
   </ItemGroup>
+  <Target Name="CopyPtyHostForDriver" AfterTargets="Build" Condition="'@(PtyHostAssembly)' != ''">
+    <ItemGroup>
+      <_PtyHostDir Include="@(PtyHostAssembly->'%(RootDir)%(Directory)')" />
+      <_PtyHostFile Include="%(_PtyHostDir.Identity)**\*" Exclude="%(_PtyHostDir.Identity)**\*.pdb" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_PtyHostFile)" DestinationFiles="@(_PtyHostFile->'$(OutDir)ptyhost\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
 
   <!-- What the unit tests use too: the fake host and the jumping clock (AwayHostTests), and a client on a session server's wire. -->
   <ItemGroup>

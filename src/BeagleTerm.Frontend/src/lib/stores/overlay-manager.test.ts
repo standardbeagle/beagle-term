@@ -75,7 +75,7 @@ function emit(type: string, payload: unknown) {
 import { tick } from 'svelte';
 import { editedFile } from '$lib/utils/editor-file';
 import { editRounds } from './edit-rounds.svelte';
-import { overlaysToClose, overlaysToRelease, createOverlayManager, applyAgentRestore, chatsToRecheck, recheckTakenOver, sessionToRestartOn } from './overlay-manager.svelte';
+import { overlaysToClose, overlaysToRelease, createOverlayManager, applyAgentRestore, chatsToRecheck, recheckAcp, recheckTakenOver, sessionToRestartOn } from './overlay-manager.svelte';
 import { createDesktopOverlayState, agentChatLabel } from './desktop-overlay.svelte';
 import { chatActivityState, chatNeedsClock } from './ai-chat.svelte';
 import { STALL_AFTER_MS } from '$lib/utils/activity-state';
@@ -1026,14 +1026,18 @@ describe('multiple agent chats of one kind per desktop', () => {
       interruptions.clearSession('p-reported');
     });
 
-    it('leaves an open chat alone when the re-verify finds its agent alive', () => {
+    it('asks an open ACP chat to attach again when its agent runs on, and when it has ended with nothing kept', () => {
+      // Nothing the agent does after the link came back reaches this window before it attaches: an answer stayed away, and
+      // a chat whose agent ended in that time went on taking messages.
       const overlay = createDesktopOverlayState();
       const open = overlay.openChat('acp', {});
       open.session.sessionId = 'acp-live';
 
       applyAgentRestore(overlay, { sessionId: 'acp-live', kind: 'acp', sessionManagerId: 'sm-1' });
+      expect(open.session.takeRecheck()).toBe(true);
 
-      expect(open.session.takeRecheck()).toBe(false);
+      recheckAcp([overlay], 'acp-live');
+      expect(open.session.takeRecheck()).toBe(true);
     });
 
     it('asks an open /claude chat to attach again when its CLI runs on, under the manager it has now', () => {

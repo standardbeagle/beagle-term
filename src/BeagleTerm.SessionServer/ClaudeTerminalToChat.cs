@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -197,6 +198,27 @@ internal static class ClaudeTerminalToChat
             seed.Add(Encoding.UTF8.GetBytes(outLine.ToJsonString() + "\n"));
         }
         return seed;
+    }
+
+    /// <summary>What the user wrote, as a line of the chat's stream (see <see cref="SeedMarker"/>).</summary>
+    internal static byte[] PromptLine(string text, DateTimeOffset at) => Encoding.UTF8.GetBytes(new JsonObject
+    {
+        ["type"] = "user",
+        ["message"] = new JsonObject { ["role"] = "user", ["content"] = text },
+        ["parent_tool_use_id"] = null,
+        ["timestamp"] = at.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+        [SeedMarker] = true,
+    }.ToJsonString() + "\n");
+
+    /// <summary>The prompt in a message on its way to the CLI; null when the bytes hold none.</summary>
+    internal static string? PromptIn(byte[] input)
+    {
+        try
+        {
+            using var message = JsonDocument.Parse(input);
+            return message.RootElement is { ValueKind: JsonValueKind.Object } root && root.TryGetProperty("message", out var said) ? UserText(said) : null;
+        }
+        catch (JsonException) { return null; }
     }
 
     private static readonly string[] CliWrappers =

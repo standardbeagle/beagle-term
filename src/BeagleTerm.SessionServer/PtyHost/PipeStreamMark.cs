@@ -35,6 +35,10 @@ internal static class PipeStreamMark
     internal static byte[] Gap(long bytes) =>
         System.Text.Encoding.UTF8.GetBytes(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"\n[beagleterm: {bytes} bytes could not be written here]\n"));
 
+    /// <summary>Whether <paramref name="chunk"/> is what <see cref="Gap"/> writes, and nothing else.</summary>
+    internal static bool IsGap(ReadOnlySpan<byte> chunk) =>
+        chunk.StartsWith("\n[beagleterm: "u8) && chunk.EndsWith(" bytes could not be written here]\n"u8);
+
     /// <summary>
     /// What <paramref name="lines"/> say of one stream: how many of them end at a known place in it (the last mark
     /// included; what follows it was never vouched for), and that place. A mark of 0 is where a stream begins, so one
