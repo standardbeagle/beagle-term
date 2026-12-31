@@ -15,7 +15,6 @@ namespace BeagleTerm.Tests.Sessions;
 /// cost is a property of each pattern, held here. They are not run on the linear-time engine, which would hold it by
 /// itself: its tables were 22 MB of every daemon.
 /// </summary>
-[Collection("TimingSensitive")]
 public class ScreenPatternTests
 {
     /// <summary>How each read before it was bounded, where that is not only "(?>" taken out.</summary>
@@ -136,62 +135,72 @@ public class ScreenPatternTests
             .Select(m => string.Join(",", m.Groups.Values.Select(g => g.Success ? $"{g.Index}+{g.Length}" : "-"))));
     }
 
-    /// <summary>A screen eight times the most the daemon reads, made to be gone over again and again, is read in one go.</summary>
-    [Theory]
-    [MemberData(nameof(Names))]
-    public void AHostileScreen_CostsWhatItsLengthCosts(string name)
+    /// <summary>
+    /// What reads a clock: a pattern with a time limit, or a stopwatch. Alone, after everything else, because a busy machine
+    /// runs the limit out. The rest of the class measures no time and runs beside the others: the serial tail is the part of
+    /// the gate no core count shortens.
+    /// </summary>
+    [Collection("TimingSensitive")]
+    public sealed class Timed
     {
-        var pattern = Limited(Named(name).ToString(), Named(name).Options);
-        foreach (var screen in HostileScreens()) pattern.Count(screen);
-    }
-
-    /// <summary>The screens are hostile: on one of them each of these takes many times as long without what bounds it.</summary>
-    [Theory]
-    [InlineData("FirstChoiceYes")]
-    [InlineData("QuestionRow")]
-    [InlineData("SubagentRow")]
-    public void WithoutItsBound_AHostileScreenIsGoneOverAgainAndAgain(string name)
-    {
-        var bounded = Limited(Named(name).ToString(), Named(name).Options);
-        var unbounded = Limited(WithoutBound(name), Named(name).Options);
-        Took(bounded, "x"); Took(unbounded, "x"); // compiled before they are timed
-        var worst = 0.0;
-        foreach (var screen in HostileScreens())
+        /// <summary>A screen eight times the most the daemon reads, made to be gone over again and again, is read in one go.</summary>
+        [Theory]
+        [MemberData(nameof(Names), MemberType = typeof(ScreenPatternTests))]
+        public void AHostileScreen_CostsWhatItsLengthCosts(string name)
         {
-            var without = Took(unbounded, screen);
-            if (without < 20) continue;
-            worst = Math.Max(worst, without / Math.Max(0.1, Enumerable.Range(0, 3).Min(_ => Took(bounded, screen))));
-            if (worst > 10) return;
+            var pattern = Limited(Named(name).ToString(), Named(name).Options);
+            foreach (var screen in HostileScreens()) pattern.Count(screen);
         }
-        Assert.Fail($"{name}: at most {worst:F1} times as long");
 
-        static double Took(Regex pattern, string screen)
+        /// <summary>The screens are hostile: on one of them each of these takes many times as long without what bounds it.</summary>
+        [Theory]
+        [InlineData("FirstChoiceYes")]
+        [InlineData("QuestionRow")]
+        [InlineData("SubagentRow")]
+        public void WithoutItsBound_AHostileScreenIsGoneOverAgainAndAgain(string name)
         {
-            var clock = Stopwatch.StartNew();
-            try { pattern.Count(screen); } catch (RegexMatchTimeoutException) { }
-            return clock.Elapsed.TotalMilliseconds;
+            var bounded = Limited(Named(name).ToString(), Named(name).Options);
+            // Cut off early: it has then taken at least this long, which is all the comparison needs.
+            var unbounded = Limited(WithoutBound(name), Named(name).Options, TimeSpan.FromMilliseconds(500));
+            Took(bounded, "x"); Took(unbounded, "x"); // compiled before they are timed
+            var worst = 0.0;
+            foreach (var screen in HostileScreens())
+            {
+                var without = Took(unbounded, screen);
+                if (without < 20) continue;
+                worst = Math.Max(worst, without / Math.Max(0.1, Enumerable.Range(0, 3).Min(_ => Took(bounded, screen))));
+                if (worst > 10) return;
+            }
+            Assert.Fail($"{name}: at most {worst:F1} times as long");
+
+            static double Took(Regex pattern, string screen)
+            {
+                var clock = Stopwatch.StartNew();
+                try { pattern.Count(screen); } catch (RegexMatchTimeoutException) { }
+                return clock.Elapsed.TotalMilliseconds;
+            }
         }
-    }
 
-    private static Regex Limited(string pattern, RegexOptions options) =>
-        new(pattern, options | RegexOptions.Compiled, TimeSpan.FromSeconds(3));
+        private static Regex Limited(string pattern, RegexOptions options, TimeSpan? limit = null) =>
+            new(pattern, options | RegexOptions.Compiled, limit ?? TimeSpan.FromSeconds(3));
 
-    private static IEnumerable<string> HostileScreens()
-    {
-        const int length = 8 * ActivityClassifier.ScreenCharsRead;
-        string Of(string unit) => new StringBuilder().Insert(0, unit, length / unit.Length).ToString();
-        foreach (var run in new[] { Of(" "), Of("\t"), Of("\n"), Of(" \n"), Of("7"), Of("a"), Of("─") })
+        private static IEnumerable<string> HostileScreens()
         {
-            yield return run;
-            yield return run + "x";
-            yield return "│" + run + "x";
-            yield return "◯ a" + run + "x" + run + "x";
-        }
-        foreach (var piece in Pieces.Distinct())
-        {
-            yield return Of(piece);
-            yield return Of(piece + " ") + "x";
-            yield return piece + Of(" ") + "x";
+            const int length = 8 * ActivityClassifier.ScreenCharsRead;
+            string Of(string unit) => new StringBuilder().Insert(0, unit, length / unit.Length).ToString();
+            foreach (var run in new[] { Of(" "), Of("\t"), Of("\n"), Of(" \n"), Of("7"), Of("a"), Of("─") })
+            {
+                yield return run;
+                yield return run + "x";
+                yield return "│" + run + "x";
+                yield return "◯ a" + run + "x" + run + "x";
+            }
+            foreach (var piece in Pieces.Distinct())
+            {
+                yield return Of(piece);
+                yield return Of(piece + " ") + "x";
+                yield return piece + Of(" ") + "x";
+            }
         }
     }
 }
