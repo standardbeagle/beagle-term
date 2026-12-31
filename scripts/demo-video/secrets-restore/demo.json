@@ -1,0 +1,83 @@
+{
+  "name": "secrets-restore",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "restore",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/restore.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ],
+      "args": {
+        "slate": {
+          "title": "New computer. No keys here.",
+          "sub": "The same demo machine, with BeagleTerm's data emptied"
+        }
+      }
+    },
+    {
+      "id": "card-outro",
+      "title": "Restore your keys on a new laptop"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "Settings, Secrets lists two invented API keys that open nothing. If this laptop dies tonight, <#0.2#> I'd hunt all week."
+      },
+      {
+        "id": "n2",
+        "text": "BeagleTerm is a desktop terminal. Set up recovery key shows a long key once; I save it in my password manager and type its end."
+      },
+      {
+        "id": "n3",
+        "text": "Next, I pick a folder that syncs elsewhere and press Save. That writes a backup at once, then after every change and at least daily."
+      },
+      {
+        "id": "n4",
+        "text": "On a new computer, BeagleTerm's Settings, Secrets page is empty. For this film, it's the same computer with an empty vault."
+      },
+      {
+        "id": "n5",
+        "text": "Restore from backup takes the file from my synced folder and the recovery key from my password manager. Either alone is no use."
+      },
+      {
+        "id": "n6",
+        "text": "I click Open backup first: it shows which computer it came from, when, and both keys as new. Nothing's changed yet."
+      },
+      {
+        "id": "n7",
+        "text": "That matches, so I click Restore 2 secrets. <#0.2#> Both are right back in the list."
+      },
+      {
+        "id": "n8",
+        "text": "With bctl, BeagleTerm's command-line tool, my demo script prints tomorrow's weather. It takes only that one key, <#0.2#> so it's the same one.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      },
+      {
+        "id": "n9",
+        "text": "Still, lose that recovery key and the backup can't be opened by anyone. Save it before you need it.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n10",
+        "text": "When a laptop dies, I won't hunt all week. <#0.2#> I get them back with a file and one key; nothing moves by itself.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
