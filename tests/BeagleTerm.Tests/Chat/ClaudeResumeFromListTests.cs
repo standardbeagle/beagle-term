@@ -185,6 +185,23 @@ public sealed class ClaudeResumeFromListTests : IDisposable
         Assert.Equal(again, open.GetProperty("processId").GetString());
     }
 
+    /// <summary>It was answered with the chat that was just ending, and the window went to a chat that was not there any more.</summary>
+    [SkippableFact]
+    public async Task OneWhoseChatIsJustEnding_GoesOnOnceThatIsGone()
+    {
+        await using var w = await OpenAsync();
+        var (pid, id) = await w.TalkAsync(Repo, "fix the login page");
+        Assert.True(w.Server.ProcessHandlerForTests.TryGetLiveProcess(pid, out var ending));
+        ending.MarkClosing(); // told to end, and not gone yet
+        var resume = w.ResumeAsync(id);
+        await Task.Delay(300);
+        Assert.False(resume.IsCompleted, "it was answered while the chat was still ending");
+        Assert.Equal(1, w.LiveClaudes);
+        await w.CloseAsync(pid);
+        Assert.NotEqual(pid, await w.AttachAsync(Ok(await resume, "resume")));
+        Assert.Equal(1, w.LiveClaudes);
+    }
+
     [SkippableFact]
     public async Task AnOpenConversation_IsPointedTo_NeverStartedTwice()
     {

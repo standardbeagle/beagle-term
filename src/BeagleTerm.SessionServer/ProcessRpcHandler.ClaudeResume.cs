@@ -84,6 +84,7 @@ internal sealed partial class ProcessRpcHandler
         try
         {
             var found = await Task.Run(() => Conversations.Find(sessionId!), ct);
+            if (folder is not ("copy" or "fork")) await UntilEndedAsync(sessionId!, ct);
             // An open one that was never written to has no file yet; it is still somewhere.
             if (folder is not ("copy" or "fork") && WhereItIs(sessionId!) is { } holder)
             {
@@ -108,6 +109,20 @@ internal sealed partial class ProcessRpcHandler
         {
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "process.claudeResume", ex, ct);
         }
+    }
+
+    /// <summary>How long a chat that was just closed may take to be gone; one that takes longer is still where the conversation is.</summary>
+    internal static readonly TimeSpan EndingLimit = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// A chat or terminal on <paramref name="sessionId"/> that was told to end is no place to go to, and no second CLI starts beside it:
+    /// this waits until it is gone.
+    /// </summary>
+    private async Task UntilEndedAsync(string sessionId, CancellationToken ct)
+    {
+        if (ConversationHolderOf(sessionId) is not null || LiveOn(sessionId) is not { Stopped: true } ending) return;
+        try { await ending.ExitSettled.WaitAsync(EndingLimit, ct); }
+        catch (TimeoutException) { ServerLog.Log($"process.claudeResume: {ending.Id} was told to end and still runs"); }
     }
 
     private async Task ResumeConversationAsync(ServerClient client, JsonRpcRequest request, SessionManagerInstance sm, string sessionId,
