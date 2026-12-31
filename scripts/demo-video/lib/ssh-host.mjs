@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// The upstream of a video that connects to an SSH host: the harness's demo stack plus ONE host to
-// connect to, on a private docker network. The host is the E2E SSH fixture image (key auth, .NET 10,
-// so the framework-dependent session server deploys), run under the name `build-server`.
+// The upstream of a video that connects to an SSH host: the harness's demo stack plus two hosts to
+// connect to, `build-server` and `staging`, on a private docker network. Both are stack/ssh-host: the E2E
+// SSH fixture (key auth, .NET 10, so the framework-dependent session server deploys) with the films' project.
 //
 //   "setup": {"upstream": "../lib/ssh-host.mjs"}   in the demo.json (with "remotePayloads": true)
 //   node scripts/demo-video/lib/ssh-host.mjs --prepare   # build once: the host image, then the stack
@@ -12,6 +12,7 @@
 // network (BEAGLE_DEMO_DOCKER_NETWORK), and removes the host and the network when the engine's
 // SIGTERM stops the stack. Nothing here touches a real SSH file or host.
 import {spawn, spawnSync} from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -22,8 +23,11 @@ const stackScript = path.resolve(here, '..', 'start-demo-stack.mjs');
 const fixture = path.join(repo, 'tests/playwright/fixtures/ssh');
 const port = process.env.BEAGLE_DEMO_FRONTEND_PORT || '5373';
 const net = `bt-demo-net-${port}`;
-const host = `bt-demo-ssh-${port}`;
-const image = 'bt-demo-ssh-host:keyauth';
+const hosts = ['build-server', 'staging'];
+const container = (host) => `bt-demo-ssh-${port}${host === 'build-server' ? '' : `-${host}`}`;
+const fixtureImage = 'bt-demo-ssh-host:keyauth';
+const hostDir = path.resolve(here, '..', 'stack', 'ssh-host');
+const image = `bt-demo-ssh-host:${hashOf(hostDir)}`;
 const log = (...a) => console.log('[ssh-host]', ...a);
 const docker = (...a) => spawnSync('docker', a, {encoding: 'utf8'});
 
@@ -32,11 +36,22 @@ function must(r, what) {
   return r.stdout;
 }
 
+/** Every file under `dir`, names and contents, as one short hash: the image of an unchanged folder is reused. */
+function hashOf(dir) {
+  const hash = crypto.createHash('sha256');
+  for (const f of fs.readdirSync(dir, {recursive: true}).sort()) {
+    const file = path.join(dir, f);
+    if (fs.statSync(file).isFile()) hash.update(f).update(fs.readFileSync(file));
+  }
+  return hash.digest('hex').slice(0, 12);
+}
+
 // Built when missing. --prepare does it before a recording: the engine waits only briefly for the
 // upstream, and the first build of this image takes minutes.
 if (docker('image', 'inspect', image).status !== 0) {
   log('building the SSH host image');
-  must(docker('build', '-q', '--build-arg', 'AUTH_MODE=keyauth', '-t', image, fixture), 'docker build');
+  must(docker('build', '-q', '--build-arg', 'AUTH_MODE=keyauth', '-t', fixtureImage, fixture), 'docker build');
+  must(docker('build', '-q', '-t', image, hostDir), 'docker build');
 }
 if (process.argv.includes('--prepare')) {
   process.exit(spawnSync('node', [stackScript, '--prepare'], {stdio: 'inherit'}).status ?? 1);
@@ -52,20 +67,23 @@ fs.copyFileSync(path.join(fixture, 'test_key'), path.join(gen, 'id_demo'));
 // refuses the second ("already open using a key file"). The key goes in as the account's default
 // identity instead (remote.mjs installs ~/.ssh/id_ed25519), which both paths read alike.
 fs.writeFileSync(path.join(gen, 'config'),
-  'Host build-server\n  HostName build-server\n  Port 22\n  User testuser\n');
+  hosts.map((h) => `Host ${h}\n  HostName ${h}\n  Port 22\n  User demo\n`).join(''));
 const hostKey = fs.readFileSync(path.join(fixture, 'ssh_host_ed25519_key.pub'), 'utf8').trim().split(/\s+/).slice(0, 2).join(' ');
-fs.writeFileSync(path.join(gen, 'known_hosts'), `build-server ${hostKey}\n`);
+fs.writeFileSync(path.join(gen, 'known_hosts'), hosts.map((h) => `${h} ${hostKey}\n`).join(''));
 
-// The host.
-docker('rm', '-f', host);
+// The hosts.
+const removeHosts = () => { for (const h of hosts) docker('rm', '-f', container(h)); };
+removeHosts();
 docker('network', 'rm', net);
 // Labelled with their owner and tman run, as the stack container is, so a run killed before its
 // cleanup leaves something its owner can find and remove.
 const labels = ['--label', 'owner=bt-demo-video', '--label', `tman.run=${process.env.TMAN_RUN_ID || ''}`];
 must(docker('network', 'create', ...labels, net), 'docker network create');
-must(docker('run', '-d', '--rm', ...labels, '--name', host, '--hostname', 'build-server', '--network', net,
-  '--network-alias', 'build-server', '--memory', '768m', '-e', 'SSH_AUTH_MODE=keyauth', image), 'docker run ssh host');
-log(`ssh host ${host} up on ${net}`);
+for (const h of hosts) {
+  must(docker('run', '-d', '--rm', ...labels, '--name', container(h), '--hostname', h, '--network', net,
+    '--network-alias', h, '--memory', '768m', '-e', 'SSH_AUTH_MODE=keyauth', image), 'docker run ssh host');
+}
+log(`${hosts.join(' and ')} up on ${net}`);
 
 const stack = spawn('node', [stackScript], {
   stdio: 'inherit',
@@ -78,7 +96,7 @@ const stack = spawn('node', [stackScript], {
 
 let stopping = false;
 const cleanup = () => {
-  docker('rm', '-f', host);
+  removeHosts();
   docker('network', 'rm', net);
   fs.rmSync(gen, {recursive: true, force: true});
 };
