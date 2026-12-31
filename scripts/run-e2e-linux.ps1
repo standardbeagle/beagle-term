@@ -447,6 +447,10 @@ try {
                 Copy-Item -Destination $keep -ErrorAction SilentlyContinue
         }
     }
+    # What still runs from the temp root, whose name only this run has: the PTY host outlives its daemon by a minute.
+    & pkill -TERM -f -- "$root/"
+    for ($i = 0; $i -lt 20 -and (& pgrep -f -- "$root/"); $i++) { Start-Sleep -Milliseconds 250 }
+    & pkill -KILL -f -- "$root/"
     Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
     Exit-Locks
 }

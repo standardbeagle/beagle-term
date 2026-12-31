@@ -108,6 +108,8 @@ else if (name === 'pnpm' && args.includes('dev')) serve(after('--port'));
 else if (name === 'pnpm' && args.includes('playwright')) {
   const specs = args.filter((a) => a.endsWith('.spec.ts')).map((a) => path.basename(a, '.spec.ts'));
   say('run ' + specs.join(' ') + ' as ' + process.env.BEAGLE_E2E_INSTANCE);
+  // As the PTY host: a program of the run that outlives what started it.
+  require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', process.env.BEAGLE_E2E_TEMP_ROOT], { detached: true, stdio: 'ignore' }).unref();
   const failed = specs.includes(process.env.STAND_IN_FAILS) ? 1 : 0;
   const end = () => {
     fs.writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME, JSON.stringify({ stats: { expected: 1, unexpected: failed, skipped: 0 }, suites: [] }));
@@ -123,7 +125,7 @@ function makeHome(t) {
   mkdirSync(scratch, { recursive: true });
   const home = mkdtempSync(join(scratch, 'e2e-linux-home-'));
   // A test that failed can leave servers of its run: they are the ones started from this home.
-  t.after(() => { spawnSync('pkill', ['-KILL', '-f', join(home, 'bin')]); rmSync(home, { recursive: true, force: true }); });
+  t.after(() => { spawnSync('pkill', ['-KILL', '-f', `${home}/(bin|tmp)/`]); rmSync(home, { recursive: true, force: true }); });
   const state = join(home, '.local/state/beagle-e2e');
   mkdirSync(state, { recursive: true });
   mkdirSync(join(home, 'tmp'));
@@ -181,7 +183,7 @@ function assertNothingLeft({ home, state }, ...roots) {
   assert.deepEqual(readdirSync(join(home, 'tmp')).filter((f) => f.startsWith('bt-')), []);
   const owners = [state, ...roots.map((r) => join(r, 'test-results/e2e'))].flatMap((d) => readdirSync(d).filter((f) => f.endsWith('.owner')));
   assert.deepEqual(owners, []);
-  assert.equal(spawnSync('pgrep', ['-f', join(home, 'bin')], { encoding: 'utf8' }).stdout, '');
+  assert.equal(spawnSync('pgrep', ['-af', `${home}/(bin|tmp)/`], { encoding: 'utf8' }).stdout, '');
 }
 
 const allStacks = ['linux-stack', 'linux-stack-e2e-w1', 'linux-stack-e2e-w2', 'linux-stack-e2e-w3'];
