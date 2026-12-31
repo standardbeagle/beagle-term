@@ -54,6 +54,7 @@ export default async (d) => {
   await spotlight(page, prompt, {ms: 2400});
   await d.sleep(2400);
   await clickOn(page, prompt.getByTestId('forward-accept'));
+  const drawer = page.getByTestId('ports-panel');
   const row = page.locator('[data-testid="port-row"][data-remote-port="5173"].active');
   await row.waitFor({timeout: 15_000});
   d.mark('forwarded');
@@ -67,9 +68,13 @@ export default async (d) => {
   if (!(await fetchHere()).includes('Winter sale')) throw new Error('the page here is not the one on the server');
   await panel.frameLocator('iframe').getByText('Winter sale').waitFor({timeout: 30_000});
   d.mark('opened');
+  await clickOn(page, drawer.getByRole('button', {name: 'Close ports drawer'}));   // it covers half of the page
   await n5;
 
   const n6 = say(d, 'n6', {wait: false});
+  await clickOn(page, page.getByTestId('status-more'));
+  await clickOn(page, page.getByTestId('status-menu-ports'));
+  await row.waitFor({timeout: 10_000});
   await page.locator(sel.activePty).last().click();
   await page.keyboard.press('Control+c');
   await waitReady(page);
@@ -83,6 +88,7 @@ export default async (d) => {
   const n7 = say(d, 'n7', {wait: false});
   await spotlight(page, row, {ms: 2600});
   await n7;
+  await clickOn(page, drawer.getByRole('button', {name: 'Close ports drawer'}));
   await say(d, 'n8');
   if (!(await onHost(HOST, 'pgrep -f "node server.js"'))) throw new Error('the dev server does not run on the server');
   d.mark('end');
