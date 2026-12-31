@@ -121,7 +121,7 @@ public sealed class AcpService : IAsyncDisposable
     /// GitHub Copilot does so to the calls beside one that is refused or always allowed, and never takes the request back.
     /// </summary>
     public event Action<string, string>? PermissionSettled;
-    public event Action<string>? SessionExited;                        // sessionId
+    public event Action<string, int?>? SessionExited;                  // sessionId, exit code (null: not known)
 
     /// <summary>
     /// The agent is signed out (D9): raised once its <c>session/new</c> was refused for want of a
@@ -595,7 +595,7 @@ public sealed class AcpService : IAsyncDisposable
         ReleasePendingPermissions(exited, "the agent exited");
         // Nothing is left to release its terminals; they end with it (what the chat shows of them stays).
         ReleaseTerminals(exited.Id);
-        SessionExited?.Invoke(exited.Id);
+        SessionExited?.Invoke(exited.Id, exited.Connection.ExitCode);
     }
 
     /// <summary>

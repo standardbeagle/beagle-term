@@ -34,7 +34,7 @@ internal sealed partial class AcpRpcHandler
                 || used.ValueKind != JsonValueKind.Number || !used.TryGetInt64(out var tokens) || tokens <= 0) return;
             _replies.AddOrUpdate(sid, _ => new(null, tokens), (_, was) => was with { ContextTokens = tokens });
         };
-        Action<string> onExit = sid => _replies.TryRemove(sid, out _);
+        Action<string, int?> onExit = (sid, code) => _replies.TryRemove(sid, out _);
         _tracker.Track(() => _acp.DeltaReceived += onText, () => _acp.DeltaReceived -= onText);
         _tracker.Track(() => _acp.ReasoningDeltaReceived += onText, () => _acp.ReasoningDeltaReceived -= onText);
         _tracker.Track(() => _acp.ToolExecutionStarted += onTool, () => _acp.ToolExecutionStarted -= onTool);

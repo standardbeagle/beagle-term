@@ -419,6 +419,27 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         Assert.False(_handler.IsAnnouncedForTest("s"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnExit_SaysWhyAndWhatToStartOver_AndWhetherTheServerTookItAlong(bool stopping)
+    {
+        var client = Client(out var output);
+        _journal.Register("s", client.Id, "opencode", "/src");
+        _handler.MarkCreatedForTest("s");
+        _store.DaemonStopping = stopping;
+
+        _handler.SimulateAgentExitedForTest("s", 3);
+
+        if (Chain() is { } tail) await tail.WaitAsync(TestTimeouts.Hang);
+        using var exit = JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Single());
+        var said = exit.RootElement.GetProperty("params");
+        Assert.Equal(3, said.GetProperty("exitCode").GetInt32());
+        Assert.Equal("opencode", said.GetProperty("command").GetString());
+        Assert.Equal("/src", said.GetProperty("cwd").GetString());
+        Assert.Equal(stopping, said.TryGetProperty("serverStopping", out var flag) && flag.ValueKind == JsonValueKind.True);
+    }
+
     [Fact]
     public async Task ExitBeforeCreated_DrainsHeldNotificationsAndKeepsCreateCorrelation()
     {

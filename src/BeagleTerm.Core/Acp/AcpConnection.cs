@@ -73,6 +73,16 @@ internal sealed class AcpConnection : IDisposable
 
     internal bool HasExited => _process.HasExited;
 
+    /// <summary>The code the agent ended with; null while it runs, or when it cannot be read any more.</summary>
+    internal int? ExitCode
+    {
+        get
+        {
+            try { return _process.HasExited ? _process.ExitCode : null; }
+            catch (InvalidOperationException) { return null; }
+        }
+    }
+
     /// <summary>
     /// UTF-8 WITHOUT a byte-order mark. <see cref="Encoding.UTF8"/> carries one, and on Linux the
     /// process's stdin writer emits it ahead of the first message: the agent's first line read

@@ -183,7 +183,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         // The agent is gone, but the SESSION is not forgotten here: a client that was
         // disconnected at this moment must still learn of the exit when it reattaches, so the
         // entry lingers until the exited TTL or an explicit close; its transcript until the close.
-        Action<string> onExited = OnAgentExited;
+        Action<string, int?> onExited = OnAgentExited;
         // The agent's own settings (model/mode/effort). Forwarded like any other event so a
         // remote session gets the same model picker a local one does — but never BEFORE
         // acp.created, which is what silently cost remote sessions their picker. See
@@ -251,7 +251,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             _queue.Post(q => q.OnTurnEndedAsync(sid, state.CompletedOrdinal, outcome));
         };
         Action<string, string> queueOnPermission = (sid, _) => _queue.Post(q => q.OnPermissionRequestedAsync(sid));
-        Action<string> queueOnExited = sid => _queue.Post(q => q.OnAgentExitedAsync(sid));
+        Action<string, int?> queueOnExited = (sid, _) => _queue.Post(q => q.OnAgentExitedAsync(sid));
         _tracker.Track(() => _acp.SessionIdle += queueOnIdle, () => _acp.SessionIdle -= queueOnIdle);
         _tracker.Track(() => _acp.PermissionRequested += queueOnPermission, () => _acp.PermissionRequested -= queueOnPermission);
         _tracker.Track(() => _acp.SessionExited += queueOnExited, () => _acp.SessionExited -= queueOnExited);
@@ -946,7 +946,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
     /// early notifications past the frontend's bind. The exit's drain clears it.
     /// </para>
     /// </summary>
-    private void OnAgentExited(string sessionId)
+    private void OnAgentExited(string sessionId, int? exitCode)
     {
         // Its tools act for nobody once the agent is gone.
         EndChatCaller(sessionId);
@@ -959,14 +959,26 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         // handshake has no created notification, so force its drain and retain the correlation id.
         var correlationId = _surface.CreatingCorrelationOf(sessionId);
         _journal.MarkExited(sessionId);
-        _surface.SendGated(sessionId, "acp.exited", new { sessionId, correlationId });
+        var chat = entry.Summarize();
+        _surface.SendGated(sessionId, "acp.exited", new
+        {
+            sessionId,
+            correlationId,
+            // Why it ended, as far as the process says.
+            exitCode,
+            // What a window that has the chat open starts over, as acp.attached says it to one that opens it later.
+            command = chat.Command,
+            cwd = chat.Cwd,
+            // Taken down with this server: its resume record is kept, so the next server offers Resume.
+            serverStopping = _journal.Store is { DaemonStopping: true } ? true : (bool?)null,
+        });
     }
 
     /// <summary>The surface (send chain, created-gate, attach), for tests.</summary>
     internal AgentSurface SurfaceForTest => _surface;
 
     /// <summary>Test seam: drives the same path the agent's own exit event does.</summary>
-    internal void SimulateAgentExitedForTest(string sessionId) => OnAgentExited(sessionId);
+    internal void SimulateAgentExitedForTest(string sessionId, int? exitCode = null) => OnAgentExited(sessionId, exitCode);
 
     /// <summary>Test seam: whether the created-gate still holds state for this session.</summary>
     internal bool IsAnnouncedForTest(string sessionId) => _surface.IsAnnouncedForTest(sessionId);

@@ -190,7 +190,8 @@ public sealed class ClaudeTerminalHandoverIntegrationTests : IDisposable
 
             var terminal = await ToTerminalAsync(client, chat, sm);
             // The chat's CLI is gone; the terminal resumes the chat's conversation, interactively.
-            await client.WaitForNotificationAsync("process.exited", match: e => Params(e).GetProperty("processId").GetString() == chat);
+            var ended = await client.WaitForNotificationAsync("process.exited", match: e => Params(e).GetProperty("processId").GetString() == chat);
+            Assert.True(Params(ended).GetProperty("handedOver").GetBoolean()); // every window is told, not only the one that asked
             Assert.Contains($"conversation {session} (resumed)", Output(client, terminal));
             Assert.True(HandoverSaid(client, chat, "terminal"), "every window is told");
 
