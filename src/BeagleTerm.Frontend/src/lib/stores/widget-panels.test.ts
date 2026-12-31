@@ -27,7 +27,8 @@ vi.mock('svelte', async () => {
   return { ...actual, flushSync: (fn?: () => void) => fn?.() };
 });
 
-import { widgetPanelStore, repoLabel, isPersistablePanelKind } from './widget-panels.svelte';
+import { widgetPanelStore, isPersistablePanelKind } from './widget-panels.svelte';
+import { repoLabel } from './widget-panel-kinds.svelte';
 import { gitResultEvent, createGitClient, GIT_DISCONNECTED } from './git';
 import { nextRead } from '$lib/utils/read-order';
 
