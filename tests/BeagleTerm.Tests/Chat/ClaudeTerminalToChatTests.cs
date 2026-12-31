@@ -201,6 +201,25 @@ public sealed class ClaudeTerminalToChatTests
         Assert.Equal("noted.", lines[1].GetProperty("message").GetProperty("content")[0].GetProperty("text").GetString());
     }
 
+    /// <summary>Else a resumed conversation shows all its old messages with the time it was resumed at.</summary>
+    [Fact]
+    public void TheSeed_KeepsWhenEachMessageWasWritten()
+    {
+        var lines = ClaudeTerminalToChat.SeedFrom(
+            [
+                """{"type":"user","timestamp":"2026-12-29T09:15:00.123Z","message":{"role":"user","content":"hello"},"uuid":"u1"}""",
+                """{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]},"uuid":"a1"}""",
+            ], Session).Select(b => JsonDocument.Parse(b).RootElement).ToList();
+        Assert.Equal("2026-12-29T09:15:00.123Z", lines[0].GetProperty("timestamp").GetString());
+        Assert.False(lines[1].TryGetProperty("timestamp", out _)); // unknown is not made up
+    }
+
+    /// <summary>After a compaction the CLI writes its own summary as a user entry. The user never said it.</summary>
+    [Fact]
+    public void TheSeed_LeavesOutTheSummaryOfACompaction() =>
+        Assert.Empty(ClaudeTerminalToChat.SeedFrom(
+            ["""{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued"},"uuid":"u1"}"""], Session));
+
     [Fact]
     public void EverySeedLine_IsOneLine()
     {

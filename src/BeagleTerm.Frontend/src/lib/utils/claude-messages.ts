@@ -426,6 +426,8 @@ export interface ClaudeUserMessage {
   at?: number;
   /** The CLI's notice that the user stopped the turn; its `result` follows. */
   interrupted?: true;
+  /** That notice stands in an earlier conversation, where no `result` follows. */
+  seeded?: true;
   /**
    * The user's own prompt, on a line of the daemon's (`beagleterm_seed`): each one it gave the CLI, and those of a
    * terminal's conversation that opened as a chat. The CLI's own `user` lines never carry it: they echo tool results only.
@@ -721,14 +723,14 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
       }));
       const at = toEpochMs(raw.timestamp);
       const when = at !== undefined ? { at } : {};
-      if (raw.beagleterm_seed === true && toolResults.length === 0) {
+      const interrupted = content.some((c) => isRecord(c) && c.type === 'text' && str(c.text)?.startsWith('[Request interrupted by user'));
+      if (raw.beagleterm_seed === true && toolResults.length === 0 && !interrupted) {
         const text = typeof body?.content === 'string' ? body.content
           : content.filter((c): c is Record<string, unknown> => isRecord(c) && c.type === 'text' && typeof c.text === 'string')
             .map((c) => c.text as string).join('\n');
         if (text.trim()) return { type: 'user', toolResults, seededText: text, ...when };
       }
-      const interrupted = content.some((c) => isRecord(c) && c.type === 'text' && str(c.text)?.startsWith('[Request interrupted by user'));
-      return { type: 'user', toolResults, ...(interrupted ? { interrupted: true } : {}), ...when };
+      return { type: 'user', toolResults, ...(interrupted ? { interrupted: true, ...(raw.beagleterm_seed === true ? { seeded: true } : {}) } : {}), ...when };
     }
     case 'result': {
       const failure = parseTurnFailure(raw);
