@@ -60,6 +60,22 @@ public sealed class OpencodeRulesTests
     [InlineData("""{"permission":{"*":"allow"}}""", "bash", "ls", "allow")]
     [InlineData("""{"mcp":{"notes":{}},"permission":{"notes_delete":"deny"}}""", "notes_delete", "*", "deny")]
     [InlineData("""{"mcp":{"notes":{}},"permission":{"notes_*":"deny"}}""", "notes_delete", "*", "deny")]
+    // One tool of an MCP server, whatever its rule says; a wildcard that is not at the end; servers whose names overlap.
+    [InlineData("""{"mcp":{"notes":{}},"permission":{"*":"allow","notes_delete":"ask"}}""", "notes_delete", "*", "ask")]
+    [InlineData("""{"mcp":{"notes":{}},"permission":{"notes_*":"deny","notes_read":"allow"}}""", "notes_read", "*", "allow")]
+    [InlineData("""{"mcp":{"notes":{}},"permission":{"notes_*":"deny","notes_read":"allow"}}""", "notes_write", "*", "deny")]
+    [InlineData("""{"mcp":{"notes":{}},"permission":{"*_delete":"deny"}}""", "notes_delete", "*", "deny")]
+    [InlineData("""{"mcp":{"notes":{}},"permission":{"note?_delete":"deny"}}""", "notes_delete", "*", "deny")]
+    [InlineData("""{"mcp":{"git_hub":{},"git":{}},"permission":{"git_hub_delete":"deny"}}""", "git_hub_delete", "*", "deny")]
+    [InlineData("""{"mcp":{"notes":{}},"agent":{"build":{"permission":{"notes_tag1":"allow"}}}}""", "notes_tag1", "*", "allow")]
+    [InlineData("""{"mcp":{"notes":{}},"agent":{"build":{"permission":{"notes_tag1":"allow"}}}}""", "notes_tag2", "*", "ask")]
+    // Another tool whose name begins as one of ours does.
+    [InlineData("""{"permission":{"edit_file":"deny"}}""", "edit_file", "*", "deny")]
+    [InlineData("""{"agent":{"build":{"permission":{"task_delete":"deny"}}}}""", "task_delete", "*", "deny")]
+    // The same tool in the general rules and in the agent's, with a rule for every tool between them.
+    [InlineData("""{"permission":{"bash":{"ls":"allow"}},"agent":{"build":{"permission":{"*":"deny","bash":{"pwd":"allow"}}}}}""", "bash", "ls", "deny")]
+    [InlineData("""{"permission":{"bash":{"ls":"allow"}},"agent":{"build":{"permission":{"*":"deny","bash":{"pwd":"allow"}}}}}""", "bash", "pwd", "allow")]
+    [InlineData("""{"permission":"deny"}""", "bash", "ls", "deny")]
     public void TheUsersOwnRules_Hold(string config, string tool, string input, string verdict) =>
         Assert.Equal(verdict, Decides(config, tool, input));
 
@@ -70,8 +86,30 @@ public sealed class OpencodeRulesTests
         var agents = JsonNode.Parse(OpencodeRules.Compose(Config, null)!)!["agent"]!.AsObject();
         Assert.Equal(["build", "plan", "writer"], agents.Select(a => a.Key).Order());
         var plan = agents["plan"]!["permission"]!.AsObject();
-        Assert.False(plan.ContainsKey("edit*"));
-        Assert.Equal("""{"*":"ask","general":"deny"}""", plan["task*"]!.ToJsonString());
+        Assert.DoesNotContain(plan, rule => Like("edit", rule.Key));
+        Assert.Equal("deny", Decides(Config, "task", "general", "plan"));
+    }
+
+    /// <summary>
+    /// An agent of the user's without a mode is a helper too, and opencode shows a helper's requests to nobody. The user can
+    /// talk to it, and it asks; no agent starts it.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"agent":{"reviewer":{}}}""", "deny")]
+    [InlineData("""{"agent":{"reviewer":{"mode":"all"}},"permission":{"task":"allow"}}""", "deny")]
+    [InlineData("""{"agent":{"reviewer":{"mode":"subagent"}}}""", "ask")]
+    public void AnAgentThatAsks_IsNoHelper(string config, string started)
+    {
+        Assert.Equal(started, Decides(config, "task", "reviewer"));
+        if (started == "deny") Assert.Equal("ask", Decides(config, "bash", "ls", "reviewer"));
+    }
+
+    /// <summary>The system refuses a longer variable, and with it the whole launch.</summary>
+    [Fact]
+    public void RulesTooLongForAVariable_AreNotGiven()
+    {
+        var rules = new JsonObject(Enumerable.Range(0, 9000).Select(i => KeyValuePair.Create($"command number {i} *", (JsonNode?)"deny")));
+        Assert.Null(OpencodeRules.Compose(new JsonObject { ["permission"] = new JsonObject { ["bash"] = rules } }.ToJsonString(), null));
     }
 
     [Fact]
@@ -80,7 +118,12 @@ public sealed class OpencodeRulesTests
         var content = JsonNode.Parse(OpencodeRules.Compose("{}", """{"model":"a/b","agent":{"build":{"steps":3}},/* mine */}""")!)!;
         Assert.Equal("a/b", (string)content["model"]!);
         Assert.Equal(3, (int)content["agent"]!["build"]!["steps"]!);
-        Assert.Equal("ask", (string)content["agent"]!["build"]!["permission"]!["bash*"]!["*"]!);
+        Assert.Contains(content["agent"]!["build"]!["permission"]!.AsObject(), rule => Like("bash", rule.Key));
+
+        // A word for every tool stays one, for the tools that BeagleTerm has no rule for as well.
+        const string Every = """{"agent":{"build":{"permission":"deny"}}}""";
+        var every = JsonNode.Parse(OpencodeRules.Compose(Every, Every)!)!["agent"]!["build"]!["permission"]!.AsObject();
+        Assert.Equal(["deny", "deny"], every.Where(rule => Like("read", rule.Key)).Select(rule => (string)rule.Value!));
     }
 
     [Theory]

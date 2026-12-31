@@ -107,7 +107,9 @@ with one more in `OPENCODE_CONFIG_CONTENT`:
   keeps its own refusal of edits.
 - The user's own rules hold: what they deny stays denied, and what they allow by name in opencode's configuration runs unasked.
 - Reading and searching inside the project stay unasked.
+- An agent of the user's without a mode, or with `all`, is one to talk to and a helper. It asks, and as a helper it would ask nobody and wait
+  for ever, so no agent can start it. With `"mode": "subagent"` it stays a helper.
 - A helper (`task`) is asked about when it is started. What it then does is not: opencode shows a helper's requests to no client.
 
-When the configuration can't be read, opencode starts as it is, and the chat's header says that it may not ask. The host logs that it
+When the configuration can't be read, or the rules are too long for a variable, opencode starts as it is, and the chat's header says that it may not ask. The host logs that it
 failed, never what the configuration holds.
