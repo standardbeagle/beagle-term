@@ -62,7 +62,7 @@ test('signed out: one press and one Authorize, and the message is answered', asy
   await expect(claudeChat(page).getByTestId('chat-sign-in')).toBeVisible({ timeout: 30_000 });
   await expect(answers(page)).toHaveCount(0);
 
-  write('profiles.json', { 'the default browser': ME });
+  write('profiles.json', { Default: ME });
   await claudeChat(page).getByTestId('chat-sign-in').click();
   await expect(answers(page)).toHaveCount(1, { timeout: 30_000 });
   await expect(claudeChat(page).getByTestId('chat-refusal')).toHaveCount(0);
@@ -73,7 +73,7 @@ test('signed out: one press and one Authorize, and the message is answered', asy
 test('limit reached: it goes by itself then, when that was chosen, also after a reload', async ({ localPage: page }) => {
   test.setTimeout(180_000);
   await openClaude(page);
-  await waitForLayoutPersisted(page, (d) => countAttachments(d, 'claude') === 1, 'the Claude chat never reached the persisted layout');
+  await waitForLayoutPersisted(page, (d) => countAttachments(d, 'claude') === 1);
   write('limit.json', { until: Date.now() + 20_000 });
   await say(page, '/account hello');
   await expect(chatHeader(page)).toContainText(/Limit reached until .*\d/, { timeout: 15_000 });

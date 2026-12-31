@@ -35,7 +35,7 @@ internal static partial class ChromiumProfiles
     /// <summary>In the browser the user opens links with, whichever profile that is.</summary>
     public static void OpenDefault(string url)
     {
-        if (TestBrowser() is { } fake) Open(fake, "the default browser", url);
+        if (TestBrowser() is { } fake) Open(fake, "Default", url);
         else Browser.SystemBrowser.Open(url);
     }
 
