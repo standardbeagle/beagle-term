@@ -1,0 +1,80 @@
+{
+  "name": "mosh",
+  "poster": 50,
+  "remotePayloads": true,
+  "setup": {
+    "upstream": "../lib/ssh-host.mjs"
+  },
+  "segments": [
+    {
+      "id": "tunnel",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/tunnel.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:waiting"
+        ],
+        [
+          "mark:done-there",
+          "mark:end"
+        ]
+      ],
+      "args": {
+        "labels": {
+          "cut": "Network: off",
+          "old_address": "Old address",
+          "new_address": "New address"
+        }
+      }
+    },
+    {
+      "id": "card-outro",
+      "title": "Sleep, train, new network"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "This build is counting away on build-server. If I'm watching it from a train and we hit a tunnel, <#0.2#> a normal SSH session freezes and dies."
+      },
+      {
+        "id": "n2",
+        "text": "This tab is a Mosh connection in BeagleTerm, a desktop terminal. Mosh keeps your session going when the network drops; the server needs its mosh-server package, and my computer needs nothing."
+      },
+      {
+        "id": "n3",
+        "text": "To test it properly, I cut the network for real, so the link between my computer and build-server is actually gone."
+      },
+      {
+        "id": "n4",
+        "text": "After ten seconds of silence, the terminal doesn't crash; it puts up a quiet line saying when it last heard from build-server."
+      },
+      {
+        "id": "n5",
+        "text": "I type my next command while the network is out, and BeagleTerm keeps it until the server is back."
+      },
+      {
+        "id": "n6",
+        "text": "Now the network comes back with a different address, the same thing that happens when you switch from train Wi-Fi to a phone."
+      },
+      {
+        "id": "n7",
+        "text": "The notice clears on its own. <#0.2#> The build is already done, the command I typed in the tunnel ran right after it, and I didn't sign in again."
+      },
+      {
+        "id": "n8",
+        "text": "There's a trade-off: Mosh only sends the current screen, so long output leaves scrollback gaps, and for file tables or panels on the server, use a normal SSH connection."
+      },
+      {
+        "id": "n9",
+        "text": "We went through the tunnel and came back on a new address, <#0.2#> and the build finished without the session dying.",
+        "emotion": "happy"
+      }
+    ]
+  }
+}

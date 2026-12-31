@@ -130,8 +130,9 @@ if (!process.argv.includes('--prepare') && containerWanted()) {
     '--label', 'owner=bt-demo-video', '--label', `tman.run=${process.env.TMAN_RUN_ID || ''}`,
     '--cpus', process.env.BEAGLE_DEMO_STACK_CPUS || '3', '--memory', process.env.BEAGLE_DEMO_STACK_MEM || '4g',
     '-p', `127.0.0.1:${frontendPort}:${frontendPort}`, '-v', `${repo}:${mount}`,
-    // BEAGLE_DEMO_DOCKER_NETWORK: join a network a demo's own upstream made (an SSH host to connect to).
-    ...(process.env.BEAGLE_DEMO_DOCKER_NETWORK ? ['--network', process.env.BEAGLE_DEMO_DOCKER_NETWORK] : []),
+    // BEAGLE_DEMO_DOCKER_NETWORK: also join a network a demo's own upstream made (an SSH host to connect to). The page
+    // is served over docker's own bridge, so a take can cut the other one and keep its window.
+    ...(process.env.BEAGLE_DEMO_DOCKER_NETWORK ? ['--network', 'bridge', '--network', process.env.BEAGLE_DEMO_DOCKER_NETWORK] : []),
     '-e', 'BEAGLE_DEMO_IN_CONTAINER=1', ...pass, image,
     'node', `${mount}/scripts/demo-video/start-demo-stack.mjs`];
   log(`container ${containerName} (${image})`);

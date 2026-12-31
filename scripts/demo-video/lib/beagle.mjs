@@ -68,7 +68,7 @@ export async function glide(page, x, y, {steps = 22} = {}) {
 }
 
 /** Move to an element's centre (or `position` within it) and click it. */
-export async function clickOn(page, locator, {position, pause = 220} = {}) {
+export async function clickOn(page, locator, {position, pause = 220, button = 'left'} = {}) {
   const loc = typeof locator === 'string' ? page.locator(locator) : locator;
   await loc.waitFor({state: 'visible', timeout: 15_000});
   const box = await loc.boundingBox();
@@ -76,9 +76,9 @@ export async function clickOn(page, locator, {position, pause = 220} = {}) {
   const y = box.y + (position ? position.y : box.height / 2);
   await glide(page, x, y);
   await sleep(page, pause);
-  await page.mouse.down();
+  await page.mouse.down({button});
   await sleep(page, 90);
-  await page.mouse.up();
+  await page.mouse.up({button});
   await sleep(page, 160);
 }
 

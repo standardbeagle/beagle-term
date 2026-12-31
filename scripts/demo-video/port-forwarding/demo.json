@@ -1,0 +1,65 @@
+{
+  "name": "port-forwarding",
+  "poster": 45,
+  "remotePayloads": true,
+  "setup": {
+    "upstream": "../lib/ssh-host.mjs"
+  },
+  "segments": [
+    {
+      "id": "ports",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/ports.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "The dev server over there opens here"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "I just started npm run dev on build-server, and it says the app is at localhost:5173. <#0.2#> The catch is that's the server's localhost, not mine."
+      },
+      {
+        "id": "n2",
+        "text": "When I run curl http://localhost:5173 on my own computer, nothing answers. Normally I'd open a second terminal and try to remember the right ssh -L flags."
+      },
+      {
+        "id": "n3",
+        "text": "BeagleTerm is a desktop terminal that watches for listening ports on your SSH host. Down at the bottom, it's already saying port 5173 wants forwarding."
+      },
+      {
+        "id": "n4",
+        "text": "I click that notice to open the Ports drawer, which gives me four choices: Forward, Always, Ignore, or Never. I press Forward."
+      },
+      {
+        "id": "n5",
+        "text": "Now the row says localhost:5173. I press Open, and <#0.2#> there's the shop in a browser panel beside the terminal, or in my system browser if I change a setting."
+      },
+      {
+        "id": "n6",
+        "text": "When the dev server stops, the row disappears. When I start it back up, BeagleTerm remembers my choice and forwards it again without asking."
+      },
+      {
+        "id": "n7",
+        "text": "One thing to know is that the window itself carries the tunnel, so closing it ends the forward, and it comes back when the window reopens."
+      },
+      {
+        "id": "n8",
+        "text": "The page running over on build-server opened right here on my screen, <#0.2#> and nobody had to write an ssh -L command.",
+        "emotion": "happy"
+      }
+    ]
+  }
+}

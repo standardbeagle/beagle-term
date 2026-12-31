@@ -78,7 +78,8 @@ docker('network', 'rm', net);
 // Labelled with their owner and tman run, as the stack container is, so a run killed before its
 // cleanup leaves something its owner can find and remove.
 const labels = ['--label', 'owner=bt-demo-video', '--label', `tman.run=${process.env.TMAN_RUN_ID || ''}`];
-must(docker('network', 'create', ...labels, net), 'docker network create');
+// A subnet of our own: only then may a take come back with an address it names (lib/remote.mjs, joinNetwork).
+must(docker('network', 'create', ...labels, '--subnet', `10.213.${port % 256}.0/24`, net), 'docker network create');
 for (const h of hosts) {
   must(docker('run', '-d', '--rm', ...labels, '--name', container(h), '--hostname', h, '--network', net,
     '--network-alias', h, '--memory', '768m', '-e', 'SSH_AUTH_MODE=keyauth', image), 'docker run ssh host');

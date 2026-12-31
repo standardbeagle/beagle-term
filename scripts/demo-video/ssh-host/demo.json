@@ -1,0 +1,83 @@
+{
+  "name": "ssh-host",
+  "poster": 40,
+  "remotePayloads": true,
+  "setup": {
+    "upstream": "../lib/ssh-host.mjs"
+  },
+  "segments": [
+    {
+      "id": "server",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/server.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:installing"
+        ],
+        [
+          "mark:connected",
+          "mark:end"
+        ]
+      ],
+      "args": {
+        "slate": {
+          "title": "The window is gone",
+          "sub": ""
+        },
+        "labels": {
+          "slate_live": "build-server still running at step",
+          "window": "The window closed at step"
+        }
+      }
+    },
+    {
+      "id": "card-outro",
+      "title": "Your SSH server, beyond a bare prompt"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "Here's a plain SSH session on build-server: a bare prompt where ls prints names. That's how most people know a server, <#0.2#> so watch what happens when I connect another way."
+      },
+      {
+        "id": "n2",
+        "text": "This same window is BeagleTerm, a desktop terminal. To bring that server into my command bar, I type /workspace demo@build-server."
+      },
+      {
+        "id": "n3",
+        "text": "BeagleTerm asks before installing anything on build-server. I could stay on plain SSH, but I take the helper: a session server that keeps my work running, in my own folder, without root."
+      },
+      {
+        "id": "n4",
+        "text": "Now the button on the command bar says demo@build-server. Running ls in the shop folder gives me a table, and one click sorts it by size."
+      },
+      {
+        "id": "n5",
+        "text": "The file tree shows build-server's files, and the git panel shows its branch."
+      },
+      {
+        "id": "n6",
+        "text": "Just to be clear, my own dotfiles and SSH keys stay at home. On build-server, I get the server's own aliases and PATH."
+      },
+      {
+        "id": "n7",
+        "text": "To see how it handles a real job, I start npm run build over there, and the step count begins to climb."
+      },
+      {
+        "id": "n8",
+        "text": "Now I end the app's process, so the window is gone, which would normally drop a plain SSH session. <#0.2#> Look at build-server's live step count: it's still climbing."
+      },
+      {
+        "id": "n9",
+        "text": "I reopen BeagleTerm, and <#0.2#> it's the same build process on build-server, further along. A server doesn't have to mean a bare prompt that dies with your window.",
+        "emotion": "happy"
+      }
+    ]
+  }
+}

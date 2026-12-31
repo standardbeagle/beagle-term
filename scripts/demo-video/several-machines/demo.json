@@ -1,0 +1,69 @@
+{
+  "name": "several-machines",
+  "poster": 30,
+  "remotePayloads": true,
+  "setup": {
+    "upstream": "../lib/ssh-host.mjs"
+  },
+  "segments": [
+    {
+      "id": "bar",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/bar.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "One command bar, several machines"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "Here on my computer, npm test in the shop repo passes right away. <#0.2#> On the server, the same tests fail, which is the classic problem."
+      },
+      {
+        "id": "n2",
+        "text": "The command bar in BeagleTerm, a desktop terminal, has a button showing which machine runs the next command. To switch over, I press Ctrl+Alt+H and pick build-server."
+      },
+      {
+        "id": "n3",
+        "text": "I run that same npm test on build-server, and there's the failure right in front of me: findLast is not a function."
+      },
+      {
+        "id": "n4",
+        "text": "That looks like a version mismatch, so I'll check both machines. Running node --version on build-server comes back <#0.2#> v12."
+      },
+      {
+        "id": "n5",
+        "text": "Without even switching back, I type @devbox node --version, and my computer has a much newer one. Both answers sit one under the other, each with its machine's name."
+      },
+      {
+        "id": "n6",
+        "text": "There's the reason: the test uses something Node 12 simply doesn't have."
+      },
+      {
+        "id": "n7",
+        "text": "While I'm at it, I'll ask our second server with @staging node --version. Sure enough, staging is running the old one too."
+      },
+      {
+        "id": "n8",
+        "text": "I switch back home with Ctrl+Alt+1. Nothing closed while I was jumping around, because every machine keeps its own shell and its own folder."
+      },
+      {
+        "id": "n9",
+        "text": "I found the reason behind \"works on my machine\" in three commands, <#0.2#> all from one command bar.",
+        "emotion": "happy"
+      }
+    ]
+  }
+}
