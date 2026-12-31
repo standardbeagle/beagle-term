@@ -17,6 +17,7 @@ import type { AcpConfigOption } from '$lib/stores/acp-chat-state.svelte';
 import { foldTerminal, type AcpTerminalState } from '$lib/utils/acp-terminal';
 import type { ActivityState } from '$lib/utils/activity-state';
 import { resolveActivityState } from '$lib/utils/activity-state';
+import { gapNote } from '$lib/stores/chat-record';
 import { ACP_PERMISSION_WORDS, parseAcpPermission, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
 
 export type ToolStatus = 'pending' | 'in_progress' | 'completed' | 'failed' | 'interrupted';
@@ -399,6 +400,9 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
       if (text) system(chat, text, 'error');
       return;
     }
+    case 'acp.gap':
+      system(chat, gapNote(p), 'error');
+      return;
     case 'acp.signedOut':
       // The daemon decided it and words it (AcpSignIn). A signed-out session takes no prompts, its first one
       // included, so without this a chat started here on a signed-out agent would sit silent.

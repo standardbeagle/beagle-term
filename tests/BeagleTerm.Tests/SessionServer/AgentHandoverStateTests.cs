@@ -148,7 +148,7 @@ public class AgentHandoverStateTests
         donor.WriteTurnStart(B64("go\n"));
         const string Before = "{\"type\":\"assistant\",\"n\":0}\n{\"type\":\"res";
         donorPipe.Feed(Before);
-        await Until(() => donor.BufferedBytes == Before.Length, "the donor to read the first half");
+        await Until(() => donor.BufferedBytes == ChatStamps.Length + Before.Length, "the donor to read the first half");
         var turnsBefore = donor.Turns!.Snapshot();
         Assert.Equal((1L, 0L), (turnsBefore.TurnOrdinal, turnsBefore.CompletedOrdinal));
 
@@ -163,14 +163,15 @@ public class AgentHandoverStateTests
         adopter.AttachAndStartReading(null);
 
         // The retained transcript came over whole: a new attach replays it from the top, as on the donor.
-        Assert.Equal(Before.Length, adopter.BufferedBytes);
+        Assert.Equal(ChatStamps.Length + Before.Length, adopter.BufferedBytes);
         var turns = adopter.Turns!;
         Assert.Equal((1L, 0L), (turns.Snapshot().TurnOrdinal, turns.Snapshot().CompletedOrdinal));
 
         const string After = "ult\",\"subtype\":\"success\",\"is_error\":false}\n";
         adopterPipe.Feed(After);
         await Until(() => turns.Snapshot().CompletedOrdinal == 1, "the result read across the handover to end the turn");
-        Assert.Equal(Before.Length + After.Length, adopter.BufferedBytes);
+        // The rest of the line has no stamp of its own.
+        Assert.Equal(ChatStamps.Length + Before.Length + After.Length, adopter.BufferedBytes);
         Assert.Equal("done", turns.Snapshot().LastOutcome?.Outcome);
     }
 

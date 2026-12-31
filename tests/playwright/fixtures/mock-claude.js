@@ -477,6 +477,14 @@ function onUserMessage(content) {
       } else { slowTimer = null; emitText('Stream: done'); emitResult('Stream: done'); }
     };
     next();
+  } else if (content.startsWith('/bulk ')) {
+    // `/bulk <KB> <n>`: a command with that much output, then "Bulk <n> done": a chat whose record is large and its answers short.
+    const [kb, n] = content.slice(6).split(/\s+/).map(Number);
+    block('msg_mock_' + (++seq), { type: 'tool_use', id: 'toolu_mock_' + seq, name: 'Bash', input: { command: `bulk ${n}` } });
+    emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_mock_' + seq, content: ('x'.repeat(1023) + '\n').repeat(kb) }] },
+      session_id: sessionId });
+    block('msg_mock_' + (++seq), { type: 'text', text: `Bulk ${n} done.` });
+    emitResult(`Bulk ${n} done.`);
   } else if (content === '/work') {
     work();
   } else if (content.startsWith('/write ')) {

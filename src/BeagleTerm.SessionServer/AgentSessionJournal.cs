@@ -835,7 +835,11 @@ internal sealed class AgentSessionEntry
     public DateTime LastActivity { get; private set; } = DateTime.UtcNow;
 
     /// <summary>Mirrors each recorded notification to durable storage. Null keeps it memory-only.</summary>
-    public Action<string>? Persist { get; set; }
+    public Func<string, Task>? Persist { get; set; }
+
+    /// <summary>Completes when what the user said last is on file; faults when it could not be written.</summary>
+    internal Task Saved => Volatile.Read(ref _saved);
+    private Task _saved = Task.CompletedTask;
 
     /// <summary>True when this entry was rebuilt from a previous daemon's transcript.</summary>
     public bool Recovered { get; private init; }
@@ -859,7 +863,8 @@ internal sealed class AgentSessionEntry
             RecoveredFromDaemonInstanceId = transcript.Header.DaemonInstanceId,
             AgentSessionId = transcript.Header.AgentSessionId,
         };
-        foreach (var line in transcript.Lines) entry.Append(line);
+        foreach (var (place, line) in transcript.Placed())
+            entry.Append(ChatStamp.BeginsEntry(line) ? line : ChatStamp.OfPlace(place).Into(line));
         entry.LastActivity = transcript.LastWriteUtc;
         entry.DetachedAt = transcript.LastWriteUtc;
         entry.ExitedAt = transcript.LastWriteUtc;
@@ -952,7 +957,7 @@ internal sealed class AgentSessionEntry
     public string? Record(string notification, out long seq, string? live = null)
     {
         string? owner;
-        Action<string>? persist;
+        Func<string, Task>? persist;
         lock (_lock)
         {
             LastActivity = DateTime.UtcNow;
@@ -963,7 +968,10 @@ internal sealed class AgentSessionEntry
             persist = Persist;
         }
         // Outside the lock: the sink only enqueues, and nothing here should wait on it.
-        try { persist?.Invoke(notification); }
+        try
+        {
+            if (persist?.Invoke(notification) is { } saved && ChatPage.StartsTurn(notification)) Volatile.Write(ref _saved, saved);
+        }
         catch (Exception ex) { ServerLog.Log($"Agent transcript persist failed for {SessionId}: {ex.GetType().Name}: {ex.Message}"); }
         return owner;
     }
@@ -1083,6 +1091,25 @@ internal sealed class AgentSessionEntry
 
     /// <summary>An attach is still being answered: its replay window is open.</summary>
     public bool IsReplaying { get { lock (_lock) return _replayingFor is not null; } }
+
+    /// <summary>
+    /// The number the newest page (<see cref="ChatPage"/>) begins with, and the cursor for what is older: the replay of a window that
+    /// asks for older pages itself. The running turn is whole in it, and so is a question that waits.
+    /// </summary>
+    public (long From, string? Before) NewestPage()
+    {
+        lock (_lock)
+        {
+            long chars = 0;
+            foreach (var (seq, json, _) in _transcript.Reverse())
+            {
+                chars += json.Length;
+                if (chars >= ChatPage.Chars && ChatPage.StartsTurn(json)) return (seq, CursorFrom(seq));
+            }
+            string CursorFrom(long from) => ChatPage.CursorOf(_transcript.Where(l => l.Seq >= from).Select(l => l.Json));
+            return _transcript.TryPeek(out var oldest) ? (oldest.Seq, CursorFrom(oldest.Seq)) : (0, null);
+        }
+    }
 
     /// <summary>
     /// The next batch of the replay window <paramref name="window"/>, advancing

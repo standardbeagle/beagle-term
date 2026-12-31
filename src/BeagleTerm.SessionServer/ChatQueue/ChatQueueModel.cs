@@ -209,6 +209,9 @@ internal interface IChatQueueAgent
     /// <summary>A message of the user's went to the agent through the queue, as they typed it.</summary>
     void Sent(string chatId, string text) { }
 
+    /// <summary>Completes when the messages that went to the agent are in the chat's record on file; faults when they could not be written.</summary>
+    Task SavedAsync(string chatId) => Task.CompletedTask;
+
     /// <summary>What was said last in the chat, for the judge (<see cref="ThreadJudge"/>).</summary>
     ChatRecent RecentOf(string chatId) => ChatRecent.None;
 

@@ -63,7 +63,7 @@ internal sealed partial class ChatQueueService
     /// <summary>In fixed words: a system message can hold a path.</summary>
     internal static string ProblemOf(Exception ex)
     {
-        if (ex is QueueUnreadException) return ex.Message;
+        if (ex is QueueUnreadException or ThreadsUnreadException) return ex.Message;
         if (DiskRoom.IsDiskFull(ex)) return "the disk is full";
         var readOnly = ex is UnauthorizedAccessException
             || (ex is IOException io && (OperatingSystem.IsWindows() ? (io.HResult & 0xFFFF) == 19 : io.HResult == 30)); // WRITE_PROTECT, EROFS
@@ -154,6 +154,7 @@ internal sealed partial class ChatQueueService
         lock (st.Items) threads = [.. st.Threads];
         try
         {
+            if (ThreadStore.IsUnread(st.ChatId) || st.OldThreadIds.Any(ThreadStore.IsUnread)) throw new ThreadsUnreadException();
             if (HasFilesOf(st.ChatId, except: st, s => s.OldThreadIds))
                 throw new IOException("the file still holds the threads of the chat that continued this one");
             await ThreadStore.SaveAsync(st.ChatId, threads).ConfigureAwait(false);
@@ -170,6 +171,7 @@ internal sealed partial class ChatQueueService
             st.SaveProblem = ProblemOf(ex);
             st.ThreadsUnsaved = true;
             ArmSaveRetry(st);
+            if (ex is ThreadsUnreadException) ArmLateRead();
         }
     }
 
@@ -234,7 +236,7 @@ internal sealed partial class ChatQueueService
                 // A chat has that id again and has written there, or had it and still needs the file: it is that chat's own.
                 if (!HasFilesOf(file.Id, except: null, file.ThreadList ? s => s.OldThreadIds : s => s.OldQueueIds)
                     && (!_chats.TryGetValue(file.Id, out var again) || !(file.ThreadList ? again.Threads.Count > 0 : again.Persisted || again.Items.Count > 0)
-                        || (!file.ThreadList && _store!.IsUnread(file.Id)))) // still the closed chat's: nothing is written over it
+                        || (file.ThreadList ? ThreadStore!.IsUnread(file.Id) : _store!.IsUnread(file.Id)))) // still the closed chat's: nothing is written over it
                     await (file.ThreadList ? ThreadStore!.DeleteAsync(file.Id) : _store!.DeleteAsync(file.Id)).ConfigureAwait(false);
                 lock (_deletes) _deletes.Remove(file);
             }
@@ -338,7 +340,9 @@ internal sealed partial class ChatQueueService
         return all;
     }
 
-    private bool NeedsUnread(ChatState st) => st.Unsaved && _store is not null && (_store.IsUnread(st.ChatId) || st.OldQueueIds.Any(_store.IsUnread));
+    private bool NeedsUnread(ChatState st) =>
+        (st.ThreadsUnsaved && ThreadStore is not null && (ThreadStore.IsUnread(st.ChatId) || st.OldThreadIds.Any(ThreadStore.IsUnread)))
+        || st.Unsaved && _store is not null && (_store.IsUnread(st.ChatId) || st.OldQueueIds.Any(_store.IsUnread));
 
     private async Task<bool> SaveEachAsync(bool lastBeforeHandover, CancellationToken ct)
     {

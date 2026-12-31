@@ -125,8 +125,8 @@ public sealed class MoshDaemonTests
     /// <summary>
     /// Neither as mosh-server prints it, nor as JSON has it, nor as it is. The server is still running: SQLite removes its
     /// -wal and -shm files when the last connection closes, and what the -wal held is then in the database, which may have
-    /// been read before. On Windows a file cannot be read either while SQLite holds a part of it for a write. So a file that
-    /// went, shrank or was locked under the scan starts the whole scan again; it is never skipped.
+    /// been read before. A file cannot be read either while the server has it for itself (a lock file), or on Windows while
+    /// SQLite holds a part of it for a write. So a file that went, shrank or was held under the scan starts the whole scan again; it is never skipped.
     /// </summary>
     private static async Task AssertKeyIsNowhereAsync(byte[] key, string folder)
     {
@@ -138,15 +138,12 @@ public sealed class MoshDaemonTests
                 AssertNoFileHolds(key, folder);
                 return;
             }
-            catch (Exception e) when (e is FileNotFoundException or EndOfStreamException || Array.IndexOf(HeldByAnother, e.HResult) >= 0)
+            catch (IOException)
             {
                 await Task.Delay(20, hang.Token);
             }
         }
     }
-
-    /// <summary>ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, and EWOULDBLOCK on Linux and macOS: a lock file the daemon holds for a moment.</summary>
-    private static readonly int[] HeldByAnother = [unchecked((int)0x80070020), unchecked((int)0x80070021), 11, 35];
 
     private static void AssertNoFileHolds(byte[] key, string folder)
     {

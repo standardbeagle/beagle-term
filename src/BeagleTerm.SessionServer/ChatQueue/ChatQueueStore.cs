@@ -37,23 +37,16 @@ internal sealed class ChatQueueStore(TranscriptStore store, string surface = Cha
     /// <summary>What the queue waited for beside its reason, by the file that was read; null when it said nothing.</summary>
     public ChatRefusalWait? RefusalOf(string chatId) => _refusals.GetValueOrDefault(chatId);
 
-    /// <summary>The files this daemon has read or written, by path.</summary>
-    private readonly ConcurrentDictionary<string, byte> _known = new(StringComparer.Ordinal);
-    private volatile bool _loaded;
+    private readonly SmallFilesRead _files = new(store, Kind);
 
-    /// <summary>
-    /// A file is there for this chat that <see cref="LoadAll"/> did not get to read: another program held it, or the time was up. It may
-    /// list prompts nobody has seen, so it is neither written nor taken for an empty queue until <see cref="ReadLateAsync"/> read it.
-    /// </summary>
-    public bool IsUnread(string chatId) => _loaded && IsUnreadPath(store.PathFor(Kind, chatId)) && File.Exists(store.PathFor(Kind, chatId));
-
-    private bool IsUnreadPath(string path) => !_known.ContainsKey(path);
+    /// <inheritdoc cref="SmallFilesRead.IsUnread"/>
+    public bool IsUnread(string chatId) => _files.IsUnread(chatId);
 
     /// <summary>The paths of all such files, of either surface.</summary>
-    public List<string> Unread() => _loaded ? [.. store.FilesOf(Kind).Where(IsUnreadPath)] : [];
+    public List<string> Unread() => _files.Unread();
 
-    /// <summary>What the file lists is in the chat's queue now.</summary>
-    public void MarkRead(string chatId) => _known.TryAdd(store.PathFor(Kind, chatId), 0);
+    /// <inheritdoc cref="SmallFilesRead.MarkRead"/>
+    public void MarkRead(string chatId) => _files.MarkRead(chatId);
 
     /// <summary>
     /// Reads one of <see cref="Unread"/>. It stays unread until <see cref="MarkRead"/>, or a write in between would lose it. Null, and
@@ -63,7 +56,7 @@ internal sealed class ChatQueueStore(TranscriptStore store, string surface = Cha
     {
         if (await store.LoadFileAsync(path).ConfigureAwait(false) is { } t && QueueOf(t) is { } queue && store.PathFor(Kind, queue.ChatId) == path)
             return queue;
-        _known.TryAdd(path, 0);
+        _files.Settle(path);
         return null;
     }
 
@@ -130,7 +123,7 @@ internal sealed class ChatQueueStore(TranscriptStore store, string surface = Cha
             if (!string.IsNullOrEmpty(t.Header.Key)) MarkRead(t.Header.Key);
             if (QueueOf(t) is { } queue) result.Add(queue);
         }
-        _loaded = true;
+        _files.Loaded();
         return result;
     }
 

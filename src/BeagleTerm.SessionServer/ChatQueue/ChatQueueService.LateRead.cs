@@ -13,6 +13,10 @@ internal sealed partial class ChatQueueService
     private sealed class QueueUnreadException() : IOException(UnreadProblem);
     internal const string UnreadProblem = "the file with this chat's earlier prompts can't be read yet; another program may be holding it";
 
+    /// <summary>The same for the list of the chat's threads.</summary>
+    private sealed class ThreadsUnreadException() : IOException(ThreadsUnreadProblem);
+    internal const string ThreadsUnreadProblem = "the file with this chat's earlier threads can't be read yet; another program may be holding it";
+
     private readonly object _lateReadLock = new();
     private ITimer? _lateRead;
     private int _lateReads;
@@ -25,7 +29,7 @@ internal sealed partial class ChatQueueService
         if (_store is null || _writesHeld || Volatile.Read(ref _disposed) == 1) return;
         try
         {
-            if (_store.Unread().Count == 0) return;
+            if (_store.Unread().Count == 0 && ThreadStore?.Unread() is not { Count: > 0 }) return;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // not even listed: look again
         lock (_lateReadLock)
@@ -54,9 +58,43 @@ internal sealed partial class ChatQueueService
                 }
                 catch (Exception ex) { _log?.Invoke($"[queue] a queue file still cannot be read: {ex.GetType().Name}: {ex.Message}"); }
             }
+            foreach (var path in ThreadStore?.Unread() ?? [])
+            {
+                try
+                {
+                    if (await ThreadStore!.ReadLateAsync(path).ConfigureAwait(false) is { } list) await TakeInThreadsAsync(list.ChatId, list.Threads).ConfigureAwait(false);
+                }
+                catch (Exception ex) { _log?.Invoke($"[queue] a thread list still cannot be read: {ex.GetType().Name}: {ex.Message}"); }
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _log?.Invoke($"[queue] the queue files cannot be listed: {ex.GetType().Name}"); }
         ArmLateRead();
+    }
+
+    /// <summary>Puts the threads the file of <paramref name="fileId"/> lists in front of those the chat, by that id or a later one, has started since.</summary>
+    private async Task TakeInThreadsAsync(string fileId, List<ChatThread> threads)
+    {
+        while (true)
+        {
+            var st = _chats.Values.FirstOrDefault(s => s.OldThreadIds.Contains(fileId)) ?? _chats.GetOrAdd(fileId, id => new ChatState(id));
+            await st.Gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (st.Forgotten || (st.ChatId != fileId && !st.OldThreadIds.Contains(fileId))) continue; // closed or restarted while this waited
+                if (_writesHeld || !ThreadStore!.IsUnread(fileId)) return;
+                lock (_deletes) if (_deletes.Contains((fileId, true))) return; // closed: the file only waits to be deleted
+                lock (st.Items)
+                {
+                    threads.RemoveAll(t => st.Threads.Any(known => known.Id == t.Id));
+                    st.Threads.InsertRange(0, threads);
+                }
+                ThreadStore.MarkRead(fileId);
+                await PersistThreadsAsync(st);
+                Publish(st);
+                return;
+            }
+            finally { st.Gate.Release(); }
+        }
     }
 
     /// <summary>Puts what the file of <paramref name="fileId"/> lists into the chat that has, or had, that id.</summary>

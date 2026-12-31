@@ -17,6 +17,8 @@
   import type { AcpTerminalState } from '$lib/stores/acp-terminals.svelte';
   import AcpTerminalBlock from './AcpTerminalBlock.svelte';
   import { acpChatStateOf } from '$lib/stores/acp-chat-state.svelte';
+  import { showOlderAcp } from '$lib/stores/acp-stream';
+  import { addOlderPage } from '$lib/stores/chat-history';
   import { createAcpPrompts } from '$lib/stores/acp-prompts.svelte';
   import { createAcpSessionLink, type AcpChatContext } from '$lib/stores/acp-session-link.svelte';
   import type { AiChatInit, AiChatSession } from '$lib/stores/ai-chat.svelte';
@@ -228,6 +230,7 @@
   {desktopId}
   provider={providerConfig}
   onSetup={link.setup}
+  onLoadOlder={() => addOlderPage(session, { chat: 'acp', id: session.sessionId ?? '', sessionManagerId }, showOlderAcp)}
   onSendMessage={handleSendMessage}
   {sessionManagerId}
   onQueueMessage={kept.queueSupported ? handleQueueMessage : undefined}

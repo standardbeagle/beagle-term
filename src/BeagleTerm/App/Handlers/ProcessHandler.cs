@@ -783,6 +783,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             scope.Error(reply.Refusal!.Message ?? "process.input failed", code,
                 Fields(("processId", processId), ("holderClientId", holder), ("typedThrough", BridgeRefusals.TypedThrough(reply.Refusal))));
         }
+        // The program has it, and the chat's record could not take it: a restart would not show what the user said.
+        else if (turnStart && !reply.Answered && reply.TryGetResult(out var sent)
+                 && sent.TryGetProperty("unsaved", out var unsaved) && unsaved.ValueKind == JsonValueKind.True)
+            scope.Error("The message was sent, but it is not in the chat's record", BridgeRefusals.NotRecordedCode, Fields(("processId", processId)));
         else if (numbered && !reply.Answered && reply.TryGetResult(out var result))
         {
             // Without `typed` in it, the session server is an older one that does not know the number: never sent again.
@@ -1107,6 +1111,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (payload.TryGetProperty("takeover", out var takeoverEl) && takeoverEl.ValueKind == JsonValueKind.String
             && takeoverEl.GetString() is { Length: > 0 } takeoverHolder)
             rpcParams["takeover"] = takeoverHolder;
+        // A chat's window that asks for older pages itself (chat:history).
+        if (payload.TryGetProperty("page", out var pageEl) && pageEl.ValueKind == JsonValueKind.True)
+            rpcParams["page"] = true;
 
         var reply = await _pipeline.CallAsync(bridge, "process.attach", rpcParams, scope);
         if (reply.Answered) return;
@@ -1161,6 +1168,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             rpcParams["forget"] = true;
         if (payload.TryGetProperty("includeArchive", out var archiveEl) && archiveEl.ValueKind == JsonValueKind.True)
             rpcParams["includeArchive"] = true;
+        if (payload.TryGetProperty("page", out var pageEl) && pageEl.ValueKind == JsonValueKind.True)
+            rpcParams["page"] = true;
 
         var reply = await _pipeline.SendAsync(sessionManagerId, "process.transcript", rpcParams, scope);
         if (reply.Answered) return;

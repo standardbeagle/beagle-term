@@ -50,6 +50,8 @@
     provider: AiChatProviderConfig;
     /** Called in onMount; must return a cleanup function. */
     onSetup: (session: AiChatSession) => () => void;
+    /** Puts an older page of the chat's record in front of the first message. Answers why it could not, or null. */
+    onLoadOlder?: () => Promise<string | null>;
     /** Called when user presses Enter to send a message. */
     onSendMessage: (session: AiChatSession, content: string) => void;
     /**
@@ -165,7 +167,7 @@
   }
 
   let {
-    session, surfaceOwner = null, promptCacheId = null, brief = null, sessionManagerId, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
+    session, surfaceOwner = null, promptCacheId = null, brief = null, sessionManagerId, provider, onSetup, onLoadOlder, onSendMessage, onAbortRequest, onStopSettled,
     onQueueMessage, onNewThread, queuedCount = 0,
     desktopId,
     onClose, onEnd, onBackground, onInsertCommand,
@@ -489,7 +491,7 @@
 
   {#if brief}<ProjectBriefLine {brief} />{/if}
   <ChatTranscript bind:this={transcript} onFindClosed={() => { if (!composer?.focusInput()) rootRef?.focus({ preventScroll: true }); }} {session} {provider} chatRoot={rootRef} {hostId} agentDir={place?.cwd ?? pane?.cwd}
-    {onInsertCommand} {messagesExtra} {foldRowDetail} {emptyExtra} />
+    {onInsertCommand} {messagesExtra} {foldRowDetail} {emptyExtra} {onLoadOlder} />
 
   {#if reattachFailure}
     <div class="reattach-failure" role="alert" data-testid="reattach-failure">

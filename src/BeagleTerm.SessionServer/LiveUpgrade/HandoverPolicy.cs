@@ -186,7 +186,7 @@ internal static class HandoverPolicy
         "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.suggest", "goal.take", "goal.refuse", "piece.correct",
         // Reads.
         "template.list", "shell.list",
-        "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "copilot.transcript",
+        "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "copilot.transcript", "chat.history",
         "msg.waiting", "msg.status", "events.query", "check.list", "check.get", "status.list",
         "action.list", "action.get",
         "notice.list", "notice.get", "notice.owner", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",

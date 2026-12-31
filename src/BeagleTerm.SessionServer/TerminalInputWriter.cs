@@ -324,6 +324,7 @@ internal sealed class TerminalInputWriter
         if (makePayload() is not { } payload)
             return InputOutcome.Refused(InputOutcome.NothingToWrite, state) with { Draft = draft };
 
+        var savedBefore = target.Saved;
         try
         {
             if (confirms && payload is { Submits: true, IsTurnStart: false, Text: { } line })
@@ -347,7 +348,15 @@ internal sealed class TerminalInputWriter
         {
             return Failed(InputOutcome.Failed, ex);
         }
-        return new InputOutcome(true, State: state, Draft: draft);
+        return new InputOutcome(true, State: state, Draft: draft) { Unsaved = !await SavedAsync().ConfigureAwait(false) };
+
+        // The program has it, so it was written, whatever the disk says.
+        async Task<bool> SavedAsync()
+        {
+            var saved = target.Saved;
+            return ReferenceEquals(saved, savedBefore) // nothing the user said
+                || await ChatRecord.IsSavedAsync(target.Id, saved).ConfigureAwait(false);
+        }
 
         InputOutcome Failed(string reason, Exception ex) =>
             InputOutcome.Refused(reason, state) with { Draft = draft, Fault = ex };
@@ -870,6 +879,9 @@ internal sealed record InputOutcome(bool Written, string? Reason = null, string?
     /// nothing else is refused as <see cref="ProgramStopped"/>.
     /// </summary>
     public bool SignalKeysDropped { get; init; }
+
+    /// <summary>Written, but the chat's record could not take it (<see cref="ManagedProcess.Saved"/>): a restart would not show it.</summary>
+    public bool Unsaved { get; init; }
 
     public const string NothingToWrite = "nothing-to-write";
     /// <summary>The program is stopped (Ctrl+Z), and nothing but keys it cannot get then was sent.</summary>

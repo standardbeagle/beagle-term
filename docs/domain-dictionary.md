@@ -228,6 +228,20 @@ The kept record of a **chat** or **session**, which outlives a restart and is ne
 `ChatRecord`.
 - Avoid: log, history (the list of commands).
 
+**Stamp**
+The id and the time the **session server** gives each entry of a **chat** as it writes it to the **transcript**. The window shows the
+entry under both, live and read back alike. The code's type is `ChatStamp`; the window's is `RecordPoint`.
+- Avoid: message id (the agent's own), arrival time.
+
+**Page**
+A stretch of a **chat**'s **transcript** that a window is given at once: the newest when it opens, the one in front of it as the user
+scrolls up. Its **cursor** says where in the transcript the next older one ends.
+- Avoid: chunk (a piece of the CLI's output), batch.
+
+**Gap**
+The entry that stands in a **chat** where the **session server** could not write a part down.
+- Avoid: truncation, dropped output.
+
 **Resume**
 To go on with work that a restart of the **session server** ended, from what it recorded.
 - Avoid: reattach (going back to something that still runs), restore (bringing back the layout).
