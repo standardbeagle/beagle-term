@@ -128,7 +128,7 @@ beforeEach(() => {
   stopListening = turnIndex.onEnded((e) => ended.push(e));
 });
 
-afterEach(() => stopListening());
+afterEach(() => { stopListening(); vi.unstubAllGlobals(); });
 
 describe('a command\'s turn', () => {
   it('pending -> server id -> sm:complete: ends once, under the server id', async () => {
@@ -212,6 +212,69 @@ describe('a command\'s turn', () => {
     expect(blocks().at(-1)?.endTime).toBeInstanceOf(Date);
     expect(turnIndex.all()).toEqual([]);
     expect(ended).toHaveLength(0);
+  });
+});
+
+describe('the shell a command out of the way still holds', () => {
+  function start(command: string, id: string) {
+    const pendingId = submit(command);
+    emit('sm:exec:started', { sessionId: 'sm-1', executionId: id, clientExecutionId: pendingId });
+  }
+  const holding = () => desktopStore.commandHoldingShell('sm-1');
+
+  it('Background: held until the command ends, whatever is typed meanwhile', async () => {
+    await restoreOneDesktop();
+    start('sleep 25', 'x-bg');
+    expect(holding()).toBeNull();
+    desktopStore.markBackgrounded('x-bg');
+    expect(desktopStore.activeExecutionIds).toEqual([]);
+    expect(holding()).toBe('sleep 25');
+    // Another machine's shell is not the one it holds.
+    expect(desktopStore.commandHoldingShell('sm-other')).toBeNull();
+
+    start('echo hi', 'x-next');
+    expect(holding()).toBe('sleep 25');
+    emit('sm:complete', { sessionId: 'sm-1', executionId: 'x-bg', exitCode: 0 });
+    expect(holding()).toBeNull();
+    expect(desktopStore.activeExecutionIds).toEqual(['x-next']);
+  });
+
+  it('Background, then the block is cleared: still held, and free at the end', async () => {
+    await restoreOneDesktop();
+    start('sleep 25', 'x-bg');
+    desktopStore.markBackgrounded('x-bg');
+    desktopStore.clear();
+    expect(block('x-bg')).toBeUndefined();
+    expect(holding()).toBe('sleep 25');
+    emit('sm:complete', { sessionId: 'sm-1', executionId: 'x-bg', exitCode: 0 });
+    expect(holding()).toBeNull();
+  });
+
+  it('Dock on a terminal a console command borrowed: held until the command ends', async () => {
+    await restoreOneDesktop();
+    // Output is drawn on a frame, and this suite has no DOM.
+    vi.stubGlobal('requestAnimationFrame', (cb: () => void) => setTimeout(cb, 0));
+    vi.stubGlobal('cancelAnimationFrame', (id: ReturnType<typeof setTimeout>) => clearTimeout(id));
+    start('clear && htop', 'x-htop');
+    emit('sm:terminal', { sessionId: 'sm-1', executionId: 'x-htop', processId: 'process:htop' });
+    desktopStore.recordInlinePtySession('x-htop', 'process:htop');
+    await vi.waitFor(() => expect(block('x-htop')?.outputs.some((o) => o.type === 'pty')).toBe(true));
+
+    expect(desktopStore.dockTerminal('x-htop').ok).toBe(true);
+    expect(desktopStore.activeExecutionIds).toEqual([]);
+    expect(holding()).toBe('clear && htop');
+    emit('process:exited', { processId: 'process:htop', exitCode: 0 });
+    emit('sm:complete', { sessionId: 'sm-1', executionId: 'x-htop', exitCode: 0 });
+    expect(holding()).toBeNull();
+  });
+
+  it('Dock on a program in its own terminal: the shell was never held', async () => {
+    await restoreOneDesktop();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    processStore.adoptProcess('process:htop', 'sm-1', 'htop');
+    desktopStore.recordInlinePtySession(executionId, 'process:htop');
+    expect(desktopStore.dockTerminal(executionId).ok).toBe(true);
+    expect(holding()).toBeNull();
   });
 });
 

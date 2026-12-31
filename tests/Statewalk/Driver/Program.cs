@@ -19,6 +19,9 @@ static class Program
     /// <summary>The exit code when a driver names no fixture, shares one or cannot be made: a mistake in this assembly, said in one line.</summary>
     private const int BadDriver = 3;
 
+    /// <summary>The exit code when the last scenario's driver could not clean up after itself: said with its stack, and no crash.</summary>
+    private const int CleanUpFailed = 4;
+
     static async Task<int> Main(string[] args)
     {
         if (args is [SecondProcess.Mode, ..]) return await SecondProcess.RunAsync(args);
@@ -34,6 +37,7 @@ static class Program
         var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
         IScenarioDriver? driver = null;
         string? line;
+        var exit = 0;
         try
         {
             // Only this call: anything else that goes wrong here is a crash, and aborts.
@@ -99,10 +103,15 @@ static class Program
         }
         finally
         {
-            driver?.Dispose();
+            try { driver?.Dispose(); }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine($"driver: the final clean-up failed: {e}");
+                exit = CleanUpFailed;
+            }
             try { Directory.Delete(scratch, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
-        return 0;
+        return exit;
     }
 }
 
