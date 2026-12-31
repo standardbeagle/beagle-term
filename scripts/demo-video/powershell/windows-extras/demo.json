@@ -1,7 +1,7 @@
 {
   "name": "windows-extras",
   "remotePayloads": true,
-  "setup": {"upstream": "./upstream.mjs"},
+  "setup": {"upstream": "../../lib/ssh-host.mjs"},
   "poster": 8,
   "segments": [
     {

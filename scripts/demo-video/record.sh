@@ -46,10 +46,9 @@ if [ "$(node -e "console.log(require(process.argv[1]).remotePayloads === true)" 
   export BEAGLE_DEMO_REMOTE=1
 fi
 if [ "$assemble_only" = 0 ] && [ "${BEAGLE_DEMO_SKIP_PREPARE:-}" != 1 ]; then
-  node "$here/start-demo-stack.mjs" --prepare
-  # A demo's own slow setup (an image it starts beside the stack) belongs here, not in its upstream:
-  # the engine gives the upstream only a short wait for the frontend.
-  if [ -x "$demo/prepare.sh" ]; then "$demo/prepare.sh"; fi
+  # The demo's upstream prepares itself (start-demo-stack.mjs, or lib/ssh-host.mjs around it): slow setup
+  # belongs here, because the engine gives a starting upstream only a short wait for the frontend.
+  node "$(node -p 'require(process.argv[1]).setup.upstream' "$run_dir/demo.json")" --prepare
 fi
 
 # The engine's final mux hangs (ffmpeg spinning at full CPU, forever) when a demo has a caption band

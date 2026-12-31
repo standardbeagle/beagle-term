@@ -117,3 +117,22 @@ describe('portForwardStore refused forwards', () => {
     );
   });
 });
+
+describe('portForwardStore open in browser', () => {
+  beforeEach(() => {
+    portForwardStore.initialize();
+  });
+
+  it.each([
+    [5173, undefined, true],
+    [8080, 'HTTP-Alt', true],
+    [5432, 'PostgreSQL', false],
+  ])('port %i with service %s is offered to the browser: %s', (remotePort, serviceName, offered) => {
+    emit('sm:connected', { sessionManagerId: 'sm-a' });
+    emit('forward:detected', {
+      sessionManagerId: 'sm-a', host: 'box', remotePort, protocol: 'tcp', processName: 'node', serviceName, policy: 'ask', active: false,
+    });
+    const entry = portForwardStore.forwards.find((f) => f.remotePort === remotePort)!;
+    expect(portForwardStore.isWeb(entry)).toBe(offered);
+  });
+});
