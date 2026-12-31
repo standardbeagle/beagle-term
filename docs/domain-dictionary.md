@@ -194,6 +194,11 @@ A coding program that works from prompts, such as Claude Code or Copilot CLI, in
 A conversation with an **agent** in its own **pane**, owned by the **session server**.
 - Avoid: session (the agent's own conversation id is one), overlay.
 
+**Chat phase**
+What a **chat** can do now, said in its header: starting, ready, working, not ready or ended. The code's type for a Claude chat is
+`ClaudePhase`.
+- Avoid: status (the header's words for it), state (working, stalled or needs you, which every terminal has too).
+
 **Thread**
 A message of a **chat** that runs as separate work, in a chat and folder of its own.
 - Avoid: task, subagent (made by the agent itself).

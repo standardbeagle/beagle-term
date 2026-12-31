@@ -4,6 +4,7 @@
  */
 import { ownActs } from '$lib/utils/question-hold.svelte';
 import { flushSync } from 'svelte';
+import { showPhase } from './claude-phase';
 import type { ClaudeChatContext, ClaudeChatParts } from './claude-process-link.svelte';
 import {
   shouldAutoApprove, buildPermissionResponse, buildQuestionResponse, questionAnswers
@@ -135,7 +136,7 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
     const correlationId = answerPermission(request, answer);
     if (correlationId) {
       answeredPrompts.push({ correlationId, permission: request, ...(answer.allow ? {} : { reason: answer.reason }) });
-      if (answer.allow) session.updateStatus(`Using ${request.tool}...`, session.lastResponse);
+      if (answer.allow) showPhase(session, { phase: 'working', doing: { tool: request.tool } });
     }
     else noteUndelivered('permission answer');
   }
