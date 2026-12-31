@@ -115,6 +115,12 @@ public sealed class AcpService : IAsyncDisposable
     /// chat records it in its transcript — an approval the user did not click is still one they can read.
     /// </summary>
     public event Action<string, AcpAutoApproval>? PermissionAutoAnswered;
+
+    /// <summary>
+    /// A request the user has not answered is over, because the agent ended the tool call it was about (sessionId, requestId).
+    /// GitHub Copilot does so to the calls beside one that is refused or always allowed, and never takes the request back.
+    /// </summary>
+    public event Action<string, string>? PermissionSettled;
     public event Action<string>? SessionExited;                        // sessionId
 
     /// <summary>
@@ -1101,6 +1107,9 @@ public sealed class AcpService : IAsyncDisposable
 
         switch (kind)
         {
+            // A subagent's words are for the agent that started it, not part of its answer to the user.
+            case "agent_message_chunk" or "agent_thought_chunk" when AcpSubagent.Said(update):
+                break;
             case "agent_message_chunk":
                 DeltaReceived?.Invoke(session.Id, ExtractText(update));
                 break;
@@ -1148,10 +1157,22 @@ public sealed class AcpService : IAsyncDisposable
                 {
                     var toolCallId = GetString(update, "toolCallId") ?? "";
                     var title = GetString(update, "title") ?? "tool";
+                    SettleRequestsOf(session, toolCallId);
                     ToolExecutionCompleted?.Invoke(session.Id, toolCallId, title, status);
                 }
                 break;
             }
+        }
+    }
+
+    /// <summary>Answers what is still asked about a tool call that is over with "cancelled": nobody's answer changes it now.</summary>
+    private void SettleRequestsOf(AcpSession session, string toolCallId)
+    {
+        if (toolCallId.Length == 0) return;
+        foreach (var (requestId, request) in session.PendingRequests.ToArray())
+        {
+            if (!request.TryGetProperty("toolCall", out var call) || GetString(call, "toolCallId") != toolCallId) continue;
+            if (RespondPermission(session.Id, requestId, optionId: null, cancelled: true)) PermissionSettled?.Invoke(session.Id, requestId);
         }
     }
 
