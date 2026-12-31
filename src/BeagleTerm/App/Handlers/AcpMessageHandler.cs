@@ -251,6 +251,20 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         PruneDeadChannels();
     }
 
+    /// <summary>
+    /// Another session manager took the place of one whose daemon was replaced: its chats are asked of there from now on.
+    /// Their agents may be gone, but what the host keeps of them is not. Without the route the chat a replaced server cut off
+    /// could not be closed: the page said that its agent may still run, and the chat came back at the next reload.
+    /// </summary>
+    internal void OnSessionManagerReplaced(string sessionManagerId, string successor)
+    {
+        foreach (var (sessionId, host) in _sessionHosts)
+        {
+            if (host == sessionManagerId)
+                _sessionHosts.TryUpdate(sessionId, successor, host);
+        }
+    }
+
     /// <summary>Test seam: how many sessions have a recorded host.</summary>
     internal int SessionHostCountForTest => _sessionHosts.Count;
 

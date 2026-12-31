@@ -116,6 +116,10 @@ public sealed class SmHandlerNoResultTests : IDisposable
         _registry.Register("sm-old", new LocalTransportConfig(), "uri:local", "d-old");
         _bridge.NextResult = """{ "sessionManagerId": "sm-new", "daemonInstanceId": "d-new" }""";
 
+        // Heard while the old id is still registered: what is kept under it can move first.
+        var replaced = new List<(string Old, string New, bool Held)>();
+        _registry.Replaced += (old, successor) => replaced.Add((old, successor, _registry.TryGet(old, out _)));
+
         await Dispatch("sm:connect", """{ "connectionKind": "local", "correlationId": "c1" }""");
 
         var retired = _transport.Snapshot().Select(raw =>
@@ -128,6 +132,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.Equal("d-old", retired.GetProperty("previousDaemonInstanceId").GetString());
         Assert.False(_registry.TryGet("sm-old", out _));
         Assert.True(_registry.TryGetRetirement("sm-old", out _));
+        Assert.Equal([("sm-old", "sm-new", true)], replaced);
     }
 
     /// <summary>

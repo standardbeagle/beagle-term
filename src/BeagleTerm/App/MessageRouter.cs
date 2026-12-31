@@ -108,7 +108,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             _sessionTransportRegistry, _services.SessionContextManager, sessionManagerId =>
             {
                 _acpHandler.OnSessionManagerRetired(sessionManagerId);
-            });
+            }, _acpHandler.OnSessionManagerReplaced);
 
         _ = InitializeLocalBridgeAsync();
     }

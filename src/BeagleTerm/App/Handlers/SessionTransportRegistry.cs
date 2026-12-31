@@ -65,6 +65,12 @@ internal sealed class SessionTransportRegistry
     public event Action<string, TransportConfig>? Unregistered;
 
     /// <summary>
+    /// A manager is about to be unregistered because its daemon was replaced: its id, then the id of the manager connected
+    /// in its place. What a chat keeps outlives the daemon, so a route to it moves instead of going with the id.
+    /// </summary>
+    public event Action<string, string>? Replaced;
+
+    /// <summary>
     /// Associates a session manager ID with the transport config used to reach
     /// its bridge. A local manager becomes the default when there is none. Also indexes by
     /// connection key for reverse lookup.
@@ -172,13 +178,16 @@ internal sealed class SessionTransportRegistry
     /// and its reattach was asked of the LOCAL daemon (the replaced host's terminals sat live-looking
     /// and dead after the user's "Replace now").
     /// </summary>
+    /// <param name="sessionManagerId">The manager whose daemon was replaced.</param>
+    /// <param name="successor">The manager connected in its place, where one is known (<see cref="Replaced"/>).</param>
     /// <returns>What was recorded, or null when the id was not registered.</returns>
-    public RetiredWithDaemon? RetireWithDaemon(string sessionManagerId)
+    public RetiredWithDaemon? RetireWithDaemon(string sessionManagerId, string? successor = null)
     {
         if (!_configs.TryGetValue(sessionManagerId, out var config)) return null;
         _identities.TryGetValue(sessionManagerId, out var identity);
         var retirement = new RetiredWithDaemon(config.ConnectionKey, identity?.DaemonInstanceId,
             Interlocked.Increment(ref _sequence)) { SessionKey = identity?.SessionKey };
+        if (successor is not null) Replaced?.Invoke(sessionManagerId, successor);
         Unregister(sessionManagerId);
         _retiredWithDaemon[sessionManagerId] = retirement;
         // Bounded: a long-lived window across many replacements keeps the most recent ones only.

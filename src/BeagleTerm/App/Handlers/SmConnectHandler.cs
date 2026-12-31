@@ -525,9 +525,9 @@ internal sealed class SmConnectHandler : IMessageHandler, IDisposable
     {
         var (retired, suspects) = _registry.Supersession(connectedSmId);
         if (!left.Any)
-            foreach (var id in retired) RetireReplaced(id);
+            foreach (var id in retired) RetireReplaced(id, connectedSmId);
         var asked = suspects.Select(id => (Id: id, Retire: (Action<string>)_registry.Unregister))
-            .Concat(left.Any ? retired.Select(id => (Id: id, Retire: (Action<string>)RetireReplaced)) : [])
+            .Concat(left.Any ? retired.Select(id => (Id: id, Retire: (Action<string>)(gone => RetireReplaced(gone, connectedSmId)))) : [])
             .Where(a => _asking.TryAdd(a.Id, 0)).ToList();
         if (asked.Count > 0) _ = Task.Run(() => AskUntilSettledAsync(bridge, asked));
     }
@@ -551,10 +551,10 @@ internal sealed class SmConnectHandler : IMessageHandler, IDisposable
         finally { foreach (var a in asked) _asking.TryRemove(a.Id, out _); }
     }
 
-    private void RetireReplaced(string id)
+    private void RetireReplaced(string id, string successor)
     {
         DiagnosticLog.Log($"[SmHandler] retiring {id[..Math.Min(8, id.Length)]}: its daemon was replaced");
-        if (_registry.RetireWithDaemon(id) is not { } retirement) return;
+        if (_registry.RetireWithDaemon(id, successor) is not { } retirement) return;
         // The page's panes still name this id. Told once, here, that its processes died with the
         // daemon, they become tombstones with Restart (and, after the user's own Replace, are
         // restarted) — instead of live-looking terminals whose every key is refused.
