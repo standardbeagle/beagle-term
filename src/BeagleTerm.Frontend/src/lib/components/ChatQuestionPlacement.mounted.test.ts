@@ -53,7 +53,7 @@ const cases = [
   },
   {
     name: 'PermissionDialog',
-    mount: () => mount(PermissionDialog, { target: chat, props: { request: { tool: 'Bash', description: 'rm -rf build' }, onApprove: vi.fn(), onDeny: vi.fn() } } as never),
+    mount: () => mount(PermissionDialog, { target: chat, props: { request: { tool: 'Bash', input: {}, description: 'rm -rf build' }, onApprove: vi.fn(), onDeny: vi.fn() } } as never),
     selector: '.permission-overlay'
   }
 ];
