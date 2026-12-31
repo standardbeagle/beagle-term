@@ -336,7 +336,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
 
     // Not on a reattach: a replayed init must not re-send a prompt the CLI already
     // answered — its reply is in the replayed transcript.
-    if (chat.initialPrompt && !chat.attachProcessId && !session.initialPromptSent) {
+    if (chat.initialPrompt && firstPromptWaits()) {
       session.initialPromptSent = true;
       session.isProcessing = true;
       session.updateStatus('Thinking...', session.lastResponse);
@@ -354,9 +354,14 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     }
   }
 
-  /** The CLI answered `initialize`: a new chat can take a prompt, unless its init said so already. */
+  const firstPromptWaits = () => !!chat.initialPrompt && !chat.attachProcessId && !session.initialPromptSent;
+
+  /**
+   * The CLI answered `initialize`: a new chat can take a prompt, unless its init said so already. An answer that comes after the
+   * chat gave up waiting finds it connected by its own first byte, and the first prompt still to be sent.
+   */
   function initialized() {
-    if (awaitingReady || !session.isConnected) cliReady();
+    if (awaitingReady || !session.isConnected || firstPromptWaits()) cliReady();
   }
 
   /**

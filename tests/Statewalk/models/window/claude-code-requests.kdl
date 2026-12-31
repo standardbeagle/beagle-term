@@ -1,0 +1,113 @@
+// What Claude Code asks in one turn, over its stream (`control_request` can_use_tool), with two requests open at once. The
+// spec is docs/design/claude-code-channel/spec.md; the version is Claude Code 2.1.358.
+//
+// Claude asks for tools it calls side by side without waiting for the first answer, and a question (AskUserQuestion) is a
+// request like any other. The answers may come in any order. This chat shows the oldest request only, so an answer to a later
+// one is given in another window; Claude does not repeat what it was told, and only the tool's result says that it is settled.
+// Stop makes Claude withdraw each request that is open (`control_cancel_request`) before it answers the interrupt.
+//
+// Safety: a dialog never outlives its request (`dialog-goes-with-its-request`), and Claude never waits for an answer that
+// nobody will give (`every-request-is-answered`). Each protection has a variant without it:
+//   variant `deaf`       a withdrawn request keeps its dialog
+//   variant `elsewhere`  a request answered in another window keeps its dialog
+//   variant `silent`     a request this chat cannot show is not answered
+//
+// Differs from the published types: they say that a request may be cancelled, not that all of them are before the interrupt's
+// answer. Commands (Bash) called side by side are asked for one after the other: the second only after the first's result.
+//
+// Driven against the parts of the /claude chat, joined as ClaudeChat.svelte joins them, by the window driver.
+//
+// Not modelled: a request that comes after Stop, more than two open at once (each behaves as the second), a request the
+// permission mode answers by itself (claude-messages.test.ts), and an answer that does not arrive (refused-answer).
+model "claude-code-requests"
+fixture "a-claude-turn-that-asks"
+
+actor "user" role="user"
+actor "claude" role="claude"
+
+machine "Turn" {
+    state "Working" initial=#true observe="Claude works on the prompt"
+    state "Stopping" observe="the user pressed Stop, and Claude has not answered"
+    state "Stopped" observe="Claude answered the interrupt, and has yet to end the turn"
+    state "Ended" terminal=#true observe="Claude ended the turn"
+    instance "turn"
+
+    action "stop" environment=#true description="the user stops the turn (`interrupt`)" {
+        move from="Working" to="Stopping"
+        roles "user"
+    }
+    action "confirms" environment=#true description="Claude answers the interrupt" {
+        move from="Stopping" to="Stopped"
+        roles "claude"
+        requires "count(Request, Open) == 0" bound=#true
+    }
+    action "ends" environment=#true description="Claude ends the turn (`result`)" {
+        move from="Working" to="Ended"
+        move from="Stopped" to="Ended"
+        roles "claude"
+        requires "count(Request, Open, Answered, Withdrawn) == 0" bound=#true
+    }
+}
+
+machine "Request" {
+    state "NotAsked" initial=#true terminal=#true observe="Claude has not asked"
+    state "Open" observe="Claude waits for an answer, and the chat shows the request or keeps it behind an older one"
+    state "Answered" observe="Claude was given an answer"
+    state "Withdrawn" observe="Claude withdrew it, and its dialog is gone"
+    state "Settled" terminal=#true observe="the tool has its result, and no dialog is left"
+    state "LeftOpen" terminal=#true observe="Claude waits no longer, and the dialog is still there"
+    instance "first"
+    instance "second"
+
+    action "asks" environment=#true description="Claude asks to use a tool, or asks a question" {
+        move from="NotAsked" to="Open"
+        roles "claude"
+        requires "turn is Working and (self == first or not (first is NotAsked))" bound=#true
+    }
+    action "allow" environment=#true description="the user allows the tool, or answers the question" {
+        move from="Open" to="Answered"
+        roles "user"
+    }
+    action "deny" environment=#true description="the user denies the tool, or cancels the question" {
+        move from="Open" to="Answered"
+        roles "user"
+    }
+    action "withdraws" environment=#true description="Claude withdraws it because of the interrupt" {
+        move from="Open" to="Withdrawn"
+        roles "claude"
+        requires "turn is Stopping" bound=#true
+    }
+    action "returns" environment=#true description="the tool's result comes, a failed one if it was denied or withdrawn" {
+        move from="Answered" to="Settled"
+        move from="Withdrawn" to="Settled"
+        roles "claude"
+    }
+}
+
+machine "Other" {
+    state "None" initial=#true terminal=#true observe="Claude asked for nothing this chat cannot show"
+    state "Refused" terminal=#true observe="Claude was told that this chat does not support the request"
+    state "Waiting" terminal=#true observe="Claude waits for an answer that will not come"
+    instance "other"
+
+    action "asksOther" environment=#true description="Claude asks for something this chat has no dialog for (`elicitation`, `request_user_dialog`, a hook)" {
+        move from="None" to="Refused"
+        roles "claude"
+        requires "turn is Working" bound=#true
+    }
+}
+
+invariant "dialog-goes-with-its-request" "count(Request, LeftOpen) == 0"
+invariant "every-request-is-answered" "count(Other, Waiting) == 0"
+
+variant "deaf" expect="dialog-goes-with-its-request" description="a withdrawn request keeps its dialog" {
+    change "Request.withdraws" "move" from="Open" to="LeftOpen"
+}
+
+variant "elsewhere" expect="dialog-goes-with-its-request" description="a request answered in another window keeps its dialog" {
+    change "Request.returns" "move" from="Answered" to="LeftOpen"
+}
+
+variant "silent" expect="every-request-is-answered" description="a request this chat cannot show is not answered" {
+    change "Other.asksOther" "move" from="None" to="Waiting"
+}

@@ -1,0 +1,141 @@
+// How the channel to Claude Code ends, in the middle of a turn or after it, and how a window that lost it reads the chat back.
+// The spec is docs/design/claude-code-channel/spec.md; the version is Claude Code 2.1.358.
+//
+// Claude exits by itself when its input is closed and the turn is over: with 0 after a good result, with 1 after an error. It is
+// ended in the middle of a turn by SIGTERM (143) or SIGKILL, and then nothing says that the turn is over but the exit. Input that
+// closes while a request is open is no withdrawal: the tool fails, Claude answers without it, and ends the turn as usual.
+// A window that lost the channel (a reload, a host that came back) attaches again and is sent the whole stream from the start.
+//
+// Safety: a Claude that is gone leaves no dialog (`no-dialog-of-the-dead`) and nothing that seems to work
+// (`no-work-of-the-dead`), and reading back never asks what was settled (`settled-is-not-asked-again`). Each protection has a
+// variant without it:
+//   variant `clinging`  the exit leaves the dialog
+//   variant `ghost`     the exit leaves the turn running
+//   variant `replayed`  a request in what is read back is shown as if Claude had just made it
+//
+// Differs from the published types: they name no withdrawal for a closed input, and none comes.
+//
+// Driven against the parts of the /claude chat, joined as ClaudeChat.svelte joins them, by the window driver. The scenario plays
+// the host, which keeps the stream.
+//
+// Not modelled: a channel lost between an answer and the tool's result, which reads back as an open request (the coverage table);
+// an exit while the channel is lost (chat-crash, claude-code-session for an exit before the handshake); a link that drops in
+// the middle of a record (claude-pty.test.ts).
+model "claude-code-channel-end"
+fixture "a-claude-chat-in-the-middle-of-a-turn"
+
+actor "user" role="user"
+actor "claude" role="claude"
+actor "host" role="host"
+
+machine "Program" {
+    state "Alive" initial=#true observe="Claude runs"
+    state "InputClosed" observe="Claude runs, and nothing can be sent to it any more"
+    state "Exited" terminal=#true observe="Claude exited after its turn, and the chat says with which code"
+    state "Killed" terminal=#true observe="Claude was ended by a signal, and the chat says so"
+    instance "program"
+
+    action "closeInput" environment=#true description="the host closes Claude's input" {
+        move from="Alive" to="InputClosed"
+        roles "host"
+        requires "channel is Attached" bound=#true
+    }
+    action "exits" environment=#true description="Claude exits by itself" {
+        move from="InputClosed" to="Exited"
+        roles "claude"
+        requires "turn is Over" bound=#true
+    }
+    action "killed" environment=#true description="Claude is ended by a signal, without a result" {
+        move from="Alive" to="Killed"
+        move from="InputClosed" to="Killed"
+        roles "host"
+        requires "channel is Attached" bound=#true
+        effect instance="turn" from="Running" to="CutOff"
+        effect instance="request" from="Open" to="Gone"
+        effect instance="request" from="Answered" to="Gone"
+    }
+}
+
+machine "Channel" {
+    state "Attached" initial=#true terminal=#true observe="the chat has the stream"
+    state "Lost" observe="no chat reads the stream"
+    state "ReadingBack" observe="the chat is sent the stream from its start"
+    instance "channel"
+
+    action "lost" environment=#true description="the window is reloaded" {
+        move from="Attached" to="Lost"
+        roles "host"
+        requires "program is Alive and not (request is Answered)" bound=#true
+    }
+    action "attach" environment=#true description="a chat attaches to Claude again, and is sent the stream" {
+        move from="Lost" to="ReadingBack"
+        roles "user"
+    }
+    action "readBack" environment=#true description="nothing more of the stream comes" {
+        move from="ReadingBack" to="Attached"
+        roles "host"
+    }
+}
+
+machine "Turn" {
+    state "Running" initial=#true observe="Claude works, and the chat says so"
+    state "Over" terminal=#true observe="Claude ended the turn"
+    state "CutOff" terminal=#true observe="Claude is gone, and what it was doing is marked as interrupted"
+    state "LooksRunning" terminal=#true observe="Claude is gone, and the chat says that it works"
+    instance "turn"
+
+    action "ends" environment=#true description="Claude ends the turn (`result`)" {
+        move from="Running" to="Over"
+        roles "claude"
+        requires "not (request in (Open, Answered)) and not (channel is ReadingBack)" bound=#true
+    }
+}
+
+machine "Request" {
+    state "None" initial=#true terminal=#true observe="Claude has asked nothing"
+    state "Open" observe="Claude waits for an answer, and an attached chat shows the request"
+    state "Answered" observe="the user has answered"
+    state "Settled" terminal=#true observe="the tool has its result, and no dialog is there"
+    state "Gone" terminal=#true observe="Claude is gone, and the dialog with it"
+    state "LeftOpen" terminal=#true observe="Claude is gone, and the dialog is still there"
+    state "AskedAgain" terminal=#true observe="the chat asks what was settled"
+    instance "request"
+
+    action "asks" environment=#true description="Claude asks to use a tool" {
+        move from="None" to="Open"
+        roles "claude"
+        requires "turn is Running and program is Alive and not (channel is ReadingBack)" bound=#true
+    }
+    action "allow" environment=#true description="the user allows it" {
+        move from="Open" to="Answered"
+        roles "user"
+        requires "channel is Attached and program is Alive"
+    }
+    action "returns" environment=#true description="the tool's result comes" {
+        move from="Answered" to="Settled"
+        roles "claude"
+    }
+    action "failsUnanswered" environment=#true description="the tool fails, because nobody can answer any more" {
+        move from="Open" to="Settled"
+        roles "claude"
+        requires "program is InputClosed" bound=#true
+    }
+}
+
+invariant "no-dialog-of-the-dead" "count(Request, LeftOpen) == 0"
+invariant "no-work-of-the-dead" "program in (Exited, Killed) => not (turn in (Running, LooksRunning))"
+invariant "settled-is-not-asked-again" "count(Request, AskedAgain) == 0"
+
+variant "clinging" expect="no-dialog-of-the-dead" description="the exit leaves the dialog" {
+    change "Program.killed" "effect" instance="request" from="Open" to="LeftOpen"
+}
+
+variant "ghost" expect="no-work-of-the-dead" description="the exit leaves the turn running" {
+    change "Program.killed" "effect" instance="turn" from="Running" to="LooksRunning"
+}
+
+variant "replayed" expect="settled-is-not-asked-again" description="a request in what is read back is shown as if Claude had just made it" {
+    add "Channel.attach" {
+        effect instance="request" from="Settled" to="AskedAgain"
+    }
+}
