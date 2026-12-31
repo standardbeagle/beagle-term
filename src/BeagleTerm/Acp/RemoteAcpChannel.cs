@@ -206,7 +206,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
                 AgentSessionId: el.TryGetProperty("agentSessionId", out var asid) && asid.ValueKind == JsonValueKind.String
                     ? asid.GetString() : null,
                 TurnState: el.TryGetProperty("turnState", out var ts) && ts.ValueKind == JsonValueKind.Object
-                    ? ts.Clone() : null));
+                    ? ts.Clone() : null,
+                TranscriptKept: el.TryGetProperty("transcriptKept", out var kept) && kept.ValueKind == JsonValueKind.True));
         }
         return new AcpSessionListing(sessions, daemonInstanceId);
     }

@@ -1,0 +1,80 @@
+// Two requests of Claude's open at once, as the user meets them: the older one is on the screen, the next one comes when that is
+// answered, and Stop takes both away. What Claude and the chat tell each other for this is claude-code-requests; the spec of the
+// channel is docs/design/claude-code-channel/spec.md.
+//
+// The chat is the real /claude panel in a browser over a real session server; Claude is a stand-in whose moves are the model's, and
+// what it was told is what counts as an answer. Only /claude: the first move is one the other chat does not have here.
+//
+// Not modelled: a question among the requests, and an answer from another window (claude-code-requests has both).
+model "claude-asks"
+fixture "a-claude-chat-that-asks"
+actor "ann" role="user"
+actor "claude" role="claude"
+
+machine "Turn" {
+    state "Before" unborn=#true observe="no prompt was sent"
+    state "Working" observe="a Stop button in the header"
+    state "Over" terminal=#true observe="no Stop button"
+    instance "turn" initial="Before"
+
+    action "send" creates=#true description="the user sends a prompt" {
+        move from="Before" to="Working" surface="claude"
+        roles "user"
+        no-route "claude"
+    }
+    action "stop" environment=#true description="the user presses Stop, and Claude withdraws what it asked" {
+        move from="Working" to="Over"
+        roles "user"
+        effect instance="first" from="Shown" to="Withdrawn"
+        effect instance="second" from="Shown" to="Withdrawn"
+        effect instance="second" from="Behind" to="Withdrawn"
+    }
+    action "finish" environment=#true description="Claude ends the turn" {
+        move from="Working" to="Over"
+        roles "claude"
+        requires "count(Request, Shown, Behind) == 0" bound=#true
+    }
+}
+
+machine "Request" {
+    state "NotAsked" initial=#true terminal=#true observe="Claude has not asked"
+    state "Shown" observe="it is in the chat, with its buttons, and Claude waits"
+    state "Behind" observe="Claude waits, and an older request is in the chat"
+    state "Allowed" terminal=#true observe="Claude was told yes, and it is gone from the chat"
+    state "Denied" terminal=#true observe="Claude was told no, and it is gone from the chat"
+    state "Withdrawn" terminal=#true observe="Claude waits no longer, and it is gone from the chat"
+    instance "first"
+    instance "second"
+
+    action "asks" environment=#true description="Claude asks with nothing else open" {
+        move from="NotAsked" to="Shown"
+        roles "claude"
+        requires "turn is Working and count(Request, Shown) == 0 and (self == first or not (first is NotAsked))" bound=#true
+    }
+    action "asksToo" environment=#true description="Claude asks while its first request is open" {
+        move from="NotAsked" to="Behind"
+        roles "claude"
+        requires "turn is Working and first is Shown and self == second" bound=#true
+    }
+    action "allow" environment=#true description="the user presses Approve" {
+        move from="Shown" to="Allowed"
+        roles "user"
+        effect instance="second" from="Behind" to="Shown"
+    }
+    action "deny" environment=#true description="the user presses Deny" {
+        move from="Shown" to="Denied"
+        roles "user"
+        effect instance="second" from="Behind" to="Shown"
+    }
+}
+
+invariant "what-is-asked-can-be-answered" "second is Behind => first is Shown"
+invariant "nothing-asked-after-the-turn" "turn is Over => count(Request, Shown, Behind) == 0"
+
+variant "forgotten" expect="what-is-asked-can-be-answered" description="the second request is not shown when the first is answered" {
+    remove "Request.allow" "effect" instance="second" from="Behind"
+}
+
+variant "deaf" expect="nothing-asked-after-the-turn" description="a withdrawn request stays in the chat" {
+    remove "Turn.stop" "effect" instance="first" from="Shown"
+}

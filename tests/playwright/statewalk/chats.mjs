@@ -162,6 +162,11 @@ export class Chat {
     return true;
   }
 
+  /** Until a press is taken: right after the page says that another question took this place, one is meant for the one before. */
+  async pressesCount() {
+    if (await this.page.locator('[data-testid="question-changed"].said').count() > 0) await this.page.waitForTimeout(HOLD_MS);
+  }
+
   /**
    * Answers what the agent asks: the button for yes or no, or on a question its first choice and Send, or Cancel. False when
    * the card is not on screen. @param {string} name @param {boolean} yes

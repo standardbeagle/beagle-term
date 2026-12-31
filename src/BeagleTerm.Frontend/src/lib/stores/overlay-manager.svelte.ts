@@ -28,9 +28,10 @@ import { editRounds } from './edit-rounds.svelte';
 import { railSources } from './rail-sources';
 import { agentProcesses } from './agent-processes.svelte';
 import { interruptions } from './interruptions.svelte';
-import type { AiChatSession } from './ai-chat.svelte';
+import type { AiChatInit, AiChatSession } from './ai-chat.svelte';
 import { AgentStats } from './agent-stats.svelte';
 import { isAbsoluteHostPath } from '$lib/utils/host-path';
+import { managerConnectionKey } from '$lib/utils/connection';
 import { editedFile, identityPayload, type EditorController, type EditorFileIdentity } from '$lib/utils/editor-file';
 import { captureFocusReturn, restoreFocusReturn, type FocusReturn } from '$lib/utils/focus-return';
 import { focusIsLost } from '$lib/utils/center-focus';
@@ -1281,6 +1282,22 @@ export function databaseSessionResolver(target: DatabaseOverlayTarget): () => st
     }
     return target.sessionManagerId;
   };
+}
+
+/**
+ * The session a chat is started again on. The one it was started on, unless that went with its session server: its id
+ * reaches nothing any more, and Resume in a window left open was refused with it. Then it is its owner process's, on the
+ * same host, once that is connected to the new server.
+ */
+export async function sessionToRestartOn(chat: { init: AiChatInit | null; ownerProcessId: string | null }): Promise<string | undefined> {
+  const started = chat.init?.sessionManagerId as string | undefined;
+  const manager = (id: string | undefined) => id ? sessionManagerStore.getSessionManager(id) : undefined;
+  const host = (id: string) => { const sm = manager(id); return sm && managerConnectionKey(sm); };
+  if (!started || manager(started)?.state !== 'retired' || !chat.ownerProcessId) return started;
+  const now = desktopStore.desktops.flatMap((d) => d.processes).find((p) => p.id === chat.ownerProcessId)?.sessionManagerId;
+  if (now && host(now) !== host(started)) return started;
+  if (now && manager(now)?.state !== 'retired') return now;
+  return await desktopStore.rebindProcess(chat.ownerProcessId) ?? started;
 }
 
 /** The window's overlay manager for code outside a component, such as a store answering a click. */

@@ -152,7 +152,8 @@ function withCall(messages: ChatMessage[], msg: ClaudeAssistantMessage, c: Claud
   const entry = messages[at];
   // Sent again: the same call.
   if (entry?.role === 'tool') return entry.state === 'running' ? messages.with(at, { ...entry, ...call }) : messages;
-  return [...endStreaming(messages), {
+  // What a subagent does ends nothing that the conversation itself is still saying.
+  return [...(msg.parentToolUseId ? messages : endStreaming(messages)), {
     id, role: 'tool', content: '', timestamp: dateOf(msg.at), state: 'running', ...call,
     ...(msg.parentToolUseId ? { parentId: msg.parentToolUseId } : {})
   }];
