@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
@@ -126,7 +127,7 @@ public sealed class MediaServerTests : IDisposable
         var asked = 0;
         using var other = new MediaServer(new ViewFileServer(), _contexts)
         {
-            ChoosePort = () => asked++ == 0 ? taken : MediaServer.FreePort()
+            ChoosePort = () => asked++ == 0 ? taken : LoopbackListener.FreePort()
         };
 
         var url = other.UrlFor("/v/clip.mp4", "media-s");
