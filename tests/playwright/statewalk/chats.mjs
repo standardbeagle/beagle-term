@@ -226,6 +226,18 @@ export class Chat {
     }
   }
 
+  /** The errors that stand in the corner of the page, each with its title and text. */
+  async errors() {
+    const all = await this.page.locator('.toast-container .toast').filter({ has: this.page.locator('.toast-icon', { hasText: '✗' }) }).allInnerTexts();
+    return all.map((text) => text.replace(/\s+/g, ' ').trim());
+  }
+
+  /** Takes them away, so that the next scenario does not fail for the last one's. */
+  async dismissErrors() {
+    const close = this.page.locator('.toast-container .toast-close');
+    for (let left = await close.count(); left > 0; left--) await close.first().click();
+  }
+
   /**
    * What a person sees of it, read in one go so that no two parts are of different moments; null when there is no panel.
    * @returns {Promise<{ status: string, working: boolean, takesMessages: boolean, offers: string, toolRuns: boolean,
