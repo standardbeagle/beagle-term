@@ -37,6 +37,8 @@ Where the CLI must be installed, and what to do when it is not found:
 
 Both use the same chat panel, with permission prompts and the same [activity states](../../inbox/#the-five-states-and-their-order) as terminals.
 
+An agent's question, or a plan it wants to carry out, always waits for you, at every permission level. Below **Allow all**, BeagleTerm also sets up Codex and opencode so that they ask before they act; if an agent can't be set up that way, the chat's header says that it may not ask.
+
 Type `/` in the command bar to list every registered slash command. A Copilot chat recorded by an older BeagleTerm (which ran the Copilot SDK behind `/pilot`) reopens read-only from its transcript, with a button to start an `/acp copilot` chat.
 
 <!-- SCREENSHOT: coding-agent-chat.png | Claude Code chat panel open beside a terminal with a permission prompt visible and the dock card showing needs-input, 1440x900 -->

@@ -80,9 +80,17 @@ no `/pilot`, `/copilot` or per-agent shortcut, and the one-shot `/summarize` `/e
 with the agent's allow-ONCE option, each journaled as `acp.permissionAutoApproved` — never by launching the agent with
 its own skip flag, which would send no requests and leave no record. A typed flag (`AcpAgentDefinition.AllowAllFlags`)
 is taken off the launch line and becomes the level. No level ever selects an agent's own
-bypass mode (it would stop asking), and only a window may put an agent in one (`acp.setConfigOption`). Only a window sets Allow all; a chat that `chat open` opened
+bypass mode (it would stop asking), and only a window may put an agent in one (`acp.setConfigOption`). A mode's NAME does not
+say whether the agent asks in it: `agent` asks in Cursor and Copilot and not in Codex, so such a mode is listed per agent
+(`AcpAgentDefinition.ModesThatDoNotAsk`). opencode asks only by its rules, which `OpencodeRules` adds at the launch under keys that
+come last, repeating the user's own after them, so that no deny is loosened. Only a window sets Allow all; a chat that `chat open` opened
 without the user's Allow says `openedByCaller` and never starts there, whether the level was asked for, typed in
 `agent`, remembered or the default. A resume continues at the conversation's own recorded level and never raises it.
+
+**No level answers a question or a plan.** They are held with the permissions but not in `PendingRequests`, and carry their own
+reply (`AcpAsk`: `elicitation/create`, `cursor/ask_question`, `cursor/create_plan`); one that comes as `session/request_permission` is
+told by `AcpPermissionPolicy.IsDecision`. Cursor takes an ERROR to `cursor/create_plan` for consent: what cannot be shown, Stop and close
+answer `cancelled`, never an error.
 
 **"BeagleTerm reviews" is a filter on requests, never a sandbox, and it only ever says allow or ask.**
 `BeagleTerm.Core/Review/ActionReviewer` is free of ACP types (`AcpReviewAdapter` is the one place that knows them), so
