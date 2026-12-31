@@ -1533,7 +1533,8 @@ import type { Execution } from '$lib/types';
     const consolePane = isConsole(foregroundId) ? undefined : paneIds.find(isConsole);
     if (!consolePane) { focusInput(); return; }
     focusPane(consolePane);
-    void tick().then(focusInput);
+    // The input is disabled until its console is in front: the focus owner keeps trying until it can take the keyboard.
+    centerFocus.request(desktopId ?? desktopStore.activeDesktopId, { input: true });
   }
 
   // --- The center's keyboard (center-focus.svelte.ts) -----------------------------------------
