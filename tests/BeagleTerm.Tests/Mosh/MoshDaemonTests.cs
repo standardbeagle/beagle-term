@@ -138,14 +138,15 @@ public sealed class MoshDaemonTests
                 AssertNoFileHolds(key, folder);
                 return;
             }
-            catch (Exception e) when (e is FileNotFoundException or EndOfStreamException || e.HResult == LockedByAnother)
+            catch (Exception e) when (e is FileNotFoundException or EndOfStreamException || Array.IndexOf(HeldByAnother, e.HResult) >= 0)
             {
                 await Task.Delay(20, hang.Token);
             }
         }
     }
 
-    private const int LockedByAnother = unchecked((int)0x80070021); // ERROR_LOCK_VIOLATION
+    /// <summary>ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, and EWOULDBLOCK on Linux and macOS: a lock file the daemon holds for a moment.</summary>
+    private static readonly int[] HeldByAnother = [unchecked((int)0x80070020), unchecked((int)0x80070021), 11, 35];
 
     private static void AssertNoFileHolds(byte[] key, string folder)
     {
