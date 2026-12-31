@@ -19,6 +19,16 @@ async function run(page: import('@playwright/test').Page, line: string) {
   return page.locator('.execution-block').last();
 }
 
+test('Ctrl+Shift+F opens the typed command as a form', async ({ localPage: page }) => {
+  await textarea(page).fill('Get-ChildItem');
+  await textarea(page).press('Control+Shift+F');
+  const form = page.getByTestId('command-form');
+  await expect(form.locator('[data-testid="form-field"][data-parameter="Path"]')).toBeVisible({ timeout: 20_000 });
+  await page.keyboard.press('Escape');
+  await expect(form).toBeHidden();
+  await textarea(page).fill('');
+});
+
 test('a pipeline shows each stage with what it passed on', async ({ localPage: page }) => {
   const block = await run(page, '1..10 | ForEach-Object { [pscustomobject]@{ N = $_ } } | Where-Object N -gt 7');
   const strip = block.getByTestId('pipeline-xray');
