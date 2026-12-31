@@ -1342,6 +1342,15 @@ describe('ClaudeChat turn state', () => {
       expect(session.pendingPermission?.requestId).toBe('r1');
     });
 
+    it('a prompt answered in another window goes, and the one behind it comes up', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', writePrompt('r1'), writePrompt('r2'));
+      await settle();
+      output('proc-1', { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu-r1', content: 'ok' }] } });
+      await settle();
+      expect(session.pendingPermission?.requestId).toBe('r2');
+    });
+
     it('never covers a question asked since', async () => {
       const session = await liveChat('proc-1');
       const id = await answered(session, 'r1');
