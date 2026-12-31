@@ -9,6 +9,7 @@
  * already lived on the session; this is the rest of what a remount must find where it left it.
  * (`.claude/rules/no-dom-state`: what must survive a desktop switch belongs in a store.)
  */
+import { createOpenAsks } from './open-asks.svelte';
 import type { AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
 import { createAcpActivity } from './acp-activity.svelte';
 import { createChatQueueState } from './chat-queue-state.svelte';
@@ -68,7 +69,7 @@ export interface AcpPermissionPrompt {
 }
 
 export function createAcpChatState() {
-  let pendingPermission = $state<AcpPermissionPrompt | null>(null);
+  const asks = createOpenAsks<AcpPermissionPrompt>();
   let permission = $state<AcpPermissionLevel | null>(null);
   let lastAllowed = $state<{ requestId: string; reason: string; subject: string | null } | null>(null);
   let skipsQuestions = $state<string | null>(null);
@@ -82,9 +83,13 @@ export function createAcpChatState() {
     activity: createAcpActivity(),
     /** The agent's terminals (ACP client terminals), by id, as the daemon reports them. */
     terminals: createAcpTerminals(),
-    /** The prompt on screen, or null. */
-    get pendingPermission() { return pendingPermission; },
-    set pendingPermission(v) { pendingPermission = v; },
+    /**
+     * The prompt on screen, or null. Set, a new one waits behind what was asked before it (open-asks.svelte.ts), and one
+     * that is open is changed; null drops every one there is, and settleAsk only the one that was answered.
+     */
+    get pendingPermission(): AcpPermissionPrompt | null { return asks.shown; },
+    set pendingPermission(v: AcpPermissionPrompt | null) { if (v) asks.add(v); else asks.clear(); },
+    settleAsk: asks.settle,
     /**
      * The chat's permission level as the host last reported it (`acp:created`, `acp:attached`, `acp:permissionLevel`);
      * null until bound, or for a host that reports none.
@@ -116,10 +121,10 @@ export function createAcpChatState() {
     /** The daemon said the agent is signed out (D9, `acp:signedOut`): the card on screen, or null. */
     get signedOut() { return signedOut; },
     set signedOut(v) { signedOut = v; },
-    /** The prompt last answered, until the turn moves on. Plain: handlers only. */
-    answeredPermission: null as AcpPermissionPrompt | null,
-    /** The last permission request seen in a replay. Plain: handlers only. */
-    lastReplayedPermission: null as Omit<AcpPermissionPrompt, 'failure'> | null
+    /** The prompts answered, until the turn moves on. Plain: handlers only. */
+    answeredPermissions: [] as AcpPermissionPrompt[],
+    /** The permission requests seen in a replay and not settled in it, the oldest first. Plain: handlers only. */
+    replayedPermissions: [] as Omit<AcpPermissionPrompt, 'failure'>[]
   };
 }
 

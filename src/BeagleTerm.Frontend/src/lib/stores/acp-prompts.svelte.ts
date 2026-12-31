@@ -2,15 +2,15 @@
  * What an `/acp` agent asks the user — permission for a tool call, or a question (elicitation) — and how much it may do
  * without asking: the prompt on screen, its answer, an answer that did not arrive, the standing answers and the level.
  *
- * `kept.pendingPermission` is the prompt on screen. `kept.answeredPermission` is the prompt the
- * user last answered, until the turn moves on. The card is dismissed on the click, so when the
+ * `kept.pendingPermission` is the prompt on screen. `kept.answeredPermissions` are the prompts the
+ * user answered, until the turn moves on. The card is dismissed on the click, so when the
  * host reports that answer was not delivered (an `acp:error` carrying its `requestId`) this is
  * what puts the question back — it used to simply vanish, leaving the agent blocked behind a
  * panel that said "Responding...". Plain: only handlers read it.
  *
- * `kept.lastReplayedPermission`: the last permission request seen in a replay. Replayed events
+ * `kept.replayedPermissions`: the permission requests seen in a replay. Replayed events
  * are HISTORY (see the lifecycle's `replaying`): the host says at the end of the replay
- * (`acp:attached`) whether this one is still open. Plain: handlers only.
+ * (`acp:attached`) which are still open. Plain: handlers only.
  */
 import { flushSync } from 'svelte';
 import { acpChatStateOf, type AcpPermissionOption, type AcpPermissionPrompt } from './acp-chat-state.svelte';
@@ -21,6 +21,7 @@ import { notSentAway } from './given-list.svelte';
 import { send } from './messages';
 import { tryRequest } from './rpc';
 import { sessionManagerStore } from './session-manager.svelte';
+import { ownActs } from '$lib/utils/question-hold.svelte';
 import { readElicitation } from '$lib/utils/acp-elicitation';
 import { hostLabelOf } from '$lib/utils/host-name';
 
@@ -76,8 +77,28 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
    * is gone). If the agent is in fact still blocked, Stop releases it.
    */
   function dismissPermission() {
-    kept.pendingPermission = null;
-    kept.answeredPermission = null;
+    if (kept.pendingPermission) closeByUser(kept.pendingPermission.requestId);
+  }
+
+  function forgetAnswered(requestId: string | null | undefined) {
+    kept.answeredPermissions = kept.answeredPermissions.filter((p) => p.requestId !== requestId);
+  }
+
+  /** The user is done with it: what waits behind it comes up, and the press that did it is not one on that. */
+  function closeByUser(requestId: string) {
+    ownActs.mark(requestId);
+    kept.settleAsk(requestId);
+  }
+
+  /** One question is settled, and the turn that asked goes on: it waits for the next answer, or it works. */
+  function goesOn() {
+    // The agent is unblocked as of now, so its silence clock starts here — not back when it
+    // asked. Without this the wait the user just spent deciding would be reported as the
+    // agent's own silence the instant they clicked.
+    activity.noteUserResponded();
+    if (kept.pendingPermission) activity.noteAwaitingUser();
+    session.isProcessing = true;
+    session.updateStatus(kept.pendingPermission ? 'Permission requested...' : 'Responding...', session.lastResponse);
   }
 
   /** The user's answer to the agent's question (elicitation): rides the permission answer path. */
@@ -141,36 +162,30 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
       return;
     }
     const { failure: _previous, ...prompt } = kept.pendingPermission;
-    kept.answeredPermission = answer?.content ? { ...prompt, draft: answer.content } : prompt;
+    kept.answeredPermissions.push(answer?.content ? { ...prompt, draft: answer.content } : prompt);
     send('acp:permissionResponse', answer
       ? { sessionId: session.sessionId, requestId: prompt.requestId, answer }
       : optionId
         ? { sessionId: session.sessionId, requestId: prompt.requestId, optionId }
         : { sessionId: session.sessionId, requestId: prompt.requestId, cancelled: true });
-    kept.pendingPermission = null;
-    // The agent is unblocked as of now, so its silence clock starts here — not back when it
-    // asked. Without this the wait the user just spent deciding would be reported as the
-    // agent's own silence the instant they clicked.
-    activity.noteUserResponded();
+    closeByUser(prompt.requestId);
     // The turn that asked is still running; an idle chat that answered a prompt stayed on
     // "Ready" with the composer open while the agent went back to work.
-    session.isProcessing = true;
-    session.updateStatus('Responding...', session.lastResponse);
+    goesOn();
   }
 
   /**
-   * The answer the host did not deliver, taken: the question to put back, or null. Never over a question asked since:
-   * that one waits.
+   * The answer the host did not deliver, taken: the question to put back, or null.
    */
   function takeRefused(requestId: string | undefined): AcpPermissionPrompt | null {
-    const answered = requestId && kept.answeredPermission?.requestId === requestId
-      ? kept.answeredPermission : null;
-    if (answered) kept.answeredPermission = null;
-    return kept.pendingPermission ? null : answered;
+    const answered = kept.answeredPermissions.find((p) => p.requestId === requestId) ?? null;
+    if (answered) forgetAnswered(answered.requestId);
+    return answered;
   }
 
-  /** Puts a question back up, re-answerable, with why its answer did not arrive. */
+  /** Puts a question back up, behind those that wait by now, re-answerable, with why its answer did not arrive. */
   function askAgain(prompt: AcpPermissionPrompt, why: string) {
+    ownActs.undo(prompt.requestId);
     kept.pendingPermission = { ...prompt, failure: awayWord() ?? why };
     activity.noteAwaitingUser();
   }
@@ -203,27 +218,21 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
         }];
         if (level === 'review' && payload.reason && payload.requestId && !lifecycle.replaying)
           kept.lastAllowed = { requestId: payload.requestId, reason: payload.reason, subject: payload.subject ?? null };
-        if (kept.pendingPermission && kept.pendingPermission.requestId === payload.requestId) {
-          kept.pendingPermission = null;
-          activity.noteUserResponded();
-          if (session.isProcessing) session.updateStatus('Responding...', session.lastResponse);
-        }
-        if (kept.answeredPermission?.requestId === payload.requestId) kept.answeredPermission = null;
-        if (kept.lastReplayedPermission?.requestId === payload.requestId) kept.lastReplayedPermission = null;
+        const shown = !!payload.requestId && kept.pendingPermission?.requestId === payload.requestId;
+        if (payload.requestId) kept.settleAsk(payload.requestId);
+        if (shown) goesOn();
+        forgetAnswered(payload.requestId);
+        kept.replayedPermissions = kept.replayedPermissions.filter((p) => p.requestId !== payload.requestId);
       });
     });
 
     const unsubResolved = lifecycle.on<{ sessionId: string; requestId?: string }>('acp:permissionResolved', (payload) => {
       if (payload.sessionId !== session.sessionId || !payload.requestId) return;
       // Answered: a refusal of this window's own answer that comes after this must not ask it again.
-      if (kept.answeredPermission?.requestId === payload.requestId) kept.answeredPermission = null;
-      if (kept.pendingPermission?.requestId !== payload.requestId) return;
-      flushSync(() => {
-        kept.pendingPermission = null;
-        activity.noteUserResponded();
-        session.isProcessing = true;
-        session.updateStatus('Responding...', session.lastResponse);
-      });
+      forgetAnswered(payload.requestId);
+      const shown = kept.pendingPermission?.requestId === payload.requestId;
+      kept.settleAsk(payload.requestId);
+      if (shown) flushSync(goesOn);
     });
 
     const unsubPermission = lifecycle.on<{ sessionId: string; request: string }>('acp:permissionRequest', (payload) => {
@@ -269,9 +278,9 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
         } } : {}),
       };
       // History: answered long ago, or released. The host says at the end of the replay whether
-      // the last one is still open — see acp:attached.
+      // each is still open — see acp:attached.
       if (lifecycle.replaying) {
-        kept.lastReplayedPermission = prompt;
+        kept.replayedPermissions.push(prompt);
         return;
       }
       // Asked by a turn the user stopped. Not shown — the chat said that turn is over — but

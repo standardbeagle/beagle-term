@@ -5,13 +5,16 @@
  * every window that shows it: the desktop chat shows a prompt sent here and puts away a question answered here.
  */
 import { flushSync } from 'svelte';
+import { ownActs } from '$lib/utils/question-hold.svelte';
 import type { MobileTransport } from './transport';
 import {
   applyEvent,
   applyTerminal,
+  askQuestion,
   createChat,
   enqueue,
   mustQueue,
+  settleQuestion,
   showSent,
   takeNext,
   type ChatModel,
@@ -40,9 +43,9 @@ interface PromptReply {
   busy?: boolean;
 }
 
-/** Whether the question answered here still waits: nothing closed it, and the agent asks nothing newer. */
+/** Whether the question answered here still waits: nothing closed it, or the chat was read anew with it. */
 function isOpenAfter(chat: ChatModel, requestId: string): boolean {
-  return chat.answering?.requestId === requestId ? !chat.question : chat.question?.requestId === requestId;
+  return [chat.answering, chat.question, ...chat.questionsBehind].some((q) => q?.requestId === requestId);
 }
 
 export function createChatView(transport: Pick<MobileTransport, 'request' | 'on' | 'onLink'>, target: OpenChat) {
@@ -234,7 +237,8 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
     async answer(optionId: string | null, answer?: { action: string; content?: Record<string, unknown> }): Promise<void> {
       const q = chat.question;
       if (!q) return;
-      chat.question = null;
+      ownActs.mark(q.requestId);
+      settleQuestion(chat, q.requestId);
       chat.answering = q;
       chat.busy = true;
       flushSync();
@@ -250,11 +254,12 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
       if (chat.answering?.requestId === q.requestId) chat.answering = null;
       if (!outcome.ok && open) {
         // Never kept for later, unlike an answer to a post: what the agent asks for may be another thing by then.
-        chat.question = {
+        ownActs.undo(q.requestId);
+        askQuestion(chat, {
           ...q,
           failure: target.via && hostDidNotAnswer(outcome.error) ? notSentAway(hostLabelOf(target.via.replace(/^host:/, ''))) : chatRefusal(codeOf(outcome.error), outcome.error.message),
           ...(answer?.content ? { draft: answer.content } : {})
-        };
+        });
         flushSync();
       }
     },
