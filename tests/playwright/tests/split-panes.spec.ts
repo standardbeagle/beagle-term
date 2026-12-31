@@ -154,6 +154,23 @@ test('a pane header splits THAT pane: Split down opens a new terminal below it, 
   }, { timeout: 10_000 }).toBe(true);
 });
 
+// The command input is a console's, and hidden while a program's pane is in front: the chord blurred the terminal and
+// focused a hidden input, so the keyboard was nowhere.
+test('Ctrl+Shift+Tab goes from a program pane to the command input, and what is typed runs there', async ({ localPage: page }) => {
+  await runCommand(page, 'echo CONSOLE_MARK');
+  await textarea(page).fill('top');
+  await textarea(page).press('Control+Enter');
+  await expect(page.getByTestId('split-panes')).toHaveAttribute('data-pane-count', '2', { timeout: 30_000 });
+  await focusTerminalPane(page);
+
+  await page.keyboard.press('Control+Shift+Tab');
+  await expect(textarea(page)).toBeFocused({ timeout: 10_000 });
+  await page.keyboard.type('echo BACK_IN_CONSOLE');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('pane-main')).toContainText('BACK_IN_CONSOLE', { timeout: 15_000 });
+  await expect(page.getByTestId('split-panes'), 'the program lost its pane').toHaveAttribute('data-pane-count', '2');
+});
+
 test('a pane dragged by its title onto another pane\'s bottom band goes below it, with a preview while it is held', async ({ localPage: page }) => {
   await runCommand(page, 'echo LEFT_MARK');
   await addTerminalBeside(page);

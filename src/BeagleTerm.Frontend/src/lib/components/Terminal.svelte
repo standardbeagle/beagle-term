@@ -1523,6 +1523,19 @@ import type { Execution } from '$lib/types';
     commandInputRef?.focus();
   }
 
+  /**
+   * The user asked for the command input (Ctrl+Shift+Tab out of a terminal, Ctrl+/). It belongs to a console, and is
+   * hidden while a program's pane is in front, so that desktop's console pane comes to the front first.
+   */
+  export function goToCommandInput() {
+    const processes = desktopForSplit?.processes ?? [];
+    const isConsole = (id: string | null | undefined) => frontKindOf(processes.find((p) => p.id === id)) === 'session';
+    const consolePane = isConsole(foregroundId) ? undefined : paneIds.find(isConsole);
+    if (!consolePane) { focusInput(); return; }
+    focusPane(consolePane);
+    void tick().then(focusInput);
+  }
+
   // --- The center's keyboard (center-focus.svelte.ts) -----------------------------------------
   let terminalEl: HTMLDivElement | undefined = $state();
 
