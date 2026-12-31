@@ -1,11 +1,23 @@
 // A full-frame slate between beats ("the window is closed"): plain HTML in the take itself, so the
-// engine's cuts and narration anchors treat it like any other footage.
-export async function slate(page, title, sub = '') {
+// engine's cuts and narration anchors treat it like any other footage. With `live` ({label, read}) it carries a
+// line whose number `read` fetches again and again; resolves to a function that ends that.
+export async function slate(page, title, sub = '', live = null) {
   await page.setContent(`<!doctype html><html><body style="margin:0;height:100vh;display:flex;
     align-items:center;justify-content:center;background:#0f1117;color:#e6e8ef;
     font-family:Inter,'Noto Sans',system-ui,sans-serif"><div style="text-align:center;max-width:900px">
     <div style="font-size:46px;font-weight:700;margin-bottom:18px">${title}</div>
-    <div style="font-size:24px;color:#9aa1b2;line-height:1.5">${sub}</div></div></body></html>`);
+    <div style="font-size:24px;color:#9aa1b2;line-height:1.5">${sub}</div>
+    <div id="live" style="font-size:34px;font-weight:700;color:#ffcc33;margin-top:44px;min-height:44px;font-variant-numeric:tabular-nums"></div></div></body></html>`);
+  if (!live) return async () => {};
+  let on = true, failed = null;
+  const loop = (async () => {
+    while (on) {
+      const n = await live.read();
+      if (on) await page.evaluate((t) => { document.getElementById('live').textContent = t; }, `${live.label} ${n}`);
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  })().catch((e) => { failed = e; });
+  return async () => { on = false; await loop; if (failed) throw failed; };
 }
 
 /**
