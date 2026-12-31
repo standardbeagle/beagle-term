@@ -706,6 +706,47 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
         Assert.Empty(Threads("old-chat"));
     }
 
+    /// <summary>The dead old chat was closed before the new one's file could be read: the open chat keeps its threads.</summary>
+    [Fact]
+    public async Task ANewListReadLate_IsKept_WhenTheOldChatWasClosed()
+    {
+        await LeftUnderBothIdsAsync(oldWrittenLast: false);
+        await RestartAsync("new-chat");
+        await _svc.ForgetAsync("old-chat");
+
+        _held = null;
+        await Until(() =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            return Threads("new-chat").Count > 0;
+        });
+        Assert.Equal(["both", "only new"], Threads("new-chat"));
+        await _store.FlushAsync();
+        Assert.Equal(["both", "only new"], new ChatThreadStore(_store).LoadAll().Single().Threads.Select(t => t.Text));
+    }
+
+    /// <summary>Both chats are open when the old file is read: the rows are saved before that file goes, also when the first save fails.</summary>
+    [Fact]
+    public async Task AnOldListReadLate_IsNotDeleted_BeforeItsRowsAreSaved()
+    {
+        await LeftUnderBothIdsAsync(oldWrittenLast: false);
+        await RestartAsync("old-chat");
+        await _svc.AdoptAsync("continued", "old-chat", contextRestored: true);
+
+        var (newFile, full) = (_store.PathFor(ChatThreadStore.Kind, "new-chat"), true);
+        _store.WritingWholeForTests = path => { if (Volatile.Read(ref full) && path == newFile) throw new IOException("disk full"); };
+        _held = null;
+        await Until(() =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            return Threads("new-chat").Contains("only old");
+        });
+        Assert.True(_store.Exists(ChatThreadStore.Kind, "old-chat"));
+        Volatile.Write(ref full, false);
+        await UntilOldFileIsGoneAsync();
+        Assert.Equal(["both", "only new", "only old"], new ChatThreadStore(_store).LoadAll().SelectMany(l => l.Threads).Select(t => t.Text).Order());
+    }
+
     private static ChatThread Row(string text, long at) => new("id-" + text, text, "thread of " + text, "/w/app", "thread/x", 0, at);
     private List<string> Threads(string chat) => [.. _svc.Snapshot(chat).Threads.Select(t => (string)t["text"]!)];
 

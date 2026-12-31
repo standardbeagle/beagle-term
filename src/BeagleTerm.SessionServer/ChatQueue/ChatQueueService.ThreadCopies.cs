@@ -25,10 +25,10 @@ internal sealed partial class ChatQueueService
 
     /// <summary>
     /// Puts the threads of <paramref name="list"/> in front of those <paramref name="st"/> has begun since, and those of
-    /// <paramref name="from"/> that were read from a file with them. A row that is here already is newer than the file's, and one that was
+    /// <paramref name="from"/> with them. <paramref name="own"/>: the file of <paramref name="st"/>, when the list is another. A row that is here already is newer than the file's, and one that was
     /// here and is not any more was taken off.
     /// </summary>
-    private void PutTogether(ChatState st, ChatThreadList list, ChatState? from = null)
+    private void PutTogether(ChatState st, ChatThreadList list, ChatState? from = null, ChatThreadList? own = null)
     {
         var rows = list.Threads.Where(t => !_threadsReadInto.TryGetValue(t.Id, out var read) || read.St.Forgotten).ToList();
         lock (st.Items)
@@ -36,9 +36,8 @@ internal sealed partial class ChatQueueService
             if (from is not null)
                 lock (from.Items)
                 {
-                    var moved = from.Threads.Where(t => _threadsReadInto.TryGetValue(t.Id, out var read) && read.St == from).ToList();
-                    from.Threads.RemoveAll(moved.Contains);
-                    rows.AddRange(moved);
+                    rows.AddRange(from.Threads);
+                    from.Threads.Clear();
                 }
             var twoFiles = from is not null || list.Threads.Any(t => st.Threads.Any(known => known.Id == t.Id));
             rows.RemoveAll(t => st.Threads.Any(known => known.Id == t.Id));
@@ -50,7 +49,7 @@ internal sealed partial class ChatQueueService
                 st.Threads.AddRange(inOrder);
             }
         }
-        foreach (var thread in rows.Concat(list.Threads)) _threadsReadInto[thread.Id] = (st, list);
+        foreach (var thread in rows.Concat(list.Threads)) _threadsReadInto[thread.Id] = (st, own ?? list);
     }
 
     /// <summary>The files of these ids are in this chat's list now: they are deleted once that is saved.</summary>
@@ -67,7 +66,7 @@ internal sealed partial class ChatQueueService
         PutTogether(st, list, from);
         ReplacesFiles(st, from.OldThreadIds.Add(from.ChatId));
         from.OldThreadIds = [];
-        lock (from.Items) from.ThreadsUnsaved = from.Threads.Count > 0; // begun there since: written again when the old file is gone
+        from.ThreadsUnsaved = false;
     }
 
     private void ReadThreadLists()
@@ -77,7 +76,7 @@ internal sealed partial class ChatQueueService
         {
             if (OtherOf(list) is { } other && other.File.Replaces(list))
             {
-                PutTogether(other.St, list);
+                PutTogether(other.St, list, own: other.File);
                 ReplacesFiles(other.St, list.ChatId);
                 ArmSaveRetry(other.St);
                 continue;
@@ -100,6 +99,7 @@ internal sealed partial class ChatQueueService
         {
             var st = _chats.Values.FirstOrDefault(s => s.OldThreadIds.Contains(fileId)) ?? _chats.GetOrAdd(fileId, id => new ChatState(id));
             var other = OtherOf(list);
+            if (other?.St == st) continue; // it took this id just now
             await st.Gate.WaitAsync().ConfigureAwait(false);
             try
             {
@@ -112,26 +112,29 @@ internal sealed partial class ChatQueueService
                     lock (_deletes) if (_deletes.Contains((fileId, true))) return; // closed: the file only waits to be deleted
 
                     if (other is null && st.Threads.Count == 0 && st.OldThreadIds.IsEmpty
-                        && list.Threads.Any(t => _threadsReadInto.TryGetValue(t.Id, out var read) && read.St.Forgotten))
+                        && list.Threads.Any(t => _threadsReadInto.TryGetValue(t.Id, out var read) && read.St.Forgotten && read.File.Replaces(list)))
                     {
-                        // The user closed the chat this is the list of.
+                        // The user closed the chat that continued this one.
                         ThreadStore.MarkRead(fileId);
                         await DeleteFilesAsync(st, [], [fileId], CancellationToken.None).ConfigureAwait(false);
                         return;
                     }
+                    ChatState[] changed = other is null ? [st] : [st, other.Value.St]; // who got the rows is saved first
                     if (other is not { } o) PutTogether(st, list);
                     // One that was restarted since is what the user works in.
                     else if (o.St.ChatId != o.File.ChatId || o.File.Replaces(list))
                     {
-                        PutTogether(o.St, list);
+                        PutTogether(o.St, list, own: o.File);
                         ReplacesFiles(o.St, fileId);
+                        st.OldThreadIds = st.OldThreadIds.Remove(fileId); // only the one that has the rows may delete it
+                        changed = [o.St, st];
                     }
                     else TakeOver(st, list, o.St);
                     ThreadStore.MarkRead(fileId); // last: until then nobody writes there
-                    foreach (var changed in other is { St: var both } ? new[] { st, both } : [st])
+                    foreach (var chat in changed)
                     {
-                        if (changed.ThreadsUnsaved || other is null) await PersistThreadsAsync(changed);
-                        Publish(changed);
+                        if (chat.ThreadsUnsaved || other is null) await PersistThreadsAsync(chat);
+                        Publish(chat);
                     }
                     return;
                 }

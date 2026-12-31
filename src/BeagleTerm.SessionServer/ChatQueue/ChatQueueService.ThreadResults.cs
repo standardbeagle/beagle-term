@@ -65,17 +65,20 @@ internal sealed partial class ChatQueueService
     /// <summary>Changes the row of the thread that runs as <paramref name="threadChatId"/>, under its chat's gate.</summary>
     private async Task WithParentOfAsync(string threadChatId, Func<ChatState, int, bool> change, bool persist)
     {
-        if (ParentOf(threadChatId) is not { } listed) return;
-        await WithChat(listed.ChatId, create: false, async st =>
-        {
-            lock (st.Items)
+        // Asked again when the row went to another chat while this waited (ChatQueueService.ThreadCopies).
+        var found = false;
+        for (var tries = 0; !found && tries < 5 && ParentOf(threadChatId) is { } listed; tries++)
+            await WithChat(listed.ChatId, create: false, async st =>
             {
-                var at = st.Threads.FindIndex(t => t.ChatId == threadChatId);
-                if (at < 0 || !change(st, at)) return;
-            }
-            if (persist) await PersistThreadsAsync(st);
-            Publish(st);
-        }).ConfigureAwait(false);
+                lock (st.Items)
+                {
+                    var at = st.Threads.FindIndex(t => t.ChatId == threadChatId);
+                    found = at >= 0;
+                    if (!found || !change(st, at)) return;
+                }
+                if (persist) await PersistThreadsAsync(st);
+                Publish(st);
+            }).ConfigureAwait(false);
     }
 
     /// <summary>"Tell this chat": the thread's result goes with the user's next message here.</summary>
