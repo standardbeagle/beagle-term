@@ -1,5 +1,5 @@
 // Beats the shorter films share: a real shell in a tab, typing in it, and a page of the settings.
-import {appMenu, clickOn, focusPty, runCommand, sel, typeSlow, waitForPty} from './beagle.mjs';
+import {appMenu, clickOn, focusPty, moveIn, runCommand, sel, spotlight, typeSlow, waitForPty} from './beagle.mjs';
 
 /** A bash of the user's own in this tab, in the demo project. */
 export async function shell(page, {dir = '~/beagle-demo'} = {}) {
@@ -71,4 +71,23 @@ export async function waitMark(page, index, want, timeout = 30_000) {
     await page.waitForTimeout(100);
   }
   throw new Error(`tab ${index} has the mark ${await rowMark(page, index)}, not ${want}`);
+}
+
+/**
+ * Bring a terminal's lines up close: its left edge goes to the window's, so that a long line still fits.
+ * Resolves, once the picture stands, to the function that moves it back out.
+ */
+export async function closeUp(page, {scale = 1.7, ms = 900} = {}) {
+  const box = await page.locator(sel.activePty).last().boundingBox();
+  const out = await moveIn(page, {x: (box.x * scale - 16) / (scale - 1), y: box.y}, {scale, ms});
+  await page.waitForTimeout(ms);
+  return out;
+}
+
+/** Ring a row of the sidebar and move in on it, so that its small mark can be seen. Resolves to the way out. */
+export async function closeUpRow(page, index, {scale = 2, ms = 900, ring = 3000} = {}) {
+  const row = page.locator(sel.tabs).nth(index);
+  const box = await row.boundingBox();
+  await spotlight(page, row, {ms: ring});
+  return moveIn(page, {x: 0, y: box.y + box.height / 2}, {scale, ms});
 }

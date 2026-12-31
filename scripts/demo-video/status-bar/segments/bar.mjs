@@ -34,7 +34,9 @@ export default async (d) => {
 
   const view = page.viewportSize();
   d.mark('go');
-  const out = await moveIn(page, {x: view.width, y: view.height}, {ms: 2600});
+  const empty = {boundingBox: async () => ({x: view.width / 2, y: view.height - 24, width: view.width / 2 - 100, height: 18})};
+  await spotlight(page, empty, {ms: 4200, pad: 2});
+  const out = await moveIn(page, {x: view.width, y: view.height}, {ms: 4800, ease: 'linear'});
   await say(d, 'n1');
   await out();
 
@@ -74,8 +76,10 @@ export default async (d) => {
   await page.getByRole('radio', {name: 'Status-bar command'}).click({force: true});
   const form = page.locator('[data-sk-editor]');
   await fill(page, form.getByLabel('Label', {exact: false}).first(), 'Load');
-  await fill(page, form.getByPlaceholder('df -h / | tail -1'), LOAD, {delay: 35});
-  await fill(page, form.getByLabel('Every (seconds)', {exact: false}).first(), '5');
+  const command = form.getByPlaceholder('df -h / | tail -1');
+  await fill(page, command, LOAD, {delay: 12});
+  await form.getByLabel('Every (seconds)', {exact: false}).first().fill('5');
+  await spotlight(page, command, {ms: 1800});
   d.mark('form');
   await n6;
   await see(page, form.locator('.sk-btn-primary'));

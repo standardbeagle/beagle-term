@@ -12,6 +12,10 @@
       "keep": [
         [
           "mark:go-0.1",
+          "mark:form+0.6"
+        ],
+        [
+          "mark:load-0.2",
           "mark:end"
         ]
       ]

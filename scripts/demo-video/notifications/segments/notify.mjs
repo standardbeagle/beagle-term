@@ -2,7 +2,7 @@
 // by themselves; then the sound setting. The take stops if a mark does not appear, appears before
 // the command ended, or stays after the tab was opened.
 import {installCursor, openApp, newDesktop, selectDesktop, clickOn, moveIn, runCommand, spotlight, say, sel} from '../../lib/beagle.mjs';
-import {closeSettings, line, rowMark, settings, shell, waitMark, waitShown} from '../../lib/beats.mjs';
+import {closeSettings, closeUpRow, line, rowMark, settings, shell, waitMark, waitShown} from '../../lib/beats.mjs';
 import {stackSh} from '../../lib/stack.mjs';
 
 const OTHER = 0, BUILD = 1;
@@ -67,8 +67,9 @@ cat >> ~/.bashrc <<'EOS'\n${TELL}EOS`);
   await waitMark(page, BUILD, 'has-news');
   if (!(await stackSh('cat /tmp/build-done')).trim()) throw new Error('the mark came before the build was done');
   d.mark('marked');
-  await spotlight(page, page.locator(sel.tabs).nth(BUILD), {ms: 2600});
+  const fromDone = await closeUpRow(page, BUILD);
   await n4;
+  await fromDone();
 
   const n5 = say(d, 'n5', {wait: false});
   await selectDesktop(page, BUILD, {ready: false});
@@ -83,8 +84,9 @@ cat >> ~/.bashrc <<'EOS'\n${TELL}EOS`);
   await selectDesktop(page, OTHER, {ready: false});
   await waitMark(page, BUILD, 'has-news');
   d.mark('failed');
-  await spotlight(page, page.locator(sel.tabs).nth(BUILD), {ms: 2200});
+  const fromFailed = await closeUpRow(page, BUILD);
   await n6;
+  await fromFailed();
   await say(d, 'n7');
 
   const n8 = say(d, 'n8', {wait: false});

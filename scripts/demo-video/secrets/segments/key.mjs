@@ -2,7 +2,7 @@
 // and forecast.mjs is a stand-in that checks it was given that key. The take stops if the script
 // runs without the key, does not get it through bctl, or if the key turns up in the new history line.
 import {installCursor, openApp, clickOn, moveIn, spotlight, say, sel} from '../../lib/beagle.mjs';
-import {closeSettings, fill, line, see, settings, shell, shown, waitShown} from '../../lib/beats.mjs';
+import {closeSettings, closeUp, fill, line, see, settings, shell, shown, waitShown} from '../../lib/beats.mjs';
 import {KEY, NAME, writeForecast} from '../../lib/forecast.mjs';
 import {stackSh} from '../../lib/stack.mjs';
 
@@ -50,6 +50,7 @@ export default async (d) => {
 
   const n4 = say(d, 'n4', {wait: false});
   await line(page, 'clear', {delay: 0});
+  const back = await closeUp(page);
   await line(page, 'node forecast.mjs');
   await waitShown(page, new RegExp(`${NAME} is not set`));
   d.mark('not-set');
@@ -76,6 +77,7 @@ export default async (d) => {
   d.mark('masked');
   await n7;
   await say(d, 'n8');
+  await back();
   await say(d, 'n9');
   d.mark('end');
 };

@@ -1,8 +1,8 @@
 // A curl line that fails becomes a request in a panel, where one field is fixed and sent again.
 // The shop API is a small server in the stack. The take stops if anything is sent before Send is
 // pressed, or if the answers are not 422 and then 201.
-import {installCursor, openApp, clickOn, moveIn, spotlight, say, sel} from '../../lib/beagle.mjs';
-import {fill, line, shell, waitShown} from '../../lib/beats.mjs';
+import {installCursor, openApp, clickOn, focusPty, moveIn, spotlight, say, sel, typeSlow} from '../../lib/beagle.mjs';
+import {fill, shell, waitShown} from '../../lib/beats.mjs';
 import {stackSh, stackSpawn} from '../../lib/stack.mjs';
 
 const SERVER = `import http from 'node:http';
@@ -36,12 +36,19 @@ export default async (d) => {
     const requests = async () => (await stackSh('wc -l < /tmp/shop.log')).trim();
     const panel = page.locator('.widget-panel [data-testid="http-widget"]:visible').last();
     const part = (t) => panel.getByTestId(t);
+    const closeUpPanel = async (scale = 1.6) => {   // the panel's left edge goes to the window's, where the body and the answer are
+      const box = await panel.boundingBox();
+      return moveIn(page, {x: (box.x * scale - 16) / (scale - 1), y: box.y}, {scale, ms: 900});
+    };
 
+    await focusPty(page);
+    await typeSlow(page, CURL, {delay: 0});   // on the screen from the first word; sent in the picture
     const screen = await page.locator(sel.activePty).last().boundingBox();
     d.mark('go');
     const out = await moveIn(page, {x: screen.x, y: screen.y}, {ms: 2600, scale: 1.4});
     const n1 = say(d, 'n1', {wait: false});
-    await line(page, CURL, {delay: 28});
+    await d.sleep(900);
+    await page.keyboard.press('Enter');
     await waitShown(page, /stock must be a number/);
     d.mark('refused');
     await n1;
@@ -66,18 +73,24 @@ export default async (d) => {
     await part('http-status').filter({hasText: '422'}).waitFor({timeout: 15_000});
     d.mark('422');
     await spotlight(page, part('http-status'), {ms: 2200});
+    const fromError = await closeUpPanel();
     await n4;
     const n5 = say(d, 'n5', {wait: false});
     await d.sleep(500);
-    await fill(page, part('http-body'), '{"name": "chair", "stock": 4}', {delay: 55});
+    await part('http-body').focus();
+    for (const key of ['End', 'ArrowLeft', 'Backspace', 'ArrowLeft', 'Backspace']) { await page.keyboard.press(key); await d.sleep(650); }
+    if (await part('http-body').inputValue() !== '{"name": "chair", "stock": 4}') throw new Error('the two quotes are not what was deleted');
     d.mark('fixed');
     await n5;
+    await fromError();
     const n6 = say(d, 'n6', {wait: false});
     await clickOn(page, part('http-send'));
     await part('http-status').filter({hasText: '201'}).waitFor({timeout: 15_000});
     d.mark('201');
     await spotlight(page, part('http-status'), {ms: 2200});
+    const fromCreated = await closeUpPanel();
     await n6;
+    await fromCreated();
     const n7 = say(d, 'n7', {wait: false});
     await clickOn(page, part('http-collections'));
     await fill(page, part('http-save-name'), 'add an item');
