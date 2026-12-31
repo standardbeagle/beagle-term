@@ -150,6 +150,7 @@
   .message-header {
     display: flex;
     justify-content: space-between;
+    gap: var(--spacing-sm);
     align-items: center;
     margin-bottom: var(--spacing-xs);
     font-size: 0.75em;
