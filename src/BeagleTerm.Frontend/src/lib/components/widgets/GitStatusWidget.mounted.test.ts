@@ -199,6 +199,47 @@ describe('GitStatusWidget rendering', () => {
     expect(onData.mock.calls[0][0]).toMatchObject({ Branch: 'feature/x', Staged: [{ path: 'src/b.ts', state: 'Deleted' }] });
   });
 
+  /** The panel over a repository whose one change, in src/b.ts, is staged whole or by its first part. */
+  function mountRepo(after: { unstaged: object[]; hunks: string[] }) {
+    let changed = false;
+    const hunk = (line: string) => ({ header: '@@ -1 +1 @@', lines: [{ type: 1, content: line }] });
+    const call = vi.fn(async (method: string) => {
+      switch (method) {
+        case 'git:diff':
+          return { ok: true as const, value: { files: [{ path: 'src/b.ts', hunks: (changed ? after.hunks : ['first', 'second']).map(hunk) }] } };
+        case 'git:stage': case 'git:stageHunk':
+          changed = true;
+          return { ok: true as const, value: { success: true } };
+        case 'git:statusRefresh':
+          return { ok: true as const, value: { branch: 'feature/x', staged: [{ path: 'src/b.ts', state: 1 }], unstaged: after.unstaged, untracked: [] } };
+        default: return silent();
+      }
+    });
+    return mountStatus({ data: psStatus(), client: { call, abortAll: () => {} }, onData: vi.fn() });
+  }
+  const open = async (el: HTMLElement) => {
+    await waitFor(() => !!el.querySelector('.unstaged-zone .file-name'), 'the unstaged file');
+    (el.querySelector('.unstaged-zone .file-name') as HTMLButtonElement).click();
+    await waitFor(() => !!el.textContent?.includes('second'), 'the diff');
+  };
+
+  it('a file that leaves its zone takes its diff along', async () => {
+    const el = mountRepo({ unstaged: [], hunks: [] });
+    await open(el);
+    (el.querySelector('[aria-label="Stage src/b.ts"]') as HTMLButtonElement).click();
+    await waitFor(() => !el.textContent?.includes('second'), 'the diff of a staged file to go');
+    expect([...el.querySelectorAll('button')].some((b) => b.textContent?.includes('Stage hunk'))).toBe(false);
+  });
+
+  it('a staged hunk leaves the diff, and the others stay', async () => {
+    const el = mountRepo({ unstaged: [{ path: 'src/b.ts', state: 1 }], hunks: ['second'] });
+    await open(el);
+    const stage = [...el.querySelectorAll('button')].find((b) => b.textContent?.includes('Stage hunk')) as HTMLButtonElement;
+    stage.click();
+    await waitFor(() => !el.textContent?.includes('first'), 'the staged hunk to go');
+    expect(el.textContent).toContain('second');
+  });
+
   it('a frozen panel disables every mutating control but stays browsable', async () => {
     const el = mountStatus({ data: psStatus(), client: { call: vi.fn(silent), abortAll: () => {} }, connected: false });
     await waitFor(() => !!el.textContent?.includes('src/a.ts'), 'the file list');
