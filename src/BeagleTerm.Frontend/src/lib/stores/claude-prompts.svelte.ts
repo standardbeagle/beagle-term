@@ -8,7 +8,7 @@ import type { ClaudeChatContext, ClaudeChatParts } from './claude-process-link.s
 import {
   shouldAutoApprove, buildPermissionResponse, buildQuestionResponse, questionAnswers
 } from '$lib/utils/claude-messages';
-import type { ClaudePermissionRequest, ClaudeQuestion } from '$lib/utils/claude-messages';
+import type { ClaudePermissionAnswer, ClaudePermissionRequest, ClaudeQuestion } from '$lib/utils/claude-messages';
 import { CLAUDE_INPUT_EOL } from '$lib/utils/claude-pty';
 
 export type ClaudePrompts = ReturnType<typeof createClaudePrompts>;
@@ -69,7 +69,7 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
    * the click, and a refused answer leaves the CLI blocked on it: the refusal puts it back. Plain: nothing renders it.
    */
   let answeredPrompts: {
-    correlationId: string; permission?: ClaudePermissionRequest; question?: ClaudeQuestion; draft?: Record<string, unknown>;
+    correlationId: string; permission?: ClaudePermissionRequest; question?: ClaudeQuestion; draft?: Record<string, unknown>; reason?: string;
   }[] = [];
 
   /** The CLI withdrew it, or its turn ended: a refusal that comes after this must not ask it again. */
@@ -80,9 +80,9 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
 
   /**
    * The prompt on screen again because its answer was refused, and why: its dialog says so and can be dismissed. A
-   * question comes back with what was filled in (`draft`).
+   * question comes back with what was filled in (`draft`), a no with the `reason` that was written.
    */
-  let refusedPrompt = $state<{ requestId: string; why: string; draft?: Record<string, unknown> } | null>(null);
+  let refusedPrompt = $state<{ requestId: string; why: string; draft?: Record<string, unknown>; reason?: string } | null>(null);
   const refusalOf = (requestId: string) => (refusedPrompt?.requestId === requestId ? refusedPrompt : null);
 
   /**
@@ -97,7 +97,7 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
     ownActs.undo((answered.permission ?? answered.question)!.requestId);
     if (answered.permission) session.pendingPermission = answered.permission;
     else if (answered.question) session.pendingQuestion = answered.question;
-    refusedPrompt = { requestId: (answered.permission ?? answered.question)!.requestId, why, draft: answered.draft };
+    refusedPrompt = { requestId: (answered.permission ?? answered.question)!.requestId, why, draft: answered.draft, reason: answered.reason };
   }
 
   /** Closes a prompt that cannot be answered from here (another window holds the chat, or the link stays down). */
@@ -124,18 +124,18 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
 
   // The dialog goes whether or not the answer could be sent. It used to stay up when there was no
   // process to send to — a modal over the chat that neither button could dismiss.
-  function answerPermission(request: ClaudePermissionRequest, allowed: boolean, always = false): string | null {
-    return parts.link.send(buildPermissionResponse(request, allowed, always) + CLAUDE_INPUT_EOL);
+  function answerPermission(request: ClaudePermissionRequest, answer: ClaudePermissionAnswer): string | null {
+    return parts.link.send(buildPermissionResponse(request, answer) + CLAUDE_INPUT_EOL);
   }
 
-  function sendPermissionResponse(allowed: boolean, always = false) {
+  function sendPermissionResponse(answer: ClaudePermissionAnswer) {
     const request = session.pendingPermission;
     if (!request) return;
     closeByUser(request.requestId);
-    const correlationId = answerPermission(request, allowed, always);
+    const correlationId = answerPermission(request, answer);
     if (correlationId) {
-      answeredPrompts.push({ correlationId, permission: request });
-      if (allowed) session.updateStatus(`Using ${request.tool}...`, session.lastResponse);
+      answeredPrompts.push({ correlationId, permission: request, ...(answer.allow ? {} : { reason: answer.reason }) });
+      if (answer.allow) session.updateStatus(`Using ${request.tool}...`, session.lastResponse);
     }
     else noteUndelivered('permission answer');
   }
@@ -156,9 +156,9 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
     // nothing after it settles it (raiseUnsettledReplayedPrompt).
     if (parts.link.replaying) { replayedPrompts.set(permReq.requestId, { permission: permReq }); return; }
     // A turn the user stopped: refuse rather than leave the CLI waiting on nobody.
-    if (session.turnAbandoned) { answerPermission(permReq, false); return; }
+    if (session.turnAbandoned) { answerPermission(permReq, { allow: false }); return; }
     const auto = shouldAutoApprove(permReq, parts.controls.permissionMode);
-    if (auto !== null) answerPermission(permReq, auto);
+    if (auto !== null) answerPermission(permReq, { allow: auto });
     else raise({ permission: permReq });
   }
 

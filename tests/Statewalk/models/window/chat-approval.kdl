@@ -1,0 +1,148 @@
+// An approval in a /claude chat: Claude asks to change a file. The card reads the file on Claude's host to show what the change
+// does, the user goes to the card with the keyboard and answers, and the keyboard goes back to where it was (proposed-change.ts,
+// approval-keyboard.ts, claude-prompts.svelte.ts).
+//
+// Safety: lines are shown only when the change fits the file as it is (`no-guess`); a key pressed in a text field, the message box
+// or the reason, never approves (`typed-never-approves`); once the card is gone the keyboard is back in the message box, or the key
+// that answered is still down (`keyboard-comes-back`); and that key does not go on there, where Enter sends and Escape stops the
+// turn (`held-key-stays-out`). Each protection has a variant without it, and statewalk check finds the fault in each:
+//   variant `unprotected`  the card takes the keys from a text field
+//   variant `guesses`      the change is shown from the request alone
+//   variant `loses`        a card that goes leaves the keyboard nowhere
+//   variant `hasty`        the keyboard goes back while the key is down
+//
+// Driven against a real chat by the window driver. The card's own buttons and drawing are not driven: PermissionDialog.mounted.test.ts.
+//
+// Not modelled: an answer that did not arrive (refused-answer), a second request behind the first (claude-code-requests), the
+// mouse, plans, and a card shown as a dialog because its chat is off screen.
+model "chat-approval"
+fixture "a-chat-that-asks-to-edit-a-file"
+
+actor "daemon" role="daemon"
+
+machine "Change" {
+    state "Reading" initial=#true terminal=#true observe="the card says that it reads the file"
+    state "Shown" terminal=#true observe="the lines, with the numbers they have in the file"
+    state "Refused" terminal=#true observe="no lines, and why there are none"
+    state "Guessed" terminal=#true observe="lines that are not those of the file"
+    instance "change"
+
+    action "readAsClaudeKnowsIt" environment=#true description="the file comes, and the change fits it" {
+        move from="Reading" to="Shown"
+        roles "daemon"
+        requires "card is Open" bound=#true
+    }
+    action "readChanged" environment=#true description="the file comes, and the text to replace is not in it any more" {
+        move from="Reading" to="Refused"
+        roles "daemon"
+        requires "card is Open" bound=#true
+    }
+}
+
+machine "Keyboard" {
+    state "InMessageBox" initial=#true terminal=#true observe="what the user types goes to the message box"
+    state "OnCard" observe="the card has it, and no text field"
+    state "InReason" observe="the user writes why not"
+    state "StillDown" observe="the card is gone, and the key that answered is not up yet"
+    state "InMessageBoxStillDown" observe="the message box has it, and the key that answered is still down"
+    state "Nowhere" terminal=#true observe="nothing has it"
+    instance "keyboard"
+
+    action "reach" environment=#true description="the user presses Alt+A" {
+        move from="InMessageBox" to="OnCard"
+        roles "daemon"
+        requires "card is Open" bound=#true
+    }
+    action "explain" environment=#true description="the user goes on to give a reason" {
+        move from="OnCard" to="InReason"
+        roles "daemon"
+        requires "card is Open" bound=#true
+    }
+    action "leave" environment=#true description="the user goes back to the message box without an answer" {
+        move from="OnCard" to="InMessageBox"
+        move from="InReason" to="InMessageBox"
+        roles "daemon"
+        requires "card is Open" bound=#true
+    }
+    action "letGo" environment=#true description="the key that answered comes up" {
+        move from="StillDown" to="InMessageBox"
+        move from="InMessageBoxStillDown" to="InMessageBox"
+        roles "daemon"
+    }
+}
+
+machine "Card" {
+    state "Open" initial=#true observe="Claude waits for the answer"
+    state "Approved" terminal=#true observe="Claude was told yes, once"
+    state "Denied" terminal=#true observe="Claude was told no, once"
+    state "DeniedWithReason" terminal=#true observe="Claude was told no, once, with the reason word for word"
+    state "Withdrawn" terminal=#true observe="answered in another window: nothing was said from here"
+    instance "card"
+
+    action "typesInAField" environment=#true description="the user presses 1 and Enter where text is written" {
+        move from="Open" to="Open"
+        roles "daemon"
+        requires "not (keyboard is OnCard)" bound=#true
+    }
+    action "approve" environment=#true description="the user presses 1 on the card" {
+        move from="Open" to="Approved"
+        roles "daemon"
+        requires "keyboard is OnCard" bound=#true
+        effect instance="keyboard" from="OnCard" to="StillDown"
+    }
+    action "deny" environment=#true description="the user presses Escape in the card" {
+        move from="Open" to="Denied"
+        roles "daemon"
+        requires "keyboard is OnCard or keyboard is InReason" bound=#true
+        effect instance="keyboard" from="OnCard" to="StillDown"
+        effect instance="keyboard" from="InReason" to="StillDown"
+    }
+    action "denyWithReason" environment=#true description="the user writes a reason and presses Enter" {
+        move from="Open" to="DeniedWithReason"
+        roles "daemon"
+        requires "keyboard is InReason" bound=#true
+        effect instance="keyboard" from="InReason" to="StillDown"
+    }
+    action "withdraw" environment=#true description="another window answers, and the call has its result" {
+        move from="Open" to="Withdrawn"
+        roles "daemon"
+        effect instance="keyboard" from="OnCard" to="InMessageBox"
+        effect instance="keyboard" from="InReason" to="InMessageBox"
+    }
+}
+
+machine "Stray" {
+    state "None" initial=#true terminal=#true observe="nothing was approved that the user did not choose on the card"
+    state "Approved" terminal=#true observe="a key meant for a text field approved"
+    instance "stray"
+}
+
+invariant "no-guess" "count(Change, Guessed) == 0"
+invariant "typed-never-approves" "count(Stray, Approved) == 0"
+invariant "keyboard-comes-back" "not (card is Open) => (keyboard is InMessageBox or keyboard is StillDown or keyboard is InMessageBoxStillDown)"
+invariant "held-key-stays-out" "count(Keyboard, InMessageBoxStillDown) == 0"
+
+variant "unprotected" expect="typed-never-approves" description="the card takes the keys from a text field" {
+    remove "Card.typesInAField"
+    add "Card" {
+        action "typesInAField" description="the 1 approves" {
+            move from="Open" to="Approved"
+            roles "daemon"
+            requires "not (keyboard is OnCard)"
+            effect instance="stray" from="None" to="Approved"
+            effect instance="keyboard" from="InReason" to="InMessageBox"
+        }
+    }
+}
+
+variant "guesses" expect="no-guess" description="the change is shown from the request alone" {
+    change "Change.readChanged" "move" from="Reading" to="Guessed"
+}
+
+variant "loses" expect="keyboard-comes-back" description="a card that goes leaves the keyboard nowhere" {
+    change "Card.withdraw" "effect" instance="keyboard" from="OnCard" to="Nowhere"
+}
+
+variant "hasty" expect="held-key-stays-out" description="the keyboard goes back while the key is down" {
+    change "Card.approve" "effect" instance="keyboard" from="OnCard" to="InMessageBoxStillDown"
+}

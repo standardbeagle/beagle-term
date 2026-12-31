@@ -123,7 +123,7 @@ export function start(host: ScenarioHost): Scenario {
         case 'saying': return saying();
         case 'call': {
           const last = shown().findLast((m): m is ToolCallEntry => m.role === 'tool' && m.id.startsWith('call-'));
-          return last ? { running: 'Running', done: 'Returned', failed: 'Failed', interrupted: 'cut off by the interrupt' }[last.state] : 'None';
+          return last ? { running: 'Running', done: 'Returned', failed: 'Failed', interrupted: 'cut off by the interrupt', denied: 'denied by the user' }[last.state] : 'None';
         }
         case 'helper': {
           const entry = shown().find((m): m is ToolCallEntry => m.role === 'tool' && m.id === 'helper');

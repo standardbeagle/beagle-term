@@ -1,6 +1,7 @@
 <script lang="ts">
   /** Around the card of what a chat's agent asks: a press meant for one question never answers the one that took its place. */
   import { untrack, type Snippet } from 'svelte';
+  import { isTypingTarget } from '$lib/utils/center-focus';
   import { createQuestionHold, ownActs } from '$lib/utils/question-hold.svelte';
   import QuestionChanged from './QuestionChanged.svelte';
 
@@ -16,7 +17,9 @@
   });
 
   function stopKey(e: KeyboardEvent) {
-    if ((e.key !== 'Enter' && e.key !== 'Escape') || !hold.blocks(e)) return;
+    // A number chooses an answer, but not in a field it is typed into.
+    const answers = e.key === 'Enter' || e.key === 'Escape' || (/^[1-9]$/.test(e.key) && !isTypingTarget(e.target as Element));
+    if (!answers || !hold.blocks(e)) return;
     e.preventDefault();
     e.stopPropagation();
   }

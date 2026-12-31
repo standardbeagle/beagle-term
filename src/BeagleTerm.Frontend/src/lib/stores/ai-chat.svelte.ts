@@ -67,8 +67,11 @@ export interface WorkMarker extends TranscriptEntry {
   turnKey?: string;
 }
 
-/** How far a tool call or a thought is. Waiting for the user is not among them: that is the prompt's to say. */
-export type WorkState = 'running' | 'done' | 'failed' | 'interrupted';
+/**
+ * How far a tool call or a thought is. `denied`: the user said no, so it never ran. Waiting for the user is not among
+ * them: that is the prompt's to say.
+ */
+export type WorkState = 'running' | 'done' | 'failed' | 'interrupted' | 'denied';
 
 /** What a call changes in a file. The lines begin with `+`, `-` or a space. */
 export interface FileChange {
@@ -97,6 +100,8 @@ export interface ToolCallEntry extends TranscriptEntry {
   parentId?: string;
   subagent?: SubagentInfo;
   change?: FileChange;
+  /** Of questions Claude asked: each one that was answered, with the answer. */
+  answers?: { question: string; answer: string }[];
   /** Lines of a file it read. */
   fileLines?: number;
   /** How much text its input holds, for {@link MAX_CHAT_CHARS}. */

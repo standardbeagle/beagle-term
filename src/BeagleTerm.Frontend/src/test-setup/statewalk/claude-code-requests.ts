@@ -22,7 +22,7 @@ export function start(host: ScenarioHost): Scenario {
   function answer(id: string, allowed: boolean) {
     const chat = ready();
     if (chat.shown() === id) {
-      if (id === 'first') chat.parts.prompts.sendPermissionResponse(allowed);
+      if (id === 'first') chat.parts.prompts.sendPermissionResponse({ allow: allowed });
       else chat.parts.prompts.sendQuestionResponse(allowed ? { q0: 'One' } : null);
       const [told] = chat.answersTo(id);
       if (told?.response.response.behavior !== (allowed ? 'allow' : 'deny')) throw new Error(`Claude was told ${JSON.stringify(told)}`);
