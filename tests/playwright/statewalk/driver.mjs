@@ -29,6 +29,8 @@ const SHOWN_WITHIN_MS = 5_000;
 
 /** @type {Stack | undefined} */
 let stack;
+/** Once: an app that did not come up fails every scenario at once, with the reason. @type {Promise<Stack> | undefined} */
+let opening;
 /** @type {Scenario | undefined} */
 let scenario;
 let kind = chatKinds[0];
@@ -66,7 +68,7 @@ try {
       const wanted = scenarios[fixture ?? ''];
       if (!wanted) throw new Error(`no scenario names the fixture '${fixture}'`);
       scenario = undefined;
-      const { page, agents } = stack ?? await open();
+      const { page, agents } = await (opening ??= open());
       await clean({ page, agents });
       const chat = new Chat(page, kind);
       await chat.open();

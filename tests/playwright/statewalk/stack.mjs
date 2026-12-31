@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -81,7 +81,7 @@ export async function startStack(work) {
     const ok = () => fetch(url).then((r) => r.ok, () => false);
     await waitUntil(`${name} to answer`, async () => child.exitCode !== null ? 'ended' : await ok(), (v) => v !== false, 120_000)
       .then((v) => { if (v === 'ended') throw new Error(`${name} ended with ${child.exitCode}`); })
-      .catch((e) => { throw new Error(`${e.message}\n${tail(join(root, `${name}.log`))}`); });
+      .catch((e) => { throw new Error(`${e.message}\n${tail(join(root, `${name}.log`))}\n${crashes(join(root, 'crash'))}`); });
   };
 
   /** @type {import('@playwright/test').Browser | undefined} */
@@ -122,6 +122,10 @@ async function end(child) {
   await gone;
   clearTimeout(late);
 }
+
+/** The app's own crash reports, which go with the stack's folder. @param {string} dir */
+const crashes = (dir) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile())
+  .map((f) => readFileSync(join(f.parentPath, f.name), 'utf8').slice(0, 6_000)).join('\n');
 
 /** @param {string} file */
 export const tail = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').slice(-30).join('\n') : '');
