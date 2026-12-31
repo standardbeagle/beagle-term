@@ -11,6 +11,7 @@ checkout, comparing state and data after every step.
 fleet-run -- testwalk --tier models        # build the driver, generate the scenarios, check and run every model
 tman state-docs [-Check]                   # write (or compare) docs/states; about 10 s, light enough for any machine
 fleet-run -- testwalk --tier models-browser # the chat panels in a browser, once as /claude and once as /acp
+fleet-run -- testwalk --tier models-browser-pairs # the same with every pair of steps: an hour, at night in CI
 fleet-run -- testwalk --tier models-tlc    # TLC on every model (docker: the container is --rm, --network none, labelled)
 testwalk --tier models --select mailbox    # one model's checks and scenarios (ids match by substring)
 ```
@@ -107,6 +108,9 @@ A scenario's `start` gets the chat, the agents and `elsewhere` (a second window 
 an agent can make stand beside each other in `mock-claude.js` and `mock-acp.js`: say, use a tool, ask, finish,
 fail, exit; `/claude`'s can take a question back. A Stop ends the turn; `/acp`'s goes on if the scenario said `holdCancel` before. After each step the page has five seconds to show the new state, and
 to show again what the step left as it was. With `BEAGLE_STATEWALK_FRAMES=1` the driver prints what the page and the backend say to each other.
+
+The tier takes each step once, by the shortest way to it. What only shows when two steps follow each other is for `models-browser-pairs`; run it
+for the model you change.
 
 One page and one session server serve all scenarios of a model. Before each one the driver ends the last chat and proves that no
 panel and no agent is left. It prints its scenarios per second at the end.

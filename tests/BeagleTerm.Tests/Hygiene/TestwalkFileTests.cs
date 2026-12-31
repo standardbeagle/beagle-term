@@ -45,13 +45,18 @@ public partial class TestwalkFileTests
             $"testwalk.kdl line {n.Line} names {string.Join(' ', n.Args)}: a statewalk node is a glob over {Run}, {Window}, {Browser} or {Checked}, so adding a model edits nothing here."));
         Assert.Equal([$"check {Run}/*.kdl", $"check {Checked}/*.kdl", $"check {Window}/*.kdl", $"gen {Run}/*.kdl", $"gen {Window}/*.kdl",
             $"run {Run}/*.kdl", $"run {Window}/*.kdl"], Kinds(tiers["models"]));
-        // Twice: once for each chat, which the adapter names.
+        // Twice: once for each chat, which the adapter names. Each step in the merge queue, the pairs of steps at night.
         Assert.Equal([$"check {Browser}/*.kdl", $"gen {Browser}/*.kdl", $"run {Browser}/*.kdl", $"run {Browser}/*.kdl"], Kinds(tiers["models-browser"]));
-        Assert.Equal(["acp", "claude"], tiers["models-browser"].Where(n => n.Name == "statewalk" && (string)n.Args[0]! == "run")
-            .Select(n => (string)n.Args[n.Args.IndexOf("--adapter") + 1]!).Order(StringComparer.Ordinal));
+        Assert.Equal([$"gen {Browser}/*.kdl", $"run {Browser}/*.kdl", $"run {Browser}/*.kdl"], Kinds(tiers["models-browser-pairs"]));
+        foreach (var (tier, features) in new[] { ("models-browser", "{reports}/features/{model}/transitions.feature"), ("models-browser-pairs", "{reports}/features/{model}") })
+        {
+            var runs = tiers[tier].Where(n => n.Name == "statewalk" && (string)n.Args[0]! == "run").ToList();
+            Assert.Equal(["acp", "claude"], runs.Select(n => (string)n.Args[n.Args.IndexOf("--adapter") + 1]!).Order(StringComparer.Ordinal));
+            Assert.All(runs, n => Assert.Equal(features, (string)n.Args[2]!));
+        }
         Assert.Equal([$"tlc {Run}/*.kdl", $"tlc {Browser}/*.kdl", $"tlc {Checked}/*.kdl", $"tlc {Window}/*.kdl"], Kinds(tiers["models-tlc"]));
         foreach (var n in nodes.Where(n => (string)n.Args[0]! is "gen" or "run"))
-            Assert.Contains(n.Args.Skip(2).OfType<string>(), a => a == "{reports}/features/{model}");
+            Assert.Contains(n.Args.Skip(2).OfType<string>(), a => a is "{reports}/features/{model}" or "{reports}/features/{model}/transitions.feature");
     }
 
     [Fact]
