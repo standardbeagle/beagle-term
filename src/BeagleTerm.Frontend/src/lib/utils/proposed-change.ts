@@ -5,7 +5,7 @@
  */
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { ClaudePermissionRequest } from './claude-messages';
-import { diffLines, type DiffLine, type FileReadReply } from './editor-file';
+import { compareLines, type DiffLine, type FileReadReply } from './editor-file';
 import { toolKind } from './tool-call';
 
 export interface ChangeRow {
@@ -16,6 +16,8 @@ export interface ChangeRow {
   before?: number;
   after?: number;
   count?: number;
+  /** Of a very long line: the first and last characters that are different, where the other version of it is known. */
+  differs?: { from: number; to: number };
 }
 
 export type ProposedChange =
@@ -37,6 +39,9 @@ type Input = Record<string, unknown>;
 /** Unchanged lines around a change. */
 const AROUND = 3;
 
+/** A line longer than this is shown around what changes in it. */
+export const LONG_LINE = 1_000;
+
 const isRecord = (v: unknown): v is Input => typeof v === 'object' && v !== null && !Array.isArray(v);
 const text = (v: unknown): string => (typeof v === 'string' ? v : '');
 const unix = (s: string): string => s.replace(/\r\n/g, '\n');
@@ -56,7 +61,7 @@ export async function proposedChange(request: Request, read: (path: string) => P
   const now = file.isNew ? null : unix(file.content);
   switch (request.tool) {
     case 'Write':
-      return changeBetween(now, unix(text(request.input.content)), now === null ? 'New file' : 'Overwrites the whole file');
+      return changeBetween(now === null ? null : file.content, text(request.input.content), now === null ? 'New file' : 'Overwrites the whole file');
     case 'NotebookEdit': return cellChange(now, request.input);
     default: return editChange(now, request.input);
   }
@@ -82,7 +87,9 @@ function editChange(now: string | null, input: Input): ProposedChange {
     if (parts.length > 2 && edit.replace_all !== true) {
       return refused(`${which} does not say which place it means: the text it replaces is in the file ${parts.length - 1} times.`);
     }
-    next = parts.join(to);
+    // As Claude Code does it: text replaced by nothing takes the end of its line with it.
+    const wholeLines = !to && !from.endsWith('\n') && next.includes(`${from}\n`);
+    next = wholeLines ? next.split(`${from}\n`).join('') : parts.join(to);
   }
   return changeBetween(now, next ?? '', now === null ? 'New file' : '');
 }
@@ -115,7 +122,7 @@ function cellChange(now: string | null, input: Input): ProposedChange {
 
 /** From one text to another; null is no text at all, as before a new file. `numbered`: they are the whole of it. */
 export function changeBetween(before: string | null, after: string | null, what = '', numbered = true): ProposedChange {
-  const all = compare(before, after);
+  const all = compare(before === null ? null : unix(before), after === null ? null : unix(after));
   const rows: ChangeRow[] = [];
   let [b, a] = [0, 0];
   for (const { kind, text } of all) {
@@ -128,8 +135,8 @@ export function changeBetween(before: string | null, after: string | null, what 
     : endsAfter ? 'adds the newline at the end' : 'removes the newline at the end';
   return {
     shown: true, numbered,
-    what: [what, ending].filter(Boolean).join(', ').replace(/^./, (c) => c.toUpperCase()),
-    rows: withGaps(rows),
+    what: [what, ending, lineEndsChange(before, after)].filter(Boolean).join(', ').replace(/^./, (c) => c.toUpperCase()),
+    rows: withGaps(withDifferences(rows)),
     added: rows.filter((r) => r.kind === 'added').length,
     removed: rows.filter((r) => r.kind === 'removed').length
   };
@@ -140,7 +147,40 @@ function compare(before: string | null, after: string | null): DiffLine[] {
   if (!before) return after ? lines(after, 'draft') : [];
   if (!after) return lines(before, 'disk');
   // Null: too many changed lines to find what they have in common. All of the old and all of the new is as true, only longer.
-  return diffLines(withoutLastNewline(before), withoutLastNewline(after)) ?? [...lines(before, 'disk'), ...lines(after, 'draft')];
+  return compareLines(withoutLastNewline(before).split('\n'), withoutLastNewline(after).split('\n'))
+    ?? [...lines(before, 'disk'), ...lines(after, 'draft')];
+}
+
+/** The lines are compared without their ends, so a file that gets other ones is told in words. */
+function lineEndsChange(before: string | null, after: string | null): string {
+  const ends = (s: string | null) => {
+    const all = s?.match(/\r?\n/g) ?? [];
+    const crlf = all.filter((end) => end === '\r\n').length;
+    return all.length === 0 ? null : crlf === 0 ? 'LF' : crlf === all.length ? 'CRLF' : 'mixed';
+  };
+  const [was, becomes] = [ends(before), ends(after)];
+  return was && becomes && was !== becomes ? `line endings change from ${was} to ${becomes}` : '';
+}
+
+/** Marks where a very long line differs from the one it takes the place of. */
+function withDifferences(rows: ChangeRow[]): ChangeRow[] {
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].kind === 'same') continue;
+    const run: ChangeRow[] = [];
+    while (i < rows.length && rows[i].kind !== 'same') run.push(rows[i++]);
+    const [removed, added] = [run.filter((r) => r.kind === 'removed'), run.filter((r) => r.kind === 'added')];
+    removed.slice(0, added.length).forEach((old, n) => {
+      const [a, b] = [old.text, added[n].text];
+      if (Math.max(a.length, b.length) <= LONG_LINE) return;
+      let from = 0;
+      while (from < a.length && from < b.length && a[from] === b[from]) from++;
+      let end = 0;
+      while (end < a.length - from && end < b.length - from && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+      old.differs = { from, to: a.length - end };
+      added[n].differs = { from, to: b.length - end };
+    });
+  }
+  return rows;
 }
 
 const withoutLastNewline = (s: string): string => (s.endsWith('\n') ? s.slice(0, -1) : s);

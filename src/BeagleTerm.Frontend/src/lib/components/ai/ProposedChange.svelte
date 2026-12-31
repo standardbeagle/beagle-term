@@ -5,7 +5,7 @@
    */
   import { showControls } from '$lib/utils/control-marks';
   import { count } from '$lib/utils/formats.svelte';
-  import type { ChangeRow, ProposedChange } from '$lib/utils/proposed-change';
+  import { LONG_LINE, type ChangeRow, type ProposedChange } from '$lib/utils/proposed-change';
 
   /** Null while it is worked out. */
   let { change }: { change: ProposedChange | null } = $props();
@@ -19,6 +19,16 @@
   const shown = $derived(!change?.shown ? [] : whole ? change.rows : change.rows.slice(0, MAX_ROWS));
   /** All the change is about, the lines it leaves alone not counted. */
   const size = $derived(change?.shown ? `+${count(change.added)} −${count(change.removed)}, ${lines(change.added + change.removed)} changed` : '');
+
+  /** What is drawn of a line: all of it, or of a very long one the part that changes. */
+  function part({ text, differs }: ChangeRow) {
+    if (whole || text.length <= LONG_LINE) return { text, before: 0, after: 0, more: false };
+    const start = Math.min(Math.max(0, (differs?.from ?? 0) - 100), text.length - LONG_LINE);
+    const end = start + LONG_LINE;
+    return { text: text.slice(start, end), before: start, after: text.length - end, more: !differs || differs.to > end };
+  }
+  const isLong = $derived(!!change?.shown && change.rows.some((row) => row.text.length > LONG_LINE));
+  const characters = (n: number) => `${count(n)} ${n === 1 ? 'character' : 'characters'}`;
 
   const gap = (row: ChangeRow) => `${lines(row.count ?? 0)} unchanged`;
 </script>
@@ -37,16 +47,17 @@
           {#if row.kind === 'gap'}
             <div class="gap">{gap(row)}</div>
           {:else}
+            {@const drawn = part(row)}
             <div class="row {row.kind}">
               {#if change.numbered}<span class="n" aria-hidden="true">{row.before ?? ''}</span><span class="n" aria-hidden="true">{row.after ?? ''}</span>{/if}
-              <span class="sign">{SIGNS[row.kind]}</span><span class="text">{showControls(row.text)}</span>
+              <span class="sign">{SIGNS[row.kind]}</span><span class="text">{#if drawn.before}<em>{characters(drawn.before)} before this</em>{' '}{/if}{showControls(drawn.text)}{#if drawn.after}{' '}<em class:more={drawn.more && row.kind !== 'same'}>{characters(drawn.after)} after this{drawn.more && row.kind !== 'same' ? ', with changes' : ''}</em>{/if}</span>
             </div>
           {/if}
         {/each}
       </div>
-      {#if change.rows.length > MAX_ROWS}
+      {#if change.rows.length > MAX_ROWS || isLong}
         <button type="button" data-answers-nothing data-testid="change-all" onclick={() => (whole = !whole)}>
-          {whole ? 'Show less' : `Show all ${lines(change.rows.length)}`}
+          {whole ? 'Show less' : change.rows.length > MAX_ROWS ? `Show all ${lines(change.rows.length)}` : 'Show the long lines whole'}
         </button>
       {/if}
     {:else}
@@ -65,6 +76,8 @@
   .n { padding-right: 0.6em; text-align: right; color: var(--text-muted); opacity: 0.7; user-select: none; }
   .sign { text-align: center; user-select: none; }
   .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .text em { color: var(--text-muted); }
+  .text em.more { color: var(--intent-warning); }
   .same { color: var(--fg-muted); }
   .added { color: var(--accent-green); background-color: color-mix(in srgb, var(--accent-green) 10%, transparent); }
   .removed { color: var(--accent-red); background-color: color-mix(in srgb, var(--accent-red) 10%, transparent); }

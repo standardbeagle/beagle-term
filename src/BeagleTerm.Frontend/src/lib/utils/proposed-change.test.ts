@@ -38,6 +38,31 @@ describe('the change a permission request proposes', () => {
     expect(drawn(await propose('Write', { file_path: '/w/a', content: 'rm -rf /\rls\n' }, has('', { isNew: true })))).toEqual(['- 1 + rm -rf /\rls']);
   });
 
+  it('says when a carriage return goes, or another kind of line end comes', async () => {
+    expect(drawn(await propose('Edit', { file_path: '/w/a', old_string: 'a\rb', new_string: 'a\nb' }, has('a\rb\n')))).toEqual(['1 - - a\rb', '- 1 + a', '- 2 + b']);
+    expect(await propose('Write', { file_path: '/w/a', content: 'a\nb\n' }, has('a\r\nb\r\n')))
+      .toMatchObject({ what: 'Overwrites the whole file, line endings change from CRLF to LF', added: 0, removed: 0 });
+    expect(await propose('Edit', { file_path: '/w/a', old_string: 'b', new_string: 'c\nd' }, has('a\r\nb\r\n'))).toMatchObject({ what: '' });
+  });
+
+  it('takes the end of the line with a text that is replaced by nothing, as Claude Code does', async () => {
+    expect(drawn(await propose('Edit', { file_path: '/w/a', old_string: 'two', new_string: '' }, has('one\ntwo\nthree\n')))).toEqual(['1 1 = one', '2 - - two', '3 2 = three']);
+    // What Claude Code 2.1.358 made of this file.
+    const all = await propose('Edit', { file_path: '/w/a', old_string: 'x', new_string: '', replace_all: true }, has('x\nax b\nx x\nend x'));
+    if (!all.shown) throw new Error(all.why);
+    expect(all.rows.filter((r) => r.kind !== 'removed').map((r) => r.text).join('\n')).toBe('ax b\nx end x');
+  });
+
+  it('shows two places far apart as two changes', async () => {
+    const long = Array.from({ length: 5000 }, (_, i) => (i === 1 || i === 3000 ? 'old' : `line ${i}`)).join('\n');
+    expect(await propose('Edit', { file_path: '/w/a', old_string: 'old', new_string: 'new', replace_all: true }, has(long))).toMatchObject({ added: 2, removed: 2 });
+  });
+
+  it('knows where a very long line changes', () => {
+    const change = changeBetween(`${'a'.repeat(5000)}bc`, `${'a'.repeat(5000)}Xc`);
+    expect(change.shown && change.rows.map((r) => r.differs)).toEqual([{ from: 5000, to: 5001 }, { from: 5000, to: 5001 }]);
+  });
+
   it('takes the text as it is, also where it looks like a pattern', async () => {
     expect(drawn(await propose('Edit', { file_path: '/w/a', old_string: 'a.b', new_string: "$& $1 $'" }, has('axb\na.b\n'))))
       .toEqual(['1 1 = axb', '2 - - a.b', "- 2 + $& $1 $'"]);
@@ -114,6 +139,7 @@ describe('the change a permission request proposes', () => {
 describe('showControls', () => {
   it('marks what would hide or turn round the text, and leaves the rest', () => {
     expect(showControls('a\u001b[2Kb\rc\u007f\u202ed\u200be\u0085')).toBe('a␛[2Kb␍c␡⟨U+202E⟩d⟨U+200B⟩e⟨U+0085⟩');
-    expect(showControls('\tä 你好 🎉\n')).toBe('\tä 你好 🎉\n');
+    expect(showControls('\tä 你好 🎉 ⚠\ufe0f 1\ufe0f\u20e3\n')).toBe('\tä 你好 🎉 ⚠\ufe0f 1\ufe0f\u20e3\n');
+    expect(showControls('a\u{e0072}\u3164\u2800b\ufe0f\u{e0101}')).toBe('a⟨U+E0072⟩⟨U+3164⟩⟨U+2800⟩b⟨U+FE0F⟩⟨U+E0101⟩');
   });
 });
