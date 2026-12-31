@@ -1,0 +1,156 @@
+// A session of Claude Code from its start to the first answer: the handshake, a new conversation or an earlier one, the settings
+// asked for on the stream, and an account that is signed out. The spec is docs/design/claude-code-channel/spec.md; the version is
+// Claude Code 2.1.358.
+//
+// Claude says nothing by itself when it starts. It answers `initialize`, and that answer is what says that it is ready:
+// `system/init` comes with each turn, so only after the first prompt. Told to go on with a conversation it does not have, it does
+// not answer: it sends one result with an error and exits, and the chat starts a new conversation. Settings may be asked for side
+// by side and are answered in any order. Being signed out shows only when a prompt fails.
+//
+// Safety: what the user opened the chat with is sent once (`first-prompt-once`), a conversation that could not be taken up is
+// said (`lost-conversation-is-said`), and a setting shows what Claude runs, also after a refusal (`settings-are-claudes`). Each
+// protection has a variant without it:
+//   variant `eager`      each `system/init` sends the first prompt
+//   variant `forgetful`  the new conversation begins without a word
+//   variant `hopeful`    a refused setting stays as the user chose it
+//
+// Differs from the published types: `system/init` reads there as the first message of a session.
+//
+// Driven against the parts of the /claude chat, joined as ClaudeChat.svelte joins them, by the window driver.
+//
+// Not modelled: the start on the host (agent-chat-start); a new conversation that also stays silent; the effort level, which is
+// asked for as the model is; the many ways a start can fail before the handshake (the spec lists them: the program exits).
+model "claude-code-session"
+fixture "a-claude-chat-opened-with-a-prompt"
+
+actor "user" role="user"
+actor "claude" role="claude"
+
+machine "Program" {
+    state "NotStarted" initial=#true observe="no Claude runs"
+    state "Starting" observe="Claude was started and asked what it offers, and has not answered"
+    state "Quiet" observe="Claude said nothing for too long, and the chat offers to try again"
+    state "Refusing" observe="Claude said that it does not have the conversation, and has yet to exit"
+    state "Ready" terminal=#true observe="Claude answered, and the chat takes a prompt"
+    instance "program"
+
+    action "startNew" environment=#true description="the user opens a chat" {
+        move from="NotStarted" to="Starting"
+        roles "user"
+        effect instance="conversation" from="None" to="New"
+    }
+    action "startResuming" environment=#true description="the user opens an earlier conversation" {
+        move from="NotStarted" to="Starting"
+        roles "user"
+        effect instance="conversation" from="None" to="AskedFor"
+    }
+    action "answers" environment=#true description="Claude answers `initialize`" {
+        move from="Starting" to="Ready"
+        move from="Quiet" to="Ready"
+        roles "claude"
+        effect instance="conversation" from="AskedFor" to="TakenUp"
+        effect instance="prompt" from="Held" to="Sent"
+    }
+    action "saysNothing" environment=#true description="nothing comes from Claude for 45 seconds" {
+        move from="Starting" to="Quiet"
+        roles "claude"
+        requires "not (conversation is Lost)" bound=#true
+    }
+    action "retry" environment=#true description="the user tries again" {
+        move from="Quiet" to="Starting"
+        roles "user"
+    }
+    action "refuses" environment=#true description="Claude says that it has no such conversation (`result` with `resume_target_not_found`)" {
+        move from="Starting" to="Refusing"
+        roles "claude"
+        requires "conversation is AskedFor" bound=#true
+    }
+    action "exitsRefused" environment=#true description="Claude exits, and the chat starts it again without the conversation" {
+        move from="Refusing" to="Starting"
+        roles "claude"
+        effect instance="conversation" from="AskedFor" to="Lost"
+    }
+    action "announces" environment=#true description="Claude begins a turn (`system/init`)" {
+        move from="Ready" to="Ready"
+        roles "claude"
+        requires "prompt is Sent" bound=#true
+    }
+}
+
+machine "Conversation" {
+    state "None" initial=#true observe="no conversation"
+    state "New" terminal=#true observe="a new conversation"
+    state "AskedFor" observe="Claude was started to go on with an earlier conversation"
+    state "TakenUp" terminal=#true observe="Claude goes on with the earlier conversation"
+    state "Lost" terminal=#true observe="a new conversation, and the chat says that the earlier one could not be taken up"
+    state "LostUnsaid" terminal=#true observe="a new conversation in place of the earlier one, without a word"
+    instance "conversation"
+}
+
+machine "Prompt" {
+    state "Held" initial=#true observe="the first prompt waits until Claude is ready"
+    state "Sent" observe="the prompt was sent, once"
+    state "Answered" terminal=#true observe="Claude answered it"
+    state "SignedOut" terminal=#true observe="the chat says that Claude is not signed in"
+    state "SentAgain" terminal=#true observe="the prompt was sent more than once"
+    instance "prompt"
+
+    action "answered" environment=#true description="Claude ends the turn with an answer" {
+        move from="Sent" to="Answered"
+        roles "claude"
+    }
+    action "notSignedIn" environment=#true description="Claude ends the turn with `Not logged in`" {
+        move from="Sent" to="SignedOut"
+        roles "claude"
+    }
+    action "askAgain" environment=#true description="the user signed in elsewhere, and sends the prompt again" {
+        move from="SignedOut" to="Sent"
+        roles "user"
+    }
+}
+
+machine "Setting" {
+    state "Old" initial=#true terminal=#true observe="Claude runs what it started with, and the chat shows that"
+    state "Asked" observe="the chat asked Claude for what the user chose, and Claude has not answered"
+    state "New" terminal=#true observe="Claude runs what the user chose, and the chat shows that"
+    state "Wrong" terminal=#true observe="the chat shows something else than Claude runs"
+    instance "mode"
+    instance "model"
+
+    action "choose" environment=#true description="the user chooses another one" {
+        move from="Old" to="Asked"
+        roles "user"
+        requires "program is Ready" bound=#true
+    }
+    action "accepts" environment=#true description="Claude takes it" {
+        move from="Asked" to="New"
+        roles "claude"
+    }
+    action "refuses" environment=#true description="Claude refuses it, with an error" {
+        move from="Asked" to="Old"
+        roles "claude"
+    }
+    action "changesItself" environment=#true description="Claude goes back to its first mode, as when a plan is approved (`system/status` with the mode)" {
+        move from="New" to="Old"
+        roles "claude"
+        requires "self == mode" bound=#true
+    }
+}
+
+invariant "first-prompt-once" "count(Prompt, SentAgain) == 0"
+invariant "lost-conversation-is-said" "count(Conversation, LostUnsaid) == 0"
+invariant "settings-are-claudes" "count(Setting, Wrong) == 0"
+
+variant "eager" expect="first-prompt-once" description="each system/init sends the first prompt" {
+    add "Program.announces" {
+        effect instance="prompt" from="Sent" to="SentAgain"
+    }
+}
+
+variant "forgetful" expect="lost-conversation-is-said" description="the new conversation begins without a word" {
+    change "Program.exitsRefused" "effect" instance="conversation" from="AskedFor" to="LostUnsaid"
+}
+
+variant "hopeful" expect="settings-are-claudes" description="a refused setting stays as the user chose it" {
+    change "Setting.refuses" "move" from="Asked" to="Wrong"
+}

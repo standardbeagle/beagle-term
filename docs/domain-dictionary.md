@@ -201,7 +201,8 @@ An **agent** that another one starts for a part of its work, and that reports to
 
 **Passing line**
 A line of an **agent**'s output that is only of use while it is written: a piece of an answer. A **window** that watches gets it; the
-**transcript** and the replay do not. The others are lasting lines.
+**transcript** and the replay do not. The others are lasting lines. So is each prompt of the user's to Claude, which the **session server**
+writes there itself: Claude does not repeat it.
 - Avoid: partial message (what Claude Code calls it), delta.
 
 **Transcript**

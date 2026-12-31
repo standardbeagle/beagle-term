@@ -39,7 +39,7 @@ gives opencode 2, so a user who follows it has another program (spec.md says wha
 | Message | State | Status | How, or why not | Model |
 |---|---|---|---|---|
 | `session/request_permission` | `Turn` | handled | a card with opencode's three answers, or the chat's permission level answers. The change of an edit is not on the card: missing (A) | opencode-requests |
-| the same after `session/cancel` | `Cancelling` | missing: L | when the turn ends before the user answers it, it goes off the screen unanswered. opencode then holds back every later one until the user presses Stop again | opencode-requests and opencode-approvals, `Unanswered` |
+| the same after `session/cancel` | `Cancelling` | handled | opencode ends its tool call before the turn, and the host then answers `cancelled`. Without an answer opencode would hold back every later approval | opencode-requests and opencode-approvals, `all-answered` |
 | a subagent's | `Turn` | missing: A | opencode does not send it, so BeagleTerm can't show it. The turn waits until Stop, and the chat doesn't say why | |
 | `fs/write_text_file` | `Turn` | handled | host writes the file; the approval just given covers it | opencode-requests |
 | `fs/read_text_file`, `terminal/create`, `terminal/output`, `terminal/wait_for_exit`, `terminal/kill`, `terminal/release` | | does not come | the host answers them for other agents | |
@@ -74,7 +74,7 @@ gives opencode 2, so a user who follows it has another program (spec.md says wha
 | `-32603` | end of a turn | handled | the provider's text is in the chat. A wrong key is one of these: the sign-in card comes only when the text says so ("unauthorized"), else it is missing (B) | opencode-turn |
 | `-32000` | end of a turn, answer to `session/new` | handled | the sign-in card with `opencode auth login` | opencode-turn, opencode-session |
 | any other error in answer to `session/new` | `Ready` | missing: B | the same card, though the reason may be another one, which the chat does not say | opencode-session |
-| `-32602` | answer to a setting | handled | the chat says that the change failed. During a turn it also stops looking busy until the next output: missing (L) | opencode-session |
+| `-32602` | answer to a setting | handled | the chat says that the change failed. A turn that runs goes on | opencode-session |
 | no answer to a prompt | `Lost`, `Cancelling` | handled | the program ended: the chat says so and takes the question down. A stop nobody answers: see `session/cancel` | opencode-channel-end, opencode-turn |
 | `-32601` for a request opencode does not know | any | ignored | BeagleTerm sends none | |
 | a wait for the provider (HTTP 429) | `Turn` | missing: B | opencode sends nothing about it; the chat says only that no output came for a while | |
@@ -93,6 +93,6 @@ gives opencode 2, so a user who follows it has another program (spec.md says wha
 | The recorded exchanges are walks of the four models | `src/BeagleTerm.Frontend/src/lib/stores/opencode-channel-recordings.test.ts` |
 | The models hold, and each finds the fault when its protection is taken out | `statewalk check --variants` on `tests/Statewalk/models/window/opencode-*.kdl` |
 | The chat's own code does what the models say | the window driver, `src/BeagleTerm.Frontend/src/test-setup/statewalk/opencode-*.ts` |
-| Approvals and Stop, with the late approval nobody answers, in the real panel over a real session server | the browser driver, `tests/Statewalk/models/browser/acp/opencode-approvals.kdl` |
+| Approvals and Stop, with the approval that comes after Stop, in the real panel over a real session server | the browser driver, `tests/Statewalk/models/browser/acp/opencode-approvals.kdl` |
 
 A model from a real provider was not used: the stand-in decides what the model says, and opencode does the rest.

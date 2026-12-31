@@ -38,7 +38,7 @@ export function createClaudeTranscript() {
       }
       case 'task': return withTask(messages, msg);
       case 'user': {
-        // A terminal's conversation opened as this chat: its prompts come seeded from Claude's transcript.
+        // What the user wrote, from the chat's record.
         if (msg.seededText) return [...messages, { id: crypto.randomUUID(), role: 'user', content: msg.seededText, timestamp: dateOf(msg.at) }];
         const next = msg.toolResults.reduce((all, result) => withResult(all, result, msg.at), messages);
         return msg.interrupted ? interruptTurn(next) : next;
@@ -152,7 +152,8 @@ function withCall(messages: ChatMessage[], msg: ClaudeAssistantMessage, c: Claud
   const entry = messages[at];
   // Sent again: the same call.
   if (entry?.role === 'tool') return entry.state === 'running' ? messages.with(at, { ...entry, ...call }) : messages;
-  return [...endStreaming(messages), {
+  // What a subagent does ends nothing that the conversation itself is still saying.
+  return [...(msg.parentToolUseId ? messages : endStreaming(messages)), {
     id, role: 'tool', content: '', timestamp: dateOf(msg.at), state: 'running', ...call,
     ...(msg.parentToolUseId ? { parentId: msg.parentToolUseId } : {})
   }];

@@ -24,7 +24,6 @@ export function start(host: ScenarioHost): Scenario {
           chat!.update('user_message_chunk', { content: { type: 'text', text: 'the old prompt' } });
           chat!.writes('The old answer.');
           return true;
-        case 'loaded': chat!.hear('acp:idle'); return true;
         case 'loadRefused': chat!.created({ contextRestored: false }); return true;
         case 'startRefused':
           // The host keeps the agent and binds the chat before it says what is wrong; there are no settings.
@@ -44,7 +43,7 @@ export function start(host: ScenarioHost): Scenario {
           if (!chat) return 'Opened';
           const { session, kept } = chat;
           if (kept.signedOut) return kept.signedOut.loginCommand ? 'SignedOut' : 'signed out, without the command to run';
-          if (session.isConnected) return session.isProcessing ? 'Replaying' : 'Ready';
+          if (session.isConnected) return session.isProcessing ? 'at work, and no turn runs' : 'Ready';
           if (chat.says('exited before it finished starting')) return 'Failed';
           const asked = chat.sentLast('acp:create');
           return !asked ? 'nothing was asked of the host' : asked.resumeAgentSessionId ? 'Loading' : 'Starting';

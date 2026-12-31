@@ -53,6 +53,24 @@ public class ManagedProcessTurnTests
     }
 
     [Fact]
+    public async Task APrompt_IsKeptInTheRecord_BetweenTheCliLines_AheadOfItsAnswer()
+    {
+        using var h = Harness.Create();
+        h.Pty.Emit("{\"type\":\"sys");
+        await WaitUntilAsync(() => h.OutputFrames().Count == 1);
+        h.Process.WriteTurnStart(B64("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}\n"));
+        h.Pty.Emit("tem\"}\n");
+        h.Pty.Emit("{\"type\":\"result\"}\n");
+        await WaitUntilAsync(() => string.Concat(h.OutputFrames().Select(f => f.Text)).EndsWith("\"result\"}\n"));
+
+        var lines = string.Concat(h.OutputFrames().Select(f => f.Text)).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => JsonDocument.Parse(l).RootElement).ToList();
+        Assert.Equal(["system", "user", "result"], lines.Select(l => l.GetProperty("type").GetString()));
+        Assert.Equal("hello", lines[1].GetProperty("message").GetProperty("content").GetString());
+        Assert.True(lines[1].GetProperty("beagleterm_seed").GetBoolean());
+    }
+
+    [Fact]
     public async Task AResultLineBeforeAnyTurnStart_EndsNothing()
     {
         using var h = Harness.Create();

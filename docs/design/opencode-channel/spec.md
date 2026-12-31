@@ -121,7 +121,7 @@ opencode answers `_meta.terminal-auth` in the sign-in method (the command to run
 2. **A stop of such a turn is not always answered.** In one run of eight the prompt was still open a minute after `session/cancel`,
    though the protocol requires the end with `cancelled`. The recording `a-stop-without-answer` is that run, up to its last message; the other
    runs were not kept, but for `a-helper-that-asks`.
-3. **An approval can come after `session/cancel`.** The queue inside the program goes on (`stopped-while-two-wait`). While that late request has no answer, opencode sends no
+3. **An approval can come after `session/cancel`.** The queue inside the program goes on (`stopped-while-two-wait`). opencode ends the tool call it is about before it ends the turn. While the request has no answer, opencode sends no
    other approval in that session: the next turn that needs one waits (`asked-after-a-stop`).
 4. A client that announces no `fs.writeTextFile` gets `fs/write_text_file` all the same (source).
 5. An answer cut at the length limit ends with `end_turn`.

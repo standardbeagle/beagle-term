@@ -332,7 +332,7 @@ internal sealed class TerminalInputWriter
             {
                 if (target.WriteInputUnless(() => ShellRefusal(target, policy, state, writing: true), payload.Base64) is { } no) return no with { Draft = draft };
             }
-            else if (payload.IsTurnStart) target.WriteTurnStart(payload.Base64);
+            else if (payload.IsTurnStart) target.WriteTurnStart(payload.Base64, payload.PromptRecorded);
             else if (target.WriteInput(payload.Base64, policy.FromUser, payload.Typist, payload.Answers, payload.Meant, policy.FromDevice) is { } notAll)
                 return notAll with { State = state, Draft = draft };
         }
@@ -808,6 +808,9 @@ internal sealed record InputPayload(string Base64, bool Submits, bool IsTurnStar
 
     /// <summary>The program's question this answers, when it is a window's automatic reply (<see cref="AnsweredQuestions"/>).</summary>
     public AnswerName? Answers { get; init; }
+
+    /// <summary>The turn's prompt is in the chat's record already (<see cref="ManagedProcess.RecordPrompt"/>).</summary>
+    public bool PromptRecorded { get; init; }
 
     /// <summary>The caller's bytes as given (base64). <paramref name="turnStart"/>: a /claude turn's prompt (B11).</summary>
     public static InputPayload Raw(string base64, bool turnStart = false) =>

@@ -10,7 +10,7 @@ export function start(host: ScenarioHost): Scenario {
   chat.ask('the prompt');
   const { session, kept } = chat;
   const asked = new Set<string>();
-  /** Open when the user pressed Stop: the host answered them (AcpService.Abort). */
+  /** Answered by the host: open when the user pressed Stop (AcpService.Abort), or when opencode ended its tool call. */
   const released = new Set<string>();
   let write = 'None';
 
@@ -37,7 +37,15 @@ export function start(host: ScenarioHost): Scenario {
           return true;
         case 'staysSilent': host.passTime(STOP_SILENCE_MS); return true;
         case 'ends': chat.ends('completed'); return true;
-        case 'endsStopped': chat.ends('stopped'); return true;
+        case 'endsStopped':
+          // opencode ends its open calls before the turn, and the host answers what is still asked about them (SettleRequestsOf).
+          for (const id of asked) {
+            if (chat.answerTo(id) || released.has(id)) continue;
+            released.add(id);
+            chat.hear('acp:permissionResolved', { requestId: id, cancelled: true });
+          }
+          chat.ends('stopped');
+          return true;
         case 'pick': chat.change('mode', 'plan'); return true;
         case 'applies': chat.hear('acp:configOptions', { options: settings('one', 'plan') }); return true;
         case 'handsOver': write = 'Open'; return true;
