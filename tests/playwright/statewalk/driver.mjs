@@ -56,6 +56,7 @@ async function clean({ page, agents, closeElsewhere }) {
   await closeElsewhere();
   for (const each of chatKinds) await new Chat(page, each).endAll();
   await waitUntil('every agent of the last scenario to end', () => agents.running().length, (n) => n === 0);
+  await new Chat(page, chatKinds[0]).dismissErrors();
 }
 
 /** What a person reads on the page, in one line: why a step did not show what the model says. */
@@ -112,6 +113,9 @@ try {
     async observe(instance) {
       if (!scenario) throw new Error('no reset yet');
       const seen = await scenario.observe(instance);
+      // No model has a step after which the app may report an error: one that shows makes the step untrue.
+      const errors = stack ? await new Chat(stack.page, kind).errors() : [];
+      if (errors.length > 0) return { ...seen, state: `${seen.state}, and an error: ${errors.join(' | ')}` };
       lastSeen.set(instance, seen.state);
       return seen;
     },
