@@ -377,15 +377,17 @@ export function recheckAcp(overlays: Iterable<DesktopOverlayState>, sessionId: s
 }
 
 /**
- * A process has its session again after its link was lost. What its /acp agents did meanwhile reached no window, and nothing
- * they do now does before a chat attaches again, over that session: the old one may be gone.
+ * A process has its session again after its link was lost. What its agents did meanwhile reached no window, and nothing
+ * they do now does before a chat attaches again, over that session: the old one may be gone. A /claude CLI that outlived
+ * a crashed server is among them: the server that took it over at its start tells no window.
  */
 export function recheckOwned(overlays: Iterable<DesktopOverlayState>, processId: string, sessionManagerId: string) {
   for (const overlay of overlays) {
     for (const { kind, ownerProcessId, session } of overlay.allChats()) {
-      if (kind !== 'acp' || ownerProcessId !== processId || !session.isConnected) continue;
-      session.moveTo(sessionManagerId);
-      session.requestRecheck();
+      if (ownerProcessId !== processId || !session.isConnected) continue;
+      if (kind === 'acp') session.moveTo(sessionManagerId);
+      // A /claude chat moves by itself, to the session its request names.
+      if (kind === 'acp' || kind === 'claude') session.requestRecheck(kind === 'claude' ? sessionManagerId : undefined);
     }
   }
 }
@@ -501,7 +503,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    * A host's daemon was replaced while this page stayed up (a crash, a restart, a live upgrade). Its agents went with it
    * (an upgrade hands over terminals, never an ACP agent), and an open chat has no other way to hear of it: it kept
    * showing "Ready" over nothing. Each chat on that host asks the new daemon; one whose agent is there after all only
-   * re-attaches. /claude chats are processes and get their verdict from the process store's reconcile.
+   * re-attaches. A /claude chat whose CLI went gets its verdict from the process store's reconcile; one whose CLI runs on
+   * attaches again with its owner (recheckOwned).
    */
   $effect(() => {
     const unsubs = ['connection:daemonRestarted', 'connection:daemonUpgraded'].map((event) =>
