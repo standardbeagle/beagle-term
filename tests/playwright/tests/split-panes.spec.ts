@@ -125,6 +125,25 @@ test('a shell shown alone has a header, and its Split right opens a terminal bes
   await expect(page.getByTestId('pane-split')).toHaveClass(/focused/);
 });
 
+test('the arrow beside the splits offers what to start, and the header buttons stay drawn under the open menu', async ({ localPage: page }) => {
+  const header = page.locator('.desktop-content:not(.hidden) [data-testid="lone-pane-title"]');
+  await expect(header).toBeVisible({ timeout: 10_000 });
+  await header.hover();
+  await header.getByTestId('pane-title-start-menu').click();
+  const below = page.getByTestId('pane-start-terminal-down');
+  await expect(page.getByTestId('pane-start-items').getByRole('menuitem')).toHaveCount(6);
+  // The pointer and the focus are both in the menu now, away from the header that reveals the buttons.
+  await below.hover();
+  await expect(header.locator('.pane-split-buttons')).toHaveCSS('opacity', '1');
+  // Its wrapper in the title row is revealed the same way, and hides them just as well.
+  await expect(header.locator('.hover-row')).toHaveCSS('opacity', '1');
+
+  await below.click();
+  await expect(page.getByTestId('split-panes')).toHaveAttribute('data-pane-count', '2', { timeout: 30_000 });
+  await expect(page.getByTestId('pane-start-items')).toHaveCount(0);
+  await expect(page.getByTestId('pane-split')).toHaveClass(/focused/);
+});
+
 test('a pane header splits THAT pane: Split down opens a new terminal below it, focused', async ({ localPage: page }) => {
   await runCommand(page, 'echo LEFT_MARK');
   await addTerminalBeside(page);

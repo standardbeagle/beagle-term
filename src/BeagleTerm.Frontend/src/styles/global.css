@@ -327,6 +327,8 @@ body {
 .pane-reveal-host:focus-within .pane-reveal {
   opacity: 1;
 }
+/* Their open menu is on the body and has the focus: they stay drawn under it. */
+.pane-reveal-host .pane-reveal:has([aria-expanded='true']) { opacity: 1; }
 @media (hover: none) {
   .pane-reveal-host .pane-reveal { opacity: 1; }
 }

@@ -205,6 +205,9 @@ trail:
 - The CLI has no `✕`, no Dock button and no grip, and no `Move to`: its `⋯` offers **Close desktop** (detach, as the
   tab's close) and **Shut down desktop…** (the existing confirmed shutdown). It can still be split beside, zoomed and
   resized.
+- The arrow beside **Split right** and **Split down** in any pane's header chooses what starts in the new pane: a terminal,
+  Claude or Codex, to the right or below, on the pane's machine and in its folder. Claude and Codex start as their
+  command-line programs in a terminal. A plain click on a split button opens a terminal.
 - **New process** (`Shift+Alt+N`, or **New terminal** in the leader menu) opens a terminal pane to the right of
   the CLI running `pwsh` on the CLI's target machine, in the folder the CLI's shell there is in — never a second
   console. If there is no CLI yet, it opens the Connection picker.
