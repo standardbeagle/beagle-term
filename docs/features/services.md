@@ -60,6 +60,8 @@ service "lane-review" {
 }
 ```
 
+A `command` is a program on the host's PATH, a full path, one under `~`, or a path in the service's folder (`./feed.sh`).
+
 A host has at most 64 services. A name is 1 to 40 letters, digits, `.`, `_` or `-`.
 
 ## The restart rule

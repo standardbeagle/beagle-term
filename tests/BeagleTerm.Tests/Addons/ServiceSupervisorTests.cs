@@ -65,6 +65,18 @@ public sealed class ServiceSupervisorTests : IDisposable
         Assert.Equal(0, Raised);
     }
 
+    [Fact]
+    public async Task A_command_in_the_services_own_folder_is_found_there()
+    {
+        var folder = Path.GetFullPath("/srv/app");
+        var program = Path.Combine(folder, "feed.sh");
+        _host.Installed.Add(program);
+        using var s = NewServer();
+        await s.AddAsync(new AddonEntry("feed", "./feed.sh", [], Cwd: folder), replace: false);
+        Assert.Equal(AddonStates.Running, (await ViewAsync(s)).State);
+        Assert.EndsWith(program, Assert.Single(_host.Spawns).Command);
+    }
+
     /// <summary>A pass that has seen the end of every process asked to leave.</summary>
     private static async Task PassAsync(AddonSupervisor s, Func<bool> until)
     {

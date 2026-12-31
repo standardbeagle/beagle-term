@@ -87,6 +87,19 @@ internal static class AddonRules
         : path;
 
     /// <summary>
+    /// A command as its entry means it: a relative path (<c>./feed.sh</c>) is one in the folder the entry runs in, as in a
+    /// shell line typed there. A bare name stays one for PATH, and without a folder <see cref="Resolve"/> looks at home.
+    /// </summary>
+    public static string InFolder(string command, string? cwd, string home, bool windows)
+    {
+        command = ExpandHome(command, home);
+        var isPath = command.Contains('/') || (windows && command.Contains('\\'));
+        if (!isPath || cwd is null || Path.IsPathFullyQualified(command)) return command;
+        var folder = ExpandHome(cwd, home);
+        return Path.IsPathFullyQualified(folder) ? Path.GetFullPath(command, folder) : command;
+    }
+
+    /// <summary>
     /// The program a command names, as this host would run it, always as a full path: a path (anything with a directory
     /// separator) if that file exists — relative to <paramref name="home"/>, where an add-on is started, never to whatever
     /// directory the daemon runs in — else the first match on <paramref name="pathVariable"/> (with
