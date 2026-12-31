@@ -14,7 +14,7 @@
   import { inputMode } from '$lib/stores/input-mode.svelte';
   import { VIRTUAL_MIN_ROWS, covers, keepInPlace, scrollParentOf, windowAround, windowFor, type RowWindow } from './file-listing/row-window';
   import {
-    EMPTY_VIEW, MAX_GROUPED_ROWS, applyView, cellText as gridCellText, cellTitle, formatCellValue, groupRows, isDefaultView,
+    EMPTY_VIEW, MAX_GROUPED_ROWS, applyView, cellText as gridCellText, cellTitle, detailValue, groupRows, isDefaultView, tableColumns,
     nextSort, type GridView
   } from './object-grid/grid-view';
   import { editableCells, planEdit, prefillInput, runOnProducer, selectRows, type EditableCell } from './object-grid/grid-client';
@@ -100,7 +100,7 @@
   /** A directory listing — every row a file-system entry — renders as a FileListing. */
   const isFileListing = $derived(objects.length > 0 && objects.every((o) => isFileKind(o.kind)));
 
-  const columns = $derived(objects[0]?.columns ?? []);
+  const columns = $derived(tableColumns(objects));
   const hasColumns = $derived(columns.length > 0);
 
   // --- Two-way grid: filter / sort / group inline; selection as $sel; cell edits through Set-* --------------
@@ -400,10 +400,6 @@
    */
   function cellValue(obj: ObjectData, col: ColumnDef): string {
     return gridCellText(obj, col);
-  }
-
-  function formatValue(value: unknown): string {
-    return formatCellValue(value);
   }
 
   function getKindIcon(kind: string, obj?: ObjectData): string {
@@ -831,7 +827,7 @@
         {#each Object.entries(obj.properties ?? {}) as [key, value]}
           <div class="property-row">
             <span class="property-key">{key}</span>
-            <span class="property-value">{formatValue(value)}</span>
+            <span class="property-value">{detailValue(value)}</span>
           </div>
         {/each}
       </div>
@@ -910,7 +906,7 @@
         {#each Object.entries(obj.properties ?? {}) as [key, value]}
           <div class="property-row">
             <span class="property-key">{key}</span>
-            <span class="property-value">{formatValue(value)}</span>
+            <span class="property-value">{detailValue(value)}</span>
           </div>
         {/each}
       </div>
