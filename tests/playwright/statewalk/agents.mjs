@@ -43,9 +43,12 @@ export async function startAgents(dir) {
   };
 }
 
+/** @typedef {Awaited<ReturnType<typeof startAgents>>} Agents */
+
 export class Agent {
   /** What the app told it, in order: `{ heard: 'prompt', text }` and so on. @type {{ heard: string, [key: string]: any }[]} */
   heard = [];
+  began = performance.now();
   #made = 0;
 
   /** @param {import('node:net').Socket} socket @param {() => void} onEnd */
@@ -69,6 +72,11 @@ export class Agent {
 
   /** The prompts it was given. */
   get prompts() { return this.heard.filter((h) => h.heard === 'prompt').map((h) => h.text); }
+
+  /** Until the app has told it this often. @param {string} what @param {number} times */
+  hears(what, times) {
+    return waitUntil(`the agent to hear ${what}`, () => this.heard.filter((h) => h.heard === what).length, (n) => n >= times);
+  }
 
   /** Makes a move and returns once the agent has made it. @param {string} what @param {object} [more] */
   async do(what, more = {}) {

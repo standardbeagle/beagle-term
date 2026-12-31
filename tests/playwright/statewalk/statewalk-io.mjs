@@ -29,8 +29,8 @@ export async function waitUntil(what, read, holds, limitMs = 10_000) {
 /**
  * Answers statewalk until it says bye or hangs up. An exception is answered as a fault, which is never a verdict on the product.
  * @param {{ name: string, adapters: string[], hello: (request: Request) => void, reset: (request: Request) => Promise<void>,
- *   perform: (request: Request) => Promise<boolean>, observe: (instance: string) => Promise<Seen> }} driver
- *   `perform` answers false when it knows no such action
+ *   perform: (request: Request) => Promise<'done' | 'refused' | 'unsupported'>, observe: (instance: string) => Promise<Seen> }} driver
+ *   `perform` answers unsupported when it knows no such action
  */
 export async function serve({ name, adapters, hello, reset, perform, observe }) {
   /** @param {Request} request */
@@ -44,7 +44,7 @@ export async function serve({ name, adapters, hello, reset, perform, observe }) 
         await reset(request);
         return { result: 'ok' };
       case 'perform':
-        return await perform(request) ? { result: 'done' } : { result: 'unsupported', message: `no action '${request.action}'` };
+        return { result: await perform(request), message: request.action };
       case 'observe':
         return { result: 'ok', ...await observe(request.instance) };
       case 'bye':

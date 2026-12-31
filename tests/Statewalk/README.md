@@ -107,6 +107,11 @@ read only what is on the page; what a chat's panel offers and shows is in `chats
 scenario over a socket (`agents.mjs`): it makes a move when the model does, and says what it was told, so an answer is held to what
 reached the agent and not to what the page says it sent.
 
+A scenario's `start` gets the chat, the agents and `elsewhere` (a second window on the same app), and opens what its fixture says. The moves
+an agent can make stand beside each other in `mock-claude.js` and `mock-acp.js`: say, use a tool, ask, finish,
+fail, exit; `/claude`'s can take a question back. A Stop ends the turn; `/acp`'s goes on if the scenario said `holdCancel` before. After each step the page has five seconds to show the new state, and
+to show again what the step left as it was. With `BEAGLE_STATEWALK_FRAMES=1` the driver prints what the page and the backend say to each other.
+
 One page and one session server serve all scenarios of a model. Before each one the driver ends the last chat and proves that no
 panel and no agent is left. It prints its scenarios per second at the end.
 
