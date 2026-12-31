@@ -141,6 +141,8 @@ export function slotCancelledNote(why: string | undefined, program: string): str
  * never reappeared. In-place `set`/`delete` on a $state Map would have the same problem.
  */
 let pendingAgentRestores = $state<Map<string, PendingAgentRestore[]>>(new Map());
+/** See DesktopContext.noteAgentEnded. Taken by the OverlayManager, like the restores. */
+let endedAgents = $state<string[]>([]);
 
 /**
  * Editor/viewer overlays recorded against a desktop, waiting for its overlay state to reopen
@@ -869,6 +871,7 @@ function createDesktopStore() {
       const existing = pendingAgentRestores.get(desktopId) ?? [];
       pendingAgentRestores = new Map(pendingAgentRestores).set(desktopId, [...existing, restore]);
     },
+    noteAgentEnded: (sessionId) => { endedAgents = [...endedAgents, sessionId]; },
     takePendingAgentRestores: (desktopId) => {
       // The `get` is what subscribes the OverlayManager's effect to this map, so a restore that
       // arrives later still wakes it. The write clears the entry, so each chat reopens once.
@@ -2327,6 +2330,7 @@ function createDesktopStore() {
     // — while its sweep reads "in neither list" as "shut down and kill the agents".
     detachedDesktops = [];
     pendingAgentRestores = new Map();
+    endedAgents = [];
     pendingOverlayRestores = new Map();
     browserPanelStore.reset();
     restore.reset();
@@ -2763,6 +2767,11 @@ function createDesktopStore() {
     },
     forgetAgentSession,
     takePendingAgentRestores: ctx.takePendingAgentRestores,
+    takeEndedAgents: (): string[] => {
+      const ended = endedAgents;
+      if (ended.length > 0) endedAgents = [];
+      return ended;
+    },
     takePendingOverlayRestores: (desktopId: string): PendingOverlayRestore[] => {
       // The `get` subscribes the OverlayManager's effect; the write clears the entry so each
       // overlay reopens once. Same contract as takePendingAgentRestores.

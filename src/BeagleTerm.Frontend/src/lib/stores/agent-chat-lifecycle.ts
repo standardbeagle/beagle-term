@@ -705,6 +705,12 @@ export function createAgentChatLifecycle(
     get starting() { return slot.pendingStart !== null; },
     get replaying() { return replaying; },
     endReplay() { replaying = false; },
+    /** The record of the session this chat is bound to is replayed though this chat did not ask. False when it is bound to another. */
+    followReplay(sessionId: string): boolean {
+      if (sessionId !== boundSessionId) return false;
+      replaying = true;
+      return true;
+    },
     /** The session is PROVEN gone (exit, not-found) and its record forgotten. */
     markGone() { gone = true; },
     get gone() { return gone; },
