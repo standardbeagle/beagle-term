@@ -2,7 +2,7 @@
 // in a terminal, then the question before one is kept. The take stops if a menu lacks the entry, the
 // count is not what grep says, or the kept one is not on the list.
 import {installCursor, openApp, clickOn, moveIn, openMoreMenu, runCommand, spotlight, say, sel, typeSlow} from '../../lib/beagle.mjs';
-import {closeUp, line, shell, shown, waitShown} from '../../lib/beats.mjs';
+import {closeUp, line, lived, shell, shown, waitShown} from '../../lib/beats.mjs';
 import {stackSh} from '../../lib/stack.mjs';
 
 const COUNT = `sh -c 'n=$(grep -rI TODO . | wc -l); bctl action result --toast "$n TODO lines in \${BEAGLE_ACTION_PATH##*/}"'`;
@@ -29,11 +29,9 @@ export default async (d) => {
     await d.sleep(400);
   };
 
-  const screen = await page.locator(sel.activePty).last().boundingBox();
+  const at = await lived(page);
   d.mark('go');
-  const typed = {boundingBox: async () => ({x: screen.x, y: screen.y, width: screen.width * 0.9, height: 40})};
-  await spotlight(page, typed, {ms: 4200, pad: 2});
-  const out = await moveIn(page, {x: screen.x, y: screen.y}, {ms: 4800, scale: 1.7, ease: 'linear'});
+  const out = await moveIn(page, at, {ms: 2600, scale: 1.7});
   const n1 = say(d, 'n1', {wait: false});
   await line(page, 'grep -rI TODO src | wc -l');
   await waitShown(page, /\n3\s*\n/);

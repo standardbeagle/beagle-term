@@ -2,7 +2,7 @@
 // printed by a command BeagleTerm runs on a timer. The take stops if an item is missing, is not
 // replaced in place, does not bring its terminal back, or if the timed number never changes.
 import {installCursor, openApp, newDesktop, selectDesktop, clickOn, moveIn, spotlight, say, sel} from '../../lib/beagle.mjs';
-import {closeSettings, fill, line, see, settings, shell, waitShown} from '../../lib/beats.mjs';
+import {closeSettings, fill, line, lived, see, settings, shell, waitShown} from '../../lib/beats.mjs';
 import {stackSh} from '../../lib/stack.mjs';
 
 const OTHER = 0, TESTS = 1;
@@ -32,6 +32,7 @@ export default async (d) => {
   const item = (text) => page.locator('button.status-item').filter({hasText: text});
   const gone = async (text) => { if (await item(text).count()) throw new Error(`"${text}" is still on the bar`); };
 
+  await lived(page);
   const view = page.viewportSize();
   d.mark('go');
   const empty = {boundingBox: async () => ({x: view.width / 2, y: view.height - 24, width: view.width / 2 - 100, height: 18})};
@@ -41,6 +42,7 @@ export default async (d) => {
   await out();
 
   const n2 = say(d, 'n2', {wait: false});
+  await line(page, 'clear', {delay: 0});
   await line(page, './test.sh --watch');
   await item('142 passed').waitFor({timeout: 15_000});
   d.mark('passed');
@@ -77,7 +79,7 @@ export default async (d) => {
   const form = page.locator('[data-sk-editor]');
   await fill(page, form.getByLabel('Label', {exact: false}).first(), 'Load');
   const command = form.getByPlaceholder('df -h / | tail -1');
-  await fill(page, command, LOAD, {delay: 12});
+  await fill(page, command, LOAD, {delay: 0});
   await form.getByLabel('Every (seconds)', {exact: false}).first().fill('5');
   await spotlight(page, command, {ms: 1800});
   d.mark('form');

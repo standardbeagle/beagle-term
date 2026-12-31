@@ -1,8 +1,8 @@
 // An API key leaves the shell history and goes to the one command that needs it. The key is invented
 // and forecast.mjs is a stand-in that checks it was given that key. The take stops if the script
 // runs without the key, does not get it through bctl, or if the key turns up in the new history line.
-import {installCursor, openApp, clickOn, moveIn, spotlight, say, sel} from '../../lib/beagle.mjs';
-import {closeSettings, closeUp, fill, line, see, settings, shell, shown, waitShown} from '../../lib/beats.mjs';
+import {installCursor, openApp, clickOn, moveIn, spotlight, say} from '../../lib/beagle.mjs';
+import {closeSettings, closeUp, fill, line, lived, see, settings, shell, shown, waitShown} from '../../lib/beats.mjs';
 import {KEY, NAME, writeForecast} from '../../lib/forecast.mjs';
 import {stackSh} from '../../lib/stack.mjs';
 
@@ -16,9 +16,9 @@ export default async (d) => {
   // The demo shell loads no history itself; the searches are left out of it, so a search finds only what it is for.
   await line(page, "HISTIGNORE='history*'; history -c; history -r ~/.bash_history; clear", {delay: 0});
 
-  const screen = await page.locator(sel.activePty).last().boundingBox();
+  const at = await lived(page);
   d.mark('go');
-  const out = await moveIn(page, {x: screen.x, y: screen.y}, {ms: 2600});
+  const out = await moveIn(page, at, {ms: 2600});
   const n1 = say(d, 'n1', {wait: false});
   await line(page, 'history | grep KEY');
   await waitShown(page, new RegExp(`export ${NAME}=${KEY}`));

@@ -1,5 +1,6 @@
 // Beats the shorter films share: a real shell in a tab, typing in it, and a page of the settings.
 import {appMenu, clickOn, focusPty, moveIn, runCommand, sel, spotlight, typeSlow, waitForPty} from './beagle.mjs';
+import {stackSh} from './stack.mjs';
 
 /** A bash of the user's own in this tab, in the demo project. */
 export async function shell(page, {dir = '~/beagle-demo'} = {}) {
@@ -90,4 +91,16 @@ export async function closeUpRow(page, index, {scale = 2, ms = 900, ring = 3000}
   const box = await row.boundingBox();
   await spotlight(page, row, {ms: ring});
   return moveIn(page, {x: 0, y: box.y + box.height / 2}, {scale, ms});
+}
+
+/**
+ * Fills the terminal with an earlier build's lines, and resolves to the point at the bottom left to open on:
+ * moving in on an empty dark terminal is no movement to the pacing check, nor to a viewer.
+ */
+export async function lived(page) {
+  await stackSh(`for i in $(seq 26); do printf "[%2d/26] compiled  src/parts/part%02d.ts  ->  dist/parts/part%02d.js   %3d ms   %2d.4 kB\\n" $i $i $i $((i * 37 % 90 + 11)) $((i * 7 % 19 + 1)); done > ~/last-build.log; echo "build done" >> ~/last-build.log`);
+  await line(page, 'clear; cat ~/last-build.log', {delay: 0});
+  await waitShown(page, /build done/);
+  const box = await page.locator(sel.activePty).last().boundingBox();
+  return {x: box.x, y: box.y + box.height};
 }
