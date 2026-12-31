@@ -102,14 +102,46 @@ export async function startStack(work) {
       env.frontendEnvironment(stack), frontend);
     [browser] = await Promise.all([chromium.launch(), answers('backend', `http://127.0.0.1:${backendPort}/health`, backend),
       answers('vite', `http://127.0.0.1:${frontendPort}/`, vite)]);
-    const page = await browser.newPage({ baseURL: `http://127.0.0.1:${frontendPort}` });
+    const context = await browser.newContext({ baseURL: `http://127.0.0.1:${frontendPort}` });
+    const page = await context.newPage();
+    const { installBackendSocketSeam } = await import('../fixtures/layout-signals.ts');
+    await installBackendSocketSeam(page);
+    if (process.env.BEAGLE_STATEWALK_FRAMES) logFrames(page);
     page.on('pageerror', (e) => console.error(`[page] ${e.message}`));
     page.setDefaultTimeout(10_000);
-    return { page, agents, root, stop };
+    /** A second window of the same user on the same app: a page of its own, until the scenario ends. @type {import('@playwright/test').Page | undefined} */
+    let second;
+    const elsewhere = async () => {
+      if (second) return second;
+      const { waitForLayoutPersisted } = await import('../fixtures/layout-signals.ts');
+      await waitForLayoutPersisted(page);
+      second = await context.newPage();
+      second.setDefaultTimeout(10_000);
+      await second.goto('/');
+      return second;
+    };
+    const closeElsewhere = async () => {
+      await second?.close();
+      second = undefined;
+    };
+    return { page, agents, root, stop, elsewhere, closeElsewhere };
   } catch (e) {
     await stop();
     throw e;
   }
+}
+
+/** What page and backend say to each other about chats, for a scenario that fails and doesn't say why. @param {import('@playwright/test').Page} page */
+function logFrames(page) {
+  page.on('websocket', (socket) => {
+    const log = (/** @type {string} */ way) => (/** @type {{ payload: string | Buffer }} */ { payload }) => {
+      const text = String(payload);
+      if (/"type":"(acp|process|sm|connection|desktop):/.test(text)) console.error(`FRAME ${Math.round(performance.now())} ${way} ${text.slice(0, 400)}`);
+    };
+    socket.on('framesent', log('>'));
+    socket.on('framereceived', log('<'));
+    socket.on('close', () => console.error('FRAME closed'));
+  });
 }
 
 /** @param {import('node:child_process').ChildProcess} child */
