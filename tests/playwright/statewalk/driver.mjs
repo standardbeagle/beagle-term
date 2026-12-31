@@ -5,7 +5,7 @@
  * agent is a stand-in whose every move the scenario makes (agents.mjs). A step waits for what the model says it changes and
  * then answers with what the page shows, right or wrong; it never sleeps.
  *
- *   testwalk --tier models-browser        (testwalk.kdl names it)
+ *   testwalk --tier models-browser        (testwalk.kdl runs it: node driver.mjs <the folder build.mjs built into>)
  */
 import { readdirSync } from 'node:fs';
 import { serve, waitUntil } from './statewalk-io.mjs';
@@ -17,6 +17,9 @@ for (const level of /** @type {const} */ (['log', 'info', 'debug', 'warn'])) con
 
 // One file per model, found by the fixture it names: two branches that each add a model edit no list.
 const files = readdirSync(new URL('./scenarios/', import.meta.url)).filter((file) => file.endsWith('.mjs'));
+const [work] = process.argv.slice(2);
+if (!work) throw new Error('usage: node driver.mjs <the folder build.mjs built into>');
+
 const scenarios = Object.fromEntries((await Promise.all(files.map((file) => import(`./scenarios/${file}`)))).map((s) => [s.fixture, s]));
 /** How long the page may take to show what a step changes. The model is right at once; a product that is wrong costs this once. */
 const SHOWN_WITHIN_MS = 5_000;
@@ -34,7 +37,7 @@ let began = 0;
 
 async function open() {
   const started = performance.now();
-  const opened = await startStack();
+  const opened = await startStack(work);
   stack = opened;
   await opened.page.goto('/?auto-session', { timeout: 120_000 });
   await opened.page.locator('.desktop-content:not(.hidden) .command-input textarea[placeholder*="Enter command"]').waitFor({ timeout: 60_000 });

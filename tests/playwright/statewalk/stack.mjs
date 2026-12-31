@@ -1,12 +1,11 @@
 import { spawn } from 'node:child_process';
 import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { startAgents } from './agents.mjs';
-import { buildRoot } from './build-root.mjs';
 import { stackEnv } from '../fixtures/stack-env.mjs';
 import { waitUntil } from './statewalk-io.mjs';
 
@@ -27,9 +26,11 @@ const freePort = () => new Promise((resolve, reject) => {
  * One whole app of this driver's own, for all its scenarios: backend, session server, Vite, a browser with one page, and
  * the agents it leads. An instance, ports and folders nobody else has, so several drivers run side by side
  * and none meets a developer's app. Everything goes when the driver ends.
+ *
+ * @param {string} work the run's folder, where build.mjs put the backend
  */
-export async function startStack() {
-  const root = mkdtempSync(join(tmpdir(), 'bt-statewalk-'));
+export async function startStack(work) {
+  const root = mkdtempSync(join(resolve(work), 'stack-'));
   const [backendPort, frontendPort] = [await freePort(), await freePort()];
   // `e2e-w<number>` is a test instance (BeagleTermPaths.IsTestInstance): on any other name closing all sessions leaves work running.
   const instance = `e2e-w${process.pid}`;
@@ -57,7 +58,7 @@ export async function startStack() {
     BEAGLE_VITE_CACHE_DIR: join(root, 'vite'),
     BEAGLE_CLAUDE_PATH: agents.program('claude'),
     BEAGLE_ACP_COMMAND: agents.program('acp'),
-    BEAGLE_PLAYWRIGHT_BUILD_ROOT: buildRoot,
+    BEAGLE_PLAYWRIGHT_BUILD_ROOT: join(resolve(work), 'build'),
     BEAGLE_E2E_BACKEND_BUILT: 'true',
   });
   const env = stackEnv(playwrightDir);
