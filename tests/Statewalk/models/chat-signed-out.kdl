@@ -1,0 +1,176 @@
+// A message to Claude that was refused because Claude is signed out. It is at the front of the chat's queue again, and the queue waits for
+// a sign-in on the chat's host, in the account folder the chat runs on. Any account will do. The message is then sent once by itself, and
+// nothing else that the user had stopped before.
+//
+// The sign-in is Claude Code's own; the host starts it, and reads afterwards who the folder is signed in as. The user can also sign in
+// somewhere else, in a terminal say, which the host is not told of: then Continue sends the message.
+//
+// Left out: a message that is refused again, which is this from the start; and the page in the browser, whose window may be gone when the
+// sign-in ends (claude-account-switch).
+// The unprotected variants: in `any-folder` a sign-in for another account folder sends the message; in `every-end` a sign-in that is given up
+// does; `each-window` sends it for each sign-in that ends well; `forgets-the-stop` starts a queue that the user had stopped;
+// `not-told` leaves the message where it is after a sign-in; `forgets-after-an-upgrade` does when an upgrade held it back at that moment.
+model "chat-signed-out"
+fixture "a-chat-whose-claude-is-signed-out"
+
+actor "server" role="server"
+actor "user" role="user"
+
+machine "Login" {
+    state "SignedOut" initial=#true terminal=#true observe="Signed out, and the button Sign in"
+    state "Open" observe="Claude Code's sign-in waits for the user in the browser"
+    state "SignedIn" terminal=#true observe="the chat's folder is signed in, and the host knows"
+    state "SignedInAgain" terminal=#true observe="another window signed the folder in once more"
+    state "Elsewhere" terminal=#true observe="the folder is signed in, and the host was not told"
+    instance "login"
+
+    action "open" environment=#true description="the user presses Sign in" {
+        move from="SignedOut" to="Open"
+        roles "user"
+        requires "not (upgrade is Planned)" bound=#true
+    }
+    action "give-up" environment=#true description="the user cancels, or nobody finishes the sign-in in time" {
+        move from="Open" to="SignedOut"
+    }
+    action "finish" environment=#true description="the user finishes the sign-in" {
+        move from="Open" to="SignedIn"
+        roles "user"
+        requires "not (upgrade is Planned)" bound=#true
+        effect instance="message" from="Kept" to="Sent"
+    }
+    action "finish-held" environment=#true description="the user finishes the sign-in while an upgrade holds every queue" {
+        move from="Open" to="SignedIn"
+        roles "user"
+        requires "upgrade is Planned" bound=#true
+    }
+    action "finish-again" environment=#true description="a second window's sign-in for the same folder ends well too" {
+        move from="SignedIn" to="SignedInAgain"
+        roles "user"
+        requires "not (upgrade is Planned)" bound=#true
+    }
+    action "elsewhere" environment=#true description="the user signs in in a terminal" {
+        move from="SignedOut" to="Elsewhere"
+        roles "user"
+        requires "not (upgrade is Planned)" bound=#true
+    }
+}
+
+machine "OtherFolder" {
+    state "SignedOut" initial=#true terminal=#true observe="another account folder of the host is signed out"
+    state "SignedIn" terminal=#true observe="it is signed in"
+    instance "other"
+
+    action "sign-in" environment=#true description="the user signs in another account folder" {
+        move from="SignedOut" to="SignedIn"
+        roles "user"
+        requires "not (upgrade is Planned)" bound=#true
+    }
+}
+
+machine "Upgrade" {
+    state "None" initial=#true terminal=#true observe="no upgrade of the server is planned"
+    state "Planned" observe="one is: nothing is sent until it is over"
+    state "CalledOff" terminal=#true observe="it did not come to it"
+    instance "upgrade"
+
+    action "plan" environment=#true description="an upgrade is planned during the sign-in" {
+        move from="None" to="Planned"
+        requires "login is Open and server is First and other is SignedOut" bound=#true
+    }
+    action "call-off" environment=#true description="it is called off, and the chat was signed in meanwhile" {
+        move from="Planned" to="CalledOff"
+        requires "login is SignedIn" bound=#true
+        effect instance="message" from="Kept" to="Sent"
+    }
+    action "call-off-first" environment=#true description="it is called off before the chat is signed in" {
+        move from="Planned" to="CalledOff"
+        requires "login is Open or login is SignedOut" bound=#true
+    }
+}
+
+machine "Server" {
+    state "First" initial=#true terminal=#true observe="the server that was told of the refusal"
+    state "Next" terminal=#true observe="the next one, which read the queue from its file"
+    instance "server"
+
+    action "restart" environment=#true description="the server ends; the next one has the chat and its queue again" {
+        move from="First" to="Next"
+        requires "message is Kept" bound=#true
+        requires "not (login is Open)" bound=#true
+        requires "not (upgrade is Planned)" bound=#true
+    }
+}
+
+machine "Queue" {
+    state "Running" initial=#true terminal=#true observe="nobody had stopped the queue before the refusal"
+    state "Stopped" terminal=#true observe="the user had stopped it"
+    instance "queue"
+
+    action "stopped-before" environment=#true description="the user had stopped the queue, and the message was sent past it" {
+        move from="Running" to="Stopped"
+        roles "user"
+        requires "login is SignedOut and other is SignedOut and server is First and message is Kept and upgrade is None" bound=#true
+    }
+}
+
+machine "Message" {
+    state "Kept" initial=#true terminal=#true observe="the refused message is the first in the queue"
+    state "Sent" terminal=#true observe="Claude has it, once"
+    state "SentTwice" terminal=#true observe="Claude has it twice"
+    instance "message"
+
+    action "continue" environment=#true description="the user, signed in elsewhere, presses Continue" {
+        move from="Kept" to="Sent"
+        roles "user"
+        requires "login is Elsewhere" bound=#true
+        requires "queue is Running" bound=#true
+    }
+}
+
+machine "Later" {
+    state "Waits" initial=#true terminal=#true observe="a message typed after it waits behind it"
+    state "Sent" terminal=#true observe="Claude has that one too"
+    instance "later"
+
+    action "turn-ends" environment=#true description="Claude has answered the first" {
+        move from="Waits" to="Sent"
+        roles "server"
+        requires "message is Sent" bound=#true
+        requires "queue is Running" bound=#true
+    }
+}
+
+invariant "sent-only-when-signed-in" "message is Kept or login is SignedIn or login is SignedInAgain or login is Elsewhere"
+invariant "a-sign-in-sends-it" "(login is SignedIn or login is SignedInAgain) => (not (message is Kept) or upgrade is Planned)"
+invariant "sent-once" "not (message is SentTwice)"
+invariant "a-stopped-queue-stays-stopped" "queue is Stopped => later is Waits"
+
+variant "any-folder" expect="sent-only-when-signed-in" description="whichever folder signs in, the message is sent" {
+    add "OtherFolder.sign-in" {
+        effect instance="message" from="Kept" to="Sent"
+    }
+}
+
+variant "every-end" expect="sent-only-when-signed-in" description="the message is sent however the sign-in ends" {
+    add "Login.give-up" {
+        effect instance="message" from="Kept" to="Sent"
+    }
+}
+
+variant "each-window" expect="sent-once" description="each sign-in that ends well sends the message" {
+    add "Login.finish-again" {
+        effect instance="message" from="Sent" to="SentTwice"
+    }
+}
+
+variant "forgets-the-stop" expect="a-stopped-queue-stays-stopped" description="after a sign-in the queue runs, whatever it did before" {
+    remove "Later.turn-ends" "requires" "queue is Running"
+}
+
+variant "not-told" expect="a-sign-in-sends-it" description="the queue is not told of the sign-in" {
+    remove "Login.finish" "effect" instance="message"
+}
+
+variant "forgets-after-an-upgrade" expect="a-sign-in-sends-it" description="what an upgrade held back at the sign-in is not sent after it" {
+    remove "Upgrade.call-off" "effect" instance="message"
+}

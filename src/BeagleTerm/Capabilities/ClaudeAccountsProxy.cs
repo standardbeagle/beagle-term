@@ -17,6 +17,8 @@ internal sealed class ClaudeAccountsProxy(ISessionBridge bridge)
     public Task<ClaudeUsageResponse> UsageAsync(CancellationToken ct) => AskAsync<ClaudeUsageResponse>(ClaudeAccountMethods.Usage, [], ct);
     public Task<ClaudeLoginResponse> LoginAsync(string dir, string email, CancellationToken ct) =>
         AskAsync<ClaudeLoginResponse>(ClaudeAccountMethods.Login, new() { ["dir"] = dir, ["email"] = email }, ct);
+    public Task<ClaudeLoginResponse> ChatLoginAsync(string processId, CancellationToken ct) =>
+        AskAsync<ClaudeLoginResponse>(ClaudeAccountMethods.Login, new() { ["processId"] = processId }, ct);
     public Task<ClaudeLoginResult> LoginWaitAsync(string loginId, CancellationToken ct) => AskAsync<ClaudeLoginResult>(ClaudeAccountMethods.LoginWait, new() { ["loginId"] = loginId }, ct);
     public Task<JsonElement> LoginCancelAsync(string loginId, CancellationToken ct) => AskAsync<JsonElement>(ClaudeAccountMethods.LoginCancel, new() { ["loginId"] = loginId }, ct);
     public Task<JsonElement> ResumeAsync(IReadOnlyList<string> processIds, CancellationToken ct) => AskAsync<JsonElement>(ClaudeAccountMethods.Resume, new() { ["processIds"] = processIds }, ct);

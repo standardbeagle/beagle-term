@@ -30,7 +30,8 @@ internal interface IClaudeCli
 {
     bool Installed { get; }
     Task<ClaudeWho> WhoAsync(ClaudeFolder folder, CancellationToken ct);
-    IClaudeLoginProcess StartLogin(ClaudeFolder folder, string email);
+    /// <param name="email">The account its page is filled in with; null: none.</param>
+    IClaudeLoginProcess StartLogin(ClaudeFolder folder, string? email);
     /// <summary><c>ai-usage pace --json</c>'s output; null when it is not here or did not answer.</summary>
     Task<string?> UsageAsync(CancellationToken ct);
 }
@@ -90,10 +91,10 @@ internal sealed class ClaudeCli(Func<string, string?>? find = null) : IClaudeCli
 
     public Task<string?> UsageAsync(CancellationToken ct) => new AiUsageCli(_find).PaceAsync(ct);
 
-    public IClaudeLoginProcess StartLogin(ClaudeFolder folder, string email)
+    public IClaudeLoginProcess StartLogin(ClaudeFolder folder, string? email)
     {
         if (_find("claude") is not { } claude) throw new ClaudeLoginRefused("no-claude");
-        var psi = StartInfo(claude, folder, "auth", "login", "--claudeai", "--email", email);
+        var psi = StartInfo(claude, folder, ["auth", "login", "--claudeai", .. email is null ? Array.Empty<string>() : ["--email", email]]);
         var scratch = Directory.CreateTempSubdirectory("beagle-login-").FullName;
         var link = Path.Combine(scratch, "link");
         try

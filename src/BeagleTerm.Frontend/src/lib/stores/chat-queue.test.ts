@@ -93,6 +93,13 @@ describe('parseChatQueue', () => {
     expect(q?.paused).toBeNull();
   });
 
+  it('reads what Claude refused a prompt for, and leaves out what it does not know', () => {
+    expect(parseChatQueue({ items: [], refusal: { why: 'limit', until: 5, goesOn: true } })?.refusal).toEqual({ why: 'limit', until: 5, goesOn: true });
+    expect(parseChatQueue({ items: [], refusal: { why: 'signed-out', until: null } })?.refusal).toEqual({ why: 'signed-out', until: null, goesOn: false });
+    expect(parseChatQueue({ items: [], refusal: { why: 'weather' } })).not.toHaveProperty('refusal');
+    expect(parseChatQueue({ items: [], refusal: null })).not.toHaveProperty('refusal');
+  });
+
   it('reads that the prompts are not on disk, and leaves it out otherwise', () => {
     expect(parseChatQueue({ items: [], notSaved: true })?.notSaved).toBe(true);
     expect(parseChatQueue({ items: [], notSaved: false })).not.toHaveProperty('notSaved');

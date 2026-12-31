@@ -195,9 +195,14 @@ A conversation with an **agent** in its own **pane**, owned by the **session ser
 - Avoid: session (the agent's own conversation id is one), overlay.
 
 **Chat phase**
-What a **chat** can do now, said in its header: starting, ready, working, not ready or ended. The code's type for a Claude chat is
+What a **chat** can do now, said in its header: starting, ready, working, refuses, not ready or ended. The code's type for a Claude chat is
 `ClaudePhase`.
 - Avoid: status (the header's words for it), state (working, stalled or needs you, which every terminal has too).
+
+**Refusal**
+A **message** to Claude that it did not take, because it is signed out or its usage limit is reached. The message is the first in the
+**chat**'s queue again, which waits for a sign-in on the chat's **host** or for the limit's end. In the code `ChatRefusal`.
+- Avoid: failed turn (one that went wrong at its work), error.
 
 **Thread**
 A message of a **chat** that runs as separate work, in a chat and folder of its own.

@@ -25,12 +25,23 @@ public sealed class ClaudeAccountRulesTests
     [InlineData(A, A, false, false, true, ClaudeLoginOutcomes.TimedOut)]
     [InlineData(A, A, false, false, false, ClaudeLoginOutcomes.Failed)]
     [InlineData(null, null, false, true, false, ClaudeLoginOutcomes.Abandoned)]
+    // The folder named B all along, whose sign-in had expired: that alone is no sign-in.
+    [InlineData(B, B, false, true, false, ClaudeLoginOutcomes.Abandoned)]
+    [InlineData(B, B, true, false, false, ClaudeLoginOutcomes.Verified)]
     public void AskedForB_IsDecidedByWhatTheFolderSays(string? before, string? after, bool finished, bool cancelled, bool late, string outcome)
     {
         var result = ClaudeAccountRules.Decide(B, Who(before), Who(after), finished, cancelled, late);
         Assert.Equal(outcome, result.Outcome);
         Assert.Equal(after, result.Email);
     }
+
+    [Theory]
+    [InlineData(null, C, true, false, ClaudeLoginOutcomes.Verified)]
+    [InlineData(A, A, true, false, ClaudeLoginOutcomes.Verified)] // it named the account, whose sign-in had expired
+    [InlineData(A, A, false, true, ClaudeLoginOutcomes.Abandoned)]
+    [InlineData(null, null, true, false, ClaudeLoginOutcomes.Failed)]
+    public void AskedForAnybody_AnyFinishedSignInWillDo(string? before, string? after, bool finished, bool cancelled, string outcome) =>
+        Assert.Equal(outcome, ClaudeAccountRules.Decide(null, Who(before), Who(after), finished, cancelled, false).Outcome);
 
     [Fact]
     public void AFolderThatCannotBeRead_IsNeverReportedAsSwitched() =>

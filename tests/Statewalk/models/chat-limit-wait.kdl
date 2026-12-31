@@ -1,0 +1,124 @@
+// A message to Claude that was refused because the account's usage limit is reached. It is at the front of the chat's queue again, and
+// Claude said when the limit ends. That the message is sent by itself then is the user's choice, made anew for each refusal and taken back at
+// any time. Without it the end of the limit only says so, and the message waits for Continue.
+//
+// The time and the choice are in the queue's file. A server that ends takes neither with it: the next one looks at the time as soon as the
+// chat is back, also when the limit ended while no server ran.
+//
+// Left out: a limit whose end Claude did not say, which can't be waited for; an answer Claude gives in the chat meanwhile, which ends the wait
+// like the time does; and a clock that jumps: the time is looked at each minute, so a computer that slept is one that is late.
+// Choice says what was chosen when the message went; from then on nothing asks for it.
+// The unprotected variants: `always` goes on without being asked; in `not-taken-back` the next server does, for a choice that was taken back;
+// `choice-not-saved` and `time-not-looked-at` are a next server that does not know the choice, or does not look at the time when it starts.
+model "chat-limit-wait"
+fixture "a-chat-whose-limit-is-reached"
+
+actor "server" role="server"
+actor "user" role="user"
+
+machine "Limit" {
+    state "Holds" initial=#true terminal=#true observe="Limit reached until a time, and the choice"
+    state "OverUnseen" observe="the time has come, and no server runs"
+    state "SaysOver" terminal=#true observe="the limit is over, says the queue, and waits for Continue"
+    state "Gone" terminal=#true observe="the chat waits for no limit"
+    instance "limit"
+
+    action "ends" environment=#true description="the time comes, and nobody chose to go on by itself" {
+        move from="Holds" to="SaysOver"
+        roles "server"
+        requires "not (server is Down)" bound=#true
+        requires "choice is None" bound=#true
+    }
+    action "ends-chosen" environment=#true description="the time comes, and the user chose to go on by itself" {
+        move from="Holds" to="Gone"
+        roles "server"
+        requires "not (server is Down)" bound=#true
+        requires "choice is GoesOn" bound=#true
+        effect instance="message" from="Kept" to="Sent"
+    }
+    action "ends-unseen" environment=#true description="the time comes while no server runs" {
+        move from="Holds" to="OverUnseen"
+        requires "server is Down" bound=#true
+    }
+}
+
+machine "Choice" {
+    state "None" initial=#true terminal=#true observe="the button Send it by itself then"
+    state "GoesOn" terminal=#true observe="it is sent by itself, and the button Cancel"
+    instance "choice"
+
+    action "choose" environment=#true description="the user presses Send it by itself then" {
+        move from="None" to="GoesOn"
+        roles "user"
+        requires "limit is Holds and not (server is Down)" bound=#true
+    }
+    action "take-back" environment=#true description="the user presses Cancel" {
+        move from="GoesOn" to="None"
+        roles "user"
+        requires "limit is Holds and not (server is Down)" bound=#true
+    }
+}
+
+machine "Server" {
+    state "First" initial=#true terminal=#true observe="the server that was told of the refusal"
+    state "Down" observe="no server runs; the queue is in its file only"
+    state "Next" terminal=#true observe="the next one, which has the chat and its queue again"
+    instance "server"
+
+    action "end" environment=#true description="the server ends" {
+        move from="First" to="Down"
+        requires "limit is Holds" bound=#true
+    }
+    action "start" environment=#true description="the next one starts, and the limit still holds" {
+        move from="Down" to="Next"
+        requires "limit is Holds" bound=#true
+    }
+    action "start-late" environment=#true description="the next one starts after the limit's end; nobody chose to go on by itself" {
+        move from="Down" to="Next"
+        requires "limit is OverUnseen" bound=#true
+        requires "choice is None" bound=#true
+        effect instance="limit" from="OverUnseen" to="SaysOver"
+    }
+    action "start-late-chosen" environment=#true description="the same, and the user had chosen it" {
+        move from="Down" to="Next"
+        requires "limit is OverUnseen" bound=#true
+        requires "choice is GoesOn" bound=#true
+        effect instance="limit" from="OverUnseen" to="Gone"
+        effect instance="message" from="Kept" to="Sent"
+    }
+}
+
+machine "Message" {
+    state "Kept" initial=#true terminal=#true observe="the refused message is the first in the queue"
+    state "Sent" terminal=#true observe="Claude has it, by itself"
+    state "Continued" terminal=#true observe="Claude has it, because the user pressed Continue"
+    instance "message"
+
+    action "continue" environment=#true description="the user presses Continue after the limit's end" {
+        move from="Kept" to="Continued"
+        roles "user"
+        requires "limit is SaysOver" bound=#true
+        effect instance="limit" from="SaysOver" to="Gone"
+    }
+}
+
+invariant "by-itself-only-when-chosen" "message is Sent => choice is GoesOn"
+invariant "not-before-the-end" "(limit is Holds or limit is OverUnseen) => message is Kept"
+invariant "a-chosen-wait-ends-in-the-message" "limit is SaysOver => choice is None"
+invariant "the-end-is-seen" "server is Next => not (limit is OverUnseen)"
+
+variant "always" expect="by-itself-only-when-chosen" description="the message is sent at the limit's end whatever the user chose" {
+    remove "Limit.ends-chosen" "requires" "choice is GoesOn"
+}
+
+variant "not-taken-back" expect="by-itself-only-when-chosen" description="the next server sends it although the choice was taken back" {
+    remove "Server.start-late-chosen" "requires" "choice is GoesOn"
+}
+
+variant "choice-not-saved" expect="a-chosen-wait-ends-in-the-message" description="the next server does not know the choice" {
+    remove "Server.start-late" "requires" "choice is None"
+}
+
+variant "time-not-looked-at" expect="the-end-is-seen" description="the next server does not look at the time" {
+    remove "Server.start-late" "effect" instance="limit"
+}

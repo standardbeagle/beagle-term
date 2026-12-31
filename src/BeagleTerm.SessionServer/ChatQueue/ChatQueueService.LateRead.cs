@@ -147,6 +147,8 @@ internal sealed partial class ChatQueueService
                     {
                         st.Stopped = items.Any(i => i.State == ChatQueueStates.Uncertain) ? ChatQueuePauses.MaybeSent
                             : paused ?? st.Stopped ?? (inUse ? ChatQueuePauses.ReadLate : null);
+                        st.Refused ??= RefusedOnDisk(st, fileId);
+                        ArmLimitLook(st);
                         st.Paused = st.Stopped ?? ChatQueuePauses.Restored;
                         st.SendWhenSaved = false;
                     }

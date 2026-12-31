@@ -118,6 +118,24 @@ internal sealed partial class ProcessRpcHandler
         && (ClaudeResumeArgv.IsClaude(managed.Model.Command) || ClaudeResumeArgv.IsClaude(managed.Model.Name));
 
     /// <summary>
+    /// The config folder a <c>/claude</c> chat runs on; null for any other process. Where the program's own environment cannot be read, it is
+    /// what the chat was started with. Of that environment only the folder is looked at.
+    /// </summary>
+    internal string? ClaudeChatFolder(string processId)
+    {
+        if (!_processIndex.TryGetValue(processId, out var chat) || !IsClaudeChat(chat)) return null;
+        var environment = chat.IsRunning && chat.Model.Pid is { } pid and > 0 ? ClaudeTerminalToChat.EnvironmentOf(pid) : new Dictionary<string, string>();
+        if (environment.Count == 0 && (chat.LaunchEnv?.GetValueOrDefault(ClaudeConversationAccount.Variable)
+                ?? Environment.GetEnvironmentVariable(ClaudeConversationAccount.Variable)) is { Length: > 0 } given)
+            environment = new Dictionary<string, string> { [ClaudeConversationAccount.Variable] = given };
+        return ClaudeTerminalToChat.ConfigDirOf(environment, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+    }
+
+    /// <summary>Somebody signed in to <paramref name="folder"/>: the chats on it that were refused for want of that go on.</summary>
+    internal void ClaudeSignedIn(string folder) => _claudeQueue.Queue.Post(q => q.OnSignedInAsync(id => ClaudeChatFolder(id) is { } at
+        && Capabilities.ClaudeAccounts.ClaudeHost.Paths.Equals(Capabilities.ClaudeAccounts.ClaudeHost.RealPath(at), folder)));
+
+    /// <summary>
     /// Feeds <paramref name="managed"/>'s facts to the queue: its turn ends and its stream. Before its read loop
     /// starts; <paramref name="midStream"/> for one adopted mid-stream (a live upgrade), whose first bytes may be the
     /// middle of a line.
@@ -132,6 +150,7 @@ internal sealed partial class ProcessRpcHandler
             ForgetThreadRest(id); // of an earlier CLI under this id, whose end nobody saw
         }
         managed.TurnObserved = (_, announcement) => _claudeQueue.OnTurnAnnounced(id, announcement);
+        managed.PromptTaken = (bytes, duringTurn) => _claudeQueue.OnClientPrompt(id, bytes, duringTurn);
         managed.StreamWatcher = new ClaudeStreamWatcher(fact =>
         {
             _claudeQueue.OnOutputFact(id, fact);

@@ -41,13 +41,26 @@ internal sealed class ClaudeAccountsRpcHandler : CapabilityHandler, IDisposable
     /// <summary>Posts (title, body, button) or takes back (null) the host's notice.</summary>
     public Action<(string Title, string Body, string Button)?>? Notice { get; init; }
 
+    /// <summary>The config folder a <c>/claude</c> chat of this daemon runs on; null for any other process.</summary>
+    public Func<string, string?> ChatFolder { get; init; } = _ => null;
+    /// <summary>A sign-in ended with somebody signed in to this folder.</summary>
+    public Action<string>? SignedIn { get; init; }
+
     internal ClaudeLogins Logins { get; }
 
     public ClaudeAccountsRpcHandler(IClaudeCli? cli = null, TimeProvider? time = null)
     {
         _cli = cli ?? new ClaudeCli();
         _time = time ?? TimeProvider.System;
-        Logins = new ClaudeLogins(_cli, _time) { Ended = f => _who.TryRemove(f.Dir, out _) };
+        Logins = new ClaudeLogins(_cli, _time) 
+        {
+            Ended = (f, result) =>
+            {
+                _who.TryRemove(f.Dir, out _);
+                // Somebody is signed in there now, whoever was asked for.
+                if (result.Outcome is ClaudeLoginOutcomes.Verified or ClaudeLoginOutcomes.WrongAccount) SignedIn?.Invoke(f.Dir);
+            },
+        };
         Register(ClaudeAccountMethods.State, RpcWork.Plumbing, HandleState);
         Register(ClaudeAccountMethods.Usage, RpcWork.Plumbing, HandleUsage);
         Register(ClaudeAccountMethods.Login, RpcWork.NewWork, HandleLogin);
@@ -125,13 +138,26 @@ internal sealed class ClaudeAccountsRpcHandler : CapabilityHandler, IDisposable
     private async Task HandleLogin(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (!await LocalWindow(client, request, ct)) return;
+        if (request.GetStringParam("processId") is { } chat)
+        {
+            // The chat's own folder, looked up here: the window names a chat, never a folder.
+            if (ChatFolder(chat) is not { } at) { await Refuse(client, request, "unknown-chat", ct); return; }
+            var real = ClaudeHost.RealPath(at);
+            await LoginIn(ClaudeHost.Folders(Home, [real]).First(f => ClaudeHost.Paths.Equals(f.Dir, real)), null);
+            return;
+        }
         var email = request.GetStringParam("email");
         if (!ClaudeAccountRules.IsEmail(email)) { await Refuse(client, request, "bad-request", ct); return; }
         var dir = request.GetStringParam("dir");
         var folder = (await Task.Run(() => Look(), ct).ConfigureAwait(false)).Folders.FirstOrDefault(f => ClaudeHost.Paths.Equals(f.Dir, dir));
         if (folder is null) { await Refuse(client, request, "unknown-folder", ct); return; }
-        try { await client.ReplyAsync(request, await Logins.StartAsync(folder, email!, ct).ConfigureAwait(false), ct); }
-        catch (ClaudeLoginRefused ex) { await Refuse(client, request, Reasons.ContainsKey(ex.Reason) ? ex.Reason : "failed", ct); }
+        await LoginIn(folder, email);
+
+        async Task LoginIn(ClaudeFolder at, string? who)
+        {
+            try { await client.ReplyAsync(request, await Logins.StartAsync(at, who, ct).ConfigureAwait(false), ct); }
+            catch (ClaudeLoginRefused ex) { await Refuse(client, request, Reasons.ContainsKey(ex.Reason) ? ex.Reason : "failed", ct); }
+        }
     }
 
     private async Task HandleLoginWait(ServerClient client, JsonRpcRequest request, CancellationToken ct)

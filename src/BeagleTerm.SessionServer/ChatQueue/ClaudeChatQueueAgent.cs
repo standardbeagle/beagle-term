@@ -38,6 +38,7 @@ internal interface IClaudeChatProcesses
 /// <item>A turn's end (<see cref="OnTurnAnnounced"/>): the <c>result</c> line's outcome. A turn the daemon or the user
 /// asked to interrupt that ends with a <c>result</c> (whatever the result says — the CLI reports an interrupted turn as
 /// an error) ended <c>cancelled</c>; an exit is still an exit.</item>
+/// <item>A turn Claude refused, signed out or out of its limit (<see cref="ClaudeTurnSoFar"/>): the message is the queue's again.</item>
 /// <item>Stop from a client (<see cref="OnClientInput"/>: a <c>control_request</c> <c>interrupt</c> on stdin): the
 /// queue pauses, as ACP's <c>acp.abort</c> does.</item>
 /// <item>A permission prompt (<c>can_use_tool</c>, which also carries <c>AskUserQuestion</c>) still unanswered after
@@ -76,6 +77,10 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
     /// <summary>What the CLI said last in the turn that is ending: its <c>result</c> line comes just before the end is announced.</summary>
     private readonly ConcurrentDictionary<string, string> _lastMessages = new(StringComparer.Ordinal);
 
+    /// <summary>What the turn of each chat has done so far, and the end of a limit that is used up, as the stream reported it.</summary>
+    private readonly ConcurrentDictionary<string, ClaudeTurnSoFar> _turnSoFar = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _limitUntil = new(StringComparer.Ordinal);
+
     /// <summary>Enough of a last message for the card that shows it; the conversation itself is one press away.</summary>
     private const int MaxLastMessageChars = 2000;
 
@@ -104,6 +109,8 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
 
     public bool IsTurnRunning(string chatId) => _processes.TurnsOf(chatId)?.Running ?? false;
 
+    public bool IsReady(string chatId) => _processes.TurnsOf(chatId) is not null;
+
     public bool HasPendingQuestion(string chatId) => _pending.TryGetValue(chatId, out var p) && !p.IsEmpty;
 
     public void StartTurn(string chatId, string text, Action accepted)
@@ -119,6 +126,7 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
 
     public void Sent(string chatId, string text)
     {
+        _turnSoFar[chatId] = new ClaudeTurnSoFar { Message = text };
         _processes.RecordPrompt(chatId, text);
         Said(chatId, text);
     }
@@ -160,7 +168,16 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
         // A turn that ended took its prompts with it: nothing it asked can still be answered.
         ClearPending(chatId);
         _lastMessages.TryRemove(chatId, out var message);
-        Queue.Post(q => q.OnTurnEndedAsync(chatId, state.CompletedOrdinal, outcome));
+        var turn = _turnSoFar.TryRemove(chatId, out var sofar) ? sofar : null;
+        if (turn?.Next is { } next) _turnSoFar.TryAdd(chatId, next);
+        var refusal = outcome is AgentTurnOutcomes.Cancelled or AgentTurnOutcomes.Exited ? null
+            : turn?.Refusal(_limitUntil.TryGetValue(chatId, out var until) ? until : null, _time.GetUtcNow());
+        if (refusal is not null) Queue.Post(q => q.OnRefusedAsync(chatId, state.CompletedOrdinal, refusal));
+        else
+        {
+            Queue.Post(q => q.OnTurnEndedAsync(chatId, state.CompletedOrdinal, outcome));
+            if (outcome == AgentTurnOutcomes.Done && turn is { Worked: true, Refused: null }) Queue.Post(q => q.OnAnsweredAsync(chatId));
+        }
         Queue.Post(q => q.OnThreadTurnEndedAsync(chatId, state.CompletedOrdinal, outcome, message));
     }
 
@@ -188,7 +205,18 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
             case ClaudeFactKind.PermissionWithdrawn:
                 Settle(chatId, fact.Id!);
                 break;
+            case ClaudeFactKind.Acted:
+                TurnOf(chatId).Works();
+                break;
+            case ClaudeFactKind.Refused:
+                TurnOf(chatId).Refused = (fact.Detail!, fact.Id!);
+                break;
+            case ClaudeFactKind.Limit:
+                if (fact.Id == "rejected" && long.TryParse(fact.Detail, out var end)) _limitUntil[chatId] = DateTimeOffset.FromUnixTimeMilliseconds(end);
+                else if (fact.Id != "rejected") _limitUntil.TryRemove(chatId, out _);
+                break;
             case ClaudeFactKind.Said:
+                if (fact.Detail != ClaudeStreamFacts.FromTheCli) TurnOf(chatId).Works();
                 _recent.AddOrUpdate(chatId, _ => ChatRecent.None.WithAnswer(fact.Id!), (_, r) => r.WithAnswer(fact.Id!));
                 break;
             case ClaudeFactKind.Result:
@@ -198,6 +226,9 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
                 break;
         }
     }
+
+    /// <summary>Made here for a turn whose start this daemon did not see (a live upgrade).</summary>
+    private ClaudeTurnSoFar TurnOf(string chatId) => _turnSoFar.GetOrAdd(chatId, _ => new ClaudeTurnSoFar());
 
     /// <summary>Gives the chat the queue it was started to take, once. <paramref name="resumeTook"/>: did the
     /// conversation it was asked to resume come back.</summary>
@@ -222,9 +253,6 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
                     if (_processes.TurnsOf(chatId) is { Running: true } turns) _interrupted[chatId] = turns.TurnOrdinal;
                     Queue.Post(q => q.OnUserStopAsync(chatId));
                     break;
-                case ClaudeFactKind.Prompt:
-                    Said(chatId, fact.Id!);
-                    break;
                 case ClaudeFactKind.SettingAsked:
                     SettingsOf(chatId)?.Asked(fact.Id!, fact.Detail!);
                     break;
@@ -232,6 +260,22 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
                     Settle(chatId, fact.Id!);
                     break;
             }
+        }
+    }
+
+    /// <summary>
+    /// A client's prompt goes to the CLI: called once the write is let through, so one that is refused leaves no trace here.
+    /// </summary>
+    /// <param name="duringTurn">A turn runs: this one is the next turn's, and what is known of the running one stays.</param>
+    public void OnClientPrompt(string chatId, ReadOnlySpan<byte> bytes, bool duringTurn)
+    {
+        foreach (var fact in ClaudeStreamFacts.ReadInput(bytes))
+        {
+            if (fact.Kind != ClaudeFactKind.Prompt) continue;
+            var turn = new ClaudeTurnSoFar { Message = fact.Detail is null ? fact.Id : null };
+            if (duringTurn) TurnOf(chatId).Then(turn);
+            else _turnSoFar[chatId] = turn;
+            if (fact.Id is { Length: > 0 }) Said(chatId, fact.Id);
         }
     }
 
@@ -259,6 +303,8 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
         _settings.TryRemove(chatId, out _);
         _lastMessages.TryRemove(chatId, out _);
         _recent.TryRemove(chatId, out _);
+        _turnSoFar.TryRemove(chatId, out _);
+        _limitUntil.TryRemove(chatId, out _);
         Queue.Post(q => q.OnAgentExitedAsync(chatId, pauseReason));
     }
 
