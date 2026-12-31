@@ -55,7 +55,7 @@ When you want to set a desktop aside or end its work:
 
 Full-screen programs like `vim`, `htop`, and `less` run in a console block with plain `Enter`. To open `vim notes.md` or `htop` in a **pane** to the right of the console instead, press `Ctrl+Enter`. A pane opened with `Ctrl+Enter` starts in the folder the command bar shows. In the released 1.2.0 beta 3, it starts in your home folder instead, so give a full path there; this is fixed for the next release. You can also press `Shift+Alt+N` for an empty terminal in a new pane, up to 12 panes on a desktop (counting the console).
 
-While a program's pane has focus, there's no command bar because your keys go to that program. Click the console, or press `Ctrl+Shift+Tab`, to get the bar back.
+While a program's pane has focus, there's no command bar because your keys go to that program. To get the bar back, click the console, or press `Alt+←` to move to it.
 
 `git status` normally shows a list of changed files you can click instead of plain text, so pressing `Ctrl+Enter` on it—or on any other command with a BeagleTerm view of its own—runs the plain command in the console instead of opening a pane.
 
@@ -90,7 +90,7 @@ In the menu, press a key to run its command, a letter marked `+` to open a group
 
 The keys stay where they are unless you ask for a change with **Re-optimize my keys** in the menu's system group. Change the leader key in **Settings › Terminal › Leader key**, and put your own bindings in `~/.config/beagleterm/keys.kdl`.
 
-BeagleTerm also has direct shortcuts you press at once, without the leader key. They work when the keyboard isn't in a terminal, except `Ctrl+Shift+D` and `Ctrl+Shift+Tab`, which work there too:
+BeagleTerm also has direct shortcuts you press at once, without the leader key. They work when the keyboard isn't in a terminal, except `Ctrl+Shift+D`, `Ctrl+Shift+Tab`, and `Alt+arrow keys`, which work there too:
 
 | Do this | Keys |
 | --- | --- |
@@ -100,6 +100,7 @@ BeagleTerm also has direct shortcuts you press at once, without the leader key. 
 | Next desktop | `Ctrl+Tab` |
 | Run the line in a pane on the right | `Ctrl+Enter` |
 | New terminal in a pane | `Shift+Alt+N` |
+| Move between panes | `Alt+arrow keys` |
 | Move this terminal to the dock | `Ctrl+Shift+D` |
 | From a terminal back to the command bar | `Ctrl+Shift+Tab` |
 | To the command bar from elsewhere in the window | `Ctrl+/` |
