@@ -1053,7 +1053,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
     // ---- grids: selection ($sel) and cell edits -------------------------------------------------
 
     /// <summary>The session variable a grid selection becomes.</summary>
-    public const string SelectionVariable = "sel";
+    public const string SelectionVariable = PowerShellValue.Selection;
 
     private readonly object _selectionLock = new();
     // A selection waiting for the runspace (null: none waiting).
@@ -1134,10 +1134,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
         var (found, missing) = _host.ResultObjects.Resolve(rowIds);
         var render = WithRunspace(() =>
         {
-            var previous = System.Management.Automation.Runspaces.Runspace.DefaultRunspace;
-            System.Management.Automation.Runspaces.Runspace.DefaultRunspace = _host.GetRunspace();
-            try { return BeagleTerm.PowerShell.Styling.StrataHtmlRenderer.Render(found, columns, sheet, redact); }
-            finally { System.Management.Automation.Runspaces.Runspace.DefaultRunspace = previous; }
+            using var _ = new BeagleTerm.PowerShell.DefaultRunspaceScope(_host.GetRunspace());
+            return BeagleTerm.PowerShell.Styling.StrataHtmlRenderer.Render(found, columns, sheet, redact);
         }, ReadWait);
         return (render, missing);
     }
@@ -1246,14 +1244,9 @@ internal sealed partial class SessionManagerInstance : IDisposable
     public BeagleTerm.PowerShell.Assist.CommandExplanation ExplainLine(string line, CancellationToken cancellationToken)
         => _hosted is { } hosted ? hosted.ExplainLine(line, cancellationToken) : WithRunspace(() =>
         {
-            var previous = System.Management.Automation.Runspaces.Runspace.DefaultRunspace;
-            System.Management.Automation.Runspaces.Runspace.DefaultRunspace = _host.GetRunspace();
-            try
-            {
-                return BeagleTerm.PowerShell.Assist.CommandExplainer.Explain(line,
-                    _helpReader ??= new CommandHelpReader(_host.GetRunspace()), cancellationToken);
-            }
-            finally { System.Management.Automation.Runspaces.Runspace.DefaultRunspace = previous; }
+            using var _ = new BeagleTerm.PowerShell.DefaultRunspaceScope(_host.GetRunspace());
+            return BeagleTerm.PowerShell.Assist.CommandExplainer.Explain(line,
+                _helpReader ??= new CommandHelpReader(_host.GetRunspace()), cancellationToken);
         }, ReadWait, cancellationToken);
 
     // ---- parameter forms ------------------------------------------------------------------------
@@ -1296,10 +1289,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
         if (_hosted is { } hosted) return hosted.ReadCommandFormForLine(line, cancellationToken);
         var parsed = WithRunspace(() =>
         {
-            var previous = System.Management.Automation.Runspaces.Runspace.DefaultRunspace;
-            System.Management.Automation.Runspaces.Runspace.DefaultRunspace = _host.GetRunspace();
-            try { return BeagleTerm.PowerShell.Forms.CommandLineValues.Parse(line); }
-            finally { System.Management.Automation.Runspaces.Runspace.DefaultRunspace = previous; }
+            using var _ = new BeagleTerm.PowerShell.DefaultRunspaceScope(_host.GetRunspace());
+            return BeagleTerm.PowerShell.Forms.CommandLineValues.Parse(line);
         }, ReadWait, cancellationToken);
         if (parsed is null) return (null, new(), false);
         var form = ReadCommandForm(parsed.Command, null, cancellationToken);

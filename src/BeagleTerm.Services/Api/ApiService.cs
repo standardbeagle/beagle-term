@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -59,12 +60,15 @@ public sealed class ApiService : IDisposable
         _insecureHandlerFactory = insecureHandlerFactory;
     }
 
+    // One handler serves every caller, so it keeps no cookies: those a redirect sets live in the
+    // jar of the one SendAsync call that follows it.
     private static HttpClientHandler NewHandler(bool insecure)
     {
         var handler = new HttpClientHandler
         {
             AllowAutoRedirect = false,
-            AutomaticDecompression = System.Net.DecompressionMethods.All,
+            UseCookies = false,
+            AutomaticDecompression = DecompressionMethods.All,
         };
         if (insecure)
             handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
@@ -174,6 +178,7 @@ public sealed class ApiService : IDisposable
         var initialUri = uri;
         var credentialsWithheld = false;
         var client = ClientFor(request);
+        var redirectCookies = new CookieContainer();
 
         // Send and capture timing
         try
@@ -201,7 +206,7 @@ public sealed class ApiService : IDisposable
                 var negotiationOnly = !request.AllowCrossOriginCredentials && !IsSameOrigin(uri, initialUri);
 
                 using var httpRequest = BuildHttpRequest(request, method, uri, hopSession, requestBody, negotiationOnly,
-                    out var requestHeadersWithheld);
+                    redirectCookies.GetCookieHeader(uri), out var requestHeadersWithheld);
                 credentialsWithheld |= requestHeadersWithheld;
 
                 httpResponse = await client.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, ct)
@@ -219,6 +224,7 @@ public sealed class ApiService : IDisposable
                     method = HttpMethod.Get;
                     requestBody = null;
                 }
+                KeepCookies(redirectCookies, uri, httpResponse);
                 httpResponse.Dispose();
                 uri = next;
             }
@@ -380,7 +386,7 @@ public sealed class ApiService : IDisposable
 
     private static HttpRequestMessage BuildHttpRequest(
         ApiRequest request, HttpMethod method, Uri uri, ApiSession? session, string? body,
-        bool negotiationOnly, out bool requestHeadersWithheld)
+        bool negotiationOnly, string redirectCookies, out bool requestHeadersWithheld)
     {
         requestHeadersWithheld = false;
 
@@ -424,6 +430,15 @@ public sealed class ApiService : IDisposable
         if (session?.Auth is not null)
             ApplyAuth(httpRequest, session.Auth);
 
+        // Beside the caller's own cookies (a header's, or an API key's), never instead of them.
+        if (redirectCookies.Length > 0)
+        {
+            var own = httpRequest.Headers.TryGetValues("Cookie", out var values) ? values.Where(v => v.Length > 0) : [];
+            var cookies = string.Join("; ", own.Append(redirectCookies));
+            httpRequest.Headers.Remove("Cookie");
+            httpRequest.Headers.TryAddWithoutValidation("Cookie", cookies);
+        }
+
         // Apply body
         if (body is not null)
         {
@@ -458,6 +473,17 @@ public sealed class ApiService : IDisposable
         if (target.Scheme != Uri.UriSchemeHttp && target.Scheme != Uri.UriSchemeHttps) return null;
         if (current.Scheme == Uri.UriSchemeHttps && target.Scheme == Uri.UriSchemeHttp) return null;
         return target;
+    }
+
+    /// <summary>Takes a redirect's cookies into the request's jar, which decides the hosts and paths they go to.</summary>
+    private static void KeepCookies(CookieContainer jar, Uri uri, HttpResponseMessage response)
+    {
+        if (!response.Headers.TryGetValues("Set-Cookie", out var values)) return;
+        foreach (var value in values)
+        {
+            try { jar.SetCookies(uri, value); }
+            catch (CookieException) { } // malformed or for another domain: ignored, as a browser does
+        }
     }
 
     private static bool IsSameOrigin(Uri a, Uri b) =>

@@ -164,7 +164,7 @@ internal sealed class UiActionRpcHandler : CapabilityHandler
         {
             var md = $"**{UserConsent.Clean(NameOf(owner) ?? "This terminal")}** wants to {(replacing ? "replace" : "install")} the action " +
                      $"**{UserConsent.Clean(spec.Title)}** (`{UserConsent.Clean(spec.Id)}`) in your menus, kept after it ends. Choosing it runs:\n\n" +
-                     UiActionText.CommandBlock(spec.Command) +
+                     UserConsent.CommandBlock(spec.Command) +
                      (UiActionText.IsFolderRelative(spec.Command[0])
                          ? "\n\nThe program is named relative to the folder you choose it on, so it runs that folder's own copy."
                          : "");

@@ -175,9 +175,10 @@ public sealed class ObjectConversionGoldenTests : IClassFixture<ObjectConversion
         "Nested = [pscustomobject]@{ inner = 'deep' }; List = @(1, 'two', 3); Missing = $null; " +
         "Many = 1..12; Span = [timespan]::FromSeconds(90) }";
 
-    // Captured from the pre-change conversion (LegacyObjectConversion), before any change was made.
+    // Captured from the pre-change conversion (LegacyObjectConversion), before any change was made; the columns came
+    // later, with the grid for objects a script made.
     private const string PsCustomObjectGolden =
-        """{"jsonrpc":"2.0","method":"sm.object","params":{"sessionId":"s","executionId":"x","data":{"id":"ID","typeName":"System.Management.Automation.PSCustomObject","displayName":"@{Name=alpha; Count=3; Ratio=0.5; Flag=True; When=2024-01-02T03:04:05.0000000Z; Nested=@{inner=deep}; List=1, two, 3; Missing=; Many=1, 2, 3, 4, 5, 6, 7, 8, 9, 10; Span=00:01:30}","kind":"generic","properties":{"Name":"alpha","Count":3,"Ratio":0.5,"Flag":true,"When":"2024-01-02T03:04:05.0000000Z","Nested":"@{inner=deep}","List":[1,"two",3],"Missing":null,"Many":[1,2,3,4,5,6,7,8,9,10],"Span":"00:01:30"},"isExpandable":false,"columns":[],"columnValues":[],"actions":[]}}}""";
+        """{"jsonrpc":"2.0","method":"sm.object","params":{"sessionId":"s","executionId":"x","data":{"id":"ID","typeName":"System.Management.Automation.PSCustomObject","displayName":"@{Name=alpha; Count=3; Ratio=0.5; Flag=True; When=2024-01-02T03:04:05.0000000Z; Nested=@{inner=deep}; List=1, two, 3; Missing=; Many=1, 2, 3, 4, 5, 6, 7, 8, 9, 10; Span=00:01:30}","kind":"generic","properties":{"Name":"alpha","Count":3,"Ratio":0.5,"Flag":true,"When":"2024-01-02T03:04:05.0000000Z","Nested":"@{inner=deep}","List":[1,"two",3],"Missing":null,"Many":[1,2,3,4,5,6,7,8,9,10],"Span":"00:01:30"},"isExpandable":false,"columns":[{"name":"Name","label":"Name","align":"left"},{"name":"Count","label":"Count","align":"right"},{"name":"Ratio","label":"Ratio","align":"right"},{"name":"Flag","label":"Flag","align":"left"},{"name":"When","label":"When","align":"left"},{"name":"Nested","label":"Nested","align":"left"},{"name":"List","label":"List","align":"left"},{"name":"Missing","label":"Missing","align":"left"},{"name":"Many","label":"Many","align":"left"},{"name":"Span","label":"Span","align":"left"}],"columnValues":["alpha","3","0.5","True","2024-01-02T03:04:05.0000000Z","@{inner=deep}","1, two, 3","","1, 2, 3, 4, 5, 6, 7, 8, 9, 10","00:01:30"],"actions":[]}}}""";
 
     [Fact]
     public void PsCustomObject_WithNoteProperties_MatchesThePreChangeConversion_AndTheGolden()
@@ -187,9 +188,21 @@ public sealed class ObjectConversionGoldenTests : IClassFixture<ObjectConversion
         Assert.Equal(PsCustomObjectGolden, current);
     }
 
+    [Fact]
+    public void ALargeScriptObject_HasBoundedColumnsAndCells_AndKeepsEveryPropertyInFull()
+    {
+        var o = One("$h = [ordered]@{ Text = 'x' * 2000 }; 1..40 | ForEach-Object { $h[\"C$_\"] = $_ }; [pscustomobject]$h");
+        var data = _rs.OnRunspaceThread(() => PowerShellExecutionEngine.ConvertToObjectData(o, []))!;
+        Assert.Equal(16, data.Columns.Count);
+        Assert.Equal(16, data.ColumnValues.Count);
+        Assert.Equal(501, data.ColumnValues[0].Length);
+        Assert.Equal(41, data.Properties.Count);
+        Assert.Equal(2000, ((string)data.Properties["Text"]!).Length);
+    }
+
     /// <summary>The summary-rebuild branch: a nested object PSObject.ToString() renders as `@{outer=}`.</summary>
     private const string NestedOnlyGolden =
-        """{"jsonrpc":"2.0","method":"sm.object","params":{"sessionId":"s","executionId":"x","data":{"id":"ID","typeName":"System.Management.Automation.PSCustomObject","displayName":"@{outer=@{inner=deep-value}; gone=}","kind":"generic","properties":{"outer":"@{inner=deep-value}","gone":null},"isExpandable":false,"columns":[],"columnValues":[],"actions":[]}}}""";
+        """{"jsonrpc":"2.0","method":"sm.object","params":{"sessionId":"s","executionId":"x","data":{"id":"ID","typeName":"System.Management.Automation.PSCustomObject","displayName":"@{outer=@{inner=deep-value}; gone=}","kind":"generic","properties":{"outer":"@{inner=deep-value}","gone":null},"isExpandable":false,"columns":[{"name":"outer","label":"outer","align":"left"},{"name":"gone","label":"gone","align":"left"}],"columnValues":["@{inner=deep-value}",""],"actions":[]}}}""";
 
     [Fact]
     public void PsCustomObject_WithAnEmptyValueSlot_RebuildsTheSummaryAsBefore()
