@@ -1388,6 +1388,49 @@ describe('ClaudeChat turn state', () => {
     expect(said(session)).toEqual(['first', 'second']);
   });
 
+  describe('the number of turns after a reload', () => {
+    const prompt = (text: string) => ({ type: 'user', beagleterm_seed: true, message: { role: 'user', content: text } });
+    const answer = (id: string) => ({ type: 'assistant', message: { id, role: 'assistant', content: [{ type: 'text', text: id }] } });
+    const done = { type: 'result', subtype: 'success', is_error: false };
+
+    async function reloaded(state: ReturnType<typeof turn>, ...record: object[]) {
+      const session = openSession();
+      mountChat(session, { attachProcessId: 'proc-1' });
+      await settle();
+      deliver('process:attached', { processId: 'proc-1', turnState: state });
+      output('proc-1', ...record);
+      await settle();
+      return session;
+    }
+
+    it('is that of the prompts in its record, and the next one counts on', async () => {
+      const session = await reloaded(turn(4, 2, 2), prompt('first'), answer('a1'), done, prompt('second'), answer('a2'), done);
+      expect(session.stats.turns).toBe(2);
+      type('third', session);
+      await settle();
+      expect(session.stats.turns).toBe(3);
+    });
+
+    it('says that the next turn failed, also after one that was stopped in the terminal', async () => {
+      const session = await reloaded(turn(2, 1, 1), prompt('first'),
+        { ...prompt(''), message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+      type('second', session);
+      await settle();
+      output('proc-1', { type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['The disk is full'] });
+      await settle();
+      expect(session.messages.filter((m) => m.role === 'system').map((m) => m.content)).toEqual(['This turn failed: The disk is full']);
+    });
+
+    it('counts a turn that still runs once', async () => {
+      const session = await reloaded(turn(3, 2, 1), prompt('first'), answer('a1'), done, prompt('second'), answer('a2'));
+      expect(session.isProcessing).toBe(true);
+      expect(session.stats.turns).toBe(2);
+      output('proc-1', done);
+      await settle();
+      expect(session.stats.turns).toBe(2);
+    });
+  });
+
   it('marks a prompt as a turn start, and an answer not', async () => {
     const session = await liveChat('proc-1');
     mockSend.mockClear();

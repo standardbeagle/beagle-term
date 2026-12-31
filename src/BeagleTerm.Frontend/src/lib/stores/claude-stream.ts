@@ -173,7 +173,9 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
         // The host keeps each prompt in the chat's record. One that arrives live is on screen already: this window sent it, or the queue said so.
         if (msg.seededText && !parts.link.replaying) { session.messages = withPlace(session.messages, msg.seededText, session.point); break; }
         show(msg);
-        if (msg.interrupted) turnInterrupted = true;
+        if (msg.seededText) session.stats.recordPastTurns(1);
+        // An earlier conversation has no turn ends: a stop in it says nothing of the next one here.
+        if (msg.interrupted && !msg.seeded) turnInterrupted = true;
         parts.prompts.callsEnded(msg.toolResults.map((r) => r.id));
         for (const _ of msg.toolResults) session.stats.recordToolEnd();
         if (msg.toolResults.some((r) => !subagentOf(session.messages, r.id)) && !session.turnAbandoned) showStatus();

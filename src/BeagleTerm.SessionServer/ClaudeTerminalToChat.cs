@@ -167,7 +167,7 @@ internal static class ClaudeTerminalToChat
     /// <summary>
     /// The conversation so far as the chat's stream would have carried it: one stream-json line per message of the
     /// main thread (<c>{"type":"user"|"assistant","message":…,"session_id":…}</c>), so the chat renders it as it renders
-    /// its own replay. Subagent threads, meta entries and the CLI's bookkeeping lines are left out; so is a user entry
+    /// its own replay. Subagent threads, meta entries, the summary a compaction leaves and the CLI's bookkeeping lines are left out; so is a user entry
     /// that is only the CLI's own wrapping (a slash command's output, a task notification).
     /// </summary>
     internal static List<byte[]> SeedFrom(IEnumerable<string> transcriptLines, string sessionId)
@@ -184,6 +184,7 @@ internal static class ClaudeTerminalToChat
             if (type is not ("user" or "assistant")) continue;
             if (entry["isSidechain"] is JsonValue side && side.TryGetValue<bool>(out var s) && s) continue;
             if (entry["isMeta"] is JsonValue meta && meta.TryGetValue<bool>(out var m) && m) continue;
+            if (entry["isCompactSummary"] is JsonValue summary && summary.TryGetValue<bool>(out var c) && c) continue;
             if (entry["message"] is not JsonObject message) continue;
             if (type == "user" && IsCliWrapping(message)) continue;
             var outLine = new JsonObject
@@ -195,6 +196,8 @@ internal static class ClaudeTerminalToChat
                 [SeedMarker] = true,
             };
             if ((string?)entry["uuid"] is { } uuid) outLine["uuid"] = uuid;
+            // When it was written. A chat without it would show every old message at the time it was resumed.
+            if (entry["timestamp"] is JsonValue at && at.TryGetValue<string>(out var written)) outLine["timestamp"] = written;
             seed.Add(Encoding.UTF8.GetBytes(outLine.ToJsonString() + "\n"));
         }
         return seed;

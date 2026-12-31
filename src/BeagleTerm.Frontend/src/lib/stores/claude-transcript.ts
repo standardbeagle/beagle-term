@@ -64,7 +64,10 @@ export function createClaudeTranscript() {
         // What the user wrote, from the chat's record.
         if (msg.seededText) return [...messages, { ...markOf(messages, point, msg.at), role: 'user', content: msg.seededText }];
         const next = msg.toolResults.reduce((all, result) => withResult(all, result, dateOf(msg.at, point)), messages);
-        return msg.interrupted ? interruptTurn(next, dateOf(msg.at, point)) : next;
+        if (!msg.interrupted) return next;
+        // Nothing ends a turn in an earlier conversation: the one that was stopped began at the user's last message.
+        const from = msg.seeded ? Math.max(0, next.findLastIndex((m) => m.role === 'user')) : 0;
+        return [...next.slice(0, from), ...interruptTurn(next.slice(from), dateOf(msg.at, point))];
       }
       case 'result': {
         messageId = block = null;

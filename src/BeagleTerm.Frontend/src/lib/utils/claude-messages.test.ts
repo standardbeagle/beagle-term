@@ -437,6 +437,13 @@ describe('classifyClaudeMessage', () => {
 		})).toEqual({ type: 'user', toolResults: [{ id: 'toolu_9', text: 'ok' }] });
 	});
 
+	it('takes the notice of a stop in a seeded conversation for that, not for the user\'s words', () => {
+		expect(classifyClaudeMessage({
+			type: 'user', beagleterm_seed: true,
+			message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] },
+		})).toEqual({ type: 'user', toolResults: [], interrupted: true, seeded: true });
+	});
+
 	it('classifies a result message with usage and cost', () => {
 		const msg = classifyClaudeMessage({
 			type: 'result',

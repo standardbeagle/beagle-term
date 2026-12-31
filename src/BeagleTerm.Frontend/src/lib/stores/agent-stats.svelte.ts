@@ -146,6 +146,16 @@ export class AgentStats {
     if (!processing) this.toolsRunning = 0;
   }
 
+  /** Turns this chat had before it was opened here, as its record says. The one that still runs is among them. */
+  recordPastTurns(count: number): void {
+    this.turns += count;
+  }
+
+  /** The turn that {@link observe} is about to see run began before this chat was opened here: it is no new one. */
+  turnGoesOn(): void {
+    this.processing = true;
+  }
+
   /** A provider-reported turn duration (real time, even when the turn was replayed in a burst). */
   recordTurnDuration(ms: number | undefined): void {
     if (ms !== undefined && Number.isFinite(ms) && ms > 0) this.reportedWorkingMs += ms;
