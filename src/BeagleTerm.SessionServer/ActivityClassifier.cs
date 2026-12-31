@@ -22,7 +22,7 @@ namespace BeagleTerm.SessionServer;
 /// "y/n") and raise attention from it; that is gone, and nothing should bring it back.
 /// </para>
 /// <para>
-/// The rules are a table keyed by executable name, not logic: adding an agent CLI is one row. They
+/// The rules are data, one <see cref="ScreenReading"/> per agent CLI (<see cref="AgentCatalog"/>), not logic. They
 /// were written from each CLI's published prompt wording and are pinned by synthetic screens in
 /// <c>ActivityClassifierTests</c>; a real capture should replace a synthetic one when a CLI changes.
 /// </para>
@@ -71,12 +71,12 @@ internal static partial class ActivityClassifier
     internal const int ScreenCharsRead = 16384;
 
     /// <param name="Generic">
-    /// The match came from <see cref="GenericPrompt"/> — a program this table knows nothing about. Such a
+    /// The match came from <see cref="GenericPrompt"/> — a program that is no agent CLI. Such a
     /// program is never called working (its output proves nothing about what it is doing), so recent
     /// output turns a generic match into unknown, not working.
     /// </param>
     /// <param name="Marked">
-    /// The program draws a busy marker (<see cref="BusyMarkers"/>), so an idle verdict is the screen's own
+    /// The program draws a busy marker (<see cref="ScreenReading.Busy"/>), so an idle verdict is the screen's own
     /// word, not a guess from silence: the marker is gone, the turn is over. Its repaints at the idle
     /// prompt (a footer clock, a resize, the user's typing) are then not a new turn.
     /// </param>
@@ -336,7 +336,7 @@ internal static partial class ActivityClassifier
     /// regex then requires) is what makes reading further up safe.
     /// </param>
     /// <param name="Says">What it asks, for a dialog whose own rows do not say it; null: the question as matched.</param>
-    private sealed record Rule(Regex Question, Regex Choice, int Reach = InspectedLines, string? Says = null);
+    internal sealed record Rule(Regex Question, Regex Choice, int Reach = InspectedLines, string? Says = null);
 
     /// <summary>
     /// Every pattern here is compiled at build time and has no time limit. A limit is the clock's: it also runs out for a
@@ -404,29 +404,31 @@ internal static partial class ActivityClassifier
     [GeneratedRegex(@"\bDiscard and exit[ \t]*\n(?:[ \t]*[↑↓] ?\d+ more lines?[ \t]*\n)?\s*enter to confirm\b[^\n]{0,80}(?>\s*)\z", Exact | RegexOptions.IgnoreCase)]
     private static partial Regex SetupReviewEnd { get; }
 
-    /// <summary>
-    /// What an agent CLI draws while a turn is in progress, keyed like <see cref="Rules"/>. On the live
+    /// <summary>How an agent CLI's screen is read (<see cref="AgentCatalog.Agent.Screen"/>).</summary>
+    /// <param name="Rules">The prompts it asks the user with.</param>
+    /// <param name="Busy">
+    /// What it draws while a turn is in progress. On the live
     /// end of the screen, below any question, it settles the matter: the agent is working, however long
     /// it has been since it last wrote. Quiet is not proof of a finished turn — Claude Code stops
     /// repainting its spinner for seconds at a time mid-turn (measured: 5.4s of silence under
     /// "✢ Puttering… (8m 35s)"), and the quiet-only reading called that idle, and a stale question on
     /// screen a prompt.
-    /// </summary>
-    private static readonly IReadOnlyDictionary<string, Regex> BusyMarkers =
-        new Dictionary<string, Regex>(StringComparer.OrdinalIgnoreCase)
-        {
-            // Claude Code: "esc to interrupt" in the footer ("⏵⏵ bypass permissions on · esc to interrupt")
-            // or, in older builds, the spinner line ("✻ Cooking… (12s · esc to interrupt)").
-            ["claude"] = EscToInterrupt,
-            // Codex CLI: "• Working (12s • Esc to interrupt)".
-            ["codex"] = EscToInterrupt,
-            // Gemini CLI: "⠏ Thinking… (esc to cancel, 12s)".
-            ["gemini"] = EscToCancelClock,
-        };
+    /// </param>
+    internal sealed record ScreenReading(IReadOnlyList<Rule> Rules, Regex Busy)
+    {
+        /// <summary>What it draws in its chrome while work it started is still running in the background; null: nothing we read.</summary>
+        public BackgroundMarkers? Background { get; init; }
+
+        /// <summary>
+        /// The first line of what it last said, for a finished turn — "what did it conclude" is
+        /// the one thing a "finished" notice can say that the program's name cannot.
+        /// </summary>
+        public Regex? Reply { get; init; }
+    }
 
     /// <summary>
-    /// What an agent CLI draws in its chrome while work it started is still running in the background,
-    /// keyed like <see cref="BusyMarkers"/>. This is the FALLBACK reading: an agent whose own hook reports its
+    /// The footer's counts of background work ("7 shells, 2 monitors", "9 background tasks").
+    /// This is the FALLBACK reading: an agent whose own hook reports its
     /// background work (<see cref="HoldForBackground"/>'s <c>reported</c>) is believed over its footer.
     ///
     /// <para>
@@ -436,32 +438,7 @@ internal static partial class ActivityClassifier
     /// second wording matched nothing here, so every turn that left work running read as finished.
     /// </para>
     /// </summary>
-    private static readonly IReadOnlyDictionary<string, Regex> BackgroundMarkers =
-        new Dictionary<string, Regex>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["claude"] = AgentCount,
-        };
-
-    /// <summary>
-    /// The footer's shell, monitor and total task counts ("7 shells, 2 monitors", "9 background tasks"),
-    /// keyed like <see cref="BackgroundMarkers"/>.
-    /// </summary>
-    private static readonly IReadOnlyDictionary<string, (Regex Shells, Regex Monitors, Regex Tasks)> BackgroundTasks =
-        new Dictionary<string, (Regex, Regex, Regex)>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["claude"] = (ShellCount, MonitorCount, TaskCount),
-        };
-
-    /// <summary>
-    /// The first line of what an agent CLI last said, for a finished turn — "what did it conclude" is
-    /// the one thing a "finished" notice can say that the program's name cannot. Claude Code marks each
-    /// message (and tool call) with a bullet at the start of the row.
-    /// </summary>
-    private static readonly IReadOnlyDictionary<string, Regex> ReplyMarkers =
-        new Dictionary<string, Regex>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["claude"] = ReplyBullet,
-        };
+    internal sealed record BackgroundMarkers(Regex Agents, Regex Shells, Regex Monitors, Regex Tasks);
 
     /// <summary>A row that is only a horizontal rule: the edges of an agent CLI's input box.</summary>
     internal static bool IsRule(string line) => RuleLine.IsMatch(line);
@@ -517,50 +494,38 @@ internal static partial class ActivityClassifier
     internal static bool IsQuestion(string? cursorLine) =>
         IsSecretPrompt(cursorLine) || MatchGenericPrompt(cursorLine).State == NeedsInput;
 
-    private static readonly IReadOnlyDictionary<string, Rule[]> Rules =
-        new Dictionary<string, Rule[]>(StringComparer.OrdinalIgnoreCase)
-        {
-            // Claude Code: "Do you want to proceed?" / "Do you want to make this edit to x?" over a
+    internal static readonly ScreenReading ClaudeScreen = new(
+        [
+            // "Do you want to proceed?" / "Do you want to make this edit to x?" over a
             // numbered list whose first choice is "Yes".
-            ["claude"] =
-            [
-                new(DoYouWantTo, FirstChoiceYes),
-                // Plan mode's hand-back: "Would you like to proceed?" over "1. Yes, and auto-accept edits".
-                new(WouldYouLikeTo, FirstChoiceYes),
-                // A question Claude asks the user (AskUserQuestion): the question on a line of its own,
-                // its options, and the dialog's own footer, "Enter to select · ↑/↓ to navigate · Esc to
-                // cancel". The footer is Claude's chrome, never prose, and it is drawn only while the
-                // dialog is up — which is what lets the question be any line ending in "?".
-                // The question starts at its first character that is neither blank nor border: right-aligned
-                // chrome (a status line padded across a wide terminal) is no question made of its own padding.
-                new(QuestionRow, DialogFooter,
-                    Reach: 40),
-                // The review at the end of its auto mode setup: a text longer than the screen, over two choices, that asks
-                // no question. Its hook speaks only some seconds later.
-                new(SetupReviewSave, SetupReviewEnd, Says: SetupReview),
-            ],
+            new(DoYouWantTo, FirstChoiceYes),
+            // Plan mode's hand-back: "Would you like to proceed?" over "1. Yes, and auto-accept edits".
+            new(WouldYouLikeTo, FirstChoiceYes),
+            // A question Claude asks the user (AskUserQuestion): the question on a line of its own,
+            // its options, and the dialog's own footer, "Enter to select · ↑/↓ to navigate · Esc to
+            // cancel". The footer is Claude's chrome, never prose, and it is drawn only while the
+            // dialog is up — which is what lets the question be any line ending in "?".
+            // The question starts at its first character that is neither blank nor border: right-aligned
+            // chrome (a status line padded across a wide terminal) is no question made of its own padding.
+            new(QuestionRow, DialogFooter, Reach: 40),
+            // The review at the end of its auto mode setup: a text longer than the screen, over two choices, that asks
+            // no question. Its hook speaks only some seconds later.
+            new(SetupReviewSave, SetupReviewEnd, Says: SetupReview),
+        ],
+        // "esc to interrupt" in the footer ("⏵⏵ bypass permissions on · esc to interrupt")
+        // or, in older builds, the spinner line ("✻ Cooking… (12s · esc to interrupt)").
+        Busy: EscToInterrupt)
+    {
+        Background = new(AgentCount, ShellCount, MonitorCount, TaskCount),
+        // Each message (and tool call) has a bullet at the start of the row.
+        Reply = ReplyBullet,
+    };
 
-            // Codex CLI: "Would you like to run the following command?" with "Yes, proceed (y)".
-            ["codex"] =
-            [
-                new(WouldYouLikeTo, CodexChoice),
-            ],
+    /// <summary>"Would you like to run the following command?" with "Yes, proceed (y)"; busy: "• Working (12s • Esc to interrupt)".</summary>
+    internal static readonly ScreenReading CodexScreen = new([new(WouldYouLikeTo, CodexChoice)], EscToInterrupt);
 
-            // Gemini CLI: "Allow execution of: 'x'?" / "Apply this change?" with Allow once/always.
-            ["gemini"] =
-            [
-                new(GeminiQuestion, GeminiChoice),
-            ],
-        };
-
-    /// <summary>
-    /// Agent CLIs recognised in a pane even without prompt rules: they report working and idle from how
-    /// recently they wrote, and never needs-input (a program with no rule cannot claim that). The ones with
-    /// rules above are agents too.
-    /// </summary>
-    private static readonly HashSet<string> RulelessAgents = new(StringComparer.OrdinalIgnoreCase)
-        // agy: Google Antigravity's CLI. It reports its own state over OSC 7501, which outranks any screen reading.
-        { "opencode", "copilot", "kimi", "goose", "aider", "amp", "crush", "cursor-agent", "qwen", "agy" };
+    /// <summary>"Allow execution of: 'x'?" / "Apply this change?" with Allow once/always; busy: "⠏ Thinking… (esc to cancel, 12s)".</summary>
+    internal static readonly ScreenReading GeminiScreen = new([new(GeminiQuestion, GeminiChoice)], EscToCancelClock);
 
     /// <summary>The <see cref="Verdict.Source"/> of a verdict the program stated itself over OSC 7501 (or an alias).</summary>
     internal const string OwnWordOsc = "osc";
@@ -577,16 +542,16 @@ internal static partial class ActivityClassifier
 
     /// <summary>Is this executable name an agent CLI this daemon can follow?</summary>
     internal static bool IsAgentProgram(string? name) =>
-        !string.IsNullOrEmpty(name) && (Rules.ContainsKey(name) || RulelessAgents.Contains(name));
+        AgentCatalog.Find(name) is not null;
 
     /// <summary>
     /// Whether this agent CLI has prompt rules here, so its screen can tell idle from needs-input. A
     /// ruleless agent's idle is only "quiet for a while": a question on its screen reads the same.
     /// </summary>
-    internal static bool HasPromptRules(string? name) => !string.IsNullOrEmpty(name) && Rules.ContainsKey(name);
+    internal static bool HasPromptRules(string? name) => AgentCatalog.Find(name)?.Screen is not null;
 
-    /// <summary>The names the table has rules for, for tests and diagnostics.</summary>
-    internal static IEnumerable<string> KnownPrograms => Rules.Keys;
+    /// <summary>The agents with prompt rules, for tests and diagnostics.</summary>
+    internal static IEnumerable<string> KnownPrograms => AgentCatalog.All.Where(a => a.Screen is not null).Select(a => a.Program);
 
     /// <summary>The executable name a command line starts with, without directory or extension.</summary>
     internal static string? ProgramName(string? command)
@@ -630,19 +595,15 @@ internal static partial class ActivityClassifier
     /// </summary>
     /// <param name="cursorLine">
     /// The row the cursor is on (<see cref="PtyScreen.TryCursorLine"/>), null when unknown or on the
-    /// alternate screen. Only a program this table has no row for is judged by it: an agent CLI's own row
+    /// alternate screen. Only a program that is no agent CLI is judged by it: an agent CLI's own reading
     /// decides for that CLI, so its prose and tool output can never be read as a stdin prompt.
     /// </param>
     internal static Verdict MatchPrompt(string? command, string? screenTail, string? cursorLine = null)
     {
         if (ProgramName(command) is not { } program) return Verdict.UnknownVerdict;
-        if (!Rules.TryGetValue(program, out var rules))
-        {
-            if (RulelessAgents.Contains(program))
-                return string.IsNullOrEmpty(screenTail) ? Verdict.UnknownVerdict : new Verdict(Idle);
-            return MatchGenericPrompt(cursorLine);
-        }
+        if (AgentCatalog.Find(program) is not { } agent) return MatchGenericPrompt(cursorLine);
         if (string.IsNullOrEmpty(screenTail)) return Verdict.UnknownVerdict;
+        if (agent.Screen is not { } reading) return new Verdict(Idle);
 
         var lines = screenTail.Split('\n');
         // The live end is the last InspectedLines rows ABOVE the agent's bottom rule plus everything
@@ -657,7 +618,7 @@ internal static partial class ActivityClassifier
         // The LAST question wins (an old, answered prompt scrolled up does not count), and a busy
         // marker drawn below it means the agent has moved on and is working.
         Match? lastQuestion = null;
-        foreach (var rule in rules)
+        foreach (var rule in reading.Rules)
         {
             var questions = rule.Question.Matches(text);
             if (questions.Count == 0) continue;
@@ -666,11 +627,10 @@ internal static partial class ActivityClassifier
         }
 
         var chromeFrom = LastIndex(live, l => RuleLine.IsMatch(l));
-        var background = BackgroundOf(program, live, chromeFrom);
-        var marked = BusyMarkers.TryGetValue(program, out var busy);
+        var background = BackgroundOf(reading.Background, live, chromeFrom);
 
         var busyFrom = lastQuestion is null ? 0 : lastQuestion.Index + lastQuestion.Length;
-        if (marked && busy!.IsMatch(text[busyFrom..]))
+        if (reading.Busy.IsMatch(text[busyFrom..]))
             return new Verdict(Working, Marked: true, Background: background, Busy: true);
 
         // The question must be matched on the same live region as its OWN rule's choices. Each rule
@@ -680,7 +640,7 @@ internal static partial class ActivityClassifier
         Match? asked = null;
         var askedOffset = 0;
         string? says = null;
-        foreach (var rule in rules)
+        foreach (var rule in reading.Rules)
         {
             // A rule that reaches further reads a longer tail; its choices must still be on the live end.
             var region = rule.Reach <= live.Length ? text : string.Join('\n', lines.Length > rule.Reach ? lines[^rule.Reach..] : lines);
@@ -702,35 +662,33 @@ internal static partial class ActivityClassifier
             }
         }
         if (asked is not null)
-            return new Verdict(NeedsInput, says ?? QuestionText(asked), Marked: marked, Background: background);
+            return new Verdict(NeedsInput, says ?? QuestionText(asked), Marked: true, Background: background);
 
-        return new Verdict(Idle, LastReply(program, live, chromeFrom), Marked: marked, Background: background);
+        return new Verdict(Idle, LastReply(reading.Reply, live, chromeFrom), Marked: true, Background: background);
     }
 
     /// <summary>
     /// The counts in the chrome below the last horizontal rule — the footer and the agent panel under the
     /// input box — so a reply that says "2 agents" is not read as one. Null when it shows none.
     /// </summary>
-    private static BackgroundWork? BackgroundOf(string program, string[] live, int chromeFrom)
+    private static BackgroundWork? BackgroundOf(BackgroundMarkers? markers, string[] live, int chromeFrom)
     {
-        if (chromeFrom < 0) return null;
+        if (markers is null || chromeFrom < 0) return null;
         var rows = live[(chromeFrom + 1)..];
         // The counts are the footer's; a panel row's own "waiting on 2 shells" is that agent's, not more work.
         var chrome = string.Join('\n', rows.Where(r => !SubagentRow.IsMatch(r)));
-        static int Count(Regex? r, string text) =>
-            r?.Match(text) is { Success: true } m && int.TryParse(m.Groups[1].Value, out var n) ? n : 0;
-        BackgroundMarkers.TryGetValue(program, out var agentsMarker);
-        var tasks = BackgroundTasks.TryGetValue(program, out var t) ? t : default;
-        (List<Subagent> listed, int rowsCounted) = agentsMarker is null ? (new List<Subagent>(), 0) : SubagentsOf(rows);
+        static int Count(Regex r, string text) =>
+            r.Match(text) is { Success: true } m && int.TryParse(m.Groups[1].Value, out var n) ? n : 0;
+        var (listed, rowsCounted) = SubagentsOf(rows);
         // The older footer counts its background agents, and its panel also lists ones that are not (it
         // drew three rows under "← 2 agents"): the footer's word wins. The newer footer gives no agent
         // count, and then the panel's rows are it.
-        var footerAgents = Count(agentsMarker, chrome);
+        var footerAgents = Count(markers.Agents, chrome);
         var agents = footerAgents > 0 ? footerAgents : rowsCounted;
-        var shells = Count(tasks.Shells, chrome);
-        var monitors = Count(tasks.Monitors, chrome);
+        var shells = Count(markers.Shells, chrome);
+        var monitors = Count(markers.Monitors, chrome);
         // "9 background tasks" is everything; what the agents, shells and monitors do not account for is other.
-        var other = Math.Max(0, Count(tasks.Tasks, chrome) - agents - shells - monitors);
+        var other = Math.Max(0, Count(markers.Tasks, chrome) - agents - shells - monitors);
         var work = new BackgroundWork(agents, shells, monitors, other) { Subagents = listed };
         return work.Any ? work : null;
     }
@@ -744,9 +702,9 @@ internal static partial class ActivityClassifier
     /// message ends on one ("Want me to commit it?" — the user's move, though no dialog is up), else
     /// its first line. Null when there is no message.
     /// </summary>
-    private static string? LastReply(string program, string[] live, int chromeFrom)
+    private static string? LastReply(Regex? marker, string[] live, int chromeFrom)
     {
-        if (!ReplyMarkers.TryGetValue(program, out var marker)) return null;
+        if (marker is null) return null;
         // Above the input box: its top rule is the last rule before the chrome's.
         var end = chromeFrom >= 0 ? LastIndex(live[..chromeFrom], l => RuleLine.IsMatch(l)) : -1;
         if (end < 0) end = live.Length;
@@ -848,7 +806,7 @@ internal static partial class ActivityClassifier
 
     /// <summary>
     /// The prompt a line-oriented program leaves on the cursor's row, or unknown. Never working and
-    /// never idle: for a program with no row in the table, a prompt is the only thing the screen proves.
+    /// never idle: for a program with no entry in the catalog, a prompt is the only thing the screen proves.
     /// </summary>
     private static Verdict MatchGenericPrompt(string? cursorLine)
     {

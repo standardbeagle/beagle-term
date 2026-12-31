@@ -393,6 +393,18 @@ describe('sm:* execution pipeline handlers', () => {
     expect(state.activeExecutionIds).not.toContain(executionId);
   });
 
+  it('sm:complete moves the folder of its own machine only', () => {
+    ctx.setDesktops([{ id: 'desktop-1', name: 'D1', processes: [{ id: processId, sessionId: 'sess-1', sessionManagerId: 'sm-1' }] } as never]);
+    const setCwd = vi.spyOn(environmentStore, 'setCwd');
+    wireExecution('exec-there');
+    emit('sm:complete', { sessionId: 'sm-server', executionId: 'exec-there', exitCode: 0, cwd: '/srv/shop' });
+    expect(setCwd).not.toHaveBeenCalled();
+    wireExecution('exec-here');
+    emit('sm:complete', { sessionId: 'sm-1', executionId: 'exec-here', exitCode: 0, cwd: '/home/dev' });
+    expect(setCwd).toHaveBeenCalledWith('sess-1', '/home/dev', expect.anything());
+    setCwd.mockRestore();
+  });
+
   it('sm:complete removes execution from process tracking', () => {
     const executionId = 'exec-4';
     wireExecution(executionId);

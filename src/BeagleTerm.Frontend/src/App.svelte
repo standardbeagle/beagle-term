@@ -57,7 +57,7 @@
   import { activateSearchHit } from '$lib/utils/search-activate';
   import { xrayEnabled } from '$lib/stores/object-preferences.svelte';
   import { processTitle } from '$lib/stores/process-title';
-  import { daemonFolderOf } from '$lib/stores/process-identity';
+  import { panelFolder, panelSession } from '$lib/stores/panel-place';
   import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
   import { replaceFlows } from '$lib/stores/replace-flows.svelte';
   import { taskOrderStore } from '$lib/stores/task-order.svelte';
@@ -200,7 +200,7 @@
     const fg = (desktop.foregroundProcessId
       ? desktop.processes.find((p) => p.id === desktop.foregroundProcessId)
       : undefined) ?? desktop.processes[0];
-    return fg?.sessionManagerId;
+    return panelSession(fg);
   });
 
   // --- Overlay manager (provides context to OverlayStack and descendants) ---
@@ -1223,15 +1223,10 @@
         {@const fgProc = (desktop.foregroundProcessId
           ? desktop.processes.find((p) => p.id === desktop.foregroundProcessId)
           : undefined) ?? desktop.processes[0]}
-        {@const ftSmId = fgProc?.sessionManagerId}
-        <!-- Session-scoped cwd ONLY (no latestInfo fallback): a fallback would root a real tree on
-             another session's cwd — the wrong path, possibly the wrong host — and issue list/watch
-             RPCs there. Until this session's own env arrives, show the placeholder instead. A terminal has no
-             PowerShell session to report one: its folder is where its own daemon saw it (daemonFolderOf:
-             none for a terminal that went on to another host over ssh). -->
+        {@const ftSmId = panelSession(fgProc)}
+        <!-- No fallback to another session's folder: until this one's arrives, the placeholder shows. -->
         {@const ftWaits = !!fgProc && fgProc.type === 'powershell'}
-        {@const ftRoot = ftWaits ? environmentStore.getSessionInfo(fgProc?.sessionId)?.cwd
-          : fgProc?.type === 'pty' ? daemonFolderOf(fgProc) : undefined}
+        {@const ftRoot = panelFolder(fgProc)}
         <div class="desktop-content" class:hidden={!isActive} data-desktop-id={desktop.id}>
           {#if showFileTree}
             <div class="filetree-panel" class:among-panels={showPorts || showEnvVars || showModules} style:--layer={panelLayer('files')}>

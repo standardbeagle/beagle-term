@@ -52,8 +52,8 @@ on purpose, with the reason. **Missing**: BeagleTerm does not handle it. What a 
 | Message | | In BeagleTerm |
 |---|---|---|
 | `session/request_permission` | handled | one card at a time; the next comes up when the first is answered |
-| `cursor/ask_question` | missing | refused with `-32603`, so Cursor asks each question as a permission. The user can answer those, but **a question that takes several answers is never asked**, and **at Allow all each question is answered with its first choice**, because Cursor marks every choice as "allow once". Task: approvals, plans and work you can judge |
-| `cursor/create_plan` | missing | refused with `-32603`, and **Cursor takes the plan as accepted, with nobody asked**. Task: approvals, plans and work you can judge |
+| `cursor/ask_question` | handled | one form with all the questions, those that take several answers included. The answer goes back as `answered`, Decline or a form with nothing chosen as `skipped`, Cancel and Stop as `cancelled`. No permission level answers it. A question without choices is left out; with none left the reply is `skipped`. Model cursor-cli-requests |
+| `cursor/create_plan` | handled | the plan's text is put in the chat, with its phases and to-dos, and a card under it asks: `accepted` or `rejected`; Cancel and Stop give `cancelled`. No permission level answers it, and it is never answered with an error. A plan without text is `cancelled`. Missing: a reason for a rejection can't be given. Model cursor-cli-requests |
 | `cursor/update_todos` | missing | the to-do list is not shown. Same task |
 | `cursor/task`, `cursor/generate_image` | missing | how long a subagent took, and where a picture is, are not shown. Same task |
 | any other method | handled | refused. The code is `-32603` where the protocol asks for `-32601`; Cursor makes no difference between them |

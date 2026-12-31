@@ -31,10 +31,6 @@ internal static class AgentStart
 
     private static readonly HashSet<string> RunnerVerbs = new(StringComparer.OrdinalIgnoreCase) { "run", "exec", "dlx", "x" };
 
-    /// <summary>Packages that are not named as the agent they hold.</summary>
-    private static readonly Dictionary<string, string> Packages = new(StringComparer.OrdinalIgnoreCase)
-        { ["claude-code"] = "claude", ["gemini-cli"] = "gemini", ["qwen-code"] = "qwen" };
-
     private static readonly HashSet<string> Shells = new(StringComparer.OrdinalIgnoreCase)
         { "sh", "bash", "dash", "zsh", "fish", "ksh", "ash", "cmd", "ps-bash" };
 
@@ -87,7 +83,7 @@ internal static class AgentStart
         // Without a version: "codex@latest", but not the scope's own "@openai".
         var parts = words[at].Split('/', '\\').Select(p => (p.IndexOf('@', Math.Min(1, p.Length)) is var v && v > 0) ? p[..v] : p).ToList();
         foreach (var part in parts)
-            if (Packages.TryGetValue(part, out var agent)) return agent;
+            if (AgentCatalog.OfPackage(part) is { } agent) return agent.Program;
         return ActivityClassifier.IsAgentProgram(parts[^1]) ? parts[^1] : null;
     }
 
