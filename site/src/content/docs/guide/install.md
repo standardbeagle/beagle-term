@@ -70,7 +70,7 @@ Each release also carries both installers as assets (`install.sh`, `install.ps1`
 
 ## Install from a release by hand
 
-Releases are published to [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases/releases). The current release is the beta [v1.2.0-beta.2](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.2); there is no stable release yet.
+Releases are published to [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases/releases). The current release is the beta [v1.2.0-beta.3](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.3); there is no stable release yet.
 
 :::note[Links name the beta for now]
 GitHub's `releases/latest` skips prereleases, so the links on this page point at the current beta directly. The one-line installers look the newest release up themselves.
@@ -78,7 +78,7 @@ GitHub's `releases/latest` skips prereleases, so the links on this page point at
 
 ### Windows
 
-Releases are published to [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases/releases). The current release is the beta [v1.2.0-beta.2](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.2); there is no stable release yet.
+Releases are published to [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases/releases). The current release is the beta [v1.2.0-beta.3](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.3); there is no stable release yet.
 
 :::note[Links name the beta for now]
 GitHub's `releases/latest` skips prereleases, so the links on this page point at the current beta directly.
@@ -88,8 +88,8 @@ Each Windows release ships the same build in two forms:
 
 | Asset | What it does |
 | --- | --- |
-| [`BeagleTerm-beta-win-Setup.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.2/BeagleTerm-beta-win-Setup.exe) | Installs per user into `%LOCALAPPDATA%\BeagleTerm` and adds a Start Menu entry. No admin rights required. |
-| [`BeagleTerm-beta-win-Portable.zip`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.2/BeagleTerm-beta-win-Portable.zip) | Unpacks into any writable folder, such as a tools directory or USB drive. Run `BeagleTerm.exe`. Nothing is registered with Windows. |
+| [`BeagleTerm-beta-win-Setup.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/BeagleTerm-beta-win-Setup.exe) | Installs per user into `%LOCALAPPDATA%\BeagleTerm` and adds a Start Menu entry. No admin rights required. |
+| [`BeagleTerm-beta-win-Portable.zip`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/BeagleTerm-beta-win-Portable.zip) | Unpacks into any writable folder, such as a tools directory or USB drive. Run `BeagleTerm.exe`. Nothing is registered with Windows. |
 
 Both update themselves from the signed release feed; see [Auto-update](../reference/auto-update/). Beta releases (`vX.Y.Z-beta.N`) ship `BeagleTerm-beta-win-*` and follow the beta channel; stable releases ship `BeagleTerm-win-Setup.exe` and `BeagleTerm-win-Portable.zip`.
 
@@ -116,8 +116,8 @@ The installer has no Authenticode signature yet, so Windows SmartScreen warns on
 2. Download, verify, and unpack the release archive:
 
    ```bash
-   curl -fsSLO https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.2/BeagleTerm-linux-x64.tar.gz
-   curl -fsSLO https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.2/SHA256SUMS
+   curl -fsSLO https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/BeagleTerm-linux-x64.tar.gz
+   curl -fsSLO https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/SHA256SUMS
    sha256sum --ignore-missing -c SHA256SUMS &&
      mkdir -p ~/.local/opt &&
      tar xzf BeagleTerm-linux-x64.tar.gz -C ~/.local/opt &&
@@ -135,7 +135,7 @@ macOS builds are a preview. They are not signed with an Apple Developer ID or no
 Download the archive with `curl` (`osx-arm64` for Apple silicon, `osx-x64` for Intel). Using `curl` avoids browser quarantine so the unsigned binary starts without a Gatekeeper prompt.
 
 ```bash
-TAG=v1.2.0-beta.2
+TAG=v1.2.0-beta.3
 curl -fsSLO https://github.com/standardbeagle/beagle-term-releases/releases/download/$TAG/BeagleTerm-osx-arm64.tar.gz
 mkdir -p ~/.local/opt && tar xzf BeagleTerm-osx-arm64.tar.gz -C ~/.local/opt
 ~/.local/opt/BeagleTerm/BeagleTerm
@@ -160,7 +160,7 @@ Unpacked by hand, the app has no `.app` bundle (the one-line installer makes one
 On Linux or macOS:
 
 ```bash
-curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.2/install-bctl.sh | BCTL_VERSION=v1.2.0-beta.2 sh
+curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/install-bctl.sh | BCTL_VERSION=v1.2.0-beta.3 sh
 ```
 
 The tool ships as `bctl`. The script downloads the binary for your OS and architecture, verifies it against `SHA256SUMS`, and installs it to `~/.local/bin`. Set `BCTL_INSTALL_DIR` to choose another directory. Without `BCTL_VERSION`, the script picks the newest release automatically, beta included.
