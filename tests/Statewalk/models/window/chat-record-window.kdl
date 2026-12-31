@@ -58,7 +58,7 @@ machine "Page" {
     action "arrives" environment=#true description="the host sends the page" {
         move from="Asked" to="None"
         roles "daemon"
-        effect machine="First" from="Older" to="Shown"
+        effect instance="m1" from="Older" to="Shown"
     }
     action "fails" environment=#true description="the host cannot read it" {
         move from="Asked" to="Failed"
@@ -79,9 +79,9 @@ machine "Window" {
         move from="Open" to="Open"
         roles "daemon"
         requires "m2 is Shown" bound=#true
-        effect machine="First" from="Shown" to="Older"
-        effect machine="Page" from="Asked" to="None"
-        effect machine="Page" from="Failed" to="None"
+        effect instance="m1" from="Shown" to="Older"
+        effect instance="p" from="Asked" to="None"
+        effect instance="p" from="Failed" to="None"
     }
 }
 
@@ -92,13 +92,13 @@ invariant "the-time-stays" "not (m1 is Redated)"
 
 variant "dropped" expect="all-of-it-can-be-reached" description="a page that failed is not asked for again" {
     add "Page.fails" {
-        effect machine="First" from="Older" to="Dropped"
+        effect instance="m1" from="Older" to="Dropped"
     }
 }
 
 variant "doubled" expect="nothing-is-doubled" description="the next message is put in front of a page that has it already" {
     add "Second.sayNext" {
-        effect machine="First" from="Shown" to="Doubled"
+        effect instance="m1" from="Shown" to="Doubled"
     }
 }
 
@@ -107,13 +107,13 @@ variant "misplaced" expect="the-order-stays" description="the page is put behind
         action "arrivesBehind" environment=#true description="the host sends the page, and it is added at the end" {
             move from="Asked" to="None"
             roles "daemon"
-            effect machine="First" from="Older" to="Misplaced"
+            effect instance="m1" from="Older" to="Misplaced"
         }
     }
 }
 
 variant "redated" expect="the-time-stays" description="what is read back gets the time of the reload" {
     add "Window.reloadShort" {
-        effect machine="First" from="Shown" to="Redated"
+        effect instance="m1" from="Shown" to="Redated"
     }
 }
