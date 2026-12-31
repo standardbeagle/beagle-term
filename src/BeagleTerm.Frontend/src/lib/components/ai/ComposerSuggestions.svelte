@@ -98,9 +98,9 @@
   }
   .slash-item[data-highlighted='true'] { background: var(--surface-selected, #2a3f5f); }
   .slash-name { font-weight: 600; }
-  .slash-hint { opacity: 0.7; font-style: italic; }
+  .slash-hint { color: var(--text-muted); font-style: italic; }
   .slash-desc {
-    opacity: 0.6;
+    color: var(--text-muted);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

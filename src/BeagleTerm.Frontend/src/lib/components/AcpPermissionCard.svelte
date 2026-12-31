@@ -84,6 +84,6 @@
   .acp-option-btn.dismiss { background-color: var(--bg-tertiary); color: var(--fg-secondary); }
   .acp-review-reason { font-size: 0.85em; padding: 0.35rem 0.5rem; border-left: 3px solid var(--border-color); background: var(--bg-tertiary); }
   .acp-review-reason.risky { border-left-color: var(--intent-warning); }
-  .acp-permission-failure { font-size: 0.8em; color: var(--intent-error); }
+  .acp-permission-failure { font-size: 0.8em; color: var(--tx-error); }
   :global(.acp-option-btn:hover) { filter: brightness(1.1); }
 </style>

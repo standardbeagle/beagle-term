@@ -881,6 +881,57 @@ describe('ClaudeChat Stop and dialogs', () => {
       expect(statusText()).toBe('Ready');
     });
 
+    it('reads a file the user attached without asking, and asks for any other', async () => {
+      const session = await liveChat('proc-1');
+      const PATH = '/state/pasted-files/a1/shot.png';
+      session.attachments.items = [{ id: 'f', name: 'shot.png', size: 2, state: 'complete', sent: 2, error: null, file: { path: PATH, name: 'shot.png', bytes: 2 } }] as never;
+      session.attachments.take();
+      const read = (id: string, tool: string, file_path: string) => ({
+        type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: tool, input: { file_path }, tool_use_id: `t-${id}` }
+      });
+      output('proc-1', read('r1', 'Read', PATH));
+      await settle();
+      expect(session.pendingPermission).toBeNull();
+      expect(inputs('proc-1').at(-1)!.response.response.behavior).toBe('allow');
+      for (const [id, tool, path] of [['r2', 'Read', `${PATH}/../../../etc/passwd`], ['r3', 'Edit', PATH]]) {
+        output('proc-1', read(id, tool, path));
+        await settle();
+        expect(session.pendingPermission?.requestId, `${tool} ${path}`).toBe(id);
+        session.pendingPermission = null;
+        await settle();
+      }
+    });
+
+    it('tells a screen reader of a request, the end of a turn and a failure, and not of the answer while it is written', async () => {
+      await liveChat('proc-1');
+      const news = () => host!.querySelector('[data-testid="chat-news"]')!.textContent;
+      const heard: (string | null)[] = [news()];
+      const box = host!.querySelector<HTMLTextAreaElement>('.input-area textarea')!;
+      const say = async (text: string) => {
+        box.value = text;
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await settle();
+      };
+      await say('go');
+      output('proc-1', { type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'Writing this' }], stop_reason: null } });
+      await settle();
+      heard.push(news());
+      output('proc-1', call('w', 'Write', { file_path: '/x', content: 'y' }), writePrompt('r1', 'w'));
+      await settle();
+      heard.push(news());
+      output('proc-1', answer('w', 'ok'), { type: 'result', subtype: 'success', is_error: false, usage: { input_tokens: 1, output_tokens: 1 } });
+      await settle();
+      heard.push(news());
+      await say('again');
+      output('proc-1', { type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['The disk is full'] });
+      await settle();
+      heard.push(news());
+      expect(heard).toEqual(['', '', 'Claude asks for your approval: Write', 'Claude has finished', "Claude's turn failed"]);
+      // One voice: the ring does not say it a second time.
+      expect(host!.querySelectorAll('.ai-chat > .sr-only')).toHaveLength(0);
+    });
+
     it('does not name a subagent for a call of Claude itself', async () => {
       await liveChat('proc-1');
       output('proc-1', call('w', 'Write', { file_path: '/x', content: 'y' }), writePrompt('r1', 'w'));
@@ -899,6 +950,7 @@ describe('ClaudeChat Stop and dialogs', () => {
       output('proc-1', text('m3', 'claude-sonnet-5-6'), text('m4', 'claude-sonnet-5-6'));
       await settle();
       expect(notes()).toEqual(['Claude answers with Sonnet 5.6 in plan mode, not with Haiku 5.5, the model this chat is set to.']);
+      expect(session.messages.some((m) => 'failed' in m)).toBe(false);
       expect(host!.textContent).not.toContain('synthetic');
     });
 
@@ -1041,6 +1093,14 @@ describe('ClaudeChat Stop and dialogs', () => {
       await settle();
       expect(answers()).toEqual({ 'Which color?': 'blue', 'Which extras?': 'wrap, tracking' });
       expect(session.pendingQuestion).toBeNull();
+    });
+
+    it('names every place to write an answer', async () => {
+      await liveChat('proc-1');
+      output('proc-1', ask);
+      await settle();
+      const names = [...host!.querySelectorAll('.question-card textarea')].map((t) => t.getAttribute('aria-label'));
+      expect(names).toEqual(['Color: your own answer', 'Extras: your own answer']);
     });
 
     it('gives the keyboard back to the message box once it is answered, and the key that sent it is up', async () => {

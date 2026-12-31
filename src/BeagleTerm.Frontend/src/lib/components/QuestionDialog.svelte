@@ -121,7 +121,7 @@
     margin: 0 0 12px;
     font-size: 1.1em;
     font-weight: 600;
-    color: var(--category-accent);
+    color: var(--tx-category);
   }
 
   /* The card scrolls as one, so the questions inside it do not. */

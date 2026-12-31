@@ -220,14 +220,14 @@
     margin: 0 0 16px;
     font-size: 1.1em;
     font-weight: 600;
-    color: var(--category-accent);
+    color: var(--tx-category);
   }
 
   .not-sent {
     flex-shrink: 0;
     margin: 12px 0 0;
     font-size: 0.9em;
-    color: var(--intent-warning);
+    color: var(--tx-warn);
   }
 
   .scopes {
@@ -256,7 +256,7 @@
     margin-right: 0.5em;
     font-family: var(--font-mono, monospace);
     font-size: 0.85em;
-    opacity: 0.7;
+    color: var(--text-muted);
   }
 
   .hint {
@@ -299,7 +299,7 @@
 
   .always-btn {
     background-color: transparent;
-    color: var(--intent-success);
+    color: var(--tx-done);
     border-color: var(--intent-success);
   }
 
@@ -313,7 +313,7 @@
 
   .approve-btn {
     background-color: var(--intent-success);
-    color: var(--text-on-accent);
+    color: var(--bg-primary);
     border-color: var(--intent-success);
     font-weight: 500;
   }

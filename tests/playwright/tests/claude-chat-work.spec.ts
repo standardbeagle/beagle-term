@@ -62,6 +62,21 @@ test('the work stays in the chat, opens on demand, and is there after a reload',
   await seesTheWork();
 });
 
+test('the header says what the chat does at any width', async ({ localPage: page }) => {
+  await openClaude(page);
+  const chat = claudeChat(page);
+  const cut = () => chat.locator('[data-testid="chat-status"], [data-testid="chat-place-name"], [data-testid="chat-place-branch"]')
+    .evaluateAll((all) => all.filter((e) => e.scrollWidth > e.clientWidth && getComputedStyle(e).display !== 'inline').map((e) => e.textContent));
+  for (const width of [1440, 700]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(chat.getByTestId('chat-status')).toBeVisible();
+    expect(await cut(), `cut off at ${width} px`).toEqual([]);
+    const [status, close, tools] = await Promise.all(['chat-status', 'chat-close', 'chat-tools'].map((id) => chat.getByTestId(id).boundingBox()));
+    expect(Math.abs(status!.y - close!.y), 'the status is on the first row').toBeLessThan(12);
+    expect(tools!.y, 'the tools have a row of their own').toBeGreaterThan(status!.y + status!.height - 1);
+  }
+});
+
 test('an answer is there while it is written, and says so when it is overtaken', async ({ localPage: page }) => {
   await openClaude(page);
   await say(page, '/write 50');

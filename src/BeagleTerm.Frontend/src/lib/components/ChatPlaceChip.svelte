@@ -161,13 +161,13 @@
     padding: 0 4px;
     border-radius: 4px;
     background: var(--intent-info-bg);
-    color: var(--intent-info);
+    color: var(--tx-info);
     font-size: 0.9em;
   }
 
   .place-badge.warn {
     background: var(--intent-warning-bg);
-    color: var(--intent-warning);
+    color: var(--tx-warn);
   }
 
   .place-git {
@@ -182,11 +182,11 @@
   }
 
   .git-mark.dirty {
-    color: var(--git-modified);
+    color: color-mix(in srgb, var(--git-modified) 55%, var(--text-primary));
   }
 
   .git-mark.untracked {
-    color: var(--git-untracked);
+    color: var(--text-muted);
   }
 
   .place-menu {

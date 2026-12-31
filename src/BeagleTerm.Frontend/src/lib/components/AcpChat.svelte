@@ -209,6 +209,13 @@
     const ok = await queueOp({ op: interrupt ? 'interrupt' : 'add', text: content });
     if (!ok) putBackUnsent(sess, content);
   }
+
+  /** The agent's question or request in words, for who cannot see its card. */
+  const asks = $derived.by(() => {
+    const asked = kept.pendingPermission;
+    if (!asked) return null;
+    return asked.elicitation ? `asks: ${asked.elicitation.message ?? asked.title}` : `asks for your approval: ${asked.title}`;
+  });
 </script>
 
 {#snippet foldRowTerminals(row: ChatTurnFoldRow)}
@@ -231,6 +238,7 @@
   {desktopId}
   provider={providerConfig}
   onSetup={link.setup}
+  {asks}
   onLoadOlder={() => addOlderPage(session, { chat: 'acp', id: session.sessionId ?? '', sessionManagerId }, showOlderAcp)}
   onSendMessage={handleSendMessage}
   {sessionManagerId}
@@ -351,7 +359,7 @@
     background: color-mix(in srgb, var(--category-accent) 15%, var(--bg-secondary));
     border: 1px solid color-mix(in srgb, var(--category-accent) 30%, var(--border-color));
     border-radius: 4px;
-    color: var(--category-accent);
+    color: var(--tx-category);
     font-size: 0.75em;
     cursor: pointer;
     flex-shrink: 0;
@@ -374,7 +382,7 @@
     font-style: italic;
   }
 
-  .acp-mode-warning { font-size: 0.75rem; color: var(--intent-warning); white-space: nowrap; }
+  .acp-mode-warning { font-size: 0.75rem; color: var(--tx-warn); white-space: nowrap; }
   .acp-permission {
     display: flex;
     justify-content: center;
