@@ -776,8 +776,8 @@
               <span class="tile" aria-hidden="true"><RailIcon name="folder" /></span>
               <span class="tx">
                 <span class="l1"><span class="t">{row.recent.name}</span>{@render unreadBadge(row.recent.key)}</span>
-                <span class="m">
-                  {#if st === 'connecting'}connecting…{:else if st}<span class="err">{st.failed}</span>{:else}<span title={recentHostsTitle(row.recent)}>{recentHosts(row.recent)}</span> · <When at={row.recent.lastActive}>{agoText(row.recent.lastActive)}</When>{/if}
+                <span class="m" title={st ? undefined : `${recentHosts(row.recent)} · ${agoText(row.recent.lastActive)}\n${recentHostsTitle(row.recent)}`}>
+                  {#if st === 'connecting'}connecting…{:else if st}<span class="err">{st.failed}</span>{:else}<span>{recentHosts(row.recent)}</span> · <When at={row.recent.lastActive}>{agoText(row.recent.lastActive)}</When>{/if}
                 </span>
                 {#if work.has(row.recent.key)}<span class="m" data-testid="recent-work">{waitingIn(row.recent.key)}</span>{/if}
               </span>

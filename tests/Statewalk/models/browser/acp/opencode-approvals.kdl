@@ -1,0 +1,91 @@
+// opencode's order of approvals and Stop, as the user meets it in the real chat panel. opencode wants to run two tools and asks for one
+// at a time: its second approval comes after the first is answered, also when that answer was Stop. Then it comes between the cancel
+// and the end of the turn (recorded: tests/fixtures/opencode-channel/stopped-while-two-wait).
+//
+// Safety: one approval is on screen at a time (`one-at-a-time`), none is left there when its turn is over (`none-after-the-turn`), and
+// opencode has an answer to each by then (`all-answered`): without one it asks for nothing more in that conversation. opencode ends the
+// tool call it asked about before it ends the turn, and the host answers then. Variants without it: `side-by-side`, `left-up`, `unsettled`.
+//
+// Driven in a browser over a real session server , in /acp alone. What was answered is what the agent
+// heard, never what the page says was sent. The agent is the stand-in, making opencode's moves in opencode's order. The same turn with
+// the setting, the file that is handed over and the stop nobody answers is in opencode-requests, against the window's code alone.
+//
+// Not modelled: a press on the card that Stop has answered, which stays up until the turn is over.
+model "opencode-approvals"
+fixture "an-opencode-turn-in-the-panel"
+actor "ann" role="user"
+
+machine "Turn" {
+    state "Working" initial=#true observe="a Stop button in the header"
+    state "Stopping" observe="the Stop button is still there, and the agent heard the cancel"
+    state "Over" terminal=#true observe="no Stop button; the message box takes a prompt"
+    instance "turn"
+
+    action "stop" environment=#true description="the user presses Stop" {
+        move from="Working" to="Stopping"
+        effect instance="first" from="Shown" to="Released"
+        effect instance="second" from="Shown" to="Released"
+    }
+    action "end" environment=#true description="opencode ends the turn, with nothing open" {
+        move from="Working" to="Over"
+        requires "count(Approval, Shown) == 0" bound=#true
+    }
+    action "end-stopped" environment=#true description="opencode ends the tool calls that did not run, then the turn" {
+        move from="Stopping" to="Over"
+        effect instance="second" from="Shown" to="Released"
+        effect instance="second" from="Behind" to="Released"
+    }
+}
+
+machine "Approval" {
+    state "Unasked" initial=#true terminal=#true observe="not on screen, and never asked"
+    state "Shown" observe="its card is on screen, and the agent has no answer"
+    state "Behind" observe="asked, not on screen, and the agent has no answer"
+    state "Allowed" terminal=#true observe="not on screen; the agent heard yes once"
+    state "Refused" terminal=#true observe="not on screen; the agent heard no once"
+    state "Released" terminal=#true observe="the agent heard that its request is over, at Stop or when it ended the tool call"
+    state "Unanswered" terminal=#true observe="not on screen, its turn is over, and the agent heard nothing"
+    instance "first"
+    instance "second"
+
+    action "ask" environment=#true description="opencode asks for the first, or for the second once the first is answered" {
+        move from="Unasked" to="Shown"
+        requires "turn is Working and (self == first or first in (Allowed, Refused))" bound=#true
+    }
+    action "ask-stopped" environment=#true description="opencode's queue goes on after the cancel" {
+        move from="Unasked" to="Shown"
+        requires "turn is Stopping and self == second and first in (Allowed, Refused)" bound=#true
+    }
+    action "ask-behind" environment=#true description="the same, with the first still on screen" {
+        move from="Unasked" to="Behind"
+        requires "turn is Stopping and self == second and first is Released" bound=#true
+    }
+    action "allow" environment=#true description="the user presses Allow" {
+        move from="Shown" to="Allowed"
+        requires "turn is Working" bound=#true
+    }
+    action "refuse" environment=#true description="the user presses Reject" {
+        move from="Shown" to="Refused"
+        requires "turn is Working" bound=#true
+    }
+    action "allow-stopped" environment=#true description="the user allows the one that came after Stop" {
+        move from="Shown" to="Allowed"
+        requires "turn is Stopping" bound=#true
+    }
+}
+
+invariant "one-at-a-time" "count(Approval, Shown) <= 1"
+invariant "all-answered" "turn is Over => count(Approval, Unanswered) == 0"
+invariant "none-after-the-turn" "turn is Over => count(Approval, Shown) == 0"
+
+variant "side-by-side" expect="one-at-a-time" description="opencode does not wait for the first answer" {
+    change "Approval.ask" "requires" from="turn is Working and (self == first or first in (Allowed, Refused))" to="turn is Working"
+}
+
+variant "left-up" expect="none-after-the-turn" description="the end of the turn does not take a card down" {
+    remove "Turn.end-stopped" "effect" instance="second" from="Shown"
+}
+
+variant "unsettled" expect="all-answered" description="the host does not answer a request whose tool call is over" {
+    change "Turn.end-stopped" "effect" instance="second" from="Behind" to="Unanswered"
+}

@@ -54,7 +54,8 @@ tier "models-domain" {
 
 // The two agent chats as a person has them: the models of tests/Statewalk/models/browser, driven in a browser against the real panel over
 // a real session server, with a stand-in agent whose moves the scenario makes (tests/playwright/statewalk). Each model runs twice, the
-// adapter saying which chat it is held to; a move only one chat has names it with `surface`. A tier of its own, because it builds the
+// adapter saying which chat it is held to; a move only one chat has names it with `surface`. Those in models/browser/acp are of one
+// tool that only /acp runs, and run once. A tier of its own, because it builds the
 // app and starts all of it once per model and chat.
 // It takes every step a model has, each once by the shortest way: a step in a browser takes a second, and the pairs of steps an hour.
 tier "models-browser" {
@@ -63,10 +64,13 @@ tier "models-browser" {
     build "pnpm" "--dir" "src/BeagleTerm.Frontend" "install" "--frozen-lockfile"
     build "pnpm" "--dir" "tests/playwright" "install" "--frozen-lockfile"
     statewalk "gen" "tests/Statewalk/models/browser/*.kdl" "--out" "{reports}/features/{model}"
+    statewalk "gen" "tests/Statewalk/models/browser/acp/*.kdl" "--out" "{reports}/features/{model}"
     statewalk "check" "tests/Statewalk/models/browser/*.kdl" "--variants"
+    statewalk "check" "tests/Statewalk/models/browser/acp/*.kdl" "--variants"
     // --deadline: the first reset starts the app and loads its page from a cold Vite.
     statewalk "run" "tests/Statewalk/models/browser/*.kdl" "{reports}/features/{model}/transitions.feature" "--driver" "node tests/playwright/statewalk/driver.mjs {reports}" "--adapter" "claude" "--deadline" "180"
     statewalk "run" "tests/Statewalk/models/browser/*.kdl" "{reports}/features/{model}/transitions.feature" "--driver" "node tests/playwright/statewalk/driver.mjs {reports}" "--adapter" "acp" "--deadline" "180"
+    statewalk "run" "tests/Statewalk/models/browser/acp/*.kdl" "{reports}/features/{model}/transitions.feature" "--driver" "node tests/playwright/statewalk/driver.mjs {reports}" "--adapter" "acp" "--deadline" "180"
 }
 
 // The same, and every pair of steps after one another: named only, and at night in CI (models.yml). Both chats go at once, each
@@ -77,8 +81,10 @@ tier "models-browser-pairs" {
     build "pnpm" "--dir" "src/BeagleTerm.Frontend" "install" "--frozen-lockfile"
     build "pnpm" "--dir" "tests/playwright" "install" "--frozen-lockfile"
     statewalk "gen" "tests/Statewalk/models/browser/*.kdl" "--out" "{reports}/features/{model}"
+    statewalk "gen" "tests/Statewalk/models/browser/acp/*.kdl" "--out" "{reports}/features/{model}"
     statewalk "run" "tests/Statewalk/models/browser/*.kdl" "{reports}/features/{model}" "--driver" "node tests/playwright/statewalk/driver.mjs {reports}" "--adapter" "claude" "--deadline" "180"
     statewalk "run" "tests/Statewalk/models/browser/*.kdl" "{reports}/features/{model}" "--driver" "node tests/playwright/statewalk/driver.mjs {reports}" "--adapter" "acp" "--deadline" "180"
+    statewalk "run" "tests/Statewalk/models/browser/acp/*.kdl" "{reports}/features/{model}" "--driver" "node tests/playwright/statewalk/driver.mjs {reports}" "--adapter" "acp" "--deadline" "180"
 }
 
 // TLC in a container (statewalk tlc: --rm, --network none, labelled with the tman run testwalk puts it under).
@@ -88,6 +94,7 @@ tier "models-tlc" {
     statewalk "tlc" "tests/Statewalk/models/*.kdl"
     statewalk "tlc" "tests/Statewalk/models/window/*.kdl"
     statewalk "tlc" "tests/Statewalk/models/browser/*.kdl"
+    statewalk "tlc" "tests/Statewalk/models/browser/acp/*.kdl"
     statewalk "tlc" "tests/Statewalk/models/checked/*.kdl"
 }
 

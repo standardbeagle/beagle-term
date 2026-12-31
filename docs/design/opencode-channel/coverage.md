@@ -39,7 +39,7 @@ gives opencode 2, so a user who follows it has another program (spec.md says wha
 | Message | State | Status | How, or why not | Model |
 |---|---|---|---|---|
 | `session/request_permission` | `Turn` | handled | a card with opencode's three answers, or the chat's permission level answers. The change of an edit is not on the card: missing (A) | opencode-requests |
-| the same after `session/cancel` | `Cancelling` | handled | opencode ends its tool call before the turn, and the host then answers `cancelled`. Without an answer opencode would hold back every later approval | opencode-requests, `all-answered` |
+| the same after `session/cancel` | `Cancelling` | handled | opencode ends its tool call before the turn, and the host then answers `cancelled`. Without an answer opencode would hold back every later approval | opencode-requests and opencode-approvals, `all-answered` |
 | a subagent's | `Turn` | missing: A | opencode does not send it, so BeagleTerm can't show it. The turn waits until Stop, and the chat doesn't say why | |
 | `fs/write_text_file` | `Turn` | handled | host writes the file; the approval just given covers it | opencode-requests |
 | `fs/read_text_file`, `terminal/create`, `terminal/output`, `terminal/wait_for_exit`, `terminal/kill`, `terminal/release` | | does not come | the host answers them for other agents | |
@@ -93,6 +93,6 @@ gives opencode 2, so a user who follows it has another program (spec.md says wha
 | The recorded exchanges are walks of the four models | `src/BeagleTerm.Frontend/src/lib/stores/opencode-channel-recordings.test.ts` |
 | The models hold, and each finds the fault when its protection is taken out | `statewalk check --variants` on `tests/Statewalk/models/window/opencode-*.kdl` |
 | The chat's own code does what the models say | the window driver, `src/BeagleTerm.Frontend/src/test-setup/statewalk/opencode-*.ts` |
-| The same in the real panel in a browser | open: the browser driver has no approvals and no Stop yet |
+| Approvals and Stop, with the approval that comes after Stop, in the real panel over a real session server | the browser driver, `tests/Statewalk/models/browser/acp/opencode-approvals.kdl` |
 
 A model from a real provider was not used: the stand-in decides what the model says, and opencode does the rest.

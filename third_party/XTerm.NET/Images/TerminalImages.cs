@@ -15,15 +15,13 @@ public static class ImageTile
 public sealed class TerminalImage
 {
     internal TerminalImage(int id, int pixelWidth, int pixelHeight, int cols, int rows,
-        double cellWidth, double cellHeight, int layer, bool scrolling, byte[]? sequence)
+        int layer, bool scrolling, byte[]? sequence)
     {
         Id = id;
         PixelWidth = pixelWidth;
         PixelHeight = pixelHeight;
         Cols = cols;
         Rows = rows;
-        CellWidth = cellWidth;
-        CellHeight = cellHeight;
         Layer = layer;
         Scrolling = scrolling;
         Sequence = sequence;
@@ -32,11 +30,9 @@ public sealed class TerminalImage
     public int Id { get; }
     public int PixelWidth { get; }
     public int PixelHeight { get; }
-    /// <summary>Tile columns: <c>ceil(PixelWidth / CellWidth)</c>. Tile index = row × Cols + col.</summary>
+    /// <summary>Tile columns: <c>ceil(PixelWidth / cell width)</c>. Tile index = row × Cols + col.</summary>
     public int Cols { get; }
     public int Rows { get; }
-    public double CellWidth { get; }
-    public double CellHeight { get; }
     /// <summary>Drawn on an alternate screen; dropped when it is left (the addon's wipeAlternate).</summary>
     public bool Alternate => Layer != 0;
     /// <summary>
@@ -149,6 +145,14 @@ public sealed class TerminalImages
         }
     }
 
+    /// <summary>
+    /// The window would put this image on as many cells as it was placed on. Asked of the cells and not of their size:
+    /// xterm rounds a cell's width to the whole row, so one font measures a hair different from one window to the next.
+    /// </summary>
+    internal bool CoversTheSameCells(TerminalImage image) => HasCellSize
+        && (int)Math.Ceiling(image.PixelWidth / CellWidth) == image.Cols
+        && (int)Math.Ceiling(image.PixelHeight / CellHeight) == image.Rows;
+
     public TerminalImage? Get(int id) => _images.TryGetValue(id, out var image) ? image : null;
 
     /// <summary>RIS and DECSTR: scrolling back on, every image forgotten (the addon's reset).</summary>
@@ -255,7 +259,7 @@ public sealed class TerminalImages
         // Images every tile of which has since been overwritten are gone (the addon drops them
         // on each add as well); then the new one, then the bounds.
         SweepUnreferenced();
-        var image = new TerminalImage(id, pixelWidth, pixelHeight, cols, rows, CellWidth, CellHeight,
+        var image = new TerminalImage(id, pixelWidth, pixelHeight, cols, rows,
             _terminal.ActiveImageLayer, scrolling, sequence);
         _images[id] = image;
         if (sequence is not null) _retainedBytes += sequence.Length;

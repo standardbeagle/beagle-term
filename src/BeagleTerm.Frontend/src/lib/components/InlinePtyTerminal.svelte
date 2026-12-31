@@ -182,7 +182,7 @@
   /**
    * Note the size of a cell if none is known and xterm has measured one. That takes no box, so a program started unseen
    * has it too. Never over a known one: xterm's DOM renderer rounds the width to the whole row, so the same font measures
-   * a hair different after a fit, and the daemon leaves out a picture that was placed with another size.
+   * a hair different after a fit, and a picture that then covers another cell is left out when the terminal is painted again.
    */
   function noteMeasuredCells() {
     if (!pty || cellSizeKnown()) return;
@@ -1238,8 +1238,12 @@
           (cause: unknown) => { console.warn('[pty] terminal emulator failed to load', cause); }
         );
       }
-      return teardown;
+      // Its program ended before the block was drawn (a quick one, a busy window): nothing was ever kept here, and the
+      // daemon still has the last screen (EndedScreens). It is asked for below, by the attach any block makes.
+      if (screen || renderState?.shrunkHeight || !attachSessionId) return teardown;
     }
+    /** The block had ended when it was mounted: it asks for its last screen, and has nothing to report. */
+    const record = completed;
 
     if (!sessionManagerId && !attachSessionId) {
       throw new Error('InlinePtyTerminal requires sessionManagerId or attachSessionId');
@@ -1283,6 +1287,7 @@
         onAttachFiles: (files, folders) => terminalFiles.attach(filesTerminal, filesManager(), files, folders),
         onFilesBesideText: (files) => terminalFiles.offer(filesTerminal, filesManager(), files),
       });
+      if (record) pty.terminal.options.disableStdin = true;
       watchGpuVisibility();
       /** Names the terminal's own replies, so that with several windows open the program gets each one once. */
       const questionAnswers = questionAnswersOf(pty.terminal);
@@ -1443,7 +1448,7 @@
         }
         shrinkTimeoutId = setTimeout(waitAndShrink, 50);
         const sid = processId ?? '';
-        onSessionExited?.(sid, exitCode);
+        if (!record) onSessionExited?.(sid, exitCode);
       }
 
       /**
@@ -1605,9 +1610,12 @@
           // id is one the new backend never registered, and an attach under it was asked of the
           // local daemon — whose "not found" for a remote terminal is true of itself only.
           awaitModes();
-          attachCorrelationId = processStore.attachProcess(attachSessionId, routeManager(attachSessionId), lastCols, lastRows);
+          // An ended one is only read: it does not take the foreground from a terminal that runs.
+          attachCorrelationId = record
+            ? processStore.resyncProcess(attachSessionId, lastCols, lastRows, routeManager(attachSessionId))
+            : processStore.attachProcess(attachSessionId, routeManager(attachSessionId), lastCols, lastRows);
           listenForReattach(attachSessionId);
-          onSessionCreated?.(attachSessionId);
+          if (!record) onSessionCreated?.(attachSessionId);
           handleSessionReady();
         } else {
           startProgram();
@@ -1789,6 +1797,11 @@
         }
         if (attachTarget && !exited) {
           const verdict = classifyAttachError(payload, { processId: attachTarget, correlationId: attachCorrelationId });
+          if (record) {
+            // Its last screen is not kept any more, or cannot be had: the block stays the empty record it was.
+            if (verdict !== 'ignore') handleExit(null);
+            return;
+          }
           if (verdict === 'restarted') {
             // Its daemon was replaced (the backend retired the manager it ran under): a casualty,
             // not an exit — a tombstone with Restart, and the record kept.
@@ -1883,7 +1896,7 @@
       // unconditionally on every fresh spawn, up to 30s after the submit if the route waited.
       // A block for this same process that unmounted while starting (re-keyed, regrouped) hands
       // its claim and held keys to this one.
-      const adopted = containerRef ? centerFocus.adoptSpawn(desktopOf(containerRef), attachSessionId ?? null, containerRef) : null;
+      const adopted = containerRef && !record ? centerFocus.adoptSpawn(desktopOf(containerRef), attachSessionId ?? null, containerRef) : null;
       if (adopted && containerRef) {
         // Typed in the block before this one, so before anything typed here.
         if (adopted.pending) pendingInput = adopted.pending + pendingInput;
@@ -1897,7 +1910,7 @@
           onFocus?.();
         }
         watchFirstFocus(adopted.claim);
-      } else if ((!attachSessionId || fromCommand) && containerRef) {
+      } else if ((!attachSessionId || fromCommand) && containerRef && !record) {
         // A terminal the user just started takes the keyboard — through the focus owner, which
         // refuses when the user has moved on since submitting, the desktop is not on screen, or the
         // block is only re-attaching (a restore, a tmux pane, a reconnect). It used to focus itself
@@ -1916,7 +1929,7 @@
           onFocus?.();
           watchFirstFocus(claim);
         }
-      } else if (containerRef) {
+      } else if (containerRef && !record) {
         centerFocus.noteAttached(containerRef);
       }
 
