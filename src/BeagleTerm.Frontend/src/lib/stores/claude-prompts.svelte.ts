@@ -27,11 +27,30 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
    */
   const replayedPrompts = new Map<string, { permission?: ClaudePermissionRequest; question?: ClaudeQuestion }>();
 
-  function settleReplayedPrompts(toolUseIds: string[]) {
+  /** The prompts raised in this turn, by the tool call each is about. */
+  const raisedFor = new Map<string, string>();
+
+  function raise({ permission, question }: { permission?: ClaudePermissionRequest; question?: ClaudeQuestion }) {
+    const { toolUseId, requestId } = (permission ?? question)!;
+    if (toolUseId) raisedFor.set(toolUseId, requestId);
+    if (permission) session.pendingPermission = permission;
+    else if (question) session.pendingQuestion = question;
+  }
+
+  /**
+   * A call that has its result waits for no answer: one was given, in the replay, here, or in another window. Nothing else
+   * says so of another window's: the CLI does not repeat what it was told.
+   */
+  function callsEnded(toolUseIds: string[]) {
     if (toolUseIds.length === 0) return;
     for (const [id, p] of replayedPrompts) {
       const toolUseId = p.permission?.toolUseId ?? p.question?.toolUseId;
       if (toolUseId && toolUseIds.includes(toolUseId)) replayedPrompts.delete(id);
+    }
+    for (const id of toolUseIds) {
+      const requestId = raisedFor.get(id);
+      if (requestId) withdraw(requestId);
+      raisedFor.delete(id);
     }
   }
 
@@ -40,10 +59,7 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
     replayedPrompts.clear();
     if (open.length === 0 || session.turnAbandoned) return;
     // Raised as a dialog, never auto-answered: the user decides what a recovered prompt means.
-    for (const { permission, question } of open) {
-      if (permission) session.pendingPermission = permission;
-      else if (question) session.pendingQuestion = question;
-    }
+    for (const prompt of open) raise(prompt);
     session.isProcessing = true;
     flushSync();
   }
@@ -143,7 +159,7 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
     if (session.turnAbandoned) { answerPermission(permReq, false); return; }
     const auto = shouldAutoApprove(permReq, parts.controls.permissionMode);
     if (auto !== null) answerPermission(permReq, auto);
-    else session.pendingPermission = permReq;
+    else raise({ permission: permReq });
   }
 
   /** Claude asks a question. */
@@ -153,7 +169,7 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
       parts.link.send(buildQuestionResponse(question, null) + CLAUDE_INPUT_EOL);
       return;
     }
-    session.pendingQuestion = question;
+    raise({ question });
   }
 
   /** The CLI withdrew a prompt — an interrupt voided it. Its dialog must not outlive it. */
@@ -166,6 +182,7 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
   /** The turn is over: nothing it asked, in the replay or live, can be asked again. */
   function turnEnded() {
     replayedPrompts.clear();
+    raisedFor.clear();
     settleAnswered();
   }
 
@@ -174,7 +191,7 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
     questionRequested,
     withdraw,
     turnEnded,
-    settleReplayedPrompts,
+    callsEnded,
     raiseUnsettledReplayedPrompt,
     settleAnswered,
     sendPermissionResponse,

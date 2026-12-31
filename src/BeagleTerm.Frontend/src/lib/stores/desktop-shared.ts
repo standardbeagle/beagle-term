@@ -513,6 +513,8 @@ export interface DesktopContext {
   // desktop holding both an ACP chat and a Claude chat gets both back, one restore per kind.
   setPendingAgentRestore(desktopId: string, restore: PendingAgentRestore): void;
   takePendingAgentRestores(desktopId: string): PendingAgentRestore[];
+  /** Restore found the agent of this /acp chat ended, with nothing kept to reopen: a chat of it that is open has to hear so. */
+  noteAgentEnded(sessionId: string): void;
 
   // Renders a `desktop:reattached` reply — this window's, matched by correlation id in
   // core.reattachDesktop — through the restore pipeline, scoped to that one desktop.

@@ -1193,6 +1193,24 @@ describe('ClaudeChat turn state', () => {
   const turn = (stateVersion: number, turnOrdinal: number, completedOrdinal: number) =>
     ({ stateVersion, turnOrdinal, completedOrdinal, uncertain: false, errorReported: false });
 
+  it('has the user\'s words again when it reads its record, and does not double them live', async () => {
+    const prompt = (text: string) => ({ type: 'user', beagleterm_seed: true, message: { role: 'user', content: text } });
+    const said = (session: AiChatSession) => session.messages.filter((m) => m.role === 'user').map((m) => m.content);
+    const session = openSession();
+    mountChat(session, { attachProcessId: 'proc-1' });
+    await settle();
+    deliver('process:attached', { processId: 'proc-1', turnState: turn(2, 1, 1) });
+    output('proc-1', prompt('first'));
+    await settle();
+    expect(said(session)).toEqual(['first']);
+
+    type('second', session);
+    await settle();
+    output('proc-1', prompt('second'));
+    await settle();
+    expect(said(session)).toEqual(['first', 'second']);
+  });
+
   it('marks a prompt as a turn start, and an answer not', async () => {
     const session = await liveChat('proc-1');
     mockSend.mockClear();
@@ -1340,6 +1358,15 @@ describe('ClaudeChat turn state', () => {
       refuse(sent('process:input').at(-2)!.correlationId, 'link-down');
       await settle();
       expect(session.pendingPermission?.requestId).toBe('r1');
+    });
+
+    it('a prompt answered in another window goes, and the one behind it comes up', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', writePrompt('r1'), writePrompt('r2'));
+      await settle();
+      output('proc-1', { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu-r1', content: 'ok' }] } });
+      await settle();
+      expect(session.pendingPermission?.requestId).toBe('r2');
     });
 
     it('never covers a question asked since', async () => {

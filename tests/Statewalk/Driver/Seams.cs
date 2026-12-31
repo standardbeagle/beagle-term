@@ -82,6 +82,13 @@ sealed class SeamControl : IDisposable
         }
     }
 
+    /// <summary><paramref name="actor"/> stops nowhere any more, and goes on if it is parked.</summary>
+    public void Disarm(string actor)
+    {
+        lock (_gate) _armed.Remove(actor);
+        Go(actor);
+    }
+
     /// <summary>A pause point of the driver's own fakes (a fake tman's call), parked exactly as the daemon's are.</summary>
     public void Reach(string point) => OnReached(point);
 
