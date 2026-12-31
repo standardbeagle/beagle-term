@@ -1,0 +1,155 @@
+// An /acp chat with Cursor CLI from the start of `agent acp` until the user can write: the handshake, a new or a loaded conversation,
+// a missing sign-in, a folder Cursor does not trust, and Cursor's mode. Cursor CLI 2026.12.29-c9d2c23; every message is in
+// docs/design/cursor-cli-channel/spec.md.
+//
+// The chat was opened to go on with an old conversation. The daemon asks Cursor to load it (session/load); Cursor sends the whole
+// conversation again as ordinary updates, and answers. When Cursor refuses, the daemon starts a new one (session/new), and the chat
+// says that Cursor does not know what stands above.
+//
+// Safety: a loaded conversation is history and leaves the chat ready (`history-is-no-turn`); a chat Cursor cannot start says so
+// (`refusal-said`); a conversation Cursor does not have is never passed off as one it has (`loss-said`); the chat shows the mode
+// Cursor is in, not the one that was asked for (`mode-is-cursors`).
+//   variant `unstated`  nobody says that the loaded conversation is over
+//   variant `unsaid`    a refused sign-in leaves the chat as if it were ready
+//   variant `silent`    the new conversation begins without a word about the old one
+//   variant `assumed`   the chat shows the new mode before Cursor has taken it
+//
+// Driven against the window's own code (the session link, the lifecycle, the stream) by the window driver. The driver plays Cursor and the
+// session daemon. The steps of the handshake are the daemon's alone; the window says "starting" through all of them.
+//
+// Not modelled: the daemon's own deadline on a silent handshake; Retry and Close of the signed-out card, which start another chat or end
+// this one (agent-chat-start, cursor-cli-channel-end); `authenticate`, which would open a browser on Cursor's machine and is
+// answered only when the user is done there; session/list, session/resume and the other requests BeagleTerm never sends to Cursor
+// (coverage.md); models and their settings, which change as the mode does.
+model "cursor-cli-session"
+fixture "cursor-cli-starting"
+
+actor "daemon" role="daemon"
+
+machine "Session" {
+    state "Started" initial=#true terminal=#true observe="the program runs, and `initialize` is out"
+    state "Loading" terminal=#true observe="Cursor was asked for the old conversation: session/load"
+    state "SettingUp" terminal=#true observe="Cursor was asked for a new conversation: session/new"
+    state "Idle" terminal=#true observe="Cursor has a conversation, and the user can write"
+    state "SignedOut" terminal=#true observe="Cursor has no sign-in, and the chat says what to run"
+    state "Distrusted" terminal=#true observe="Cursor does not trust the folder, and the chat asks for a sign-in all the same"
+    state "Gone" terminal=#true observe="Cursor ended before it had a conversation, and the chat says so"
+    instance "session"
+
+    action "initialized" environment=#true description="the answer to initialize: loadSession, one way to sign in" {
+        move from="Started" to="Loading"
+        roles "daemon"
+    }
+    action "loaded" environment=#true description="the conversation as updates, then the answer to session/load" {
+        move from="Loading" to="Idle"
+        roles "daemon"
+        effect instance="chat" from="Starting" to="Ready"
+        effect instance="history" from="Unknown" to="Restored"
+    }
+    action "loadRefused" environment=#true description="an error to session/load; the daemon sends session/new" {
+        move from="Loading" to="SettingUp"
+        roles "daemon"
+    }
+    action "created" environment=#true description="the answer to session/new" {
+        move from="SettingUp" to="Idle"
+        roles "daemon"
+        effect instance="chat" from="Starting" to="Ready"
+        effect instance="history" from="Unknown" to="SaidLost"
+    }
+    action "refusedSignIn" environment=#true description="-32000 Authentication required" {
+        move from="SettingUp" to="SignedOut"
+        roles "daemon"
+        effect instance="chat" from="Starting" to="NeedsUser"
+    }
+    action "refusedTrust" environment=#true description="-32600 Workspace Trust Required" {
+        move from="SettingUp" to="Distrusted"
+        roles "daemon"
+        effect instance="chat" from="Starting" to="NeedsUser"
+    }
+    action "diesStarted" environment=#true description="the program ends: a wrong option, a broken configuration" {
+        move from="Started" to="Gone"
+        roles "daemon"
+        effect instance="chat" from="Starting" to="Ended"
+    }
+    action "diesSettingUp" environment=#true description="the program ends: the user's team was switched" {
+        move from="SettingUp" to="Gone"
+        roles "daemon"
+        effect instance="chat" from="Starting" to="Ended"
+    }
+}
+
+machine "Chat" {
+    state "Starting" initial=#true terminal=#true observe="the chat says that Cursor starts"
+    state "Ready" terminal=#true observe="the chat waits for a prompt"
+    state "Working" terminal=#true observe="the chat says that Cursor works"
+    state "NeedsUser" terminal=#true observe="the chat says what the user has to do first"
+    state "Ended" terminal=#true observe="the chat says that Cursor is gone"
+    instance "chat"
+}
+
+machine "History" {
+    state "Unknown" initial=#true terminal=#true observe="nobody knows yet whether Cursor has the old conversation"
+    state "Restored" terminal=#true observe="the old conversation stands in the chat, and Cursor has it"
+    state "SaidLost" terminal=#true observe="the chat says that Cursor does not have it"
+    state "Unsaid" terminal=#true observe="Cursor does not have it, and the chat says nothing"
+    instance "history"
+}
+
+machine "Commands" {
+    state "Unlisted" initial=#true terminal=#true observe="the chat offers none of Cursor's commands"
+    state "Listed" terminal=#true observe="the chat offers Cursor's commands"
+    instance "commands"
+
+    action "lists" environment=#true description="available_commands_update, after the answer to session/new or session/load" {
+        move from="Unlisted" to="Listed"
+        roles "daemon"
+        requires "session is Idle" bound=#true
+    }
+}
+
+machine "Mode" {
+    state "Agent" initial=#true terminal=#true observe="Cursor may change things"
+    state "AskedForPlan" terminal=#true observe="the user chose Plan, and Cursor has not answered; the chat shows Agent"
+    state "Plan" terminal=#true observe="Cursor only plans, and the chat shows it"
+    state "Assumed" terminal=#true observe="the chat shows Plan, and Cursor is still in Agent"
+    instance "mode"
+
+    action "choosePlan" environment=#true description="the user chooses a mode: session/set_config_option" {
+        move from="Agent" to="AskedForPlan"
+        roles "daemon"
+        requires "session is Idle" bound=#true
+    }
+    action "acceptsPlan" environment=#true description="the answer, with all settings as they are now" {
+        move from="AskedForPlan" to="Plan"
+        roles "daemon"
+    }
+    action "refusesPlan" environment=#true description="-32602 instead of an answer" {
+        move from="AskedForPlan" to="Agent"
+        roles "daemon"
+    }
+    action "changesItself" environment=#true description="current_mode_update back to agent" {
+        move from="Plan" to="Agent"
+        roles "daemon"
+    }
+}
+
+invariant "history-is-no-turn" "not (session is Idle and chat is Working)"
+invariant "refusal-said" "not (session in (SignedOut, Distrusted, Gone) and chat in (Starting, Ready, Working))"
+invariant "loss-said" "count(History, Unsaid) == 0"
+invariant "mode-is-cursors" "count(Mode, Assumed) == 0"
+
+variant "unstated" expect="history-is-no-turn" description="Cursor's answer to session/load ends no turn, and nobody says so: the chat waits for a turn that never ran" {
+    change "Session.loaded" "effect" instance="chat" from="Starting" to="Working"
+}
+
+variant "unsaid" expect="refusal-said" description="the chat has its session and shows a composer, and every prompt fails" {
+    change "Session.refusedSignIn" "effect" instance="chat" from="Starting" to="Ready"
+}
+
+variant "silent" expect="loss-said" description="the chat goes on below the old conversation as if Cursor had read it" {
+    change "Session.created" "effect" instance="history" from="Unknown" to="Unsaid"
+}
+
+variant "assumed" expect="mode-is-cursors" description="the chat shows the mode the user chose: Cursor is said to plan while it changes files" {
+    change "Mode.choosePlan" "move" from="Agent" to="Assumed"
+}

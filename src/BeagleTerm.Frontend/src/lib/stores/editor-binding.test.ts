@@ -8,7 +8,7 @@ const { desktopStore, send } = vi.hoisted(() => ({
       { id: 'pb', sessionManagerId: 'host-b', sessionId: 'session-b' }
     ] }],
     activeDesktopId: 'a', detachedDesktops: [],
-    takePendingAgentRestores: () => [], takeEndedAgents: () => [], takePendingOverlayRestores: () => []
+    takePendingAgentRestores: () => [], takeEndedAgents: () => [], takeOwnersBack: () => [], takePendingOverlayRestores: () => []
   },
   send: vi.fn()
 }));

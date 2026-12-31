@@ -1,0 +1,255 @@
+// GitHub Copilot CLI 1.0.129 as an /acp chat's agent, from its start until the chat is open, and its settings after that: the handshake,
+// no sign-in, a new conversation or a saved one, what it says of itself, and its modes and models. One of four models of its channel; the
+// others are copilot-cli-turn, copilot-cli-requests and copilot-cli-channel-end. What Copilot sends and when is in docs/design/copilot-cli-channel/spec.md.
+//
+// Safety: a chat is at work exactly while a turn runs (`work-is-a-turn`): Copilot writes a warning about its skills with no turn
+// running, and no idle follows it. What it says before the chat is open is shown once it is (`nothing-lost`). A mode is shown only
+// when Copilot has taken it (`mode-is-the-agents`), and a conversation it does not know is not shown as one it goes on with
+// (`no-false-memory`). Each protection has a variant without it, and statewalk check finds the fault in each:
+//   variant `chunk`   any text counts as work
+//   variant `refusal` a refused setting counts as the end of the turn
+//   variant `early`   what comes before the chat is open is dropped
+//   variant `guess`   the chat shows the mode the user picked, not the one Copilot took
+//   variant `memory`  a refused load is not said
+//
+// Driven against the window's own code (the chat's link, stream and settings) by the window driver, which plays Copilot and the session server.
+// The recordings of the real program in tests/fixtures/copilot-cli-channel are walks of this model (copilot-channel-recordings.test.ts).
+//
+// Not modelled: the Retry of a signed-out chat, which starts another chat (AcpChat.mounted.test.ts); a start that nobody answers
+// (agent-chat-start.kdl); the allow_all setting, which goes the way of a mode; and what BeagleTerm never sends (session/list, session/close, logout).
+model "copilot-cli-session"
+fixture "a-copilot-chat-that-opens"
+
+actor "daemon" role="daemon"
+
+machine "Chat" {
+    state "Unopened" initial=#true terminal=#true observe="nobody asked for the chat yet"
+    state "Starting" terminal=#true observe="it waits for its agent"
+    state "SignedOut" terminal=#true observe="it says that Copilot is signed out, and how to sign in"
+    state "Ready" terminal=#true observe="a prompt can be sent"
+    state "Working" terminal=#true observe="it shows that the agent is at work"
+    instance "chat"
+
+    action "openNew" environment=#true description="the user opens a new chat" {
+        move from="Unopened" to="Starting"
+        roles "daemon"
+    }
+    action "resume" environment=#true description="the user resumes a saved conversation" {
+        move from="Unopened" to="Starting"
+        roles "daemon"
+        effect instance="past" from="None" to="Wanted"
+    }
+}
+
+machine "Agent" {
+    state "Started" initial=#true terminal=#true observe="the program runs and has said nothing"
+    state "Initialized" terminal=#true observe="it answered initialize: its version, what it can do, how to sign in"
+    state "Creating" terminal=#true observe="session/new is out"
+    state "Loading" terminal=#true observe="session/load is out"
+    state "SignedOut" terminal=#true observe="it refused the session: Authentication required (-32000)"
+    state "Open" terminal=#true observe="it has a session"
+    instance "agent"
+
+    action "answersInitialize" environment=#true description="Copilot answers initialize" {
+        move from="Started" to="Initialized"
+        roles "daemon"
+        requires "chat is Starting" bound=#true
+    }
+    action "asksNew" environment=#true description="session/new is sent" {
+        move from="Initialized" to="Creating"
+        roles "daemon"
+        requires "past is None" bound=#true
+    }
+    action "asksLoad" environment=#true description="session/load is sent" {
+        move from="Initialized" to="Loading"
+        roles "daemon"
+        requires "past is Wanted" bound=#true
+    }
+    action "refusesSignedOut" environment=#true description="Copilot has no sign-in" {
+        move from="Creating" to="SignedOut"
+        move from="Loading" to="SignedOut"
+        roles "daemon"
+        requires "not (past is Replayed) and notice is Unsaid" bound=#true
+        effect instance="chat" from="Starting" to="SignedOut"
+    }
+    action "loadUnknown" environment=#true description="Copilot does not know the conversation (-32002): session/new is sent instead" {
+        move from="Loading" to="Creating"
+        roles "daemon"
+        requires "past is Wanted" bound=#true
+        effect instance="past" from="Wanted" to="Refused"
+    }
+    action "replays" environment=#true description="Copilot sends the saved conversation before it answers the load" {
+        move from="Loading" to="Loading"
+        roles "daemon"
+        requires "past is Wanted" bound=#true
+        effect instance="past" from="Wanted" to="Replayed"
+    }
+    action "warnsEarly" environment=#true description="Copilot writes its warning before it answers" {
+        move from="Creating" to="Creating"
+        move from="Loading" to="Loading"
+        roles "daemon"
+        requires "notice is Unsaid" bound=#true
+        effect instance="notice" from="Unsaid" to="Held"
+    }
+    action "opens" environment=#true description="session/new is answered, with modes, models and settings" {
+        move from="Creating" to="Open"
+        roles "daemon"
+        effect instance="chat" from="Starting" to="Ready"
+        effect instance="notice" from="Held" to="Shown"
+        effect instance="past" from="Refused" to="Forgotten"
+    }
+    action "loads" environment=#true description="session/load is answered" {
+        move from="Loading" to="Open"
+        roles "daemon"
+        requires "past is Replayed" bound=#true
+        effect instance="chat" from="Starting" to="Ready"
+        effect instance="notice" from="Held" to="Shown"
+    }
+    action "warns" environment=#true description="Copilot writes its warning after it answered, with no turn running" {
+        move from="Open" to="Open"
+        roles "daemon"
+        requires "notice is Unsaid and turn is Idle" bound=#true
+        effect instance="notice" from="Unsaid" to="Shown"
+    }
+    action "describesItself" environment=#true description="Copilot sends its commands, settings, title or context size" {
+        move from="Creating" to="Creating"
+        move from="Loading" to="Loading"
+        move from="Open" to="Open"
+        roles "daemon"
+    }
+}
+
+machine "Past" {
+    state "None" initial=#true terminal=#true observe="a new conversation"
+    state "Wanted" terminal=#true observe="the chat asked to go on with a saved one"
+    state "Replayed" terminal=#true observe="Copilot sent the saved conversation"
+    state "Refused" terminal=#true observe="Copilot does not know it"
+    state "Forgotten" terminal=#true observe="the chat says that Copilot does not remember it"
+    state "Pretended" terminal=#true observe="the chat is open and says nothing of it"
+    instance "past"
+}
+
+machine "Notice" {
+    state "Unsaid" initial=#true terminal=#true observe="no warning came"
+    state "Held" terminal=#true observe="it came before the chat was open"
+    state "Shown" terminal=#true observe="it is in the chat, once"
+    state "Lost" terminal=#true observe="it came, and the open chat does not have it"
+    instance "notice"
+}
+
+machine "Turn" {
+    state "Idle" initial=#true terminal=#true observe="no prompt is out"
+    state "Running" terminal=#true observe="a prompt is out"
+    instance "turn"
+
+    action "asks" environment=#true description="the user sends a prompt" {
+        move from="Idle" to="Running"
+        roles "daemon"
+        requires "chat is Ready" bound=#true
+        effect instance="chat" from="Ready" to="Working"
+    }
+    action "ends" environment=#true description="Copilot answers the prompt" {
+        move from="Running" to="Idle"
+        roles "daemon"
+        effect instance="chat" from="Working" to="Ready"
+    }
+}
+
+machine "Mode" {
+    state "Agent" initial=#true terminal=#true observe="Copilot is in its Agent mode"
+    state "Plan" terminal=#true observe="Copilot is in its Plan mode"
+    state "Autopilot" terminal=#true observe="Copilot is in its Autopilot mode"
+    state "Assumed" terminal=#true observe="the chat shows a mode that Copilot has not taken"
+    instance "mode"
+}
+
+machine "Pick" {
+    state "None" initial=#true terminal=#true observe="no setting is on its way"
+    state "ForPlan" terminal=#true observe="the user picked Plan, and Copilot has not answered"
+    state "ForAutopilot" terminal=#true observe="the user picked Autopilot, and Copilot has not answered"
+    state "ForAgent" terminal=#true observe="the user picked Agent, and Copilot has not answered"
+    state "ForModel" terminal=#true observe="the user picked another model, and Copilot has not answered"
+    instance "pick"
+
+    action "pickPlan" environment=#true description="the user picks Plan" {
+        move from="None" to="ForPlan"
+        roles "daemon"
+        requires "agent is Open and not (mode is Plan)" bound=#true
+    }
+    action "pickAutopilot" environment=#true description="the user picks Autopilot" {
+        move from="None" to="ForAutopilot"
+        roles "daemon"
+        requires "agent is Open and not (mode is Autopilot)" bound=#true
+    }
+    action "pickAgent" environment=#true description="the user picks Agent" {
+        move from="None" to="ForAgent"
+        roles "daemon"
+        requires "agent is Open and not (mode is Agent)" bound=#true
+    }
+    action "pickModel" environment=#true description="the user picks another model" {
+        move from="None" to="ForModel"
+        roles "daemon"
+        requires "agent is Open" bound=#true
+    }
+    action "takesPlan" environment=#true description="Copilot goes to its Plan mode, and says so before it answers" {
+        move from="ForPlan" to="None"
+        roles "daemon"
+        effect instance="mode" from="Agent" to="Plan"
+        effect instance="mode" from="Autopilot" to="Plan"
+    }
+    action "takesAutopilot" environment=#true description="Copilot goes to its Autopilot mode" {
+        move from="ForAutopilot" to="None"
+        roles "daemon"
+        effect instance="mode" from="Agent" to="Autopilot"
+        effect instance="mode" from="Plan" to="Autopilot"
+    }
+    action "takesAgent" environment=#true description="Copilot goes to its Agent mode" {
+        move from="ForAgent" to="None"
+        roles "daemon"
+        effect instance="mode" from="Plan" to="Agent"
+        effect instance="mode" from="Autopilot" to="Agent"
+    }
+    action "takesModel" environment=#true description="Copilot changes its model" {
+        move from="ForModel" to="None"
+        roles "daemon"
+    }
+    action "refuses" environment=#true description="Copilot refuses the setting (-32602)" {
+        move from="ForPlan" to="None"
+        move from="ForAutopilot" to="None"
+        move from="ForAgent" to="None"
+        move from="ForModel" to="None"
+        roles "daemon"
+    }
+}
+
+invariant "work-is-a-turn" "(chat is Working => turn is Running) and (turn is Running => chat is Working)"
+invariant "nothing-lost" "count(Notice, Lost) == 0"
+invariant "mode-is-the-agents" "count(Mode, Assumed) == 0"
+invariant "no-false-memory" "count(Past, Pretended) == 0"
+invariant "ready-means-open" "chat in (Ready, Working) => agent is Open"
+
+variant "chunk" expect="work-is-a-turn" description="any text counts as work, and nothing ends it" {
+    add "Agent.warns" {
+        effect instance="chat" from="Ready" to="Working"
+    }
+}
+
+variant "refusal" expect="work-is-a-turn" description="a refused setting makes a working chat look ready" {
+    add "Pick.refuses" {
+        effect instance="chat" from="Working" to="Ready"
+    }
+}
+
+variant "early" expect="nothing-lost" description="what comes before the chat is open is dropped" {
+    change "Agent.opens" "effect" instance="notice" from="Held" to="Lost"
+}
+
+variant "guess" expect="mode-is-the-agents" description="the chat shows the mode the user picked before Copilot takes it" {
+    add "Pick.pickPlan" {
+        effect instance="mode" from="Agent" to="Assumed"
+    }
+}
+
+variant "memory" expect="no-false-memory" description="the chat does not say that Copilot refused to load the conversation" {
+    change "Agent.opens" "effect" instance="past" from="Refused" to="Pretended"
+}

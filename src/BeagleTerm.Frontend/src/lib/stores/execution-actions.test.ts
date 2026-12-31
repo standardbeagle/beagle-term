@@ -154,6 +154,7 @@ function createMockContext(): DesktopContext & {
     setPendingAgentRestore: () => {},
     takePendingAgentRestores: () => [],
     noteAgentEnded: () => {},
+    noteOwnerBack: () => {},
     getDetachedDesktops: () => [],
     setDetachedDesktops: () => {},
     renderReattachedDesktop: () => {}
