@@ -7,6 +7,7 @@
   import AgentCacheNote from './AgentCacheNote.svelte';
   import QuestionDialog from '$lib/components/QuestionDialog.svelte';
   import ChatQueue from '$lib/components/ai/ChatQueue.svelte';
+  import ChatRefusalNote from '$lib/components/ai/ChatRefusalNote.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import ThreadHint from '$lib/components/ai/ThreadHint.svelte';
   import ThreadModePicker from '$lib/components/ai/ThreadModePicker.svelte';
@@ -18,10 +19,10 @@
   import ClaudeSettingControls from './ClaudeSettingControls.svelte';
   import type { AiChatProviderConfig } from '$lib/components/AiChat.svelte';
   import { systemNote, type AiChatInit, type AiChatSession } from '$lib/stores/ai-chat.svelte';
-  import { askForThread, chatQueueStateOf, runQueueOp, takeReadyThreads } from '$lib/stores/chat-queue-state.svelte';
+  import { askForThread, cancelSignIn, chatQueueStateOf, runQueueOp, signInToClaude, takeReadyThreads } from '$lib/stores/chat-queue-state.svelte';
   import { subagentOf } from '$lib/stores/chat-turns';
   import { createClaudeControls } from '$lib/stores/claude-controls.svelte';
-  import { showPhase } from '$lib/stores/claude-phase';
+  import { claudePhaseText, showIdle, showPhase, type ClaudePhase } from '$lib/stores/claude-phase';
   import {
     createClaudeProcessLink, type ClaudeChatContext, type ClaudeChatParts, type ClaudeProcessLink
   } from '$lib/stores/claude-process-link.svelte';
@@ -203,6 +204,23 @@
     });
   });
 
+  /** What Claude refuses prompts for, while its CLI is up and does nothing: the header says that instead of Ready. */
+  const refuses = $derived.by((): ClaudePhase | null => {
+    const refusal = queueState.queue.refusal;
+    return refusal && session.isConnected && !session.isProcessing && !recovery.ended ? { phase: 'refuses', refusal } : null;
+  });
+  $effect(() => {
+    const now = refuses;
+    if (now) {
+      queueState.saidRefusal = true;
+      // Read, so that whatever else is written there while nothing runs gives way again.
+      if (session.status !== claudePhaseText(now)) untrack(() => showPhase(session, now));
+    } else if (queueState.saidRefusal) {
+      queueState.saidRefusal = false;
+      untrack(() => { if (session.isConnected && !session.isProcessing && !recovery.ended) showIdle(session); });
+    }
+  });
+
   // --- /resume: another conversation of this project, in a chat of its own. This one stays as it is, unless nothing was ever said in it. ---
   /** The open resume list: from whom it asks, and what the command named. */
   let resuming = $state.raw<({ from: AskingChat } & ResumeWanted) | null>(null);
@@ -334,6 +352,12 @@
         <button type="button" data-testid="claude-handover-confirm-stop" onclick={() => { void recovery.openInTerminal(true); }}>Stop and open</button>
         <button type="button" data-testid="claude-handover-confirm-cancel" onclick={() => recovery.cancelStop()}>Cancel</button>
       </div>
+    {/if}
+    {#if queueState.queue.refusal}
+      <ChatRefusalNote refusal={queueState.queue.refusal} signIn={queueState.signIn}
+        onSignIn={() => { const at = queueTarget(); if (at) void signInToClaude(queueState, at); }}
+        onCancelSignIn={() => { const at = queueTarget(); if (at) void cancelSignIn(queueState, at); }}
+        onOp={(op) => { void queueOp(op); }} />
     {/if}
     <ChatQueue queue={queueState.queue} error={queueState.queueError} onOp={(op) => { void queueOp(op); }}
       onNewThread={canThread ? (itemId) => { void newThread({ itemId }); } : undefined}

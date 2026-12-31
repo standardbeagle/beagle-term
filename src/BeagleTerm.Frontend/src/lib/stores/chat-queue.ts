@@ -82,6 +82,15 @@ export interface ChatThreadResult {
   review: boolean;
 }
 
+/** Claude did not take a message, which is in the queue again and waits for this. */
+export interface ChatRefusal {
+  why: 'signed-out' | 'limit';
+  /** When the limit ends (epoch ms); null when Claude did not say. */
+  until: number | null;
+  /** The user chose that the queue goes on by itself then. */
+  goesOn: boolean;
+}
+
 export interface ChatQueueState {
   items: ChatQueueItem[];
   /** Why the queue is not draining, composed by the daemon; null while it drains. */
@@ -105,6 +114,8 @@ export interface ChatQueueState {
   saveProblem?: string;
   /** A prompt waits only because it can't be saved: the user may send it all the same. */
   canSendUnsaved?: boolean;
+  /** Absent when nothing was refused, or what it waited for is there. */
+  refusal?: ChatRefusal;
 }
 
 export const EMPTY_QUEUE: ChatQueueState = Object.freeze({
@@ -128,6 +139,12 @@ function readItem(raw: unknown): ChatQueueItem | null {
     ...(typeof r.suggested === 'string' && r.suggested ? { suggested: r.suggested } : {}),
     ...(typeof r.auto === 'string' && r.auto ? { auto: r.auto } : {})
   };
+}
+
+function readRefusal(raw: unknown): ChatRefusal | null {
+  const r = raw as { why?: unknown; until?: unknown; goesOn?: unknown } | null | undefined;
+  if (r?.why !== 'signed-out' && r?.why !== 'limit') return null;
+  return { why: r.why, until: typeof r.until === 'number' ? r.until : null, goesOn: r.goesOn === true };
 }
 
 function readJudge(raw: unknown): ChatJudge | null {
@@ -168,6 +185,7 @@ export function parseChatQueue(raw: unknown): ChatQueueState | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   const judge = readJudge(r.judge);
+  const refusal = readRefusal(r.refusal);
   const items = Array.isArray(r.items) ? r.items.map(readItem).filter((i): i is ChatQueueItem => i !== null) : [];
   return {
     items,
@@ -179,7 +197,8 @@ export function parseChatQueue(raw: unknown): ChatQueueState | null {
     ...(judge ? { judge } : {}),
     ...(r.notSaved === true ? { notSaved: true } : {}),
     ...(typeof r.saveProblem === 'string' && r.saveProblem ? { saveProblem: r.saveProblem } : {}),
-    ...(r.canSendUnsaved === true ? { canSendUnsaved: true } : {})
+    ...(r.canSendUnsaved === true ? { canSendUnsaved: true } : {}),
+    ...(refusal ? { refusal } : {})
   };
 }
 
@@ -209,6 +228,8 @@ export type ChatQueueOp =
   | { op: 'edit'; itemId: string; text: string }
   | { op: 'sendNow' | 'remove' | 'resend' | 'discard' | 'thread' | 'threadUndo' | 'threadBack' | 'threadHide' | 'threadTell' | 'keepHere'; itemId: string }
   | { op: 'judgeMode'; text: ThreadMode }
+  /** Whether the queue goes on by itself when Claude's usage limit ends. */
+  | { op: 'limitWait'; text: 'on' | 'off' }
   /** Sends what waits only because it can't be saved, and the next ones too until saving works again. */
   | { op: 'sendUnsaved' }
   | { op: 'resume' };
@@ -260,6 +281,20 @@ export function askThreadHint(target: ChatQueueTarget, text: string, signal: Abo
     ...(target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {}),
     text
   }, { signal });
+}
+
+/**
+ * Claude Code's own sign-in on the chat's host, in the account folder the chat runs on; its page opens in the user's browser. Answers when
+ * it is over, which can take the user minutes. The host then sends what the chat was refused, also when this window is gone.
+ */
+export function signInForChat(target: ChatQueueTarget): Promise<RpcOutcome<{ outcome?: string }>> {
+  if (target.kind !== 'process') throw new Error('Only a /claude chat signs in here.');
+  return tryRequest('claude-accounts:signIn', { processId: target.processId, ...(target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {}) });
+}
+
+export function cancelSignInForChat(target: ChatQueueTarget): Promise<RpcOutcome<unknown>> {
+  if (target.kind !== 'process') throw new Error('Only a /claude chat signs in here.');
+  return tryRequest('claude-accounts:signInCancel', { processId: target.processId });
 }
 
 /** Two targets name the same chat. */
