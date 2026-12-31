@@ -1,0 +1,11 @@
+{"recording":"signed-out-start","program":"cursor-agent","version":"2026.12.29-c9d2c23","signedIn":false}
+{"from":"client","message":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"recorder","version":"1"},"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true}}}}
+{"from":"agent","message":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":true},"promptCapabilities":{"audio":false,"embeddedContext":false,"image":true},"sessionCapabilities":{"list":{}}},"authMethods":[{"id":"cursor_login","name":"Cursor Login","description":"Authenticate using existing Cursor login credentials. Run 'agent login' first if not logged in."}]}}}
+{"from":"client","message":{"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":"00000000-0000-4000-8000-000000000000","cwd":"/work/project","mcpServers":[]}}}
+{"from":"agent","message":{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required","data":{"message":"Authentication required. Please run 'agent login' first, then call authenticate() with methodId 'cursor_login'."}}}}
+{"from":"client","message":{"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":"/work/project","mcpServers":[]}}}
+{"from":"agent","message":{"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"Authentication required","data":{"message":"Authentication required. Please run 'agent login' first, then call authenticate() with methodId 'cursor_login'."}}}}
+{"event":"input-closed"}
+{"event":"still-running","afterMs":10000}
+{"event":"told-to-end"}
+{"event":"ended","code":143,"signal":null}
