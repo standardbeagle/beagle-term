@@ -119,7 +119,15 @@ internal sealed partial class AgentSurface
     /// </summary>
     public void SendUnjournaled(string sessionId, string method, object payload)
     {
-        var notification = JsonRpcProtocol.SerializeNotification(method, payload);
+        NoticeToHolder(sessionId, JsonRpcProtocol.SerializeNotification(method, payload));
+    }
+
+    /// <summary>The one way of every unrecorded notification to the chat's holder: now, behind the attach being answered, or not at all.</summary>
+    private void NoticeToHolder(string sessionId, string notification)
+    {
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("agent.notice.raised");
+#endif
         ToHolder(sessionId, notification, () => Journal.OwnerOrHold(sessionId, notification));
     }
 
@@ -190,7 +198,7 @@ internal sealed partial class AgentSurface
     {
         var notification = JsonRpcProtocol.SerializeNotification(method, payload);
         DeliverToWatchers(sessionId, notification, seq: null);
-        ToHolder(sessionId, notification, () => Journal.OwnerOrHold(sessionId, notification));
+        NoticeToHolder(sessionId, notification);
     }
 
     private async Task WriteQuietlyAsync(ServerClient client, string notification)
