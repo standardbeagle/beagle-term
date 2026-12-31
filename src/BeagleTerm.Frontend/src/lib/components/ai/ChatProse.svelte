@@ -1,6 +1,8 @@
 <script lang="ts">
   /** What somebody said in a chat: the user, the agent (as markdown), or the app about the chat. */
-  import { time } from '$lib/utils/formats.svelte';
+  import { count, time } from '$lib/utils/formats.svelte';
+  import { formatTokens } from '$lib/stores/agent-stats.svelte';
+  import { splitFiles } from '$lib/stores/chat-attachments.svelte';
   import { copyClickedCode, handleMarkdownClick } from '$lib/utils/markdown-actions';
   import { linkedText } from '$lib/utils/agent-path-links';
   // marked + KaTeX load on first use, not at app start; until then replies render as plain text.
@@ -17,6 +19,12 @@
 
   let { message, assistantLabel, onInsertCommand }: Props = $props();
 
+  const told = $derived(message.role === 'user' ? splitBrief(message.content) : null);
+  const text = $derived(told?.before ?? message.content);
+  const files = $derived(message.role === 'user' ? splitFiles(text) : null);
+  const inputTokens = $derived(message.usage?.inputTokens ?? 0);
+  const outputTokens = $derived(message.usage?.outputTokens ?? 0);
+
   function onContentClick(event: MouseEvent) {
     const result = handleMarkdownClick(event);
     if (!result) return;
@@ -28,7 +36,7 @@
   }
 </script>
 
-<div class="message {message.role}" data-entry={message.id} class:streaming={message.isStreaming}>
+<div class="message {message.role}" class:failed={message.failed} data-entry={message.id} class:streaming={message.isStreaming}>
   <div class="message-header">
     <span class="role">
       {#if message.role === 'user'}
@@ -54,16 +62,15 @@
         <span class="markdown-pending" {@attach linkedText(message.content)}></span>
       {/if}
     {:else}
-      {@const told = message.role === 'user' ? splitBrief(message.content) : null}
-      {told?.before ?? message.content}{#if told}<ProjectBriefLine brief={told.brief} />{/if}
+      {files?.before ?? text}{#if files}<ul class="files" aria-label="Attached files">{#each files.files as file (file.path)}<li title={file.path}>{file.name} <span>{file.size}</span></li>{/each}</ul>{/if}{#if told}<ProjectBriefLine brief={told.brief} />{/if}
     {/if}
     {#if message.isStreaming}
       <span class="cursor">&#9610;</span>
     {/if}
   </div>
   {#if message.usage}
-    <div class="message-usage">
-      {message.usage.inputTokens}&#8595; {message.usage.outputTokens}&#8593;
+    <div class="message-usage" title="Tokens in {count(inputTokens)}, out {count(outputTokens)}">
+      &#8593;{formatTokens(inputTokens)} &#8595;{formatTokens(outputTokens)}
     </div>
   {/if}
 </div>
@@ -108,6 +115,32 @@
     font-size: 0.85em;
     text-align: center;
     padding: var(--spacing-xs) var(--spacing-sm);
+  }
+
+  .message.system.failed {
+    padding: var(--spacing-xs) var(--spacing-md);
+    border: 1px solid var(--intent-error);
+    border-radius: 6px;
+    color: var(--tx-error);
+    font-size: 1em;
+    font-weight: 600;
+  }
+
+  .files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 0.4em 0 0;
+    padding: 0;
+    list-style: none;
+    white-space: normal;
+  }
+
+  .files li {
+    padding: 0 0.5em;
+    border: 1px solid currentColor;
+    border-radius: 4px;
+    font-size: 0.85em;
   }
 
   .message-header {
@@ -228,7 +261,7 @@
   }
 
   .message-content :global(.math-error) {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .message-content :global(table) {

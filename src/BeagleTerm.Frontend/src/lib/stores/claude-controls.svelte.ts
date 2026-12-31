@@ -32,6 +32,8 @@ export function createClaudeControls(chat: ClaudeChatContext, parts: Pick<Claude
   let offered = $state<ClaudeSessionControls | null>(null);
   /** The model id the CLI runs, from `init` or a `set_model` answer. */
   let runningModel = $state<string | undefined>(undefined);
+  /** The model that answered last, by name, when it is not the one the chat runs. */
+  let answering = $state<string | null>(null);
   /** The entry the user picked — `default` and `opus` can resolve to the same model. */
   let chosenModel = $state<string | null>(null);
   /** The session's effort level; null is the CLI's default. */
@@ -177,6 +179,8 @@ export function createClaudeControls(chat: ClaudeChatContext, parts: Pick<Claude
     choosePermissionMode,
     applyCliPermissionMode,
     /** The model the CLI says it runs. */
-    noteModel(model: string) { runningModel = model; }
+    noteModel(model: string) { runningModel = model; answering = null; },
+    get answering() { return answering; },
+    noteAnswering(model: string | null) { answering = model; }
   };
 }
