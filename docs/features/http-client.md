@@ -71,6 +71,14 @@ redacts `Authorization`, `Cookie` and API-key values unless *include credentials
 The panel's binding persists the request **definition** only. A reload restores it and never
 re-sends it: the refill is a local `http:restore` that never reaches the wire.
 
+## Cookies
+
+A request carries only the cookies its caller gave it (a `Cookie` header, `-b`). Nothing is kept from
+one request to the next, whoever sends it: a cookie a response sets is shown in its headers, and to use
+it you add it to the next request. While one request follows redirects, a cookie set on the way goes
+with the later hops it is meant for, beside the typed ones, and is dropped when the request ends. The
+PowerShell API functions send through the same service and behave the same.
+
 ## Typed credentials are not persisted
 
 When a panel is recorded with its desktop (`desktop.recordAttachment`, in the daemon's
@@ -92,7 +100,12 @@ leave; only what is written down is blanked.
 
 ## History, collections, environments
 
-History is the host's, in memory, 200 entries at most. Collections and environments are files on
+History is the host's, in memory, 200 entries at most. Its list shows a URL without the password in its
+userinfo. One entry comes with its request; typed credentials are in it only when asked for
+(`includeCredentials`, what opening from history uses). A terminal gets the same entry with them
+redacted: the caller rule of `secret.credential`.
+
+Collections and environments are files on
 the session's host: `collections.json` and `environments.json` under `<data dir>/http-client/`
 (`BeagleTermPaths.HttpClientDirectory`), each `{ "version": 1, "items": [...] }`, written to a temp
 file and renamed into place. Limits: 4 MB per file, 100 collections of 500 requests, 50

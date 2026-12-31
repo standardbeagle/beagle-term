@@ -175,7 +175,7 @@ internal sealed partial class HttpRequestRunner : IDisposable
     }
 
     private static string RedactUrlForDisplay(HttpRequestSpec r) =>
-        r.Url + (r.Query.Count(q => q.Enabled) == 0 ? "" : "?" + string.Join('&',
+        HttpCredentials.WithoutUserinfoPassword(r.Url, out _) + (r.Query.Count(q => q.Enabled) == 0 ? "" : "?" + string.Join('&',
             r.Query.Where(q => q.Enabled).Select(q => q.Value.Length == 0 ? q.Name : q.Name + "=" + q.Value)));
 
     /// <summary>Newest first, without requests. <paramref name="limit"/> is clamped to the history's size.</summary>
@@ -194,12 +194,16 @@ internal sealed partial class HttpRequestRunner : IDisposable
         return found with { Request = RedactCredentials(found.Request) };
     }
 
-    /// <summary>The request with every credential value replaced (secret references kept).</summary>
+    /// <summary>
+    /// The request with every credential value replaced and the URL's userinfo password left out
+    /// (secret references kept).
+    /// </summary>
     public static HttpRequestSpec RedactCredentials(HttpRequestSpec r)
     {
         var auth = r.Auth ?? new HttpAuthSpec();
         return r with
         {
+            Url = HttpCredentials.WithoutUserinfoPassword(r.Url, out _),
             Headers = r.Headers.Select(h => CurlFormatter.IsSensitiveHeader(h.Name, auth) ? h with { Value = CurlFormatter.RedactValue(h.Value) } : h).ToList(),
             Auth = auth with
             {
