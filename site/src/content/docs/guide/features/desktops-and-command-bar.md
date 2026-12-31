@@ -13,7 +13,7 @@ Each row in the **left sidebar** is a **desktop**, like a tab you use for one jo
 node server.js
 ```
 
-The **console** above the bar lists each command and its output in its own block. A program that keeps running, or takes the whole screen, runs in a **terminal** of its own, inside its block. Starting the server puts its terminal in a block of its own and frees the command bar right away, so you can send a request from the same desktop:
+The **console** above the bar lists each command and its output in its own block. A program that keeps running, or takes the whole screen, runs in a **terminal** of its own, inside its block. Starting the server puts its terminal in a block of its own, and the program has the keyboard at first. The command bar is free, so click it or press `Ctrl+Shift+Tab`, then type a request from the same desktop:
 
 ```bash
 curl -s localhost:3000/orders
@@ -43,11 +43,11 @@ npm run build
 
 Each desktop's shell has its own folder and environment variables, so `cd` or `export` here won't change either on your server's desktop. On the same machine two desktops share files, so a build here changes what the other desktop sees, though a desktop can also live on another machine.
 
-Click back to your first desktop, or press `Ctrl+1`, and your half-typed line is still waiting in its command bar. To see all your desktops side by side, press `Ctrl+Alt+P`.
+Because the running build's terminal has the keyboard, direct shortcuts go to the program instead of BeagleTerm. Click your first desktop's row in the sidebar to go back, or move the keyboard back to the command bar (`Ctrl+Shift+Tab`) first and press `Ctrl+1`. Your half-typed line is still waiting in its command bar. To see all your desktops side by side, press `Ctrl+Alt+P`.
 
 When you want to set a desktop aside or end its work:
 
-- **Close:** Press `Ctrl+W` or pick **Close desktop** from the `⋯` menu in the console's top right corner to move it out of sight. With programs running, BeagleTerm asks first, then detaches the desktop and leaves them running.
+- **Close:** To move a desktop out of sight, pick **Close desktop** from the `⋯` menu in the console's top right corner, which always works, or move the keyboard back to the command bar (`Ctrl+Shift+Tab`) first and press `Ctrl+W`. With programs running, BeagleTerm asks first, then detaches the desktop and leaves them running.
 - **Bring back:** Find a detached desktop under **Closed here** in the sidebar and click reattach (`⟳`).
 - **Shut down:** Pick **Shut down desktop…** from that same `⋯` menu, or click its shut down button under **Closed here**. Of closing and shutting down, only shutting down ends the desktop's work, and it asks first.
 
@@ -55,7 +55,7 @@ When you want to set a desktop aside or end its work:
 
 Full-screen programs like `vim`, `htop`, and `less` run in a console block with plain `Enter`. To open `vim notes.md` or `htop` in a **pane** to the right of the console instead, press `Ctrl+Enter`. A pane opened with `Ctrl+Enter` starts in the folder the command bar shows. In the released 1.2.0 beta 3, it starts in your home folder instead, so give a full path there; this is fixed for the next release. You can also press `Shift+Alt+N` for an empty terminal in a new pane, up to 12 panes on a desktop (counting the console).
 
-While a program's pane has focus, there's no command bar because your keys go to that program. Click the console, or press `Ctrl+/`, to get the bar back.
+While a program's pane has focus, there's no command bar because your keys go to that program. Click the console, or press `Ctrl+Shift+Tab`, to get the bar back.
 
 `git status` normally shows a list of changed files you can click instead of plain text, so pressing `Ctrl+Enter` on it—or on any other command with a BeagleTerm view of its own—runs the plain command in the console instead of opening a pane.
 
@@ -69,7 +69,7 @@ A docked program keeps running, and its card shows a small live picture of its s
 
 ## The same moves from the keyboard
 
-BeagleTerm's **leader key** is `Ctrl+'` (Control and the apostrophe): you press it, let go, and then press the next key. It works even while `vim` or another program has the keyboard, and if you pause after pressing it, a menu shows what comes next so you don't have to memorize the keys. To jump to the next desktop, press `Ctrl+'` and then `j`.
+BeagleTerm's **leader key** is `Ctrl+'` (Control and the apostrophe): you press it, let go, and then press the next key. The direct shortcuts below go to the program while a terminal has the keyboard, and the leader key doesn't, so it works even inside `vim` or another program; if you pause after pressing it, a menu shows what comes next so you don't have to memorize the keys. To jump to the next desktop, press `Ctrl+'` and then `j`.
 
 In the menu, press a key to run its command, a letter marked `+` to open a group, or `Esc` to cancel. Once you know a sequence, type it without waiting and no menu appears. Press `Ctrl+'` twice to send it to the running program itself.
 
@@ -90,7 +90,7 @@ In the menu, press a key to run its command, a letter marked `+` to open a group
 
 The keys stay where they are unless you ask for a change with **Re-optimize my keys** in the menu's system group. Change the leader key in **Settings › Terminal › Leader key**, and put your own bindings in `~/.config/beagleterm/keys.kdl`.
 
-BeagleTerm also has direct shortcuts you press at once, without the leader key:
+BeagleTerm also has direct shortcuts you press at once, without the leader key. They work when the keyboard isn't in a terminal, except `Ctrl+Shift+D` and `Ctrl+Shift+Tab`, which work there too:
 
 | Do this | Keys |
 | --- | --- |
@@ -101,11 +101,12 @@ BeagleTerm also has direct shortcuts you press at once, without the leader key:
 | Run the line in a pane on the right | `Ctrl+Enter` |
 | New terminal in a pane | `Shift+Alt+N` |
 | Move this terminal to the dock | `Ctrl+Shift+D` |
-| Back to the command bar | `Ctrl+/` |
+| From a terminal back to the command bar | `Ctrl+Shift+Tab` |
+| To the command bar from elsewhere in the window | `Ctrl+/` |
 | All desktops side by side | `Ctrl+Alt+P` |
 | Choose machine or shell | `Ctrl+Alt+H` |
 | Search desktops, programs and commands | `Ctrl+Alt+G` |
-| Leader menu | `Ctrl+'` |
+| Leader menu (works anywhere) | `Ctrl+'` |
 
 ## After you close the window
 
