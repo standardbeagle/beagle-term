@@ -489,7 +489,8 @@ public sealed class PowerShellHost : IDisposable
         // and removed when it ends, so a later pipeline (a completion, a read) can never be answered by this caller.
         // A remote runspace's prompts go to ITS host on the other machine, not to this one.
         return _executionEngine.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray: onXray,
-            beginTurn: _remoteRunspace ? null : token => _beagleHost.Prompts.Begin(prompts, token));
+            beginTurn: _remoteRunspace ? null : token => _beagleHost.Prompts.Begin(prompts, token,
+                line => onOutput(new OutputBlock { Content = line, Stream = OutputStream.Information })));
     }
 
     /// <summary>

@@ -18,7 +18,7 @@ BeagleTerm is a desktop terminal for Windows and Linux (with a macOS preview) wh
 
 One command installs BeagleTerm for your user without admin rights, checks `SHA256SUMS`, adds BeagleTerm's `bctl` CLI to `PATH`, and opens it. Run it again to upgrade.
 
-Windows 11 x64 needs no prerequisites. Run this in PowerShell, or download [`BeagleTerm-beta-win-Setup.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/BeagleTerm-beta-win-Setup.exe) (unsigned; Windows shows a SmartScreen warning when you start it):
+Windows 11 x64 needs Microsoft's .NET 10 runtime in v1.2.0-beta.3 (the next beta includes it). If it's missing, the one-line installer and `Setup.exe` download and install it, and Windows asks for administrator approval. Run this in PowerShell, or download [`BeagleTerm-beta-win-Setup.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/BeagleTerm-beta-win-Setup.exe) (unsigned; Windows shows a SmartScreen warning when you start it):
 
 ```powershell
 irm https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install.ps1 | iex

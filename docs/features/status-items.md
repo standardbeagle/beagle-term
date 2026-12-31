@@ -122,7 +122,7 @@ The host's session server runs the command:
 - **Errors.** A non-zero exit, a timeout, a command that could not start, empty output, or output over 64 KB shows
   in the `warn` tone. The tooltip says what happened and shows the last lines of stderr. The item still shows the
   last line of stdout if there was one.
-- **Runs never overlap.** If the previous run is still going when the next one is due, that tick is skipped.
+- **Runs never overlap.** The interval counts from the end of one run to the start of the next.
   Clicking an item that is running does nothing. A run that passes its timeout is stopped, together with every
   process it started.
 - **Clicking runs it again.** A click runs the command now. A click-only item shows just its label until you click it.
