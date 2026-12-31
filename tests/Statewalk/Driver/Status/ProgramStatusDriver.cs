@@ -23,8 +23,11 @@ namespace BeagleTerm.Statewalk;
 ///   newTurn                                  process.reportActivity {state: working, lifecycle: hook:UserPromptSubmit}
 ///   (each hook with the terminal's own token; for newTurn, stranger: another terminal's; user: the window, no token)
 ///   lapse (clock)                            the test clock moves on 12 h 1 min; one activity tick
+///   notify / ring                            the terminal prints OSC 9 or BEL; the clock first moves past the second in
+///                                            which a bell only answers a key
+///   answer                                   the window's user types Enter into the terminal; one activity tick
 ///   agentQuits                               claude leaves the process table; one activity tick
-/// Observed: process.listActivity from the window — the row's programStatus (each task's record), agent, phase.
+/// Observed: process.listActivity from the window — the row's programStatus (each task's record, and the one a notification makes), agent, phase.
 /// </summary>
 sealed class ProgramStatusDriver : IScenarioDriver
 {
@@ -69,14 +72,11 @@ sealed class ProgramStatusDriver : IScenarioDriver
         _otherToken = ProcessTokens.Issue(_otherPid);
     }
 
-    /// <summary>The fixture: claude is found under the shell, and its turn is under way.</summary>
-    public async Task<Reply?> StartAsync()
+    /// <summary>The fixture: claude is found under the shell, its turn is under way, and it has reported nothing.</summary>
+    public Task<Reply?> StartAsync()
     {
         _term.RunsAnotherAgentThan("none", Now);
-        if (_term.DetectedAgent != "claude") return Reply.Fault("claude was not found under the shell");
-        return await HookAsync(_self, _token, ActivityClassifier.Working, "hook:UserPromptSubmit", null) is { } refused
-            ? Reply.Fault($"the fixture's UserPromptSubmit was refused: {refused.Code}")
-            : null;
+        return Task.FromResult(_term.DetectedAgent == "claude" ? null : Reply.Fault("claude was not found under the shell"));
     }
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
@@ -102,6 +102,15 @@ sealed class ProgramStatusDriver : IScenarioDriver
                 return await PrintAsync($"7501;state=done:id={task}:app=claude-code");
             case "clear":
                 return await PrintAsync($"7501;state=clear:id={task}");
+            case "notify":
+                return await PrintAsync("9;Waiting for you");
+            case "ring":
+                _time.Advance(TimeSpan.FromSeconds(2));
+                return await FeedAsync("\a", "the bell");
+            case "answer":
+                _term.WriteInput(Convert.ToBase64String("\r"u8), fromUser: true);
+                _publisher.Poll(Now);
+                return Reply.Done();
             case "stopRunning":
             case "stopEnded":
             case "stopNothingRuns":
@@ -168,13 +177,18 @@ sealed class ProgramStatusDriver : IScenarioDriver
         return null;
     }
 
-    /// <summary>The terminal prints one OSC sequence, then a marker record; waits until the marker is applied.</summary>
-    private async Task<Reply> PrintAsync(string payload)
+    private Task<Reply> PrintAsync(string payload) => FeedAsync($"\u001b]{payload}\u001b\\", $"the report '{payload}'");
+
+    /// <summary>
+    /// The terminal prints <paramref name="bytes"/>, then a marker record; waits until the marker is applied. The marker is
+    /// another program's (its app), so it is no report of the agent's.
+    /// </summary>
+    private async Task<Reply> FeedAsync(string bytes, string what)
     {
         var marker = "zz-marker-" + ++_marker;
-        _pty.Feed($"\u001b]{payload}\u001b\\\u001b]7501;state=done:id={marker}\u001b\\");
+        _pty.Feed($"{bytes}\u001b]7501;state=done:id={marker}:app=statewalk-marker\u001b\\");
         if (!await Waits.UntilAsync(() => _term.ProgramStatus.Any(v => v.Record.Id == marker)))
-            return Reply.Fault($"the report '{payload}' was never applied");
+            return Reply.Fault($"{what} was never applied");
         _pty.Feed($"\u001b]7501;state=clear:id={marker}\u001b\\");
         if (!await Waits.UntilAsync(() => !_term.ProgramStatus.Any(v => v.Record.Id == marker)))
             return Reply.Fault("the marker record was never cleared");
@@ -198,13 +212,15 @@ sealed class ProgramStatusDriver : IScenarioDriver
                 return Reply.Ok(row.TryGetProperty("phase", out var ph) && ph.ValueKind == JsonValueKind.String && ph.GetString() == "background"
                     ? "Background" : "Foreground");
         }
-        if (!row.TryGetProperty("programStatus", out var records) || records.ValueKind != JsonValueKind.Array) return Reply.Ok("Absent");
+        var none = machine == "Word" ? "None" : "Absent";
+        if (machine == "Word") instance = ProgramStatusSet.NotificationId;
+        if (!row.TryGetProperty("programStatus", out var records) || records.ValueKind != JsonValueKind.Array) return Reply.Ok(none);
         var record = records.EnumerateArray().FirstOrDefault(x => x.TryGetProperty("id", out var i) && i.GetString() == instance);
-        if (record.ValueKind == JsonValueKind.Undefined) return Reply.Ok("Absent");
+        if (record.ValueKind == JsonValueKind.Undefined) return Reply.Ok(none);
         return Reply.Ok(record.GetProperty("state").GetString() switch
         {
             "working" => "Working",
-            "blocked" => "Blocked",
+            "blocked" => machine == "Word" ? "Asking" : "Blocked",
             "done" => "Done",
             var s => $"Other({s})",
         });

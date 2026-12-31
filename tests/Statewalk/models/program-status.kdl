@@ -8,6 +8,10 @@
 // (DropTransient). And the turn: after a Stop that says work still runs, the agent's own "working" is that
 // background work, not a new turn — process.listActivity says phase "background" until a new turn starts.
 //
+// Two sources can disagree. An agent that has not said where it is may still ring the bell or send a notification (OSC 9,
+// 777, 99): it needs the user, and the terminal says so in a record of its own (ApplyNotification). One rule decides between them:
+// the agent's own report, by OSC 7501 or a hook, ends that record and mutes every later one until the agent quits.
+//
 // Two child records, t1 and t2, each reported with app claude-code (the agent's own: a Stop speaks only for
 // its agent's records). Observed through process.listActivity from the window: each record's state in
 // programStatus (no record: Absent), the terminal's agent (claude while it runs), and its phase.
@@ -15,12 +19,14 @@
 // Roles: `agent` is the terminal itself — its program printing OSC 7501, and its hooks sent with its token;
 // `stranger` is another terminal's token sending a hook for it (not-you); `user` is the window with no token
 // (no-identity). Not modelled: a root record (its app is what children inherit; here they carry their own),
-// two tasks vouched for at once, a vouched task that changes its record before the next Stop, a blocked
+// two tasks vouched for at once, the end of a notification's record by the agent's next output and the bell that only
+// answers a key (both timed by output and input, ProgramStatusTests), a vouched task that changes its record before the next Stop, a blocked
 // record while the turn is in the background (needs-input outranks it), the aliases (OSC 9;4, BeagleState),
 // capacity eviction, a full reset and the shell's prompt mark, and an agent that comes back after quitting.
 //
 // Unprotected, the records outlive the agent that wrote them: statewalk check finds
-// reportWorking, agentQuits: a shell that says "working" until the record lapses, 12 hours later.
+// reportWorking, agentQuits: a shell that says "working" until the record lapses, 12 hours later. And when a report does not
+// end the notification's record, notify, reportWorking: a terminal that asks for the user while its agent works.
 model "program-status"
 fixture "claude-under-bash"
 
@@ -40,6 +46,36 @@ machine "Terminal" {
         effect machine="Task" from="Running" to="Absent"
         effect machine="Task" from="Blocked" to="Absent"
         effect instance="turn" from="Background" to="Rest"
+        effect instance="word" from="Asking" to="Unsaid"
+        effect instance="word" from="Own" to="Unsaid"
+    }
+}
+
+machine "Word" {
+    // Unsaid and Own look the same from outside: only the next notification tells them apart.
+    state "Unsaid" initial=#true observe-as="None" observe="no record from a notification or the bell; the agent has not reported"
+    state "Asking" observe-as="Asking" observe="a blocked record from the agent's notification or bell: needs-input"
+    state "Own" observe-as="None" observe="no such record: the agent reports its state itself"
+    instance "word"
+
+    action "notify" environment=#true description="the agent prints OSC 9, a desktop notification: it needs the user, unless it reports its state itself" {
+        move from="Unsaid" to="Asking"
+        move from="Asking" to="Asking"
+        move from="Own" to="Own"
+        roles "agent"
+        requires "term is Present" bound=#true
+    }
+    action "ring" environment=#true description="the agent rings the bell, not right after a key: the same" {
+        move from="Unsaid" to="Asking"
+        move from="Asking" to="Asking"
+        move from="Own" to="Own"
+        roles "agent"
+        requires "term is Present" bound=#true
+    }
+    action "answer" environment=#true description="the user presses Enter in the terminal: what the notification asked for is answered" {
+        move from="Asking" to="Unsaid"
+        roles "agent"
+        requires "term is Present" bound=#true
     }
 }
 
@@ -57,6 +93,8 @@ machine "Turn" {
         requires "term is Present" bound=#true
         refusal "not-you" reason="role" role="stranger" text="Refused: that names another terminal; a terminal acts only as itself"
         refusal "no-identity" reason="role" role="user"
+        effect instance="word" from="Unsaid" to="Own"
+        effect instance="word" from="Asking" to="Own"
     }
     action "stopNothingRuns" environment=#true description="the Stop hook, no background task running: every working child record of the agent's goes" {
         move from="Busy" to="Rest"
@@ -66,6 +104,8 @@ machine "Turn" {
         requires "term is Present" bound=#true
         effect machine="Task" from="Working" to="Absent"
         effect machine="Task" from="Running" to="Absent"
+        effect instance="word" from="Unsaid" to="Own"
+        effect instance="word" from="Asking" to="Own"
     }
     action "lapse" environment=#true description="12 hours and a minute pass with no report: every working record goes, except the task the last Stop vouched for" {
         move from="Busy" to="Busy"
@@ -96,6 +136,8 @@ machine "Task" {
         move from="Done" to="Working"
         roles "agent"
         requires "term is Present" bound=#true
+        effect instance="word" from="Unsaid" to="Own"
+        effect instance="word" from="Asking" to="Own"
     }
     action "reportBlocked" environment=#true description="OSC 7501 state=blocked:kind=question:id=<task>: a question the user must answer" {
         move from="Absent" to="Blocked"
@@ -104,6 +146,8 @@ machine "Task" {
         move from="Done" to="Blocked"
         roles "agent"
         requires "term is Present and not (turn is Background)" bound=#true
+        effect instance="word" from="Unsaid" to="Own"
+        effect instance="word" from="Asking" to="Own"
     }
     action "reportDone" environment=#true description="OSC 7501 state=done:id=<task>: a result, which outlives the agent" {
         move from="Absent" to="Done"
@@ -112,6 +156,8 @@ machine "Task" {
         move from="Done" to="Done"
         roles "agent"
         requires "term is Present" bound=#true
+        effect instance="word" from="Unsaid" to="Own"
+        effect instance="word" from="Asking" to="Own"
     }
     action "clear" environment=#true description="OSC 7501 state=clear:id=<task>" {
         move from="Absent" to="Absent"
@@ -120,6 +166,8 @@ machine "Task" {
         move from="Done" to="Absent"
         roles "agent"
         requires "term is Present" bound=#true
+        effect instance="word" from="Unsaid" to="Own"
+        effect instance="word" from="Asking" to="Own"
     }
     action "stopRunning" environment=#true description="the Stop hook, its background_tasks naming this task running: the turn rests on it; the agent's other working records go" {
         move from="Working" to="Running"
@@ -130,6 +178,8 @@ machine "Task" {
         effect machine="Task" from="Running" to="Absent"
         effect instance="turn" from="Busy" to="Background"
         effect instance="turn" from="Rest" to="Background"
+        effect instance="word" from="Unsaid" to="Own"
+        effect instance="word" from="Asking" to="Own"
     }
     action "stopEnded" environment=#true description="the Stop hook, its background_tasks naming this task completed: its record goes, blocked too; nothing runs, so every working one goes" {
         move from="Absent" to="Absent"
@@ -143,12 +193,20 @@ machine "Task" {
         effect machine="Task" from="Running" to="Absent"
         effect instance="turn" from="Busy" to="Rest"
         effect instance="turn" from="Background" to="Rest"
+        effect instance="word" from="Unsaid" to="Own"
+        effect instance="word" from="Asking" to="Own"
     }
 }
 
 invariant "background-rests-on-a-task" "turn is Background => count(Task, Running) == 1"
 invariant "one-vouched" "count(Task, Running) <= 1"
 invariant "gone-leaves-only-results" "term is Gone => count(Task, Working, Running, Blocked) == 0"
+invariant "own-word-wins" "word is Asking => count(Task, Working, Running, Blocked, Done) == 0"
+invariant "gone-asks-nothing" "term is Gone => not (word is Asking)"
+
+variant "report-leaves-the-notification" expect="own-word-wins" description="the record of the notification stays beside the agent's own report, so the terminal asks for the user while its agent works" {
+    remove "Task.reportWorking" "effect" instance="word" from="Asking"
+}
 
 variant "unprotected" expect="gone-leaves-only-results" description="the records outlive the agent that wrote them, so its shell says \"working\" until the record lapses, 12 hours later" {
     remove "Terminal.agentQuits" "effect" machine="Task" from="Working"

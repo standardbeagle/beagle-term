@@ -736,11 +736,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         get
         {
-            var spawned = ActivityClassifier.ProgramName(Model.Command)?.ToLowerInvariant();
-            if (ActivityClassifier.IsAgentProgram(spawned)) return spawned;
+            if (SpawnedAgent is { } spawned) return spawned;
             lock (_activityLock) return _foundAgent;
         }
     }
+
+    /// <summary>The agent this terminal was started as, by a name that is only that agent's; any other start is looked up in the process table.</summary>
+    private string? SpawnedAgent => AgentCatalog.Named(ActivityClassifier.ProgramName(Model.Command))?.Program;
 
     /// <summary>
     /// Whether <see cref="DetectedAgent"/> says something when it is null: that no agent runs here. Until the first lookup, as
@@ -750,7 +752,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         get
         {
-            if (ActivityClassifier.IsAgentProgram(ActivityClassifier.ProgramName(Model.Command))) return true;
+            if (SpawnedAgent is not null) return true;
             lock (_activityLock) return _agentTableRead;
         }
     }
@@ -780,7 +782,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </remarks>
     private string? EffectiveProgram(DateTime utcNow)
     {
-        if (ActivityClassifier.IsAgentProgram(ActivityClassifier.ProgramName(Model.Command))) return Model.Command;
+        if (SpawnedAgent is not null) return Model.Command;
         var pid = _connection.Pid;
         if (pid <= 0) return Model.Command;
         var outputAt = _pump.LastOutputAt;
@@ -820,6 +822,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     _hasReportedBackground = false;
                     _stopAccount = null;
                     _heldFor = null;
+                    _agentSpoke = false;
                     // And what its hooks said was running: its tools and subagents went with it.
                     _work.Gone();
                     if (dropped || heldBackground)
@@ -831,6 +834,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 {
                     _agentSession = null;
                     _sessionNotHanded = false;
+                    _agentSpoke = false;
                     _promptHold.Gone();
                 }
                 _foundAgentPid = agentProcess?.Pid ?? 0;
@@ -961,6 +965,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             var asks = state == ActivityClassifier.NeedsInput && (_reported is { State: ActivityClassifier.NeedsInput } had
                 ? had.Evidence != evidence || _pump.LastOutputAt > had.At : _reportAsked || CardAsksLocked(now));
             _reported = (state, evidence, now);
+            AgentSpokeLocked();
             CountStatementLocked(now, asks: asks);
             _reportAsked |= state == ActivityClassifier.NeedsInput && _handedState == state;
         }
@@ -1107,6 +1112,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _lifecycle = had is not null && fired is { } f && f < had.Fired
             ? had with { Source = source, Evidence = evidence, Fired = f }
             : new LifecycleReport(state, source, evidence, now, InputCount, fired, Draft.AnswerSeq);
+        AgentSpokeLocked();
         if (fired is { } at && (_turnFloor is not { } floor || at > floor)
             && !(state == ActivityClassifier.Idle && source == NotificationHookSource)) _turnFloor = at;
         // A Stop's account speaks for the rest it began, and only a Stop gives one: every Stop replaces it, with "did not
@@ -1880,6 +1886,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (hasScreen)
         {
             _pump.OscObserver = OnOsc;
+            _pump.BellObserver = OnBell;
             _pump.ResetObserver = OnFullReset;
             // A read-only terminal has no program that reads.
             if (connection is not FeedConnection)
@@ -2162,10 +2169,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             switch (signal)
             {
                 case OscSignals.Notify n:
-                    EnqueueNotificationLocked(n);
+                    (statusChanged, asks) = NotifiedLocked(n);
                     break;
                 case OscSignals.NotifyPart part:
-                    if (_osc99.Feed(part, DateTime.UtcNow) is { } joined) EnqueueNotificationLocked(joined);
+                    if (_osc99.Feed(part, DateTime.UtcNow) is { } joined) (statusChanged, asks) = NotifiedLocked(joined);
                     break;
                 case OscSignals.UserVar v:
                     _userVars.Apply(v);
@@ -2219,6 +2226,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     statusChanged = _programStatus.Apply(report, saidAt);
                     var app = report.State == ProgramStatusProtocol.Clear ? had : AppOf(report.Id) ?? report.App;
                     _promptHold.Reported(report, app, saidAt);
+                    // A record with another app is a program's that the agent ran.
+                    if (AgentStatusApps.IsWordOf(DetectedAgent, app)) AgentSpokeLocked();
                     if (report.State is ProgramStatusProtocol.Working or ProgramStatusProtocol.Done && AgentStatusApps.IsAgents(app)) _agentWorked = true;
                     // An agent without hooks says only by this that a turn began.
                     if (_lifecycle is null && report.State == ProgramStatusProtocol.Working && AgentStatusApps.IsAgents(app)) _promptHold.Prompted(saidAt);
@@ -2235,6 +2244,50 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // A changed record is pushed on an early tick (bounded by ActivityPublisher.MinNudgeSpacing, which is
         // also what rate-limits anything a record causes outside the terminal).
         if (statusChanged) NudgeActivity();
+    }
+
+    // The agent in this terminal has said what it is doing (OSC 7501, a hook, an RPC report), so its notifications and its
+    // bell say nothing more about that. Of this run of the agent: the next one may be another agent. Under _activityLock.
+    private bool _agentSpoke;
+    // When anything was last written to the program. Under _activityLock.
+    private DateTime? _inputAt;
+
+    /// <summary>The agent reported its state itself, which outranks what was read from its notification or bell. Under _activityLock.</summary>
+    private void AgentSpokeLocked()
+    {
+        _agentSpoke = true;
+        _programStatus.ClearNotification();
+    }
+
+    private (bool Changed, bool Asks) NotifiedLocked(OscSignals.Notify n)
+    {
+        EnqueueNotificationLocked(n);
+        return NeedsYouLocked(ProgramStatusProtocol.SourceNotification, n, StatusClock.GetUtcNow().UtcDateTime);
+    }
+
+    /// <summary>
+    /// A notification or bell of an agent that does not report its state: it needs the user (<see cref="ProgramStatusSet.ApplyNotification"/>).
+    /// Any other program's is only a notification. Under _activityLock.
+    /// </summary>
+    private (bool Changed, bool Asks) NeedsYouLocked(string source, OscSignals.Notify said, DateTime now)
+    {
+        if (_agentSpoke || IsReadOnly || IsService || DetectedAgent is not { } agent) return (false, false);
+        var asks = _programStatus.Snapshot.Any(known => known.Record.State == ProgramStatusProtocol.Blocked) || CardAsksLocked(now);
+        return (_programStatus.ApplyNotification(source, agent, said.Title, said.Body, now), asks);
+    }
+
+    /// <summary>The program rang the bell. Right after input it is the answer to a key that does nothing there, and asks nothing.</summary>
+    private void OnBell()
+    {
+        lock (_activityLock)
+        {
+            var now = StatusClock.GetUtcNow().UtcDateTime;
+            if (_inputAt is { } typed && now - typed <= ReportGrace) return;
+            var (changed, asks) = NeedsYouLocked(ProgramStatusProtocol.SourceBell, new OscSignals.Notify("", ""), now);
+            if (!changed) return;
+            CountStatementLocked(now, asks: asks);
+        }
+        NudgeActivity();
     }
 
     // ── Program status (OSC 7501, ProgramStatus.cs) ──────────────────────────────────────
@@ -2282,12 +2335,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (changed) NudgeActivity();
     }
 
-    /// <summary>A BeagleState alias record holds until the program prints after it (that sequence's contract). Under _activityLock.</summary>
+    /// <summary>A record that ends when answered also ends when the program prints after it (<see cref="ProgramStatusProtocol.EndsWhenAnswered"/>). Under _activityLock.</summary>
     private void ExpireLegacyStateLocked(DateTime lastOutputAt) =>
         _programStatus.RemoveWhere(r => IsPrintedPastLegacyLocked(r, lastOutputAt));
 
     private bool IsPrintedPastLegacyLocked(ProgramStatusRecord r, DateTime lastOutputAt) =>
-        r.Source == ProgramStatusProtocol.SourceBeagleState && PrintedPastLocked(r.UpdatedAt, lastOutputAt);
+        ProgramStatusProtocol.EndsWhenAnswered(r.Source) && PrintedPastLocked(r.UpdatedAt, lastOutputAt);
 
     /// <summary>The program's status records, root first, with inherited apps; empty when none.</summary>
     internal IReadOnlyList<ProgramStatusView> ProgramStatus
@@ -2985,7 +3038,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>
     /// Input reached the program. A key that can answer (<see cref="UserDraft.AnswerSeq"/>) ends what it had reported
-    /// before that key: the RPC report, and a BeagleState alias record, which lives under that sequence's own contract.
+    /// before that key: the RPC report, and a record of a sequence that nothing else ends (<see cref="ProgramStatusProtocol.EndsWhenAnswered"/>).
     /// An OSC 7501 record does not: the program that set it replaces it. Any other input — an arrow that moves the
     /// choice, a focus event, a terminal's reply — leaves the question asked, and so does the redraw it causes.
     /// </summary>
@@ -2994,11 +3047,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         lock (_activityLock)
         {
-            if (!answered) { _movedAt = StatusClock.GetUtcNow().UtcDateTime; return; }
+            _inputAt = StatusClock.GetUtcNow().UtcDateTime;
+            if (!answered) { _movedAt = _inputAt; return; }
             // None unread any more: it was resumed since the write, and has the key.
             if (unreadSince is { } at && _unreadAnswers is { } unread) { _unreadAnswers = unread with { At = at }; return; }
             if (_reported == reported) _reported = null;
-            _programStatus.RemoveWhere(rec => rec.Source == ProgramStatusProtocol.SourceBeagleState
+            _programStatus.RemoveWhere(rec => ProgramStatusProtocol.EndsWhenAnswered(rec.Source)
                 && records.Any(had => ReferenceEquals(had.Record, rec)));
             CountStatementLocked(StatusClock.GetUtcNow().UtcDateTime);
         }
@@ -3028,7 +3082,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _unreadAnswers = null;
         if (unread.At is not { } typed) return;
         if (_reported is { } said && said.At <= typed) _reported = null;
-        _programStatus.RemoveWhere(rec => rec.Source == ProgramStatusProtocol.SourceBeagleState && rec.UpdatedAt <= typed);
+        _programStatus.RemoveWhere(rec => ProgramStatusProtocol.EndsWhenAnswered(rec.Source) && rec.UpdatedAt <= typed);
         CountStatementLocked(StatusClock.GetUtcNow().UtcDateTime);
     }
 
@@ -4192,7 +4246,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             var vars = _userVars.Snapshot;
             var records = _programStatus.Count == 0 ? null : _programStatus.RecordsOldestFirst();
             if (_status is null && _progress is null && vars is null && _badges.IsEmpty && records is null && !_programStatus.AliasesMuted
-                && _title is null)
+                && !_agentSpoke && _title is null)
                 return null;
             return new LiveUpgrade.HandedProgramState
             {
@@ -4203,6 +4257,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 Badges = _badges.IsEmpty ? null : _badges.ToList(),
                 StatusRecords = records,
                 AliasesMuted = _programStatus.AliasesMuted,
+                AgentSpoke = _agentSpoke,
                 Title = _title,
             };
         }
@@ -4229,6 +4284,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 .Select(b => b with { Value = ProcessBadges.CleanValue(b.Value) });
             _badges = System.Collections.Immutable.ImmutableList.CreateRange(badges);
             _programStatus.Restore(state.StatusRecords ?? [], state.AliasesMuted);
+            _agentSpoke = state.AgentSpoke ?? state.AliasesMuted;
             // After the screen seed: the donor's title stands even when its snapshot set none (or reset it).
             if (OscSignals.ParseTitle("2;" + (state.Title ?? "")) is { Length: > 0 } title) _title = title;
         }

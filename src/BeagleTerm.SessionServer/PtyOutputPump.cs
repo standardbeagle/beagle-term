@@ -277,6 +277,13 @@ internal sealed class PtyOutputPump
         set => _screen.OscObserver = value;
     }
 
+    /// <summary>See <see cref="PtyScreen.BellObserver"/>. Screen mode only.</summary>
+    public Action? BellObserver
+    {
+        get => _screen.BellObserver;
+        set => _screen.BellObserver = value;
+    }
+
     /// <summary>
     /// See <see cref="PtyScreen.ScreenOwners"/>. Screen mode only. Set under the lock: the feed reads it there.
     /// </summary>
@@ -1350,8 +1357,8 @@ internal sealed class PtyOutputPump
         if (!_hasScreen || (output.IsEmpty && lost == 0)) return;
         lock (_lock)
         {
-            var (osc, reset) = (_screen.OscObserver, _screen.ResetObserver);
-            (_screen.OscObserver, _screen.ResetObserver) = (null, null);
+            var (osc, reset, bell) = (_screen.OscObserver, _screen.ResetObserver, _screen.BellObserver);
+            (_screen.OscObserver, _screen.ResetObserver, _screen.BellObserver) = (null, null, null);
             try
             {
                 var redaction = Secrets.SecretLeaseCache.Process.Redaction;
@@ -1360,7 +1367,7 @@ internal sealed class PtyOutputPump
                 if (_redactor.HasHeld) _screen.Feed(_redactor.Flush(redaction));
                 ScreenChangedLocked();
             }
-            finally { (_screen.OscObserver, _screen.ResetObserver) = (osc, reset); }
+            finally { (_screen.OscObserver, _screen.ResetObserver, _screen.BellObserver) = (osc, reset, bell); }
         }
     }
 
@@ -1409,8 +1416,8 @@ internal sealed class PtyOutputPump
         if (!_hasScreen || lines.IsEmpty) return false;
         lock (_lock)
         {
-            var (osc, reset) = (_screen.OscObserver, _screen.ResetObserver);
-            (_screen.OscObserver, _screen.ResetObserver) = (null, null);
+            var (osc, reset, bell) = (_screen.OscObserver, _screen.ResetObserver, _screen.BellObserver);
+            (_screen.OscObserver, _screen.ResetObserver, _screen.BellObserver) = (null, null, null);
             try
             {
                 for (var rest = lines; !rest.IsEmpty;)
@@ -1422,7 +1429,7 @@ internal sealed class PtyOutputPump
                 }
                 ScreenChangedLocked();
             }
-            finally { (_screen.OscObserver, _screen.ResetObserver) = (osc, reset); }
+            finally { (_screen.OscObserver, _screen.ResetObserver, _screen.BellObserver) = (osc, reset, bell); }
         }
         return true;
     }
