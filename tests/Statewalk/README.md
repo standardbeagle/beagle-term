@@ -94,6 +94,9 @@ backend. Timers are node's mock timers, so a deadline passes at once. The scenar
 `src/BeagleTerm.Frontend/src/test-setup/statewalk/`, one file per fixture, found by its `export const fixture`; what it plays is in its header. The type check covers them. It
 draws nothing: what is on screen, focus and typing stay with the mounted tests.
 
+A recording of a real program is held to a model by an ordinary frontend test: it turns the messages into steps and takes them with
+`startWalk` (`src/test-setup/statewalk-walk.ts`), which throws where the model has no such step.
+
 ## The browser driver
 
 `tests/playwright/statewalk/driver.mjs` drives the real `/claude` and `/acp` panels in Chromium, over a backend, a session server and a Vite
