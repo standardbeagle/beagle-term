@@ -732,6 +732,13 @@ function handle(msg) {
         break;
       }
 
+      // `/variable NAME` echoes a variable the agent was started with.
+      if (text.startsWith('/variable ')) {
+        notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: 'ENV: ' + (process.env[text.slice(10).trim()] || '') } } });
+        reply(id, { stopReason: 'end_turn' });
+        break;
+      }
+
       if (text.trim() === '/mode') {
         notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: 'MODE: ' + mockMode } } });
         reply(id, { stopReason: 'end_turn' });

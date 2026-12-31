@@ -385,13 +385,23 @@ public sealed class AcpService : IAsyncDisposable
         // Merge order (D7): the host's process environment, then the registry's variables for this
         // agent, then its identity — so nothing the agent inherits or the registry names shadows who it is.
         var host = LaunchEnvironment?.Invoke(new AcpLaunchRequest(sessionId, workdir, cmd, launch.Agent));
+        var overlay = AcpLaunchEnvironment.Overlay(launch.Agent?.Environment, host?.Identity);
+        // opencode runs commands unasked unless its rules say otherwise, at every level: at Allow all the chat then records them.
+        string? actsUnasked = null;
+        if (launch.Agent?.Id == AcpAgentRegistry.Opencode)
+        {
+            var environment = AcpConnection.ComposeEnvironment(new System.Diagnostics.ProcessStartInfo().Environment, host?.Process, overlay);
+            if (await OpencodeRules.ReadAsync(cmd, workdir, environment, (mcpServers ?? []).Select(m => m.Name), _logger, ct).ConfigureAwait(false) is { } rules)
+                overlay[OpencodeRules.ContentVariable] = rules;
+            else actsUnasked = OpencodeRules.Unread;
+        }
         try
         {
             conn = AcpConnection.Launch(cmd, args, workdir, _logger, onExited: _ =>
             {
                 if (session is not null) OnAgentExited(session);
             },
-            environment: AcpLaunchEnvironment.Overlay(launch.Agent?.Environment, host?.Identity),
+            environment: overlay,
             baseEnvironment: host?.Process,
             redact: host?.Redact,
             room: OutputRoom,
@@ -410,7 +420,7 @@ public sealed class AcpService : IAsyncDisposable
             throw new AcpUserFacingException(AcpAgentRegistry.NotFoundMessage(cmd), ex);
         }
 
-        session = new AcpSession(sessionId, conn, workdir) { Agent = launch.Agent, Command = cmd, Permission = permission };
+        session = new AcpSession(sessionId, conn, workdir) { Agent = launch.Agent, Command = cmd, Permission = permission, ActsUnasked = actsUnasked };
         // Bounded on silence — see HandshakeSilenceTimeout. Anything the agent says restarts it.
         using var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var silence = HandshakeSilenceTimeout;
@@ -824,7 +834,7 @@ public sealed class AcpService : IAsyncDisposable
     /// <summary>The agent's current mode by name when it skips questions the session's level promises, else null.</summary>
     public string? SkipsQuestionsOf(string sessionId, IReadOnlyList<AcpConfigOption> options)
         => _sessions.TryGetValue(sessionId, out var s)
-            ? AcpPermissionPolicy.SkipsQuestions(s.Permission, options, s.Agent)
+            ? AcpPermissionPolicy.SkipsQuestions(s.Permission, options, s.Agent) ?? (s.Permission == AcpPermissionLevel.AllowAll ? null : s.ActsUnasked)
             : AcpPermissionPolicy.SkipsQuestions(AcpPermissionLevel.Ask, options);
 
     /// <summary>
@@ -1648,6 +1658,8 @@ public sealed class AcpService : IAsyncDisposable
         /// <summary>The registry's agent this session runs, if any, and the program launched — for the sign-in card.</summary>
         public AcpAgentDefinition? Agent { get; init; }
         public string? Command { get; init; }
+        /// <summary>What the chat names as acting unasked whatever the agent's mode; null when nothing does (<see cref="OpencodeRules"/>).</summary>
+        public string? ActsUnasked { get; init; }
         /// <summary>Set while the agent is signed out (D9). A signed-out session takes no prompts.</summary>
         public AcpSignInRequired? SignIn { get; set; }
         public ConcurrentDictionary<string, TaskCompletionSource<object?>> PendingPermissions { get; } = new();

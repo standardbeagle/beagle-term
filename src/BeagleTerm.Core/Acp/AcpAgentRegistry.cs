@@ -90,6 +90,9 @@ public sealed record AcpAgentLaunch(string Command, string[] Args, AcpAgentDefin
 /// </summary>
 public static class AcpAgentRegistry
 {
+    /// <summary>The id of the one agent that is started with rules of ours (<see cref="OpencodeRules"/>).</summary>
+    internal const string Opencode = "opencode";
+
     /// <summary>Every agent known by name, offered ones first in the order they are presented.</summary>
     public static IReadOnlyList<AcpAgentDefinition> Agents { get; } =
     [
@@ -123,7 +126,7 @@ public static class AcpAgentRegistry
 
         // https://opencode.ai/docs/acp/ — "opencode acp". Matches AcpService.DefaultAgentCommand: this is what bare
         // `/acp` launches. Install: https://opencode.ai/docs/
-        new("opencode", "opencode", "opencode", ["acp"],
+        new(Opencode, "opencode", "opencode", ["acp"],
             "Install it with `curl -fsSL https://opencode.ai/v2/install | bash` (or `npm install -g @opencode/cli`; " +
             "on Windows, the zip from opencode.ai), then sign in with `opencode auth login`.",
             Offered: true)

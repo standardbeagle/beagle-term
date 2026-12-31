@@ -276,6 +276,33 @@ public class AcpPermissionLevelLifecycleTests
         Assert.Equal(skips, svc.SkipsQuestionsOf("codex", svc.ConfigOptionsOf("codex")!));
     }
 
+    /// <summary>
+    /// opencode acts unasked by its own default. It is started with rules that ask, made from the configuration it reports;
+    /// without that, the chat says that it may not ask, except at Allow all, which promises no question.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Opencode_IsStartedWithRulesThatAsk_OrTheChatSaysItMayNot(bool readable)
+    {
+        Skip.If(OperatingSystem.IsWindows(), "the stand-in for opencode is a shell script");
+        using var bin = TestTempDir.Create("opencode");
+        Skip.If(MockCommand() is null, "Node or space-free mock-acp.js path unavailable");
+        var program = bin.File("opencode");
+        File.WriteAllText(program, "#!/bin/sh\nif [ \"$1 $2\" = \"debug config\" ]; then "
+            + (readable ? """echo '{"permission":{"bash":{"rm *":"deny"}}}'; exit 0""" : "echo no >&2; exit 1") + $"; fi\nexec {MockCommand()}\n");
+        File.SetUnixFileMode(program, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, Cwd, program, "oc", sendInitialPrompt: false).WaitAsync(Timeout);
+        var env = await watch.TurnAsync(svc, "oc", "/variable " + OpencodeRules.ContentVariable);
+        if (readable) Assert.Contains(""""bash*":{"*":"ask","rm *":"deny"}""", env);
+        Assert.Equal(readable ? null : OpencodeRules.Unread, svc.SkipsQuestionsOf("oc", []));
+        await svc.SetPermissionAsync("oc", AcpPermissionLevel.AllowAll).WaitAsync(Timeout);
+        Assert.Null(svc.SkipsQuestionsOf("oc", []));
+    }
+
     [SkippableFact]
     public async Task Ask_ShowsEveryRequest()
     {
