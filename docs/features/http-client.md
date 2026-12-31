@@ -95,7 +95,12 @@ leave; only what is written down is blanked.
 
 ## History, collections, environments
 
-History is the host's, in memory, 200 entries at most. Collections and environments are files on
+History is the host's, in memory, 200 entries at most. Its list shows a URL without the password in its
+userinfo. One entry comes with its request; typed credentials are in it only when the window asks
+(`includeCredentials`, what opening from history uses). A terminal gets the same entry with them
+redacted: the caller rule of `secret.credential`.
+
+Collections and environments are files on
 the session's host: `collections.json` and `environments.json` under `<data dir>/http-client/`
 (`BeagleTermPaths.HttpClientDirectory`), each `{ "version": 1, "items": [...] }`, written to a temp
 file and renamed into place. Limits: 4 MB per file, 100 collections of 500 requests, 50

@@ -190,6 +190,19 @@ public sealed class HttpRequestRunnerTests : IDisposable
         Assert.EndsWith("/" + (HttpRequestRunner.MaxHistory + 4), _runner.History(1)[0].Url);
     }
 
+    [Theory]
+    [InlineData("https://user:typed-pw@x.test/a")]
+    [InlineData("user:typed-pw@x.test/a")]
+    public async Task History_ShowsAUrlWithoutItsPassword_AndKeepsItForOpening(string url)
+    {
+        await _runner.SendAsync(new HttpRequestSpec { Url = url }, null, CancellationToken.None);
+
+        var listed = _runner.History(1)[0];
+        Assert.Equal(url.Replace(":typed-pw", ""), listed.Url);
+        Assert.DoesNotContain("typed-pw", AllText(_runner.HistoryEntry(listed.Id, includeCredentials: false)!));
+        Assert.Equal(url, _runner.HistoryEntry(listed.Id, includeCredentials: true)!.Request!.Url);
+    }
+
     // ---- cookies: one runner serves every caller, so each test uses the real handler ----------
 
     [Theory]
