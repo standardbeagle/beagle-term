@@ -16,7 +16,7 @@
  */
 import { inboxFlowWords } from './replace-flow';
 import type { ActivateRef, AgentProvider, LeafStatus, RailNode } from './rail-nodes';
-import { IN_BACKGROUND_WORD, isBlockedNode, LEAF_ORB, lostReason, STATUS_WORD } from './rail-nodes';
+import { IN_BACKGROUND_WORD, isBlockedNode, isRunningPty, LEAF_ORB, lostReason, STATUS_WORD } from './rail-nodes';
 import type { HostCell } from '$lib/stores/rail-cells';
 import type { BackgroundWork, Subagent } from '$lib/stores/process-activity.svelte';
 import { hostLabelOf, hostPhrases } from './connection-summary';
@@ -382,17 +382,6 @@ function threadPhrases(n: RailNode): string[] {
   }
   if (n.status === 'unverified') return ["can't verify — may still be running", ...detailOf(n)];
   return [STATUS_WORD[n.status] || 'working', ...detailOf(n)];
-}
-
-/**
- * A terminal program that is running but that the daemon cannot call busy. Its classifier asserts
- * `working` only for agent CLIs it has a rule for; a dev server, `htop` or a build in a PTY is
- * `unknown` however long it runs, so its node is `quiet` and Working never listed it. It is running
- * work all the same, until it exits; a shell sitting at its prompt (`idle`) is not.
- */
-function isRunningPty(n: RailNode): boolean {
-  if (n.status !== 'quiet' || n.facts.activity === 'idle') return false;
-  return (n.kind === 'terminal' && n.pty) || (n.kind === 'process' && n.tile);
 }
 
 /** "2 subagents, 7 shells, 1 monitor" — what a row adds about work running behind the turn. */

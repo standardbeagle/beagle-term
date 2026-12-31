@@ -1,0 +1,130 @@
+// How the channel to Antigravity (`agy acp`, 1.6.6) ends, and what that does to what is open on both sides
+// (docs/design/agy-channel/spec.md, "The end of the channel").
+//
+// A client ends agy by closing its input. agy then ends at once with exit code 0, also in the middle of a turn, and answers neither the
+// prompt nor anything else. A crash or a kill says no more than that. So the client settles what was open itself, from the end of the
+// output or of the program. The conversation is on agy's disk and is loaded by a new agy.
+//
+// Several requests of agy's may be open at once, and it takes the answers in any order (recorded). Which one a user sees first is the
+// panel's matter: browser/acp/agy-requests.kdl.
+//
+// Safety: nothing waits for a program that has ended (`nothing-waits-on-the-dead`); a new agy is asked for the conversation only when the
+// old one has ended (`one-agy-per-conversation`).
+// The unprotected variants, for which statewalk check finds the fault: agy-channel-end-unheard (the end of the program settles no prompt),
+// agy-channel-end-button-left (a request of the ended program stays open for an answer) and agy-channel-end-two-at-once (the conversation is
+// loaded while its agy still runs).
+//
+// Checked only: this is agy's side of the channel, a program that BeagleTerm does not contain. agy-channel-recordings.test.ts walks the
+// recordings of the real agy through it.
+model "agy-channel-end" kind="concept"
+fixture "an-agy-session-at-rest"
+
+actor "client" role="client"
+actor "agy" role="agent"
+
+machine "Program" {
+    state "Running" initial=#true observe="agy runs"
+    state "Ended" terminal=#true observe="its output ended and the program is gone"
+    instance "agy"
+
+    action "exits" environment=#true description="its input was closed: exit code 0" {
+        move from="Running" to="Ended"
+        roles "agent"
+        requires "input is Closed" bound=#true
+        effect instance="prompt" from="Open" to="Lost"
+        effect instance="request1" from="Open" to="Lost"
+        effect instance="request2" from="Open" to="Lost"
+    }
+    action "dies" environment=#true description="a crash or a kill" {
+        move from="Running" to="Ended"
+        roles "agent"
+        effect instance="input" from="Open" to="Closed"
+        effect instance="prompt" from="Open" to="Lost"
+        effect instance="request1" from="Open" to="Lost"
+        effect instance="request2" from="Open" to="Lost"
+    }
+}
+
+machine "Input" {
+    state "Open" initial=#true observe="the client can write"
+    state "Closed" terminal=#true observe="the client can write nothing more"
+    instance "input"
+
+    action "closeInput" description="the client ends the chat" {
+        move from="Open" to="Closed"
+        roles "client"
+    }
+}
+
+machine "Prompt" {
+    state "None" initial=#true terminal=#true observe="no turn"
+    state "Open" observe="session/prompt has no answer"
+    state "Answered" terminal=#true observe="it has a stop reason, or an error"
+    state "Lost" terminal=#true observe="agy ended first: no answer will come"
+    instance "prompt"
+
+    action "prompt" description="session/prompt" {
+        move from="None" to="Open"
+        move from="Answered" to="Open"
+        roles "client"
+        requires "input is Open and agy is Running"
+    }
+    action "answered" environment=#true description="the turn ends" {
+        move from="Open" to="Answered"
+        roles "agent"
+        requires "agy is Running" bound=#true
+        effect instance="request1" from="Open" to="GivenUp"
+        effect instance="request2" from="Open" to="GivenUp"
+    }
+}
+
+machine "Request" {
+    state "None" initial=#true terminal=#true observe="agy asks nothing"
+    state "Open" observe="agy waits for an answer"
+    state "Answered" terminal=#true observe="agy has its answer"
+    state "GivenUp" terminal=#true observe="its turn ended first, by a cancel or a close: agy ignores an answer"
+    state "Lost" terminal=#true observe="agy ended first: an answer reaches nobody"
+    instance "request1"
+    instance "request2"
+
+    action "asks" environment=#true description="session/request_permission or elicitation/create" {
+        move from="None" to="Open"
+        move from="Answered" to="Open"
+        move from="GivenUp" to="Open"
+        roles "agent"
+        requires "agy is Running and prompt is Open" bound=#true
+    }
+    action "answer" description="the client answers" {
+        move from="Open" to="Answered"
+        move from="GivenUp" to="GivenUp"
+        roles "client"
+        requires "input is Open and agy is Running"
+    }
+}
+
+machine "Conversation" {
+    state "Held" initial=#true observe="this agy has it"
+    state "TakenUp" terminal=#true observe="a new agy has loaded it"
+    instance "conversation"
+
+    action "loadAnew" description="a new agy, initialize and session/load" {
+        move from="Held" to="TakenUp"
+        roles "client"
+        requires "agy is Ended"
+    }
+}
+
+invariant "nothing-waits-on-the-dead" "agy is Ended => not (prompt is Open) and not (request1 is Open) and not (request2 is Open)"
+invariant "one-agy-per-conversation" "conversation is TakenUp => agy is Ended"
+
+variant "unheard" expect="nothing-waits-on-the-dead" description="the end of the program settles no prompt" {
+    remove "Program.dies" "effect" instance="prompt"
+}
+
+variant "button-left" expect="nothing-waits-on-the-dead" description="a request of the ended program can still be answered" {
+    remove "Program.exits" "effect" instance="request2"
+}
+
+variant "two-at-once" expect="one-agy-per-conversation" description="the conversation is loaded while its agy still runs" {
+    remove "Conversation.loadAnew" "requires"
+}

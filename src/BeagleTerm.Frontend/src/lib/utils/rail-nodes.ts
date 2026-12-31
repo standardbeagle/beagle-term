@@ -43,6 +43,8 @@ export type LeafStatus =
 
 /** Primary facts only: the predicate is defined over these so a caller with no node can use it. */
 export interface BlockFacts {
+  /** The daemon found an agent CLI in the terminal. */
+  agent?: boolean;
   chatBlockedOnUser?: boolean;
   activity?: DaemonActivity;
   interruption?: InterruptionReason;
@@ -167,7 +169,7 @@ export interface DesktopNodeInput {
   turns: readonly TurnFacts[];
   chats: readonly ChatFacts[];
   hostOf(key: string): HostCell | undefined;
-  activityOf(activityId: string): { state: DaemonActivity; since: number; quiet?: Quiet | null } | undefined;
+  activityOf(activityId: string): { state: DaemonActivity; since: number; quiet?: Quiet | null; agent?: string } | undefined;
   lastFailureOf(processId: string): { exit?: number; reason: string } | undefined;
   /**
    * What the daemon calls a terminal (`TerminalNaming`, docs/design/terminal-names.md), by daemon process id: the
@@ -271,7 +273,7 @@ export function buildDesktopNodes(
     const daemonId = daemonIdOfWorkKey(t.workKey);
     const activity = daemonId ? input.activityOf(daemonId) : undefined;
     const interruption = bySession(interruptions, [daemonId]);
-    const facts: BlockFacts = { activity: activity?.state, interruption };
+    const facts: BlockFacts = { activity: activity?.state, interruption, ...(activity?.agent ? { agent: true } : {}) };
     const status = leafStatus({
       disconnected: hostDown(input.hostOf(ownerHostKey)),
       interruption,
@@ -387,7 +389,7 @@ export function buildDesktopNodes(
       const activity = input.activityOf(p.activityId);
       const interruption = (p.tile ? bySession(interruptions, [p.daemonProcessId]) : undefined)
         ?? byOwner(unclaimed, p.id);
-      const facts: BlockFacts = { activity: activity?.state, interruption };
+      const facts: BlockFacts = { activity: activity?.state, interruption, ...(activity?.agent ? { agent: true } : {}) };
       const status = leafStatus({
         exited: p.state === 'exited',
         disconnected: hostDown(input.hostOf(p.hostKey)),
@@ -495,6 +497,18 @@ export function visibleChildren(nodes: readonly RailNode[], kept?: ReadonlySet<s
   return { shown, hidden: nodes.length - shown.length, late };
 }
 
+/**
+ * A terminal program that is running but that the daemon cannot call busy. Its classifier asserts
+ * `working` only for agent CLIs it has a rule for; a dev server, `htop` or a build in a PTY is
+ * `unknown` however long it runs, so its node is `quiet`. It is running all the same, until it
+ * exits: said as `running`, never as `working` or `idle`. A terminal the daemon calls `idle` is not,
+ * and neither is an agent whose state it does not know (`noStatusWord`).
+ */
+export function isRunningPty(n: RailNode): boolean {
+  if (n.status !== 'quiet' || n.facts.activity === 'idle' || n.facts.agent) return false;
+  return (n.kind === 'terminal' && n.pty) || (n.kind === 'process' && n.tile);
+}
+
 /** A desktop's children, counted for its badge and its accessible name. */
 export interface NodeAggregate {
   total: number;
@@ -502,6 +516,8 @@ export interface NodeAggregate {
   working: number;
   /** Working but gone quiet (the daemon's `quiet` fact on the node): counted here, not under `working`. */
   quiet: number;
+  /** Terminal programs the daemon has no word for (`isRunningPty`): neither working nor at rest. */
+  running: number;
   failed: number;
   /** Lost with a daemon that went away (`lost`): its own word, never "failed" — nothing it ran failed. */
   lost: number;
@@ -510,12 +526,12 @@ export interface NodeAggregate {
 }
 
 export const EMPTY_AGGREGATE: NodeAggregate = Object.freeze({
-  total: 0, needs: 0, working: 0, quiet: 0, failed: 0, lost: 0, disconnected: 0, unverified: 0
+  total: 0, needs: 0, working: 0, quiet: 0, running: 0, failed: 0, lost: 0, disconnected: 0, unverified: 0
 });
 
 export function aggregateNodes(nodes: readonly RailNode[]): NodeAggregate {
   if (nodes.length === 0) return EMPTY_AGGREGATE;
-  const a = { total: nodes.length, needs: 0, working: 0, quiet: 0, failed: 0, lost: 0, disconnected: 0, unverified: 0 };
+  const a = { total: nodes.length, needs: 0, working: 0, quiet: 0, running: 0, failed: 0, lost: 0, disconnected: 0, unverified: 0 };
   for (const n of nodes) {
     if (n.status === 'needs') a.needs++;
     else if (n.status === 'working' && n.quiet) a.quiet++;
@@ -524,12 +540,13 @@ export function aggregateNodes(nodes: readonly RailNode[]): NodeAggregate {
     else if (n.status === 'lost') a.lost++;
     else if (n.status === 'disconnected') a.disconnected++;
     else if (n.status === 'unverified') a.unverified++;
+    else if (isRunningPty(n)) a.running++;
   }
   return a;
 }
 
 export function sameAggregate(a: NodeAggregate, b: NodeAggregate): boolean {
-  return a.total === b.total && a.needs === b.needs && a.working === b.working && a.quiet === b.quiet
+  return a.total === b.total && a.needs === b.needs && a.working === b.working && a.quiet === b.quiet && a.running === b.running
     && a.failed === b.failed && a.lost === b.lost && a.disconnected === b.disconnected && a.unverified === b.unverified;
 }
 
@@ -746,7 +763,7 @@ export function programAccessibleName(n: RailNode, shown: ReadonlyArray<string |
 /** A desktop's children, counted for its accessible name: "1 needs you", "2 working". */
 /**
  * What a desktop's terminals are doing, worst first, zeros omitted (core-state UI, Decision 7): disconnected, needs
- * you, failed, lost, quiet, working. A desktop whose terminals are all at rest says `idle` — never nothing, which read the same as
+ * you, failed, lost, quiet, working, running. A desktop whose terminals are all at rest says `idle` — never nothing, which read the same as
  * a desktop the window knows nothing about. Ended-successfully terminals are not counted.
  */
 export function aggregatePhrases(a: NodeAggregate): string[] {
@@ -759,6 +776,7 @@ export function aggregatePhrases(a: NodeAggregate): string[] {
   if (a.lost > 0) out.push(`${a.lost} lost`);
   if (a.quiet > 0) out.push(`${a.quiet} quiet`);
   if (a.working > 0) out.push(`${a.working} working`);
+  if (a.running > 0) out.push(`${a.running} running`);
   if (a.unverified > 0) out.push(`${a.unverified} can't be verified`);
   if (out.length === 0) out.push('idle');
   return out;
