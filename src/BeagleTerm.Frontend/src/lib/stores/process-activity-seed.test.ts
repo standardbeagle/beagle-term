@@ -53,7 +53,7 @@ describe('processActivity seeding from process:listActivity', () => {
     const hourAgo = Date.now() - 3_600_000;
     tryRequest.mockResolvedValue({ ok: true, value: { processes: [claudeRow('p1', { state: 'needs-input', stateSince: hourAgo })] } });
     await processActivity.seed('sm-buildhost2');
-    expect(processActivity.statusCell('p1')).toEqual({ state: 'needs-input', since: hourAgo });
+    expect(processActivity.statusCell('p1')).toEqual({ state: 'needs-input', since: hourAgo, agent: 'claude' });
   });
 
   it('never replaces what a push already said', async () => {

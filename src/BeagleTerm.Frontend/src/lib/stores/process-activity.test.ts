@@ -239,6 +239,13 @@ describe('processActivity cells', () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it('the status cell names the agent once the daemon finds one, though the state holds', () => {
+    processActivity.apply({ processId: 'p1', state: 'unknown' });
+    expect(processActivity.statusCell('p1')?.agent).toBeUndefined();
+    processActivity.apply({ processId: 'p1', state: 'unknown', agent: 'claude' });
+    expect(processActivity.statusCell('p1')?.agent).toBe('claude');
+  });
+
   it('the status cell keeps its since while the state holds, and restarts it on a change', () => {
     vi.setSystemTime(1000);
     processActivity.apply({ processId: 'p1', state: 'working', status: 'a' });

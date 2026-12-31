@@ -352,7 +352,7 @@ describe('aggregate and close summary', () => {
   }, { dp: 'needs-input' })).nodes;
 
   it('counts children by state', () => {
-    expect(aggregateNodes(nodes)).toEqual({ total: 6, needs: 2, working: 3, quiet: 0, failed: 0, lost: 0, disconnected: 0, unverified: 0 });
+    expect(aggregateNodes(nodes)).toEqual({ total: 6, needs: 2, working: 3, quiet: 0, running: 0, failed: 0, lost: 0, disconnected: 0, unverified: 0 });
   });
 
   it('summarises what is live and what is blocked by node kind; a quiet shell is neither', () => {
@@ -398,11 +398,11 @@ describe('row text (§5.3, §7.4)', () => {
   // Decision 7: worst first (disconnected, needs you, failed, working), and `idle` rather than nothing.
   it('aggregatePhrases counts what the desktop row says aloud', () => {
     expect(aggregatePhrases(EMPTY_AGGREGATE)).toEqual(['idle']);
-    expect(aggregatePhrases({ total: 6, needs: 2, working: 1, quiet: 0, failed: 1, lost: 1, disconnected: 1, unverified: 1 }))
+    expect(aggregatePhrases({ total: 6, needs: 2, working: 1, quiet: 0, running: 0, failed: 1, lost: 1, disconnected: 1, unverified: 1 }))
       .toEqual(['1 disconnected', '2 need you', '1 failed', '1 lost', '1 working', "1 can't be verified"]);
-    expect(aggregatePhrases({ total: 1, needs: 1, working: 0, quiet: 0, failed: 0, lost: 0, disconnected: 0, unverified: 0 }))
+    expect(aggregatePhrases({ total: 1, needs: 1, working: 0, quiet: 0, running: 0, failed: 0, lost: 0, disconnected: 0, unverified: 0 }))
       .toEqual(['1 needs you']);
-    expect(aggregatePhrases({ total: 3, needs: 0, working: 1, quiet: 2, failed: 0, lost: 0, disconnected: 0, unverified: 0 }))
+    expect(aggregatePhrases({ total: 3, needs: 0, working: 1, quiet: 2, running: 0, failed: 0, lost: 0, disconnected: 0, unverified: 0 }))
       .toEqual(['2 quiet', '1 working']);
   });
 
@@ -416,6 +416,24 @@ describe('row text (§5.3, §7.4)', () => {
     expect(r.nodes.find((n) => n.key === 'process:a')?.quiet).toEqual(quiet);
     expect(r.nodes.find((n) => n.key === 'process:b')?.quiet).toBeUndefined();
     expect(aggregateNodes(r.nodes)).toMatchObject({ working: 1, quiet: 1 });
+  });
+
+  // The row said `idle` beside a build that was printing: the daemon has no word for a plain program, which is not idle.
+  it('says running of a terminal program the daemon has no word for, never idle and never working', () => {
+    const said = (state?: DaemonActivity, agent?: string) => aggregatePhrases(aggregateNodes(buildDesktopNodes({
+      ...input({
+        structure: structure(proc('sh')),
+        turns: [{ workKey: 'pty:b', executionId: 'x', processId: 'sh', command: './build.sh', startedAt: 1, pty: true }]
+      }),
+      activityOf: (id) => (id === 'b' && state ? { state, since: 1, ...(agent ? { agent } : {}) } : undefined)
+    }).nodes));
+    expect(said()).toEqual(['1 running']);
+    expect(said('unknown')).toEqual(['1 running']);
+    expect(said('working')).toEqual(['1 working']);
+    expect(said('idle'), 'at its prompt').toEqual(['idle']);
+    expect(said('unknown', 'claude'), 'an agent with no status is not known to run').toEqual(['idle']);
+    const tiled = buildDesktopNodes(input({ structure: structure(proc('sh'), tile('t', 'dp')) })).nodes;
+    expect(aggregatePhrases(aggregateNodes(tiled)), 'the console itself is at rest').toEqual(['1 running']);
   });
 
   it('a child names what it is, its state, its failure and what Enter does', () => {
