@@ -44,7 +44,7 @@ for (const [name, panel] of Object.entries(panels)) {
     await expect(messages, 'the end of the chat is there first').toContainText(`Bulk ${TURNS} done.`, { timeout: 30_000 });
 
     const prompts = messages.locator('.message.user');
-    const first = prompts.filter({ hasText: new RegExp(`/bulk ${TURN_KB} 1$`) });
+    const first = prompts.filter({ hasText: new RegExp(`/bulk ${TURN_KB} 1(?!\\d)`) });
     await messages.hover();
     await expect(async () => {
       await page.mouse.wheel(0, -4_000);
