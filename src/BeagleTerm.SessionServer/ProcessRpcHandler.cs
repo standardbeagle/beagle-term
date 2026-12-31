@@ -1964,7 +1964,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
     /// <summary>
     /// <c>chat.history {chat, id, before?}</c>: a page of a chat's record, archive included (<see cref="ChatRecord.ReadPageAsync"/>).
     /// <c>chat</c> is <c>claude</c> (lines are base64 chunks of its stream) or <c>acp</c> (notifications). <c>before</c>: the cursor
-    /// an attach, a transcript or the page after it gave; without one the newest page.
+    /// an attach, a transcript or the page after it gave; without one the newest page. <c>totals: true</c> with a cursor: what the chat
+    /// had done in front of it, for the counts in its header, in the place of the lines.
     /// </summary>
     private async Task HandleChatHistory(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
     {
@@ -1976,9 +1977,16 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             return;
         }
         ChatPage? page = null;
+        var before = request.GetStringParam("before");
         try
         {
-            if (_transcripts is { } store) page = await new ChatRecord(store, kind, id).ReadPageAsync(request.GetStringParam("before"), cancellationToken);
+            if (before is not null && request.GetParam("totals") is { ValueKind: System.Text.Json.JsonValueKind.True })
+            {
+                var totals = _transcripts is { } kept ? await new ChatRecord(kept, kind, id).ReadTotalsAsync(before, cancellationToken) : null;
+                await client.ReplyAsync(request, new { id, found = totals is not null, totals }, cancellationToken);
+                return;
+            }
+            if (_transcripts is { } store) page = await new ChatRecord(store, kind, id).ReadPageAsync(before, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

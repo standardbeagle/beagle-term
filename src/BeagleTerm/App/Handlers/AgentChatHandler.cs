@@ -361,7 +361,7 @@ internal sealed class AgentChatHandler : IMessageHandler, IDisposable
             return;
         }
         var reply = await _pipeline.SendAsync(sessionManagerId, "chat.history",
-            new Dictionary<string, object?> { ["chat"] = chat, ["id"] = chatId, ["before"] = Str(payload, "before", 64) }, scope);
+            new Dictionary<string, object?> { ["chat"] = chat, ["id"] = chatId, ["before"] = Str(payload, "before", 80), ["totals"] = True(payload, "totals") }, scope);
         if (Refused(reply, scope, "chat.history")) return;
         if (!reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
         {

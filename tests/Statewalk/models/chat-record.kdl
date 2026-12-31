@@ -1,0 +1,165 @@
+// The record of a chat, /claude and /acp alike (ChatRecord over TranscriptStore): the one file its messages go through. Every
+// message is in it once, in the order it happened, under the id and the time it was given when it was said. A window that opens,
+// reloads or comes back reads it page by page, the part that was moved to the archive included, and so shows the same chat.
+//
+// `m1` and `m2` are said one after the other, in either order. Whoever sent one is told that it was sent when it is on file, and
+// that it was not saved when the disk refused it. The disk may be slow: messages wait in the queue, and once that is full the
+// chat's agent is not read until there is room, so nothing is dropped. What the disk refused is said to be missing where it would
+// have stood, in front of the next line that is written.
+//
+// The server may be killed at any step: with messages in the queue, and in the middle of a move to the archive, when the moved
+// lines are in both files.
+//
+// Safety: a message somebody was told was sent is there (`nothing-is-dropped`), once (`nothing-is-doubled`), in its place
+// (`the-order-stays`) and with its own time (`the-time-stays`), whatever happened to the server and the files. Each has a variant
+// that breaks it.
+//
+// Not modelled: the end of the machine itself, which may take the last seconds (lines are not synced one by one); a chat that goes
+// on in another one's record (ChatRecordTests); what a window makes of the pages (window/chat-record-window.kdl).
+model "chat-record"
+fixture "a-chat-record"
+
+actor "person" role="person"
+actor "server" role="server"
+
+machine "Message" {
+    state "Unsaid" initial=#true terminal=#true observe="nobody has said it"
+    state "Waiting" observe="in the queue to the file; its sender has not been told anything"
+    state "Kept" terminal=#true observe="in the record once, in its place, with its id and time; its sender was told it is sent"
+    state "Refused" terminal=#true observe="the disk refused it, and its sender was told that it is not saved"
+    state "Missing" terminal=#true observe="refused, and the record says that something is missing there"
+    state "Gone" terminal=#true observe="not in the record: the server ended first, and nobody was told that it was saved"
+    state "Dropped" terminal=#true observe="its sender was told that it is sent, and it is not in the record"
+    state "Doubled" terminal=#true observe="in the record twice"
+    state "Misplaced" terminal=#true observe="in the record, on the wrong side of the other one"
+    state "Redated" terminal=#true observe="in the record, with another time than it was said at"
+    instance "m1"
+    instance "m2"
+
+    action "say" description="it is recorded, and its sender told; what was refused before is said to be missing" {
+        move from="Unsaid" to="Kept"
+        roles "person"
+        requires "s is Up and d is Quick"
+        effect machine="Message" from="Refused" to="Missing"
+    }
+    action "sayWhileSlow" description="it waits for the disk" {
+        move from="Unsaid" to="Waiting"
+        roles "person"
+        requires "s is Up and d is Slow and q is Room"
+    }
+    action "sayWhileFull" description="the disk has no room for it" {
+        move from="Unsaid" to="Refused"
+        roles "person"
+        requires "s is Up and d is Refusing"
+    }
+}
+
+machine "Disk" {
+    state "Quick" initial=#true terminal=#true observe="it takes what it is given"
+    state "Slow" observe="a write does not come back"
+    state "Refusing" observe="every write fails"
+    instance "d"
+
+    action "slow" environment=#true description="a write hangs" {
+        move from="Quick" to="Slow"
+        roles "server"
+        requires "s is Up"
+    }
+    action "goOn" environment=#true description="it takes writes again, and all that waited is written, in order" {
+        move from="Slow" to="Quick"
+        roles "server"
+        effect machine="Message" from="Waiting" to="Kept"
+        effect machine="Message" from="Refused" to="Missing"
+        effect machine="Queue" from="Full" to="Room"
+    }
+    action "refuse" environment=#true description="it is full" {
+        move from="Quick" to="Refusing"
+        roles "server"
+        requires "s is Up and count(Message, Missing) == 0"
+    }
+    action "takeAgain" environment=#true description="there is room on it again" {
+        move from="Refusing" to="Quick"
+        roles "server"
+    }
+}
+
+machine "Queue" {
+    state "Room" initial=#true terminal=#true observe="the chat's agent is read"
+    state "Full" observe="the chat's agent waits: nothing more is read of it"
+    instance "q"
+
+    action "fill" environment=#true description="the agent says more than the queue holds" {
+        move from="Room" to="Full"
+        roles "server"
+        requires "s is Up and d is Slow"
+    }
+}
+
+machine "Archive" {
+    state "None" initial=#true terminal=#true observe="all of the chat is in one file"
+    state "Moved" terminal=#true observe="the older part of the chat is in the archive"
+    instance "a"
+
+    action "move" environment=#true description="the file grows past its size, and its older part is moved" {
+        move from="None" to="Moved"
+        roles "server"
+        requires "s is Up and d is Quick"
+        effect machine="Message" from="Refused" to="Missing"
+    }
+}
+
+machine "Server" {
+    state "Up" initial=#true terminal=#true observe="a session server holds the chat"
+    state "Down" observe="none runs; the files lie as it left them"
+    instance "s"
+
+    action "crash" environment=#true description="it is killed, with what is in the queue" {
+        move from="Up" to="Down"
+        roles "server"
+        effect machine="Message" from="Waiting" to="Gone"
+        effect machine="Message" from="Refused" to="Gone"
+        effect machine="Queue" from="Full" to="Room"
+        effect machine="Disk" from="Slow" to="Quick"
+        effect machine="Disk" from="Refusing" to="Quick"
+    }
+    action "crashInTheMove" environment=#true description="it is killed when the moved lines are in the archive and still in the file" {
+        move from="Up" to="Down"
+        roles "server"
+        requires "d is Quick and a is None"
+        effect machine="Message" from="Refused" to="Gone"
+        effect machine="Archive" from="None" to="Moved"
+    }
+    action "start" description="the next one goes on with the same record" {
+        move from="Down" to="Up"
+        roles "server"
+    }
+}
+
+invariant "nothing-is-dropped" "count(Message, Dropped) == 0"
+invariant "nothing-is-doubled" "count(Message, Doubled) == 0"
+invariant "the-order-stays" "count(Message, Misplaced) == 0"
+invariant "the-time-stays" "count(Message, Redated) == 0"
+
+variant "dropped" expect="nothing-is-dropped" description="a message is said to be sent before it is on file" {
+    add "Server.crash" {
+        effect machine="Message" from="Kept" to="Dropped"
+    }
+}
+
+variant "doubled" expect="nothing-is-doubled" description="the lines of a move that was cut off are read from both files" {
+    add "Server.crashInTheMove" {
+        effect machine="Message" from="Kept" to="Doubled"
+    }
+}
+
+variant "misplaced" expect="the-order-stays" description="the archive is read behind the file" {
+    add "Archive.move" {
+        effect machine="Message" from="Kept" to="Misplaced"
+    }
+}
+
+variant "redated" expect="the-time-stays" description="a chat that is read again gets the time of the reading" {
+    add "Server.start" {
+        effect machine="Message" from="Kept" to="Redated"
+    }
+}

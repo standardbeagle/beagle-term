@@ -12,7 +12,7 @@ import type { AiChatInit, AiChatSession } from './ai-chat.svelte';
 import {
   applyAttachedQueue, applyQueueNotification, chatQueueStateOf, holdEarly, takeEarly, type QueueNews
 } from './chat-queue-state.svelte';
-import { cursorIn } from './chat-history';
+import { pageOpened } from './chat-history';
 import { agentGone, endTurn } from './chat-turns';
 import type { ClaudeControls } from './claude-controls.svelte';
 import { createClaudeInput } from './claude-input';
@@ -418,8 +418,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
    * from `process:spawned`, and from a remount whose spawn was answered while it was unmounted.
    */
   function bindSpawned(pid: string, answer?: { before?: unknown; carried?: unknown }) {
-    // It goes on from the record of the chat it replaces. Not carried over: that record is the only copy, and stays.
-    session.olderBefore = cursorIn(answer) ?? session.olderBefore;
+    // The record of the chat it replaces was not carried over: that one is the only copy, and stays.
     if (answer?.carried === false) parts.recovery.supersede(null);
     // The process exists; the CLI in it has not yet said it is ready. Budget that too — armed
     // BEFORE the bind, because the bind replays whatever the CLI already wrote (output that
@@ -437,6 +436,8 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     parts.controls.requestControls();
     flushSync(() => {
       session.sessionId = pid;
+      // It goes on from that record: what is in it is read as the user scrolls up.
+      if (answer?.before) pageOpened(session, { chat: 'claude', id: pid, sessionManagerId: chat.sessionManagerId }, answer);
     });
     armReady();
   }
@@ -786,7 +787,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       if (payload.processId && payload.processId !== chat.attachProcessId) return;
       // The reply is the attach's snapshot (B11), sent BEFORE the replay; the spinner is corrected
       // from it when the replay ends. No state (an older daemon): the turn is unresolved.
-      session.olderBefore = cursorIn(payload) ?? null;
+      pageOpened(session, { chat: 'claude', id: chat.attachProcessId, sessionManagerId: chat.sessionManagerId }, payload);
       agentTurns.apply(chat.attachProcessId, 'snapshot', readTurnState(payload) ?? null);
       // The prompt queue as the daemon holds it now. A host that sends none keeps none (an older daemon).
       applyAttachedQueue(queueState, (payload as { queue?: unknown }).queue);

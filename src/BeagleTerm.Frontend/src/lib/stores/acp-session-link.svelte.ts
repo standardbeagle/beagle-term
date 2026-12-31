@@ -3,7 +3,7 @@
  * over by another window, answered with an error, or is only a saved record. The start-and-end machine is
  * `agent-chat-lifecycle.ts`; this is ACP's messages and what the chat shows for each.
  */
-import { cursorIn } from './chat-history';
+import { pageOpened } from './chat-history';
 import { pointOfNotification } from './chat-record';
 import { flushSync, untrack } from 'svelte';
 import { acpChatStateOf } from './acp-chat-state.svelte';
@@ -87,6 +87,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
     session.isProcessing = false;
     session.messages = [];
     session.olderBefore = null;
+    session.stats.recordAgain();
   }
 
   /*
@@ -434,7 +435,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
-      sess.olderBefore = cursorIn(payload) ?? null;
+      pageOpened(sess, { chat: 'acp', id: payload.sessionId, sessionManagerId: chat.sessionManagerId }, payload);
       if (payload.command) attachedCommand = payload.command;
       // The level now, after the replay (whose acp:permissionLevel lines are history).
       // An ended chat has no level now; the last one replayed is what a Start over carries.

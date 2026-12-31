@@ -3,6 +3,7 @@
  * live chat (`claude-stream.ts`, `acp-stream.ts`), into a session of its own, and then stands in front of what is there.
  */
 import { createAiChatSession, type AiChatSession } from './ai-chat.svelte';
+import type { PastTotals } from './agent-stats.svelte';
 import { tryRequest } from './rpc';
 
 export interface ChatOnHost {
@@ -12,7 +13,7 @@ export interface ChatOnHost {
   sessionManagerId?: string;
 }
 
-interface HistoryPage { found?: boolean; lines?: unknown; before?: unknown }
+interface HistoryPage { found?: boolean; lines?: unknown; before?: unknown; totals?: unknown }
 
 /** A session a page is shown into: all of it is kept, and it is never on screen itself. */
 export function createPageSession(): AiChatSession {
@@ -22,10 +23,29 @@ export function createPageSession(): AiChatSession {
 }
 
 /** What `before` in a host's answer says; undefined when it says nothing (a host that keeps no pages). */
-export function cursorIn(answer: unknown): string | null | undefined {
+function cursorIn(answer: unknown): string | null | undefined {
   const before = (answer as { before?: unknown } | null | undefined)?.before;
   return typeof before === 'string' && before ? before : before === null ? null : undefined;
 }
+
+/**
+ * The host gave this window the newest page of the chat, and says in `answer` where the rest is. What the chat did in the rest
+ * is asked for, so that its header counts the whole chat and not the page.
+ */
+export function pageOpened(session: AiChatSession, host: ChatOnHost, answer: unknown): void {
+  const before = cursorIn(answer) ?? null;
+  session.olderBefore = before;
+  if (before === null) return;
+  const chat = session.sessionId;
+  void tryRequest<{ page?: HistoryPage }>('chat:history', { ...asked(host, before), totals: true }).then((outcome) => {
+    if (!outcome.ok || session.sessionId !== chat) return;
+    const totals = outcome.value.page?.totals;
+    if (totals && typeof totals === 'object') session.stats.recordPast(totals as PastTotals);
+  });
+}
+
+const asked = (host: ChatOnHost, before: string) =>
+  ({ chatId: host.id, chat: host.chat, before, ...(host.sessionManagerId ? { sessionManagerId: host.sessionManagerId } : {}) });
 
 /**
  * Puts the page in front of the first message there. Returns why it could not, for the user; null when it did, or when there
@@ -35,9 +55,7 @@ export async function addOlderPage(session: AiChatSession, host: ChatOnHost, sho
   const before = session.olderBefore;
   if (before === null) return null;
   const chat = session.sessionId;
-  const outcome = await tryRequest<{ page?: HistoryPage }>('chat:history', {
-    chatId: host.id, chat: host.chat, before, ...(host.sessionManagerId ? { sessionManagerId: host.sessionManagerId } : {})
-  });
+  const outcome = await tryRequest<{ page?: HistoryPage }>('chat:history', asked(host, before));
   // Meanwhile it was read anew, or cut elsewhere: this page does not belong in front of it.
   if (session.olderBefore !== before || session.sessionId !== chat) return null;
   if (!outcome.ok) return outcome.error.message;

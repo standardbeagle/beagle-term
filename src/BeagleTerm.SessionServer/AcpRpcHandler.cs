@@ -1035,6 +1035,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
                 {
                     unsaved = true;
                     ServerLog.Log($"acp chat {sessionId}: what the user said is not in its record: {ex.GetType().Name}");
+                    // The windows that show it are told now. The record says it itself, once it can be written again.
+                    _surface.Announce(sessionId, "acp.gap", new { sessionId, lost = 1, prompt = true });
                 }
             // Had it already: no turn of its own will end, so the sender is told whether one is running.
             await client.ReplyAsync(request, started

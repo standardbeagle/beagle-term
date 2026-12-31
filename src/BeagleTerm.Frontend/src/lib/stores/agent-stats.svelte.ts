@@ -59,6 +59,14 @@ export interface AgentUsage {
   cacheWriteTokens?: number;
 }
 
+/** What a chat did before the part of its record that this window reads. */
+export interface PastTotals extends AgentUsage {
+  turns?: number;
+  toolCalls?: number;
+  workingMs?: number;
+  costUsd?: number | null;
+}
+
 function add(a: number | undefined, b: number | undefined): number | undefined {
   if (b === undefined || !Number.isFinite(b)) return a;
   return (a ?? 0) + b;
@@ -152,6 +160,24 @@ export class AgentStats {
     this.toolCalls++;
     this.toolsRunning++;
     if (name) this.lastTool = name;
+  }
+
+  /** What the chat did before the part of its record that was read here, as its host counts it. */
+  recordPast(past: PastTotals): void {
+    this.turns += past.turns ?? 0;
+    this.toolCalls += past.toolCalls ?? 0;
+    this.recordTurnDuration(past.workingMs);
+    // Nothing reported any: unknown, not zero.
+    if (past.inputTokens || past.outputTokens) this.recordUsage(past);
+    // A running total: the newer one stands.
+    if (this.costUsd === undefined) this.recordCost(past.costUsd ?? undefined, 'total');
+  }
+
+  /** The chat's record is read again from its start: what it told is counted anew. The clocks go on. */
+  recordAgain(): void {
+    this.turns = this.toolCalls = this.toolsRunning = this.reportedWorkingMs = 0;
+    this.inputTokens = this.outputTokens = this.cacheReadTokens = this.cacheWriteTokens = undefined;
+    this.seenTools.clear();
   }
 
   recordToolEnd(): void {

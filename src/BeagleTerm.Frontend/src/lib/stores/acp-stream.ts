@@ -10,11 +10,10 @@ import { agentTurns, readTurnState } from './agent-turns.svelte';
 import { parseAcpPermission, ACP_PERMISSION_WORDS } from './acp-permission.svelte';
 import { endStreaming, SIGNED_OUT, systemNote, type AiChatSession } from './ai-chat.svelte';
 import { createPageSession } from './chat-history';
-import { pointOfNotification, withPlace } from './chat-record';
+import { gapNote, pointOfNotification, withPlace } from './chat-record';
 import { applyQueueNotification } from './chat-queue-state.svelte';
 import { endTurn, interruptTurn } from './chat-turns';
 import { parseTurnFold } from './chat-turn-fold';
-import { count } from '$lib/utils/formats.svelte';
 import { readSignIn } from '$lib/utils/acp-sign-in';
 import { recordAcpUsage, recordAcpTurnUsage } from '$lib/utils/acp-usage';
 import { userChunkText, withUserChunk } from '$lib/utils/acp-user-chunk';
@@ -302,12 +301,11 @@ export function listenToAcpStream(sess: AiChatSession, host: Pick<AgentChatLifec
   });
 
   // The host could not write part of the chat to its record: said where it is missing.
-  const unsubGap = lifecycle.on<{ sessionId: string; lost?: unknown }>('acp:gap', (payload) => {
+  const unsubGap = lifecycle.on<{ sessionId: string; lost?: unknown; prompt?: unknown }>('acp:gap', (payload) => {
     if (payload.sessionId !== sess.sessionId) return;
-    const lost = typeof payload.lost === 'number' && payload.lost > 0 ? ` (${count(payload.lost)} ${payload.lost === 1 ? 'update' : 'updates'})` : '';
     // A message that goes on behind the gap is not the one before it.
-    sess.messages = endStreaming(sess.messages);
-    systemNote(sess, `Part of this chat is missing here: its host could not save it${lost}.`);
+    if (!payload.prompt) sess.messages = endStreaming(sess.messages);
+    systemNote(sess, gapNote(payload));
     flushSync();
   });
 

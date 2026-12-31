@@ -4,9 +4,11 @@
  */
 import { flushSync } from 'svelte';
 import { agentTurns } from './agent-turns.svelte';
+import { systemNote } from './ai-chat.svelte';
 import type { ClaudeChatContext, ClaudeChatParts } from './claude-process-link.svelte';
 import { LINK_DOWN_CODE } from './late-delivery';
 import { processStore } from './process.svelte';
+import { NOT_RECORDED } from './chat-record';
 import { buildClaudeUserMessage } from '$lib/utils/claude-pty';
 
 /** `boundTo`: the chat's process now, or null. */
@@ -67,6 +69,12 @@ export function createClaudeInput(
       const prompt = lastPrompt;
       lastPrompt = null;
       chat.queueInstead(session, prompt.text, prompt.messageId);
+      flushSync();
+      return;
+    }
+
+    if (payload.code === 'not-recorded') {
+      systemNote(session, NOT_RECORDED);
       flushSync();
       return;
     }

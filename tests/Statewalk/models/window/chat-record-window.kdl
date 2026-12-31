@@ -1,0 +1,120 @@
+// What a window makes of a chat's record (chat-history.ts, chat-record.ts), in the /claude and the /acp panel alike. It shows what is
+// said as it is said. Opened anew (a reload, a second window, a chat read back after a restart: all read the same record the same
+// way) it shows the newest page, and the page in front of it when the user scrolls up.
+//
+// `m1` is said first and `m2` after it. The record's newest page begins with the last of them. Reading the older page may fail, which
+// the chat says, and it can be tried again; the window may be opened anew while a page is on its way.
+//
+// Safety: each message is there once (`nothing-is-doubled`), in its order (`the-order-stays`), with the time the record has
+// (`the-time-stays`), and one the window does not show can be asked for (`all-of-it-can-be-reached`). Each has a variant that breaks it.
+//
+// Not modelled: the record itself (chat-record.kdl); a chat so long that the window lets go of its oldest messages
+// (chat-history.test.ts).
+model "chat-record-window"
+fixture "a-chat-read-back"
+
+actor "person" role="person"
+actor "host" role="host"
+
+machine "First" {
+    state "Unsaid" initial=#true terminal=#true observe="not said yet"
+    state "Shown" terminal=#true observe="on screen once, in its place, with its own time"
+    state "Older" terminal=#true observe="not on screen; the window knows where in the record to ask for it"
+    state "Dropped" terminal=#true observe="not on screen, and the window says that the chat begins here"
+    state "Doubled" terminal=#true observe="on screen twice"
+    state "Misplaced" terminal=#true observe="on screen behind the one that came after it"
+    state "Redated" terminal=#true observe="on screen with the time it was read at"
+    instance "m1"
+
+    action "say" description="the user sends it" {
+        move from="Unsaid" to="Shown"
+        roles "person"
+    }
+}
+
+machine "Second" {
+    state "Unsaid" initial=#true terminal=#true observe="not said yet"
+    state "Shown" terminal=#true observe="on screen once, with its own time"
+    instance "m2"
+
+    action "sayNext" description="the user sends the next one" {
+        move from="Unsaid" to="Shown"
+        roles "person"
+        requires "not (m1 is Unsaid)"
+    }
+}
+
+machine "Page" {
+    state "None" initial=#true terminal=#true observe="no older page is being read"
+    state "Asked" observe="the window waits for the page"
+    state "Failed" terminal=#true observe="the chat says that it could not be read, and offers to try again"
+    instance "p"
+
+    action "scrollUp" description="the user comes near the top" {
+        move from="None" to="Asked"
+        move from="Failed" to="Asked"
+        roles "person"
+        requires "m1 is Older"
+    }
+    action "arrives" description="the host sends the page" {
+        move from="Asked" to="None"
+        roles "host"
+        effect machine="First" from="Older" to="Shown"
+    }
+    action "fails" environment=#true description="the host cannot read it" {
+        move from="Asked" to="Failed"
+        roles "host"
+    }
+}
+
+machine "Window" {
+    state "Open" initial=#true terminal=#true observe="it shows the chat"
+    instance "w"
+
+    action "reloadShort" description="it is opened anew, and the page holds the whole chat" {
+        move from="Open" to="Open"
+        roles "person"
+        requires "m1 is Shown and m2 is Unsaid"
+    }
+    action "reloadLong" description="it is opened anew, and the page holds the end of the chat; an older one on its way comes too late" {
+        move from="Open" to="Open"
+        roles "person"
+        requires "m2 is Shown"
+        effect machine="First" from="Shown" to="Older"
+        effect machine="Page" from="Asked" to="None"
+        effect machine="Page" from="Failed" to="None"
+    }
+}
+
+invariant "all-of-it-can-be-reached" "not (m1 is Dropped)"
+invariant "nothing-is-doubled" "not (m1 is Doubled)"
+invariant "the-order-stays" "not (m1 is Misplaced)"
+invariant "the-time-stays" "not (m1 is Redated)"
+
+variant "dropped" expect="all-of-it-can-be-reached" description="a page that failed is not asked for again" {
+    add "Page.fails" {
+        effect machine="First" from="Older" to="Dropped"
+    }
+}
+
+variant "doubled" expect="nothing-is-doubled" description="the next message is put in front of a page that has it already" {
+    add "Second.sayNext" {
+        effect machine="First" from="Shown" to="Doubled"
+    }
+}
+
+variant "misplaced" expect="the-order-stays" description="the page is put behind what is on screen" {
+    add "Page" {
+        action "arrivesBehind" description="the host sends the page, and it is added at the end" {
+            move from="Asked" to="None"
+            roles "host"
+            effect machine="First" from="Older" to="Misplaced"
+        }
+    }
+}
+
+variant "redated" expect="the-time-stays" description="what is read back gets the time of the reload" {
+    add "Window.reloadShort" {
+        effect machine="First" from="Shown" to="Redated"
+    }
+}

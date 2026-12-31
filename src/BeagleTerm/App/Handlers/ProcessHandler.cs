@@ -779,6 +779,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             scope.Error(reply.Refusal!.Message ?? "process.input failed", code,
                 Fields(("processId", processId), ("holderClientId", holder), ("typedThrough", BridgeRefusals.TypedThrough(reply.Refusal))));
         }
+        // The program has it, and the chat's record could not take it: a restart would not show what the user said.
+        else if (turnStart && !reply.Answered && reply.TryGetResult(out var sent)
+                 && sent.TryGetProperty("unsaved", out var unsaved) && unsaved.ValueKind == JsonValueKind.True)
+            scope.Error("The message was sent, but it is not in the chat's record", BridgeRefusals.NotRecordedCode, Fields(("processId", processId)));
         else if (numbered && !reply.Answered && reply.TryGetResult(out var result))
         {
             // Without `typed` in it, the session server is an older one that does not know the number: never sent again.

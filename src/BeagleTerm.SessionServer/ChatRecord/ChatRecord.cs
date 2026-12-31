@@ -121,6 +121,19 @@ internal sealed class ChatRecord(TranscriptStore store, string kind, string chat
         return new ChatPage(kind == ClaudeKind ? Stamped(lines, places) : lines, more ? ChatPage.CursorOf(first) : null);
     }
 
+    /// <summary>What the chat had done in front of <paramref name="before"/>. Page by page, so that a long record holds up nobody's writes. Null as <see cref="ReadPageAsync"/>.</summary>
+    internal async Task<ChatTotals?> ReadTotalsAsync(string before, CancellationToken ct)
+    {
+        var totals = new ChatTotals();
+        for (string? at = before; at is not null;)
+        {
+            if (await ReadPageAsync(at, ct).ConfigureAwait(false) is not { } page) return null;
+            totals.AddPage(kind == ClaudeKind, page.Lines);
+            at = page.Before;
+        }
+        return totals;
+    }
+
     /// <summary>A page of <c>/claude</c>'s stream with a stamp, by its place, in front of what was recorded before there were stamps.</summary>
     private static List<string> Stamped(List<string> lines, List<long> places)
     {

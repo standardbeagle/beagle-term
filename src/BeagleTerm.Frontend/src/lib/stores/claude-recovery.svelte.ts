@@ -6,7 +6,7 @@
 import { flushSync, untrack } from 'svelte';
 import { closeClaudeProcess } from './agent-close';
 import { systemNote, type AiChatInit } from './ai-chat.svelte';
-import { cursorIn } from './chat-history';
+import { pageOpened } from './chat-history';
 import { agentGone } from './chat-turns';
 import { applyAttachedQueue, chatQueueStateOf } from './chat-queue-state.svelte';
 import {
@@ -376,7 +376,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     // A recovered transcript is all history — and there is no process behind it to answer, so an
     // auto-approve here would write into a pipe that no longer exists.
     flushSync(() => {
-      session.olderBefore = cursorIn(result) ?? null;
+      pageOpened(session, { chat: 'claude', id: pid, sessionManagerId: chat.sessionManagerId }, result);
       parts.link.renderStored(result?.chunks ?? [], resting);
       if (resting) {
         showRest();

@@ -122,6 +122,14 @@ describe('/claude', () => {
     expect(old.session.messages[0].timestamp).toBeUndefined();
   });
 
+  it('says where the host could not write a part down', () => {
+    const { session, stream } = claude(true);
+    const parser = createClaudeOutputParser();
+    stream.parseOutputLines(parser, new TextEncoder().encode('\n[beagleterm: 40 bytes could not be written here]\n'));
+    stream.parseOutputLines(parser, bytes([says('m1', text('After it.'))]));
+    expect(session.messages.map((m) => m.content)).toEqual([expect.stringContaining('40 bytes could not be written'), 'After it.']);
+  });
+
   it('takes a prompt as answered that the record says was', () => {
     const replay = claude(true);
     replay.hear([{ type: 'beagleterm_answer', uuid: 'a', timestamp: at(1), request_id: 'r1', behavior: 'allow' }]);

@@ -5,6 +5,7 @@
  */
 
 import type { ChatMessage } from './ai-chat.svelte';
+import { count } from '$lib/utils/formats.svelte';
 
 /** What an entry of the transcript begins with. */
 export interface EntryMark {
@@ -97,4 +98,14 @@ export function withPlace(messages: ChatMessage[], text: string, point: RecordPo
   if (at < 0) return messages;
   const { id: _, ...place } = point.mark();
   return messages.with(at, { ...messages[at], ...place });
+}
+
+/** The agent has a message that the host could not write down. */
+export const NOT_RECORDED = 'Your message was sent, but its host could not save it. It will be missing here after a restart.';
+
+/** What stands where the host could not write part of an `/acp` chat down (`acp.gap`). */
+export function gapNote(gap: { lost?: unknown; prompt?: unknown }): string {
+  if (gap.prompt === true) return NOT_RECORDED;
+  const lost = typeof gap.lost === 'number' && gap.lost > 0 ? ` (${count(gap.lost)} ${gap.lost === 1 ? 'update' : 'updates'})` : '';
+  return `Part of this chat is missing here: its host could not save it${lost}.`;
 }
