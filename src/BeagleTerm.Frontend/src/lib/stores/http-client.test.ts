@@ -30,6 +30,7 @@ describe('http-client store', () => {
     expect(named('GET', '{{base}}/items?key=abc')).toBe('GET {{base}}/items');
     expect(named('GET', 'me:pw@api.example/v1')).toBe('GET api.example/v1');
     expect(panelKinds.subjectOf('httpRequest', target, null)).toBe('request');
+    expect(panelKinds.boundTo('httpRequest', target, null)).toBe('request');
     expect(panelKinds.subjectOf('gitStatus', { sessionManagerId: 'sm', repoPath: '/srv/api/' }, null)).toBe('api');
   });
 
