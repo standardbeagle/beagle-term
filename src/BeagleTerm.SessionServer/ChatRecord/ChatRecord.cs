@@ -4,8 +4,7 @@ namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// The transcript of one chat, <c>/claude</c> or <c>/acp</c>: the one way to it in the <see cref="TranscriptStore"/>.
-/// Which file it is, how a chunk of output becomes a line and which place in the stream a line vouches for is known
-/// here alone, so those who write (a chat's process, the journal) and those who read (a reload, a thread started
+/// Which file it is and how a chunk of output becomes a line is decided here alone, so those who write (a chat's process, the journal) and those who read (a reload, a thread started
 /// again, a restart or crash of the session server) cannot differ.
 /// </summary>
 internal sealed class ChatRecord(TranscriptStore store, string kind, string chatId)
@@ -20,7 +19,7 @@ internal sealed class ChatRecord(TranscriptStore store, string kind, string chat
 
     // ---- writes (in the order they are called; none waits for the disk) ----
 
-    /// <summary>Starts the record anew, holding nothing.</summary>
+    /// <summary>Starts the record anew. What was moved to the archive before stays there.</summary>
     internal void Begin(TranscriptHeader header) => store.Begin(kind, chatId, header);
 
     /// <summary>The same chat goes on: what the record holds stays, and <paramref name="lines"/> follow it.</summary>
@@ -41,7 +40,7 @@ internal sealed class ChatRecord(TranscriptStore store, string kind, string chat
     /// <summary>Says that all output up to <paramref name="offset"/> is in the record. Completes when that is on file.</summary>
     internal Task MarkAsync(long offset) => store.AppendMarkAsync(kind, chatId, PipeStreamMark.Of(offset));
 
-    /// <summary>Puts <paramref name="lines"/> in the place of what the record holds. Completes when they are on file.</summary>
+    /// <summary>Puts <paramref name="lines"/> in the place of what the record holds, less its archive, which stays. Completes when they are on file.</summary>
     internal Task ReplaceAsync(TranscriptHeader header, IReadOnlyList<string> lines, CancellationToken ct) =>
         store.ResetAsync(kind, chatId, header, lines, ct);
 

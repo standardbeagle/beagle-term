@@ -2659,7 +2659,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>
     /// <see cref="DeleteTranscript"/> that completes when the file is gone and throws if it could
-    /// not be removed. The store is kept on failure, so a retry can still delete it.
+    /// not be removed. The record is kept on failure, so a retry can still delete it.
     /// </summary>
     internal async Task DeleteTranscriptAsync(CancellationToken ct)
     {
