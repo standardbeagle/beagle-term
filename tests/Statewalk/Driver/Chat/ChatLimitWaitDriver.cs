@@ -82,7 +82,10 @@ sealed class ChatLimitWaitDriver(string root) : IScenarioDriver
             Server.Clock.Advance(ChatQueueService.LimitLook);
             if (Limit() != "Holds") return false;
         }
-        return await Server.LaterAsync(() => Limit() != "Holds");
+        if (!await Server.LaterAsync(() => Limit() != "Holds")) return false;
+        // The queue is shown as going on before its message has gone. An op waits its turn behind that; this one has nothing to take back.
+        await Server.Queue.ApplyAsync(_chat, "limitWait", "off", null);
+        return true;
     }
 
     public Task<Reply> ObserveAsync(string machine, string instance) => Task.FromResult(machine switch
