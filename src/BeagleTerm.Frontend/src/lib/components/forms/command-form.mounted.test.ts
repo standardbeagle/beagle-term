@@ -105,6 +105,12 @@ describe('command form', () => {
     expect(onRun).toHaveBeenCalledWith("Stop-Service -Name 'spooler', 'w32time' -Force");
   });
 
+  it('takes the keyboard at once, and gives it to the first field when the command is read', async () => {
+    setup({}, 50);
+    await until(() => expect(document.activeElement).toBe(host!.querySelector('[data-testid="command-form"]')));
+    await until(() => expect(document.activeElement).toBe(host!.querySelector('#cf-Name')));
+  });
+
   it('binds a pipeline parameter to $sel and clicking an example inserts it', async () => {
     const { onInsert, builds } = setup();
     await until(() => expect(host!.querySelectorAll('[role="tab"]')).toHaveLength(2));
