@@ -20,6 +20,8 @@ name="${FLEET_NAME:-bt-demo-videos}"
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 ssh_opts=(-o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o LogLevel=ERROR)
+# The runner as ssh knows it, from fleet-run's own last line: what a machine calls itself need not resolve here.
+ran_on() { grep -aoE '^fleet-run: .* on [^ ]+: exit ' "$log" | tail -1 | sed -E 's/.* on ([^ ]+): exit $/\1/'; }
 run() { fleet-run --dirty --name "$name" --kind e2e --cores "${FLEET_CORES:-4}" --mem "${FLEET_MEM:-5G}" ${FLEET_MAX_TIME:+--max-time "$FLEET_MAX_TIME"} -- "$1" 2>&1 | tee "$log"; }
 
 if [ "${1:-}" = --rehearse ]; then
@@ -31,14 +33,14 @@ if [ "${1:-}" = --rehearse ]; then
     spec="$here/$(dirname "$(dirname "$seg")")/demo.json"
     [ -f "$spec" ] && grep -q '"remotePayloads": *true' "$spec" && remote="BEAGLE_DEMO_REMOTE=1 "
   done
-  run "${remote}node scripts/demo-video/start-demo-stack.mjs --prepare && rm -rf scripts/demo-video/out/rehearsal && . scripts/demo-video/lib/port.sh && claim_demo_port && node scripts/demo-video/rehearse.mjs$(printf ' %q' "$@")"
+  run "${remote}node scripts/demo-video/start-demo-stack.mjs --prepare && rm -rf scripts/demo-video/out/rehearsal && . scripts/demo-video/lib/port.sh && claim_demo_port && node scripts/demo-video/rehearse.mjs$(printf ' %q' "$@")" && failed=0 || failed=1   # the screenshots of a failed one say why
   line=$(grep -a '^REHEARSAL ' "$log" | tail -1)
   [ -n "$line" ] || { echo "[fleet] rehearsal did not finish" >&2; exit 1; }
-  host=$(sed -E 's/.*host=([^ ]+).*/\1/' <<<"$line"); dir=$(sed -E 's/.*dir=([^ ]+).*/\1/' <<<"$line")
+  host=$(ran_on); dir=$(sed -E 's/.*dir=([^ ]+).*/\1/' <<<"$line")
   dest="${BEAGLE_DEMO_REHEARSAL_TO:-$here/out/rehearsal}"
   rm -rf "$dest"; mkdir -p "$(dirname "$dest")"
   scp -q -r "${ssh_opts[@]}" "$host:$dir" "$dest"
-  echo "[fleet] screenshots -> $dest"; exit 0
+  echo "[fleet] screenshots -> $dest"; exit "$failed"
 fi
 
 pull_to="${BEAGLE_DEMO_PULL_TO:-$here/out/deliver}"
@@ -56,8 +58,8 @@ fi
 lines=$(grep -a '^DELIVERED ' "$log")
 [ -n "$lines" ] || { echo "[fleet] no DELIVERED line; nothing to copy" >&2; exit 1; }
 mkdir -p "$pull_to"
+host=$(ran_on)
 while read -r line; do
-  host=$(sed -E 's/.*host=([^ ]+).*/\1/' <<<"$line")
   dir=$(sed -E 's/.*dir=([^ ]+).*/\1/' <<<"$line")
   scp -q -r "${ssh_opts[@]}" "$host:$dir" "$pull_to/"
   ssh -n "${ssh_opts[@]}" "$host" "rm -rf '$dir'"

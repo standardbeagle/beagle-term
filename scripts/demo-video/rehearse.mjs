@@ -86,6 +86,7 @@ try {
       await mod.default(d, {});
     } catch (e) {
       console.log(`  ${name} FAILED: ${e.stack || e}`);
+      process.exitCode = 1;
       await page.screenshot({path: path.join(outDir, `${name}-FAILED.png`)}).catch(() => {});
     }
     await ctx.close();
