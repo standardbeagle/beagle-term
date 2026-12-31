@@ -100,7 +100,7 @@ const nullAiChatSession: AiChatSession = {
   providerState: null, scrollTop: 0, agentCwd: null, totalCost: 0, stats: new AgentStats(),
   pendingPermission: null, pendingQuestion: null, settleAsk: () => {}, pendingInputRequest: null,
   providerNeedsInput: false, providerAskId: null, blockedOnUser: false, askKey: null, asksUser: false, focusRequest: 0, requestFocus: () => {}, takeFocusRequest: () => null,
-  recheckRequest: 0, recheckManager: undefined, recheckPending: false, requestRecheck: () => {}, takeRecheck: () => false,
+  recheckRequest: 0, recheckManager: undefined, recheckPending: false, requestRecheck: () => {}, moveTo: () => {}, takeRecheck: () => false,
   bridgeFailure: null,
   turnFolds: {}, applyTurnFold: () => {}, openFolds: {}, toggleFold: () => {}, isFoldOpen: () => false, toggleAllFolds: () => {},
   open: () => {}, close: () => {}, background: () => {}, foreground: () => {},
@@ -376,6 +376,20 @@ export function recheckAcp(overlays: Iterable<DesktopOverlayState>, sessionId: s
   for (const overlay of overlays) overlay.findChat('acp', sessionId)?.session.requestRecheck();
 }
 
+/**
+ * A process has its session again after its link was lost. What its /acp agents did meanwhile reached no window, and nothing
+ * they do now does before a chat attaches again, over that session: the old one may be gone.
+ */
+export function recheckOwned(overlays: Iterable<DesktopOverlayState>, processId: string, sessionManagerId: string) {
+  for (const overlay of overlays) {
+    for (const { kind, ownerProcessId, session } of overlay.allChats()) {
+      if (kind !== 'acp' || ownerProcessId !== processId || !session.isConnected) continue;
+      session.moveTo(sessionManagerId);
+      session.requestRecheck();
+    }
+  }
+}
+
 /** The one App made: component context can only be read while a component is being created. */
 let windowManager: OverlayManager | undefined;
 
@@ -527,6 +541,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     const did = desktopStore.activeDesktopId;
 
     for (const id of desktopStore.takeEndedAgents()) recheckAcp(overlayStates.values(), id);
+    for (const back of desktopStore.takeOwnersBack()) recheckOwned(overlayStates.values(), back.processId, back.sessionManagerId);
     for (const desktop of currentDesktops) {
       if (!overlayStates.has(desktop.id)) {
         addOverlay(desktop.id);
