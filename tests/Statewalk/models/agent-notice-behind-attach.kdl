@@ -15,9 +15,13 @@
 // chat: the new attach replays what was recorded and states the rest. A line already being written to the same window
 // goes out before that window's attach is answered (AgentSurface.StartWrite, WriteInProgressAsync).
 //
-// Check and TLC only: both sides are the daemon's own threads. AcpJournalRegressionTests raises a notice at each step
-// of an attach.
+// Driven through the real acp.attach and acp.queue requests, both sides in one process, as in the daemon. The prompt queue stands for
+// all four kinds of notice, which take one way out (AgentSurface.NoticeToHolder). `Replaying` is held where `acp.created` is written.
+//
+// Not modelled: the lines that are recorded meanwhile and their order among the notices, a window that goes away or attaches again
+// during the attach, and a takeover (AcpJournalRegressionTests).
 model "agent-notice-behind-attach"
+fixture "a-window-attaches-to-a-chat"
 
 actor "daemon" role="daemon"
 

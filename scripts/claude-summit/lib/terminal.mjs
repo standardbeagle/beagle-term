@@ -1,4 +1,4 @@
-// The yardstick: Claude Code's own interface in a plain terminal (tmux, shown by ttyd in the recording browser).
+// The yardstick: the agent's own interface in a plain terminal (tmux, shown by ttyd in the recording browser).
 import {execFileSync, spawn} from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -30,11 +30,8 @@ export function startTerminal({root, bin, env, port}) {
   };
 }
 
-export const PROMPT = /(Do you want|Would you like to proceed|Enter to select|Ready to submit|\[ Start \]|❯ 1\. )/;
-export const BUSY = /esc to interrupt|\besc to stop\b/i;
-
-export function terminalDriver(ev, term) {
-  const {page} = ev;
+export function terminalDriver(ev, term, agent) {
+  const {page} = ev, {busy, prompt, started, trusts, trust} = agent.terminal;
   const d = {
     page, screen: term.screen,
     sleep: (ms) => page.waitForTimeout(ms),
@@ -42,6 +39,7 @@ export function terminalDriver(ev, term) {
       for (let i = 0; i < times; i++) { await page.keyboard.press(key); await d.sleep(120); }
       ev.did('keys', `pressed ${key}${times > 1 ? ` ${times} times` : ''}`, times);
     },
+    async busy() { return busy.test(term.screen()); },
     async type(text) { await page.keyboard.type(text, {delay: 8}); ev.did('typed', `typed: ${text}`, text.length); },
     async say(text) { await d.type(text); await d.sleep(400); await d.press('Enter'); },
     async open(cwd, args = '') {
@@ -50,21 +48,17 @@ export function terminalDriver(ev, term) {
       const expected = fs.existsSync(term.mockFile) ? 'mock' : 'real';
       await d.sleep(800);
       await page.locator('.xterm').click();
-      await d.say(`claude${args ? ' ' + args : ''}`);
+      await d.say(`${agent.command}${args ? ' ' + args : ''}`);
       await d.sleep(1500);
       const mode = fs.existsSync(term.modeFile) ? fs.readFileSync(term.modeFile, 'utf8').trim() : 'not started by the wrapper';
-      if (mode !== expected) { term.fresh(cwd); throw new Error(`Claude Code: expected ${expected}, got ${mode}`); }
-      await d.waitFor(/trust|❯|\? for shortcuts/i, 60_000);
+      if (mode !== expected) { term.fresh(cwd); throw new Error(`${agent.product}: expected ${expected}, got ${mode}`); }
+      await d.waitFor(started, 60_000);
       await d.sleep(1500);
-      if (/trust/i.test(term.screen()) && /❯ 1\. |Yes/.test(term.screen())) {
-        await ev.shot('trust-question');
-        if (/❯ No, exit/.test(term.screen())) await d.press('ArrowDown');
-        await d.press('Enter');
-      }
+      if (trusts(term.screen())) { await ev.shot('trust-question'); await trust(d); }
       await d.sleep(2500);
       // Never type a task's text into a bare shell.
       if (term.tmux('display-message', '-p', '-t', 'work', '#{pane_current_command}').trim() === 'bash') {
-        throw new Error(`Claude Code did not start:\n${term.screen().trim()}`);
+        throw new Error(`${agent.product} did not start:\n${term.screen().trim()}`);
       }
     },
     async waitFor(re, timeout = 60_000) {
@@ -78,13 +72,13 @@ export function terminalDriver(ev, term) {
       let calm = Date.now(), n = 0, last = '';
       while (Date.now() < end) {
         const s = term.screen();
-        if (!BUSY.test(s) && PROMPT.test(s)) {
+        if (!busy.test(s) && prompt.test(s)) {
           if (!onPrompt) throw new Error(`unexpected prompt:\n${s}`);
           await d.sleep(600);
           await onPrompt(term.screen(), ++n);
           await d.sleep(900);
           calm = Date.now();
-        } else if (BUSY.test(s) || s !== last) calm = Date.now();
+        } else if (busy.test(s) || s !== last) calm = Date.now();
         else if (Date.now() - calm > quiet) { ev.note('the turn is over'); return n; }
         last = s;
         await d.sleep(200);

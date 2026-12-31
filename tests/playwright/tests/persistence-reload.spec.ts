@@ -23,6 +23,7 @@ import {
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled, type PersistedDesktop } from '../fixtures/layout-signals';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { freePort } from '../fixtures/phone-network';
 import { e2eTmpdir } from '../fixtures/temp';
 
 /**
@@ -596,7 +597,7 @@ test.describe('user-started port forward survives a reload', () => {
     const context = await browser.newContext();
     const page = await context.newPage();
     await installBackendSocketSeam(page);
-    const port = 18000 + (Date.now() % 900);
+    const port = await freePort();
 
     try {
       await closeAllSessions();
@@ -645,7 +646,7 @@ test.describe('user-started port forward survives a reload', () => {
         'the user-started forward must come back active, not as a fresh prompt'
       ).toBeVisible({ timeout: 60_000 });
 
-      await runCommand(page, `pkill -f "http.server ${port}" || true`);
+      await runCommand(page, `pkill -f "[h]ttp.server ${port}" || true`);
     } finally {
       await context.close();
     }
