@@ -1,0 +1,74 @@
+// Beats the shorter films share: a real shell in a tab, typing in it, and a page of the settings.
+import {appMenu, clickOn, focusPty, runCommand, sel, typeSlow, waitForPty} from './beagle.mjs';
+
+/** A bash of the user's own in this tab, in the demo project. */
+export async function shell(page, {dir = '~/beagle-demo'} = {}) {
+  await runCommand(page, '/x bash', {wait: 'started', delay: 0, jitter: 0});
+  await waitForPty(page);
+  await page.waitForTimeout(1200);
+  await line(page, `cd ${dir}; clear`, {delay: 0});
+}
+
+/** Types one line into the shell and presses Enter. */
+export async function line(page, text, {delay = 45, after = 500} = {}) {
+  await focusPty(page);
+  await typeSlow(page, text, {delay});
+  await page.waitForTimeout(delay ? 350 : 0);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(after);
+}
+
+/** What the shell in the active tab shows, as one text. */
+export const shown = (page) => page.locator(sel.activePty).last().innerText();
+
+export async function waitShown(page, re, timeout = 20_000) {
+  const until = Date.now() + timeout;
+  while (Date.now() < until) {
+    if (re.test(await shown(page))) return;
+    await page.waitForTimeout(150);
+  }
+  throw new Error(`the terminal never showed ${re}:\n${(await shown(page)).slice(-600)}`);
+}
+
+/** Opens Settings from the ≡ menu, on the category of that name. */
+export async function settings(page, category) {
+  await appMenu(page, 'settings');
+  const item = page.locator('nav[aria-label="Settings categories"] .nav-item').filter({hasText: category}).first();
+  await item.waitFor();
+  await page.waitForTimeout(350);
+  await clickOn(page, item);
+  await page.waitForTimeout(500);
+}
+
+export async function closeSettings(page) {
+  await clickOn(page, page.getByRole('button', {name: 'Close settings'}));
+  await page.waitForTimeout(400);
+}
+
+/** Brings a control into the middle of a form that scrolls: a click goes where the control is drawn, visible or not. */
+export async function see(page, loc) {
+  await loc.evaluate((e) => e.scrollIntoView({block: 'center', behavior: 'smooth'}));
+  await page.waitForTimeout(450);
+}
+
+/** Types into a form field, as a person does. */
+export async function fill(page, field, text, {delay = 45} = {}) {
+  await clickOn(page, field);
+  await field.fill('');
+  await field.pressSequentially(text, {delay});
+}
+
+/** The yellow or blue mark on a tab's row in the sidebar: 'has-news', 'needs-input' or null. */
+export async function rowMark(page, index) {
+  const cls = (await page.locator(sel.tabs).nth(index).getAttribute('class')) || '';
+  return /\bneeds-input\b/.test(cls) ? 'needs-input' : /\bhas-news\b/.test(cls) ? 'has-news' : null;
+}
+
+export async function waitMark(page, index, want, timeout = 30_000) {
+  const until = Date.now() + timeout;
+  while (Date.now() < until) {
+    if (await rowMark(page, index) === want) return;
+    await page.waitForTimeout(100);
+  }
+  throw new Error(`tab ${index} has the mark ${await rowMark(page, index)}, not ${want}`);
+}
