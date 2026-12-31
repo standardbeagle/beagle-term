@@ -342,9 +342,14 @@ function onControlRequest(msg) {
     emit({ type: 'control_cancel_request', request_id: pending.requestId });
     pending = null;
   }
-  for (const id of ledAsks.keys()) emit({ type: 'control_cancel_request', request_id: id });
+  const withdrawn = [...ledAsks];
+  for (const [id] of withdrawn) emit({ type: 'control_cancel_request', request_id: id });
   ledAsks.clear();
   emit({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { still_queued: [] } } });
+  for (const [, { name, toolUseId, parent }] of withdrawn) {
+    toolResult(toolUseId, 'no', { parent_tool_use_id: parent }, { is_error: true });
+    lead('withdrawn', { name });
+  }
   if (writing) {
     block(writing.id, { type: 'text', text: writing.text }, { aborted: true });
     writing = null;

@@ -625,6 +625,34 @@ function handle(msg) {
         break;
       }
 
+      // `/beside` and `/subagent` do what GitHub Copilot CLI 1.0.129 does (tests/fixtures/copilot-cli-channel). `/beside` asks about two calls
+      // at once and, once the first is answered, runs both: the second request is never taken back. `/subagent` has a
+      // subagent speak, marked as Copilot marks it, before it answers itself.
+      if (text.trim() === '/beside') {
+        const ask = (toolCallId) => request('session/request_permission', {
+          sessionId, options: [{ optionId: 'allow_once', name: 'Allow', kind: 'allow_once' }], toolCall: { toolCallId, title: 'Run ' + toolCallId, kind: 'execute' },
+        });
+        const first = ask('beside-1');
+        const second = ask('beside-2');
+        first.then(() => {
+          for (const toolCallId of ['beside-1', 'beside-2']) notify('session/update', { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' } });
+          return second;
+        }).then((answer) => {
+          notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: 'BESIDE: ' + answer.result?.outcome?.outcome } } });
+          reply(id, { stopReason: 'end_turn' });
+        });
+        break;
+      }
+      if (text.trim() === '/subagent') {
+        const say = (sessionUpdate, body, _meta) => notify('session/update', { sessionId, update: { sessionUpdate, content: { type: 'text', text: body }, ...(_meta ? { _meta } : {}) } });
+        const marked = { 'github.com/copilot': { agentId: 'subagent-1' } };
+        say('agent_thought_chunk', 'SUBAGENT', marked);
+        say('agent_message_chunk', 'SUBAGENT', marked);
+        say('agent_message_chunk', 'the answer');
+        reply(id, { stopReason: 'end_turn' });
+        break;
+      }
+
       // `/cmd <line>`: a command request shaped as real agy 1.5.30 sends one (probed 2026-12-14) — the line in
       // rawInput.CommandLine, options with ACP kinds, agy's own review mark — under a title that says something else,
       // because a title is the agent's word and nothing may rest on it. `/fswrite <path>`: has the CLIENT write a

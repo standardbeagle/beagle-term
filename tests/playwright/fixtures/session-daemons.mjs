@@ -113,7 +113,7 @@ export function e2ePtyHosts() {
  * and a Playwright run started by `tman e2e1` is one of the things it reaps. It is still
  * destructive to every sibling spec's sessions, so callers gate it behind an opt-in env var.
  *
- * Where terminals live in the PTY host (Windows), a killed daemon leaves them running and the next
+ * Where terminals and /claude agents live in the PTY host, a killed daemon leaves them running and the next
  * one takes them over (live-upgrade.md §10.7). `endTerminals` kills the PTY host too: what a
  * restart of the computer, or a sign-out, does to both.
  *

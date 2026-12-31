@@ -939,6 +939,35 @@ internal sealed class PtyOutputPump
         return seq;
     }
 
+    /// <summary>Lines of the daemon's own that wait for the end of the program's line (<see cref="AppendOwnLine"/>).</summary>
+    private readonly List<byte[]> _ownLines = [];
+
+    /// <summary>
+    /// A whole line of the daemon's own in a pipes process's record: a replay and the transcript have it where it was put, between
+    /// two lines of the program's. It is no output of the program's: it moves neither its place in the stream nor when it last wrote.
+    /// </summary>
+    internal void AppendOwnLine(byte[] line)
+    {
+        if (_hasScreen) throw new InvalidOperationException("Only a pipes process has a line-protocol transcript");
+        lock (_lock)
+        {
+            _ownLines.Add(line);
+            AppendOwnLinesLocked();
+        }
+    }
+
+    private void AppendOwnLinesLocked()
+    {
+        if (_ownLines.Count == 0 || _passingLines.InsideLine || _redactor.HasHeld) return;
+        var redaction = Secrets.SecretLeaseCache.Process.Redaction;
+        foreach (var line in _ownLines)
+        {
+            AppendLocked(_redactor.Process(redaction, line));
+            if (_redactor.HasHeld) AppendLocked(_redactor.Flush(redaction));
+        }
+        _ownLines.Clear();
+    }
+
     /// <summary>
     /// When output arrived, AFTER the feed and under the same lock. The activity classifier caches its screen read against this
     /// value: a stamp that led the feed let a poll in between pair the new time with the old screen and keep that wrong verdict until
@@ -998,6 +1027,7 @@ internal sealed class PtyOutputPump
                 && _passingText.Redact(Secrets.SecretLeaseCache.Process.Redaction, piece) is { Length: > 0 } shown)
                 _ring.AppendPassing(shown, _deliveredThroughSeq);
         }
+        AppendOwnLinesLocked();
     }
 
     /// <summary>Everything held back goes on: nothing more is read here (the end, a handover).</summary>

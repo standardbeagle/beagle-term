@@ -75,12 +75,13 @@ function emit(type: string, payload: unknown) {
 import { tick } from 'svelte';
 import { editedFile } from '$lib/utils/editor-file';
 import { editRounds } from './edit-rounds.svelte';
-import { overlaysToClose, overlaysToRelease, createOverlayManager, applyAgentRestore, chatsToRecheck, recheckTakenOver } from './overlay-manager.svelte';
+import { overlaysToClose, overlaysToRelease, createOverlayManager, applyAgentRestore, chatsToRecheck, recheckAcp, recheckTakenOver, sessionToRestartOn } from './overlay-manager.svelte';
 import { createDesktopOverlayState, agentChatLabel } from './desktop-overlay.svelte';
 import { chatActivityState, chatNeedsClock } from './ai-chat.svelte';
 import { STALL_AFTER_MS } from '$lib/utils/activity-state';
 import { heardDisconnect, resetHeardDisconnects } from './user-open';
 import { desktopStore } from './desktop.svelte';
+import { sessionManagerStore } from './session-manager.svelte';
 import { agentProcesses } from './agent-processes.svelte';
 import { interruptions } from './interruptions.svelte';
 
@@ -1025,14 +1026,18 @@ describe('multiple agent chats of one kind per desktop', () => {
       interruptions.clearSession('p-reported');
     });
 
-    it('leaves an open chat alone when the re-verify finds its agent alive', () => {
+    it('asks an open ACP chat to attach again when its agent runs on, and when it has ended with nothing kept', () => {
+      // Nothing the agent does after the link came back reaches this window before it attaches: an answer stayed away, and
+      // a chat whose agent ended in that time went on taking messages.
       const overlay = createDesktopOverlayState();
       const open = overlay.openChat('acp', {});
       open.session.sessionId = 'acp-live';
 
       applyAgentRestore(overlay, { sessionId: 'acp-live', kind: 'acp', sessionManagerId: 'sm-1' });
+      expect(open.session.takeRecheck()).toBe(true);
 
-      expect(open.session.takeRecheck()).toBe(false);
+      recheckAcp([overlay], 'acp-live');
+      expect(open.session.takeRecheck()).toBe(true);
     });
 
     it('asks an open /claude chat to attach again when its CLI runs on, under the manager it has now', () => {
@@ -1228,6 +1233,57 @@ describe('reaching and reading every chat of a desktop', () => {
     expect(agentChatLabel(a, 0)).toBe('1 · opencode');
     expect(agentChatLabel(b, 1)).toBe('2 · refactor the parser modu…');
     expect(agentChatLabel(c, 0)).toBe('1 · Claude');
+  });
+});
+
+describe('the session a chat is started again on', () => {
+  const states: Record<string, { state: string; connectionKind: string; connectionKey: string }> = {};
+  const on = (id: string, state: string, connectionKey = 'local') => {
+    states[id] = { state, connectionKind: connectionKey === 'local' ? 'local' : 'ssh', connectionKey };
+  };
+  let now: string | undefined;
+  const rebind = vi.fn(async (): Promise<string | null> => 'sm-after');
+
+  beforeEach(() => {
+    for (const id of Object.keys(states)) delete states[id];
+    vi.mocked(sessionManagerStore.getSessionManager).mockImplementation((id) => states[id] as never);
+    vi.spyOn(desktopStore, 'desktops', 'get').mockImplementation(() => [{ id: 'd1', processes: [{ id: 'shell', sessionManagerId: now }] }] as never);
+    vi.spyOn(desktopStore, 'rebindProcess').mockImplementation(rebind);
+    rebind.mockClear();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.mocked(sessionManagerStore.getSessionManager).mockReset();
+  });
+  const chat = { init: { sessionManagerId: 'sm-1' }, ownerProcessId: 'shell' };
+
+  it('is the one it was started on while that is there', async () => {
+    on('sm-1', 'connected');
+    now = 'sm-2';
+    expect(await sessionToRestartOn(chat)).toBe('sm-1');
+  });
+
+  it("is its process's new one after its session server was replaced or crashed", async () => {
+    on('sm-1', 'retired');
+    on('sm-2', 'connected');
+    now = 'sm-2';
+    expect(await sessionToRestartOn(chat)).toBe('sm-2');
+    expect(rebind).not.toHaveBeenCalled();
+  });
+
+  it('waits for the new one while the process still has the old', async () => {
+    on('sm-1', 'retired');
+    now = 'sm-1';
+    expect(await sessionToRestartOn(chat)).toBe('sm-after');
+    expect(rebind).toHaveBeenCalledWith('shell');
+  });
+
+  it('is never one on another host', async () => {
+    on('sm-1', 'retired');
+    on('sm-2', 'connected', 'ssh://elsewhere');
+    now = 'sm-2';
+    expect(await sessionToRestartOn(chat)).toBe('sm-1');
+    expect(rebind).not.toHaveBeenCalled();
   });
 });
 

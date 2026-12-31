@@ -23,8 +23,6 @@
 // then kept whole, and what is missing is said, or the last moments may stand in it twice. Nor the
 // minute after which the host gives up output nobody reads: that is said too. A secret the user refuses to lend, or removed,
 // never comes: the chat waits on.
-//
-// Checked only: CrashRecoveryTests, CrashNoteTests and TranscriptStoreTests drive it.
 model "chat-crash"
 fixture "one-chat-in-the-host"
 
@@ -161,12 +159,13 @@ machine "Server" {
         requires "n is Before and f is Without"
         effect machine="Output" from="Read" to="Sent"
     }
-    action "takeOverWithoutItsReaders" description="three servers in a row went down: what the file lacks is left out and said to be, and the readers begin anew" {
+    action "takeOverWithoutItsReaders" description="three servers in a row went down: what the file lacks is left out and said to be, and the readers begin anew, which the note says at once" {
         move from="Down" to="Up"
         roles "server"
         requires "c is Read and f is Without"
         effect machine="File" from="Without" to="Gap"
         effect machine="Readers" from="Unaware" to="Aware"
+        effect machine="Note" from="Before" to="After"
     }
 }
 
