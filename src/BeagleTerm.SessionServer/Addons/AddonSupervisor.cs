@@ -589,7 +589,7 @@ internal sealed partial class AddonSupervisor : IDisposable
             return;
         }
 
-        var program = _host.Resolve(AddonRules.ExpandHome(entry.Command, _host.Home));
+        var program = ProgramOf(entry);
         if (program is null)
         {
             rt.State = AddonStates.Missing;
@@ -738,7 +738,8 @@ internal sealed partial class AddonSupervisor : IDisposable
     }
 
     /// <summary>The file <paramref name="command"/> names on this host now, as a start would find it; null when there is none.</summary>
-    public string? ProgramOf(string command) => _host.Resolve(AddonRules.ExpandHome(command, _host.Home));
+    public string? ProgramOf(AddonEntry entry) =>
+        _host.Resolve(AddonRules.InFolder(entry.Command, entry.Cwd, _host.Home, OperatingSystem.IsWindows()));
 
     /// <summary>Whether this daemon is the one that runs it.</summary>
     public bool RunsHere(AddonEntry entry) => entry.RunsOn(_host.MachineName);
