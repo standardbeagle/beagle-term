@@ -175,7 +175,7 @@ internal sealed class ClaudeConversationList : CapabilityHandler
         // A chat's folder may be gone with its worktree: what was noted of it still names the project.
         var main = identity.MainRoot ?? identity.Root
             ?? Links.All().FirstOrDefault(l => string.Equals(l.Cwd, cwd, ClaudeSessionDirectory.PathComparison))?.Checkout ?? cwd;
-        var roots = new List<string> { main };
+        var roots = new List<string> { main, Real(main) };
         var removed = new List<string>();
         if (RepoIdentityResolver.Locate(main) is not null)
         {
@@ -201,13 +201,16 @@ internal sealed class ClaudeConversationList : CapabilityHandler
             => a.Ticks != b.Ticks ? b.Ticks.CompareTo(a.Ticks) : string.CompareOrdinal(a.Id, b.Id);
     }
 
+    /// <summary>A conversation records the folder with its links followed; the window's folder may be named through one.</summary>
+    private static string Real(string folder) => Path.TrimEndingDirectorySeparator(ClaudeAccounts.ClaudeHost.RealPath(folder));
+
     private ClaudeConversationPage Page(Project project, ClaudeConversationListRequest asked, CancellationToken ct)
     {
         var limit = Math.Clamp(asked.Limit ?? DefaultLimit, 1, MaxLimit);
         var words = (asked.Query ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         var after = asked.Cursor is { } cursor ? Position.Parse(cursor) : null;
         var files = Files(project, ct);
-        var here = asked.Here ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(asked.Cwd)) : null;
+        var here = asked.Here ? Real(asked.Cwd) : null;
         var items = new List<ClaudeConversation>();
         var reads = 0;
         Position? last = null;
@@ -222,7 +225,7 @@ internal sealed class ClaudeConversationList : CapabilityHandler
             var link = Links.Get(at.Id);
             if (!project.Holds(facts.Cwd) && !(link is not null && string.Equals(link.Checkout, project.Main, ClaudeSessionDirectory.PathComparison))) continue;
             var cwd = link?.Cwd ?? facts.Cwd;
-            if (here is not null && !string.Equals(Path.TrimEndingDirectorySeparator(cwd), here, ClaudeSessionDirectory.PathComparison)) continue;
+            if (here is not null && !string.Equals(Real(cwd), here, ClaudeSessionDirectory.PathComparison)) continue;
             var branch = facts.Branch ?? link?.Branch;
             if (!words.All(w => facts.Title.Contains(w, StringComparison.OrdinalIgnoreCase) || link?.Name?.Contains(w, StringComparison.OrdinalIgnoreCase) == true || cwd.Contains(w, StringComparison.OrdinalIgnoreCase)
                 || branch?.Contains(w, StringComparison.OrdinalIgnoreCase) == true)) continue;

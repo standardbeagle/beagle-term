@@ -108,7 +108,8 @@
       if (closed || opening) return;
       if (!page.ok) { listError = page.error.message; return; }
       const newest = page.value.items[0];
-      if (newest) { named = newest.id; void open(newest.id); return; }
+      // An older session server does not know `here` (nor `size`) and answers with the project's newest: another folder's is not meant.
+      if (newest && (newest.size !== undefined || newest.cwd === from.cwd)) { named = newest.id; void open(newest.id); return; }
       cursor = page.value.nextCursor ?? null;
     } while (cursor);
     nothingToContinue = true;

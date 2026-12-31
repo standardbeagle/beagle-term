@@ -62,6 +62,9 @@ internal sealed class ClaudeConversationLinks
             : _store.ResetAsync(Kind, link.Id, new TranscriptHeader { DaemonInstanceId = SessionServer.InstanceId }, [JsonSerializer.Serialize(link)]);
     }
 
+    /// <summary>It goes on in the folder <paramref name="link"/> names, under the name it has by now: starting it took a while.</summary>
+    public Task MoveToAsync(ClaudeConversationLink link) => SaveAsync(link with { Name = Get(link.Id)?.Name });
+
     /// <summary>A conversation that never came to be.</summary>
     public Task ForgetAsync(string id)
         => _byId.TryRemove(id, out _) && _store is not null ? _store.DeleteAsync(Kind, id) : Task.CompletedTask;

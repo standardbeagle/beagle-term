@@ -172,7 +172,7 @@ internal sealed partial class ProcessRpcHandler
             if (chosen is not null)
             {
                 // Not kept, the list asks for the folder again the next time.
-                try { await _links.SaveAsync(chosen); }
+                try { await _links.MoveToAsync(chosen); }
                 catch (Exception ex) { RpcErrorScrub.LogFault("process.claudeResume link", ex); }
             }
             // A thread counts among the agents again; what the user starts by hand is never refused for it.
