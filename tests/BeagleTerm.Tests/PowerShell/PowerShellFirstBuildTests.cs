@@ -20,9 +20,6 @@ namespace BeagleTerm.Tests.PowerShell;
 [Collection("TimingSensitive")]
 public sealed class PowerShellFirstBuildTests(ITestOutputHelper output)
 {
-    /// <summary>How long the second build may run into the gap. Without the guard it is there within milliseconds.</summary>
-    private static readonly TimeSpan IntoTheGap = TimeSpan.FromSeconds(1);
-
     [Fact]
     public void AHostBuiltWhileTheFirstIsStillLoading_HasTheFileSystem() => SecondOfTwo(() =>
     {
@@ -77,7 +74,9 @@ public sealed class PowerShellFirstBuildTests(ITestOutputHelper output)
             first.Start();
             Assert.True(SpinWait.SpinUntil(() => sdk.CmdletsAreIn, TestTimeouts.Hang), "the first build never came to the caches");
             second.Start();
-            second.Join(IntoTheGap);
+            // It stands at the guard behind the first, or nothing held it and it went through the gap.
+            Assert.True(SpinWait.SpinUntil(() => DefaultSessionState.WaitingForLoadForTests >= 2 || !second.IsAlive, TestTimeouts.Hang),
+                "the second build neither came to the guard nor ended");
         }
 
         Assert.True(first.Join(TestTimeouts.Hang) && second.Join(TestTimeouts.Hang));
