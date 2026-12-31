@@ -32,7 +32,7 @@ const freePort = () => new Promise((resolve, reject) => {
  */
 export async function startStack(work) {
   const root = mkdtempSync(join(resolve(work), 'stack-'));
-  const [backendPort, frontendPort] = [await freePort(), await freePort()];
+  const frontendPort = await freePort();
   // `e2e-w<number>` is a test instance (BeagleTermPaths.IsTestInstance): on any other name closing all sessions leaves work running.
   const instance = `e2e-w${process.pid}`;
   const agents = await startAgents(root);
@@ -53,7 +53,7 @@ export async function startStack(work) {
     BEAGLE_PATHS_FILE: join(root, 'paths.conf.absent'),
     BEAGLE_E2E_INSTANCE: instance,
     BEAGLE_E2E_UID: 'statewalk',
-    BACKEND_PORT: String(backendPort),
+    BACKEND_PORT: '0', // the backend chooses one itself, and says which (below)
     BEAGLE_FRONTEND_PORT: String(frontendPort),
     BEAGLE_DEV_TOKEN_FILE: join(root, 'token', 'devserver.token'),
     BEAGLE_VITE_CACHE_DIR: join(root, 'vite'),
@@ -63,7 +63,7 @@ export async function startStack(work) {
     BEAGLE_E2E_BACKEND_BUILT: 'true',
   });
   const env = stackEnv(playwrightDir);
-  const stack = { instance, uid: 'statewalk', backendPort, frontendPort, devTokenFile: process.env.BEAGLE_DEV_TOKEN_FILE ?? '',
+  const stack = { instance, uid: 'statewalk', backendPort: 0, frontendPort, devTokenFile: process.env.BEAGLE_DEV_TOKEN_FILE ?? '',
     agentRefusalsLog: join(root, 'agent-refusals.log') };
 
   /** @type {import('node:child_process').ChildProcess[]} */
@@ -77,15 +77,25 @@ export async function startStack(work) {
     children.push(child);
     return child;
   };
-  /** @param {string} name @param {string} url @param {import('node:child_process').ChildProcess} child */
-  const answers = async (name, url, child) => {
-    // The backend writes its token once it listens. Asked in the moment before that, .NET's HttpListener ends the backend (it accepts
-    // a connection before it can hold one: HttpEndPointListener's constructor, .NET 10).
-    const ok = async () => (name !== 'backend' || existsSync(stack.devTokenFile)) && fetch(url).then((r) => r.ok, () => false);
-    await waitUntil(`${name} to answer`, async () => child.exitCode !== null ? 'ended' : await ok(), (v) => v !== false, 120_000)
-      .then((v) => { if (v === 'ended') throw new Error(`${name} ended with ${child.exitCode}`); })
-      .catch((e) => { throw new Error(`${e.message}\n${tail(join(root, `${name}.log`))}\n${crashes(join(root, 'crash'))}`); });
+  /**
+   * What `read` gives once it gives something. A child that ends first is an error, with its log.
+   * @template T @param {string} name @param {string} what @param {import('node:child_process').ChildProcess} child @param {() => T | Promise<T>} read
+   */
+  const from = async (name, what, child, read) => {
+    let ended = false;
+    try {
+      const value = await waitUntil(`${name} to ${what}`, () => (ended = child.exitCode !== null) || read(), Boolean, 120_000);
+      if (ended) throw new Error(`${name} ended with ${child.exitCode}`);
+      return value;
+    } catch (e) {
+      throw new Error(`${/** @type {Error} */ (e).message}\n${tail(join(root, `${name}.log`))}\n${crashes(join(root, 'crash'))}`);
+    }
   };
+  // The backend writes its token once it listens. Asked in the moment before that, .NET's HttpListener ends the backend (it accepts
+  // a connection before it can hold one: HttpEndPointListener's constructor, .NET 10).
+  /** @param {string} name @param {string} url @param {import('node:child_process').ChildProcess} child */
+  const answers = (name, url, child) => from(name, 'answer', child,
+    async () => (name !== 'backend' || existsSync(stack.devTokenFile)) && fetch(url).then((r) => r.ok, () => false));
 
   /** @type {import('@playwright/test').Browser | undefined} */
   let browser;
@@ -101,9 +111,13 @@ export async function startStack(work) {
   };
   try {
     const backend = start('backend', [process.execPath, 'fixtures/start-backend.mjs'], env.backendEnvironment(stack), playwrightDir);
+    const backendLog = join(root, 'backend.log');
+    stack.backendPort = Number(await from('backend', 'say its port', backend, () => existsSync(backendLog)
+      && /listening on ws:\/\/localhost:(\d+)\s/.exec(readFileSync(backendLog, 'utf8'))?.[1]));
+    process.env.BACKEND_PORT = String(stack.backendPort); // session-daemons.mjs and dev-token.ts ask it there
     const vite = start('vite', [process.execPath, 'node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(frontendPort), '--strictPort'],
       env.frontendEnvironment(stack), frontend);
-    [browser] = await Promise.all([chromium.launch(), answers('backend', `http://127.0.0.1:${backendPort}/health`, backend),
+    [browser] = await Promise.all([chromium.launch(), answers('backend', `http://127.0.0.1:${stack.backendPort}/health`, backend),
       answers('vite', `http://127.0.0.1:${frontendPort}/`, vite)]);
     const context = await browser.newContext({ baseURL: `http://127.0.0.1:${frontendPort}` });
     const page = await context.newPage();
