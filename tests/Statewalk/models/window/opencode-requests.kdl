@@ -13,7 +13,7 @@
 //
 // A fault the model shows and does not forbid: an approval that comes during a stop goes off the screen when the turn ends, and
 // nobody answers it (`Unanswered`). opencode then holds back every later approval of the conversation, and the next turn that
-// needs one waits for ever (recorded: asked-after-a-stop). docs/design/opencode-channel/coverage.md names the task.
+// needs one waits until the user presses Stop again (recorded: asked-after-a-stop). docs/design/opencode-channel/coverage.md names the task.
 //
 // Driven against the window's own code (acp-prompts, acp-stream, chat-stop) by the window driver, which plays the session
 // server. `write` is between opencode and the session server, so the driver only keeps it.

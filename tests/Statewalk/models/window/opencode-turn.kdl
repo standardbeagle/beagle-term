@@ -1,5 +1,5 @@
 // One turn of an opencode chat (`/acp opencode`): what opencode 1.19.6 streams after `session/prompt`, how the turn ends, and
-// Stop. Its updates come first, then its count of the context, then the answer that ends the turn: `end_turn`, `cancelled`, or
+// Stop. Its updates come first, then its count of the context when it has one, then the answer that ends the turn: `end_turn`, `cancelled`, or
 // an error (a provider that refuses; sign-in needed). After `session/cancel` the answer is `cancelled`, as a rule. It is not
 // always: stopped while a subagent waited for permission, the program answered in most recordings and once did not. So a turn
 // that is stopped is let go here after a while, and whatever opencode still sends for it is dropped.
@@ -15,7 +15,8 @@
 //
 // Not modelled: the approvals a turn waits for (opencode-requests) and the end of the program (opencode-channel-end). The endings
 // the window does not tell from a finished turn: `refusal` and `max_tokens`. The state of a tool call, which the session server
-// keeps in the turn's fold. The next prompt, which the session server's queue holds until this turn is over.
+// keeps in the turn's fold. The next prompt: the
+// queue holds it while the chat works, and after a turn was let go the session server refuses it until opencode ends that turn.
 model "opencode-turn"
 fixture "an-opencode-chat-with-a-prompt-sent"
 

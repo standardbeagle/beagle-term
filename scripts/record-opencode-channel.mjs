@@ -347,7 +347,7 @@ const EXCHANGES = {
     await client.update('tool_call_update', (u) => u.status === 'in_progress');
     await Promise.race([turn, quiet(8000)]); // The helper wants to run a command. Nobody is asked.
     client.notify('session/cancel', { sessionId });
-    // The stop is not answered either: a minute's wait brought nothing more, so ten seconds are enough to show it.
+    // As a rule the stop is answered at once. Once it was not, in a minute: ten seconds are enough to show that.
     const ended = await Promise.race([turn.then(() => true, () => true), quiet(10_000)]);
     if (!ended) client.lines.push({ from: 'agent', silent: 'session/prompt' });
   },

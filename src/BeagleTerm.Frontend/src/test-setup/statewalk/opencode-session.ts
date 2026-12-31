@@ -3,7 +3,6 @@ import { freshConversationNotice } from '$lib/utils/auto-resume';
 import { openOpencodeChat, settings, type OpencodeChat } from '../opencode-chat';
 import type { Scenario, ScenarioHost } from './scenarios';
 
-const NO_START = 'opencode could not start';
 const NO_CHANGE = 'Failed to set model';
 
 export const fixture = 'an-opencode-chat-to-start';
@@ -28,7 +27,9 @@ export function start(host: ScenarioHost): Scenario {
         case 'loaded': chat!.hear('acp:idle'); return true;
         case 'loadRefused': chat!.created({ contextRestored: false }); return true;
         case 'startRefused':
-          chat!.hear('acp:error', { sessionId: null, correlationId: chat!.sentLast('acp:create')!.correlationId, error: NO_START });
+          // The host keeps the agent and binds the chat before it says what is wrong; there are no settings.
+          chat!.hear('acp:created', { correlationId: chat!.sentLast('acp:create')!.correlationId });
+          chat!.hear('acp:signedOut', { reason: 'session-refused', agentName: 'OpenCode', loginCommand: 'opencode auth login' });
           return true;
         case 'endsEarly': chat!.hear('acp:exited', { correlationId: chat!.sentLast('acp:create')!.correlationId }); return true;
         case 'pick': chat!.change('model', 'stand-in/two'); return true;
@@ -41,9 +42,10 @@ export function start(host: ScenarioHost): Scenario {
       switch (instance) {
         case 'chat': {
           if (!chat) return 'Opened';
-          const { session } = chat;
+          const { session, kept } = chat;
+          if (kept.signedOut) return kept.signedOut.loginCommand ? 'SignedOut' : 'signed out, without the command to run';
           if (session.isConnected) return session.isProcessing ? 'Replaying' : 'Ready';
-          if (chat.says(NO_START) || chat.says('exited before it finished starting')) return 'Failed';
+          if (chat.says('exited before it finished starting')) return 'Failed';
           const asked = chat.sentLast('acp:create');
           return !asked ? 'nothing was asked of the host' : asked.resumeAgentSessionId ? 'Loading' : 'Starting';
         }
@@ -51,7 +53,7 @@ export function start(host: ScenarioHost): Scenario {
           if (!resuming) return 'Empty';
           if (chat!.says(freshConversationNotice('the agent'))) return 'LossSaid';
           if (chat!.session.messages.some((m) => m.role === 'assistant' && m.content === 'The old answer.')) return 'Back';
-          return chat!.session.isConnected ? 'LossUnsaid' : 'Wanted';
+          return chat!.session.isConnected && !chat!.kept.signedOut ? 'LossUnsaid' : 'Wanted';
         case 'change':
           if (applied) return 'Applied';
           if (chat?.says(NO_CHANGE)) return 'Refused';

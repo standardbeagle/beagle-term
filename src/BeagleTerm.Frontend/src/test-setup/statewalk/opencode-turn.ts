@@ -32,10 +32,10 @@ export function start(host: ScenarioHost): Scenario {
         case 'ends': chat.ends('completed'); return true;
         case 'endsStopped':
         case 'endsLate': chat.ends('stopped'); return true;
-        case 'fails': chat.hear('acp:error', { error: FAILURE }); chat.ends('completed'); return true;
+        case 'fails': chat.hear('acp:error', { error: FAILURE }); chat.ends('failed'); return true;
         case 'needsSignIn':
           chat.hear('acp:error', { error: 'Authentication required' });
-          chat.ends('completed');
+          chat.ends('failed');
           chat.hear('acp:signedOut', { reason: 'auth-required', agentName: 'OpenCode', loginCommand: 'opencode auth login' });
           return true;
         default: return false;

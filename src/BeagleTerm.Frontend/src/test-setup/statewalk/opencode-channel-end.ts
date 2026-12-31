@@ -39,6 +39,7 @@ export function start(host: ScenarioHost): Scenario {
         case 'allowOnPhone': answered = true; return true;
         case 'endsTurn': program = 'Idle'; chat.ends('completed'); return true;
         case 'endsTurnUnseen': program = 'Idle'; return true;
+        // The host also ends the lost prompt (`acp:error`, `acp:idle`), before or after this: the exit alone must do.
         case 'exits': program = 'Gone'; chat.hear('acp:exited'); return true;
         case 'exitsUnseen': program = 'Gone'; return true;
         case 'reload':

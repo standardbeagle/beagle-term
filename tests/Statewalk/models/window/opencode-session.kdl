@@ -1,7 +1,8 @@
 // The start of an opencode chat (`/acp opencode`) and its settings: a new conversation, or an old one taken up again with
 // `session/load`, until the chat is ready; then a change of the model. opencode 1.19.6 answers `session/new` and
 // `session/load` with its settings (model, effort, mode), and a change with all of them again. A load it refuses (an unknown
-// conversation is an internal error) is followed by a `session/new`, and the chat has to say that nothing was taken up.
+// conversation is an internal error) is followed by a `session/new`, and the chat has to say that nothing was taken up. Any refusal
+// of `session/new` is shown as a missing sign-in, whatever the reason was: opencode always names a way to sign in.
 //
 // Safety: the picker shows what opencode applied, never what was only asked for (`picker-is-applied`), and a chat that lost its
 // old conversation says so (`loss-is-said`). Each has a variant without it:
@@ -14,7 +15,7 @@
 //
 // Not modelled: a start that goes silent, Retry, and a chat closed or off screen meanwhile (agent-chat-start). The effort and
 // mode pickers, which take the same way as the model's. The command list, which opencode sends after every start and the
-// window does not show. Sign-in: opencode asks for it at the end of a turn only (opencode-turn).
+// message box offers after `/`. A sign-in that is missing only when a turn needs it (opencode-turn).
 model "opencode-session"
 fixture "an-opencode-chat-to-start"
 
@@ -26,6 +27,7 @@ machine "Chat" {
     state "Loading" terminal=#true observe="the old conversation was asked for"
     state "Replaying" terminal=#true observe="the agent runs, and the old conversation is coming in"
     state "Ready" terminal=#true observe="the user can write"
+    state "SignedOut" terminal=#true observe="the agent runs without a conversation, and the chat says how to sign in"
     state "Failed" terminal=#true observe="no agent runs, and the chat says why"
     instance "chat"
 
@@ -60,8 +62,8 @@ machine "Chat" {
         effect instance="picker" from="None" to="One"
     }
     action "startRefused" environment=#true description="opencode refuses session/new" {
-        move from="Starting" to="Failed"
-        move from="Loading" to="Failed"
+        move from="Starting" to="SignedOut"
+        move from="Loading" to="SignedOut"
         roles "daemon"
     }
     action "endsEarly" environment=#true description="the program ends before it answers" {

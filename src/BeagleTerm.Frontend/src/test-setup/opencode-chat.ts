@@ -97,7 +97,7 @@ export function openOpencodeChat({ link }: Pick<ScenarioHost, 'link'>, how: Open
       }) });
     },
     /** The turn is over: its count of the context has come, then this. */
-    ends(state: 'completed' | 'stopped') {
+    ends(state: 'completed' | 'stopped' | 'failed') {
       hear('acp:turnFold', { fold: { ordinal: 1, state, hasFold: false, counts: {}, rows: [], segments: [] } });
       hear('acp:idle');
     },
