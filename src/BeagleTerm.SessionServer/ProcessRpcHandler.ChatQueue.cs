@@ -287,13 +287,18 @@ internal sealed partial class ProcessRpcHandler
             return turns.Snapshot();
         }
 
+        public void RecordPrompt(string processId, string text)
+        {
+            if (handler.TryGetLiveProcess(processId, out var managed)) managed.RecordPrompt(text);
+        }
+
         public void Write(string processId, byte[] bytes, bool turnStart)
         {
             if (!handler.TryGetLiveProcess(processId, out var managed))
                 throw new KeyNotFoundException("The chat is not running.");
             // Every guard is the input writer's (InputPolicy.ChatQueue). Nothing in it waits — no draft, no holder
             // question, no activity gate — so it completes here, on the queue's own turn.
-            var outcome = handler.Input.WriteAsync(managed, InputPayload.Raw(Convert.ToBase64String(bytes), turnStart),
+            var outcome = handler.Input.WriteAsync(managed, InputPayload.Raw(Convert.ToBase64String(bytes), turnStart) with { PromptRecorded = true },
                 InputPolicy.ChatQueue, caller: null, CancellationToken.None).GetAwaiter().GetResult();
             if (!outcome.Written)
                 throw new InvalidOperationException($"Not written: {outcome.Reason}", outcome.Fault);

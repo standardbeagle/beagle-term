@@ -38,7 +38,7 @@ export function createClaudeTranscript() {
       }
       case 'task': return withTask(messages, msg);
       case 'user': {
-        // A terminal's conversation opened as this chat: its prompts come seeded from Claude's transcript.
+        // What the user wrote, from the chat's record.
         if (msg.seededText) return [...messages, { id: crypto.randomUUID(), role: 'user', content: msg.seededText, timestamp: dateOf(msg.at) }];
         const next = msg.toolResults.reduce((all, result) => withResult(all, result, msg.at), messages);
         return msg.interrupted ? interruptTurn(next) : next;

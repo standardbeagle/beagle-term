@@ -27,6 +27,9 @@ internal sealed class PassingLines
     /// <summary>Whether bytes are held back: the start of a line that may be a passing one.</summary>
     public bool HasHeld => _held.Length > 0;
 
+    /// <summary>Whether the bytes seen so far end inside a line, so that nothing else may be put after them.</summary>
+    public bool InsideLine => _inLastingLine || HasHeld;
+
     /// <summary>The next byte continues a line whose beginning is not known here, or has gone on as lasting.</summary>
     public void ContinuesLine() => _inLastingLine = true;
 
