@@ -501,7 +501,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         // puts an agent in one (a phone chooses Allow all, which needs Full terminal and is recorded). "Accept edits" is
         // any window's, as the level is.
         if (!client.IsLocalWindow && _acp.ConfigOptionsOf(sessionId) is { } options
-            && AcpPermissionPolicy.IsSkippingMode(options, optionId, value, bypassOnly: client.IsWindow))
+            && AcpPermissionPolicy.IsSkippingMode(options, optionId, value, _acp.AgentOf(sessionId), bypassOnly: client.IsWindow))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 client.IsWindow ? AcpPermissionAuthority.ModeFromAPhoneMessage : AcpPermissionAuthority.UserOnlyMessage, new { reason = "user-only" }, ct);
@@ -1154,17 +1154,18 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         if (await RefuseIfForeignAsync(client, request, sessionId, ct))
             return;
 
-        var answered = _acp.RespondPermission(sessionId, requestId, optionId, cancelled, answer);
-        if (answered) _turns.NoteUserAnswered(sessionId);
-        // Answered here: every other window showing the question puts it away (the desktop's card when the phone
-        // answered, and the other way round).
-        if (answered)
+        var answered = _acp.RespondPermission(sessionId, requestId, optionId, cancelled, answer, taken: () =>
+        {
+            _turns.NoteUserAnswered(sessionId);
+            // Answered here: every other window showing the question puts it away (the desktop's card when the phone
+            // answered, and the other way round).
             _surface.SendGated(sessionId, "acp.permissionResolved", new
             {
                 sessionId, requestId, optionId, cancelled, answered = answer is not null,
                 // In the record behind the question: the agent does not repeat what it was told.
                 answer = answer is null ? null : new { action = answer.Action, content = Secrets.SecretRedactor.Redact(answer.Content) },
             });
+        });
         if (request.IsNotification) return;
 
         // A click that answered nothing must not look like one that did: the chat has already

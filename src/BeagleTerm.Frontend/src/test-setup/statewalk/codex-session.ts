@@ -32,6 +32,8 @@ export function start(host: ScenarioHost): Scenario {
     describes() { codex.update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'plan' }, { name: 'compact' }] }); },
     changes() { codex.mode(codex.shownMode === 'plan' ? 'default' : 'plan'); },
     picked() { codex.mode(codex.shownMode === 'plan' ? 'default' : 'plan'); },
+    asksFromNowOn() { codex.approval('read-only'); },
+    judgesItself() { codex.approval('agent'); },
     send() { codex.send(`Prompt ${++asked}`); },
     answers() {
       codex.update(text('agent_message_chunk', 'An answer'));
@@ -62,6 +64,9 @@ export function start(host: ScenarioHost): Scenario {
           return kept.activity.commands.length ? 'Listed' : 'Unknown';
         case 'mode':
           return { default: 'Default', plan: 'Plan' }[codex.shownMode ?? ''] ?? 'Unknown';
+        case 'asking':
+          if (codex.shownApproval === 'read-only') return kept.skipsQuestions ? 'Asks, and the chat says it may not' : 'Asks';
+          return codex.shownApproval === 'agent' ? (kept.skipsQuestions === 'Auto review' ? 'MayNot' : 'Unsaid') : 'Unknown';
         case 'prompt':
           if (!asked) return 'None';
           if (codex.says(NO_SIGN_IN)) return 'Failed';

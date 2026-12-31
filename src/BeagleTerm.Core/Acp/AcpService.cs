@@ -385,13 +385,24 @@ public sealed class AcpService : IAsyncDisposable
         // Merge order (D7): the host's process environment, then the registry's variables for this
         // agent, then its identity — so nothing the agent inherits or the registry names shadows who it is.
         var host = LaunchEnvironment?.Invoke(new AcpLaunchRequest(sessionId, workdir, cmd, launch.Agent));
+        var overlay = AcpLaunchEnvironment.Overlay(launch.Agent?.Environment, host?.Identity);
+        // opencode runs commands unasked unless its rules say otherwise, at every level: at Allow all the chat then records them.
+        string? actsUnasked = null;
+        if (launch.Agent?.Id == AcpAgentRegistry.Opencode)
+        {
+            var environment = AcpConnection.ComposeEnvironment(new System.Diagnostics.ProcessStartInfo { WorkingDirectory = workdir }.Environment, host?.Process, overlay);
+            if (await OpencodeRules.ReadAsync(cmd, workdir, environment, (mcpServers ?? []).Select(m => m.Name), _logger, ct).ConfigureAwait(false) is { } rules)
+                overlay[OpencodeRules.ContentVariable] = rules;
+            else actsUnasked = OpencodeRules.Unread;
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);   // it may have been while opencode was read
+        }
         try
         {
             conn = AcpConnection.Launch(cmd, args, workdir, _logger, onExited: _ =>
             {
                 if (session is not null) OnAgentExited(session);
             },
-            environment: AcpLaunchEnvironment.Overlay(launch.Agent?.Environment, host?.Identity),
+            environment: overlay,
             baseEnvironment: host?.Process,
             redact: host?.Redact,
             room: OutputRoom,
@@ -410,7 +421,7 @@ public sealed class AcpService : IAsyncDisposable
             throw new AcpUserFacingException(AcpAgentRegistry.NotFoundMessage(cmd), ex);
         }
 
-        session = new AcpSession(sessionId, conn, workdir) { Agent = launch.Agent, Command = cmd, Permission = permission };
+        session = new AcpSession(sessionId, conn, workdir) { Agent = launch.Agent, Command = cmd, Permission = permission, ActsUnasked = actsUnasked };
         // Bounded on silence — see HandshakeSilenceTimeout. Anything the agent says restarts it.
         using var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var silence = HandshakeSilenceTimeout;
@@ -786,6 +797,7 @@ public sealed class AcpService : IAsyncDisposable
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
 
         var (method, parameters) = AcpSessionSettings.SetRequest(s.ConfigOptions, s.AcpSessionId, optionId, value);
+        var sent = Interlocked.Increment(ref s.SettingsSent);
         JsonElement result;
         try
         {
@@ -802,12 +814,16 @@ public sealed class AcpService : IAsyncDisposable
 
         // set_config_option answers with the full list; set_mode / set_model answer with nothing,
         // and their acceptance is the confirmation.
-        if ((AcpSessionSettings.AfterConfigUpdate(s.ConfigOptions, result)
-             ?? AcpSessionSettings.AfterAccepted(s.ConfigOptions, optionId, value)) is { } updated)
+        lock (s.SettingsGate)
         {
+            // Two settings can be on their way at once. The list that answers the later one holds both.
+            var all = AcpSessionSettings.AfterConfigUpdate(s.ConfigOptions, result);
+            if (all is not null && sent < s.SettingsTold) return;
+            if ((all ?? AcpSessionSettings.AfterAccepted(s.ConfigOptions, optionId, value)) is not { } updated) return;
+            if (all is not null) s.SettingsTold = sent;
             s.ConfigOptions = updated;
-            ConfigOptionsReceived?.Invoke(sessionId, updated);
         }
+        ConfigOptionsReceived?.Invoke(sessionId, s.ConfigOptions);
     }
 
     /// <summary>The agent's settings as last reported, or null when there is no such session.</summary>
@@ -818,10 +834,13 @@ public sealed class AcpService : IAsyncDisposable
     public AcpPermissionLevel? PermissionOf(string sessionId)
         => _sessions.TryGetValue(sessionId, out var s) ? s.Permission : null;
 
+    /// <summary>The registry's entry for the session's agent; null for one it does not know, or no such session.</summary>
+    public AcpAgentDefinition? AgentOf(string sessionId) => _sessions.TryGetValue(sessionId, out var s) ? s.Agent : null;
+
     /// <summary>The agent's current mode by name when it skips questions the session's level promises, else null.</summary>
     public string? SkipsQuestionsOf(string sessionId, IReadOnlyList<AcpConfigOption> options)
         => _sessions.TryGetValue(sessionId, out var s)
-            ? AcpPermissionPolicy.SkipsQuestions(s.Permission, options, s.Agent)
+            ? AcpPermissionPolicy.SkipsQuestions(s.Permission, options, s.Agent) ?? (s.Permission == AcpPermissionLevel.AllowAll ? null : s.ActsUnasked)
             : AcpPermissionPolicy.SkipsQuestions(AcpPermissionLevel.Ask, options);
 
     /// <summary>
@@ -886,12 +905,15 @@ public sealed class AcpService : IAsyncDisposable
     /// </summary>
     private async Task ApplyModeAsync(AcpSession s, AcpPermissionLevel level, CancellationToken ct = default)
     {
-        if (AcpPermissionPolicy.ModeFor(level, s.ConfigOptions, s.Agent) is not { } change) return;
-        try { await SetConfigOptionAsync(s.Id, change.OptionId, change.Value, ct).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        // Both are sent before the first answer is waited for: a new chat's are on the wire ahead of its first prompt.
+        await Task.WhenAll(AcpPermissionPolicy.SettingsFor(level, s.ConfigOptions, s.Agent).Select(async change =>
         {
-            _logger?.Invoke($"[ACP] {s.Id}: the agent did not take mode '{change.Value}' for {AcpPermissionPolicy.Wire(level)}: {ex.GetType().Name}");
-        }
+            try { await SetConfigOptionAsync(s.Id, change.OptionId, change.Value, ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                _logger?.Invoke($"[ACP] {s.Id}: the agent did not take {change.OptionId} '{change.Value}' for {AcpPermissionPolicy.Wire(level)}: {ex.GetType().Name}");
+            }
+        }).ToList()).ConfigureAwait(false);
     }
 
     /// <summary>The selected outcome on the wire, as the level gave it: a review's is told apart from a person's.</summary>
@@ -907,23 +929,27 @@ public sealed class AcpService : IAsyncDisposable
     /// <summary>
     /// Answers a permission request. Returns false when there was nothing to answer — an id
     /// already answered, released by an abort, or never issued — so a caller can say so rather
-    /// than report success for a click that changed nothing.
+    /// than report success for a click that changed nothing. <paramref name="taken"/> runs before the agent has the
+    /// answer: what it records stands ahead of all that the agent does with it.
     /// </summary>
     public bool RespondPermission(
-        string sessionId, string requestId, string? optionId, bool cancelled, AcpQuestionAnswer? answer = null)
+        string sessionId, string requestId, string? optionId, bool cancelled, AcpQuestionAnswer? answer = null, Action? taken = null)
     {
         if (!_sessions.TryGetValue(sessionId, out var s)) return false;
         if (!s.PendingPermissions.TryRemove(requestId, out var tcs)) return false;
         s.PendingRequests.TryRemove(requestId, out _);
 
-        // An agent's question (elicitation/create) waits on the same table; its reply has its own shape.
-        if (s.Questions.TryRemove(requestId, out _))
-            return tcs.TrySetResult(AcpQuestions.Reply(answer, cancelled));
-
-        object outcome = cancelled || optionId is null
-            ? new { outcome = "cancelled" }
-            : new { outcome = "selected", optionId };
-        return tcs.TrySetResult(new { outcome });
+        // An agent's question waits on the same table; its reply has its own shape.
+        s.Asks.TryRemove(requestId, out var ask);
+        try { taken?.Invoke(); }
+        finally
+        {
+            object outcome = cancelled || optionId is null
+                ? new { outcome = "cancelled" }
+                : new { outcome = "selected", optionId };
+            tcs.TrySetResult(ask is null ? new { outcome } : ask.Reply(optionId, cancelled, answer));
+        }
+        return true;
     }
 
     /// <summary>
@@ -1003,10 +1029,10 @@ public sealed class AcpService : IAsyncDisposable
         {
             if (!session.PendingPermissions.TryRemove(requestId, out var pending)) continue;
             session.PendingRequests.TryRemove(requestId, out _);
-            // A question is answered "cancel", which the protocol has for exactly this: the user
-            // did not answer and the agent should go on without one.
-            if (session.Questions.TryRemove(requestId, out _))
-                pending.TrySetResult(AcpQuestions.Cancelled);
+            // A question is answered "cancel", which its reply has for exactly this: the user did not
+            // answer. Never an error, which Cursor takes as consent to its plan.
+            if (session.Asks.TryRemove(requestId, out var ask))
+                pending.TrySetResult(ask.Reply(null, true, null));
             else
                 pending.TrySetException(new OperationCanceledException($"Permission request abandoned: {reason}."));
         }
@@ -1227,6 +1253,9 @@ public sealed class AcpService : IAsyncDisposable
 
             case "elicitation/create":
                 return await HandleQuestionAsync(session, prm).ConfigureAwait(false);
+
+            case AcpCursorRequests.AskQuestion or AcpCursorRequests.CreatePlan:
+                return await HandleCursorRequestAsync(session, method, prm).ConfigureAwait(false);
 
             case "fs/read_text_file":
                 await GateFileAsync(session, ResolvePath(session.Cwd, GetString(prm, "path")), write: false).ConfigureAwait(false);
@@ -1512,10 +1541,39 @@ public sealed class AcpService : IAsyncDisposable
             return Task.FromResult(immediate);
         }
 
+        return HoldAsync(session, new AcpAsk(payload, (_, cancelled, answer) => AcpQuestions.Reply(answer, cancelled)));
+    }
+
+    /// <summary>Cursor's plan or questions. Whatever goes wrong here is no answer: Cursor takes an error as consent to its plan.</summary>
+    private async Task<object?> HandleCursorRequestAsync(AcpSession session, string method, JsonElement? prm)
+    {
+        try
+        {
+            var requestId = Guid.NewGuid().ToString();
+            if (method == AcpCursorRequests.AskQuestion)
+                return AcpCursorRequests.Questions(requestId, prm) is { } questions
+                    ? await HoldAsync(session, questions).ConfigureAwait(false) : AcpCursorRequests.Skipped;
+            if (AcpCursorRequests.Plan(requestId, prm) is not { } plan) return AcpCursorRequests.NotShown;
+            // The plan itself, ahead of the question about it. It is the agent's text like any other: in the record, and on the phone.
+            DeltaReceived?.Invoke(session.Id, $"\n\n{plan.Text}\n\n");
+            return await HoldAsync(session, plan.Ask).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger?.Invoke($"[ACP] {session.Id}: {method} could not be shown: {ex.GetType().Name}");
+            return AcpCursorRequests.NotShown;
+        }
+    }
+
+    /// <summary>Shows what only the user answers, and waits. No permission level looks at it: it is not in <c>PendingRequests</c>.</summary>
+    private Task<object?> HoldAsync(AcpSession session, AcpAsk ask)
+    {
+        using var payload = JsonDocument.Parse(ask.ChatPayload);
+        var requestId = payload.RootElement.GetProperty("requestId").GetString()!;
         var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        session.Questions[requestId] = 0;
+        session.Asks[requestId] = ask;
         session.PendingPermissions[requestId] = tcs;
-        PermissionRequested?.Invoke(session.Id, payload);
+        PermissionRequested?.Invoke(session.Id, ask.ChatPayload);
         return tcs.Task;
     }
 
@@ -1622,11 +1680,17 @@ public sealed class AcpService : IAsyncDisposable
         /// <summary>The registry's agent this session runs, if any, and the program launched — for the sign-in card.</summary>
         public AcpAgentDefinition? Agent { get; init; }
         public string? Command { get; init; }
+        /// <summary>What the chat names as acting unasked whatever the agent's mode; null when nothing does (<see cref="OpencodeRules"/>).</summary>
+        public string? ActsUnasked { get; init; }
+        public readonly Lock SettingsGate = new();
+        /// <summary>How many settings were sent, and which of them the last full list answered.</summary>
+        public int SettingsSent;
+        public int SettingsTold;
         /// <summary>Set while the agent is signed out (D9). A signed-out session takes no prompts.</summary>
         public AcpSignInRequired? SignIn { get; set; }
         public ConcurrentDictionary<string, TaskCompletionSource<object?>> PendingPermissions { get; } = new();
-        /// <summary>Which of <see cref="PendingPermissions"/> are questions (elicitation/create), not permission prompts.</summary>
-        public ConcurrentDictionary<string, byte> Questions { get; } = new();
+        /// <summary>Which of <see cref="PendingPermissions"/> only the user answers, with the reply for each answer: questions and plans.</summary>
+        public ConcurrentDictionary<string, AcpAsk> Asks { get; } = new();
         /// <summary>The <c>session/request_permission</c> params of each held permission prompt (not questions).</summary>
         public ConcurrentDictionary<string, JsonElement> PendingRequests { get; } = new();
         /// <summary>The chat's permission level; read by the agent's reader thread, set by a client's request.</summary>
