@@ -61,7 +61,8 @@ interface ListResultPayload {
   }>;
 }
 
-// Ports that almost always serve HTTP — used to offer an "open in browser" affordance.
+// The well-known services a browser can open. A port with no well-known service is most often a dev
+// server (3000, 5173), so it gets the "open in browser" affordance too.
 const WEB_SERVICES = new Set(['HTTP', 'HTTP-Alt', 'HTTPS', 'HTTPS-Alt']);
 
 function entryKey(sessionManagerId: string, remotePort: number): string {
@@ -304,7 +305,7 @@ function createPortForwardStore() {
   }
 
   function isWeb(entry: ForwardEntry): boolean {
-    return entry.serviceName !== undefined && WEB_SERVICES.has(entry.serviceName);
+    return !entry.serviceName || WEB_SERVICES.has(entry.serviceName);
   }
 
   return {

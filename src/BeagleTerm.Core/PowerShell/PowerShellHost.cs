@@ -19,6 +19,7 @@ public sealed class PowerShellHost : IDisposable
     private readonly Prompts.BeagleHost _beagleHost = new();
     // The session's secrets inside the shell (SPEC §5.4); null without a ps-bash that has ShellSecrets.
     private SessionSecrets? _secrets;
+    private readonly IDisposable? _shellVariables;
     // Where this session is, for ps-bash; null for a remote runspace, which has no ps-bash.
     private readonly SessionFolder? _folder;
     private readonly PowerShellExecutionEngine _executionEngine;
@@ -349,6 +350,8 @@ public sealed class PowerShellHost : IDisposable
             // After the rc: a lookup action the user's rc installed is kept behind ours.
             SessionEnvironmentCommandBinder.Install(_runspace, sessionEnvironment);
             sessionEnvironment.WriteThrough = false;
+            // ps-bash's own reads and writes of a variable: the same store as $env: in this session.
+            if (LanguageLimit is null) _shellVariables = SessionShellVariables.Attach(_runspace, sessionEnvironment);
         }
 
         // From here on, where this session is: PWD, OLDPWD and pwd are its own, whatever other sessions do.
@@ -378,6 +381,7 @@ public sealed class PowerShellHost : IDisposable
         catch
         {
             if (sessionEnvironment is not null) sessionEnvironment.WriteThrough = false;
+            _shellVariables?.Dispose();
             try { _runspace.Close(); } catch { }
             _runspace.Dispose();
             DisposeOwnedServices();
@@ -1557,6 +1561,7 @@ public sealed class PowerShellHost : IDisposable
 
         if (!_remoteRunspace) ReleaseBackgroundJobs();
         _secrets?.Dispose();
+        _shellVariables?.Dispose();
         try { _runspace.Close(); } catch { }
         _runspace.Dispose();
         // After the session runspace, so no command is still feeding the format renderer.

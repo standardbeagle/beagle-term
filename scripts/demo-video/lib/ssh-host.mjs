@@ -1,9 +1,13 @@
 #!/usr/bin/env node
-// The stack for the windows-extras video: the harness's demo stack plus ONE SSH host to connect
-// to, on a private docker network. The host is the E2E SSH fixture image (key auth, .NET 10, so
-// the framework-dependent session server deploys), run under the name `build-server`.
+// The upstream of a video that connects to an SSH host: the harness's demo stack plus ONE host to
+// connect to, on a private docker network. The host is the E2E SSH fixture image (key auth, .NET 10,
+// so the framework-dependent session server deploys), run under the name `build-server`.
 //
-// It writes the stack's SSH world (config, known_hosts, the fixture's test key) into .ssh-gen/,
+//   "setup": {"upstream": "../lib/ssh-host.mjs"}   in the demo.json (with "remotePayloads": true)
+//   node scripts/demo-video/lib/ssh-host.mjs --prepare   # build once: the host image, then the stack
+//   node scripts/demo-video/lib/ssh-host.mjs             # run until SIGTERM/SIGINT
+//
+// It writes the stack's SSH world (config, known_hosts, the fixture's test key) into out/ssh-<port>/,
 // hands it to start-demo-stack.mjs through BEAGLE_DEMO_SSH_DIR, joins the stack container to the
 // network (BEAGLE_DEMO_DOCKER_NETWORK), and removes the host and the network when the engine's
 // SIGTERM stops the stack. Nothing here touches a real SSH file or host.
@@ -13,13 +17,14 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, '..', '..', '..', '..');
+const repo = path.resolve(here, '..', '..', '..');
+const stackScript = path.resolve(here, '..', 'start-demo-stack.mjs');
 const fixture = path.join(repo, 'tests/playwright/fixtures/ssh');
 const port = process.env.BEAGLE_DEMO_FRONTEND_PORT || '5373';
 const net = `bt-demo-net-${port}`;
 const host = `bt-demo-ssh-${port}`;
 const image = 'bt-demo-ssh-host:keyauth';
-const log = (...a) => console.log('[windows-extras]', ...a);
+const log = (...a) => console.log('[ssh-host]', ...a);
 const docker = (...a) => spawnSync('docker', a, {encoding: 'utf8'});
 
 function must(r, what) {
@@ -27,8 +32,18 @@ function must(r, what) {
   return r.stdout;
 }
 
+// Built when missing. --prepare does it before a recording: the engine waits only briefly for the
+// upstream, and the first build of this image takes minutes.
+if (docker('image', 'inspect', image).status !== 0) {
+  log('building the SSH host image');
+  must(docker('build', '-q', '--build-arg', 'AUTH_MODE=keyauth', '-t', image, fixture), 'docker build');
+}
+if (process.argv.includes('--prepare')) {
+  process.exit(spawnSync('node', [stackScript, '--prepare'], {stdio: 'inherit'}).status ?? 1);
+}
+
 // The SSH world the stack gets.
-const gen = path.join(here, '.ssh-gen');
+const gen = path.resolve(here, '..', 'out', `ssh-${port}`);
 fs.rmSync(gen, {recursive: true, force: true});
 fs.mkdirSync(gen, {recursive: true});
 fs.copyFileSync(path.join(fixture, 'test_key'), path.join(gen, 'id_demo'));
@@ -42,10 +57,6 @@ const hostKey = fs.readFileSync(path.join(fixture, 'ssh_host_ed25519_key.pub'), 
 fs.writeFileSync(path.join(gen, 'known_hosts'), `build-server ${hostKey}\n`);
 
 // The host.
-if (docker('image', 'inspect', image).status !== 0) {
-  log('building the SSH host image');
-  must(spawnSync('docker', ['build', '-q', '--build-arg', 'AUTH_MODE=keyauth', '-t', image, fixture], {encoding: 'utf8'}), 'docker build');
-}
 docker('rm', '-f', host);
 docker('network', 'rm', net);
 // Labelled with their owner and tman run, as the stack container is, so a run killed before its
@@ -56,7 +67,7 @@ must(docker('run', '-d', '--rm', ...labels, '--name', host, '--hostname', 'build
   '--network-alias', 'build-server', '--memory', '768m', '-e', 'SSH_AUTH_MODE=keyauth', image), 'docker run ssh host');
 log(`ssh host ${host} up on ${net}`);
 
-const stack = spawn('node', [path.join(repo, 'scripts/demo-video/start-demo-stack.mjs')], {
+const stack = spawn('node', [stackScript], {
   stdio: 'inherit',
   env: {
     ...process.env,
