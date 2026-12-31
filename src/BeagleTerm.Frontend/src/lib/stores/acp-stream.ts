@@ -94,7 +94,7 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
     // A stopped turn the agent has now ended itself: nothing of it is left to ignore.
     sess.endAbandonedTurn();
     // The turn is over: an answer from it can no longer fail in a way worth re-asking.
-    kept.answeredPermission = null;
+    kept.answeredPermissions = [];
     // flushSync: finalizes streaming state + status from a WS handler — paint now.
     flushSync(() => {
       sess.isProcessing = false;

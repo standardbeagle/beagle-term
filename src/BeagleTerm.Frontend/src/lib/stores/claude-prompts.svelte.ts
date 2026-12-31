@@ -2,6 +2,7 @@
  * What Claude asks the user in a `/claude` chat, a permission or a question: raised, answered, withdrawn, held while the
  * chat is read back, and asked again when the answer did not arrive (model: refused-answer).
  */
+import { ownActs } from '$lib/utils/question-hold.svelte';
 import { flushSync } from 'svelte';
 import type { ClaudeChatContext, ClaudeChatParts } from './claude-process-link.svelte';
 import {
@@ -35,13 +36,14 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
   }
 
   function raiseUnsettledReplayedPrompt() {
-    // The newest one: the CLI asks one prompt at a time and blocks on it.
-    const last = [...replayedPrompts.values()].pop();
+    const open = [...replayedPrompts.values()];
     replayedPrompts.clear();
-    if (!last || session.turnAbandoned) return;
+    if (open.length === 0 || session.turnAbandoned) return;
     // Raised as a dialog, never auto-answered: the user decides what a recovered prompt means.
-    if (last.permission) session.pendingPermission = last.permission;
-    else if (last.question) session.pendingQuestion = last.question;
+    for (const { permission, question } of open) {
+      if (permission) session.pendingPermission = permission;
+      else if (question) session.pendingQuestion = question;
+    }
     session.isProcessing = true;
     flushSync();
   }
@@ -50,14 +52,14 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
    * The prompt the user answered last, until the CLI shows it is over ({@link settleAnswered}). Its dialog closes with
    * the click, and a refused answer leaves the CLI blocked on it: the refusal puts it back. Plain: nothing renders it.
    */
-  let answeredPrompt: {
+  let answeredPrompts: {
     correlationId: string; permission?: ClaudePermissionRequest; question?: ClaudeQuestion; draft?: Record<string, unknown>;
-  } | null = null;
+  }[] = [];
 
   /** The CLI withdrew it, or its turn ended: a refusal that comes after this must not ask it again. */
   function settleAnswered(requestId?: string) {
-    const asked = answeredPrompt?.permission ?? answeredPrompt?.question;
-    if (requestId === undefined || asked?.requestId === requestId) answeredPrompt = null;
+    answeredPrompts = requestId === undefined ? []
+      : answeredPrompts.filter((a) => (a.permission ?? a.question)?.requestId !== requestId);
   }
 
   /**
@@ -68,14 +70,15 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
   const refusalOf = (requestId: string) => (refusedPrompt?.requestId === requestId ? refusedPrompt : null);
 
   /**
-   * Puts a prompt whose answer was refused back up. Never over one asked since: that one waits. Nor after Stop, whose
+   * Puts a prompt whose answer was refused back up, behind those that wait by now. Not after Stop, whose
    * interrupt withdraws what the turn asked.
    */
   function askAgain(correlationId: string, why: string) {
-    const answered = answeredPrompt?.correlationId === correlationId ? answeredPrompt : null;
+    const answered = answeredPrompts.find((a) => a.correlationId === correlationId);
     if (!answered) return;
-    answeredPrompt = null;
-    if (session.pendingPermission || session.pendingQuestion || session.turnAbandoned) return;
+    answeredPrompts = answeredPrompts.filter((a) => a !== answered);
+    if (session.turnAbandoned) return;
+    ownActs.undo((answered.permission ?? answered.question)!.requestId);
     if (answered.permission) session.pendingPermission = answered.permission;
     else if (answered.question) session.pendingQuestion = answered.question;
     refusedPrompt = { requestId: (answered.permission ?? answered.question)!.requestId, why, draft: answered.draft };
@@ -83,8 +86,14 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
 
   /** Closes a prompt that cannot be answered from here (another window holds the chat, or the link stays down). */
   function dismissPrompt() {
-    session.pendingPermission = null;
-    session.pendingQuestion = null;
+    const shown = session.pendingPermission ?? session.pendingQuestion;
+    if (shown) closeByUser(shown.requestId);
+  }
+
+  /** The user is done with it: what waits behind it comes up, and the press that did it is not one on that. */
+  function closeByUser(requestId: string) {
+    ownActs.mark(requestId);
+    session.settleAsk(requestId);
   }
 
   /** Says, in the transcript, that an answer to a prompt could not be sent. */
@@ -105,11 +114,11 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
 
   function sendPermissionResponse(allowed: boolean, always = false) {
     const request = session.pendingPermission;
-    session.pendingPermission = null;
     if (!request) return;
+    closeByUser(request.requestId);
     const correlationId = answerPermission(request, allowed, always);
     if (correlationId) {
-      answeredPrompt = { correlationId, permission: request };
+      answeredPrompts.push({ correlationId, permission: request });
       if (allowed) session.updateStatus(`Using ${request.tool}...`, session.lastResponse);
     }
     else noteUndelivered('permission answer');
@@ -118,10 +127,10 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
   /** `content`: the card's values; null when the user cancelled it. */
   function sendQuestionResponse(content: Record<string, unknown> | null) {
     const question = session.pendingQuestion;
-    session.pendingQuestion = null;
     if (!question) return;
+    closeByUser(question.requestId);
     const correlationId = parts.link.send(buildQuestionResponse(question, content && questionAnswers(question, content)) + CLAUDE_INPUT_EOL);
-    if (correlationId) answeredPrompt = { correlationId, question, ...(content ? { draft: content } : {}) };
+    if (correlationId) answeredPrompts.push({ correlationId, question, ...(content ? { draft: content } : {}) });
     else noteUndelivered('answer');
   }
 
@@ -151,8 +160,7 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
   function withdraw(requestId: string) {
     replayedPrompts.delete(requestId);
     settleAnswered(requestId);
-    if (session.pendingPermission?.requestId === requestId) session.pendingPermission = null;
-    if (session.pendingQuestion?.requestId === requestId) session.pendingQuestion = null;
+    session.settleAsk(requestId);
   }
 
   /** The turn is over: nothing it asked, in the replay or live, can be asked again. */

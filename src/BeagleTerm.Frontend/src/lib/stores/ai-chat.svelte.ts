@@ -9,6 +9,7 @@
  * switches — the component can be destroyed and remounted without data loss.
  */
 
+import { createOpenAsks } from './open-asks.svelte';
 import { tick } from 'svelte';
 import { AgentStats } from './agent-stats.svelte';
 import { ChatAttachments } from './chat-attachments.svelte';
@@ -213,10 +214,14 @@ export interface AiChatSession {
    */
   readonly stats: AgentStats;
 
-  /** Pending Claude permission request (Claude-specific). */
+  /**
+   * The permission request on screen, or null (Claude-specific). Set, it waits behind what was asked before it
+   * (open-asks.svelte.ts); null drops every one there is, and {@link settleAsk} only the one that was answered.
+   */
   pendingPermission: ClaudePermissionRequest | null;
-  /** Pending Claude question (Claude-specific). */
+  /** The same for a question of Claude's. */
   pendingQuestion: ClaudeQuestion | null;
+  settleAsk(requestId: string): void;
   /** A question the agent asked mid-turn, waiting on the user (none of today's providers set it). */
   pendingInputRequest: { question: string } | null;
   /**
@@ -555,8 +560,7 @@ export function createAiChatSession(
   let _agentCwd: string | null = $state(null);
   let _totalCost = $state(0);
 
-  let _pendingPermission: ClaudePermissionRequest | null = $state(null);
-  let _pendingQuestion: ClaudeQuestion | null = $state(null);
+  const _asks = createOpenAsks<{ requestId: string; permission?: ClaudePermissionRequest; question?: ClaudeQuestion }>();
   let _pendingInputRequest: { question: string } | null = $state(null);
   let _providerNeedsInput = $state(false);
   let _providerAskId: string | null = $state(null);
@@ -590,15 +594,14 @@ export function createAiChatSession(
 
   function isBlocked(): boolean {
     return _providerNeedsInput || _pendingInputRequest != null ||
-      _pendingPermission != null || _pendingQuestion != null;
+      _asks.shown != null;
   }
 
   function askKey(): string | null {
     if (!isBlocked()) return null;
     // Several can be pending at once: the first not cleared yet, so clearing one never hides another.
     const ids = [
-      _pendingPermission?.requestId,
-      _pendingQuestion?.requestId,
+      ..._asks.ids,
       _providerNeedsInput ? _providerAskId : null,
       _pendingInputRequest || (_providerNeedsInput && !_providerAskId) ? `${_askScope}:${_askCount}` : null
     ].flatMap((id) => (id ? [`chat:${id}`] : []));
@@ -628,8 +631,7 @@ export function createAiChatSession(
     _scrollTop = 0;
     _agentCwd = null;
     _totalCost = 0;
-    _pendingPermission = null;
-    _pendingQuestion = null;
+    _asks.clear();
     _pendingInputRequest = null;
     _providerNeedsInput = false;
     _providerAskId = null;
@@ -691,10 +693,19 @@ export function createAiChatSession(
     set totalCost(v) { _totalCost = v; },
     get stats() { return _stats; },
 
-    get pendingPermission() { return _pendingPermission; },
-    set pendingPermission(v) { _pendingPermission = v; syncStats(); },
-    get pendingQuestion() { return _pendingQuestion; },
-    set pendingQuestion(v) { _pendingQuestion = v; syncStats(); },
+    get pendingPermission() { return _asks.shown?.permission ?? null; },
+    set pendingPermission(v) {
+      if (v) _asks.add({ requestId: v.requestId, permission: v });
+      else _asks.clear((ask) => !!ask.permission);
+      syncStats();
+    },
+    get pendingQuestion() { return _asks.shown?.question ?? null; },
+    set pendingQuestion(v) {
+      if (v) _asks.add({ requestId: v.requestId, question: v });
+      else _asks.clear((ask) => !!ask.question);
+      syncStats();
+    },
+    settleAsk(requestId: string) { _asks.settle(requestId); syncStats(); },
     get pendingInputRequest() { return _pendingInputRequest; },
     get lastActivityAt() { return _lastActivityAt; },
     set pendingInputRequest(v) {
@@ -767,8 +778,7 @@ export function createAiChatSession(
 
     settleTurnLocally(message: string) {
       _isProcessing = false;
-      _pendingPermission = null;
-      _pendingQuestion = null;
+      _asks.clear();
       _pendingInputRequest = null;
       _providerNeedsInput = false;
       _turnAbandoned = true;
@@ -813,8 +823,7 @@ export function createAiChatSession(
       _scrollTop = 0;
       _agentCwd = null;
       _totalCost = 0;
-      _pendingPermission = null;
-      _pendingQuestion = null;
+      _asks.clear();
       _pendingInputRequest = null;
       _providerNeedsInput = false;
       _providerAskId = null;
