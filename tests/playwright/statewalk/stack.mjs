@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { startAgents } from './agents.mjs';
+import { watchAttaches } from './chats.mjs';
 import { stackEnv } from '../fixtures/stack-env.mjs';
 import { waitUntil } from './statewalk-io.mjs';
 
@@ -78,7 +79,9 @@ export async function startStack(work) {
   };
   /** @param {string} name @param {string} url @param {import('node:child_process').ChildProcess} child */
   const answers = async (name, url, child) => {
-    const ok = () => fetch(url).then((r) => r.ok, () => false);
+    // The backend writes its token once it listens. Asked in the moment before that, .NET's HttpListener ends the backend (it accepts
+    // a connection before it can hold one: HttpEndPointListener's constructor, .NET 10).
+    const ok = async () => (name !== 'backend' || existsSync(stack.devTokenFile)) && fetch(url).then((r) => r.ok, () => false);
     await waitUntil(`${name} to answer`, async () => child.exitCode !== null ? 'ended' : await ok(), (v) => v !== false, 120_000)
       .then((v) => { if (v === 'ended') throw new Error(`${name} ended with ${child.exitCode}`); })
       .catch((e) => { throw new Error(`${e.message}\n${tail(join(root, `${name}.log`))}\n${crashes(join(root, 'crash'))}`); });
@@ -102,14 +105,48 @@ export async function startStack(work) {
       env.frontendEnvironment(stack), frontend);
     [browser] = await Promise.all([chromium.launch(), answers('backend', `http://127.0.0.1:${backendPort}/health`, backend),
       answers('vite', `http://127.0.0.1:${frontendPort}/`, vite)]);
-    const page = await browser.newPage({ baseURL: `http://127.0.0.1:${frontendPort}` });
+    const context = await browser.newContext({ baseURL: `http://127.0.0.1:${frontendPort}` });
+    const page = await context.newPage();
+    const { installBackendSocketSeam } = await import('../fixtures/layout-signals.ts');
+    await installBackendSocketSeam(page);
+    watchAttaches(page);
+    if (process.env.BEAGLE_STATEWALK_FRAMES) logFrames(page);
     page.on('pageerror', (e) => console.error(`[page] ${e.message}`));
     page.setDefaultTimeout(10_000);
-    return { page, agents, root, stop };
+    /** A second window of the same user on the same app: a page of its own, until the scenario ends. @type {import('@playwright/test').Page | undefined} */
+    let second;
+    const elsewhere = async () => {
+      if (second) return second;
+      const { waitForLayoutPersisted } = await import('../fixtures/layout-signals.ts');
+      await waitForLayoutPersisted(page);
+      second = await context.newPage();
+      watchAttaches(second);
+      second.setDefaultTimeout(10_000);
+      await second.goto('/');
+      return second;
+    };
+    const closeElsewhere = async () => {
+      await second?.close();
+      second = undefined;
+    };
+    return { page, agents, root, stop, elsewhere, closeElsewhere };
   } catch (e) {
     await stop();
     throw e;
   }
+}
+
+/** What page and backend say to each other about chats, for a scenario that fails and doesn't say why. @param {import('@playwright/test').Page} page */
+function logFrames(page) {
+  page.on('websocket', (socket) => {
+    const log = (/** @type {string} */ way) => (/** @type {{ payload: string | Buffer }} */ { payload }) => {
+      const text = String(payload);
+      if (/"type":"(acp|process|sm|connection|desktop):/.test(text)) console.error(`FRAME ${Math.round(performance.now())} ${way} ${text.slice(0, 400)}`);
+    };
+    socket.on('framesent', log('>'));
+    socket.on('framereceived', log('<'));
+    socket.on('close', () => console.error('FRAME closed'));
+  });
 }
 
 /** @param {import('node:child_process').ChildProcess} child */
