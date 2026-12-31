@@ -2,7 +2,7 @@ import type { TileStart } from '$lib/types/terminal';
 import { LINK_DOWN_CODE } from '$lib/stores/late-delivery';
 import type { UserOpened } from './user-open';
 import { flushSync, tick } from 'svelte';
-import { reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
+import { endedForGood, reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { silenceDeadline, tryRequest, type RpcOutcome } from '$lib/stores/rpc';
 import { interruptions } from '$lib/stores/interruptions.svelte';
@@ -865,7 +865,7 @@ function createProcessStore() {
     exitedOrder.delete(processId);
     earlyExits.delete(processId);
     const next = new Map(processes);
-    next.set(processId, { ...existing, state: 'running', exitCode: null, exitedAt: null });
+    next.set(processId, { ...existing, state: 'running', exitCode: null, endedForGood: undefined, exitedAt: null });
     processes = next;
     flushSync();
   }
@@ -1026,7 +1026,7 @@ function createProcessStore() {
       })
     );
 
-    function markExited(processId: string, exitCode: number | null | undefined): void {
+    function markExited(processId: string, exitCode: number | null | undefined, forGood?: boolean): void {
       const existing = processes.get(processId);
       if (!existing) {
         rememberEarlyExit(processId, exitCode ?? null);
@@ -1041,6 +1041,7 @@ function createProcessStore() {
         ...existing,
         state: newState,
         exitCode: exitCode ?? existing.exitCode,
+        ...(forGood === undefined ? {} : { endedForGood: forGood }),
         exitedAt: new Date().toISOString()
       });
       retireExited(next, processId);
@@ -1050,7 +1051,7 @@ function createProcessStore() {
 
     unsubscribes.push(
       on<ProcessExitedPayload>('process:exited', (payload) => {
-        markExited(payload.processId, reportedExitCode(payload));
+        markExited(payload.processId, reportedExitCode(payload), endedForGood(payload));
       })
     );
 

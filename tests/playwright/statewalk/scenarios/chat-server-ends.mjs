@@ -12,6 +12,8 @@ export async function start({ chat, agents }) {
   let count = 0;
   /** How often the agent said that it is still at the last message. */
   let still = 0;
+  /** What is typed and not sent. */
+  let draft = '';
   const works = () => !agent.ended && said.length > 0 && !said[said.length - 1].answered;
   const speaksIfAtWork = async () => {
     if (!works()) return;
@@ -23,6 +25,7 @@ export async function start({ chat, agents }) {
     said.push({ text: `m${++count}`, answered: false });
     await chat.say(said[said.length - 1].text);
     await agent.hears('prompt', heard + 1);
+    draft = '';
     still = 0;
   };
   const answer = async () => {
@@ -43,6 +46,7 @@ export async function start({ chat, agents }) {
     await nothingToResume();
     await chat.layoutKept();
     await chat.page.goto('/');
+    draft = '';
     await chat.restored();
     await speaksIfAtWork();
   };
@@ -65,6 +69,8 @@ export async function start({ chat, agents }) {
       'say': say,
       'answer': answer,
       'agent-ends': async () => {
+        draft = 'typed, not sent';
+        await chat.composer.fill(draft);
         await agent.do('exit');
         endedAt = performance.now();
       },
@@ -83,6 +89,7 @@ export async function start({ chat, agents }) {
       },
       'start-over': async () => {
         await chat.resume();
+        draft = '';
         agent = await agents.only();
         said.length = 0;
       },
@@ -100,11 +107,12 @@ export async function start({ chat, agents }) {
       const right = said.flatMap((m) => m.answered ? [m.text, `The answer to ${m.text}`] : [m.text]);
       if (words.join() !== right.join()) return { state: `Mixed(${words})`, fields };
       if (works() && heard !== still) return { state: `Heard(${heard} of ${still})`, fields };
+      const typed = await chat.composer.inputValue();
+      if (typed !== draft) return { state: `Typed(${typed})`, fields };
       if (shown.offers) {
         const state = { 'Resume': 'CutOff', 'Start over': 'Over' }[shown.offers] ?? `Offers(${shown.offers})`;
         return { state: shown.takesMessages ? `${state}AndTakesMessages` : state, fields };
       }
-      if (/^(Exited|Disconnected)/.test(shown.status) && !shown.takesMessages && !shown.working) return { state: 'Ended', fields };
       return { state: shown.working ? 'Works' : shown.takesMessages ? 'Rests' : `Neither(${shown.status})`, fields };
     },
   };

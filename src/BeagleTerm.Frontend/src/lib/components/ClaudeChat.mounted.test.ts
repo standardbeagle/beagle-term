@@ -397,6 +397,103 @@ describe('ClaudeChat close', () => {
   });
 });
 
+describe('ClaudeChat whose CLI ended by itself', () => {
+  const notice = () => host!.querySelector('[data-testid="recovered-transcript"]');
+  const offer = () => host!.querySelector<HTMLButtonElement>('[data-testid="restart-recovered"]');
+
+  it('says why and offers to start over at once, in its own directory, and keeps what was typed', async () => {
+    const onRestart = vi.fn();
+    const session = await liveChat('proc-1', { args: ['--model', 'm'], onRestart });
+    session.inputValue = 'not sent yet';
+    deliver('process:exited', { processId: 'proc-1', exitCode: 3 });
+    await settle();
+
+    expect(notice()?.textContent).toContain('This Claude session ended with exit code 3.');
+    expect(offer()?.textContent?.trim()).toBe('Start over');
+    expect(host!.querySelector<HTMLTextAreaElement>('.input-area textarea')!.value).toBe('not sent yet');
+
+    offer()!.click();
+    await settle();
+    const [asked] = sent('process:transcript');
+    expect(asked).toMatchObject({ processId: 'proc-1', sessionManagerId: 'sm-1' });
+    expect(onRestart).not.toHaveBeenCalled();
+    expect(offer()).toBeNull();
+    expect(notice()?.textContent).toContain('Starting over');
+    // The record is forgotten two seconds after the exit: one that is still there is not used.
+    deliver('process:transcript:result', { correlationId: asked.correlationId, result: {
+      found: true, cwd: '/src', resume: { kind: 'argv', argv: ['claude', '--output-format', 'stream-json', '--resume', 'cli-1'] }
+    } });
+    await settle();
+    await settle();
+    expect(onRestart).toHaveBeenCalledExactlyOnceWith({ args: ['--model', 'm'], cwd: '/src', continueOf: 'proc-1' });
+  });
+
+  it('gives no code where none is known', async () => {
+    await liveChat('proc-1', { onRestart: vi.fn() });
+    deliver('process:exited', { processId: 'proc-1', exitCode: -1, exitCodeKnown: false });
+    await settle();
+    expect(notice()?.textContent).toContain('This Claude session ended.');
+    expect(offer()).not.toBeNull();
+  });
+
+  it('still offers it after a desktop switch', async () => {
+    const session = await liveChat('proc-1', { onRestart: vi.fn() });
+    deliver('process:exited', { processId: 'proc-1', exitCode: 3 });
+    await settle();
+    await destroy();
+    mountChat(session, { onRestart: vi.fn() });
+    await settle();
+    expect(notice()?.textContent).toContain('exit code 3');
+    expect(offer()?.textContent?.trim()).toBe('Start over');
+  });
+
+  it.each([['in front', false], ['while no chat was mounted', true]])(
+    'offers nothing for a CLI that its stopping server took along %s', async (_, hidden) => {
+      const session = await liveChat('proc-1', { onRestart: vi.fn() });
+      if (hidden) await destroy();
+      deliver('process:exited', { processId: 'proc-1', exitCode: 143, serverStopping: true });
+      if (hidden) mountChat(session, { onRestart: vi.fn() });
+      await settle();
+      expect(session.isConnected).toBe(false);
+      expect(offer()).toBeNull();
+    });
+
+  it('says so when a CLI ended with no known code while no chat was mounted', async () => {
+    const session = await liveChat('proc-1', { onRestart: vi.fn() });
+    await destroy();
+    deliver('process:exited', { processId: 'proc-1', exitCode: -1, exitCodeKnown: false });
+    mountChat(session, { onRestart: vi.fn() });
+    await settle();
+    expect(session.isConnected).toBe(false);
+    expect(offer()?.textContent?.trim()).toBe('Start over');
+  });
+
+  it('offers nothing in another window when the chat goes on in a terminal, also after a desktop switch', async () => {
+    const session = await liveChat('proc-1', { onRestart: vi.fn() });
+    deliver('process:exited', { processId: 'proc-1', exitCode: 143, handedOver: true });
+    await settle();
+    expect(offer()).toBeNull();
+    deliver('process:handover', { processId: 'proc-1', handover: { state: 'terminal', sessionId: 'u', cwd: '/w', terminalProcessId: 'term-1', terminalLive: true, canReturn: false } });
+    await settle();
+    await destroy();
+    mountChat(session, { onRestart: vi.fn() });
+    await settle();
+    expect(session.agentExit).toBeNull();
+    expect(host!.textContent).not.toContain('Start over');
+  });
+
+  it('offers nothing for a CLI that never came up', async () => {
+    const session = openSession();
+    mountChat(session, { onRestart: vi.fn() });
+    await settle();
+    deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+    deliver('process:exited', { processId: 'proc-1', exitCode: 1 });
+    await settle();
+    expect(session.status).toBe('Exited (1)');
+    expect(offer()).toBeNull();
+  });
+});
+
 describe('ClaudeChat ready wait (spawned, no init yet)', () => {
   const failure = () => host!.querySelector('[data-testid="reattach-failure"]');
 

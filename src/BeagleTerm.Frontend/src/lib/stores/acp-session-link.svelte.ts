@@ -14,7 +14,7 @@ import { DISPLACED_MESSAGE } from './agent-attempt';
 import { createAgentChatLifecycle, watchCreateOn, type StartFailure } from './agent-chat-lifecycle';
 import { closeAgentSession } from './agent-close';
 import { agentTurns, readTurnState } from './agent-turns.svelte';
-import { endStreaming, noteHeldDropped, SIGNED_OUT, type AiChatInit, type AiChatSession } from './ai-chat.svelte';
+import { endStreaming, noteHeldDropped, SIGNED_OUT, type AgentExit, type AiChatInit, type AiChatSession } from './ai-chat.svelte';
 import { autoContinueFields } from './auto-continue.svelte';
 import { applyAttachedQueue } from './chat-queue-state.svelte';
 import { parseTurnFold } from './chat-turn-fold';
@@ -23,7 +23,8 @@ import { chatInitFromRecord, chatRestart } from './resume-records';
 import { openedWith } from './user-open';
 import { mcpWithheldNotice } from '$lib/utils/acp-mcp-notice';
 import { contextRestored, continuedPrompt, freshConversationNotice, shouldAutoResume } from '$lib/utils/auto-resume';
-import { parseResumeRecord } from '$lib/utils/process-resume';
+import { endedForGood, exitReason, reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
+import { parseResumeRecord, type ResumeRecord } from '$lib/utils/process-resume';
 
 /** The chat's props, read at each use. AcpChat documents them. */
 export interface AcpChatContext {
@@ -146,6 +147,34 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
     const resume = recoveredNotice.onRestart;
     console.info('[acp] resuming a chat the session server replace cut off, by itself');
     queueMicrotask(resume);
+  }
+
+  /** Says that the agent is gone and offers the way on. True when that is to resume its conversation. */
+  function showOver(said: string, record: ResumeRecord | null, agent: { command?: string | null; cwd?: string | null }): boolean {
+    const command = agent.command ?? chat.command;
+    const cwd = agent.cwd ?? chat.cwd;
+    const restart = chatRestart('acp', record, { ...(command ? { command } : {}), ...(cwd ? { cwd } : {}) });
+    recoveredNotice = {
+      message: `${said} ` + (restart.resumes
+        ? 'Resume asks the agent to continue this conversation.'
+        : 'Close this chat to discard it, or Start over for a new conversation.'),
+      ...(chat.onRestart ? {
+        onRestart: () => {
+          lifecycle.requestRestart();
+          chat.onRestart?.({ ...restart.init, ...carriedPermission() });
+        },
+        restartLabel: restart.label
+      } : {})
+    };
+    return restart.resumes;
+  }
+
+  /**
+   * The agent ended by itself in front of the user: what a reload would offer, at once. The daemon forgets the resume
+   * record of an agent that ended by itself, so there is none to resume.
+   */
+  function showEnded(exit: AgentExit) {
+    showOver(`This agent ended${exitReason(exit.exitCode)}.`, null, exit);
   }
 
   /**
@@ -335,7 +364,9 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
         }
       });
     }
-    const unsubExited = lifecycle.on<{ sessionId: string; correlationId?: string }>('acp:exited', (payload) => {
+    const unsubExited = lifecycle.on<{
+      sessionId: string; correlationId?: string; command?: string | null; cwd?: string | null;
+    } & ExitReport>('acp:exited', (payload) => {
       // By correlation too: an agent that dies during its handshake exits before this chat has
       // a session id, and matching on the id alone dropped the one event saying so.
       if (!sess.isOurReply(payload, chat.attachSessionId)) return;
@@ -348,7 +379,15 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       // or reports it exited and restore forgets it. Only the user's Close forgets here.
       // flushSync: exit status mutated from a WS handler — paint now.
       flushSync(() => {
-        markExited(sess, !sess.sessionId);
+        const duringStart = !sess.sessionId;
+        markExited(sess, duringStart);
+        if (duringStart || !endedForGood(payload)) return;
+        sess.agentExit = {
+          exitCode: reportedExitCode(payload),
+          ...(payload.command ? { command: payload.command } : {}),
+          ...(payload.cwd ? { cwd: payload.cwd } : {})
+        };
+        showEnded(sess.agentExit);
       });
     });
 
@@ -435,26 +474,10 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
             markExited(sess, false);
             return;
           }
-          const restart = chatRestart('acp', record, {
-            ...((payload.command ?? chat.command) ? { command: payload.command ?? chat.command } : {}),
-            ...((payload.cwd ?? chat.cwd) ? { cwd: payload.cwd ?? chat.cwd } : {})
-          });
-          recoveredNotice = {
-            message: (payload.recovered
-              ? 'Saved record from before restart — this agent ended when the background service restarted. '
-              : 'This agent ended. ')
-              + (restart.resumes
-                ? 'Resume asks the agent to continue this conversation.'
-                : 'Close this chat to discard it, or Start over for a new conversation.'),
-            ...(chat.onRestart ? {
-              onRestart: () => {
-                lifecycle.requestRestart();
-                chat.onRestart?.({ ...restart.init, ...carriedPermission() });
-              },
-              restartLabel: restart.label
-            } : {})
-          };
-          autoResumeIfCutOff(payload.continuable, restart.resumes);
+          const resumes = showOver(payload.recovered
+            ? 'Saved record from before restart — this agent ended when the background service restarted.'
+            : 'This agent ended.', record, payload);
+          autoResumeIfCutOff(payload.continuable, resumes);
           markExited(sess, false);
           return;
         }
@@ -548,6 +571,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
 
     if (sess.sessionId) {
       lifecycle.adopt(sess.sessionId);
+      if (sess.agentExit) showEnded(sess.agentExit);
       // Already bound. setup() re-runs whenever this component remounts (a reactive prop shifts,
       // a reconnect re-renders the overlay), and the handlers above have just been re-registered,
       // which is all a live session needs — with what the agent sent while no chat was mounted,
