@@ -270,7 +270,7 @@ public static class CommandAliasResolver
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    private static bool IsPowerShellCmdletName(string token)
+    internal static bool IsPowerShellCmdletName(string token)
     {
         var dashIdx = token.IndexOf('-');
         if (dashIdx <= 0 || dashIdx >= token.Length - 1) return false;

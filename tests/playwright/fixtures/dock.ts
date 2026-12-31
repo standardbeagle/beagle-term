@@ -4,7 +4,8 @@ import { countAttachments, waitForLayoutPersisted } from './layout-signals';
 
 /** What the dock specs share: a second process to dock, the dock's own parts, and its row's menu. */
 export const dockSidebar = (page: Page) => page.locator('aside.dock-sidebar');
-export const dockCards = (page: Page) => page.locator('aside.dock-sidebar .dock-card');
+/** The docked processes. Not every `.dock-card`: the work in the background, such as a terminal an earlier spec left detached, is a card too. */
+export const dockCards = (page: Page) => dockSidebar(page).getByTestId('dock-card');
 /** A card's own button (DockOpen.svelte): what the keyboard is on, and what a screen reader names. */
 export const dockOpen = (card: Locator) => card.getByTestId('dock-open');
 

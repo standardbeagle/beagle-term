@@ -2,6 +2,7 @@
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
 import { addDesktop, closeDockedProcesses, leaveOneShell, tabs, textarea } from '../fixtures/index';
+import { dockCards } from '../fixtures/dock';
 import { waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 
 /**
@@ -14,9 +15,9 @@ interface Seen { cols: number; screen: number; box: number; gpu: boolean }
 const dock = async (page: Page) => {
   const block = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
   await block.getByTestId('pane-dock').click();
-  await expect(page.locator('aside.dock-sidebar .dock-card')).toHaveCount(1, { timeout: 10_000 });
+  await expect(dockCards(page)).toHaveCount(1, { timeout: 10_000 });
 };
-const undock = (page: Page) => page.locator('aside.dock-sidebar .dock-card .dock-restore').first().click();
+const undock = (page: Page) => dockCards(page).locator('.dock-restore').first().click();
 
 /** What each painted frame showed of a live terminal, from now on. */
 const watchFrames = (page: Page) => page.evaluate(() => {
