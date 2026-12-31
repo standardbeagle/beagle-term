@@ -1,0 +1,19 @@
+name: Models nightly
+
+# Every pair of steps in a browser (the tier models-browser-pairs, tests/Statewalk/README.md) takes over an hour on a fast machine, so
+# it runs once a night and not in a merge. A workflow of its own: a red night stays this workflow's latest run on main until the next
+# night, where a run of models.yml for the next merge would hide it. The steps and limits are in models.yml.
+on:
+  schedule:
+    - cron: "30 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# No concurrency here: models.yml has the group, and the same one in both would wait for itself.
+jobs:
+  pairs:
+    uses: ./.github/workflows/models.yml
+    with:
+      night: true
