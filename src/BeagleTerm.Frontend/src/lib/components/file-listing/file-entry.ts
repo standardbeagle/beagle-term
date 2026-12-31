@@ -12,6 +12,7 @@
  * Everything below reads either, and degrades to what the row's own columns say.
  */
 import { count, compareNames, dateText, dateTime, full, stamp, wallClock } from '$lib/utils/formats.svelte';
+import { isAbsoluteHostPath, parentDirectory } from '$lib/utils/host-path';
 import type { ObjectActionDef, ObjectData } from '$lib/types';
 
 /** eza-style type families. Drives the name colour and the tile badge. */
@@ -201,6 +202,18 @@ export function isDirectoryObject(obj: ObjectData): boolean {
 /** A row's path on its host. */
 export function rowPath(obj: ObjectData): string {
   return obj.path || (obj.properties?.FullName as string) || (obj.properties?.FullPath as string) || obj.displayName || '';
+}
+
+/**
+ * The folder a listing's rows are in, '' when they do not say. `ls -la` starts with `.` and `..`, whose paths are the
+ * folder itself and the one above it, so their parent is a folder the listing does not show.
+ */
+export function listingFolder(rows: ObjectData[]): string {
+  const isDots = (o: ObjectData) => /^\.\.?[\\/]?$/.test((o.properties?.Name as string) || o.displayName || '');
+  const row = rows.find((o) => !isDots(o));
+  if (row) return parentDirectory(rowPath(row));
+  const itself = rows[0] ? rowPath(rows[0]).replace(/[\\/]\.?$/, '') : '';
+  return isAbsoluteHostPath(itself) ? itself : '';
 }
 
 /**
