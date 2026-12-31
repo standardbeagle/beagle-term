@@ -1,0 +1,104 @@
+// The two programs behind a Codex chat, and what the chat makes of the end of either. BeagleTerm talks to codex-acp, the adapter,
+// and codex-acp to Codex. When Codex dies, the adapter answers the open prompt with error 1001 and starts Codex again for the next one, so the
+// chat goes on. When the adapter dies nothing is answered any more, and the chat is over. How each is told: docs/design/codex-channel/spec.md.
+//
+// Safety: a chat whose adapter runs can always be given another prompt once the last is over (`none-stuck`), and no card asks for
+// something that nobody waits for (`none-asked-by-the-dead`). Each protection has a variant without it, and statewalk check finds the fault in
+// each:
+//   variant `unprotected`  the error is told, and not that the turn is over
+//   variant `left-up`      the card outlives the adapter
+//
+// Driven against the window's own code by the window driver; the scenario plays the daemon, with codex-acp's messages. The same moves
+// are found in recordings of the real codex-acp (codex-channel-recordings.test.ts).
+//
+// Not modelled: a chat that Codex cannot take up again after its death, which is told as another failed prompt; the daemon's own end
+// and the link to it (agent-chat-attach, reconnect-after-cancel); closing the chat (agent-chat-start).
+model "codex-channel-end"
+fixture "a-codex-chat-in-a-turn"
+
+actor "daemon" role="daemon"
+
+machine "Adapter" {
+    state "Runs" initial=#true terminal=#true observe="the chat has its agent"
+    state "Gone" terminal=#true observe="the chat says that the agent has exited, and takes no prompt"
+    instance "adapter"
+
+    action "dies" environment=#true description="codex-acp ends, and Codex with it" {
+        move from="Runs" to="Gone"
+        roles "daemon"
+        effect instance="codex" from="Runs" to="Gone"
+        effect instance="codex" from="Down" to="Gone"
+        effect instance="prompt" from="Open" to="Unanswered"
+        effect instance="request" from="Shown" to="Dropped"
+    }
+}
+
+machine "Codex" {
+    state "Runs" initial=#true terminal=#true observe="Codex runs"
+    state "Down" terminal=#true observe="Codex is gone, and starts again with the next prompt"
+    state "Gone" terminal=#true observe="there is nobody left to start it"
+    instance "codex"
+
+    action "crashes" environment=#true description="Codex dies in a turn: the prompt is answered with error 1001" {
+        move from="Runs" to="Down"
+        roles "daemon"
+        requires "prompt is Open" bound=#true
+        effect instance="prompt" from="Open" to="Failed"
+        effect instance="request" from="Shown" to="Dropped"
+    }
+    action "crashesUnseen" environment=#true description="Codex dies between turns, and the adapter says nothing" {
+        move from="Runs" to="Down"
+        roles "daemon"
+        requires "not (prompt is Open)" bound=#true
+    }
+}
+
+machine "Prompt" {
+    state "Open" initial=#true observe="the chat says that Codex works on it"
+    state "Answered" terminal=#true observe="its answer is in the chat"
+    state "Failed" terminal=#true observe="the chat says that Codex died, and takes the next prompt"
+    state "Unanswered" terminal=#true observe="the agent exited before it had answered"
+    state "Stuck" terminal=#true observe="the chat says that Codex works on it, and nobody does"
+    instance "prompt"
+
+    action "answers" environment=#true description="Codex answers it" {
+        move from="Open" to="Answered"
+        roles "daemon"
+        requires "not (request is Shown)" bound=#true
+    }
+    action "sendNext" environment=#true description="the user sends the next prompt, for which Codex is started again if it is gone" {
+        move from="Answered" to="Open"
+        move from="Failed" to="Open"
+        roles "daemon"
+        requires "adapter is Runs" bound=#true
+        effect instance="codex" from="Down" to="Runs"
+    }
+}
+
+machine "Request" {
+    state "None" initial=#true terminal=#true observe="Codex has asked nothing"
+    state "Shown" observe="a card asks whether a command may run"
+    state "Settled" terminal=#true observe="the user answered"
+    state "Dropped" terminal=#true observe="the card went away with who asked"
+    instance "request"
+
+    action "asks" environment=#true description="Codex asks whether it may run a command" {
+        move from="None" to="Shown"
+        roles "daemon"
+        requires "adapter is Runs and prompt is Open" bound=#true
+    }
+    action "allow" environment=#true description="the user allows it" {
+        move from="Shown" to="Settled"
+        roles "daemon"
+    }
+}
+
+invariant "none-stuck" "count(Prompt, Stuck) == 0"
+invariant "none-asked-by-the-dead" "request is Shown => (adapter is Runs and codex is Runs)"
+
+variant "unprotected" expect="none-stuck" description="the error is told, and not that the turn is over" {
+    change "Codex.crashes" "effect" instance="prompt" from="Open" to="Stuck"
+}
+variant "left-up" expect="none-asked-by-the-dead" description="the card outlives the adapter" {
+    remove "Adapter.dies" "effect" instance="request"
+}
