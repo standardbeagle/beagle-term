@@ -22,7 +22,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
-import { clearQuestions, openFromMarker } from '../fixtures/questions';
+import { clearQuestions, openFromMarker, putAllAway } from '../fixtures/questions';
 
 const active = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
@@ -46,7 +46,9 @@ const SIZES = [
 test.describe('the question panel goes with one act', () => {
   test.setTimeout(240_000);
   let tmp: TestTempDir | undefined;
-  test.afterEach(async () => {
+  test.afterEach(async ({ page }) => {
+    // Its notice outlives the terminal, and would be on the lists of the next spec.
+    await putAllAway(page).catch(() => {});
     await closeAllSessions().catch(() => {});
     // After the sessions: the bctl the terminal ran lives in it.
     try { tmp?.dispose(); } catch { /* a bctl still exiting holds it on Windows; the run's root goes with the run */ }
@@ -127,6 +129,14 @@ test.describe('the question panel goes with one act', () => {
         await expect(panel, 'one act did not close the panel').toHaveCount(0, { timeout: 10_000 });
 
         // ---- 3. the last question answered: All caught up, then it goes by itself -------------------------------------
+        // The notice has been read by now: a page nobody read would be what the panel moves on to.
+        await page.evaluate(async (title) => {
+          const { posts } = (await import('/src/lib/stores/posts.svelte.ts' as string)) as {
+            posts: { inInbox: { title: string | null }[]; markRead(list: unknown[]): Promise<string | null> };
+          };
+          const refused = await posts.markRead(posts.inInbox.filter((p) => p.title === title));
+          if (refused) throw new Error(refused);
+        }, `Read me ${token}`);
         writeFileSync(go2, '');
         await expect.poll(() => terminalText(page), { timeout: 30_000 }).toContain(`asked2-${token}`);
         expect(await terminalText(page), 'bctl refused the second question').not.toContain(`post-failed-${token}`);
