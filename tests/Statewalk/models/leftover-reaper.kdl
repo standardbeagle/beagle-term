@@ -5,11 +5,15 @@
 // Two terminals. In the first an agent runs, which started a server and a job it detached (nohup). In the second the user left a job in
 // the background. All three have init as their parent from the start: losing a parent proves nothing, the owner's end does.
 //
+// The agent also has three followers (`tail -f`). One writes to a pipe whose reader can go while the agent runs: then it is over, for it can
+// only write to nobody (on 31 Dec 2026 a living agent's shell had left 169 of those). One writes to a file, and one, whose pipe nobody
+// reads, is still the agent's own child: both stay for as long as the agent runs.
+//
 // The server that has the terminals hands them to its successor one by one. Both have a sweep of their own, which can come at every point.
 // A sweep here is the server looking every minute for longer than an idle detached job is given, so what may be ended at all is.
 //
-// Safety: nothing is ended while its owner runs, by a sweep, by a clean-up, or by one that names every process. Between the first
-// terminal's passing and the last one's arrival neither server judges anything. Progress: what is left behind has a way to its end on
+// Safety: nothing but the follower without a reader is ended while its owner runs, by a sweep, by a clean-up, or by one that names every
+// process. Between the first terminal's passing and the last one's arrival neither server judges anything. Progress: what is left behind has a way to its end on
 // either side of the upgrade, also when only the server before it saw its terminal end.
 //
 // The question an older server put up (Clean up / Keep) goes with the first sweep of a server that knows its terminals.
@@ -49,6 +53,9 @@ machine "Upgrade" {
         move from="Before" to="Before"
         roles "daemon"
         effect instance="server" from="Left" to="Over"
+        effect instance="follower" from="Left" to="Over"
+        effect instance="logger" from="Left" to="Over"
+        effect instance="child" from="Left" to="Over"
         effect instance="job" from="Left" to="Over"
         effect instance="detached" from="Idle" to="Over"
         effect instance="question" from="Up" to="Gone"
@@ -70,6 +77,9 @@ machine "Upgrade" {
         move from="After" to="After"
         roles "daemon"
         effect instance="server" from="Left" to="Over"
+        effect instance="follower" from="Left" to="Over"
+        effect instance="logger" from="Left" to="Over"
+        effect instance="child" from="Left" to="Over"
         effect instance="job" from="Left" to="Over"
         effect instance="detached" from="Idle" to="Over"
         effect instance="question" from="Up" to="Gone"
@@ -79,6 +89,9 @@ machine "Upgrade" {
         move from="After" to="After"
         roles "user"
         effect instance="server" from="Left" to="Over"
+        effect instance="follower" from="Left" to="Over"
+        effect instance="logger" from="Left" to="Over"
+        effect instance="child" from="Left" to="Over"
         effect instance="job" from="Left" to="Over"
         effect instance="detached" from="Working" to="Over"
         effect instance="detached" from="Idle" to="Over"
@@ -100,6 +113,9 @@ machine "Agent" {
         move from="Running" to="Ended"
         roles "agent"
         effect instance="server" from="Used" to="Left"
+        effect instance="follower" from="Used" to="Left"
+        effect instance="logger" from="Used" to="Left"
+        effect instance="child" from="Used" to="Left"
         effect instance="detached" from="Used" to="Working"
     }
 }
@@ -119,10 +135,26 @@ machine "Terminal" {
 
 machine "Process" {
     state "Used" initial=#true terminal=#true observe="it runs, and so does its owner"
-    state "Left" terminal=#true observe="it runs, and its owner has ended"
+    state "Left" terminal=#true observe="it runs, and its owner has ended, or it is the follower and nobody reads it"
     state "Over" terminal=#true observe="it is gone"
     instance "server"
     instance "job"
+    instance "follower"
+    instance "logger"
+    instance "child"
+}
+
+machine "Reader" {
+    state "There" initial=#true terminal=#true observe="a process holds the read end of the follower's pipe"
+    state "Gone" terminal=#true observe="none does"
+    instance "reader"
+
+    action "readerGoes" environment=#true description="what read the follower's output exits, and the agent runs on" {
+        move from="There" to="Gone"
+        roles "agent"
+        requires "agent is Running"
+        effect instance="follower" from="Used" to="Left"
+    }
 }
 
 machine "Detached" {
@@ -149,7 +181,7 @@ machine "Question" {
     }
 }
 
-invariant "no-live-work-ended" "((server is Over or detached is Over) => agent is Ended) and (job is Over => second is Closed)"
+invariant "no-live-work-ended" "((server is Over or detached is Over or logger is Over or child is Over) => agent is Ended) and (follower is Over => (agent is Ended or reader is Gone)) and (job is Over => second is Closed)"
 
 variant "unprotected" expect="no-live-work-ended" description="a server that takes a terminal it does not have for one that ended, and sweeps after it handed them over: the hub on 30 Dec 2026" {
     add "Upgrade.firstSweepsLate" {
@@ -166,5 +198,23 @@ variant "swept-while-taking-over" expect="no-live-work-ended" description="a ser
 variant "by-orphanhood" expect="no-live-work-ended" description="a sweep that takes whatever has init as its parent for a leftover" {
     add "Upgrade.firstSweeps" {
         effect instance="server" from="Used" to="Over"
+    }
+}
+
+variant "reader-not-asked" expect="no-live-work-ended" description="a sweep that ends a follower because init adopted it, without asking whether somebody reads it" {
+    add "Upgrade.firstSweeps" {
+        effect instance="follower" from="Used" to="Over"
+    }
+}
+
+variant "file-taken-for-no-reader" expect="no-live-work-ended" description="a sweep that takes output to a file for output nobody reads" {
+    add "Upgrade.firstSweeps" {
+        effect instance="logger" from="Used" to="Over"
+    }
+}
+
+variant "parent-not-asked" expect="no-live-work-ended" description="a sweep that ends a follower nobody reads although its parent runs" {
+    add "Upgrade.firstSweeps" {
+        effect instance="child" from="Used" to="Over"
     }
 }
