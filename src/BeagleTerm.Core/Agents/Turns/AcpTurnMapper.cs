@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.Acp;
 
 namespace BeagleTerm.Agents.Turns;
 
@@ -27,7 +28,7 @@ public static class AcpTurnMapper
         if (update.ValueKind != JsonValueKind.Object) return false;
         switch (kind)
         {
-            case "agent_message_chunk":
+            case "agent_message_chunk" when !AcpSubagent.Said(update):
                 segmentKey = fold.Text(TextOf(update));
                 return false;
             case "tool_call":

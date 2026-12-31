@@ -84,6 +84,8 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
                        () => _service.PermissionRequested -= OnPermission);
         _tracker.Track(() => _service.PermissionAutoAnswered += OnAutoApproved,
                        () => _service.PermissionAutoAnswered -= OnAutoApproved);
+        _tracker.Track(() => _service.PermissionSettled += OnPermissionSettled,
+                       () => _service.PermissionSettled -= OnPermissionSettled);
         _tracker.Track(() => _service.SessionExited += OnExited,
                        () => _service.SessionExited -= OnExited);
         _tracker.Track(() => _service.SignInRequired += OnSignInRequired,
@@ -390,6 +392,12 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
 
     private void OnAutoApproved(string sessionId, AcpAutoApproval approval)
         => Emit("acp:permissionAutoApproved", approval.Wire(sessionId), sessionId);
+
+    private void OnPermissionSettled(string sessionId, string requestId)
+    {
+        _turns.NoteUserAnswered(sessionId);
+        Emit("acp:permissionResolved", new { sessionId, requestId, cancelled = true }, sessionId);
+    }
 
     // Carries the correlation id when the agent dies BEFORE created: the chat has no session id
     // yet and would otherwise drop the one event telling it the agent is gone.

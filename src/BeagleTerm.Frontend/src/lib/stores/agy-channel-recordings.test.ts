@@ -1,9 +1,9 @@
 /**
  * What the real Antigravity CLI said (tests/fixtures/agy-channel, made by scripts/record-agy-channel.mjs) is a walk the models of its
- * channel allow: checked/agy-session, checked/agy-turn, checked/agy-channel-end and browser/agy-requests. A message that is no step
+ * channel allow: checked/agy-session, checked/agy-turn, checked/agy-channel-end and browser/acp/agy-requests. A message that is no step
  * of a model is on a short list here, so a new version that says something new fails until somebody has looked at it.
  *
- * browser/agy-requests is about a panel that shows one request at a time. A recording whose client answered a later one first leaves it
+ * browser/acp/agy-requests is about a panel that shows one request at a time. A recording whose client answered a later one first leaves it
  * there, and stays a walk of checked/agy-channel-end, where agy takes the answers in any order.
  */
 import { readdirSync, readFileSync } from 'node:fs';
@@ -69,7 +69,7 @@ class Replay {
   session = startWalk(modelText('checked/agy-session'));
   end = startWalk(modelText('checked/agy-channel-end'));
   turns = [new Turn()];
-  asking = [startWalk(modelText('browser/agy-requests'))];
+  asking = [startWalk(modelText('browser/acp/agy-requests'))];
   /** What was asked of agy and has no answer. */
   asked = new Map<string | number, Message>();
   /** The model's instance of each request of agy's in this turn: `request1` or `request2`, in the order they came. */
@@ -134,7 +134,7 @@ class Replay {
       return;
     }
     this.turns.push(new Turn());
-    this.asking.push(startWalk(modelText('browser/agy-requests')));
+    this.asking.push(startWalk(modelText('browser/acp/agy-requests')));
     this.asks.clear();
     this.outOfOrder = false;
     this.prompts = new Map([[id, 'first']]);

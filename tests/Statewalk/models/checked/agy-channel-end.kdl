@@ -6,7 +6,7 @@
 // output or of the program. The conversation is on agy's disk and is loaded by a new agy.
 //
 // Several requests of agy's may be open at once, and it takes the answers in any order (recorded). Which one a user sees first is the
-// panel's matter: browser/agy-requests.kdl.
+// panel's matter: browser/acp/agy-requests.kdl.
 //
 // Safety: nothing waits for a program that has ended (`nothing-waits-on-the-dead`); a new agy is asked for the conversation only when the
 // old one has ended (`one-agy-per-conversation`).

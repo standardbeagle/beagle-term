@@ -1,18 +1,19 @@
-// tests/Statewalk/models/browser/agy-requests.kdl: a turn of Antigravity in an open /acp chat, and the requests it makes side by side. The
+// tests/Statewalk/models/browser/acp/agy-requests.kdl: a turn of Antigravity in an open /acp chat, and the requests it makes side by side. The
 // stand-in says what the real agy says, in its order (tests/fixtures/agy-channel): the tool call back to `pending`, the request with
 // the options `allow` and `deny` or the question's form, the call's last update, and the prompt's answer.
 import { waitUntil } from '../statewalk-io.mjs';
 
 export const fixture = 'an-agy-turn';
-/** agy is an /acp agent. */
-export const chats = ['acp'];
 /** The model's second request is a question, its first an approval. */
 const QUESTION = 'request2';
 
-/** @param {{ chat: import('../chats.mjs').Chat, agent: import('../agents.mjs').Agent }} world */
-export async function start({ chat, agent }) {
+/** @param {{ chat: import('../chats.mjs').Chat, agents: import('../agents.mjs').Agents }} world */
+export async function start({ chat, agents }) {
+  const agent = await chat.openWith(agents);
+  await agent.do('holdCancel'); // agy may ask once more after a cancel: its turn ends when the scenario says so.
   await chat.say('go');
-  await waitUntil('agy to be given the prompt', () => agent.prompts.length, (n) => n === 1);
+  await agent.hears('prompt', 1);
+  const card = chat.panel.locator('.acp-permission');
 
   /** @type {string[]} */
   const asked = [];
@@ -44,7 +45,8 @@ export async function start({ chat, agent }) {
 
   /** Presses a button of the request on screen, once agy's next step can only be a consequence of it. @param {string} ask @param {string} button */
   async function press(ask, button) {
-    await chat.ask.getByRole('button', { name: button, exact: true }).click();
+    await chat.pressesCount();
+    await card.getByRole('button', { name: button, exact: true }).click();
     await waitUntil(`agy to get the answer to ${ask}`, () => got(ask), (answer) => answer !== undefined, 5_000).catch(() => {});
   }
 
@@ -57,7 +59,7 @@ export async function start({ chat, agent }) {
     actions: {
       asks, asksBehind: asks,
       async agree(/** @type {string} */ ask) {
-        if (ask === QUESTION) await chat.ask.getByText('blue', { exact: true }).click();
+        if (ask === QUESTION) await card.getByText('blue', { exact: true }).click();
         await press(ask, ask === QUESTION ? 'Answer' : 'Allow');
         await goOn(ask, 'completed');
       },
@@ -67,8 +69,8 @@ export async function start({ chat, agent }) {
         else await update({ ...call(ask), status: 'failed' });
       },
       async stop() {
-        await chat.panel.getByTestId('chat-stop').click();
-        await waitUntil('agy to get session/cancel', () => agent.heard.some((h) => h.heard === 'cancel'), (there) => there, 5_000);
+        await chat.stop();
+        await agent.hears('cancel', 1);
       },
       async ends() {
         await agent.do('end', { result: { stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } } });
@@ -85,7 +87,7 @@ export async function start({ chat, agent }) {
       const shown = await chat.shows();
       if (!shown) return { state: 'Gone' };
       if (instance === 'turn') return { state: !shown.working ? 'Ended' : agent.heard.some((h) => h.heard === 'cancel') ? 'Stopping' : 'Running' };
-      const onScreen = shown.asked.some((title) => title.includes(instance));
+      const onScreen = shown.asks.some((each) => each.text.includes(instance));
       const answer = got(instance);
       if (answer) return { state: !onScreen ? said(answer) ?? 'TakenBack' : said(answer) ? 'AnsweredAndOnScreen' : 'Left' };
       if (onScreen) return { state: 'Shown' };
@@ -93,7 +95,7 @@ export async function start({ chat, agent }) {
       // Its turn is over, and agy has given it up.
       if (ended) return { state: 'TakenBack' };
       // Behind the other one. With nothing on screen the user is never told.
-      return { state: shown.asked.length ? 'Waits' : 'Lost' };
+      return { state: shown.asks.length ? 'Waits' : 'Lost' };
     },
   };
 }

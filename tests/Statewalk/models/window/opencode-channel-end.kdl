@@ -1,0 +1,114 @@
+// The end of the channel to opencode 1.19.6 (`/acp opencode`), and a window that comes back to it. The protocol has no goodbye:
+// the program ends when its input closes, or it is killed, and what was open is never answered. The window may also be away
+// while the program runs on (a reload); the session server then plays back what was said and says what is still open.
+//
+// The chat starts with an approval on screen, asked by the turn that runs.
+//
+// Safety: no question stays on screen when nobody can hear the answer (`no-question-to-the-dead`), and one that was answered is
+// not asked again after a reload (`not-asked-twice`). Each has a variant without it:
+//   variant `unprotected`  the approval stays up when the program ends
+//   variant `replayed`     an approval that is only played back is shown as open
+//
+// Driven against the window's own code (acp-session-link, acp-prompts, acp-stream) by the window driver, which plays the
+// session server.
+//
+// Not modelled: a session server that ends with its agent, and Resume (chat-crash, opencode-session). A window that takes the
+// chat from another. An answer that does not reach the host (claimed again by acp-prompts.svelte.ts).
+model "opencode-channel-end"
+fixture "an-opencode-chat-asking-for-an-approval"
+
+actor "daemon" role="daemon"
+
+machine "Program" {
+    state "Working" initial=#true terminal=#true observe="a turn is open"
+    state "Idle" terminal=#true observe="it waits for a prompt"
+    state "Gone" terminal=#true observe="it ended"
+    instance "program"
+
+    action "endsTurn" environment=#true description="opencode ends the turn" {
+        move from="Working" to="Idle"
+        roles "daemon"
+        requires "ask is Answered and window is Here" bound=#true
+    }
+    action "exits" environment=#true description="the program ends" {
+        move from="Working" to="Gone"
+        move from="Idle" to="Gone"
+        roles "daemon"
+        requires "window is Here" bound=#true
+        effect instance="ask" from="Shown" to="TakenDown"
+    }
+    action "endsTurnUnseen" environment=#true description="the same, with the window away" {
+        move from="Working" to="Idle"
+        roles "daemon"
+        requires "ask is AnsweredUnseen and window is Away" bound=#true
+    }
+    action "exitsUnseen" environment=#true description="the same, with the window away" {
+        move from="Working" to="Gone"
+        move from="Idle" to="Gone"
+        roles "daemon"
+        requires "window is Away" bound=#true
+    }
+}
+
+machine "Window" {
+    state "Here" initial=#true terminal=#true observe="the chat is attached, and shows whether the program works, waits or ended"
+    state "Away" terminal=#true observe="the page was loaded again, and the host has not answered"
+    instance "window"
+
+    action "reload" environment=#true description="the user loads the page again" {
+        move from="Here" to="Away"
+        roles "daemon"
+        effect instance="ask" from="Shown" to="Unseen"
+        effect instance="ask" from="Answered" to="AnsweredUnseen"
+        effect instance="ask" from="TakenDown" to="Unseen"
+    }
+    action "attachedAsking" environment=#true description="the host plays the chat back, and the approval is still open" {
+        move from="Away" to="Here"
+        roles "daemon"
+        requires "ask is Unseen and not (program is Gone)" bound=#true
+        effect instance="ask" from="Unseen" to="Shown"
+    }
+    action "attachedToTheDead" environment=#true description="the host plays the chat back, and the program ended without an answer" {
+        move from="Away" to="Here"
+        roles "daemon"
+        requires "ask is Unseen and program is Gone" bound=#true
+        effect instance="ask" from="Unseen" to="TakenDown"
+    }
+    action "attachedAnswered" environment=#true description="the host plays the chat back, and the approval was answered" {
+        move from="Away" to="Here"
+        roles "daemon"
+        requires "ask is AnsweredUnseen" bound=#true
+        effect instance="ask" from="AnsweredUnseen" to="Answered"
+    }
+}
+
+machine "Approval" {
+    state "Shown" initial=#true terminal=#true observe="the chat asks the user"
+    state "Answered" terminal=#true observe="it is off the screen, answered"
+    state "TakenDown" terminal=#true observe="it is off the screen, and the program that asked is gone"
+    state "Unseen" terminal=#true observe="not answered, and the window is away"
+    state "AnsweredUnseen" terminal=#true observe="answered, and the window is away"
+    state "AskedAgain" terminal=#true observe="it is on screen, though it was answered"
+    instance "ask"
+
+    action "allow" environment=#true description="the user allows it" {
+        move from="Shown" to="Answered"
+        roles "daemon"
+    }
+    action "allowOnPhone" environment=#true description="the user allows it on the phone, with the window away" {
+        move from="Unseen" to="AnsweredUnseen"
+        roles "daemon"
+        requires "not (program is Gone)" bound=#true
+    }
+}
+
+invariant "no-question-to-the-dead" "not (program is Gone and ask in (Shown, AskedAgain))"
+invariant "not-asked-twice" "count(Approval, AskedAgain) == 0"
+
+variant "unprotected" expect="no-question-to-the-dead" description="the approval stays up when the program ends" {
+    change "Program.exits" "effect" instance="ask" from="Shown" to="Shown"
+}
+
+variant "replayed" expect="not-asked-twice" description="an approval that is only played back is shown as open" {
+    change "Window.attachedAnswered" "effect" instance="ask" from="AnsweredUnseen" to="AskedAgain"
+}

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Records what the real Antigravity CLI (`agy acp`) and a client say to each other, as the evidence for the models
-// tests/Statewalk/models/checked/agy-*.kdl and browser/agy-requests.kdl. src/BeagleTerm.Frontend/src/lib/stores/agy-channel-recordings.test.ts then checks
+// tests/Statewalk/models/checked/agy-*.kdl and browser/acp/agy-requests.kdl. src/BeagleTerm.Frontend/src/lib/stores/agy-channel-recordings.test.ts then checks
 // that every recording is a walk the models allow.
 //
 //   node scripts/record-agy-channel.mjs --out tests/fixtures/agy-channel [--agy <program>] [--raw <folder>] [scenario ...]
