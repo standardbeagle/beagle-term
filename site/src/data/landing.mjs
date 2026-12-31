@@ -27,12 +27,12 @@ export const landing = {
   },
 
   demo: {
-    heading: 'Reopen the app, and your build is further along.',
+    heading: "More than one prompt in one window",
     caption:
-      "Watch the app close while the build counts, then check the number after reopening. If you can't play the video, [the user guide](/guide/) covers each feature.",
+      "Watch `npm run build` leave your prompt free for a file table, move to the dock, and survive a reload beside a scripted coding assistant. If you can't play the video, [the user guide](/guide/) covers each feature.",
     // Set `src` (an .mp4/.webm under public/, or a URL) when the demo-video harness publishes one.
     src: undefined,
-    title: 'Reopen the app, and your build is further along.',
+    title: "BeagleTerm walkthrough: more than one prompt in one window",
   },
 
   features: {
