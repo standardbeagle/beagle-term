@@ -98,7 +98,7 @@ const nullAiChatSession: AiChatSession = {
   messages: [], sessionId: null, correlationId: '', inputValue: '',
   isConnected: false, isProcessing: false, backgroundWork: 0, initialPromptSent: false, pendingStart: null, replacedAttempts: new Set(), resumeRefused: false, startingCli: null, daemonRestarted: null,
   providerState: null, scrollTop: 0, agentCwd: null, totalCost: 0, stats: new AgentStats(),
-  pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
+  pendingPermission: null, pendingQuestion: null, settleAsk: () => {}, pendingInputRequest: null,
   providerNeedsInput: false, providerAskId: null, blockedOnUser: false, askKey: null, asksUser: false, focusRequest: 0, requestFocus: () => {}, takeFocusRequest: () => null,
   recheckRequest: 0, recheckManager: undefined, recheckPending: false, requestRecheck: () => {}, takeRecheck: () => false,
   bridgeFailure: null,

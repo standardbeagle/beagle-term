@@ -7,6 +7,7 @@
    *
    * Watched, never attached: the desktop window that holds the chat keeps it (chat-view.svelte.ts).
    */
+  import AskGuard from '$lib/components/AskGuard.svelte';
   import { onMount, type Snippet } from 'svelte';
   import StateRing from '$lib/components/StateRing.svelte';
   import PromptCacheNote from '$lib/components/PromptCacheNote.svelte';
@@ -220,32 +221,34 @@
     {/if}
   </div>
 
-  {#if chat.question}
-    <div class="question" data-testid="chat-question" data-request-id={chat.question.requestId}>
-      {#if chat.question.elicitation}
-        {#key chat.question.requestId}
-          <AcpQuestionCard elicitation={chat.question.elicitation} failure={chat.question.failure} draft={chat.question.draft}
-            onAnswer={(action, content) => void view.answer(null, { action, ...(content ? { content } : {}) })}
-            onCancel={() => void view.answer(null)}>
-            {#snippet cost()}<PromptCacheNote record={promptCache} now={view.now} />{/snippet}
-          </AcpQuestionCard>
-        {/key}
-      {:else}
-        <p class="q-title">{chat.question.title}</p>
-        {#if chat.question.reason}<p class="muted" data-testid="chat-review-reason">BeagleTerm asks because: {chat.question.reason}</p>{/if}
-        {#if chat.question.failure}<p class="error" role="alert">{chat.question.failure}</p>{/if}
-        <div class="q-options">
-          {#each chat.question.options as o (o.optionId)}
-            <button type="button" class="q-option" data-kind={o.kind} onclick={() => void view.answer(o.optionId)}
-              data-testid="chat-permission-option" data-option-id={o.optionId}>{o.name ?? o.optionId}</button>
-          {/each}
-          {#if !chat.question.options.length}
-            <button type="button" class="q-option" onclick={() => void view.answer(null)} data-testid="chat-permission-cancel">Dismiss</button>
-          {/if}
-        </div>
-      {/if}
-    </div>
-  {/if}
+  <AskGuard asked={chat.question?.requestId ?? null}>
+    {#if chat.question}
+      <div class="question" data-testid="chat-question" data-request-id={chat.question.requestId}>
+        {#if chat.question.elicitation}
+          {#key chat.question.requestId}
+            <AcpQuestionCard elicitation={chat.question.elicitation} failure={chat.question.failure} draft={chat.question.draft}
+              onAnswer={(action, content) => void view.answer(null, { action, ...(content ? { content } : {}) })}
+              onCancel={() => void view.answer(null)}>
+              {#snippet cost()}<PromptCacheNote record={promptCache} now={view.now} />{/snippet}
+            </AcpQuestionCard>
+          {/key}
+        {:else}
+          <p class="q-title">{chat.question.title}</p>
+          {#if chat.question.reason}<p class="muted" data-testid="chat-review-reason">BeagleTerm asks because: {chat.question.reason}</p>{/if}
+          {#if chat.question.failure}<p class="error" role="alert">{chat.question.failure}</p>{/if}
+          <div class="q-options">
+            {#each chat.question.options as o (o.optionId)}
+              <button type="button" class="q-option" data-kind={o.kind} onclick={() => void view.answer(o.optionId)}
+                data-testid="chat-permission-option" data-option-id={o.optionId}>{o.name ?? o.optionId}</button>
+            {/each}
+            {#if !chat.question.options.length}
+              <button type="button" class="q-option" onclick={() => void view.answer(null)} data-testid="chat-permission-cancel">Dismiss</button>
+            {/if}
+          </div>
+        {/if}
+      </div>
+    {/if}
+  </AskGuard>
 
   {#if view.actionError}
     <div class="status" role="alert" data-testid="chat-error">

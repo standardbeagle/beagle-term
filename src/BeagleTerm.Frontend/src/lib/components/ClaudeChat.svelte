@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import AiChat from '$lib/components/AiChat.svelte';
   import { putBackUnsent } from '$lib/utils/put-back-unsent';
+  import AskGuard from '$lib/components/AskGuard.svelte';
   import PermissionDialog from '$lib/components/PermissionDialog.svelte';
   import AgentCacheNote from './AgentCacheNote.svelte';
   import QuestionDialog from '$lib/components/QuestionDialog.svelte';
@@ -338,33 +339,35 @@
     {#if reviewing && queueTarget()}
       <ChatThreadDiff target={queueTarget()!} thread={reviewing} onClose={() => { reviewing = null; }} />
     {/if}
-    {#if session.pendingPermission}
-      <PermissionDialog
-        request={session.pendingPermission}
-        askedBy={asker}
-        onApprove={() => prompts.sendPermissionResponse(true)}
-        onAlwaysAllow={() => prompts.sendPermissionResponse(true, true)}
-        onDeny={() => prompts.sendPermissionResponse(false)}
-        failure={prompts.refusalOf(session.pendingPermission.requestId)?.why}
-        onDismiss={prompts.dismissPrompt}
-      />
-    {/if}
-
-    {#if session.pendingQuestion}
-      {@const refusal = prompts.refusalOf(session.pendingQuestion.requestId)}
-      {#key session.pendingQuestion.requestId}
-        <QuestionDialog
-          question={session.pendingQuestion}
-          onSubmit={(content) => prompts.sendQuestionResponse(content)}
-          onCancel={() => prompts.sendQuestionResponse(null)}
-          failure={refusal?.why}
-          draft={refusal?.draft}
+    <AskGuard asked={session.pendingPermission?.requestId ?? session.pendingQuestion?.requestId ?? null}>
+      {#if session.pendingPermission}
+        <PermissionDialog
+          request={session.pendingPermission}
+          askedBy={asker}
+          onApprove={() => prompts.sendPermissionResponse(true)}
+          onAlwaysAllow={() => prompts.sendPermissionResponse(true, true)}
+          onDeny={() => prompts.sendPermissionResponse(false)}
+          failure={prompts.refusalOf(session.pendingPermission.requestId)?.why}
           onDismiss={prompts.dismissPrompt}
-        >
-          {#snippet cost()}<AgentCacheNote agentId={link.surfaceOwner} />{/snippet}
-        </QuestionDialog>
-      {/key}
-    {/if}
+        />
+      {/if}
+
+      {#if session.pendingQuestion}
+        {@const refusal = prompts.refusalOf(session.pendingQuestion.requestId)}
+        {#key session.pendingQuestion.requestId}
+          <QuestionDialog
+            question={session.pendingQuestion}
+            onSubmit={(content) => prompts.sendQuestionResponse(content)}
+            onCancel={() => prompts.sendQuestionResponse(null)}
+            failure={refusal?.why}
+            draft={refusal?.draft}
+            onDismiss={prompts.dismissPrompt}
+          >
+            {#snippet cost()}<AgentCacheNote agentId={link.surfaceOwner} />{/snippet}
+          </QuestionDialog>
+        {/key}
+      {/if}
+    </AskGuard>
   {/snippet}
 </AiChat>
 

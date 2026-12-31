@@ -95,7 +95,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       session.renewCorrelationId();
       flushSync(() => {
         kept.pendingPermission = null;
-        kept.answeredPermission = null;
+        kept.answeredPermissions = [];
         session.isProcessing = false;
         session.messages = [];
         session.updateStatus('Reattaching...', session.lastResponse);
@@ -210,7 +210,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
     },
     sendAttach(sessionId, takeover) {
       reattachFailure = null;
-      kept.lastReplayedPermission = null;
+      kept.replayedPermissions = [];
       // The host answers every attach with the whole conversation. A retry goes out under a fresh id, so
       // only its own answer binds, and the slow first one's replay is not shown as well.
       send('acp:attach', {
@@ -348,7 +348,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       sess.isProcessing = false;
       // Nothing can answer it now; leaving it up invited a click into a dead session.
       kept.pendingPermission = null;
-      kept.answeredPermission = null;
+      kept.answeredPermissions = [];
       sess.updateStatus('Exited', sess.lastResponse);
       if (duringStart) {
         reattachFailure = null;
@@ -398,8 +398,8 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       // The attach's snapshot (B11), after the replay. None (a recovered conversation, an older
       // daemon): the turn is unresolved.
       agentTurns.apply(payload.sessionId, 'snapshot', readTurnState(payload) ?? null);
-      const live = kept.lastReplayedPermission;
-      kept.lastReplayedPermission = null;
+      const live = kept.replayedPermissions.filter((p) => payload.pendingPermissionIds?.includes(p.requestId));
+      kept.replayedPermissions = [];
       flushSync(() => {
         if (payload.recovered) {
           // The transcript above was read back from a previous daemon's store; the agent died
@@ -452,12 +452,12 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
         }
         sess.isProcessing = !!payload.busy;
         if (!payload.busy) sess.messages = endStreaming(sess.messages);
-        if (live && payload.pendingPermissionIds?.includes(live.requestId)) {
-          kept.pendingPermission = live;
+        kept.pendingPermission = null;
+        if (live.length > 0) {
+          for (const prompt of live) kept.pendingPermission = prompt;
           sess.updateStatus('Permission requested...', sess.lastResponse);
           activity.noteAwaitingUser();
         } else {
-          kept.pendingPermission = null;
           activity.noteUserResponded();
           sess.updateStatus(kept.signedOut ? SIGNED_OUT : payload.busy ? 'Responding...' : 'Ready', sess.lastResponse);
         }
@@ -474,7 +474,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
         // The question now belongs to the window that took the agent: an answer from here is
         // refused, and the refusal's handler left this chat stuck on "processing".
         kept.pendingPermission = null;
-        kept.answeredPermission = null;
+        kept.answeredPermissions = [];
         sess.updateStatus('Open in another window', sess.lastResponse);
         sess.messages = [...sess.messages, {
           id: crypto.randomUUID(),

@@ -86,10 +86,12 @@ export interface ChatModel {
   /** Before the attach statement: history, whose questions are not open until the statement says so. */
   replaying: boolean;
   question: ChatQuestion | null;
+  /** Asked while {@link question} still waits, the oldest first: each is shown once the ones before it are settled. */
+  questionsBehind: ChatQuestion[];
   /** The question whose answer is on its way: open again only if that fails while nothing else has closed it. */
   answering: ChatQuestion | null;
   /** The last question the replay carried: live only if the statement names it. */
-  replayedQuestion: ChatQuestion | null;
+  replayedQuestions: ChatQuestion[];
   queue: QueuedPrompt[];
   /** When the agent last said anything (the state ring's silence clock). */
   lastActivityAt: number;
@@ -123,7 +125,7 @@ export function createChat(chatId: string, agent: string | null = null, now = Da
   return {
     chatId, agent, items: [], tools: {}, terminals: {}, plan: [], thinking: '', options: [], permission: null, skipsQuestions: null,
     busy: false, exited: false,
-    recovered: false, closed: false, replaying: true, question: null, answering: null, replayedQuestion: null, queue: [],
+    recovered: false, closed: false, replaying: true, question: null, questionsBehind: [], answering: null, replayedQuestions: [], queue: [],
     lastActivityAt: now, turnTools: null, dropped: 0
   };
 }
@@ -185,16 +187,31 @@ function hostHas(chat: ChatModel, promptId: string | undefined): void {
 /** Nothing the agent asked is open any more. */
 function closeQuestions(chat: ChatModel): void {
   chat.question = null;
+  chat.questionsBehind = [];
   chat.answering = null;
+}
+
+/** Shows what the agent asks, behind what it asked before; one that is open already is changed where it stands. */
+export function askQuestion(chat: ChatModel, q: ChatQuestion): void {
+  const behind = chat.questionsBehind.findIndex((b) => b.requestId === q.requestId);
+  if (!chat.question || chat.question.requestId === q.requestId) chat.question = q;
+  else if (behind >= 0) chat.questionsBehind[behind] = q;
+  else chat.questionsBehind.push(q);
+}
+
+/** Takes one question off, and shows the next. False when it was not the one on screen. */
+export function settleQuestion(chat: ChatModel, requestId: string): boolean {
+  chat.questionsBehind = chat.questionsBehind.filter((q) => q.requestId !== requestId);
+  if (chat.question?.requestId !== requestId) return false;
+  chat.question = chat.questionsBehind.shift() ?? null;
+  return true;
 }
 
 /** This one question is closed: answered here, at another window, or by the level. */
 function closeQuestion(chat: ChatModel, requestId: string | undefined): boolean {
   if (!requestId) return false;
   if (chat.answering?.requestId === requestId) chat.answering = null;
-  if (chat.question?.requestId !== requestId) return false;
-  chat.question = null;
-  return true;
+  return settleQuestion(chat, requestId);
 }
 
 function userText(chat: ChatModel, text: string, id?: string): void {
@@ -335,8 +352,8 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
         if (!chat.replaying) system(chat, 'The agent asked something this phone cannot read. Stop the turn to release it.', 'error');
         return;
       }
-      if (chat.replaying) chat.replayedQuestion = q;
-      else chat.question = q;
+      if (chat.replaying) chat.replayedQuestions.push(q);
+      else askQuestion(chat, q);
       return;
     }
     case 'acp.permissionResolved':
@@ -357,7 +374,7 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
       else system(chat, `Approved automatically (${level ? ACP_PERMISSION_WORDS[level].label : 'permission level'}): `
         + `${what}${option ? ` — “${option}”` : ''}`);
       closeQuestion(chat, str(p.requestId));
-      if (chat.replayedQuestion?.requestId === str(p.requestId)) chat.replayedQuestion = null;
+      chat.replayedQuestions = chat.replayedQuestions.filter((q) => q.requestId !== str(p.requestId));
       chat.lastActivityAt = now;
       return;
     }
@@ -413,8 +430,8 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
 /** The end of the replay: what is live now — a running turn, the one open question, an ended agent. */
 export function applyAttached(chat: ChatModel, p: Obj): void {
   chat.replaying = false;
-  const replayed = chat.replayedQuestion;
-  chat.replayedQuestion = null;
+  const replayed = chat.replayedQuestions;
+  chat.replayedQuestions = [];
   // As it stands now: the levels in the replay are history, and an ended chat has none.
   chat.permission = parseAcpPermission(p.permission);
   if (p.recovered === true || p.exited === true) {
@@ -430,7 +447,9 @@ export function applyAttached(chat: ChatModel, p: Obj): void {
   if (!busy) endTurn(chat);
   else chat.busy = true;
   const pending = Array.isArray(p.pendingPermissionIds) ? p.pendingPermissionIds : [];
-  chat.question = replayed && pending.includes(replayed.requestId) ? replayed : null;
+  chat.question = null;
+  chat.questionsBehind = [];
+  for (const q of replayed) if (pending.includes(q.requestId)) askQuestion(chat, q);
 }
 
 /** The state ring's word for the chat (the app's shared vocabulary). */

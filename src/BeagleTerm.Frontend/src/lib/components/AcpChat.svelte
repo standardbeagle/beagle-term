@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import AcpSettingControls from './AcpSettingControls.svelte';
+  import AskGuard from './AskGuard.svelte';
   import AcpPermissionControl from './AcpPermissionControl.svelte';
   import AcpActivity from './AcpActivity.svelte';
   import AcpSignInCard from './AcpSignInCard.svelte';
@@ -183,7 +184,7 @@
   /** The shell settled the turn without the agent: drop this provider's own turn state. */
   function onStopSettled() {
     kept.pendingPermission = null;
-    kept.answeredPermission = null;
+    kept.answeredPermissions = [];
     kept.reasoningContent = '';
     activity.noteUserResponded();
   }
@@ -303,63 +304,65 @@
     {#if kept.signedOut}
       <AcpSignInCard signIn={kept.signedOut} onRetry={link.retrySignIn} />
     {/if}
-    {#if kept.pendingPermission?.elicitation}
-      <div class="acp-permission">
-        {#key kept.pendingPermission.requestId}
-          <AcpQuestionCard
-            elicitation={kept.pendingPermission.elicitation}
-            failure={kept.pendingPermission.failure}
-            draft={kept.pendingPermission.draft}
-            onAnswer={prompts.answerQuestion}
-            onCancel={() => prompts.respondPermission(null)}
-            onDismiss={prompts.dismissPermission}
-          >
-            {#snippet cost()}<AgentCacheNote agentId={`acp-${session.sessionId}`} />{/snippet}
-          </AcpQuestionCard>
-        {/key}
-      </div>
-    {:else if kept.pendingPermission}
-      <div class="acp-permission">
-        <div class="acp-permission-card">
-          <div class="acp-permission-title">{kept.pendingPermission.review?.subject ?? kept.pendingPermission.title}</div>
-          {#if kept.pendingPermission.review}
-            <div class="acp-review-reason" class:risky={kept.pendingPermission.review.risky} data-testid="acp-review-reason">
-              BeagleTerm asks because: <strong>{kept.pendingPermission.review.reason}</strong>
-            </div>
-          {/if}
-          {#if kept.pendingPermission.failure}
-            <!-- The last answer did not land. Answer again, or Dismiss to drop the card locally. -->
-            <div class="acp-permission-failure" role="alert" data-testid="acp-permission-failure">
-              {notDeliveredWord(kept.pendingPermission.failure)}
-            </div>
-          {/if}
-          <div class="acp-permission-options">
-            {#each kept.pendingPermission.options as opt (opt.optionId)}
-              <button type="button" class="acp-option-btn" onclick={() => prompts.respondPermission(opt.optionId)}>
-                {opt.name ?? opt.optionId}
-              </button>
-            {/each}
-            {#if kept.pendingPermission.review?.canRemember}
-              <button type="button" class="acp-option-btn" data-testid="acp-review-always" disabled={prompts.remembering}
-                title="Allow exactly this, in this project, without asking again"
-                onclick={() => void prompts.remember(kept.pendingPermission!.requestId, 'allow')}>Always allow in this project</button>
+    <AskGuard asked={kept.pendingPermission?.requestId ?? null}>
+      {#if kept.pendingPermission?.elicitation}
+        <div class="acp-permission">
+          {#key kept.pendingPermission.requestId}
+            <AcpQuestionCard
+              elicitation={kept.pendingPermission.elicitation}
+              failure={kept.pendingPermission.failure}
+              draft={kept.pendingPermission.draft}
+              onAnswer={prompts.answerQuestion}
+              onCancel={() => prompts.respondPermission(null)}
+              onDismiss={prompts.dismissPermission}
+            >
+              {#snippet cost()}<AgentCacheNote agentId={`acp-${session.sessionId}`} />{/snippet}
+            </AcpQuestionCard>
+          {/key}
+        </div>
+      {:else if kept.pendingPermission}
+        <div class="acp-permission">
+          <div class="acp-permission-card">
+            <div class="acp-permission-title">{kept.pendingPermission.review?.subject ?? kept.pendingPermission.title}</div>
+            {#if kept.pendingPermission.review}
+              <div class="acp-review-reason" class:risky={kept.pendingPermission.review.risky} data-testid="acp-review-reason">
+                BeagleTerm asks because: <strong>{kept.pendingPermission.review.reason}</strong>
+              </div>
             {/if}
-            <button type="button" class="acp-option-btn cancel" onclick={() => prompts.respondPermission(null)}>
-              Cancel
-            </button>
             {#if kept.pendingPermission.failure}
-              <button
-                type="button"
-                class="acp-option-btn dismiss"
-                data-testid="acp-permission-dismiss"
-                title="Close this prompt without answering"
-                onclick={prompts.dismissPermission}
-              >Dismiss</button>
+              <!-- The last answer did not land. Answer again, or Dismiss to drop the card locally. -->
+              <div class="acp-permission-failure" role="alert" data-testid="acp-permission-failure">
+                {notDeliveredWord(kept.pendingPermission.failure)}
+              </div>
             {/if}
+            <div class="acp-permission-options">
+              {#each kept.pendingPermission.options as opt (opt.optionId)}
+                <button type="button" class="acp-option-btn" onclick={() => prompts.respondPermission(opt.optionId)}>
+                  {opt.name ?? opt.optionId}
+                </button>
+              {/each}
+              {#if kept.pendingPermission.review?.canRemember}
+                <button type="button" class="acp-option-btn" data-testid="acp-review-always" disabled={prompts.remembering}
+                  title="Allow exactly this, in this project, without asking again"
+                  onclick={() => void prompts.remember(kept.pendingPermission!.requestId, 'allow')}>Always allow in this project</button>
+              {/if}
+              <button type="button" class="acp-option-btn cancel" onclick={() => prompts.respondPermission(null)}>
+                Cancel
+              </button>
+              {#if kept.pendingPermission.failure}
+                <button
+                  type="button"
+                  class="acp-option-btn dismiss"
+                  data-testid="acp-permission-dismiss"
+                  title="Close this prompt without answering"
+                  onclick={prompts.dismissPermission}
+                >Dismiss</button>
+              {/if}
+            </div>
           </div>
         </div>
-      </div>
-    {/if}
+      {/if}
+    </AskGuard>
   {/snippet}
 </AiChat>
 
