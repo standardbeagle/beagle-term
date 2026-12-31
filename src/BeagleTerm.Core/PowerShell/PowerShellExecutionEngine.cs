@@ -511,9 +511,6 @@ internal sealed class PowerShellExecutionEngine : IDisposable
     {
         var results = new List<ObjectData>();
 
-        // UnixMode, User and Group are script properties, read below, after the pipeline: they need a runspace on this thread.
-        var previous = Runspace.DefaultRunspace;
-        Runspace.DefaultRunspace = _runspace;
         try
         {
             using var ps = System.Management.Automation.PowerShell.Create();
@@ -525,6 +522,8 @@ internal sealed class PowerShellExecutionEngine : IDisposable
 
             var output = ps.Invoke();
 
+            // A file's Mode is a script property: it can be read only on a thread that has the runspace.
+            using var _ = new DefaultRunspaceScope(_runspace);
             foreach (var item in output)
             {
                 var objectData = TryConvertToObjectData(item);
@@ -537,10 +536,6 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         catch (Exception ex)
         {
             Console.Error.WriteLine($"Failed to get children for {directoryPath}: {ex.Message}");
-        }
-        finally
-        {
-            Runspace.DefaultRunspace = previous;
         }
 
         return results;
@@ -826,7 +821,9 @@ internal sealed class PowerShellExecutionEngine : IDisposable
 
         var (columns, columnValues) = deserialized is not null
             ? GetDeserializedColumns(kind, props)
-            : GetTableColumns(baseObject, kind);
+            : baseObject is PSCustomObject
+                ? GetScriptObjectColumns(props)
+                : GetTableColumns(baseObject, kind);
         if (deserialized is not null)
         {
             displayName = kind == ObjectKind.Process
@@ -882,6 +879,30 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         new ColumnDef { Name = "CPU", Label = "CPU(s)", Align = ColumnAlign.Right, Width = 10 },
         new ColumnDef { Name = "ProcessName", Label = "ProcessName" }
     ];
+
+    // What a script's own object shows as columns; the row's details list every property in full.
+    private const int MaxScriptObjectColumns = 16;
+    private const int MaxScriptObjectCellChars = 500;
+
+    /// <summary>
+    /// The columns of an object a script made (<c>[pscustomobject]@{ … }</c>, <c>Select-Object Name, Id</c>): its
+    /// properties, in the order they were given. Without columns a result has no grid, no styled view and no selection.
+    /// </summary>
+    private static (List<ColumnDef> columns, List<string> values) GetScriptObjectColumns(Dictionary<string, object?> props)
+    {
+        var count = Math.Min(props.Count, MaxScriptObjectColumns);
+        var columns = new List<ColumnDef>(count);
+        var values = new List<string>(count);
+        foreach (var (name, value) in props)
+        {
+            if (columns.Count == count) break;
+            var isNumber = value is int or long or double or float or decimal;
+            columns.Add(new ColumnDef { Name = name, Label = name, Align = isNumber ? ColumnAlign.Right : ColumnAlign.Left });
+            var text = FormatSummaryValue(value);
+            values.Add(text.Length > MaxScriptObjectCellChars ? text[..MaxScriptObjectCellChars] + "…" : text);
+        }
+        return (columns, values);
+    }
 
     private static string FormatSummaryValue(object? value) => value switch
     {

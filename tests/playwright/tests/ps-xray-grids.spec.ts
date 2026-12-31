@@ -44,8 +44,7 @@ test('a pipeline shows each stage with what it passed on', async ({ localPage: p
 });
 
 test('ticked rows become $sel and Pipe to… prefills the next command', async ({ localPage: page }) => {
-  // Processes: of PowerShell's own objects only they get this grid. Files get the file listing, and custom
-  // objects have no columns.
+  // Processes: of PowerShell's own objects only they get this grid. Files get the file listing.
   const block = await run(page, 'Get-Process | Sort-Object ProcessName -Unique | Select-Object -First 5');
   // A result opens in the Styled view; its header offers the grid.
   await block.getByRole('button', { name: 'Grid', exact: true }).click();
@@ -65,4 +64,20 @@ test('ticked rows become $sel and Pipe to… prefills the next command', async (
 
   const check = await run(page, '$sel.Name');
   await expect(check.locator('.content')).toContainText(name, { timeout: 15_000 });
+});
+
+test("a script's own objects get the grid, and $sel hands their ticked rows to the next command", async ({ localPage: page }) => {
+  const block = await run(page,
+    "[pscustomobject]@{ Service = 'payments'; Seconds = 41 }, [pscustomobject]@{ Service = 'search'; Seconds = 96 }");
+  await block.getByRole('button', { name: 'Grid', exact: true }).click();
+  const rows = block.locator('.object-grid [data-tree-row]');
+  await expect(rows).toHaveCount(2);
+  await block.locator('.grid-filter').fill('Service:search');
+  await expect(rows).toHaveCount(1);
+  await block.getByRole('checkbox', { name: 'Select row for $sel' }).check();
+  await expect(block.getByTestId('grid-selection')).toHaveText('1 in $sel', { timeout: 10_000 });
+
+  // A cmdlet that takes objects by property: as bash the line ran no command at all, and succeeded.
+  const check = await run(page, '$sel | Join-String -Property Service');
+  await expect(check.locator('.content')).toContainText('search', { timeout: 15_000 });
 });

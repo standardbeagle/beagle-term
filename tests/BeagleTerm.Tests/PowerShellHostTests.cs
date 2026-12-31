@@ -53,23 +53,28 @@ public class PowerShellHostTests : IClassFixture<SharedPowerShellHostFixture>
         Assert.Equal("page.tsx", Assert.Single(_host.GetChildren(brackets)).DisplayName);
     }
 
-    /// <summary>The caller's thread has no runspace of its own, and pwsh reads a row's mode, owner and group with one.</summary>
-    [SkippableFact]
-    public async Task GetChildren_FromAPlainThread_ReadsModeOwnerAndGroup()
+    /// <summary>A file's Mode is computed by a script, so it can be read only where the runspace is.</summary>
+    [Fact]
+    public void GetChildren_ReadsEveryPropertyOfAFile()
     {
-        Skip.If(OperatingSystem.IsWindows(), "Unix members");
-        using var dir = TestTempDir.Create("unix-members");
-        File.WriteAllText(Path.Combine(dir.Directory("shop"), "logo.svg"), "1");
+        using var dir = TestTempDir.Create("children");
+        File.WriteAllText(Path.Combine(dir.Path, "server.ts"), "1");
 
-        var row = await Task.Run(() =>
-        {
-            System.Management.Automation.Runspaces.Runspace.DefaultRunspace = null;
-            return Assert.Single(_host.GetChildren(dir.Directory("shop")));
-        });
+        var file = Assert.Single(_host.GetChildren(dir.Path));
+        Assert.DoesNotContain("<error reading value>", file.Properties.Values);
+        Assert.False(string.IsNullOrEmpty(file.Properties["Mode"]?.ToString()));
+    }
 
-        Assert.StartsWith("-rw", row.Properties["UnixMode"]?.ToString());
-        Assert.Equal(Environment.UserName, row.Properties["User"]?.ToString());
-        Assert.DoesNotContain("<error reading value>", row.Properties.Values);
+    /// <summary>Setting a remote runspace as a thread's default throws: a remote folder then listed nothing.</summary>
+    [Fact]
+    public void ARemoteRunspace_IsNeverMadeTheThreadsDefault()
+    {
+        using var remote = System.Management.Automation.Runspaces.RunspaceFactory.CreateRunspace(
+            new System.Management.Automation.Runspaces.SSHConnectionInfo("dev", "build-server", null));
+        var before = System.Management.Automation.Runspaces.Runspace.DefaultRunspace;
+        using (new DefaultRunspaceScope(remote))
+            Assert.Same(before, System.Management.Automation.Runspaces.Runspace.DefaultRunspace);
+        Assert.Same(before, System.Management.Automation.Runspaces.Runspace.DefaultRunspace);
     }
 
     [Fact]

@@ -117,9 +117,17 @@
                 :{entry.remotePort}
               {/if}
             </span>
-            <span class="port-svc">{portLabel(entry)}{entry.serviceName && entry.processName ? ` · ${entry.processName}` : ''}</span>
+            <span class="port-svc">{portLabel(entry)}{entry.serviceName && entry.processName ? ` · ${entry.processName}` : ''}{entry.policy === 'ask' ? '' : ` · ${entry.policy}`}</span>
           </div>
           <div class="port-actions">
+            {#if entry.policy !== 'ask'}
+              <!-- A saved answer keeps the prompt away, so the row is the only place to take it back. -->
+              <button
+                class="mini ghost"
+                data-testid="port-ask-again"
+                onclick={() => portForwardStore.setPolicy(entry.sessionManagerId, entry.remotePort, 'ask')}
+                title={`Forget "${entry.policy}" for this port; you are asked the next time it appears`}>Ask again</button>
+            {/if}
             {#if entry.active}
               {#if portForwardStore.isWeb(entry)}
                 <button class="mini" onclick={() => open(entry)} title="Open in browser">Open</button>

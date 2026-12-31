@@ -8,7 +8,8 @@
  * A command goes with its document: one the old page had, or that arrived between two pages, is never
  * answered. Each page says which commands it has (`got`). When a new page starts, `hello` is sent after
  * everything sent so far; once the page has `hello`, a command it does not have will not come, and that
- * call fails at once. It is not sent again: the old page may have done it. A page without the bridge
+ * call fails at once. It is not sent again: the old page may have done it. Only `wait_for`, which does
+ * nothing but look, is asked again of the new page, for the time it has left. A page without the bridge
  * script (a PDF, the proxy's error page) never starts, so there a lost command still waits its time.
  * Model: `panel-page-replaced`. Nothing here touches the DOM —
  * the panel supplies `post` (the iframe's `contentWindow.postMessage`) and feeds `handleMessage`
@@ -37,17 +38,42 @@ export const PAGE_REPLACED = 'The page was replaced before it answered. Look at 
 
 export const DEFAULT_BRIDGE_TIMEOUT_MS = 15_000;
 
+/** What the page takes for a `wait_for` without a time (bridge.js). */
+const DEFAULT_WAIT_MS = 10_000;
+
+interface Waiting {
+  cmd: string;
+  args: Record<string, unknown>;
+  sentAt: number;
+  resolve: (v: unknown) => void;
+  reject: (e: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+  /** The page that has it. */
+  doc?: string;
+}
+
 export function createBridgeClient(
   post: (message: Record<string, unknown>) => void,
   onEvent: (event: BridgeEvent) => void
 ): BridgeClient {
   let nextId = 1;
-  const pending = new Map<
-    number,
-    { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout>; doc?: string }
-  >();
+  const pending = new Map<number, Waiting>();
   /** The newest page and the `hello` sent to it, until it says it has it. */
   let started: { doc: string; hello: number } | null = null;
+
+  /** Posts a command under a new id. */
+  function send(entry: Waiting, args: Record<string, unknown>): void {
+    const id = nextId++;
+    entry.doc = undefined;
+    pending.set(id, entry);
+    try {
+      post({ __bt: 1, id, cmd: entry.cmd, args });
+    } catch (e) {
+      clearTimeout(entry.timer);
+      pending.delete(id);
+      entry.reject(e instanceof Error ? e : new Error(String(e)));
+    }
+  }
 
   /** The page `doc` has the command `id`. */
   function received(id: number, doc: string): void {
@@ -55,10 +81,15 @@ export function createBridgeClient(
     if (entry) entry.doc = doc;
     if (started?.hello !== id || started.doc !== doc) return;
     started = null;
-    for (const [sent, waiting] of pending) {
+    for (const [sent, waiting] of [...pending]) {
       if (sent > id || waiting.doc === doc) continue;
-      clearTimeout(waiting.timer);
       pending.delete(sent);
+      if (waiting.cmd === 'wait_for') {
+        const whole = typeof waiting.args.timeoutMs === 'number' ? waiting.args.timeoutMs : DEFAULT_WAIT_MS;
+        send(waiting, { ...waiting.args, timeoutMs: Math.max(1, whole - (Date.now() - waiting.sentAt)) });
+        continue;
+      }
+      clearTimeout(waiting.timer);
       waiting.reject(new Error(PAGE_REPLACED));
     }
   }
@@ -74,20 +105,19 @@ export function createBridgeClient(
 
   return {
     call(cmd, args, timeoutMs = DEFAULT_BRIDGE_TIMEOUT_MS) {
-      const id = nextId++;
       return new Promise<unknown>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          pending.delete(id);
-          reject(new Error(`The page did not answer "${cmd}" within ${Math.round(timeoutMs / 1000)}s`));
-        }, timeoutMs);
-        pending.set(id, { resolve, reject, timer });
-        try {
-          post({ __bt: 1, id, cmd, args: args ?? {} });
-        } catch (e) {
-          clearTimeout(timer);
-          pending.delete(id);
-          reject(e instanceof Error ? e : new Error(String(e)));
-        }
+        const entry: Waiting = {
+          cmd,
+          args: args ?? {},
+          sentAt: Date.now(),
+          resolve,
+          reject,
+          timer: setTimeout(() => {
+            for (const [id, waiting] of pending) if (waiting === entry) pending.delete(id);
+            reject(new Error(`The page did not answer "${cmd}" within ${Math.round(timeoutMs / 1000)}s`));
+          }, timeoutMs)
+        };
+        send(entry, entry.args);
       });
     },
 
