@@ -280,8 +280,10 @@ function promptText(params) {
 
 // The turn a test leads (--lead): { id, sessionId }.
 let ledTurn = null;
+/** The conversation of the last led turn: an agent may still write to it when no turn runs. */
+let ledSession = null;
 let ledTools = 0;
-const ledTool = (update) => notify('session/update', { sessionId: ledTurn.sessionId, update });
+const ledTool = (update) => notify('session/update', { sessionId: ledSession, update });
 const ledSay = (text) => ledTool({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
 const ledEnd = (result) => { reply(ledTurn.id, result); ledTurn = null; };
 let ledHoldsCancel = false;
@@ -313,7 +315,13 @@ const lead = process.argv.some((a) => a.startsWith('--lead=')) ? require('../../
     if (text) { ledSay(text); answerInHistory(ledTurn.sessionId, text); }
     ledEnd({ stopReason });
   },
-  /** The next cancel is only heard: the agent goes on until `finish`. */
+  // Any message of the turn, as the agent under test spells it: `update` is a session/update, `request` one whose answer is heard.
+  update: ({ update }) => ledTool(update),
+  request: ({ key, method, params }) => {
+    void request(method, { sessionId: ledTurn.sessionId, ...params }).then(({ result, error }) => lead('answer', { key, result, error }));
+  },
+  end: ({ result }) => ledEnd(result),
+  /** The next cancel is only heard: the agent goes on until `finish` or `end`. */
   holdCancel: () => { ledHoldsCancel = true; },
   exit: () => setTimeout(() => process.exit(0), 20),
   fail: ({ text }) => { send({ jsonrpc: '2.0', id: ledTurn.id, error: { code: -32603, message: text } }); ledTurn = null; },
@@ -420,7 +428,7 @@ function handle(msg) {
       const text = promptText(params);
       const trimmed = text.trim();
       if (process.argv.includes('--hold-turns')) break;
-      if (lead) { ledTurn = { id, sessionId, text }; appendHistory(sessionId, text, null); lead('prompt', { text }); break; }
+      if (lead) { ledTurn = { id, sessionId, text }; ledSession = sessionId; appendHistory(sessionId, text, null); lead('prompt', { text }); break; }
       if (trimmed === '/mcp' || trimmed === '/mcp-tools' || trimmed.startsWith('/mcp-notice')) {
         const say = (body) => {
           notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: body } } });
