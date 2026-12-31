@@ -15,6 +15,15 @@ export const chatKinds = /** @type {(keyof typeof kinds)[]} */ (Object.keys(kind
 /** Longer than the page drops presses for (HOLD_MS, question-hold.svelte.ts). */
 const HOLD_MS = 800;
 
+/** When a chat of a page was last told that it is attached. @type {WeakMap<import('@playwright/test').Page, number>} */
+const lastAttach = new WeakMap();
+/** From before the page is loaded: a socket that is open already is not handed out. @param {import('@playwright/test').Page} page */
+export function watchAttaches(page) {
+  page.on('websocket', (socket) => socket.on('framereceived', ({ payload }) => {
+    if (/^\{"type":"(acp|process):attached"/.test(String(payload))) lastAttach.set(page, performance.now());
+  }));
+}
+
 const front = '.desktop-content:not(.hidden) ';
 
 export class Chat {
@@ -78,6 +87,21 @@ export class Chat {
       if (await desk.getAttribute('aria-expanded') === 'false') await desk.press('ArrowRight');
       return desk.getAttribute('aria-expanded');
     }, (open) => open !== 'false');
+  }
+
+  /**
+   * Takes the page's link or its server away, and is over once the chats attached again to agents that still run. Before that
+   * the page shows what it had, and right after it reads the conversation again. One that never attaches is for the next
+   * look at the page to show, so it isn't an error here.
+   * @param {() => Promise<unknown>} lose @param {boolean} attaches whether an agent runs on, so that a chat attaches again
+   */
+  async linkLost(lose, attaches) {
+    const began = performance.now();
+    await lose();
+    if (!attaches) return;
+    await waitUntil('the chats to attach again', () => performance.now() - Math.max(began, lastAttach.get(this.page) ?? 0),
+      (quiet) => (lastAttach.get(this.page) ?? 0) > began && quiet > 150, 4_000)
+      .catch((e) => console.error(`[browser] ${e.message}`));
   }
 
   /** The page's link to the backend drops; the page makes a new one by itself. */

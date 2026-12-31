@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { startAgents } from './agents.mjs';
+import { watchAttaches } from './chats.mjs';
 import { stackEnv } from '../fixtures/stack-env.mjs';
 import { waitUntil } from './statewalk-io.mjs';
 
@@ -78,7 +79,9 @@ export async function startStack(work) {
   };
   /** @param {string} name @param {string} url @param {import('node:child_process').ChildProcess} child */
   const answers = async (name, url, child) => {
-    const ok = () => fetch(url).then((r) => r.ok, () => false);
+    // The backend writes its token once it listens. Asked in the moment before that, .NET's HttpListener ends the backend (it accepts
+    // a connection before it can hold one: HttpEndPointListener's constructor, .NET 10).
+    const ok = async () => (name !== 'backend' || existsSync(stack.devTokenFile)) && fetch(url).then((r) => r.ok, () => false);
     await waitUntil(`${name} to answer`, async () => child.exitCode !== null ? 'ended' : await ok(), (v) => v !== false, 120_000)
       .then((v) => { if (v === 'ended') throw new Error(`${name} ended with ${child.exitCode}`); })
       .catch((e) => { throw new Error(`${e.message}\n${tail(join(root, `${name}.log`))}\n${crashes(join(root, 'crash'))}`); });
@@ -106,6 +109,7 @@ export async function startStack(work) {
     const page = await context.newPage();
     const { installBackendSocketSeam } = await import('../fixtures/layout-signals.ts');
     await installBackendSocketSeam(page);
+    watchAttaches(page);
     if (process.env.BEAGLE_STATEWALK_FRAMES) logFrames(page);
     page.on('pageerror', (e) => console.error(`[page] ${e.message}`));
     page.setDefaultTimeout(10_000);
@@ -116,6 +120,7 @@ export async function startStack(work) {
       const { waitForLayoutPersisted } = await import('../fixtures/layout-signals.ts');
       await waitForLayoutPersisted(page);
       second = await context.newPage();
+      watchAttaches(second);
       second.setDefaultTimeout(10_000);
       await second.goto('/');
       return second;

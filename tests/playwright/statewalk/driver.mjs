@@ -34,6 +34,8 @@ let stack;
 let opening;
 /** @type {Scenario | undefined} */
 let scenario;
+/** What each instance showed when it was last looked at. @type {Map<string, string>} */
+const lastSeen = new Map();
 let kind = chatKinds[0];
 let count = 0;
 let began = 0;
@@ -76,6 +78,7 @@ try {
       const wanted = scenarios[fixture ?? ''];
       if (!wanted) throw new Error(`no scenario names the fixture '${fixture}'`);
       scenario = undefined;
+      lastSeen.clear();
       const app = await (opening ??= open());
       const { page, agents, elsewhere } = app;
       await clean(app);
@@ -91,7 +94,9 @@ try {
         throw e;
       });
       if (made === false) return 'refused';
-      for (const change of expect) {
+      // What the step leaves as it was may be drawn anew (a chat read again from its host): it gets the same time to stand there again.
+      const stays = [...lastSeen].filter(([each]) => !expect.some((change) => change.instance === each)).map(([each, state]) => ({ instance: each, to: state }));
+      for (const change of [...expect, ...stays]) {
         const { observe } = scenario;
         // Not shown in time is the product's answer, not the driver's fault: the observe that follows says what is there.
         await waitUntil(`${change.instance} to be ${change.to}`, () => observe(change.instance), (seen) => seen.state === change.to, SHOWN_WITHIN_MS)
@@ -106,7 +111,9 @@ try {
     },
     async observe(instance) {
       if (!scenario) throw new Error('no reset yet');
-      return scenario.observe(instance);
+      const seen = await scenario.observe(instance);
+      lastSeen.set(instance, seen.state);
+      return seen;
     },
   });
 } finally {
