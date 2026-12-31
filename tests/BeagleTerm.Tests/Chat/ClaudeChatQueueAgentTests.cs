@@ -282,6 +282,14 @@ public sealed class ClaudeChatQueueAgentTests : IDisposable
     }
 
     [Fact]
+    public void ATypedPrompt_IsNotRecordedHere_ItsWriteDoesThat()
+    {
+        _agent.OnClientInput(Chat, Line("""{"type":"user","message":{"role":"user","content":"typed"}}"""));
+        Assert.Equal(["typed"], _agent.RecentOf(Chat).Messages);
+        Assert.Empty(_pipe.Recorded);
+    }
+
+    [Fact]
     public async Task AFailedTurn_PausesTheQueue()
     {
         _pipe.Begin();

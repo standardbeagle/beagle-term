@@ -114,10 +114,18 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
 
     public ChatRecent RecentOf(string chatId) => _recent.TryGetValue(chatId, out var recent) ? recent : ChatRecent.None;
 
-    /// <summary>A message of the user's reached the CLI. A command of the CLI's own says nothing of the work.</summary>
     public void Sent(string chatId, string text)
     {
         _processes.RecordPrompt(chatId, text);
+        Said(chatId, text);
+    }
+
+    /// <summary>
+    /// A message of the user's goes to the CLI, from the queue or typed (whose write records it, <see cref="ManagedProcess.WriteTurnStart"/>).
+    /// A command of the CLI's own says nothing of the work.
+    /// </summary>
+    private void Said(string chatId, string text)
+    {
         if (!text.TrimStart().StartsWith('/')) _recent.AddOrUpdate(chatId, _ => ChatRecent.None.WithMessage(text), (_, r) => r.WithMessage(text));
     }
 
@@ -210,7 +218,7 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
                     Queue.Post(q => q.OnUserStopAsync(chatId));
                     break;
                 case ClaudeFactKind.Prompt:
-                    Sent(chatId, fact.Id!);
+                    Said(chatId, fact.Id!);
                     break;
                 case ClaudeFactKind.SettingAsked:
                     SettingsOf(chatId)?.Asked(fact.Id!, fact.Detail!);
