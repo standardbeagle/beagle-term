@@ -1,0 +1,142 @@
+// The sessions of Antigravity (`agy acp`, 1.6.6): the handshake, the sign-in, a session that is made, closed, loaded, resumed and forked,
+// and its mode (docs/design/agy-channel/spec.md, "Sessions").
+//
+// agy makes a session also before `initialize`, which the protocol does not allow, so the model does. session/load sends the whole
+// conversation before its answer; session/resume sends none of it, and a client that needs it on screen must have it. A closed session is
+// kept: a prompt to it is refused with -32002 until it is loaded or resumed.
+//
+// Safety: a load is answered once the whole conversation was sent (`loaded-is-whole`); without a sign-in no session is opened
+// (`opened-signed-in`).
+// The unprotected variants, for which statewalk check finds the fault: agy-session-early-answer (the load is answered during the replay, as
+// agy did before 1.5.15) and agy-session-nobody-signed-in (a session is made without a sign-in).
+//
+// Checked only: this is agy's side of the channel, a program that BeagleTerm does not contain. agy-channel-recordings.test.ts walks the
+// recordings of the real agy through it.
+model "agy-session" kind="concept"
+fixture "an-agy-that-just-started"
+
+actor "client" role="client"
+actor "agy" role="agent"
+
+machine "Channel" {
+    state "Started" initial=#true terminal=#true observe="agy runs, and initialize was not answered"
+    state "Ready" terminal=#true observe="initialize was answered"
+    instance "channel"
+
+    action "initialize" description="agy answers protocol version 1, whichever it was asked for" {
+        move from="Started" to="Ready"
+        move from="Ready" to="Ready"
+        roles "client"
+    }
+}
+
+machine "SignIn" {
+    state "In" initial=#true terminal=#true observe="somebody is signed in"
+    state "Out" terminal=#true observe="session/new, load, list and prompt answer -32000"
+    instance "account"
+
+    action "signedOut" environment=#true description="there is no sign-in, or it has lapsed" {
+        move from="In" to="Out"
+        roles "agent"
+        requires "original is NotMade and copy is NotMade" bound=#true
+    }
+    action "authenticate" description="authenticate opens a browser and answers when the sign-in is done" {
+        move from="Out" to="In"
+        roles "client"
+    }
+}
+
+machine "Session" {
+    state "NotMade" initial=#true terminal=#true observe="there is no such session: -32002"
+    state "Open" terminal=#true observe="it takes prompts"
+    state "Loading" observe="session/load has no answer, and the conversation is on its way"
+    state "Closed" terminal=#true observe="agy has it on disk; a prompt is refused with -32002"
+    instance "original"
+    instance "copy"
+
+    action "new" description="session/new" {
+        move from="NotMade" to="Open"
+        roles "client"
+        requires "self == original and account is In"
+        effect instance="history" from="None" to="Whole"
+    }
+    action "fork" description="session/fork: a second session that begins with the conversation of the first" {
+        move from="NotMade" to="Open"
+        roles "client"
+        requires "self == copy and original is Open"
+    }
+    action "close" description="session/close; a running turn is cancelled first" {
+        move from="Open" to="Closed"
+        roles "client"
+    }
+    action "load" description="session/load" {
+        move from="Closed" to="Loading"
+        roles "client"
+        requires "self == original and account is In"
+        effect instance="history" from="Whole" to="Partly"
+    }
+    action "loaded" environment=#true description="the answer to session/load" {
+        move from="Loading" to="Open"
+        roles "agent"
+        requires "history is Whole"
+    }
+    action "resume" description="session/resume: open again, and nothing of the conversation is sent" {
+        move from="Closed" to="Open"
+        roles "client"
+        requires "self == original and account is In"
+    }
+}
+
+machine "History" {
+    state "None" initial=#true terminal=#true observe="there is no conversation"
+    state "Partly" observe="a load is sending it"
+    state "Whole" terminal=#true observe="the client was sent all of it"
+    instance "history"
+
+    action "replays" environment=#true description="user_message_chunk, agent_message_chunk and tool_call of the past" {
+        move from="Partly" to="Partly"
+        roles "agent"
+    }
+    action "replaysTheLast" environment=#true description="the last of them" {
+        move from="Partly" to="Whole"
+        roles "agent"
+    }
+}
+
+machine "Mode" {
+    state "Default" initial=#true terminal=#true observe="agy asks before edits and commands"
+    state "AcceptEdits" terminal=#true observe="agy edits files of the project without asking"
+    state "Plan" terminal=#true observe="agy plans first"
+    instance "mode"
+
+    action "setDefault" description="session/set_mode or session/set_config_option, also while a turn runs" {
+        move from="Default" to="Default"
+        move from="AcceptEdits" to="Default"
+        move from="Plan" to="Default"
+        roles "client"
+        requires "original is Open"
+    }
+    action "setAcceptEdits" description="the same, to accept-edits" {
+        move from="Default" to="AcceptEdits"
+        move from="Plan" to="AcceptEdits"
+        roles "client"
+        requires "original is Open"
+    }
+    action "setPlan" description="the same, to plan" {
+        move from="Default" to="Plan"
+        move from="AcceptEdits" to="Plan"
+        roles "client"
+        requires "original is Open"
+    }
+}
+
+invariant "loaded-is-whole" "original is Open => history is Whole"
+invariant "opened-signed-in" "account is Out => not (original in (Open, Loading))"
+
+variant "early-answer" expect="loaded-is-whole" description="session/load is answered while the conversation is still being sent" {
+    remove "Session.loaded" "requires"
+}
+
+variant "nobody-signed-in" expect="opened-signed-in" description="session/new does not look at the sign-in" {
+    remove "Session.new" "requires"
+}

@@ -278,6 +278,12 @@ const lead = process.argv.some((a) => a.startsWith('--lead=')) ? require('../../
   say: ({ text }) => ledSay(text),
   finish: ({ text }) => { ledSay(text); reply(ledTurn.id, { stopReason: 'end_turn' }); },
   fail: ({ text }) => send({ jsonrpc: '2.0', id: ledTurn.id, error: { code: -32603, message: text } }),
+  // Any message of the turn, as the agent under test spells it: `update` is a session/update, `ask` a request whose answer is heard.
+  update: ({ update }) => notify('session/update', { sessionId: ledTurn.sessionId, update }),
+  ask: ({ key, method, params }) => {
+    void request(method, { sessionId: ledTurn.sessionId, ...params }).then(({ result, error }) => lead('answer', { key, result, error }));
+  },
+  end: ({ result }) => reply(ledTurn.id, result),
 }) : null;
 
 function handle(msg) {
@@ -297,6 +303,7 @@ function handle(msg) {
   if (id === undefined || id === null) {
     if (method === 'session/cancel' && dieOnCancel) process.exit(3);
     if (method === 'session/cancel' && slowTurn) slowTurn.cancel();
+    if (method === 'session/cancel' && lead) lead('cancel');
     return;
   }
 

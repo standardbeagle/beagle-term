@@ -1,0 +1,163 @@
+// One turn of Antigravity (`agy acp`, 1.6.6): a prompt, what agy streams while it works, a tool call, a second prompt that steers the
+// turn, a cancel, and the answer that ends it (docs/design/agy-channel/spec.md, "A turn").
+//
+// A prompt that comes while a turn runs starts no turn of its own. agy answers the first prompt with end_turn at once, and the turn goes
+// on under the second one: a client that takes the first answer for the end of the turn shows an agent at rest while it works. A cancel
+// ends the turn's open tool call first and answers the prompt after it. session/close cancels the turn too, and there the tool call
+// gets no last update. To a client that takes no forms agy asks no question: it goes on, and that tool call stays pending.
+//
+// Safety: while agy works the client knows it (`work-is-seen`); a turn that is over leaves no tool call open (`no-call-left-open`).
+// The unprotected variants, for which statewalk check finds the fault: agy-turn-steered-looks-over (the answer to a steered prompt is
+// taken for the end of the turn) and agy-turn-call-left (the turn ends beside a tool call that runs, as agy did before 1.5.15).
+//
+// Checked only: this is agy's side of the channel, a program that BeagleTerm does not contain. agy-channel-recordings.test.ts walks the
+// recordings of the real agy through it. What the panel makes of a turn is driven by agy-requests and chat-turn.
+model "agy-turn" kind="concept"
+fixture "an-agy-session-at-rest"
+
+actor "client" role="client"
+actor "agy" role="agent"
+
+machine "Prompt" {
+    state "Unsent" initial=#true terminal=#true observe="session/prompt was not sent"
+    state "Open" observe="session/prompt has no answer"
+    state "Steered" terminal=#true observe="answered with end_turn and no usage, while the turn goes on"
+    state "Ended" terminal=#true observe="answered with end_turn"
+    state "Cancelled" terminal=#true observe="answered with cancelled"
+    state "Failed" terminal=#true observe="answered with an error"
+    instance "first"
+    instance "second"
+
+    action "prompt" description="session/prompt, with no turn running" {
+        move from="Unsent" to="Open"
+        roles "client"
+        requires "agent is Idle" bound=#true
+        requires "self == first or not (first is Unsent)" bound=#true
+        effect instance="agent" from="Idle" to="Working"
+        effect instance="seen" from="AtRest" to="AtWork"
+    }
+    action "steer" description="session/prompt, while a turn runs" {
+        move from="Unsent" to="Open"
+        roles "client"
+        requires "self == second and first is Open and agent is Working" bound=#true
+        effect instance="first" from="Open" to="Steered"
+    }
+    action "ends" environment=#true description="agy is done: stopReason end_turn, with the turn's usage" {
+        move from="Open" to="Ended"
+        roles "agent"
+        requires "agent is Working and not (call in (Running, Asking))"
+        effect instance="agent" from="Working" to="Idle"
+        effect instance="seen" from="AtWork" to="AtRest"
+    }
+    action "cancelled" environment=#true description="agy has stopped: stopReason cancelled, with the turn's usage" {
+        move from="Open" to="Cancelled"
+        roles "agent"
+        requires "agent is Closing or (agent is Cancelling and not (call in (Running, Asking)))"
+        effect instance="agent" from="Cancelling" to="Idle"
+        effect instance="agent" from="Closing" to="Closed"
+        effect instance="seen" from="AtWork" to="AtRest"
+    }
+    action "fails" environment=#true description="the turn ends in an error: a limit, a lost sign-in, a model that did not answer" {
+        move from="Open" to="Failed"
+        roles "agent"
+        effect instance="agent" from="Working" to="Idle"
+        effect instance="agent" from="Cancelling" to="Idle"
+        effect instance="agent" from="Closing" to="Closed"
+        effect instance="call" from="Running" to="Failed"
+        effect instance="call" from="Asking" to="Failed"
+        effect instance="seen" from="AtWork" to="AtRest"
+    }
+}
+
+machine "Agent" {
+    state "Idle" initial=#true terminal=#true observe="no turn runs"
+    state "Working" observe="a turn runs"
+    state "Cancelling" observe="session/cancel came, and the prompt has no answer yet"
+    state "Closing" observe="session/close came during a turn, and the prompt has no answer yet"
+    state "Closed" terminal=#true observe="the session is closed: a prompt answers -32002"
+    instance "agent"
+
+    action "says" environment=#true description="agent_message_chunk or agent_thought_chunk" {
+        move from="Working" to="Working"
+        roles "agent"
+    }
+    action "cancel" description="session/cancel; with no turn it does nothing" {
+        move from="Working" to="Cancelling"
+        move from="Cancelling" to="Cancelling"
+        move from="Idle" to="Idle"
+        roles "client"
+    }
+    action "close" description="session/close" {
+        move from="Working" to="Closing"
+        move from="Cancelling" to="Closing"
+        move from="Idle" to="Closed"
+        roles "client"
+    }
+}
+
+machine "Call" {
+    state "None" initial=#true terminal=#true observe="no tool call yet"
+    state "Running" terminal=#true observe="tool_call or tool_call_update with in_progress"
+    state "Asking" terminal=#true observe="pending: a request about it is open, or comes next"
+    state "Completed" terminal=#true observe="tool_call_update with completed"
+    state "Failed" terminal=#true observe="tool_call_update with failed: it went wrong, was denied or was cancelled"
+    state "Dropped" terminal=#true observe="pending for good: agy had a question, and the client takes no forms"
+    instance "call"
+
+    action "starts" environment=#true description="tool_call; a later call takes the place of one that is over" {
+        move from="None" to="Running"
+        move from="Completed" to="Running"
+        move from="Failed" to="Running"
+        roles "agent"
+        requires "agent is Working" bound=#true
+    }
+    action "startsAsking" environment=#true description="tool_call that is pending from the first, as a subagent's are" {
+        move from="None" to="Asking"
+        move from="Completed" to="Asking"
+        move from="Failed" to="Asking"
+        roles "agent"
+        requires "agent is Working" bound=#true
+    }
+    action "waits" environment=#true description="tool_call_update back to pending, before agy asks" {
+        move from="Running" to="Asking"
+        roles "agent"
+        requires "agent is Working" bound=#true
+    }
+    action "drops" environment=#true description="nothing is sent: agy goes on without the answer it did not ask for" {
+        move from="Asking" to="Dropped"
+        roles "agent"
+        requires "agent is Working" bound=#true
+    }
+    action "goesOn" environment=#true description="tool_call_update to in_progress, once the request is answered or the turn cancelled" {
+        move from="Asking" to="Running"
+        roles "agent"
+    }
+    action "completes" environment=#true description="tool_call_update with completed" {
+        move from="Running" to="Completed"
+        roles "agent"
+    }
+    action "failsToRun" environment=#true description="tool_call_update with failed" {
+        move from="Running" to="Failed"
+        move from="Asking" to="Failed"
+        roles "agent"
+    }
+}
+
+machine "Seen" {
+    state "AtRest" initial=#true terminal=#true observe="the client takes agy to be at rest"
+    state "AtWork" observe="the client takes agy to be at work"
+    instance "seen"
+}
+
+invariant "work-is-seen" "agent in (Working, Cancelling, Closing) => seen is AtWork"
+invariant "no-call-left-open" "agent is Idle => not (call in (Running, Asking))"
+
+variant "steered-looks-over" expect="work-is-seen" description="the client takes the answer to the steered prompt for the end of the turn" {
+    add "Prompt.steer" {
+        effect instance="seen" from="AtWork" to="AtRest"
+    }
+}
+
+variant "call-left" expect="no-call-left-open" description="agy ends the turn while a tool call runs" {
+    remove "Prompt.ends" "requires"
+}

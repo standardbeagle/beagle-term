@@ -68,12 +68,15 @@ try {
       const wanted = scenarios[fixture ?? ''];
       if (!wanted) throw new Error(`no scenario names the fixture '${fixture}'`);
       scenario = undefined;
+      // An agent of one chat only: the model is not checked with the other, and nothing is started for it.
+      if (wanted.chats && !wanted.chats.includes(kind)) return false;
       const { page, agents } = await (opening ??= open());
       await clean({ page, agents });
       const chat = new Chat(page, kind);
       await chat.open();
-      scenario = wanted.start({ chat, agent: await agents.only() });
+      scenario = await wanted.start({ chat, agent: await agents.only() });
       count++;
+      return true;
     },
     async perform({ action, instance, expect = [] }) {
       const act = scenario?.actions[action];

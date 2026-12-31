@@ -1,0 +1,101 @@
+// What Antigravity (`agy acp`, 1.6.6) asks in the middle of a turn, as the user of an /acp chat meets it: approvals of its commands and a
+// question of its own (docs/design/agy-channel/spec.md, "Requests"). agy runs tools side by side, and its subagents ask through the same
+// channel, so a request comes while others are open. agy takes the answers in any order; the chat shows the oldest and keeps the
+// other behind it. Stop answers everything that is open and tells agy, which then ends the turn. A request that crossed that Stop
+// on its way is taken back by the end of the turn: agy has given it up, and gets no answer to it.
+//
+// The driver's `request1` is an approval and its `request2` a question.
+//
+// Safety: a request that agy waits on is never dropped from the chat (`none-lost`); there is one on screen while any waits
+// (`one-to-answer`); when the turn is over nothing is left open (`nothing-open-after-the-turn`).
+// The unprotected variants, for which statewalk check finds the fault: agy-requests-replaced (the second request takes the place of the
+// first, as the chat had it until pull request 1671) and agy-requests-left-open (the end of a turn leaves its requests on screen).
+//
+// Driven on the real /acp panel by tests/playwright/statewalk/scenarios/agy-requests.mjs, with a stand-in that says what agy says. The
+// recordings of the real agy are walks of it: agy-channel-recordings.test.ts.
+// The user's own moves are marked `environment` because a request that is not on screen has no button to try.
+model "agy-requests"
+fixture "an-agy-turn"
+
+actor "ann" role="user"
+actor "agy" role="agent"
+
+machine "Turn" {
+    state "Running" initial=#true observe="the chat works, and Stop is there"
+    state "Stopping" observe="Stop was pressed, and agy has not ended the turn"
+    state "Ended" terminal=#true observe="the chat takes the next message"
+    instance "turn"
+
+    action "stop" environment=#true description="the user presses Stop; agy gets an answer to all that is open, and session/cancel" {
+        move from="Running" to="Stopping"
+        roles "user"
+        effect instance="request1" from="Shown" to="TakenBack"
+        effect instance="request2" from="Shown" to="TakenBack"
+        effect instance="request1" from="Waits" to="TakenBack"
+        effect instance="request2" from="Waits" to="TakenBack"
+    }
+    action "ends" environment=#true description="agy answers the prompt with end_turn" {
+        move from="Running" to="Ended"
+        roles "agent"
+        requires "count(Ask, Shown, Waits) == 0" bound=#true
+    }
+    action "endsStopped" environment=#true description="agy answers the prompt with cancelled" {
+        move from="Stopping" to="Ended"
+        roles "agent"
+        effect instance="request1" from="Shown" to="TakenBack"
+        effect instance="request2" from="Shown" to="TakenBack"
+        effect instance="request1" from="Waits" to="TakenBack"
+        effect instance="request2" from="Waits" to="TakenBack"
+    }
+}
+
+machine "Ask" {
+    state "Unasked" initial=#true terminal=#true observe="agy has not asked it"
+    state "Shown" observe="it is on screen with its buttons"
+    state "Waits" observe="agy waits for it, and the other request is on screen"
+    state "Agreed" terminal=#true observe="agy got `allow`, or the choice"
+    state "Refused" terminal=#true observe="agy got `deny`, or `decline`"
+    state "TakenBack" terminal=#true observe="it is not on screen, and agy waits for it no more: it got an answer that is neither, or ended the turn"
+    state "Lost" observe="agy waits for it, and nothing on screen says so"
+    instance "request1"
+    instance "request2"
+
+    action "asks" environment=#true description="agy asks, and nothing else is open" {
+        move from="Unasked" to="Shown"
+        roles "agent"
+        requires "not (turn is Ended) and count(Ask, Shown, Waits) == 0" bound=#true
+    }
+    action "asksBehind" environment=#true description="agy asks while the other request is open" {
+        move from="Unasked" to="Waits"
+        roles "agent"
+        requires "not (turn is Ended) and count(Ask, Shown, Waits) == 1" bound=#true
+    }
+    action "agree" environment=#true description="the user presses Allow, or picks a choice and presses Answer" {
+        move from="Shown" to="Agreed"
+        roles "user"
+        effect instance="request1" from="Waits" to="Shown"
+        effect instance="request2" from="Waits" to="Shown"
+    }
+    action "refuse" environment=#true description="the user presses Deny, or Decline" {
+        move from="Shown" to="Refused"
+        roles "user"
+        effect instance="request1" from="Waits" to="Shown"
+        effect instance="request2" from="Waits" to="Shown"
+    }
+}
+
+invariant "none-lost" "count(Ask, Lost) == 0"
+invariant "one-to-answer" "count(Ask, Waits) > 0 => count(Ask, Shown) == 1"
+invariant "nothing-open-after-the-turn" "turn is Ended => count(Ask, Shown, Waits) == 0"
+
+variant "replaced" expect="none-lost" description="the chat has one place for a request, and a second one takes it" {
+    change "Ask.asksBehind" "move" from="Unasked" to="Shown"
+    add "Ask.asksBehind" {
+        effect instance="request1" from="Shown" to="Lost"
+        effect instance="request2" from="Shown" to="Lost"
+    }
+}
+
+variant "left-open" expect="nothing-open-after-the-turn" description="the end of a stopped turn leaves the request that crossed the Stop on screen" {
+    remove "Turn.endsStopped" "effect" instance="request2" from="Shown"
+}

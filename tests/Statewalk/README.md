@@ -100,7 +100,8 @@ A recording of a real program is held to a model by an ordinary frontend test: i
 
 `tests/playwright/statewalk/driver.mjs` drives the real `/claude` and `/acp` panels in Chromium, over a backend, a session server and a Vite
 of its own (`stack.mjs`, with the environment the Playwright specs' stack has), in the tier `models-browser`. Every model there runs twice, with `--adapter claude` and
-`--adapter acp`: what the chats share is one model, and a move only one of them has says so with `surface="claude"`. The scenarios are in
+`--adapter acp`: what the chats share is one model, and a move only one of them has says so with `surface="claude"`. A model
+of one coding tool belongs to one chat: its scenario file says `export const chats = ['acp']`, and the other run answers `unsupported`, so its scenarios count as not checked there. The scenarios are in
 `tests/playwright/statewalk/scenarios/`, one file per fixture, found by its `export const fixture`. They act only by keyboard and mouse and
 read only what is on the page; what a chat's panel offers and shows is in `chats.mjs`. The agent is the specs' stand-in, led by the
 scenario over a socket (`agents.mjs`): it makes a move when the model does, and says what it was told, so an answer is held to what
