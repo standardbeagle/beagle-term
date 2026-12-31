@@ -19,9 +19,9 @@ export const seedShop = () => stackSh('cp -r /opt/beagleterm/scripts/demo-video/
 /** Run a shell command on a host as its user, beside the take. */
 export const onHost = (host, cmd) => docker('exec', '-u', 'demo', container(host), 'sh', '-c', cmd);
 
-/** The button that names the machine the next command runs on, once that machine is `label` and ready. */
+/** The button that names the machine the next command runs on, once that is `label` and ready. By its full name: a long one is shown shortened. */
 export const targetIs = (page, label, timeout = 240_000) =>
-  page.locator(`${ACTIVE}[data-testid="console-target"][data-status="ready"]`).filter({hasText: label}).waitFor({timeout});
+  page.locator(`${ACTIVE}[data-testid="console-target"][data-status="ready"][aria-label*="${label}, "]`).waitFor({timeout});
 
 export const installCard = (page) => page.getByTestId('first-install-card').filter({visible: true}).first();
 

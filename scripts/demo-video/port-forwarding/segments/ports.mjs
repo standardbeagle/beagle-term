@@ -20,6 +20,7 @@ export default async (d) => {
   await runCommand(page, 'Clear-Host', {delay: 0, jitter: 0, wait: false});
   await waitReady(page);
 
+  await page.locator(sel.textarea).click();
   const bar = await page.locator(sel.textarea).boundingBox();
   d.mark('go');
   const n1 = say(d, 'n1', {wait: false});

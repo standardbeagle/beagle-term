@@ -33,7 +33,7 @@ export default async (d) => {
     await say(d, 'n1');
     const n2 = say(d, 'n2', {wait: false});
     await runCommand(page, 'ls');
-    const listing = page.locator(sel.block).last().getByTestId('file-listing');
+    const listing = page.locator(sel.block).getByTestId('file-listing').first();
     await listing.waitFor({timeout: 20_000});
     d.mark('listing');
     await n2;

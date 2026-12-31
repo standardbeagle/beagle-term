@@ -17,6 +17,11 @@ export default async (d, {labels}) => {
   const build = await openTile(setup, 'npm', ['run', 'build'], PROJECT);
   await openTile(setup, 'claude', ['--role', 'api', 'Add retry with backoff to the payments client'], PROJECT,
     {beside: build, split: {dir: 'h', share: 0.5}});
+  // Halves, as a drag on the border makes them; else the pane that waits for an answer takes most of the room.
+  await setup.evaluate(async () => {
+    const {desktopStore} = await import('/src/lib/stores/desktop.svelte.ts');
+    desktopStore.setSplitRatio(desktopStore.activeDesktopId, 0.5);
+  });
   const assistant = await findTerminal(['claude', 'api']);
   const screenOf = async () => bctl('term', 'read', assistant.processId);
   await setup.close();
@@ -28,7 +33,7 @@ export default async (d, {labels}) => {
   const cards = phone.getByTestId('mobile-terminal-card');
   await phone.getByTestId('mobile-tab-terminals').dispatchEvent('click');
   await cards.filter({hasText: /build/}).first().waitFor({timeout: 30_000});
-  await desk.locator('.xterm').first().waitFor({timeout: 60_000});
+  await desk.locator('.xterm').filter({visible: true}).first().waitFor({timeout: 60_000});
 
   d.mark('go');
   await say(d, 'n1');

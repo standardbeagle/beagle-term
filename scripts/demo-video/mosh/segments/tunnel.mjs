@@ -21,7 +21,8 @@ export default async (d, {labels}) => {
   await page.getByTestId('host-box').press('Enter');
   await waitScreen(page, /demo@build-server:~\$/, 60_000);
   const terminal = page.locator(sel.activePty).last();
-  await terminal.click();
+  const top = {position: {x: 60, y: 8}};   // it is one line high until something is printed
+  await terminal.click(top);
   await page.keyboard.type('cd shop && clear\n');
   await waitScreen(page, /~\/shop\$/);
   const box = await terminal.boundingBox();
@@ -53,7 +54,7 @@ export default async (d, {labels}) => {
   await n4;
 
   const n5 = say(d, 'n5', {wait: false});
-  await terminal.click();
+  await terminal.click(top);
   await typeSlow(page, 'du -sh dist');
   await page.keyboard.press('Enter');
   d.mark('typed');
