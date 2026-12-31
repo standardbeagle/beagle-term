@@ -1,0 +1,131 @@
+// One turn of an opencode chat (`/acp opencode`): what opencode 1.19.6 streams after `session/prompt`, how the turn ends, and
+// Stop. Its updates come first, then its count of the context, then the answer that ends the turn: `end_turn`, `cancelled`, or
+// an error (a provider that refuses; sign-in needed). After `session/cancel` the answer is `cancelled`, as a rule. It is not
+// always: stopped while a subagent waited for permission, the program answered in most recordings and once did not. So a turn
+// that is stopped is let go here after a while, and whatever opencode still sends for it is dropped.
+//
+// Safety: a turn the chat let go of does not come back to life (`let-go-stays`), and an answer that was cut off does not look
+// finished (`cut-off-is-marked`). Each has a variant without it:
+//   variant `unprotected`  late output of a turn that was let go is taken for a running one
+//   variant `unmarked`     a stopped answer looks like a finished one
+//
+// Driven against the window's own code (acp-stream, acp-prompts, acp-session-link, chat-stop) by the window driver, which
+// plays the session server. The real program's turns are recorded in tests/fixtures/opencode-channel; every message of the
+// channel is in docs/design/opencode-channel.
+//
+// Not modelled: the approvals a turn waits for (opencode-requests) and the end of the program (opencode-channel-end). The endings
+// the window does not tell from a finished turn: `refusal` and `max_tokens`. The state of a tool call, which the session server
+// keeps in the turn's fold. The next prompt, which the session server's queue holds until this turn is over.
+model "opencode-turn"
+fixture "an-opencode-chat-with-a-prompt-sent"
+
+actor "daemon" role="daemon"
+
+machine "Turn" {
+    state "Running" initial=#true terminal=#true observe="the chat is working"
+    state "Stopping" terminal=#true observe="the user pressed Stop, and opencode has not answered"
+    state "LetGo" terminal=#true observe="the chat said that the agent did not confirm the stop"
+    state "BackToLife" terminal=#true observe="the chat said so, and is working again"
+    state "Ended" terminal=#true observe="opencode ended the turn"
+    state "Failed" terminal=#true observe="opencode answered with an error, and the chat shows it"
+    state "SignedOut" terminal=#true observe="opencode needs a sign-in, and the chat says how"
+    instance "turn"
+
+    action "ends" environment=#true description="opencode answers end_turn" {
+        move from="Running" to="Ended"
+        move from="Stopping" to="Ended"
+        roles "daemon"
+        effect instance="answer" from="Part" to="Whole"
+        effect instance="call" from="Running" to="Over"
+    }
+    action "stop" environment=#true description="the user presses Stop" {
+        move from="Running" to="Stopping"
+        roles "daemon"
+    }
+    action "endsStopped" environment=#true description="opencode answers cancelled" {
+        move from="Stopping" to="Ended"
+        roles "daemon"
+        effect instance="answer" from="Part" to="CutOff"
+        effect instance="call" from="Running" to="Over"
+    }
+    action "staysSilent" environment=#true description="opencode does not answer the stop in time" {
+        move from="Stopping" to="LetGo"
+        roles "daemon"
+        effect instance="answer" from="Part" to="CutOff"
+        effect instance="call" from="Running" to="Over"
+    }
+    action "endsLate" environment=#true description="opencode ends the turn after all" {
+        move from="LetGo" to="Ended"
+        roles "daemon"
+    }
+    action "writesLate" environment=#true description="opencode goes on with the turn that was let go" {
+        move from="LetGo" to="LetGo"
+        roles "daemon"
+    }
+    action "fails" environment=#true description="opencode answers with an error" {
+        move from="Running" to="Failed"
+        roles "daemon"
+        effect instance="answer" from="Part" to="Whole"
+        effect instance="call" from="Running" to="Over"
+    }
+    action "needsSignIn" environment=#true description="opencode answers that a sign-in is needed" {
+        move from="Running" to="SignedOut"
+        roles "daemon"
+        requires "answer is Nothing and call is None" bound=#true
+    }
+}
+
+machine "Answer" {
+    state "Nothing" initial=#true terminal=#true observe="no text has come"
+    state "Part" terminal=#true observe="text is coming in"
+    state "Whole" terminal=#true observe="the text is there, and nothing more comes"
+    state "CutOff" terminal=#true observe="the text is marked as interrupted"
+    instance "answer"
+
+    action "writes" environment=#true description="an agent_message_chunk" {
+        move from="Nothing" to="Part"
+        roles "daemon"
+        requires "turn in (Running, Stopping)" bound=#true
+    }
+}
+
+machine "Call" {
+    state "None" initial=#true terminal=#true observe="no tool was used"
+    state "Running" terminal=#true observe="the chat names the tool that runs"
+    state "Over" terminal=#true observe="no tool runs any more"
+    instance "call"
+
+    action "uses" environment=#true description="a tool_call" {
+        move from="None" to="Running"
+        roles "daemon"
+        requires "turn is Running" bound=#true
+    }
+    action "returns" environment=#true description="a tool_call_update that says completed or failed" {
+        move from="Running" to="Over"
+        roles "daemon"
+        requires "turn in (Running, Stopping)" bound=#true
+    }
+}
+
+machine "Context" {
+    state "Unknown" initial=#true terminal=#true observe="no count of the context"
+    state "Counted" terminal=#true observe="the chat shows how full the context is"
+    instance "context"
+
+    action "counts" environment=#true description="the usage_update before the end of every turn" {
+        move from="Unknown" to="Counted"
+        roles "daemon"
+        requires "turn in (Running, Stopping, LetGo)" bound=#true
+    }
+}
+
+invariant "let-go-stays" "count(Turn, BackToLife) == 0"
+invariant "cut-off-is-marked" "not (turn is LetGo and answer in (Part, Whole))"
+
+variant "unprotected" expect="let-go-stays" description="late output of a turn that was let go is taken for a running one" {
+    change "Turn.writesLate" "move" from="LetGo" to="BackToLife"
+}
+
+variant "unmarked" expect="cut-off-is-marked" description="a stopped answer looks like a finished one" {
+    change "Turn.staysSilent" "effect" instance="answer" from="Part" to="Whole"
+}

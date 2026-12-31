@@ -1,0 +1,146 @@
+// What opencode 1.19.6 asks in a turn of a chat (`/acp opencode`) whose agent wants to run two tools side by side. It asks for
+// one approval at a time in a conversation: the second waits inside the program until the first is answered. Two requests are
+// open at once all the same: the user may change a setting while an approval is open, and the file an approved edit hands over
+// (`fs/write_text_file`) is open while the next approval is asked for.
+//
+// Stop does not empty the queue inside the program. Its second approval comes after the cancel and before the turn's end, and the
+// chat puts it behind the first, which stays on screen until the turn is over though Stop has answered it.
+//
+// Safety: a turn the chat let go of asks the user nothing (`nothing-from-a-stopped-turn`), and one approval is on screen at a time
+// (`one-at-a-time`). Each has a variant without it:
+//   variant `unprotected`  a late approval of a turn that was let go is shown
+//   variant `side-by-side` the program asks for both at once
+//
+// A fault the model shows and does not forbid: an approval that comes during a stop goes off the screen when the turn ends, and
+// nobody answers it (`Unanswered`). opencode then holds back every later approval of the conversation, and the next turn that
+// needs one waits for ever (recorded: asked-after-a-stop). docs/design/opencode-channel/coverage.md names the task.
+//
+// Driven against the window's own code (acp-prompts, acp-stream, chat-stop) by the window driver, which plays the session
+// server. `write` is between opencode and the session server, so the driver only keeps it.
+//
+// Not modelled: a subagent's approval. opencode sends none and asks nobody, so the turn waits until it is stopped (recorded:
+// a-helper-that-asks). The levels at which BeagleTerm answers by itself. "Always allow", which reads like an approval here.
+model "opencode-requests"
+fixture "an-opencode-turn-with-two-tools-to-run"
+
+actor "daemon" role="daemon"
+
+machine "Turn" {
+    state "Running" initial=#true terminal=#true observe="the chat is working"
+    state "Stopping" terminal=#true observe="the user pressed Stop, and opencode has not answered"
+    state "LetGo" terminal=#true observe="the chat said that the agent did not confirm the stop"
+    state "Over" terminal=#true observe="opencode ended the turn"
+    instance "turn"
+
+    action "stop" environment=#true description="the user presses Stop; the host refuses what is open" {
+        move from="Running" to="Stopping"
+        roles "daemon"
+        effect instance="first" from="Shown" to="Released"
+        effect instance="second" from="Shown" to="Released"
+    }
+    action "staysSilent" environment=#true description="opencode does not answer the stop in time" {
+        move from="Stopping" to="LetGo"
+        roles "daemon"
+        effect instance="second" from="Shown" to="Unanswered"
+        effect instance="second" from="Behind" to="Unanswered"
+    }
+    action "ends" environment=#true description="opencode ends the turn, with nothing open" {
+        move from="Running" to="Over"
+        roles "daemon"
+        requires "not (first is Shown) and not (second is Shown) and not (write is Open)" bound=#true
+    }
+    action "endsStopped" environment=#true description="opencode answers cancelled" {
+        move from="Stopping" to="Over"
+        move from="LetGo" to="Over"
+        roles "daemon"
+        effect instance="second" from="Shown" to="Unanswered"
+        effect instance="second" from="Behind" to="Unanswered"
+    }
+}
+
+machine "Approval" {
+    state "Waiting" initial=#true terminal=#true observe="opencode has not asked, and may never"
+    state "Shown" terminal=#true observe="the chat asks the user"
+    state "Behind" terminal=#true observe="it waits behind the one on screen, which Stop has answered"
+    state "Allowed" terminal=#true observe="the user allowed it"
+    state "Refused" terminal=#true observe="the user refused it"
+    state "Released" terminal=#true observe="Stop answered it"
+    state "Declined" terminal=#true observe="the chat answered it cancelled, without asking"
+    state "Unanswered" terminal=#true observe="it is off the screen, and nobody answered"
+    instance "first"
+    instance "second"
+
+    action "asks" environment=#true description="session/request_permission" {
+        move from="Waiting" to="Shown"
+        roles "daemon"
+        requires "turn is Running and (self == first or first in (Allowed, Refused))" bound=#true
+    }
+    action "asksStopped" environment=#true description="the program's queue goes on after the cancel" {
+        move from="Waiting" to="Shown"
+        roles "daemon"
+        requires "turn is Stopping and self == second and first in (Allowed, Refused)" bound=#true
+    }
+    action "asksBehind" environment=#true description="the same, with the first still on screen" {
+        move from="Waiting" to="Behind"
+        roles "daemon"
+        requires "turn is Stopping and self == second and first is Released" bound=#true
+    }
+    action "asksLate" environment=#true description="the same, for a turn that was let go" {
+        move from="Waiting" to="Declined"
+        roles "daemon"
+        requires "turn is LetGo and self == second and not (first is Waiting)" bound=#true
+    }
+    action "allow" environment=#true description="the user allows it once" {
+        move from="Shown" to="Allowed"
+        roles "daemon"
+    }
+    action "refuse" environment=#true description="the user refuses it" {
+        move from="Shown" to="Refused"
+        roles "daemon"
+    }
+}
+
+machine "Setting" {
+    state "Unchanged" initial=#true terminal=#true observe="the user changed nothing"
+    state "Open" terminal=#true observe="session/set_config_option is open"
+    state "Applied" terminal=#true observe="opencode answered, and the picker shows it"
+    instance "setting"
+
+    action "pick" environment=#true description="the user changes the mode" {
+        move from="Unchanged" to="Open"
+        roles "daemon"
+        requires "turn is Running" bound=#true
+    }
+    action "applies" environment=#true description="opencode answers with all settings" {
+        move from="Open" to="Applied"
+        roles "daemon"
+    }
+}
+
+machine "Write" {
+    state "None" initial=#true terminal=#true observe="no file was handed over"
+    state "Open" terminal=#true observe="fs/write_text_file is open"
+    state "Done" terminal=#true observe="the host wrote it and answered"
+    instance "write"
+
+    action "handsOver" environment=#true description="fs/write_text_file, for the edit that was allowed" {
+        move from="None" to="Open"
+        roles "daemon"
+        requires "turn is Running and first is Allowed and second is Waiting" bound=#true
+    }
+    action "written" environment=#true description="the host answers" {
+        move from="Open" to="Done"
+        roles "daemon"
+    }
+}
+
+invariant "nothing-from-a-stopped-turn" "not (turn is LetGo and (first is Shown or second in (Shown, Behind)))"
+invariant "one-at-a-time" "not (first is Shown and second is Shown)"
+
+variant "unprotected" expect="nothing-from-a-stopped-turn" description="a late approval of a turn that was let go is shown" {
+    change "Approval.asksLate" "move" from="Waiting" to="Shown"
+}
+
+variant "side-by-side" expect="one-at-a-time" description="opencode does not wait for the first answer" {
+    change "Approval.asks" "requires" from="turn is Running and (self == first or first in (Allowed, Refused))" to="turn is Running"
+}
