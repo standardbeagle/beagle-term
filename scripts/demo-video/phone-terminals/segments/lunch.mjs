@@ -17,7 +17,7 @@ export default async (d) => {
   await openTile(setup, 'claude', ['--role', 'api', 'Add retry with backoff to the payments client'], PROJECT,
     {beside: build, split: {dir: 'h', share: 0.5}});
   const assistant = await findTerminal(['claude', 'api']);
-  const screenOf = async () => bctl('screen', assistant.id);
+  const screenOf = async () => bctl('term', 'read', assistant.processId);
   await setup.close();
 
   const phone = await openPhone(page, `${d.env.UPSTREAM_URL}m/`, {desk: d.env.UPSTREAM_URL});
