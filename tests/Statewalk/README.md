@@ -126,8 +126,8 @@ Common to all:
 
 - Isolation: every reset is a fresh handler, table, clock and temp directory; the process sets
   `BEAGLETERM_INSTANCE=statewalk`, its own `BEAGLE_SERVER_LOG`, and a `BEAGLE_PATHS_FILE` that does not
-  exist. It opens no socket (the drivers in `Driver/Upgrade/` that hand over between real session servers open their own, `mosh-terminal` one for UDP on 127.0.0.1), so it cannot reach a running daemon, the user's desktops or any machine. A terminal
-  is a `FeedPty` (there: a real `cat`): no program, no OS process; what its program prints is fed, what the daemon types is kept.
+  exist. It opens no socket (the drivers in `Driver/Upgrade/` that hand over between real session servers open their own, `mosh-terminal` one for UDP on 127.0.0.1, `one-chat-in-the-host` the servers' and a PTY host's), so it cannot reach a running daemon, the user's desktops or any machine. A terminal
+  is a `FeedPty` (there: a real `cat`, and for `one-chat-in-the-host` a bash program in a real PTY host process): no program, no OS process; what its program prints is fed, what the daemon types is kept.
 - Identity: each terminal is a process id with a token minted by `ProcessTokens`, exactly as the daemon
   mints one per terminal; the window is a connection that declares `window: true`.
 - Environment actions are the one place a driver reaches past the RPC surface, and each driver's summary

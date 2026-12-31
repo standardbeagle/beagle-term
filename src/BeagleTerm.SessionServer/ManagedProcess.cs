@@ -3830,6 +3830,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
         try
         {
+#if STATEWALK_SEAMS
+            await Task.Yield(); // a park holds a thread of the loop's own, not the one that starts it and has yet to keep _readTask
+#endif
             if (_unreadBefore is { Count: > 0 } secrets)
             {
                 wanted = await WaitForSecretsAsync(secrets, cancellationToken).ConfigureAwait(false);
@@ -3837,6 +3840,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             }
             while (wanted && !cancellationToken.IsCancellationRequested)
             {
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("process.output.read");
+                if (IsFrozen) break; // stopped while it was held there: a read that has not begun takes nothing
+#endif
                 int bytesRead;
                 try
                 {
