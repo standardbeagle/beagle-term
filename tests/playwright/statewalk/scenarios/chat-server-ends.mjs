@@ -1,4 +1,5 @@
 // tests/Statewalk/models/browser/chat-server-ends.kdl: one chat in which a message was answered.
+import { spoken, STILL } from '../chats.mjs';
 import { waitUntil } from '../statewalk-io.mjs';
 
 export const fixture = 'a-chat-with-a-conversation';
@@ -9,11 +10,20 @@ export async function start({ chat, agents }) {
   /** What was said, in order, and whether it was answered. @type {{ text: string, answered: boolean }[]} */
   const said = [];
   let count = 0;
+  /** How often the agent said that it is still at the last message. */
+  let still = 0;
+  const works = () => !agent.ended && said.length > 0 && !said[said.length - 1].answered;
+  const speaksIfAtWork = async () => {
+    if (!works()) return;
+    await agent.do('say', { text: STILL });
+    still++;
+  };
   const say = async () => {
     const heard = agent.prompts.length;
     said.push({ text: `m${++count}`, answered: false });
     await chat.say(said[said.length - 1].text);
     await agent.hears('prompt', heard + 1);
+    still = 0;
   };
   const answer = async () => {
     const last = said[said.length - 1];
@@ -33,6 +43,7 @@ export async function start({ chat, agents }) {
     await chat.layoutKept();
     await chat.page.goto('/');
     await chat.restored();
+    await speaksIfAtWork();
   };
   const serverEnds = async () => {
     await nothingToResume();
@@ -46,6 +57,7 @@ export async function start({ chat, agents }) {
   const serverCrashes = async () => {
     if (!agent.ended) await waitUntil('the CLI to have run through two notes', () => performance.now() - agent.began, (ms) => ms > 2_500);
     await chat.linkLost(serverEnds, !agent.ended);
+    await speaksIfAtWork();
   };
   return {
     actions: {
@@ -75,9 +87,10 @@ export async function start({ chat, agents }) {
       if (!shown) return { state: `NoPanel(${await chat.rows.evaluateAll((all) => all.map((row) => row.getAttribute('data-status')))})` };
       const fields = { agents: agents.running().length };
       // The stand-in of /claude says which conversation it goes on with.
-      const words = shown.entries.filter((e) => (e.by === 'user' || e.by === 'assistant') && !e.text.startsWith('Resumed session: ')).map((e) => e.text);
+      const { words, still: heard } = spoken(shown.entries.filter((e) => !e.text.startsWith('Resumed session: ')));
       const right = said.flatMap((m) => m.answered ? [m.text, `The answer to ${m.text}`] : [m.text]);
       if (words.join() !== right.join()) return { state: `Mixed(${words})`, fields };
+      if (works() && heard !== still) return { state: `Heard(${heard} of ${still})`, fields };
       if (shown.offers) {
         const state = { 'Resume': 'CutOff', 'Start over': 'Over' }[shown.offers] ?? `Offers(${shown.offers})`;
         return { state: shown.takesMessages ? `${state}AndTakesMessages` : state, fields };

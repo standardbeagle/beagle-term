@@ -24,6 +24,20 @@ export function watchAttaches(page) {
   }));
 }
 
+/**
+ * What an agent in a turn says after the page lost and found its chat. A chat that hears nothing any more looks like one whose
+ * agent works on, so only this shows it, and in the same step.
+ */
+export const STILL = 'Still at it.';
+/**
+ * What was said in a conversation, in order and without the cursor of an answer that still comes, and how often its agent said STILL.
+ * @param {{ by: string, text: string }[]} entries
+ */
+export function spoken(entries) {
+  const texts = entries.filter((e) => e.by === 'user' || e.by === 'assistant').map((e) => e.text);
+  return { words: texts.map((t) => t.replaceAll(STILL, '').replace(/▊$/, '').trim()).filter((t) => t !== ''), still: texts.join().split(STILL).length - 1 };
+}
+
 const front = '.desktop-content:not(.hidden) ';
 
 export class Chat {

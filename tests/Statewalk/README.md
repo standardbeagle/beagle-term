@@ -109,8 +109,9 @@ an agent can make stand beside each other in `mock-claude.js` and `mock-acp.js`:
 fail, exit; `/claude`'s can take a question back. A Stop ends the turn; `/acp`'s goes on if the scenario said `holdCancel` before. After each step the page has five seconds to show the new state, and
 to show again what the step left as it was. With `BEAGLE_STATEWALK_FRAMES=1` the driver prints what the page and the backend say to each other.
 
-The tier takes each step once, by the shortest way to it. What only shows when two steps follow each other is for `models-browser-pairs`; run it
-for the model you change.
+The tier takes each step once, by the shortest way to it, so a step proves itself: after a reload, a lost link or a crashed server the agent
+in a turn says something, and the page must show it. What still takes two steps to show is for `models-browser-pairs`; run it for the model
+you change.
 
 One page and one session server serve all scenarios of a model. Before each one the driver ends the last chat and proves that no
 panel and no agent is left. It prints its scenarios per second at the end.
