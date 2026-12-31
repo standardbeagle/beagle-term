@@ -13,7 +13,8 @@
 #
 # Booking: Chromium + its encoder + ffmpeg + the stack. The stack runs in a docker container,
 # outside the run's cgroup, so it is capped by docker instead (BEAGLE_DEMO_STACK_CPUS, default 3; BEAGLE_DEMO_STACK_MEM, 4g)
-# and counted in --cores here.
+# and counted here. Measured on 31 Dec 2026: the run itself 0.9 to 1.8 cores and 2.2 GB, its containers 0.7 to 0.9 cores
+# (short peaks of 3) and 1.6 GB. FLEET_CORES and FLEET_MEM book another size.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 name="${FLEET_NAME:-bt-demo-videos}"
@@ -31,7 +32,7 @@ speak() {
 ssh_opts=(-o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o LogLevel=ERROR)
 # The runner as ssh knows it, from fleet-run's own last line: what a machine calls itself need not resolve here.
 ran_on() { grep -aoE '^fleet-run: .* on [^ ]+: exit ' "$log" | tail -1 | sed -E 's/.* on ([^ ]+): exit $/\1/'; }
-run() { fleet-run --dirty --name "$name" --kind e2e --cores "${FLEET_CORES:-4}" --mem "${FLEET_MEM:-5G}" ${FLEET_MAX_TIME:+--max-time "$FLEET_MAX_TIME"} -- "$1" 2>&1 | tee "$log"; }
+run() { fleet-run --dirty --name "$name" --kind e2e --cores "${FLEET_CORES:-3}" --mem "${FLEET_MEM:-4G}" ${FLEET_MAX_TIME:+--max-time "$FLEET_MAX_TIME"} -- "$1" 2>&1 | tee "$log"; }
 
 if [ "${1:-}" = --rehearse ]; then
   shift

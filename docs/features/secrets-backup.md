@@ -1,17 +1,19 @@
 # Backing up your secrets: recovery key, backups, restore
 
 BeagleTerm's secrets vault (Settings › Secrets) protects its key with your operating system: your
-Windows account, your macOS keychain or your Linux keyring. That protection is why the vault is safe
-on disk, and it is also why the vault opens on that computer and nowhere else. If you lose the
-computer or reinstall the OS, every secret goes with it.
+Windows account, your macOS keychain or your Linux keyring. That protection also ties the vault to that
+computer: if you lose it or reinstall the OS, every secret goes with it.
+
+On Linux without a session bus and `secret-tool`, the vault key is a file beside the vault that only your
+user can read. Settings says which protection is in use.
 
 Backups close that gap with two parts you keep apart:
 
 - A **recovery key**: 256 random bits that you store in your password manager.
-- An **encrypted backup file**: written to a folder you choose (OneDrive, Dropbox, a NAS) after
-  every change, and at least once a day.
+- An **encrypted backup file**: written to a folder you choose (OneDrive, Dropbox, a NAS) ten seconds
+  after the last change, and at least once a day, while the session server runs.
 
-With both, you can restore on any computer. Either one alone is useless. The design and threat model
+With both, you can restore on any computer. Neither one alone opens a secret. The design and threat model
 are in [`docs/design/secrets/SPEC.md`](../design/secrets/SPEC.md) §4.4 and §4.5.
 
 ## Set it up (once)
@@ -20,8 +22,8 @@ are in [`docs/design/secrets/SPEC.md`](../design/secrets/SPEC.md) §4.4 and §4.
    **Set up recovery key**.
    - The key appears once, as eight groups of seven characters.
    - Press **Copy**, or **Download as LastPass import CSV**. The CSV is one secure note; import it with
-     LastPass › Advanced options › Import. It is made in the window and is never written to disk by
-     BeagleTerm. Delete the CSV after you import it.
+     LastPass › Advanced options › Import. It is made in the window and saved as a download, in plain
+     text. Delete the CSV after you import it.
    - Type the key's last group and press **I saved it**. BeagleTerm keeps only an encrypted copy of
      the vault key under the recovery key, never the recovery key itself.
 2. **Choose a folder.** Under *Backup folder*, press **Browse…** (or type the full path) and then
@@ -35,7 +37,7 @@ are in [`docs/design/secrets/SPEC.md`](../design/secrets/SPEC.md) §4.4 and §4.
 From the command line:
 
 ```sh
-bctl secret backup-status        # recovery key, folder, last good backup, any failure (exit 2 if failing)
+bctl secret backup-status        # recovery key, folder, last good backup, any failure (exit 2 if failing, stale or without a recovery key)
 ```
 
 ### What gets written
@@ -49,13 +51,14 @@ bctl secret backup-status        # recovery key, folder, last good backup, any f
 - **What is kept:** the newest 10, plus the newest from each of the last 8 weeks. Retention only
   touches this instance's and this machine's files, so two computers, or the installed app and a dev
   build, can share a folder.
-- **When it fails:** every failure shows as a warning in Settings and as a notice in the Inbox.
+- **When it fails:** every failure shows as a warning in Settings. The first of a run of failures also puts a
+  notice in the Inbox, which the next good backup clears.
 
 ### Making a new recovery key
 
 **Make a new recovery key…** replaces the key for every backup written after that. Backups already in
-the folder still need the **old** key until retention removes them, which takes up to eight weeks.
-Keep both keys until then. Each key has a short id (`Key 1A2B-3C4D`) that Settings shows, and a
+the folder still need the **old** key until retention removes them, which takes about eight weeks
+of successful backups. Keep both keys until then. Each key has a short id (`Key 1A2B-3C4D`) that Settings shows, and a
 restore names the id it needs.
 
 ## Restore
@@ -67,11 +70,12 @@ page also offers it.
    caught before anything is opened.
 2. **Open backup** lists every secret in the file:
    - *new*: it is not on this computer yet.
-   - *identical*: it is already here, unchanged.
-   - *differs*: you choose which copy to keep, the backup's or this computer's. The newer one is
-     selected for you, but nothing is overwritten until you press **Restore**.
+   - *already here, identical*: nothing to do.
+   - *differs from this computer's*: you choose which copy to keep, the backup's or this computer's. The newer one is
+     selected for you, but nothing is overwritten until you press **Restore N secrets**.
 3. Restored secrets are re-encrypted under this computer's own protection. If this computer had no
-   recovery key, it adopts the one you typed, so its backups open with the key you already keep.
+   recovery key, it adopts the one you typed, so its backups open with the key you already keep. A computer with a recovery key
+   of its own keeps that one.
 
 A restore never deletes a secret that the backup does not have.
 
@@ -118,8 +122,8 @@ command** in the BeagleTerm window, which shows the whole command and the secret
 | `BEAGLE_BACKUP_FORMAT_VERSION` | `1` |
 | `BEAGLE_BACKUP_REASON` | `change`, `daily`, `manual` or `test` |
 
-The file is the **encrypted** backup. The hook never sees a decrypted secret, the vault key or the
-recovery key. That is what makes it safe to copy to a cloud bucket.
+The file is the **encrypted** backup. The hook never gets the vault key or the recovery key, and no
+secret except the ones you name for it. That is what makes it safe to copy to a cloud bucket.
 
 **Credentials for the upload.** Name the secrets the hook needs (`--secret NAME`, or the *Secrets it
 may use* field). Each is set in the hook's environment under its name and its aliases. No other
@@ -140,7 +144,7 @@ does not start, and Settings says which one.
   value replaced by `‹secret:NAME›`. The log rotates at 1 MB. **View log** in Settings shows the end
   of it.
 - Exit 0 is success. Anything else, a timeout included, shows in Settings ("Last upload failed 2
-  hours ago: exit 1") and as an Inbox notice.
+  hours ago: exit 1"). The first failure of a run, and every failed test, is also an Inbox notice.
 
 **Test hook** (or `bctl secret backup-hook test`) runs it now against the newest backup, with
 `BEAGLE_BACKUP_REASON=test`.
