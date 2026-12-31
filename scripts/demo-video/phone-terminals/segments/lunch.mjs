@@ -60,7 +60,7 @@ export default async (d, {labels}) => {
 
   const n4 = say(d, 'n4', {wait: false});
   await tap(page, phone.getByTestId('terminal-back'));
-  await tap(page, cards.filter({hasText: /claude/}).first());
+  await tap(page, cards.filter({hasText: /Claude Code/}).first());
   const yes = phone.getByTestId('terminal-answer').filter({hasText: /Yes/}).first();
   await yes.waitFor({timeout: 30_000});
   d.mark('asks');
