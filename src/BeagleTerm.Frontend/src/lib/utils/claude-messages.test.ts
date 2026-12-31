@@ -441,7 +441,7 @@ describe('classifyClaudeMessage', () => {
 		expect(classifyClaudeMessage({
 			type: 'user', beagleterm_seed: true,
 			message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] },
-		})).toEqual({ type: 'user', toolResults: [], interrupted: true });
+		})).toEqual({ type: 'user', toolResults: [], interrupted: true, seeded: true });
 	});
 
 	it('classifies a result message with usage and cost', () => {
