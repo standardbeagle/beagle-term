@@ -57,7 +57,7 @@ import type {
   RecordedAgentSession, RecordedPtySession
 } from './desktop-shared';
 import type { OpenSessionRequest } from './process-session';
-import { fallbackForegroundProcessId, endingOf, processPresence, endExecution, type ConnectStanding, type EndReason } from './desktop-shared';
+import { fallbackForegroundProcessId, endingOf, processPresence, endExecution, releaseShell, type ConnectStanding, type EndReason, type TabState } from './desktop-shared';
 import { rememberAgentLaunch } from './agent-attachment';
 import { requestCopilotTranscript } from './legacy-copilot';
 import { unverifiedReason, verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
@@ -2200,7 +2200,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * their output and their completion land on their blocks, and active, so Ctrl+C has an execution id to cancel. One
    * that ended meanwhile is ended. Answers the ids bound.
    */
-  function bindStillRunning(state: { activeExecutionIds: string[] }, processId: string, sessionManagerId: string,
+  function bindStillRunning(state: Pick<TabState, 'activeExecutionIds' | 'heldShells'>, processId: string, sessionManagerId: string,
     executions: readonly Execution[], completed: ReadonlyMap<string, number>): string[] {
     const bound: string[] = [];
     for (const e of executions) {
@@ -2213,6 +2213,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       }
       ctx.setExecutionProcess(e.id, processId);
       if (!state.activeExecutionIds.includes(e.id)) state.activeExecutionIds.push(e.id);
+      releaseShell(state, e.id);
       bound.push(e.id);
       // Its terminal, as `sm:terminal` adopts it live: this page never spawned it, so without
       // an entry its input, resize and kill would route to the default session manager.
@@ -2368,8 +2369,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * missed what was printed while the link was down. The history keeps a command's first rows only, so where the page has
    * more it keeps its own and says that some is missing. Only on a recorded end: no end recorded is a command still running.
    */
-  function endCutOffCommands(state: { executions: Execution[]; activeExecutionIds: string[] }, rebuilt: readonly Execution[]) {
+  function endCutOffCommands(state: Pick<TabState, 'executions' | 'activeExecutionIds' | 'heldShells'>, rebuilt: readonly Execution[]) {
     const ended = new Map(rebuilt.filter((e) => (e.recovered ? !isStillRunning(e) : e.endTime !== undefined)).map((e) => [e.id, e]));
+    // A docked one has no block here, and a cleared one neither: its shell is free all the same.
+    for (const id of ended.keys()) releaseShell(state, id);
     for (const e of state.executions) {
       const past = ended.get(e.id);
       // One sent to the background has an end time already, and still says "(backgrounded)" until it ends.

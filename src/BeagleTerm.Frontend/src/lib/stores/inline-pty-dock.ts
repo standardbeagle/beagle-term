@@ -28,7 +28,7 @@
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { DesktopContext } from './desktop-shared';
-import { successorForegroundProcessId } from './desktop-shared';
+import { successorForegroundProcessId, takeOffActive } from './desktop-shared';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import { turnIndex, ptyWorkKey } from './turn-index.svelte';
 
@@ -254,7 +254,8 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
     ctx.takeLiveInlinePtySession(executionId);
     ctx.updateProcessState(ownerId, (s) => {
       s.executions = s.executions.filter((e) => e.id !== executionId);
-      s.activeExecutionIds = s.activeExecutionIds.filter((id) => id !== executionId);
+      // A terminal a console command borrowed (`clear && htop`): the command still holds the shell.
+      takeOffActive(s, block, owner.process.sessionManagerId);
     });
     ctx.retireExecution(executionId);
     // The tile's process record holds the linkage now; a second, inline record would be

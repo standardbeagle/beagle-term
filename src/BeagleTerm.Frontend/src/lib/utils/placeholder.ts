@@ -16,8 +16,23 @@ export function frontKindOf(front: { type: string } | null | undefined): FrontKi
 /** The page has no link to its backend: nothing typed can run, whatever the session last said. */
 export const LINK_DOWN_PLACEHOLDER = 'Reconnecting. Commands will not run yet.';
 
+/** The most of a command the placeholder repeats. */
+const MAX_NAMED_COMMAND = 60;
+
+function shortCommand(command: string): string {
+  const line = command.replace(/\s+/g, ' ').trim();
+  return line.length > MAX_NAMED_COMMAND ? line.slice(0, MAX_NAMED_COMMAND).trimEnd() : line;
+}
+
+/** The placeholder without its closing hint, for a bar with room for its first words only. */
+export function withoutHint(placeholder: string): string {
+  return placeholder.replace(/ \([^()]*\)$/, '');
+}
+
 /**
  * Derive the placeholder text for the command input based on session state.
+ *
+ * `holdingShell`: the command sent to the background or the dock that still holds the shell the next line goes to.
  *
  * "Connecting..." is said only when a PowerShell process is in front and has no session yet.
  * It used to be said for ANY front without a session — a tile, or no process at all — and since
@@ -30,6 +45,7 @@ export function getPlaceholder(
   activeCount: number,
   front: FrontKind = 'session',
   linkDown = false,
+  holdingShell: string | null = null,
 ): string {
   if (linkDown && isSessionReady) return LINK_DOWN_PLACEHOLDER;
   if (!isSessionReady) {
@@ -40,6 +56,8 @@ export function getPlaceholder(
     if (front === 'none') return 'No session in front — pick one from the tabs above';
     return 'Connecting...';
   }
+  // Before the active count: what was typed since waits behind this one, and Ctrl+C would not reach it.
+  if (holdingShell !== null) return `Still running ${shortCommand(holdingShell)}... (type to queue)`;
   if (activeCount > 1) return `Running ${activeCount} commands... (type to queue more)`;
   if (activeCount === 1) return 'Running... (type to queue, Ctrl+C to cancel)';
   return 'Enter command...';

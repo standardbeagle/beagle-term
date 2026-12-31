@@ -17,13 +17,43 @@ export type { EndReason } from './turn-index.svelte';
 
 export interface TabState {
   executions: Execution[];
+  /** Commands on a shell's runspace, or accepted into its queue. A program in its own terminal is never one of these. */
   activeExecutionIds: string[];
+  /** Commands taken off `activeExecutionIds` while they still run (Background, Dock): see {@link takeOffActive}. */
+  heldShells?: HeldShell[];
   pendingCommandQueue: string[];
   history: HistoryEntry[];
   historyIndex: number;
   /** Commands whose output was cleared, for recall (utils/console-clear.ts). */
   clearedCommands?: ClearedCommand[];
   inputBuffer: string;
+}
+
+/** A command out of the way that still holds its shell: what is typed there next waits until it ends. */
+export interface HeldShell {
+  executionId: string;
+  command: string;
+  sessionManagerId: string;
+}
+
+/**
+ * Takes a command that keeps running off the active list, as Background and Dock do. The shell runs one command at a
+ * time, so it is remembered as holding it until its `sm:complete`; the block may be cleared or gone by then. A program in
+ * its own terminal was never on the active list and holds nothing.
+ */
+export function takeOffActive(state: TabState, execution: Pick<Execution, 'id' | 'command' | 'sessionManagerId'>,
+  ownerSessionManagerId: string | undefined): void {
+  if (!state.activeExecutionIds.includes(execution.id)) return;
+  state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== execution.id);
+  const sessionManagerId = execution.sessionManagerId ?? ownerSessionManagerId;
+  if (!sessionManagerId) return;
+  state.heldShells = [...(state.heldShells ?? []), { executionId: execution.id, command: execution.command, sessionManagerId }];
+}
+
+/** The shell is free of `executionId`: it ended, or it is on the active list again. */
+export function releaseShell(state: Pick<TabState, 'heldShells'>, executionId: string): void {
+  if (!state.heldShells?.some((h) => h.executionId === executionId)) return;
+  state.heldShells = state.heldShells.filter((h) => h.executionId !== executionId);
 }
 
 export function createDefaultTabState(): TabState {
