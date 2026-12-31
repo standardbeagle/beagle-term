@@ -41,6 +41,10 @@ internal static class ChatQueuePauses
     public const string ThreadNotStarted = "The thread did not start, so the prompt is still here.";
     /// <summary>A /claude chat handed over to a terminal (D8): held until Back to chat, which takes the queue over.</summary>
     public const string InTerminal = "Continuing in a terminal — the queue waits until you come back to the chat.";
+    /// <summary>The CLI has no sign-in, or one that no longer holds; a sign-in on the chat's host sends the refused message again.</summary>
+    public const string SignedOut = "Claude is signed out.";
+    public const string LimitReached = "Claude's usage limit is reached.";
+    public const string LimitOver = "Claude's usage limit is over. Press Continue to send this.";
     /// <summary>A finished thread was stopped; it starts again for this (docs/design/chat-threads.md §4.3).</summary>
     public const string Resting = "Claude is starting again. This is sent as soon as it is ready.";
     /// <summary>The capacity provider gave no room to start it in time; it is asked again.</summary>
@@ -59,6 +63,9 @@ internal sealed class ChatQueueItem
     public DateTimeOffset CreatedAt { get; init; }
     /// <summary>Added by Interrupt &amp; send (or Send now while a turn ran): it goes before the rest.</summary>
     public bool Interrupt { get; set; }
+
+    /// <summary>Claude did not take it (<see cref="ChatRefusal"/>): it goes before the rest. Not kept on disk, where its place says it.</summary>
+    public bool Refused { get; init; }
 
     /// <summary>Which request for a thread this is: a folder made for one the user undid is not the next one's.</summary>
     public object? Move { get; set; }
@@ -150,7 +157,9 @@ internal sealed record ChatQueueSnapshot(
     // Why the last save failed; null when everything is on disk.
     string? SaveProblem = null,
     // A prompt waits only because it cannot be saved: the user may send it all the same.
-    bool CanSendUnsaved = false)
+    bool CanSendUnsaved = false,
+    // Claude refused a message, and the queue waits for a sign-in or for the end of a limit.
+    Dictionary<string, object?>? Refusal = null)
 {
     public static readonly ChatQueueSnapshot Empty = new([], null, false, null, [], false);
 
@@ -166,6 +175,7 @@ internal sealed record ChatQueueSnapshot(
         ["notSaved"] = NotSaved,
         ["saveProblem"] = SaveProblem,
         ["canSendUnsaved"] = CanSendUnsaved,
+        ["refusal"] = Refusal,
     };
 }
 
@@ -180,6 +190,9 @@ internal interface IChatQueueAgent
 {
     /// <summary>A turn is open.</summary>
     bool IsTurnRunning(string chatId);
+
+    /// <summary>There is an agent behind the chat now.</summary>
+    bool IsReady(string chatId) => true;
 
     /// <summary>The agent is blocked on a question to the user (a permission prompt).</summary>
     bool HasPendingQuestion(string chatId);

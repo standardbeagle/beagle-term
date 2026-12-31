@@ -117,7 +117,6 @@ public sealed class ClaudeChatQueueAgentTests : IDisposable
     }
 
     [Theory]
-    [InlineData("""{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"text":"\"control_request\" \"init\""}}]}}""")]
     [InlineData("""{"type":"user","message":{"content":[{"type":"tool_result","content":{"type":"control_request","request_id":"x","request":{"subtype":"can_use_tool"}}}]}}""")]
     [InlineData("""{"type":"system","subtype":"init"}""")]
     [InlineData("""{"type":"control_request","request_id":"r1",""")]
@@ -130,6 +129,63 @@ public sealed class ClaudeChatQueueAgentTests : IDisposable
     public void AnAssistantLine_StatesOnlyWhatWasSaid_WhateverWordsItUses()
         => Assert.Equal(new ClaudeFact(ClaudeFactKind.Said, "\"control_request\" \"init\""), ClaudeStreamFacts.Read(
             Encoding.UTF8.GetBytes("""{"type":"assistant","message":{"content":[{"type":"text","text":"\"control_request\" \"init\""}]}}""")));
+
+    [Fact]
+    public void AToolCall_StatesOnlyThatClaudeDoesSomething_WhateverWordsItUses()
+        => Assert.Equal(new ClaudeFact(ClaudeFactKind.Acted, null), ClaudeStreamFacts.Read(
+            Encoding.UTF8.GetBytes("""{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"text":"\"control_request\" \"init\""}}]}}""")));
+
+    // ---- a message Claude refused --------------------------------------------------------------------------
+
+    private void FromClaude(string json) => new ClaudeStreamWatcher(f => _agent.OnOutputFact(Chat, f)).Feed(Line(json));
+
+    /// <summary>The user types, the window sends it, and Claude refuses it: the lines are Claude Code 2.1's.</summary>
+    [Fact]
+    public async Task AMessageRefusedForWantOfASignIn_IsTheQueuesAgain_AndGoesOnceSignedIn()
+    {
+        _agent.OnClientInput(Chat, Line("""{"type":"user","message":{"role":"user","content":"fix the login"}}"""));
+        _pipe.Begin();
+        FromClaude("""{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Not logged in · Please run /login"}]},"parent_tool_use_id":null,"error":"authentication_failed"}""");
+        FromClaude("""{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}""");
+        _pipe.Result(AgentTurnOutcomes.Failed);
+        await Until(() => Q.Refusal is not null, "the refusal");
+        Assert.Equal("signed-out", Q.Refusal!["why"]);
+        Assert.Empty(_pipe.Prompts());
+
+        await _queue.OnSignedInAsync(_ => true);
+        Assert.Equal(["fix the login"], _pipe.Prompts());
+        FromClaude("""{"type":"assistant","message":{"content":[{"type":"text","text":"Fixed."}]}}""");
+        _pipe.Result(AgentTurnOutcomes.Done);
+        Assert.Null(Q.Refusal);
+        Assert.Empty(Q.Items);
+    }
+
+    [Fact]
+    public async Task AUsedUpLimit_SaysWhenItEnds()
+    {
+        var end = _time.GetUtcNow() + TimeSpan.FromHours(2);
+        _agent.OnClientInput(Chat, Line("""{"type":"user","message":{"role":"user","content":"go on"}}"""));
+        _pipe.Begin();
+        FromClaude("""{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":""" + end.ToUnixTimeSeconds() + ""","rateLimitType":"five_hour"}}""");
+        FromClaude("""{"type":"assistant","message":{"content":[{"type":"text","text":"You've hit your limit"}]},"error":"rate_limit"}""");
+        _pipe.Result(AgentTurnOutcomes.Failed);
+        await Until(() => Q.Refusal is not null, "the refusal");
+        Assert.Equal("limit", Q.Refusal!["why"]);
+        Assert.Equal(end.ToUnixTimeSeconds() * 1000, Q.Refusal["until"]);
+    }
+
+    [Fact]
+    public async Task ATurnTheUserStopped_IsNoRefusal()
+    {
+        _agent.OnClientInput(Chat, Line("""{"type":"user","message":{"role":"user","content":"go on"}}"""));
+        _pipe.Begin();
+        FromClaude("""{"type":"assistant","message":{"content":[{"type":"text","text":"Please run /login"}]},"error":"authentication_failed"}""");
+        _agent.OnClientInput(Chat, ClaudeChatQueueAgent.InterruptRequest());
+        _pipe.Result(AgentTurnOutcomes.Failed);
+        await _queue.ApplyAsync(Chat, "add", "next", null);
+        Assert.Null(Q.Refusal);
+        Assert.DoesNotContain("go on", Q.Items.Select(i => i["text"]));
+    }
 
     [Theory]
     [InlineData("""{"type":"result","subtype":"success","is_error":false,"result":"All done."}""", "All done.")]

@@ -32,6 +32,11 @@ internal sealed class ChatQueueStore(TranscriptStore store, string surface = Cha
     /// </summary>
     public IReadOnlyList<string> FormerIdsOf(string chatId) => _formerIds.TryGetValue(chatId, out var ids) ? ids : [];
 
+    private readonly ConcurrentDictionary<string, ChatRefusalWait> _refusals = new(StringComparer.Ordinal);
+
+    /// <summary>What the queue waited for beside its reason, by the file that was read; null when it said nothing.</summary>
+    public ChatRefusalWait? RefusalOf(string chatId) => _refusals.GetValueOrDefault(chatId);
+
     /// <summary>The files this daemon has read or written, by path.</summary>
     private readonly ConcurrentDictionary<string, byte> _known = new(StringComparer.Ordinal);
     private volatile bool _loaded;
@@ -66,7 +71,7 @@ internal sealed class ChatQueueStore(TranscriptStore store, string surface = Cha
     /// <param name="paused">Why it is paused, for the next daemon; null while it runs.</param>
     /// <param name="formerIds">Ids whose files this one replaces and which are deleted next: a crash in between leaves both.</param>
     public async Task SaveAsync(string chatId, IReadOnlyList<ChatQueueItem> items, string? paused = null, IReadOnlyList<string>? formerIds = null,
-        CancellationToken ct = default)
+        ChatRefusalWait? refusal = null, CancellationToken ct = default)
     {
         if (items.Count == 0)
         {
@@ -77,7 +82,7 @@ internal sealed class ChatQueueStore(TranscriptStore store, string surface = Cha
         var header = new TranscriptHeader
         {
             DaemonInstanceId = SessionServer.InstanceId, Command = surface, QueueState = paused ?? Running,
-            FormerKeys = formerIds is { Count: > 0 } ? formerIds : null,
+            FormerKeys = formerIds is { Count: > 0 } ? formerIds : null, QueueRefusal = refusal,
         };
         await store.ResetAsync(Kind, chatId, header, items.Select(i => i.ToLine()).ToList(), ct, callerTriesAgain: true).ConfigureAwait(false);
         ClearUnsure(chatId);
@@ -138,6 +143,7 @@ internal sealed class ChatQueueStore(TranscriptStore store, string surface = Cha
             : t.Header.QueueState == Running ? null
             : string.IsNullOrEmpty(t.Header.QueueState) ? ChatQueuePauses.Unknown : t.Header.QueueState;
         if (t.Header.FormerKeys is { Count: > 0 } former) _formerIds[t.Header.Key] = former;
+        if (t.Header.QueueRefusal is { } refusal) _refusals[t.Header.Key] = refusal;
         return (t.Header.Key, items, paused);
     }
 }

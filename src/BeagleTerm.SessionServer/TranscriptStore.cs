@@ -37,6 +37,8 @@ internal sealed record TranscriptHeader
     public string? Model { get; init; }
     /// <summary>A chat queue's: why it was paused, or <see cref="ChatQueueStore.Running"/>. Null from a server that did not write it.</summary>
     public string? QueueState { get; init; }
+    /// <summary>A chat queue's that waits because the agent refused a message: for what, and what the user chose. Null for every other.</summary>
+    public ChatRefusalWait? QueueRefusal { get; init; }
     /// <summary>A chat queue's: the ids the chat had before, whose files were still there when this one was written. Null when there were none.</summary>
     public IReadOnlyList<string>? FormerKeys { get; init; }
     public DateTime Created { get; init; } = DateTime.UtcNow;

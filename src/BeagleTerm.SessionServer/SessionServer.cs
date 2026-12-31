@@ -1640,6 +1640,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                 return typed.Written ? typed.Submitted == false ? InputOutcome.NotSubmitted : null : typed.Reason ?? "failed";
             },
             Notice = n => _hostNotices.ClaudeAccountLow(n),
+            ChatFolder = id => _processHandler.ClaudeChatFolder(id),
+            SignedIn = dir => _processHandler.ClaudeSignedIn(dir),
         };
         _capabilities.Catalog.Register(_claudeAccountsHandler);
         _capabilities.Catalog.Register(_processHandler.Conversations);

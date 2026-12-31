@@ -96,7 +96,19 @@ internal sealed partial class ChatQueueService : IDisposable
         /// Why the queue waits for the user, whatever is shown over it meanwhile (a hold, an agent that ended); null while it
         /// runs. Kept on disk: neither a restart nor a live upgrade makes a queue go on that the user stopped.
         /// </summary>
-        public string? Stopped { get; set; }
+        public string? Stopped
+        {
+            get => _stopped;
+            set
+            {
+                _stopped = value;
+                if (value is not (ChatQueuePauses.SignedOut or ChatQueuePauses.LimitReached)) Refused = null;
+            }
+        }
+        private string? _stopped;
+        /// <summary>What a queue stopped by a refusal waits for (<c>ChatQueueService.Refusals</c>); null for every other one.</summary>
+        public ChatRefusalWait? Refused { get; set; }
+        public ITimer? LimitTimer { get; set; }
         /// <summary><see cref="Lasting"/> as it is on disk.</summary>
         public string? StoppedOnDisk { get; set; }
         /// <summary>A prompt that is only waiting for its save goes by itself; one that failed to be saved for another reason does not.</summary>
@@ -154,7 +166,8 @@ internal sealed partial class ChatQueueService : IDisposable
             return new(st.Items.Select(i => i.ToWire()).ToList(), st.Paused, st.HeldForUpgrade, st.InterruptItemId,
                 st.Threads.Where(t => !t.Hidden).Select(t => t.ToWire()).ToList(), st.Threads.Any(t => t.Telling), JudgeWire(st.ChatId),
                 NotSaved: st.Unsaved && st.Items.Any(i => !st.OnDisk.TryGetValue(i.Id, out var text) || text != i.Text),
-                SaveProblem: st.Unsaved ? st.SaveProblem : null, CanSendUnsaved: CanSendUnsaved(st));
+                SaveProblem: st.Unsaved ? st.SaveProblem : null, CanSendUnsaved: CanSendUnsaved(st),
+                Refusal: RefusalWire(st));
     }
 
     // ---- start ----------------------------------------------------------------------------------------
@@ -175,6 +188,7 @@ internal sealed partial class ChatQueueService : IDisposable
             if (copies.Contains(chatId)) continue;
             var st = new ChatState(chatId) { Persisted = true, Stopped = paused, StoppedOnDisk = paused };
             if (items.Any(i => i.State is ChatQueueStates.Dispatching or ChatQueueStates.Uncertain)) st.Stopped = ChatQueuePauses.MaybeSent;
+            st.Refused = RefusedOnDisk(st, chatId);
             st.Paused = st.Stopped ?? ChatQueuePauses.Restored;
             foreach (var item in items)
             {
@@ -188,6 +202,7 @@ internal sealed partial class ChatQueueService : IDisposable
             if (!_chats.TryAdd(chatId, st)) continue;
             count++;
             TakeFormerIds(st, chatId, copies);
+            ArmLimitLook(st);
         }
         SettleRecoveredMoves();
         ArmLateRead();
@@ -275,7 +290,7 @@ internal sealed partial class ChatQueueService : IDisposable
 
     /// <summary>
     /// One op the user asked for: <c>add</c>, <c>interrupt</c> (Interrupt &amp; send), <c>sendNow</c>,
-    /// <c>remove</c>, <c>edit</c>, <c>resume</c>, <c>resend</c>, <c>discard</c>, <c>sendUnsaved</c>, and for threads (<c>ChatQueueService.Threads</c>)
+    /// <c>remove</c>, <c>edit</c>, <c>resume</c>, <c>resend</c>, <c>discard</c>, <c>sendUnsaved</c>, <c>limitWait</c> (<c>on</c>, <c>off</c>), and for threads (<c>ChatQueueService.Threads</c>)
     /// <c>thread</c>, <c>threadUndo</c>, <c>threadBack</c>, <c>threadTell</c>, <c>threadHide</c>, <c>keepHere</c>. Returns the queue after it;
     /// throws <see cref="ChatQueueRefusedException"/> for one that cannot be done.
     /// </summary>
@@ -372,6 +387,9 @@ internal sealed partial class ChatQueueService : IDisposable
                     break;
                 case "keepHere":
                     KeepHere(st, itemId);
+                    break;
+                case "limitWait":
+                    await ChooseLimitWaitAsync(st, text);
                     break;
                 case "sendUnsaved":
                     await SendUnsavedAsync(st);
@@ -567,6 +585,7 @@ internal sealed partial class ChatQueueService : IDisposable
             EndMoves(st);
             st.Forgotten = true;
             st.SaveRetry?.Dispose();
+            st.LimitTimer?.Dispose();
             // Listed until its files are gone or due to go: a chat that takes one of these ids writes its own file only then.
             // One that may be another chat's stays.
             try { await DeleteFilesAsync(st, st.OldQueueIds.RemoveRange(st.UnprovenIds).Add(chatId), st.OldThreadIds.Add(chatId), ct).ConfigureAwait(false); }
@@ -860,6 +879,7 @@ internal sealed partial class ChatQueueService : IDisposable
         {
             st.InterruptTimer?.Dispose();
             st.SaveRetry?.Dispose();
+            st.LimitTimer?.Dispose();
             lock (st.Items) foreach (var item in st.Items) item.MoveTimer?.Dispose();
         }
     }
