@@ -108,6 +108,7 @@ export default defineConfig({
                 'guide/features/file-transfer',
                 'guide/features/port-forwarding',
                 'guide/features/live-output',
+                'guide/features/styling-output',
                 'guide/features/bash',
                 'guide/features/background-and-dock',
                 'guide/features/coding-agents',
