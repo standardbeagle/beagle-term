@@ -27,14 +27,16 @@
   const item = $derived(entry.item);
   const line = $derived(itemLines(item, 'mini'));
   const face = $derived(item.project ? projectFace(item.project) : null);
-  const job = $derived(backgroundJobs.outputOf(item.ref));
+  /** By its own value: the item is made anew at every poll of the dock, which is no reason to read again. */
+  const ref = $derived(item.ref);
+  const job = $derived(backgroundJobs.outputOf(ref));
   $effect(() => humanClock.acquire());
 
   $effect(() => {
-    const { ref } = item;
-    return untrack(() => backgroundJobs.watch(ref));
+    const id = ref;
+    return untrack(() => backgroundJobs.watch(id));
   });
-  const refresh = () => backgroundJobs.refresh(item.ref);
+  const refresh = () => backgroundJobs.refresh(ref);
 
   const GAP = 14;
   /** Room left under it for the command bar. */
