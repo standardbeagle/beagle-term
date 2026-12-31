@@ -2,7 +2,6 @@
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 
 export function seedProject(dir) {
   const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(dir, f)), {recursive: true}); fs.writeFileSync(path.join(dir, f), s); };
@@ -43,20 +42,3 @@ test('shipping is free over 50.00', () => {
   git('init', '-q', '-b', 'main'); git('add', '.'); git('commit', '-qm', 'Paper planes shop');
   return dir;
 }
-
-/** Where Claude Code keeps a directory's sessions. */
-export const sessionDir = (cwd) => path.join('/home/demo/.claude/projects', fs.realpathSync(cwd).replace(/[^a-zA-Z0-9]/g, '-'));
-
-/** Moves every timestamp of a session back, so it reads as yesterday's. The conversation itself is real. */
-export function backdate(cwd, sessionId, hours = 26) {
-  const f = path.join(sessionDir(cwd), `${sessionId}.jsonl`);
-  const lines = fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => {
-    const o = JSON.parse(l);
-    if (o.timestamp) o.timestamp = new Date(Date.parse(o.timestamp) - hours * 3600e3).toISOString();
-    return JSON.stringify(o);
-  });
-  fs.writeFileSync(f, lines.join('\n') + '\n');
-  const t = Date.now() / 1000 - hours * 3600;
-  fs.utimesSync(f, t, t);
-}
-export const uuid = () => crypto.randomUUID();
