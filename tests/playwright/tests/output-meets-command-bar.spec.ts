@@ -18,6 +18,7 @@ import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { hostname, userInfo } from 'node:os';
 import { closeAllSessions, isWindows, runCommand, textarea, waitForSession } from '../fixtures';
+import { dockCards } from '../fixtures/dock';
 import { e2eTmpdir, testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -203,7 +204,7 @@ async function open(page: Page, width = 1280, height = 820): Promise<void> {
 
 /** Runs `n` programs in the console and docks each from its own header, as a user puts running work away. */
 async function dockPrograms(page: Page, n: number): Promise<void> {
-  const cards = page.locator('aside.dock-sidebar .dock-card');
+  const cards = dockCards(page);
   for (let i = 0; i < n; i++) {
     const before = await cards.count();
     await startLongPty(page);
@@ -240,7 +241,7 @@ async function moveLastToNewDesktop(page: Page): Promise<void> {
 
 /** Ends the program on the first dock card, as its own exit would (the daemon says so to every window). */
 async function endFirstDocked(page: Page): Promise<void> {
-  const processId = await page.locator('aside.dock-sidebar .dock-card').first().getAttribute('data-process-id');
+  const processId = await dockCards(page).first().getAttribute('data-process-id');
   await page.evaluate(async (id) => {
     const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: {
       desktops: { processes: { id: string; daemonProcessId?: string; sessionManagerId?: string }[] }[];

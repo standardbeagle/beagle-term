@@ -1,6 +1,7 @@
 // e2e: windows: local shell or ConPTY terminal
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, runCommand, closeDockedProcesses } from '../fixtures/index';
+import { dockCards } from '../fixtures/dock';
 
 /**
  * A docked terminal is hidden, so its card is all you see. A program can say what it is doing in-band
@@ -51,7 +52,7 @@ test('a docked program\'s status, progress and last lines show on its card', asy
   await expect(ptyBlock.locator('[data-testid="pane-dock"]')).toBeVisible({ timeout: 30_000 });
   await ptyBlock.locator('[data-testid="pane-dock"]').click();
 
-  const card = page.locator('aside.dock-sidebar .dock-card');
+  const card = dockCards(page);
   await expect(card).toHaveCount(1, { timeout: 10_000 });
 
   // The daemon publishes at a 1s tick; the preview is pulled every 2s.

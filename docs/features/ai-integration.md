@@ -207,6 +207,11 @@ BeagleTerm never adds a session grant the agent did not offer. An `/acp` permiss
 carry BeagleTerm's own "Always allow in this project" button, which saves a
 [project rule](acp-review.md) on the host and answers later matching requests itself.
 
+**Codex and opencode ask because BeagleTerm has them ask.** Codex starts in Auto review, where it judges its own
+commands. Below Allow all, BeagleTerm puts it in Read-only before your first message; there it asks before it changes a file or runs a command
+that does more than read. opencode acts without asking unless its rules say otherwise, so BeagleTerm starts it with rules that ask. What
+you deny or allow in opencode's own configuration stays as you wrote it. If either can't be done, the chat's header says that the agent may not ask.
+
 The header follows the agent: a mode the agent changes on its own (its `/plan` command, for
 example) shows the new value. An agent that reports its mode or model only through the older ACP
 `modes` and `models` blocks gets the same controls, changed with `session/set_mode` and
@@ -225,7 +230,13 @@ agent sends none, the prompt says so.
 Antigravity's ask-question tool both do. The question appears where a permission prompt does, as a
 form built from what the agent asks for (choices, text, numbers, yes/no), or as a link to open with
 its host shown. Answer, Decline and Cancel go back to the agent as ACP's accept, decline and
-cancel. Stop answers an open question with cancel. opencode has no question tool over ACP.
+cancel. Stop answers an open question with cancel. Cursor's questions come as one form too, with
+several answers where Cursor takes several. opencode has no question tool over ACP.
+
+**Plans.** When Codex or Cursor has finished a plan, its text is in the chat and a card under it asks
+whether to carry it out. Stop answers it with cancel.
+
+No permission level answers a question or a plan, not even Allow all: they wait for you.
 
 **Compaction.** A Compact button appears in the chat header when the agent offers its own
 `/compact` command (Claude, Codex, Copilot CLI and Antigravity do; opencode does not), and sends

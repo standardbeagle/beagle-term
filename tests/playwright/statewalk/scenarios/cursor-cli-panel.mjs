@@ -16,16 +16,20 @@ const permission = [
 const requests = {
   edit: { title: 'Edit notes.md', kind: 'edit', options: permission },
   fetch: { title: 'Fetch example.org', kind: 'fetch', options: permission },
-  // Cursor's question, asked as a permission: every choice is an "allow once".
-  question: { title: 'Which colour?', kind: 'other', options: [
-    { optionId: 'blue', name: 'Blue', kind: 'allow_once' },
-    { optionId: 'green', name: 'Green', kind: 'allow_once' },
-    { optionId: '__ask_question_skip__', name: 'Skip', kind: 'reject_once' },
-  ] },
 };
-/** @typedef {keyof typeof requests} Asked */
+/** Cursor's own requests, by the text of the card each comes up as. */
+const own = {
+  question: { title: 'About the rooms', method: 'cursor/ask_question', params: { title: 'About the rooms', questions: [
+    { id: 'rooms', prompt: 'Which rooms?', options: [{ id: 'hall', label: 'Hall' }, { id: 'attic', label: 'Attic' }], allowMultiple: true },
+    { id: 'colour', prompt: 'Which colour?', options: [{ id: 'blue', label: 'Blue' }, { id: 'green', label: 'Green' }], allowMultiple: false },
+  ] } },
+  plan: { title: 'Tidy the rooms', method: 'cursor/create_plan', params: { name: 'Tidy the rooms', overview: 'Tidy up', plan: STEP, todos: [], isProject: false, phases: [] } },
+};
+const ANSWERS = JSON.stringify([{ questionId: 'rooms', selectedOptionIds: ['hall', 'attic'] }, { questionId: 'colour', selectedOptionIds: ['green'] }]);
+/** @typedef {keyof typeof requests | keyof typeof own} Asked */
 /** @type {Record<string, string>} */
-const outcomes = { 'allow-once': 'Once', 'allow-always': 'Always', 'reject-once': 'Rejected', 'green': 'Answered' };
+const outcomes = { 'allow-once': 'Once', 'allow-always': 'Always', 'reject-once': 'Rejected' };
+const titleOf = (/** @type {Asked} */ name) => ({ ...requests, ...own })[name].title;
 
 /** @param {{ chat: import('../chats.mjs').Chat, agents: import('../agents.mjs').Agents }} world */
 export async function start({ chat, agents }) {
@@ -33,7 +37,7 @@ export async function start({ chat, agents }) {
   await agent.do('holdCancel'); // Cursor may go on for ten seconds after a cancel: its turn ends when the scenario says so.
   const heard = (/** @type {string} */ what) => agent.heard.some((h) => h.heard === what);
   const answerTo = (/** @type {string} */ key) => agent.heard.find((h) => h.heard === 'answer' && h.key === key);
-  const card = chat.panel.locator('.acp-permission-card');
+  const card = chat.panel.locator('.acp-permission');
 
   const update = (/** @type {object} */ what) => agent.do('update', { update: what });
   const say = (/** @type {string} */ text) => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
@@ -41,23 +45,21 @@ export async function start({ chat, agents }) {
 
   /** @type {Set<string>} */
   const asked = new Set();
-  let planned = false;
 
-  async function ask(/** @type {Asked} */ name) {
+  async function ask(/** @type {keyof typeof requests} */ name) {
     const { title, kind, options } = requests[name];
     asked.add(name);
     await agent.do('request', { key: name, method: 'session/request_permission',
       params: { options, toolCall: { toolCallId: `tool-${name}`, title, kind, status: 'pending' } } });
   }
-  /** A request of Cursor's own. The daemon does not know it and says so. @param {string} key @param {string} method @param {object} params */
-  async function refused(key, method, params) {
-    await agent.do('request', { key, method, params: { toolCallId: `tool-${key}`, ...params } });
-    const { error } = await waitUntil(`the answer to ${method}`, () => answerTo(key), (a) => a !== undefined);
-    if (!error) throw new Error(`${method} was answered: Cursor now goes on by that answer, and this scenario has to as well`);
+  async function askOwn(/** @type {keyof typeof own} */ name) {
+    const { method, params } = own[name];
+    asked.add(name);
+    await agent.do('request', { key: name, method, params: { toolCallId: `tool-${name}`, ...params } });
   }
   /** The user presses a button of the card, which has to be the one the model names. @param {Asked} name @param {string} button */
   async function press(name, button) {
-    const shown = card.filter({ hasText: requests[name].title });
+    const shown = card.filter({ hasText: titleOf(name) });
     if (await shown.count() === 0) return false;
     if (await chat.page.locator('[data-testid="question-changed"].said').count() > 0) await chat.page.waitForTimeout(HOLD_MS);
     await shown.getByRole('button', { name: button, exact: true }).click();
@@ -78,22 +80,21 @@ export async function start({ chat, agents }) {
       asksToEdit: () => ask('edit'),
       asksToFetch: () => ask('fetch'),
       asksToFetchToo: () => ask('fetch'),
-      asksQuestion: async () => {
-        await refused('ask', 'cursor/ask_question', { title: 'Colour',
-          questions: [{ id: 'q0', prompt: requests.question.title, options: [{ id: 'blue', label: 'Blue' }, { id: 'green', label: 'Green' }], allowMultiple: false }] });
-        await ask('question');
-      },
-      proposesPlan: async () => {
-        await refused('plan', 'cursor/create_plan', { name: 'Tidy', overview: 'Tidy up', plan: `- ${STEP}`, todos: [], isProject: false, phases: [] });
-        planned = true;
-        await update({ sessionUpdate: 'plan', entries: [{ content: STEP, priority: 'medium', status: 'pending' }] });
-      },
+      asksQuestion: () => askOwn('question'),
+      proposesPlan: () => askOwn('plan'),
+      acceptPlan: () => press('plan', 'Accept plan'),
+      rejectPlan: () => press('plan', 'Reject plan'),
       allowEdit: () => press('edit', 'Allow once'),
       rejectEdit: () => press('edit', 'Reject'),
       allowFetch: () => press('fetch', 'Allow once'),
       alwaysAllowFetch: () => press('fetch', 'Allow always'),
-      // The second choice: an answer that took the first would show.
-      answer: () => press('question', 'Green'),
+      answer: async () => {
+        const form = card.filter({ hasText: titleOf('question') });
+        if (await form.count() === 0) return false;
+        for (const choice of ['Hall', 'Attic', 'Green']) await form.getByLabel(choice, { exact: true }).check();
+        await form.getByTestId('acp-question-submit').click();
+        return true;
+      },
     },
     /** @param {string} instance */
     async observe(instance) {
@@ -101,26 +102,27 @@ export async function start({ chat, agents }) {
       if (!shown) return { state: 'Gone' };
       const cancelled = heard('cancel');
       if (instance === 'turn') {
-        const says = (/** @type {string} */ by, /** @type {string} */ text) => shown.entries.some((e) => e.by === by && e.text === text);
+        const says = (/** @type {string} */ by, /** @type {string} */ text) => shown.entries.some((e) => e.by === by && (e.text === text || (by === 'assistant' && e.text.endsWith(text))));
         if (!says('user', PROMPT)) return { state: 'Unsent' };
         if (shown.working) return { state: cancelled ? 'Stopping' : 'Running' };
         if (agent.ended) return { state: 'Lost' };
         return { state: says('assistant', DONE) ? 'Answered' : says('assistant', LIMIT) ? 'Limited' : cancelled ? 'Stopped' : 'Over, and nothing says why' };
       }
-      if (instance === 'plan') {
-        if (!planned) return { state: 'Unmade' };
-        return { state: await chat.panel.locator('.plan-text', { hasText: STEP }).count() === 1 ? 'TakenAsAccepted' : 'Unseen' };
-      }
-
       const name = /** @type {Asked} */ (instance);
+      if (!asked.has(name)) return { state: name === 'plan' ? 'Unmade' : 'Unasked' };
+      // The user is asked about what they can read.
+      if (name === 'plan' && !shown.entries.some((e) => e.by === 'assistant' && e.text.includes(STEP))) return { state: 'Unseen' };
       const cards = await card.allTextContents();
       const [up] = cards;
       if (cards.length > 1) return { state: 'Two cards at once' };
-      if (up?.includes(requests[name].title)) return { state: 'Shown' };
-      if (!asked.has(name)) return { state: 'Unasked' };
+      if (up?.includes(titleOf(name))) return { state: 'Shown' };
       const answer = answerTo(name);
       if (answer?.result?.outcome.outcome === 'selected') return { state: outcomes[answer.result.outcome.optionId] ?? `Heard ${answer.result.outcome.optionId}` };
-      // The daemon answers what a stopped turn left open with an error, and Cursor takes that as a no.
+      if (answer?.result?.outcome.outcome === 'answered') return { state: JSON.stringify(answer.result.outcome.answers) === ANSWERS ? 'Answered' : `Heard ${JSON.stringify(answer.result)}` };
+      if (answer?.result?.outcome.outcome === 'accepted') return { state: 'Accepted' };
+      if (answer?.result?.outcome.outcome === 'rejected') return { state: 'Rejected' };
+      // What a stopped turn left open is answered with an error or `cancelled`: a no in Cursor's own requests, where an error would be a yes.
+      if (name in own && answer?.error) return { state: 'Assumed' };
       if (!shown.working) return { state: answer || agent.ended ? 'Withdrawn' : 'Unanswered' };
       return { state: up ? 'Waiting' : 'Lost' };
     },

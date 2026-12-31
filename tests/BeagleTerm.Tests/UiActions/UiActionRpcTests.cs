@@ -411,6 +411,25 @@ public class UiActionRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task TheInstallQuestion_ShowsTheCommandReadably_AndNothingInItLooksLikeSomethingElse()
+    {
+        var h = NewHandler();
+        using var t = new Terminal();
+        _allow = false;
+        await Call(h, NewPeer(), UiActionMethods.Register, Register(t, "log", ""","install":true""",
+            command: """["sh","-c","n='a' && echo \"$(git log)\" `date` > x"]"""));
+        // A quote inside a word is escaped, so a word's end stays visible; the rest is the text as it was written.
+        Assert.Contains("""
+            "sh" "-c" "n='a' && echo \"$(git log)\" `date` > x"
+            """, Assert.Single(_asked));
+
+        // Backticks cannot close the block, and a text that looks like an escape, or turns text round, is not drawn as one.
+        await Call(h, NewPeer(), UiActionMethods.Register, Register(t, "log", ""","install":true""",
+            command: """["sh","-c","```` \\u0022 \u202E"]"""));
+        Assert.Contains("`````\n\"sh\" \"-c\" \"```` \\\\u0022 \\u202E\"\n`````", _asked[^1]);
+    }
+
+    [Fact]
     public async Task TheInstallQuestion_ShowsEveryWordOfTheCommand_AndSaysReplaceForAnInstalledOne()
     {
         var h = NewHandler();

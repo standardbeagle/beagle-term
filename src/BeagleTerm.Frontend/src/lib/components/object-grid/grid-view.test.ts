@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import type { ColumnDef, ObjectData } from '$lib/types';
 import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 import {
-  EMPTY_VIEW, applyView, cellText, cellTitle, groupRows, isDefaultView, nextSort, parseFilter, parseSortableNumber
+  EMPTY_VIEW, applyView, cellText, cellTitle, detailValue, groupRows, isDefaultView, nextSort, parseFilter, parseSortableNumber,
+  tableColumns
 } from './grid-view';
 
 const columns: ColumnDef[] = [
@@ -27,6 +28,20 @@ const rows = [
 ];
 
 describe('grid view', () => {
+  it('a script\'s rows of different shapes each have their columns', () => {
+    const shape = (...names: string[]) => ({ ...row('x', 'x', '', ''), columns: names.map(name => ({ name, label: name })) }) as ObjectData;
+    expect(tableColumns([shape('A'), shape('B', 'A')]).map(c => c.name)).toEqual(['A', 'B']);
+    const wide = Array.from({ length: 40 }, (_, i) => shape(`P${i}`));
+    expect(tableColumns(wide)).toHaveLength(16);
+    expect(tableColumns([{ ...shape('Name'), kind: 'process' }, shape('B')]).map(c => c.name)).toEqual(['Name']);
+    expect(tableColumns([])).toEqual([]);
+  });
+
+  it('a row\'s details show a long text and a list whole', () => {
+    expect(detailValue('x'.repeat(80))).toHaveLength(80);
+    expect(detailValue(['a', 'b'])).toBe('a, b');
+  });
+
   it('leaves the command\'s rows alone by default', () => {
     expect(isDefaultView(EMPTY_VIEW)).toBe(true);
     expect(applyView(rows, columns, EMPTY_VIEW).map(r => r.id)).toEqual(['1', '2', '3', '4']);

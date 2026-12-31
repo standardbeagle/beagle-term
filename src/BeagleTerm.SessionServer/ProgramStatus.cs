@@ -698,25 +698,25 @@ internal static class ProgramStatusActivity
 }
 
 /// <summary>
-/// The <c>app</c> an agent CLI names itself by in its own OSC 7501 records, by the agent key its hooks report under
-/// (<see cref="ClaudeHookScope.Agent"/>): which records an agent's hook may speak for
-/// (<see cref="ProgramStatusSet.CloseEndedTasks"/>). Claude Code reports as <c>claude-code</c>.
+/// The <c>app</c> an agent CLI names itself by in its own OSC 7501 records (<see cref="AgentCatalog.Agent.StatusApps"/>).
 /// </summary>
 internal static class AgentStatusApps
 {
-    private static readonly Dictionary<string, IReadOnlySet<string>> Apps = new(StringComparer.OrdinalIgnoreCase)
-    {
-        [ClaudeHookScope.Agent] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "claude-code", "claude" },
-    };
-
-    /// <summary>The apps <paramref name="agent"/>'s records carry, or null for an agent this build has no word for.</summary>
-    public static IReadOnlySet<string>? For(string? agent) =>
-        agent is not null && Apps.TryGetValue(agent, out var apps) ? apps : null;
-
     /// <summary>The app Google Antigravity's CLI (agy) names itself by.</summary>
     internal const string Agy = "antigravity";
 
+    private static readonly Dictionary<string, IReadOnlySet<string>> ClosedByHook = AgentCatalog.All.Where(a => a.HookReportsTasks)
+        .ToDictionary(a => a.Program, IReadOnlySet<string> (a) => new HashSet<string>(a.StatusApps, StringComparer.OrdinalIgnoreCase),
+            StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> Agents = new(AgentCatalog.All.SelectMany(a => a.StatusApps), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The apps whose records the hook of <paramref name="agent"/> (<see cref="ClaudeHookScope.Agent"/>) may speak for
+    /// (<see cref="ProgramStatusSet.CloseEndedTasks"/>), or null for an agent whose hook reports no tasks.
+    /// </summary>
+    public static IReadOnlySet<string>? For(string? agent) => agent is null ? null : ClosedByHook.GetValueOrDefault(agent);
+
     /// <summary>Whether <paramref name="app"/> is an agent CLI's own, not a program's that it ran.</summary>
-    public static bool IsAgents(string? app) =>
-        app is not null && (app.Equals(Agy, StringComparison.OrdinalIgnoreCase) || Apps.Values.Any(a => a.Contains(app)));
+    public static bool IsAgents(string? app) => app is not null && Agents.Contains(app);
 }
