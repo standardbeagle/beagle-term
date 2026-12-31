@@ -139,6 +139,9 @@ internal sealed class LeftoverWatch : IDisposable
     /// <summary>What the server can find out about a terminal it neither runs nor saw end. Default: nothing.</summary>
     public Func<string, TerminalFate>? FateOf { get; set; }
 
+    /// <summary>Whether a tman run or hold has ended (<see cref="LeftoverContext.RunOver"/>). Default: not known to.</summary>
+    public Func<string, string?, bool>? RunOver { get; set; }
+
     /// <summary>Told of each tree whose owner could not be proven, and again every <see cref="SayAgainAfter"/> while it runs, for whoever looks after BeagleTerm: never a question to the user.</summary>
     public Action<LeftoverEntry>? Unproven { get; set; }
 
@@ -353,6 +356,7 @@ internal sealed class LeftoverWatch : IDisposable
                 LiveTerminalPids = _liveTerminalPids(),
                 EndedTerminals = endedHere,
                 Lookup = pid => _facts.TryGetValue(pid, out var f) ? f : null,
+                RunOver = RunOver ?? (static (_, _) => false),
                 Unreadable = pid => _facts.TryGetValue(pid, out var f) && f is null,
                 FateOf = id =>
                 {
