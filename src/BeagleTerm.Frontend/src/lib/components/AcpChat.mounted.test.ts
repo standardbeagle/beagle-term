@@ -474,6 +474,23 @@ describe('AcpChat turn work fold', () => {
     expect(el.querySelector('[data-testid="turn-fold-latest"]')?.textContent).toContain('current call');
   });
 
+  it('a chat opened again after its agent ended says so and offers to go on', async () => {
+    const onRestart = vi.fn();
+    const el = mountChat(openSession(), { attachSessionId: 'acp-over', command: 'opencode', cwd: '/src', onRestart });
+    await settle();
+    deliver('acp:created', { sessionId: 'acp-over', correlationId: sent('acp:attach')[0].correlationId });
+    deliver('acp:attached', { sessionId: 'acp-over', exited: true, recovered: false, command: 'opencode', cwd: '/src' });
+    await settle();
+
+    expect(el.textContent).toContain('This agent ended.');
+    expect(el.textContent).not.toContain('background service restarted');
+    const restart = el.querySelector<HTMLButtonElement>('[data-testid="restart-recovered"]')!;
+    expect(restart.textContent?.trim()).toBe('Start over');
+    restart.click();
+    await settle();
+    expect(onRestart).toHaveBeenCalledWith(expect.objectContaining({ command: 'opencode', cwd: '/src' }));
+  });
+
   // An agent's command runs as a real terminal in the chat (ACP client terminals), under the call that ran it.
   const block = (el: HTMLElement) => el.querySelector<HTMLElement>('[data-testid="acp-terminal"]');
   const runs = (id: string, status: string, folded: boolean, ...terminals: string[]) => ({ ...row(id, 'node ticker', status, folded), terminals });
