@@ -52,6 +52,8 @@ async function clearPosts(ws) {
   const ids = (await open()).map((/** @type {any} */ p) => p.id);
   // The daemon takes at most 500 at a time (ProjectMessageHandler.MaxNoticeIds).
   for (let i = 0; i < ids.length; i += 500) await ask("post:dismiss", { sessionManagerId, ids: ids.slice(i, i + 500) });
+  // The window remembers what its panel showed (notice-column.svelte.ts), and would open with that post, dismissed or not.
+  ws.send(JSON.stringify({ type: "ui:pref:set", payload: { key: "noticeColumn.shown", value: "closed" } }));
 }
 
 /**
