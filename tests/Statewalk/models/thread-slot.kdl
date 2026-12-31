@@ -12,7 +12,7 @@
 // the servers changed (`restartAfterWork`), that worked under an older build, which kept nothing of it (`workedUnderOlder`), or whose state can't be told holds its slot (`only-a-thread-at-rest-gives-its-slot-up`). One that ended leaves
 // nothing behind (`an-ended-thread-holds-nothing`).
 // A finished thread is stopped when its grace is over; here that can't be done, since its conversation is not known, and it only gives its
-// slot up. Stopping it and starting it again: checked/thread-wake.kdl. The backlog's items: backlog-slot.
+// slot up. Stopping it and starting it again: thread-wake.kdl. The backlog's items: backlog-slot.
 // `restart-forgets-the-rest` keeps nothing over a restart: stopCarded, restart. `any-idle-thread` frees the slot of one that does not say.
 model "thread-slot"
 fixture "chat-thread-slot"

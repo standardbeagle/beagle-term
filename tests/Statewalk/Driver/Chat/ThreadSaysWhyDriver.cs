@@ -209,20 +209,18 @@ sealed class ThreadSaysWhyDriver : IScenarioDriver
     }
 
     /// <summary>The backlog's count of slots, held where a chat asks it for one. What it answers is its own.</summary>
-    private sealed class HeldSlots(BacklogService backlog) : IThreadSlots
+    private sealed class HeldSlots(BacklogService backlog) : ForwardedSlots(backlog)
     {
-        private readonly IThreadSlots _slots = backlog;
-
         public required Action Asking { get; init; }
         /// <summary>Called when there is no slot for the first time.</summary>
         public required Action FirstRefused { get; init; }
         /// <summary>Why there was none then.</summary>
         public string? Why { get; private set; }
 
-        public string? TryTake(string key)
+        public override string? TryTake(string key)
         {
             Asking();
-            var why = _slots.TryTake(key);
+            var why = base.TryTake(key);
             if (why is null || Why is not null) return why;
             Why = why;
             FirstRefused();
@@ -230,16 +228,6 @@ sealed class ThreadSaysWhyDriver : IScenarioDriver
         }
 
         /// <summary>The start gets no further: no CLI is made.</summary>
-        public Task<IBacklogGrant?> BookAsync(CancellationToken ct) => new TaskCompletionSource<IBacklogGrant?>().Task;
-
-        public string? NothingStarts => _slots.NothingStarts;
-        public void Hold(string processId) => _slots.Hold(processId);
-        public void HandOver(string key, string processId) => _slots.HandOver(key, processId);
-        public void Free(string key) => _slots.Free(key);
-        public void KeepLive(Func<string, bool> lives) => _slots.KeepLive(lives);
-        public BacklogSlot? RestOf(string processId) => _slots.RestOf(processId);
-        public void KeepRest(string processId, BacklogSlot? slot) => _slots.KeepRest(processId, slot);
-        public bool KeepsRest(string processId) => _slots.KeepsRest(processId);
-        public Task ServingAsync(CancellationToken ct) => _slots.ServingAsync(ct);
+        public override Task<IBacklogGrant?> BookAsync(CancellationToken ct) => new TaskCompletionSource<IBacklogGrant?>().Task;
     }
 }

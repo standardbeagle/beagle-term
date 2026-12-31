@@ -1,7 +1,3 @@
-// Checked only: ClaudeThreadRestTests (AfterAStartNobodyCanBeSureOf, AFailureOfAnEarlierStart, AStartThatFails, AResumeWhose)
-// and ClaudeChatQueueIntegrationTests (AThreadThatMayHaveStarted, AThreadThatCannotStartAgain, WithNoRoom,
-// AResumeAfterAnUnsureStart, AnEndingServer, AThreadAtRest) drive the cases.
-//
 // A finished /claude thread rests: the daemon stopped its CLI. Its next message starts the CLI again in the same
 // conversation, once there is room for one more agent. That start can fail, and it can also end with nobody knowing
 // whether the CLI runs (the PTY host did not answer). Two CLIs in one conversation must never come from a message or an
@@ -15,6 +11,11 @@
 //
 // Its conversation can also be picked in the resume list of another chat (process.claudeResume). The thread has it, also while
 // no CLI runs, so the user is taken to the thread and nothing is started (`thread-keeps-it`).
+//
+// A doubt is settled by a CLI the user asked for, not by room for one: a Resume that had its slot and was held back is still that
+// Resume, and is over with its message.
+//
+// One role for all: the window that has the chat sends the user's part, and the daemon refuses nobody there for who they are.
 //
 // Left open on purpose: a CLI that was being made when the server was told to end may still answer and be given the message
 // before it is killed (CutOff to Awake).
@@ -32,7 +33,6 @@ model "thread-wake"
 fixture "one-resting-thread"
 
 actor "server" role="server"
-actor "user" role="user"
 
 machine "Thread" {
     state "Resting" initial=#true terminal=#true observe="the thread waits for its next message"
@@ -59,34 +59,28 @@ machine "Thread" {
         move from="Booked" to="Booked"
         move from="Waking" to="Waking"
         move from="CutOff" to="CutOff"
-        roles "user"
+        roles "server"
     }
-    action "resume" description="Resume, pressed after the doubt was said" {
+    action "resume" description="the user presses Resume, after a start that failed or is in doubt" {
+        move from="Failed" to="Waiting"
         move from="Unsure" to="Waiting"
-        roles "user"
+        roles "server"
         effect instance="earlier" from="Maybe" to="Resumed"
     }
     action "room" description="there is room: it takes a slot and starts" {
         move from="Waiting" to="Booked"
         roles "server"
-        requires "server is Serving and (earlier is None or earlier is Accepted)" bound=#true
-        effect instance="slot" from="Free" to="Held"
-    }
-    action "room-after-resume" description="there is room for what the user resumed" {
-        move from="Waiting" to="Booked"
-        roles "server"
-        requires "server is Serving and earlier is Resumed" bound=#true
-        effect instance="earlier" from="Resumed" to="Accepted"
+        requires "server is Serving" bound=#true
         effect instance="slot" from="Free" to="Held"
     }
     action "remove" description="the user removes what was to be sent" {
         move from="Waiting" to="Resting"
-        roles "user"
+        roles "server"
         requires "earlier is None or earlier is Accepted" bound=#true
     }
     action "remove-after-resume" description="the user removes what the Resume was to send" {
         move from="Waiting" to="Unsure"
-        roles "user"
+        roles "server"
         requires "earlier is Resumed" bound=#true
         effect instance="earlier" from="Resumed" to="Maybe"
     }
@@ -94,6 +88,7 @@ machine "Thread" {
         move from="Booked" to="Waking"
         roles "server"
         requires "server is Serving" bound=#true
+        effect instance="earlier" from="Resumed" to="Accepted"
     }
     action "held-back" description="the server was told to end meanwhile: it waits again, and its slot goes back" {
         move from="Booked" to="Waiting"
@@ -137,8 +132,8 @@ machine "Server" {
 machine "Earlier" {
     state "None" initial=#true terminal=#true observe="no start is in doubt"
     state "Maybe" terminal=#true observe="a CLI from an unsure start may run in the conversation"
-    state "Resumed" terminal=#true observe="the user was told of it and pressed Resume, which waits for room"
-    state "Accepted" terminal=#true observe="the start the user asked for with Resume was made"
+    state "Resumed" terminal=#true observe="the user was told of it and pressed Resume, whose CLI is not made yet"
+    state "Accepted" terminal=#true observe="the CLI the user asked for with Resume is made"
     instance "earlier"
 }
 
@@ -157,21 +152,20 @@ machine "Beside" {
 invariant "thread-keeps-it" "beside is None"
 invariant "no-second-cli-unasked" "earlier is Maybe => not (thread is Booked or thread is Waking or thread is CutOff or thread is Awake)"
 invariant "every-cli-is-counted" "(thread is Booked or thread is Waking or thread is CutOff or thread is Awake) => slot is Held"
-invariant "a-resume-ends-with-its-message" "earlier is Resumed => thread is Waiting"
+invariant "a-resume-ends-with-its-message" "earlier is Resumed => (thread is Waiting or thread is Booked)"
 invariant "no-cli-on-an-ending-server" "server is Ending => not (thread is Waking)"
 
 variant "unprotected" expect="no-second-cli-unasked" description="any message starts the CLI again after an unsure start" {
     add "Thread.message" {
         move from="Unsure" to="Waiting"
     }
-    change "Thread.room" "requires" from="server is Serving and (earlier is None or earlier is Accepted)" to="server is Serving and not (earlier is Resumed)"
 }
 
 variant "picked" expect="thread-keeps-it" description="the resume list takes a thread at rest for a closed conversation, because no CLI runs" {
     add "Thread" {
         action "pickedAsClosed" description="the list starts a chat on it" {
             move from="Resting" to="Resting"
-            roles "user"
+            roles "server"
             effect instance="beside" from="None" to="Started"
         }
     }
