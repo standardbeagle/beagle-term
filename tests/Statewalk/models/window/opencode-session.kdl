@@ -1,0 +1,131 @@
+// The start of an opencode chat (`/acp opencode`) and its settings: a new conversation, or an old one taken up again with
+// `session/load`, until the chat is ready; then a change of the model. opencode 1.19.6 answers `session/new` and
+// `session/load` with its settings (model, effort, mode), and a change with all of them again. A load it refuses (an unknown
+// conversation is an internal error) is followed by a `session/new`, and the chat has to say that nothing was taken up. Any refusal
+// of `session/new` is shown as a missing sign-in, whatever the reason was: opencode always names a way to sign in.
+//
+// Safety: the picker shows what opencode applied, never what was only asked for (`picker-is-applied`), and a chat that lost its
+// old conversation says so (`loss-is-said`). Each has a variant without it:
+//   variant `unprotected`  the picker shows the choice as soon as it is made
+//   variant `unsaid`       a load that was refused looks like one that worked
+//
+// Driven against the window's own code (acp-session-link, acp-stream, acp-prompts) by the window driver, which plays the
+// session server. The real program's side is recorded in tests/fixtures/opencode-channel; every message of the channel is in
+// docs/design/opencode-channel.
+//
+// Not modelled: a start that goes silent, Retry, and a chat closed or off screen meanwhile (agent-chat-start). The effort and
+// mode pickers, which take the same way as the model's. The command list, which opencode sends after every start and the
+// message box offers after `/`. A sign-in that is missing only when a turn needs it (opencode-turn).
+model "opencode-session"
+fixture "an-opencode-chat-to-start"
+
+actor "daemon" role="daemon"
+
+machine "Chat" {
+    state "Opened" initial=#true observe="nothing was asked of the host yet"
+    state "Starting" terminal=#true observe="a new conversation was asked for"
+    state "Loading" terminal=#true observe="the old conversation was asked for"
+    state "Replaying" terminal=#true observe="the agent runs, and the old conversation is coming in"
+    state "Ready" terminal=#true observe="the user can write"
+    state "SignedOut" terminal=#true observe="the agent runs without a conversation, and the chat says how to sign in"
+    state "Failed" terminal=#true observe="no agent runs, and the chat says why"
+    instance "chat"
+
+    action "opens" environment=#true description="the user opens a new chat" {
+        move from="Opened" to="Starting"
+        roles "daemon"
+    }
+    action "resumes" environment=#true description="the user goes on with an old conversation" {
+        move from="Opened" to="Loading"
+        roles "daemon"
+        effect instance="talk" from="Empty" to="Wanted"
+    }
+    action "starts" environment=#true description="opencode answers session/new" {
+        move from="Starting" to="Ready"
+        roles "daemon"
+        effect instance="picker" from="None" to="One"
+    }
+    action "loads" environment=#true description="opencode sends the conversation and answers session/load" {
+        move from="Loading" to="Replaying"
+        roles "daemon"
+        effect instance="talk" from="Wanted" to="Back"
+        effect instance="picker" from="None" to="One"
+    }
+    action "loaded" environment=#true description="the conversation is in" {
+        move from="Replaying" to="Ready"
+        roles "daemon"
+    }
+    action "loadRefused" environment=#true description="opencode refuses session/load, and the host starts a new conversation" {
+        move from="Loading" to="Ready"
+        roles "daemon"
+        effect instance="talk" from="Wanted" to="LossSaid"
+        effect instance="picker" from="None" to="One"
+    }
+    action "startRefused" environment=#true description="opencode refuses session/new" {
+        move from="Starting" to="SignedOut"
+        move from="Loading" to="SignedOut"
+        roles "daemon"
+    }
+    action "endsEarly" environment=#true description="the program ends before it answers" {
+        move from="Starting" to="Failed"
+        move from="Loading" to="Failed"
+        roles "daemon"
+    }
+}
+
+machine "Conversation" {
+    state "Empty" initial=#true terminal=#true observe="there is none, and none was asked for"
+    state "Wanted" terminal=#true observe="the old one was asked for and is not there"
+    state "Back" terminal=#true observe="the old one is on screen"
+    state "LossSaid" terminal=#true observe="opencode did not take it up, and the chat says so"
+    state "LossUnsaid" terminal=#true observe="opencode did not take it up, and nothing says so"
+    instance "talk"
+}
+
+machine "Change" {
+    state "None" initial=#true terminal=#true observe="no change was asked for"
+    state "Asked" terminal=#true observe="the user picked the second model, and opencode has not answered"
+    state "Applied" terminal=#true observe="opencode runs on the second model"
+    state "Refused" terminal=#true observe="opencode refused, and the chat says so"
+    instance "change"
+
+    action "pick" environment=#true description="the user picks the second model" {
+        move from="None" to="Asked"
+        roles "daemon"
+        requires "chat is Ready" bound=#true
+    }
+    action "applies" environment=#true description="opencode answers session/set_config_option with all settings" {
+        move from="Asked" to="Applied"
+        roles "daemon"
+        effect instance="picker" from="One" to="Two"
+    }
+    action "refuses" environment=#true description="opencode answers invalid params" {
+        move from="Asked" to="Refused"
+        roles "daemon"
+    }
+}
+
+machine "Picker" {
+    state "None" initial=#true terminal=#true observe="there is no picker"
+    state "One" terminal=#true observe="it shows the first model"
+    state "Two" terminal=#true observe="it shows the second model"
+    instance "picker"
+}
+
+invariant "picker-is-applied" "not (picker is Two) or change is Applied"
+invariant "loss-is-said" "count(Conversation, LossUnsaid) == 0"
+
+variant "unprotected" expect="picker-is-applied" description="the picker shows the choice as soon as it is made" {
+    add "Change" {
+        action "pickShown" environment=#true description="the user picks the second model, and the picker shows it at once" {
+            move from="None" to="Asked"
+            roles "daemon"
+            requires "chat is Ready" bound=#true
+            effect instance="picker" from="One" to="Two"
+        }
+    }
+}
+
+variant "unsaid" expect="loss-is-said" description="the chat does not say that the old conversation was not taken up" {
+    change "Chat.loadRefused" "effect" instance="talk" from="Wanted" to="LossUnsaid"
+}

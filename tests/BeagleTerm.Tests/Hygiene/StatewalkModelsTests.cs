@@ -90,12 +90,12 @@ public partial class StatewalkModelsTests
     public void EveryModelOfTheBrowser_HasOneScenario_AndEveryScenarioAModel()
     {
         const string scenarios = "tests/playwright/statewalk/scenarios";
-        var models = Directory.GetFiles(At($"{Models}/browser"), "*.kdl").Select(f => FixtureOfModel().Match(Read(f)).Groups[1].Value).Order(StringComparer.Ordinal).ToList();
+        var models = new[] { "browser", "browser/acp" }.SelectMany(dir => Directory.GetFiles(At($"{Models}/{dir}"), "*.kdl")).Select(f => FixtureOfModel().Match(Read(f)).Groups[1].Value).Order(StringComparer.Ordinal).ToList();
         var starts = Directory.GetFiles(At(scenarios), "*.mjs")
             .Select(f => FixtureOfScenario().Match(Read(f)) is { Success: true } m ? m.Groups[1].Value : $"{Path.GetFileName(f)} names no fixture").Order(StringComparer.Ordinal).ToList();
         Assert.NotEmpty(models);
         Assert.True(models.SequenceEqual(starts),
-            $"The fixtures of {Models}/browser and the `export const fixture` lines in {scenarios} differ; each needs one of the other. Models: {string.Join(", ", models)}. Scenarios: {string.Join(", ", starts)}.");
+            $"The fixtures of {Models}/browser, with browser/acp, and the `export const fixture` lines in {scenarios} differ; each needs one of the other. Models: {string.Join(", ", models)}. Scenarios: {string.Join(", ", starts)}.");
     }
 
     [Fact]
