@@ -25,10 +25,10 @@ public sealed class NoticeAheadOfOutputTests
         chat.HoldTheChainUp();
         chat.Process.SendOrdered(Notice, chat.Holder, [], aheadOfOutput: true);
 
-        // The second chunk is read only once the first was given to the window, or was left waiting.
+        // The second chunk is read only once the first was given to the window, or was left waiting. Each stands behind its stamp.
         chat.Pty.Emit("the answer\n");
         chat.Pty.Emit("and more\n");
-        await UntilAsync(() => chat.Process.Pump.BufferedChunkCount == 2);
+        await UntilAsync(() => chat.Process.Pump.BufferedChunkCount == 4);
         Assert.Empty(chat.Heard());
 
         chat.LetTheChainGo();
@@ -125,8 +125,8 @@ public sealed class NoticeAheadOfOutputTests
 
         public List<string> Heard() => Lines().Select(line => line.GetProperty("method").GetString()!).ToList();
 
-        public string Output() => string.Concat(Lines().Where(line => line.GetProperty("method").GetString() == "process.output")
-            .Select(line => Encoding.UTF8.GetString(line.GetProperty("params").GetProperty("data").GetBytesFromBase64())));
+        public string Output() => ChatStamps.Without(string.Concat(Lines().Where(line => line.GetProperty("method").GetString() == "process.output")
+            .Select(line => Encoding.UTF8.GetString(line.GetProperty("params").GetProperty("data").GetBytesFromBase64()))));
 
         private static ServerClient ClientOn(Stream sink) =>
             new(new StreamReader(Stream.Null), new StreamWriter(sink, leaveOpen: true) { AutoFlush = true });

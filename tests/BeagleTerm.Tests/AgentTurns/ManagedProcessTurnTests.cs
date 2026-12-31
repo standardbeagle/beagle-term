@@ -63,7 +63,7 @@ public class ManagedProcessTurnTests
         h.Pty.Emit("{\"type\":\"result\"}\n");
         await WaitUntilAsync(() => string.Concat(h.OutputFrames().Select(f => f.Text)).EndsWith("\"result\"}\n"));
 
-        var lines = string.Concat(h.OutputFrames().Select(f => f.Text)).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+        var lines = ChatStamps.Without(string.Concat(h.OutputFrames().Select(f => f.Text))).Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(l => JsonDocument.Parse(l).RootElement).ToList();
         Assert.Equal(["system", "user", "result"], lines.Select(l => l.GetProperty("type").GetString()));
         Assert.Equal("hello", lines[1].GetProperty("message").GetProperty("content").GetString());
