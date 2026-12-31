@@ -190,6 +190,7 @@ internal sealed partial class ChatQueueService : IDisposable
             TakeFormerIds(st, chatId, copies);
         }
         SettleRecoveredMoves();
+        ReadThreadLists();
         ArmLateRead();
         return count;
     }

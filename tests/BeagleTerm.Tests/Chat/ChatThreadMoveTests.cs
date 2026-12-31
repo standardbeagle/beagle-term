@@ -639,38 +639,100 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
 
     /// <summary>
     /// A crash between the two writes of a restarted chat leaves its thread list under both ids. It is shown once, under the new one,
-    /// whichever file could be read at start.
+    /// whichever file could be read at start and whichever was written last. What only one of them lists is kept.
     /// </summary>
     [Theory]
-    [InlineData(null)]
-    [InlineData("old-chat")]
-    [InlineData("new-chat")]
-    public async Task AThreadListACrashLeftUnderBothIds_IsShownOnce(string? unread)
+    [InlineData(null, false)]
+    [InlineData(null, true)]
+    [InlineData("old-chat", false)]
+    [InlineData("old-chat", true)]
+    [InlineData("new-chat", false)]
+    [InlineData("new-chat", true)]
+    public async Task AThreadListACrashLeftUnderBothIds_IsShownOnce(string? unread, bool oldWrittenLast)
     {
-        var files = new ChatThreadStore(_store);
-        ChatThread kept = Of("kept"), takenOff = Of("taken off");
-        await files.SaveAsync("old-chat", [kept, takenOff]);
-        await _store.ResetAsync(ChatThreadStore.Kind, "new-chat", new TranscriptHeader { Created = DateTime.UtcNow.AddSeconds(5) }, [kept.ToLine()]);
-        await files.SaveAsync("other-chat", [Of("another chat's")]);
+        await LeftUnderBothIdsAsync(oldWrittenLast);
+        await new ChatThreadStore(_store).SaveAsync("other-chat", [Row("another chat's", 9)]);
+        await RestartAsync(unread);
+
+        _held = null;
+        await UntilOldFileIsGoneAsync();
+        Assert.Equal(["both", "only old", "only new"], Threads("new-chat"));
+        Assert.Empty(Threads("old-chat"));
+        Assert.Equal(["another chat's"], Threads("other-chat"));
+        Assert.Equal(["another chat's", "both", "only new", "only old"], new ChatThreadStore(_store).LoadAll().SelectMany(l => l.Threads).Select(t => t.Text).Order());
+    }
+
+    /// <summary>The new file is read late. What was done with the old one's rows meanwhile stays done.</summary>
+    [Fact]
+    public async Task ThreadsOfTheOldList_ChangedBeforeTheNewOneIsRead_KeepTheChange()
+    {
+        await LeftUnderBothIdsAsync(oldWrittenLast: false);
+        await RestartAsync("new-chat");
+        await _svc.ApplyAsync("old-chat", "threadHide", null, "id-only old");
+        await _svc.AdoptAsync("thread restarted", "thread of both", contextRestored: true);
+
+        _held = null;
+        await UntilOldFileIsGoneAsync();
+        Assert.Equal(["both", "only new"], Threads("new-chat"));
+        Assert.Equal("thread restarted", _svc.Snapshot("new-chat").Threads[0]["chatId"]);
+    }
+
+    /// <summary>The recovered old chat was restarted, and the new one closed, before the old file could be read: its threads are the open chat's.</summary>
+    [Fact]
+    public async Task AnOldListReadLate_GoesToTheChatThatContinuesIt_WhenTheOtherWasClosed()
+    {
+        await LeftUnderBothIdsAsync(oldWrittenLast: false);
+        await RestartAsync("old-chat");
+        await _svc.AdoptAsync("continued", "old-chat", contextRestored: true);
+        await _svc.ForgetAsync("new-chat");
+
+        _held = null;
+        await UntilOldFileIsGoneAsync();
+        Assert.Equal(["both", "only old"], Threads("continued"));
+        Assert.Equal(["both", "only old"], new ChatThreadStore(_store).LoadAll().Single().Threads.Select(t => t.Text));
+    }
+
+    /// <summary>The chat was closed before the older file could be read: that goes too.</summary>
+    [Fact]
+    public async Task AnOldListReadLate_IsDeleted_WhenItsChatWasClosed()
+    {
+        await LeftUnderBothIdsAsync(oldWrittenLast: false);
+        await RestartAsync("old-chat");
+        await _svc.ForgetAsync("new-chat");
+
+        _held = null;
+        await UntilOldFileIsGoneAsync();
+        Assert.Empty(new ChatThreadStore(_store).LoadAll());
+        Assert.Empty(Threads("old-chat"));
+    }
+
+    private static ChatThread Row(string text, long at) => new("id-" + text, text, "thread of " + text, "/w/app", "thread/x", 0, at);
+    private List<string> Threads(string chat) => [.. _svc.Snapshot(chat).Threads.Select(t => (string)t["text"]!)];
+
+    private async Task LeftUnderBothIdsAsync(bool oldWrittenLast)
+    {
+        var now = DateTime.UtcNow;
+        await WriteAsync("old-chat", now.AddSeconds(oldWrittenLast ? 5 : 0), null, Row("both", 1), Row("only old", 2));
+        await WriteAsync("new-chat", now, ["old-chat"], Row("both", 1), Row("only new", 3));
+
+        Task WriteAsync(string chat, DateTime at, string[]? former, params ChatThread[] rows) => _store.ResetAsync(ChatThreadStore.Kind, chat,
+            new TranscriptHeader { Created = at, FormerKeys = former }, [.. rows.Select(r => r.ToLine())]);
+    }
+
+    private async Task RestartAsync(string? unread)
+    {
+        await _store.FlushAsync();
         _svc.Dispose();
         _held = unread is null ? null : _store.PathFor(ChatThreadStore.Kind, unread);
         _svc = NewService();
         _svc.LoadRecovered();
-
-        _held = null;
-        await Until(() =>
-        {
-            _time.Advance(TimeSpan.FromMinutes(1));
-            return !_store.Exists(ChatThreadStore.Kind, "old-chat") && Threads("new-chat").Count > 0;
-        });
-        Assert.Equal(["kept"], Threads("new-chat"));
-        Assert.Empty(Threads("old-chat"));
-        Assert.Equal(["another chat's"], Threads("other-chat"));
-        Assert.Equal(["another chat's", "kept"], new ChatThreadStore(_store).LoadAll().SelectMany(l => l.Threads).Select(t => t.Text).Order());
-
-        static ChatThread Of(string text) => new("id-" + text, text, "thread of " + text, "/w/app", "thread/x", 0, 1);
-        List<string> Threads(string chat) => [.. _svc.Snapshot(chat).Threads.Select(t => (string)t["text"]!)];
     }
+
+    private Task UntilOldFileIsGoneAsync() => Until(() =>
+    {
+        _time.Advance(TimeSpan.FromMinutes(1));
+        return !_store.Exists(ChatThreadStore.Kind, "old-chat");
+    });
 
     /// <summary>A chat whose queue file could not be read yet is not empty: its agent is not put to rest.</summary>
     [Fact]
