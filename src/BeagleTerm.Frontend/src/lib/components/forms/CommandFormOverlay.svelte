@@ -8,9 +8,12 @@
   function close() { commandForm.close(); }
 
   async function run(line: string) {
-    const sm = commandForm.request?.sessionManagerId;
+    const { sessionManagerId: sm, line: typed } = commandForm.request ?? {};
     close();
-    if (!await runOnProducer(sm, line)) await notDone(line, 'Not run');
+    if (!await runOnProducer(sm, line)) return notDone(line, 'Not run');
+    // The form finished the line it was opened from: left in the prompt, it would be typed over or run again.
+    const { desktopStore } = await import('$lib/stores/desktop.svelte');
+    if (typed && desktopStore.inputBuffer === typed) desktopStore.setInput('');
   }
 
   async function insert(line: string) {
