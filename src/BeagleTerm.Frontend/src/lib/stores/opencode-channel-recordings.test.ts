@@ -16,7 +16,7 @@ const COVERAGE = resolve(process.cwd(), '../../docs/design/opencode-channel/cove
 interface Message {
   id?: number;
   method?: string;
-  params?: { sessionId?: string; configId?: string; update?: { sessionUpdate: string; toolCallId?: string; status?: string } };
+  params?: { sessionId?: string; configId?: string; toolCall?: { toolCallId: string }; update?: { sessionUpdate: string; toolCallId?: string; status?: string } };
   result?: { stopReason?: string; outcome?: { outcome: string; optionId?: string } } | null;
   error?: { code: number; message: string };
 }
@@ -58,7 +58,7 @@ function walkSessions(lines: Line[]): Walk[] {
       if (asked === 'session/new') walk.do(message.error ? 'startRefused' : 'starts', 'chat');
       else if (asked === 'session/set_config_option') walk.do(message.error ? 'refuses' : 'applies', 'change');
       else if (message.error) walk.do('loadRefused', 'chat');
-      else { walk.do('loads', 'chat'); walk.do('loaded', 'chat'); }
+      else walk.do('loads', 'chat');
     }
   }
   return walks;
@@ -104,8 +104,6 @@ function walkTurns(lines: Line[]): Walk[] {
 function walkRequests(lines: Line[]): Walk[] {
   let turn: { id: number; walk: Walk; approvals: Map<number, string>; write?: number; setting?: number } | null = null;
   const walks: Walk[] = [];
-  /** Approvals no turn is waiting for any more. */
-  const left = new Map<number, Walk>();
   for (const { from, message } of lines) {
     if (!message) continue;
     const { id, method } = message;
@@ -113,10 +111,6 @@ function walkRequests(lines: Line[]): Walk[] {
       if (method === 'session/prompt') {
         turn = { id: id!, walk: startWalk(modelText('window/opencode-requests')), approvals: new Map() };
         walks.push(turn.walk);
-        continue;
-      }
-      if (id !== undefined && !method && left.has(id)) {
-        expect(left.get(id)!.stateOf('second')).toBe('Unanswered');
         continue;
       }
       if (!turn) continue;
@@ -145,7 +139,6 @@ function walkRequests(lines: Line[]): Walk[] {
     if (id === turn.setting) walk.do('applies', 'setting');
     if (id !== turn.id) continue;
     walk.do(message.result?.stopReason === 'cancelled' ? 'endsStopped' : 'ends', 'turn');
-    for (const [request, approval] of turn.approvals) if (walk.stateOf(approval) === 'Unanswered') left.set(request, walk);
     turn = null;
   }
   return walks;
@@ -194,6 +187,19 @@ describe('recordings of the real opencode are walks of its channel models', () =
       return Math.max(max, open);
     }, 0);
     expect(most).toBe(2);
+  });
+
+  it.each(['stopped-while-two-wait', 'asked-after-a-stop'])('%s: ends the tool call of an approval that came after the stop, before the turn', (name) => {
+    const { lines } = recording(name);
+    const stop = lines.findIndex((l) => l.message?.method === 'session/cancel');
+    const after = lines.slice(stop);
+    const asks = after.findIndex((l) => l.message?.method === 'session/request_permission');
+    const { toolCallId } = after[asks].message!.params!.toolCall!;
+    const callEnds = after.findIndex((l) => l.message?.params?.update?.toolCallId === toolCallId && l.message.params.update.status === 'failed');
+    const turnEnds = after.findIndex((l) => l.message?.result?.stopReason === 'cancelled');
+    expect(asks).toBeGreaterThan(0);
+    expect(callEnds).toBeGreaterThan(asks);
+    expect(turnEnds).toBeGreaterThan(callEnds);
   });
 
   it('holds back the next approval until the one a stop left open is answered', () => {

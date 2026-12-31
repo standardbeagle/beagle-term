@@ -25,6 +25,7 @@ export function start(host: ScenarioHost): Scenario {
     const gone = program === 'Gone';
     chat.hear('acp:attached', {
       ...(gone ? { exited: true } : { busy: program === 'Working' }),
+      turnState: chat.turns.now(),
       pendingPermissionIds: answered || gone ? [] : [ASK]
     });
   }
@@ -38,14 +39,14 @@ export function start(host: ScenarioHost): Scenario {
           return true;
         case 'allowOnPhone': answered = true; return true;
         case 'endsTurn': program = 'Idle'; chat.ends('completed'); return true;
-        case 'endsTurnUnseen': program = 'Idle'; return true;
+        case 'endsTurnUnseen': program = 'Idle'; chat.turns.end(); return true;
         // The host also ends the lost prompt (`acp:error`, `acp:idle`), before or after this: the exit alone must do.
         case 'exits': program = 'Gone'; chat.hear('acp:exited'); return true;
         case 'exitsUnseen': program = 'Gone'; return true;
         case 'reload':
           away = true;
           chat.leave();
-          chat = openOpencodeChat(host, { attach: chat.sessionId });
+          chat = openOpencodeChat(host, { attach: chat });
           return true;
         case 'attachedAsking':
         case 'attachedToTheDead':

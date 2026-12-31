@@ -21,16 +21,27 @@ export function settings(model: 'one' | 'two', mode: 'build' | 'plan' = 'build')
   return [select('model', `stand-in/${model}`, ['stand-in/one', 'stand-in/two']), select('mode', mode, ['build', 'plan'])];
 }
 
+/** The daemon's count of the chat's turns (AgentTurnState): every change is a new version. */
+export function createTurnCount() {
+  const state = { stateVersion: 0, turnOrdinal: 0, completedOrdinal: 0, uncertain: false, errorReported: false };
+  return {
+    now: () => ({ ...state }),
+    begin() { state.stateVersion++; state.turnOrdinal++; return { ...state }; },
+    end() { state.stateVersion++; state.completedOrdinal = state.turnOrdinal; return { ...state }; }
+  };
+}
+
 export interface OpencodeChatStart {
   /** The conversation to take up again (`session/load`). */
   resumeAgentSessionId?: string;
-  /** The id of the running chat this window comes back to. */
-  attach?: string;
+  /** The running chat this window comes back to. */
+  attach?: { sessionId: string; turns: ReturnType<typeof createTurnCount> };
 }
 
 export function openOpencodeChat({ link }: Pick<ScenarioHost, 'link'>, how: OpencodeChatStart = {}) {
   // Its own: the chat of an earlier scenario still listens, and would answer for this one.
-  const sessionId = how.attach ?? crypto.randomUUID();
+  const sessionId = how.attach?.sessionId ?? crypto.randomUUID();
+  const turns = how.attach?.turns ?? createTurnCount();
   const sent: BackendMessage[] = [];
   link.sent = (message) => { sent.push(message); };
 
@@ -39,7 +50,7 @@ export function openOpencodeChat({ link }: Pick<ScenarioHost, 'link'>, how: Open
   const chat = {
     session, command: 'opencode',
     ...(how.resumeAgentSessionId ? { resumeAgentSessionId: how.resumeAgentSessionId } : {}),
-    ...(how.attach ? { attachSessionId: how.attach } : {})
+    ...(how.attach ? { attachSessionId: how.attach.sessionId } : {})
   };
   const kept = acpChatStateOf(session);
   const prompts = createAcpPrompts(chat);
@@ -65,7 +76,7 @@ export function openOpencodeChat({ link }: Pick<ScenarioHost, 'link'>, how: Open
   const update = (kind: string, more: Record<string, unknown>) => hear('acp:update', { kind, update: { sessionUpdate: kind, ...more } });
 
   return {
-    sessionId, session, kept, prompts, stop, leave, hear, sentLast, update,
+    sessionId, turns, session, kept, prompts, stop, leave, hear, sentLast, update,
     /** The chat's own notes for the user: refusals, errors, a stop nobody confirmed. */
     says: (text: string) => session.messages.some((m) => m.role === 'system' && m.content.includes(text)),
     created(more: Record<string, unknown> = {}) {
@@ -78,6 +89,7 @@ export function openOpencodeChat({ link }: Pick<ScenarioHost, 'link'>, how: Open
       session.messages = [...session.messages, { id: crypto.randomUUID(), role: 'user', content, timestamp: new Date() }];
       session.isProcessing = true;
       send('acp:input', { sessionId, content });
+      hear('acp:turnBegan', { turnState: turns.begin() });
     },
     change(optionId: string, value: string) { send('acp:setConfigOption', { sessionId, optionId, value }); },
     writes(text: string) {
@@ -99,7 +111,7 @@ export function openOpencodeChat({ link }: Pick<ScenarioHost, 'link'>, how: Open
     /** The turn is over: its count of the context has come, then this. */
     ends(state: 'completed' | 'stopped' | 'failed') {
       hear('acp:turnFold', { fold: { ordinal: 1, state, hasFold: false, counts: {}, rows: [], segments: [] } });
-      hear('acp:idle');
+      hear('acp:idle', { turnState: turns.end() });
     },
     /** What the window answered to a request, or null. */
     answerTo(requestId: string): Record<string, unknown> | null {
