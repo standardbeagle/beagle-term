@@ -220,7 +220,7 @@ internal sealed class PtyHostServer
 
                 case "spawn":
                 {
-                    var options = OptionsOf(msg, Environment.CurrentDirectory);
+                    var options = OptionsOf(msg, defaultFolder: null);
                     _log.Write($"spawning {CommandLog.Name(options.App, options.CommandLine)} for {client.Name}");
                     IPtyConnection pty;
                     try { pty = await PtyWinsize.SpawnAsync(options, _stop.Token).ConfigureAwait(false); }
@@ -332,13 +332,14 @@ internal sealed class PtyHostServer
     private static ushort Pixels(JsonObject msg, string field) =>
         (ushort)Math.Clamp(msg[field]?.GetValue<int>() ?? 0, 0, ushort.MaxValue);
 
-    private static PtyOptions OptionsOf(JsonObject msg, string defaultFolder) => new SizedPtyOptions
+    /// <param name="defaultFolder">Null: the host's own. Asked for only when needed: it is an error once that folder is removed.</param>
+    private static PtyOptions OptionsOf(JsonObject msg, string? defaultFolder) => new SizedPtyOptions
     {
         Name = msg["name"]?.GetValue<string>(),
         App = msg["app"]?.GetValue<string>() ?? throw new InvalidDataException("spawn without app"),
         CommandLine = msg["args"]?.AsArray().Select(a => a?.GetValue<string>() ?? "").ToArray() ?? [],
         VerbatimCommandLine = msg["verbatim"]?.GetValue<bool>() ?? false,
-        Cwd = msg["cwd"]?.GetValue<string>() ?? defaultFolder,
+        Cwd = msg["cwd"]?.GetValue<string>() ?? defaultFolder ?? Environment.CurrentDirectory,
         Cols = msg["cols"]?.GetValue<int>() ?? 80,
         Rows = msg["rows"]?.GetValue<int>() ?? 24,
         InheritEnvironment = msg["inheritEnv"]?.GetValue<bool>() ?? true,
