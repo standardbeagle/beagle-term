@@ -8,57 +8,61 @@
 
 # BeagleTerm
 
-A Windows desktop terminal whose sessions live on a server process, not in the window. Close the window and your shells, running commands, and agent chats are still there when you open it again. The same applies to WSL and SSH hosts, where BeagleTerm deploys its own session server for you.
+BeagleTerm is a desktop terminal for Windows and Linux (with a macOS preview) whose sessions run in a background session server, not in the window. Close a tab or the window and your shells, commands, and coding agents keep running, locally or on WSL and SSH hosts. Rebooting the machine the session server runs on, or stopping that server, ends them.
 
-
-## What you get
-
-- **Persistent sessions.** A session server owns every terminal, agent chat, desktop layout, and command history. The window is a client that attaches and detaches. Closing a tab detaches it; the work keeps running and the tab returns from the **Closed here** list.
-- **Remoting to WSL and SSH hosts.** `/wsl` and `/workspace user@host` open sessions served by a daemon on that machine. BeagleTerm uploads the daemon the first time and redeploys it when the app changes. Remote hosts must be Linux x64.
-- **Mosh.** `mosh://user@host` opens a terminal on a host with a stock `mosh-server`. It goes on through sleep, a changed network and packet loss, and BeagleTerm installs nothing there. See [Terminals over Mosh](docs/features/mosh.md).
-- **Dropping files and folders onto a host.** Drop them on a directory listing or the terminal, or use `/upload` and `/sync up`; bring a whole folder back with `/sync down` or a listing's **Download**. There is no mounted file share.
-- **Automatic port forwarding for SSH workspaces.** The daemon notices a new listening TCP port, and the Ports drawer offers Forward, Always, Ignore, or Never.
-- **Live output.** Commands that return objects render as interactive tables, git panels, and progress cards instead of text.
-- **Cross-platform bash.** Each command line is tried as bash first (through PsBash) and falls back to PowerShell. `ls -la | Select-Object -First 5` keeps its rich table.
-- **A dock for background work.** Long-running terminals show their activity state, status line, progress, and a live miniature of their screen. `bctl op start` runs a command that outlives the GUI. (`bctl` is BeagleTerm's command-line tool, pronounced *beagle control*, or *B control*; it was called `beaglectl` before.)
-- **Coding agents.** `/claude` and `/acp` (`/acp copilot` for GitHub Copilot CLI, `/acp agy` for Antigravity, `/acp opencode`, `/acp codex`, `/acp cursor`, or any ACP agent) run as daemon-owned chats that survive a reload and show up in the dock when they need input.
-- **Agents use the window, not just text.** An agent in a BeagleTerm terminal asks you questions as option cards, posts "done" and "needs you" to the Inbox and your phone, shows results as tables and charts, and opens dev servers in a browser panel. See [Agents in BeagleTerm](site/src/content/docs/guide/features/agents-in-beagleterm.md).
+<!-- FILM -->
 
 ## Quick start
 
-**Install.** One line, no admin rights, no prerequisites; run it again to upgrade.
+### Install
 
-Windows 11 x64, in PowerShell (or download [`BeagleTerm-beta-win-Setup.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/BeagleTerm-beta-win-Setup.exe) and run it):
+One command installs BeagleTerm for your user without admin rights, checks `SHA256SUMS`, adds BeagleTerm's `bctl` CLI to `PATH`, and opens it. Run it again to upgrade.
+
+Windows 11 x64 needs no prerequisites. Run this in PowerShell, or download [`BeagleTerm-beta-win-Setup.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/BeagleTerm-beta-win-Setup.exe) (unsigned; Windows shows a SmartScreen warning when you start it):
 
 ```powershell
 irm https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install.ps1 | iex
 ```
 
-Linux x64 and macOS (preview, archive in the current beta):
+Linux x64 needs WebKitGTK 4.1 and libnotify (`sudo apt install libwebkit2gtk-4.1-0 libnotify4` on Debian/Ubuntu); the installer names both if either is missing. The same line installs the unsigned, unnotarized macOS preview on Apple silicon or Intel:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install.sh | sh
 ```
 
-The installer checks the download against the release's `SHA256SUMS`, installs for your user only, puts `bctl` on your `PATH`, and starts BeagleTerm. On Linux the window needs WebKitGTK 4.1 (`sudo apt install libwebkit2gtk-4.1-0`), and the installer tells you if it is missing.
+### Try it locally
 
-**First run, in about a minute:**
+Each sidebar tab is a **desktop** owned by your session server. Its **console** is where you type at the command bar, and built-ins like `sleep` and `ls` run there. A program that draws its own screen, such as `vim` or `htop`, or anything started with `/x`, runs in a **terminal** of its own.
 
-1. Type `ls -la | Select-Object -First 5` in the first tab. A local session server is now running your shell.
-2. Open another machine: `/wsl` (your default WSL distro) or `/workspace my-host` (any alias in `~/.ssh/config`). Or press **+** in the sidebar, then **Manage Connections... > Import SSH** or **Detect WSL** to list them all. BeagleTerm deploys its session server there for you.
-3. Run `claude` (or `codex`, `gemini`, `opencode`) in that terminal. Close the window and reopen it: the agent is still running.
-4. Let the agent drive BeagleTerm (questions as cards, notices, terminals): inside BeagleTerm, Claude Code loads the plugin on its own. For agents outside it, or other CLIs: `bctl agents setup --agent claude` (or `codex`, `opencode`, `gemini`, `copilot`, `all`).
-5. Optional: answer your agents from your phone. **Settings > Remote access > Start the web host**, then **Pair a device** (needs Tailscale).
+1. **Outlive a window close.** Run `sleep 600` in the command bar; it reads `Running...`. Close and reopen BeagleTerm: it's still running and the bar still reads `Running...`. Press `Ctrl+C` to cancel it.
+2. **Detach and reattach.** Click the command bar, press `Ctrl+W`, and confirm the detach prompt. The desktop leaves the tabs (if it was your last, a fresh one opens), its work keeps running, and it appears under **Closed here** in the sidebar. Click `⟳` to reattach it, or `⏻` to shut it down and end its work. Inside a focused terminal, `Ctrl+W` goes to that program instead.
+3. **Mix bash and PowerShell.** Run `ls -la | Select-Object -First 5`: `ls -la` is bash, `Select-Object` is PowerShell, and the result is a file table you can sort by name, size, or modified time.
+
+### Try next (optional)
+
+- **WSL or SSH:** To run this desktop's console on a Linux x64 host, run `/wsl` or `/workspace my-host` (a `~/.ssh/config` alias), or use **+** > **Manage Connections...** to import SSH or detect WSL.
+- **Coding agents:** Run `claude`, `codex`, `gemini`, or `opencode`, then close and reopen the window to return to it.
+- **Phone access:** To reach desktops over Tailscale, open **Settings > Remote access > Start the web host**, then click **Pair a device** and approve it.
 
 **Next:** [Your first session](site/src/content/docs/guide/first-session.md) · [Remoting](site/src/content/docs/guide/features/remoting.md) · [Coding agents](site/src/content/docs/guide/features/coding-agents.md) · [Phone access](site/src/content/docs/guide/features/phone-access.md) · [Install options](site/src/content/docs/guide/install.md)
 
+## What you get
+
+- **Persistent sessions.** The session server owns your desktops, terminals, chats, and command history, repainting live screens (`vim`, `htop`) with 500 lines of scrollback by default. Live session-server upgrades on Linux and Windows (not macOS yet) hand terminals to the new server and ask before ending console commands or Agent Client Protocol (`/acp`) chats. In v1.2.0-beta.3, a Windows in-app update stops the local session server instead of live-upgrading it, and asks `Restart now? Local sessions end` first.
+- **Remoting to WSL and SSH hosts.** With `/wsl` or `/workspace user@host` on a Linux x64 host, BeagleTerm installs and updates a session server there so remote work survives a dropped connection. Elsewhere, `/ssh` runs an SSH client in your session server, so remote work doesn't survive a dropped connection. PowerShell Remoting tabs work once `Enable-PSRemoting` is on, and BeagleTerm installs nothing there.
+- **File and folder transfers.** Send files without a mounted share by dropping files or folders onto a listing or terminal, or with `/upload` and `/sync up`. Pull them back with `/sync down` or **Download** on a listing.
+- **Automatic port forwarding.** When an SSH workspace listens on a TCP port, the Ports drawer offers **Forward**, **Always**, **Ignore**, or **Never**. Because the window holds the forwards, they stop when it closes. When BeagleTerm reopens and detects the port again, it restores ports marked **Always** and any forward you hadn't stopped.
+- **Grids and status views.** Piping bash into PowerShell keeps objects, so `ps aux | Select-Object -First 5` draws a grid with **Filter**, **Group**, and selected rows in `$sel`. In a repo, `git status` opens a status view unless you pass flags or press `Ctrl+Enter`.
+- **A dock for background work.** To watch a terminal without leaving it open, press `Ctrl+Shift+D` or click **Dock** on its header to park it in the right-hand dock as a live card; a failed run stays near the top until you've seen it. A program in its own terminal leaves the command bar free for the next command, and only such a program can go to the dock (start a build script as `/x ./build.sh`); for commands that shouldn't need the window, use `bctl op start`.
+- **Coding agents as persistent chats.** Run `/claude` for Claude, or `/acp` for ACP agents (`/acp copilot`, `/acp agy`, `/acp opencode`, `/acp codex` with `codex-acp`, `/acp cursor`, or any ACP CLI). Your session server owns them, so they survive reloads and show `needs-input` on their dock card when waiting on you.
+- **Agents that use the window.** With BeagleTerm's own plugin for coding agents on, they ask questions as option cards, draw tables and charts, open dev servers in a browser panel, and post "done" and "needs you" to the **Inbox (beta)** and, with Remote access on, your phone. Claude Code loads the plugin on its own from version 2.1.280 inside BeagleTerm; for other CLIs or outside terminals, run `bctl agents setup --agent codex` (or `opencode`, `gemini`, `copilot`, `claude`, `all`). See [Agents in BeagleTerm](site/src/content/docs/guide/features/agents-in-beagleterm.md).
+- **Mosh (in the next beta, from source now).** To survive sleep, network changes, and packet loss, `mosh://user@host` uses SSH, `mosh-server` 1.4, and UDP ports 60000-61000. Your session server keeps these terminals across window closes, though they block server replacement until closed; see [Terminals over Mosh](docs/features/mosh.md).
+
 ## Status
 
-- **Client platform:** Windows 11 x64 (installer, self-updating), Linux x64, and macOS on Apple silicon or Intel as an unsigned **preview**, not yet tested on a Mac. The Linux and macOS archives are self-contained (no .NET needed); they do not update themselves, so re-run the install line to upgrade, and the app tells you when there is a newer release. See [Install](site/src/content/docs/guide/install.md).
-- **Remote hosts:** Linux x64 only.
-- **Releases:** the current release is the beta [v1.2.0-beta.3](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.3); all releases are on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases). The asset links name the beta because GitHub's `releases/latest` skips prereleases; they move to `releases/latest/download/` at the first stable release.
-- **bctl** on its own: `curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/install-bctl.sh | sh`, or `go install github.com/standardbeagle/beagle-term/tools/bctl@latest`.
-- **Updates and signing:** the Windows app updates itself from [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases) using a signed feed. Installers are not code-signed with Authenticode yet, so SmartScreen warns when a browser downloaded `Setup.exe` (the one-line installer downloads it without that prompt and checks its checksum).
+- **Releases:** The current beta is [v1.2.0-beta.3](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.3); all builds are on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases).
+- **Updates and signing:** Windows updates check a signed feed in [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases) (see Persistent sessions for how v1.2.0-beta.3 handles local sessions), though the installer isn't Authenticode-signed yet. Self-contained Linux and macOS archives (no .NET needed) flag updates without self-updating; re-run the install line to upgrade, or see [Install](site/src/content/docs/guide/install.md).
+- **Standalone `bctl`:** Install with `curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/install-bctl.sh | sh`, or build `main` with `go install github.com/standardbeagle/beagle-term/tools/bctl@latest`.
 
 ## Build and run from source
 
