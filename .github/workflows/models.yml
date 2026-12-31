@@ -10,17 +10,19 @@ on:
   # `tman models`, or start this workflow by hand on the branch.
   # merge-batch.yml runs it for a batch of pull requests; its event is then that push.
   workflow_call:
+    inputs:
+      night:
+        description: Run every pair of steps in a browser, and nothing else (models-nightly.yml).
+        type: boolean
+        default: false
   workflow_dispatch:
-  # Every pair of steps in a browser takes over an hour on a fast machine, so it runs once a night and not in a merge.
-  schedule:
-    - cron: "30 7 * * *"
 
 permissions:
   contents: read
 
 concurrency:
   # A name of its own: called from merge-batch.yml, github.workflow is the caller's name, and one group for all would cancel all but one.
-  group: models-${{ github.event_name == 'schedule' && 'night-' || '' }}${{ github.ref }}
+  group: models-${{ inputs.night && 'night-' || '' }}${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -28,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tier: ${{ fromJSON(github.event_name == 'schedule' && '["models-browser-pairs"]' || '["models", "models-browser", "models-tlc"]') }}
+        tier: ${{ fromJSON(inputs.night && '["models-browser-pairs"]' || '["models", "models-browser", "models-tlc"]') }}
     name: ${{ matrix.tier }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.tier == 'models-browser-pairs' && 300 || 60 }}
