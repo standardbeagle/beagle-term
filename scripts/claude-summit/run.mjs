@@ -7,7 +7,8 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import {pathToFileURL, fileURLToPath} from 'node:url';
-import {claude as agent} from './lib/claude.mjs';
+import {agy} from './lib/agy.mjs';
+import {claude} from './lib/claude.mjs';
 import {openEvidence} from './lib/evidence.mjs';
 import {panelDriver, readPanel} from './lib/panel.mjs';
 import {seedProject} from './lib/seed.mjs';
@@ -19,7 +20,8 @@ const repo = path.resolve(here, '../..');
 const flag = (name, dflt) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : dflt; };
 const sides = flag('--side', 'panel,terminal').split(',');
 const wanted = flag('--tasks', '1,2,3,4,5,6,7,8,9').split(',').map(Number);
-const model = flag('--model', 'haiku');
+const agent = {claude, agy}[flag('--agent', 'claude')];
+const model = flag('--model', agent.model);
 const out = path.join(here, 'out');
 fs.rmSync(out, {recursive: true, force: true});   // never mix an earlier run's evidence with this one's
 fs.mkdirSync(out, {recursive: true});
@@ -62,6 +64,7 @@ try {
   const root = withPanel ? fs.readFileSync(rootFile, 'utf8').trim() : path.join(side, 'terminal');
   // The demo stack installs a scripted stand-in as `claude`; this comparison needs the real one.
   if (withPanel) fs.copyFileSync(wrapper, path.join(root, 'bin', agent.command));
+  if (withPanel) agent.panel.prepareHome(path.join(root, 'home'));
   const env = {PATH: process.env.PATH, HOME: '/home/demo', USER: 'demo', LOGNAME: 'demo', SHELL: '/bin/bash', LANG: 'C.UTF-8',
     TERM: 'xterm-256color', COLORTERM: 'truecolor', TMPDIR: side, SUMMIT_TTYD: process.env.SUMMIT_TTYD, ...vars};
   term = startTerminal({root: side, bin, env, port: termPort});

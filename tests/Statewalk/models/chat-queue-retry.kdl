@@ -1,6 +1,3 @@
-// Checked only: AcpChatQueueIntegrationTests drives the case (TheQueueOfARestartedChat_*, TheContinuationOfARestartedChat_*,
-// TheQueueAFirstAgentHadTaken_*, TheContinuationAFirstAgentHad*, WhatAFirstAgentHadTaken_*).
-//
 // An /acp chat that a restart of the server ended is started again, and the new agent gets what waits for the chat: its queued prompts,
 // and the words that tell an agent the server cut off to go on. The link can drop while that agent starts. The window then offers Retry,
 // which asks for a second agent, and closes the first one if it comes up after all. What the first had taken went with it.
@@ -9,14 +6,15 @@
 // that is up takes what waits only if its own request still is the latest. A request that is over is nobody's latest, so a first agent
 // that comes up after the second was refused takes nothing either, and the next Retry finds everything with the old chat.
 // A first agent that was up, and had taken everything, before the second request arrived gives it back to the old chat and is stopped
-// before the second one loads the conversation. The words go back only while the first had not finished the turn they began.
+// before the second one loads the conversation. Only the latest request takes back, so a first one that goes on after the second agent
+// is up leaves that alone. The words go back only while the first had not finished the turn they began.
 //
 // Left out: a first agent that another window holds, which keeps what it has; a third request while two are out, which is to the
 // second as the second is to the first; and an agent that starts without the old conversation: the queue then waits for Continue
 // (chat-queue-restart), and the words are not sent.
 // The variants: whichever agent is up first takes what waits; and a first agent that had taken it runs on with it.
 model "chat-queue-retry"
-fixture "a-chat-with-queued-prompts-is-restarted"
+fixture "a-chat-the-server-cut-off-is-restarted"
 
 actor "server" role="server"
 actor "user" role="user"
@@ -28,18 +26,18 @@ machine "First" {
     state "Closed" terminal=#true observe="it was stopped, because Retry had asked for another"
     instance "first"
 
-    action "up" description="it is up, and its request is the latest" {
+    action "up" environment=#true description="it is up, and its request is the latest" {
         move from="Asked" to="Up"
         roles "server"
         requires "second is Unasked" bound=#true
         effect instance="waiting" from="OldChat" to="WithFirst"
     }
-    action "up-late" description="it is up after Retry asked for another" {
+    action "up-late" environment=#true description="it is up after Retry asked for another" {
         move from="Asked" to="Up"
         roles "server"
         requires "not (second is Unasked)" bound=#true
     }
-    action "close" description="the window did not wait for this one any more" {
+    action "close" environment=#true description="the window did not wait for this one any more" {
         move from="Up" to="Closed"
         roles "window"
         requires "not (second is Unasked)" bound=#true
@@ -54,20 +52,20 @@ machine "Second" {
     state "Refused" terminal=#true observe="it did not start, and the chat says so and offers Retry"
     instance "second"
 
-    action "retry" description="the link dropped, and the user presses Retry" {
+    action "retry" environment=#true description="the link dropped, and the user presses Retry" {
         move from="Unasked" to="Asked"
         move from="Refused" to="Asked"
         roles "user"
         requires "not (waiting is WithFirst)" bound=#true
     }
-    action "retry-taking-back" description="the first agent was up before the link dropped, and the user presses Retry: it is stopped" {
+    action "retry-taking-back" environment=#true description="the first agent was up before the link dropped, and the user presses Retry: it is stopped" {
         move from="Unasked" to="Asked"
         roles "user"
         requires "waiting is WithFirst" bound=#true
         effect instance="first" from="Up" to="Closed"
         effect instance="waiting" from="WithFirst" to="OldChat"
     }
-    action "take" description="it is up, and its request is the latest" {
+    action "take" environment=#true description="it is up, and its request is the latest" {
         move from="Asked" to="Up"
         roles "server"
         effect instance="waiting" from="OldChat" to="WithSecond"

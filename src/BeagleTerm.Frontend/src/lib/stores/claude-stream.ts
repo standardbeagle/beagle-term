@@ -220,6 +220,7 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
             cacheWriteTokens: msg.usage.cache_creation_input_tokens
           });
         }
+        parts.link.turnEnded();
         break;
     }
   }
