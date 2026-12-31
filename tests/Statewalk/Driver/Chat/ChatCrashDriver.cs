@@ -52,7 +52,8 @@ sealed class ChatCrashDriver : IScenarioDriver
     private DaemonWireClient? _window;
     private (Daemon Next, Disk Disk, LiveUpgradeLaunch Launch, Task<Daemon.UpgradeOutcome> Outcome)? _upgrade;
     private string _chat = "", _file = "";
-    private uint _session;
+    /// <summary>The chat's session in the PTY host; null until it runs there.</summary>
+    private uint? _session;
     private int _pid;
     /// <summary>Where <c>c</c> begins in the host's stream, and how far a server had read when the last one went down.</summary>
     private long _begin, _readTo;
@@ -284,7 +285,7 @@ sealed class ChatCrashDriver : IScenarioDriver
 
     private static async Task<PtyHostClient> HostAsync() =>
         await PtyHostRouting.ExistingAsync(CancellationToken.None) ?? throw new IOException("the PTY host is gone");
-    private async Task<HostSessionNote?> HostNoteAsync() => await (await HostAsync()).ReadNoteAsync(_session, CancellationToken.None);
+    private async Task<HostSessionNote?> HostNoteAsync() => await (await HostAsync()).ReadNoteAsync(_session!.Value, CancellationToken.None);
     private async Task<long> NotedAsync() => await HostNoteAsync() is { } kept && CrashNote.Read(kept.Note) is { } note ? note.Process!.Host!.Offset : -1;
     private async Task<bool> IsNotedAsync() => await NotedAsync() > _begin;
 
@@ -411,7 +412,7 @@ sealed class ChatCrashDriver : IScenarioDriver
         if (_servers.Count > 0)
         {
             // The host is the next scenario's too: none of this one's may be left there for its servers to take over.
-            if (await PtyHostRouting.ExistingAsync(CancellationToken.None) is { } host)
+            if (await HostToClearAsync() is { } host)
                 await UntilAsync(async () =>
                 {
                     var left = await host.ListAsync(CancellationToken.None);
@@ -425,5 +426,16 @@ sealed class ChatCrashDriver : IScenarioDriver
             try { File.Delete(_servers[0].SocketPath + ".bind"); } catch (IOException) { }
         }
         await PtyHostRouting.ResetForTestsAsync();
+    }
+
+    /// <summary>The host to clear, or null when there is none. One that cannot be asked fails the clean-up only when the chat ran there.</summary>
+    private async Task<PtyHostClient?> HostToClearAsync()
+    {
+        try { return await PtyHostRouting.ExistingAsync(CancellationToken.None); }
+        catch (Exception e) when (_session is null)
+        {
+            Console.Error.WriteLine($"driver: clean-up: no chat reached the PTY host, and it cannot be asked: {e.GetType().Name}: {e.Message}");
+            return null;
+        }
     }
 }
