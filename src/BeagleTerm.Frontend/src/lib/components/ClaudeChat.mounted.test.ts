@@ -1629,6 +1629,18 @@ describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('Claude exits while a sent prompt still waits: the prompt is shown, and the chat stays ended', async () => {
+    const session = await queueChat();
+    vi.useFakeTimers();
+    try {
+      deliver('process:queue', { processId: 'proc-1', queue: queue(), sent: { ...item('a', 'urgent'), state: 'delivered' } });
+      deliver('process:exited', { processId: 'proc-1', exitCode: 1 });
+      vi.advanceTimersByTime(5_000);
+      expect(session.messages.filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['first', 'urgent']);
+      expect(session.isProcessing).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('a refused op shows the daemon\'s reason, and a refused prompt goes back in the composer', async () => {
     const session = await queueChat();
     press('second', session);
