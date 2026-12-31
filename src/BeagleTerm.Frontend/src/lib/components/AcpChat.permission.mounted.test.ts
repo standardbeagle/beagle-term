@@ -190,6 +190,25 @@ describe('AcpChat permission level', () => {
     expect(systemText(session)).toContain('Approved automatically (Allow all): Run npm test — “Allow”');
   });
 
+  it('puts two approvals asked at once to the user one after the other, each answer going to its own request', async () => {
+    const { el } = await liveChat('acp-1');
+    for (const id of ['one', 'two']) {
+      deliver('acp:permissionRequest', {
+        sessionId: 'acp-1',
+        request: JSON.stringify({ requestId: id, toolCall: { title: `Run ${id}` }, options: [{ optionId: `allow-${id}`, name: 'Allow', kind: 'allow_once' }] })
+      });
+    }
+    await settle();
+    for (const id of ['one', 'two']) {
+      const card = el.querySelector('.acp-permission');
+      expect(card?.textContent).toContain(`Run ${id}`);
+      [...card!.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Allow')!.click();
+      await settle();
+    }
+    expect(sent('acp:permissionResponse').map((r) => [r.requestId, r.optionId])).toEqual([['one', 'allow-one'], ['two', 'allow-two']]);
+    expect(el.querySelector('.acp-permission')).toBeNull();
+  });
+
   it('carries the level to the chat a sign-in Retry starts, never the typed flag’s', async () => {
     const onRestart = vi.fn();
     const { el } = await liveChat('acp-1', { command: 'agy --dangerously-skip-permissions', onRestart });

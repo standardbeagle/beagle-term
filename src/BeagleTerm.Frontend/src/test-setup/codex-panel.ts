@@ -15,8 +15,13 @@ import type { BackendMessage, ScenarioHost } from './statewalk/scenarios';
 type Update = { sessionUpdate: string } & Record<string, unknown>;
 type Ending = 'completed' | 'stopped' | 'failed';
 
-/** codex-acp's setting for plan mode, as far as the window reads it. */
-const settings = (mode: 'default' | 'plan') => [{
+type Approval = 'agent' | 'read-only';
+
+/** codex-acp's settings for what it may do and for plan mode, as far as the window reads them. */
+const settings = (approval: Approval, mode: 'default' | 'plan') => [{
+  id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: approval,
+  options: [{ value: 'read-only', name: 'Read-only' }, { value: 'agent', name: 'Auto review' }]
+}, {
   id: 'collaboration_mode', name: 'Collaboration mode', type: 'select', currentValue: mode,
   options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }]
 }];
@@ -51,6 +56,12 @@ export function openCodexPanel({ link }: ScenarioHost, resumeAgentSessionId?: st
 
   const tell = (type: string, payload: Record<string, unknown> = {}) => link.deliver({ type, payload: { sessionId: chatId, ...payload } });
 
+  let approval: Approval = 'agent';
+  let planning: 'default' | 'plan' = 'default';
+  /** The settings as the daemon passes them on, with its word on whether Codex may act without asking. */
+  const tellSettings = () =>
+    tell('acp:configOptions', { options: settings(approval, planning), skipsQuestions: approval === 'agent' ? 'Auto review' : null });
+
   /** The turn's calls, as ChatTurnFold keeps them. */
   let rows: { id: string; kind: string; title: string; status: string }[] = [];
   let ordinal = 0;
@@ -77,7 +88,16 @@ export function openCodexPanel({ link }: ScenarioHost, resumeAgentSessionId?: st
     idle() { tell('acp:idle', { turnState: turns.now() }); },
 
     /** The mode in the settings Codex sent with its session, or with a change of them. */
-    mode(value: 'default' | 'plan') { tell('acp:configOptions', { options: settings(value) }); },
+    mode(value: 'default' | 'plan') {
+      planning = value;
+      tellSettings();
+    },
+    /** The same for the mode that says what Codex asks about: it starts in `agent`. */
+    approval(value: Approval) {
+      approval = value;
+      tellSettings();
+    },
+    get shownApproval() { return kept.configOptions.find((o) => o.id === 'mode')?.currentValue; },
     get shownMode() { return kept.configOptions.find((o) => o.id === 'collaboration_mode')?.currentValue; },
 
     /** As ChatComposer.svelte sends a prompt. */

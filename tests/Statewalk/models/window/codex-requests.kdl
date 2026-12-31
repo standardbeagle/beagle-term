@@ -17,7 +17,7 @@
 //
 // Not modelled: more than two at once; two commands at once, which go the way of a command and a question; an answer given after Stop; leave to change a file, for more rights, or for a tool of an MCP server, which differ from a command's
 // in their options; a question with a web address; an answer the host could not deliver (AcpChat.permission.mounted.test.ts); levels at which
-// BeagleTerm answers by itself.
+// BeagleTerm answers by itself: a permission only, never the question or the plan.
 model "codex-requests"
 fixture "codex-asks-while-it-works"
 

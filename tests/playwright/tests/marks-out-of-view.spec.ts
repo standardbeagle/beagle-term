@@ -3,6 +3,7 @@ import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { chmodSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { closeAllSessions, textarea, waitForSession } from '../fixtures';
+import { dockCards } from '../fixtures/dock';
 import { testTempDir } from '../fixtures/temp';
 
 /**
@@ -21,9 +22,9 @@ async function setMotion(page: Page, value: 'auto' | 'always'): Promise<void> {
   }, value);
 }
 
-/** Every dock card: whether its middle is inside the dock's visible part, and whether a loop on it runs. */
+/** Every docked terminal's card: whether its middle is inside the dock's visible part, and whether a loop on it runs. */
 function cards(page: Page): Promise<{ id: string; inView: boolean; moving: boolean; state: string | null }[]> {
-  return page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('aside.dock-sidebar .dock-card')).map((card) => {
+  return page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('aside.dock-sidebar [data-testid="dock-card"]')).map((card) => {
     const ring = card.querySelector<HTMLElement>('.state-ring');
     const r = card.getBoundingClientRect();
     let box = { top: 0, bottom: innerHeight };
@@ -65,7 +66,7 @@ test('a mark out of view stands still, and is right in the first frame it is see
       const dock = live.last().getByTestId('pane-dock');
       if (await dock.isVisible()) await dock.click();
       else { await live.last().getByTestId('pane-more').click(); await page.getByTestId('pane-menu-dock').click(); }
-      await expect(page.locator('aside.dock-sidebar .dock-card')).toHaveCount(i, { timeout: 15_000 });
+      await expect(dockCards(page)).toHaveCount(i, { timeout: 15_000 });
       for (const { id } of await cards(page)) if (!programs.has(id)) programs.set(id, i);
     }
     await expect.poll(async () => (await cards(page)).map((c) => c.state), { timeout: 20_000 }).toEqual(Array(CARDS).fill('working'));
@@ -76,7 +77,7 @@ test('a mark out of view stands still, and is right in the first frame it is see
 
     // The first one starts to need the user while nobody can see its card: the dock is scrolled to its end. It is
     // marked where it is (list-order.ts), so it stays out of view.
-    await page.locator('aside.dock-sidebar .dock-card').last().evaluate((card) => card.scrollIntoView({ block: 'end', behavior: 'instant' }));
+    await dockCards(page).last().evaluate((card) => card.scrollIntoView({ block: 'end', behavior: 'instant' }));
     await expect.poll(settled, { timeout: 10_000 }).toBe(true);
     const first = (await cards(page))[0];
     expect(first.inView).toBe(false);
@@ -85,14 +86,14 @@ test('a mark out of view stands still, and is right in the first frame it is see
       await expect.poll(async () => (await cards(page)).find((c) => c.id === first.id)?.state, { timeout: 15_000 }).toBe('needs-input');
     } catch (e) {
       const said = readdirSync(tmp.path).filter((f) => f.startsWith('mark.')).map((f) => `${f}: ${readFileSync(tmp.file(f), 'utf8')}`);
-      const names = await page.locator('aside.dock-sidebar .dock-card').evaluateAll((all) => all.map((c) => `${(c as HTMLElement).dataset.processId} ${c.querySelector('.dock-open')?.getAttribute('aria-label')}`));
+      const names = await dockCards(page).evaluateAll((all) => all.map((c) => `${(c as HTMLElement).dataset.processId} ${c.querySelector('.dock-open')?.getAttribute('aria-label')}`));
       throw new Error(`${(e as Error).message}\nfirst ${first.id}\nprograms ${JSON.stringify([...programs])}\n${said.join('\n')}\n${names.join('\n')}`);
     }
     expect((await cards(page)).find((c) => c.id === first.id)!.inView, 'its card stays out of view').toBe(false);
 
     // Scrolled in: every painted frame from the first on says so, in colour and in words.
     const frames = await page.evaluate(async (id) => {
-      const card = Array.from(document.querySelectorAll<HTMLElement>('aside.dock-sidebar .dock-card')).find((c) => c.dataset.processId === id)!;
+      const card = Array.from(document.querySelectorAll<HTMLElement>('aside.dock-sidebar [data-testid="dock-card"]')).find((c) => c.dataset.processId === id)!;
       const ring = () => card.querySelector<HTMLElement>('.state-ring')!;
       card.scrollIntoView({ block: 'start', behavior: 'instant' });
       const seen: string[] = [];

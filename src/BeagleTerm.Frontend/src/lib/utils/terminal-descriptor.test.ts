@@ -107,13 +107,12 @@ describe('fallbackName — the daemon\'s precedence, for a daemon too old to nam
 });
 
 describe('agent display names have one source: the dock table', () => {
-  it('the daemon names an agent with exactly the words the dock uses (TerminalNaming.AgentNames)', async () => {
+  it('the daemon names an agent with exactly the words the dock uses (AgentCatalog)', async () => {
     const { readFileSync } = await import('node:fs');
     const { resolve } = await import('node:path');
     const { agentFace } = await import('./dock-identity');
-    const cs = readFileSync(resolve(__dirname, '../../../../BeagleTerm.SessionServer/TerminalNaming.cs'), 'utf8');
-    const table = cs.slice(cs.indexOf('AgentNames = new('), cs.indexOf('};', cs.indexOf('AgentNames = new(')));
-    const pairs = [...table.matchAll(/\["([^"]+)"\] = "([^"]+)"/g)].map((m) => [m[1], m[2]]);
+    const cs = readFileSync(resolve(__dirname, '../../../../BeagleTerm.SessionServer/AgentCatalog.cs'), 'utf8');
+    const pairs = [...cs.matchAll(/new\("([^"]+)", "([^"]+)"\)/g)].map((m) => [m[1], m[2]]);
     expect(pairs.length).toBeGreaterThan(10);
     for (const [key, word] of pairs) expect(word, key).toBe(agentFace(key).label);
   });
