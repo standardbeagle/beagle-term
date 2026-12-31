@@ -1050,8 +1050,9 @@ import type { Execution } from '$lib/types';
   const cliLive = $derived(cliInFront ? renderedExecutions.filter((r) => !r.parked && !r.execution.endTime).map((r) => r.execution) : []);
   let consoleHeader = $state<{ focusNeedsYou: () => boolean } | undefined>(undefined);
   let paneCorner = $state<{ focusCorner: () => boolean; openLiveList: () => void; focusLiveList: () => boolean } | undefined>(undefined);
+  // The console's own rows: a program in the pane beside it is not a newer command of this list, and folded its results.
   const cliPlan = $derived(cliInFront
-    ? planList(renderedExecutions.filter((r) => !r.parked && (!liveOnly || !r.execution.endTime)), {
+    ? planList(renderedExecutions.filter((r) => !r.parked && r.processId === foregroundId && (!liveOnly || !r.execution.endTime)), {
         userOpened: userOpenedRows,
         entryAtTop: listAtTop,
         earlierOpen,
