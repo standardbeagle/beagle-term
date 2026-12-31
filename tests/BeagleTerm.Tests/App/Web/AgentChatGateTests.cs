@@ -25,6 +25,7 @@ public sealed class AgentChatGateTests
     [InlineData("chat:answer")]
     [InlineData("chat:setOption")]
     [InlineData("chat:terminalRead")]
+    [InlineData("chat:history")]
     [InlineData("chat:terminalStop")]
     public void TakingPartInAChat_IsTheChatsScopes(string type)
     {

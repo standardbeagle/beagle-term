@@ -30,7 +30,7 @@ public class PassingLinesTests
         {
             Pump = new PtyOutputPump("Process t", hasScreen: false, 80, 24, ringBytes, ringChunks,
                 new OutputNotificationFrame("process.output", "processId", "t"));
-            Pump.Stored = (bytes, through) => Stored.Add((Encoding.UTF8.GetString(bytes), through));
+            Pump.Stored = (bytes, through, _) => Stored.Add((Encoding.UTF8.GetString(bytes), through));
             Window = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(_sent, new UTF8Encoding(false)) { AutoFlush = true });
         }
 

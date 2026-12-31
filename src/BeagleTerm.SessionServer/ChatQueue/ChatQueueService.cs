@@ -433,18 +433,19 @@ internal sealed partial class ChatQueueService : IDisposable
         FollowThread(oldChatId, newChatId);
         // A queue that could not be read yet moves too, empty: its prompts come to the new chat (ChatQueueService.LateRead).
         ChatState? old;
-        if (_store?.IsUnread(oldChatId) == true) old = _chats.GetOrAdd(oldChatId, id => new ChatState(id));
+        if (_store?.IsUnread(oldChatId) == true || ThreadStore?.IsUnread(oldChatId) == true) old = _chats.GetOrAdd(oldChatId, id => new ChatState(id));
         else if (!_chats.TryGetValue(oldChatId, out old)) return;
         await old.Gate.WaitAsync().ConfigureAwait(false);
         try
         {
             if (old.Forgotten || old.ChatId != oldChatId) return;
-            if (old.Items.Count == 0 && old.Threads.Count == 0 && old.OldQueueIds.IsEmpty && _store?.IsUnread(oldChatId) != true) return;
+            if (old.Items.Count == 0 && old.Threads.Count == 0 && old.OldQueueIds.IsEmpty && _store?.IsUnread(oldChatId) != true
+                && ThreadStore?.IsUnread(oldChatId) != true) return;
             if (!_chats.TryAdd(newChatId, old)) return; // the new chat already has a queue: leave both alone
             // Listed before the old id is free: a close of the old chat must find who still needs its files.
             var hadThisId = old.OldQueueIds.Contains(newChatId); // its own again, with the file that is still there
             old.OldQueueIds = old.OldQueueIds.Remove(newChatId).Add(oldChatId);
-            if (old.Threads.Count > 0 || old.ThreadsUnsaved) old.OldThreadIds = old.OldThreadIds.Remove(newChatId).Add(oldChatId);
+            if (old.Threads.Count > 0 || old.ThreadsUnsaved || ThreadStore?.IsUnread(oldChatId) == true) old.OldThreadIds = old.OldThreadIds.Remove(newChatId).Add(oldChatId);
             _chats.TryRemove(new KeyValuePair<string, ChatState>(oldChatId, old));
             ClearInterrupt(old);
             // A thread being started names the old chat: its message waits here again.
@@ -542,7 +543,7 @@ internal sealed partial class ChatQueueService : IDisposable
     public bool Has(string chatId) => _chats.TryGetValue(chatId, out var st) && !st.Forgotten && (st.Items.Count > 0 || st.Threads.Count > 0);
 
     /// <summary>The same, or a file that could not be read yet and may list prompts.</summary>
-    public bool MayHave(string chatId) => Has(chatId) || _store?.IsUnread(chatId) == true
+    public bool MayHave(string chatId) => Has(chatId) || _store?.IsUnread(chatId) == true || ThreadStore?.IsUnread(chatId) == true
         || (_chats.TryGetValue(chatId, out var st) && !st.Forgotten && !st.OldQueueIds.IsEmpty);
 
     /// <summary>The user closed the chat: its queue and its file go.</summary>
@@ -694,6 +695,9 @@ internal sealed partial class ChatQueueService : IDisposable
             // Thrown after the agent took the prompt: it is delivered, whatever failed behind it.
             _log?.Invoke($"[queue] after dispatch for {st.ChatId}: {ex.GetType().Name}");
         }
+        // The queue's file has the message until the chat's record does: a crash in between loses it from neither.
+        try { await _agent.SavedAsync(st.ChatId); }
+        catch (Exception ex) { _log?.Invoke($"[queue] a sent message of {st.ChatId} is not in the chat's record: {ex.GetType().Name}"); }
         await PersistAsync(st);
         if (told.Count > 0) await PersistThreadsAsync(st);
     }

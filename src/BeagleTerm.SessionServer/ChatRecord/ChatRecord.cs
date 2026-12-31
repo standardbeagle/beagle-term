@@ -17,7 +17,8 @@ internal sealed class ChatRecord(TranscriptStore store, string kind, string chat
 
     internal static ChatRecord OfClaude(TranscriptStore store, string processId) => new(store, ClaudeKind, processId);
 
-    // ---- writes (in the order they are called; none waits for the disk) ----
+    // ---- writes (in the order they are called; a task completes when its line is on file, and faults when it is not) ----
+    // On file is what the end of this process leaves there. The machine's own end may take the last seconds: nothing is synced per line.
 
     /// <summary>Starts the record anew. What was moved to the archive before stays there.</summary>
     internal void Begin(TranscriptHeader header) => store.Begin(kind, chatId, header);
@@ -25,15 +26,32 @@ internal sealed class ChatRecord(TranscriptStore store, string kind, string chat
     /// <summary>The same chat goes on: what the record holds stays, and <paramref name="lines"/> follow it.</summary>
     internal void Continue(TranscriptHeader header, IReadOnlyList<string> lines) => store.Continue(kind, chatId, header, lines);
 
-    internal void Append(string line) => store.Append(kind, chatId, line);
+    /// <summary>
+    /// The record, just begun, goes on from the one of <paramref name="chatId"/>'s forerunner <paramref name="from"/>: the same conversation, started
+    /// again under a new id after its host ended. The cursor for what was carried; null when there was nothing. The old record stays.
+    /// </summary>
+    internal async Task<string?> CarryAsync(string from) => await store.CarryAsync(kind, from, chatId).ConfigureAwait(false) is { } place ? ChatPage.CursorOf(place) : null;
+
+    internal Task Append(string line) => store.AppendAsync(kind, chatId, line, lost => GapLine(chatId, lost));
+
+    /// <summary>What stands in an <c>/acp</c> chat's record where <paramref name="lost"/> lines could not be written.</summary>
+    internal static string GapLine(string chatId, long lost) => ChatStamp.New(TimeProvider.System)
+        .Into(BeagleTerm.Terminal.JsonRpcProtocol.SerializeNotification("acp.gap", new { sessionId = chatId, lost }));
+
+    /// <summary>
+    /// Completes when the record can take more. What reads a chat's agent waits here before each read, so a slow disk holds the
+    /// agent back and costs no line.
+    /// </summary>
+    internal ValueTask RoomAsync(CancellationToken ct) => store.RoomAsync(ct);
 
     /// <summary>
     /// A chunk of a CLI's output. <paramref name="through"/>: the place in the PTY host's stream it ends at, written
     /// with it or not at all (<see cref="PipeStreamMark"/>).
     /// </summary>
-    internal void AppendOutput(ReadOnlySpan<byte> bytes, long? through)
+    /// <param name="saved">Told when the chunk is on file, or that it could not be written.</param>
+    internal void AppendOutput(ReadOnlySpan<byte> bytes, long? through, TaskCompletionSource? saved = null)
     {
-        if (!bytes.IsEmpty) store.AppendBase64(kind, chatId, bytes, through is { } at ? PipeStreamMark.Of(at) : null);
+        if (!bytes.IsEmpty) store.AppendBase64(kind, chatId, bytes, through is { } at ? PipeStreamMark.Of(at) : null, chat: true, saved);
         else if (through is { } place) _ = MarkAsync(place);
     }
 
@@ -61,6 +79,44 @@ internal sealed class ChatRecord(TranscriptStore store, string kind, string chat
     /// </summary>
     internal Task<RecoveredTranscript?> ReadAsync(CancellationToken ct, bool includeArchive = false) =>
         store.LoadAsync(kind, chatId, includeArchive, ct);
+
+    /// <summary>
+    /// The page in front of <paramref name="before"/> (a cursor of <see cref="ChatPage"/>), or the newest one. It begins with what
+    /// the user said where it can, so that a page holds whole turns. Null when there is no record, or the cursor's line is not in it.
+    /// </summary>
+    internal async Task<ChatPage?> ReadPageAsync(string? before, CancellationToken ct)
+    {
+        long? place = null;
+        Func<string, bool>? isIt = null;
+        if (before is not null && !ChatPage.TryRead(before, out place, out isIt)) return null;
+
+        var lines = new List<string>();
+        long chars = 0, first = 0;
+        var more = false;
+        var found = await store.ReadBackAsync(kind, chatId, place, (at, line) =>
+        {
+            if (isIt is not null)
+            {
+                if (isIt(line)) isIt = null;
+                return true;
+            }
+            if (PipeStreamMark.Is(line)) return true;
+            // This line ends where the page may begin: at a turn, or in one that is too long at any line's start.
+            if (chars >= ChatPage.Chars && (ChatPage.StartsTurn(lines[^1])
+                || chars >= ChatPage.MaxChars && (kind != ClaudeKind || LineChunks.EndsWithNewline(line))))
+            {
+                more = true;
+                return false;
+            }
+            lines.Add(kind != ClaudeKind && !ChatStamp.BeginsEntry(line) ? ChatStamp.OfPlace(at).Into(line) : line);
+            chars += line.Length;
+            first = at;
+            return true;
+        }, ct).ConfigureAwait(false);
+        if (!found || isIt is not null) return null;
+        lines.Reverse();
+        return new ChatPage(lines, more ? ChatPage.CursorOf(first) : null);
+    }
 
     /// <summary>
     /// Every readable record of a surface, for the start of the session server. <paramref name="rest"/>: the read itself,

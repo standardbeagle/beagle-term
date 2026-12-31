@@ -181,6 +181,18 @@ internal sealed class SecretRedactor
         return current ?? [];
     }
 
+    /// <summary>JSON that is whole, with the held values and live process tokens in it replaced, as in the stream.</summary>
+    internal static System.Text.Json.JsonElement? Redact(System.Text.Json.JsonElement? value)
+    {
+        if (value is not { } json) return null;
+        var redaction = SecretLeaseCache.Process.Redaction;
+        var redactor = new SecretRedactor();
+        byte[] shown = [.. redactor.Process(redaction, Encoding.UTF8.GetBytes(json.GetRawText()))];
+        if (redactor.HasHeld) shown = [.. shown, .. redactor.Flush(redaction)];
+        using var document = System.Text.Json.JsonDocument.Parse(shown);
+        return document.RootElement.Clone();
+    }
+
     /// <summary>
     /// The held values and live process tokens in lines read off a screen, also where a colour change or a line's end splits one:
     /// the stream cannot see such a value whole. The colours and line ends inside it stay, behind what replaces it.

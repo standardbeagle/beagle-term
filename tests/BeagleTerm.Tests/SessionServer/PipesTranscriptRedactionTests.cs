@@ -37,7 +37,7 @@ public class PipesTranscriptRedactionTests
             var pump = new PtyOutputPump("Process test", hasScreen: false, 80, 24, 1 << 20, 1024,
                 new OutputNotificationFrame("process.output", "processId", "test"));
             var stored = new List<(string Text, long? Through)>();
-            pump.Stored = (bytes, through) => stored.Add((Encoding.UTF8.GetString(bytes), through));
+            pump.Stored = (bytes, through, _) => stored.Add((Encoding.UTF8.GetString(bytes), through));
             long at = 0;
             void Feed(string text)
             {

@@ -1989,7 +1989,23 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     internal void RecordPrompt(string text)
     {
-        if (_turns is not null) _pump.AppendOwnLine(ClaudeTerminalToChat.PromptLine(text, DateTimeOffset.UtcNow));
+        if (_turns is not null) Saved = _pump.AppendOwnLine(ClaudeTerminalToChat.PromptLine(text, DateTimeOffset.UtcNow));
+    }
+
+    /// <summary>
+    /// Completes when what the user said last in this chat, a prompt or an answer, is in its record on file; faults when it could not
+    /// be written. Nobody tells the user it was sent before this.
+    /// </summary>
+    internal Task Saved { get => Volatile.Read(ref _saved); private set => Volatile.Write(ref _saved, value); }
+    private Task _saved = Task.CompletedTask;
+
+    /// <summary>
+    /// What the user answered Claude (<see cref="ClaudeTerminalToChat.AnswerIn"/>) goes into the record behind the question. Claude's
+    /// CLI does not repeat it either.
+    /// </summary>
+    private void RecordAnswer(ReadOnlySpan<byte> input)
+    {
+        if (ClaudeTerminalToChat.AnswerIn(input, DateTimeOffset.UtcNow) is { } line) Saved = _pump.AppendOwnLine(line);
     }
 
     /// <summary>
@@ -2494,6 +2510,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (!continued) _pump.Stored = MirrorToTranscript;
     }
 
+    /// <summary>Before the first read: this chat goes on from <paramref name="from"/>'s record (<see cref="ChatRecord.CarryAsync"/>).</summary>
+    internal Task<string?> CarryRecordAsync(string from) => _record?.CarryAsync(from) ?? Task.FromResult<string?>(null);
+
     /// <summary>The first mark of this process's stream on its way into the transcript. Until it is there no crash note names the chat.</summary>
     private Task _streamMarked = Task.CompletedTask;
 
@@ -2502,7 +2521,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// does the I/O, so a slow disk never stalls the ring. Fed with what the RING kept, never the
     /// read buffer: the ring's copy has had the daemon's leased secrets replaced.
     /// </summary>
-    private void MirrorToTranscript(ReadOnlySpan<byte> bytes, long? through) => _record?.AppendOutput(bytes, through);
+    private void MirrorToTranscript(ReadOnlySpan<byte> bytes, long? through, TaskCompletionSource? saved)
+    {
+        if (_record is { } record) record.AppendOutput(bytes, through, saved);
+        else saved?.TrySetResult();
+    }
 
     /// <summary>
     /// A <c>/claude</c> chat coming back from a terminal (D8): the conversation so far — the previous chat process's
@@ -2797,6 +2820,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         if (answers is not { } name)
         {
+            if (_pump.StampedBy is not null) RecordAnswer(DecodeInput(base64Data));
             if (meant is null || typist is null) return WriteInputUnless(null, base64Data, fromUser, typist, fromDevice: fromDevice);
             long? began = null;
             while (true)
@@ -3751,7 +3775,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// program's end, comes before both or after both.
     /// </param>
     public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null, CellPixelSize? cell = null,
-        Action? onClaimed = null)
+        Action? onClaimed = null, Action<string?>? onNewestPage = null)
     {
         // A program that has ended is still attached to while its last output is on its way: the window that comes back in
         // that moment gets the rest and then the end. After that there is nothing to hold (EndedScreens has the screen).
@@ -3770,7 +3794,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     onClaimed?.Invoke();
                     return true;
                 },
-                out var displaced))
+                out var displaced, onNewestPage))
         {
             return false;
         }
@@ -3834,6 +3858,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
         var hosted = _connection as PtyHost.HostPtyConnection;
         if (hosted is not null) hosted.Overfull = _pump.StopWaitingForBacklog;
+        // From here on it is this chat's own: what it was seeded with has the times it came with.
+        if (ProcessRpcHandler.IsClaudeChat(this)) _pump.StampedBy = TimeProvider.System;
 
         try
         {
@@ -3858,6 +3884,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     // so a flood backs up into the program rather than into its window (PtyOutputPump).
                     // Once the program has ended this wait is not timed against it: only the read is (ExitDrain).
                     await _pump.WaitForOutputWindowAsync(cancellationToken);
+                    // A slow disk holds the agent back too, rather than costing a line of the chat.
+                    if (_record is { } record) await record.RoomAsync(cancellationToken).ConfigureAwait(false);
                     _typedEcho?.Listens(true);
                     bytesRead = await _drain.ReadAsync(read, cancellationToken);
                     _typedEcho?.Listens(false);

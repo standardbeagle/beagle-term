@@ -1103,6 +1103,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (payload.TryGetProperty("takeover", out var takeoverEl) && takeoverEl.ValueKind == JsonValueKind.String
             && takeoverEl.GetString() is { Length: > 0 } takeoverHolder)
             rpcParams["takeover"] = takeoverHolder;
+        // A chat's window that asks for older pages itself (chat:history).
+        if (payload.TryGetProperty("page", out var pageEl) && pageEl.ValueKind == JsonValueKind.True)
+            rpcParams["page"] = true;
 
         var reply = await _pipeline.CallAsync(bridge, "process.attach", rpcParams, scope);
         if (reply.Answered) return;
@@ -1157,6 +1160,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             rpcParams["forget"] = true;
         if (payload.TryGetProperty("includeArchive", out var archiveEl) && archiveEl.ValueKind == JsonValueKind.True)
             rpcParams["includeArchive"] = true;
+        if (payload.TryGetProperty("page", out var pageEl) && pageEl.ValueKind == JsonValueKind.True)
+            rpcParams["page"] = true;
 
         var reply = await _pipeline.SendAsync(sessionManagerId, "process.transcript", rpcParams, scope);
         if (reply.Answered) return;
