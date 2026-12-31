@@ -1,7 +1,6 @@
 {
   "name": "nested-screens",
   "poster": 20,
-  "setup": {"upstreamReadyMs": 180000},
   "segments": [
     {
       "id": "card-intro",

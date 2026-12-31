@@ -1,7 +1,6 @@
 {
   "name": "project-view",
   "poster": 12,
-  "setup": {"upstreamReadyMs": 180000},
   "segments": [
     {"id": "card-intro", "type": "card", "dur": 3.2, "kicker": "BeagleTerm · project view",
      "title": "What happened in this project today?",

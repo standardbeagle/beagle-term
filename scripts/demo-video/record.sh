@@ -24,21 +24,19 @@ deliver="${BEAGLE_DEMO_DELIVER:-$here/out/deliver}/$name"
 
 engine=$("$here/fetch-engine.sh")
 
-# Narration: edge-tts on PATH, else a private venv beside the engine cache (a runner without it
-# would otherwise assemble silent, since every demo marks its narration optional).
-if ! command -v edge-tts >/dev/null; then
-  venv="${XDG_CACHE_HOME:-$HOME/.cache}/bt-demo-engine-tts"
-  if [ ! -x "$venv/bin/edge-tts" ]; then
-    echo "[record] installing edge-tts into $venv" >&2
-    python3 -m venv "$venv" >&2 && "$venv/bin/pip" install -q edge-tts >&2 || echo "[record] edge-tts unavailable: silent" >&2
-  fi
-  [ -x "$venv/bin/edge-tts" ] && export PATH="$venv/bin:$PATH"
-fi
-
 # A port (and container) of this run's own: two recordings on one machine never collide.
 . "$here/lib/port.sh"
 claim_demo_port
 run_dir=$(node "$here/lib/run-spec.mjs" "$demo" "$BEAGLE_DEMO_FRONTEND_PORT")
+
+# The narration, spoken beforehand where the key is (lib/voice.mjs): .voice/ is what fleet.sh shipped,
+# out/voice/ what was spoken on this machine. Without a key the engine reads the cache only, and a line
+# that is not in it stops the recording instead of leaving a gap.
+voice="$here/.voice/${demo_arg%/}"; [ -d "$voice" ] || voice="$here/out/voice/${demo_arg%/}/cache"
+[ -d "$voice" ] || { echo "[record] no voice for $demo_arg: run lib/voice.mjs $demo_arg first" >&2; exit 1; }
+mkdir -p "$run_dir/out/.work/cache"
+cp -n "$voice"/* "$run_dir/out/.work/cache/"
+export MINIMAX_API_KEY="${MINIMAX_API_KEY:-cache-only}"
 
 assemble_only=0
 for a in "$@"; do [ "$a" = "--assemble-only" ] && assemble_only=1; done

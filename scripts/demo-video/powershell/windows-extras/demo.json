@@ -1,6 +1,5 @@
 {
   "name": "windows-extras",
-  "captionBand": 100,
   "remotePayloads": true,
   "setup": {"upstream": "./upstream.mjs"},
   "poster": 8,

@@ -18,7 +18,16 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 name="${FLEET_NAME:-bt-demo-videos}"
 log=$(mktemp)
-trap 'rm -f "$log"' EXIT
+# The voice is spoken here, where the key is, and travels as sound: a copy in .voice/, which git does not
+# ignore, so that fleet-run ships it. It is gone when this script ends.
+ship="$here/.voice"
+trap 'rm -rf "$log" "$ship"' EXIT
+speak() {
+  if [ -n "${MINIMAX_API_KEY:-${MINIMAX_AUTH_TOKEN:-}}" ]; then node "$here/lib/voice.mjs" "$1"
+  else echo "[fleet] no MiniMax key: using the lines already spoken for $1" >&2; fi
+  [ -d "$here/out/voice/$1/cache" ] || { echo "[fleet] $1 has no voice yet: beaglectl secret run MINIMAX_AUTH_TOKEN -- $0 $1" >&2; exit 1; }
+  mkdir -p "$ship/$1"; cp "$here/out/voice/$1/cache"/* "$ship/$1/"
+}
 ssh_opts=(-o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o LogLevel=ERROR)
 # The runner as ssh knows it, from fleet-run's own last line: what a machine calls itself need not resolve here.
 ran_on() { grep -aoE '^fleet-run: .* on [^ ]+: exit ' "$log" | tail -1 | sed -E 's/.* on ([^ ]+): exit $/\1/'; }
@@ -50,9 +59,11 @@ if [ "${1:-}" = --each ]; then
   # not asked for a slot per video. A demo that fails does not stop the ones after it.
   shift
   [ $# -gt 0 ] || { echo "usage: fleet.sh --each <demo-dir...>" >&2; exit 2; }
+  for d in "$@"; do speak "${d%/}"; done
   run "$(for d in "$@"; do printf '%s %q || echo "[fleet] %s FAILED"; BEAGLE_DEMO_SKIP_PREPARE=1 ' "$rec" "$d" "$d"; done) true"
 else
   demo="${1:?usage: fleet.sh <demo-dir> [engine flags] | --each <demo-dir...> | --rehearse <segment.mjs...>}"; shift
+  speak "${demo%/}"
   run "$rec $demo$(printf ' %q' "$@")"
 fi
 lines=$(grep -a '^DELIVERED ' "$log")

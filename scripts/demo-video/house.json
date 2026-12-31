@@ -1,16 +1,28 @@
 {
-  "viewport": {"width": 1440, "height": 900},
-  "fps": 25,
-  "captionBand": 90,
+  "viewport": {"width": 1280, "height": 720},
+  "capture": {"scale": 1.5},
+  "output": {"width": 1920, "height": 1080},
+  "fps": 30,
+  "captionBand": 66,
+  "lint": {"strict": true, "maxOutro": 5},
   "brand": {"image": "./assets/sb-logo-light.png", "position": "band"},
   "cardBrand": {"name": "BeagleTerm", "sub": "standard beagle"},
+  "endCard": {
+    "id": "card-outro",
+    "type": "card",
+    "dur": 5,
+    "kicker": "Open source · Windows and Linux",
+    "cta": {"url": "dev.standardbeagle.com/beagle-term"}
+  },
   "setup": {
     "upstream": "./start-demo-stack.mjs",
-    "waitFor": "http://127.0.0.1:5373/"
+    "waitFor": "http://127.0.0.1:5373/",
+    "upstreamReadyMs": 180000,
+    "pageLoadMs": 180000
   },
   "narration": {
-    "voice": "en-US-AndrewNeural",
-    "rate": "+4%",
-    "optional": true
+    "provider": "minimax",
+    "voice": "English_captivating_female1",
+    "minimax": {"model": "speech-2.8-hd", "speed": 1.15, "pitch": -1, "timbre": -10}
   }
 }
