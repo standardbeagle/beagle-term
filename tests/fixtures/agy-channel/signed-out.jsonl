@@ -5,4 +5,5 @@
 {"from":"agent","message":{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}}
 {"from":"client","message":{"jsonrpc":"2.0","id":3,"method":"session/list","params":{"cwd":"<text>"}}}
 {"from":"agent","message":{"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"Authentication required"}}}
+{"from":"client","inputClosed":true}
 {"from":"agent","exit":{"code":0,"signal":null}}

@@ -12,6 +12,7 @@
 {"from":"agent","message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"<text>"},"messageId":"message-1"}}},"times":4}
 {"from":"agent","message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"<text>"},"messageId":"message-1"}}},"times":2}
 {"from":"client","message":{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"session-1"}}}
-{"from":"agent","message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"usage_update","used":17330,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":15746,"outputTokens":1584,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":1542,"totalTokens":17330}}}}}}}
-{"from":"agent","message":{"jsonrpc":"2.0","id":4,"result":{"stopReason":"cancelled","usage":{"inputTokens":15746,"outputTokens":1584,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":1542,"totalTokens":17330}}}}
+{"from":"agent","message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"usage_update","used":17336,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":15756,"outputTokens":1580,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":1546,"totalTokens":17336}}}}}}}
+{"from":"agent","message":{"jsonrpc":"2.0","id":4,"result":{"stopReason":"cancelled","usage":{"inputTokens":15756,"outputTokens":1580,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":1546,"totalTokens":17336}}}}
+{"from":"client","inputClosed":true}
 {"from":"agent","exit":{"code":0,"signal":null}}

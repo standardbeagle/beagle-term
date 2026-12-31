@@ -69,6 +69,11 @@ class Channel {
     this.lines.push({ from: 'client', message: { jsonrpc: '2.0', ...message } })
     this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
   }
+  /** The client's only way to end agy. It is no message, and is written down because agy's end follows from it. */
+  closeInput() {
+    if (this.child.exitCode === null && this.child.signalCode === null) this.lines.push({ from: 'client', inputClosed: true })
+    this.child.stdin.end()
+  }
   /** Sends a request; `answered` is its answer. Not awaited where a scenario goes on meanwhile. */
   request(method, params) {
     const id = ++this.#next
@@ -113,9 +118,11 @@ class Channel {
     return turn
   }
   async close() {
-    this.child.stdin.end()
-    await Promise.race([this.ended, pause(10000).then(() => this.child.kill())])
-    await this.ended
+    this.closeInput()
+    const late = Symbol('late')
+    if (await Promise.race([this.ended, pause(10000).then(() => late)]) !== late) return
+    this.child.kill()
+    throw new Error('agy did not end within 10 s of the end of its input')
   }
 }
 
@@ -385,8 +392,8 @@ function record(name) {
   writeFileSync(join(project, 'notes.txt'), 'hello\n')
   const channel = new Channel(scenario.args?.(folder), project)
   return scenario(channel, project).then(() => {}, (e) => e).then(async (error) => {
-    await channel.close()
-    return { error, lines: channel.lines }
+    const stuck = await channel.close().then(() => {}, (e) => e)
+    return { error: error ?? stuck, lines: channel.lines }
   })
 }
 

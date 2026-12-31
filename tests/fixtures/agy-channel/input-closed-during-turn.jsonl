@@ -9,6 +9,7 @@
 {"from":"agent","message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"goal","description":"Run until the specified goal is completely finished."},{"name":"compact","description":"Compact the conversation now (summarize history to free up the context window)."},{"name":"plan","description":"Plan carefully before executing a task."},{"name":"usage","description":"Show session token usage and account quota"}]}}}}
 {"from":"agent","message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"usage_update","used":0,"size":1048576}}}}
 {"from":"agent","message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"session_info_update","title":"<text>"}}}}
-{"from":"agent","message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"<text>"},"messageId":"message-1"}}},"times":2}
+{"from":"agent","message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"<text>"},"messageId":"message-1"}}},"times":6}
 {"from":"agent","message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"<text>"},"messageId":"message-1"}}},"times":2}
+{"from":"client","inputClosed":true}
 {"from":"agent","exit":{"code":0,"signal":null}}

@@ -9,12 +9,13 @@
 {"from":"agent","message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"goal","description":"Run until the specified goal is completely finished."},{"name":"compact","description":"Compact the conversation now (summarize history to free up the context window)."},{"name":"plan","description":"Plan carefully before executing a task."},{"name":"usage","description":"Show session token usage and account quota"}]}}}}
 {"from":"agent","message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"usage_update","used":0,"size":1048576}}}}
 {"from":"agent","message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"<text>"},"messageId":"message-1"}}}}
-{"from":"agent","message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"usage_update","used":15759,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":15735,"outputTokens":24,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":22,"totalTokens":15759}}}}}}}
-{"from":"agent","message":{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn","usage":{"inputTokens":15735,"outputTokens":24,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":22,"totalTokens":15759}}}}
+{"from":"agent","message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"usage_update","used":15755,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":15731,"outputTokens":24,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":22,"totalTokens":15755}}}}}}}
+{"from":"agent","message":{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn","usage":{"inputTokens":15731,"outputTokens":24,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":22,"totalTokens":15755}}}}
 {"from":"client","message":{"jsonrpc":"2.0","id":5,"method":"session/list","params":{"cwd":"<text>"}}}
 {"from":"agent","message":{"jsonrpc":"2.0","id":5,"result":{"sessions":[{"sessionId":"session-1","cwd":"<text>","title":"<text>","updatedAt":"<text>"}]}}}
 {"from":"client","message":{"jsonrpc":"2.0","id":6,"method":"auth/status","params":{}}}
 {"from":"agent","message":{"jsonrpc":"2.0","id":6,"error":{"code":-32601,"message":"Method not found: auth/status"}}}
 {"from":"client","message":{"jsonrpc":"2.0","id":7,"method":"_beagleterm/nothing","params":{}}}
 {"from":"agent","message":{"jsonrpc":"2.0","id":7,"error":{"code":-32601,"message":"Method not found: _beagleterm/nothing"}}}
+{"from":"client","inputClosed":true}
 {"from":"agent","exit":{"code":0,"signal":null}}
