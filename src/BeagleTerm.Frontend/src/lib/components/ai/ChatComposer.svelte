@@ -6,7 +6,7 @@
   import { flushSync, onMount, tick, untrack } from 'svelte';
   import { getChatPaneControls } from '../chat-pane-context';
   import { expandOneShot, oneShotCommands } from '$lib/utils/chat-one-shots';
-  import { resolveChatEscapeAction, resolveChatCtrlC, CTRL_C_EXIT_WINDOW_MS } from '$lib/utils/chat-escape';
+  import { resolveChatEscapeAction, resolveChatCtrlC, SECOND_PRESS_MS } from '$lib/utils/chat-escape';
   import { focusIsIdle } from '$lib/utils/center-focus';
   import { composerSendAction } from '$lib/stores/chat-queue';
   import ChatAttachmentList from './ChatAttachmentList.svelte';
@@ -153,7 +153,7 @@
       // interrupt behind it (a provider that passes no onAbortRequest) must background, never
       // close: closing kills the agent and forgets its transcript, so one "get me out"
       // keystroke would destroy running work.
-      switch (resolveChatEscapeAction(session.isProcessing, onAbortRequest != null, onBackground != null)) {
+      switch (resolveChatEscapeAction(session.isProcessing, onAbortRequest != null, onBackground != null, asked === 'Escape')) {
         case 'abort':
           // Through the shell's stop, so Escape gets the same confirmation deadline as the button.
           onStop();
@@ -162,7 +162,11 @@
           if (pane) pane.leave();
           else onBackground?.();
           break;
+        case 'arm':
+          ask('Escape');
+          break;
         default:
+          disarm();
           // A chat on a pane never ends its agent on Escape: it leaves for the terminal (the other
           // pane, or the process it came from). Closing stays the ✕'s deliberate act.
           if (pane) pane.leave();
@@ -171,17 +175,23 @@
     }
   }
 
-  /** Set by a first Ctrl+C on an idle, empty chat; a second within the window exits. */
-  let ctrlCArmed = $state(false);
-  let ctrlCTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The key pressed once in an idle chat; the same one again within the window leaves the chat, or ends the agent. */
+  let asked = $state<'Escape' | 'Ctrl+C' | null>(null);
+  let askedTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function disarmCtrlC() {
-    if (ctrlCTimer) clearTimeout(ctrlCTimer);
-    ctrlCTimer = null;
-    ctrlCArmed = false;
+  function disarm() {
+    if (askedTimer) clearTimeout(askedTimer);
+    askedTimer = null;
+    asked = null;
   }
 
-  $effect(() => () => { if (ctrlCTimer) clearTimeout(ctrlCTimer); });
+  function ask(key: 'Escape' | 'Ctrl+C') {
+    disarm();
+    asked = key;
+    askedTimer = setTimeout(() => { askedTimer = null; asked = null; flushSync(); }, SECOND_PRESS_MS);
+  }
+
+  $effect(() => () => { if (askedTimer) clearTimeout(askedTimer); });
 
   function hasSelectedText(): boolean {
     if (inputRef && document.activeElement === inputRef && inputRef.selectionStart !== inputRef.selectionEnd) return true;
@@ -208,26 +218,22 @@
         hasSelection: hasSelectedText(),
         isProcessing: session.isProcessing,
         hasInput: session.inputValue !== '',
-        armed: ctrlCArmed
+        armed: asked === 'Ctrl+C'
       });
       if (action === 'copy') return;
       event.preventDefault();
       event.stopPropagation();
       switch (action) {
-        case 'abort': disarmCtrlC(); onStop(); break;
-        case 'clear': disarmCtrlC(); session.inputValue = ''; handleInput(); break;
-        case 'arm':
-          ctrlCArmed = true;
-          if (ctrlCTimer) clearTimeout(ctrlCTimer);
-          ctrlCTimer = setTimeout(() => { ctrlCTimer = null; ctrlCArmed = false; flushSync(); }, CTRL_C_EXIT_WINDOW_MS);
-          break;
-        case 'exit': disarmCtrlC(); (onEnd ?? onClose)?.(); break;
+        case 'abort': disarm(); onStop(); break;
+        case 'clear': disarm(); session.inputValue = ''; handleInput(); break;
+        case 'arm': ask('Ctrl+C'); break;
+        case 'exit': disarm(); (onEnd ?? onClose)?.(); break;
       }
       return;
     }
     // Ctrl pressed anew for the second Ctrl+C is a keydown of its own: a lone modifier keeps the first press.
     const loneModifier = ['Control', 'Shift', 'Alt', 'Meta'].includes(event.key);
-    if (ctrlCArmed && !loneModifier) disarmCtrlC();
+    if (asked && !loneModifier && event.key !== asked) disarm();
     if (event.key === 'Escape' && event.target !== inputRef) handleKeyDownInner(event);
   }
 
@@ -362,8 +368,10 @@
   </div>
 {/if}
 
-{#if ctrlCArmed}
-  <div class="ctrl-c-hint" data-testid="chat-ctrl-c-hint" role="status">Press Ctrl+C again to exit (ends the agent)</div>
+{#if asked}
+  <div class="again-hint" data-testid={asked === 'Escape' ? 'chat-escape-hint' : 'chat-ctrl-c-hint'} role="status">
+    {asked === 'Escape' ? `Press Escape again to leave the chat${session.isConnected ? ' (the agent keeps running)' : ''}` : 'Press Ctrl+C again to exit (ends the agent)'}
+  </div>
 {/if}
 {#if session.isConnected && !session.isProcessing}
   <AgentCacheNote agentId={promptCacheId} forMessage inset onCompact={canCompact ? compact : undefined} />
@@ -449,7 +457,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .ctrl-c-hint {
+  .again-hint {
     padding: 2px 12px;
     font-size: calc(11 * var(--px));
     color: var(--text-muted);

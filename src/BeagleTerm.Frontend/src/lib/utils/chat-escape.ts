@@ -1,20 +1,22 @@
-export type ChatEscapeAction = 'abort' | 'background' | 'close';
+export type ChatEscapeAction = 'abort' | 'background' | 'arm' | 'close';
 
 /**
  * What Escape does in an agent chat. Abort wins while a turn is running and the
  * provider has an interrupt; a running turn with NO interrupt (Claude's turn rides
  * a pipe with none) must background, never close — closing kills the pipes process
  * and forgets its transcript, so one "get me out" keystroke would destroy running
- * work. Closing on Escape is the idle case only.
+ * work. An idle chat is left only by a second press (`armed`: the first one asked): Escape is pressed
+ * to be rid of something, and nothing else says that the chat will go.
  */
 export function resolveChatEscapeAction(
   isProcessing: boolean,
   canAbort: boolean,
-  canBackground: boolean
+  canBackground: boolean,
+  armed: boolean
 ): ChatEscapeAction {
   if (isProcessing && canAbort) return 'abort';
   if (isProcessing && canBackground) return 'background';
-  return 'close';
+  return armed ? 'close' : 'arm';
 }
 
 export type ChatCtrlCAction = 'copy' | 'abort' | 'clear' | 'arm' | 'exit';
@@ -37,5 +39,5 @@ export function resolveChatCtrlC(state: {
   return state.armed ? 'exit' : 'arm';
 }
 
-/** How long the first Ctrl+C on an idle, empty chat waits for the second. */
-export const CTRL_C_EXIT_WINDOW_MS = 1500;
+/** How long the first Escape or Ctrl+C on an idle chat waits for the second. */
+export const SECOND_PRESS_MS = 1500;

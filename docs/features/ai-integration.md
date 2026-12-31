@@ -220,6 +220,16 @@ The chat's close button
 closes the view only and docks the agent, still running (panel-close.ts); Shut down on its dock
 card, Ctrl+C twice in an idle chat, or shutting down its desktop is what ends it.
 
+### Finding your way in a long chat
+
+| Key | What it does |
+|-----|--------------|
+| `Page Up` / `Page Down` | Scroll the chat, also while you type |
+| `Alt+Page Up` / `Alt+Page Down` | Go to your message before or after this place |
+| `Ctrl+F` | Find in the whole chat, folded work included. `Enter` goes on, `Shift+Enter` goes back, `Escape` closes it |
+| `Ctrl+O` | Open or fold all the work |
+| `Escape` | Stop the running turn. In a chat at rest, two presses leave the chat; the agent keeps running |
+
 ### Copilot chats from older versions
 
 Earlier versions ran GitHub Copilot through the Copilot SDK (`/pilot`). A desktop that still

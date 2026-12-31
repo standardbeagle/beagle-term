@@ -196,6 +196,20 @@
   });
 
   let composer = $state<ReturnType<typeof ChatComposer>>();
+  let transcript = $state<ReturnType<typeof ChatTranscript>>();
+
+  /** The keys that move through the transcript, wherever in the chat the keyboard is. True when it was one. */
+  function transcriptKey(event: KeyboardEvent): boolean {
+    if (event.defaultPrevented || event.shiftKey || (event.target as Element).closest('[role="dialog"]')) return false;
+    const paging = event.key === 'PageUp' || event.key === 'PageDown';
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') transcript?.find();
+    else if (paging && !event.ctrlKey && !event.metaKey) {
+      if (event.altKey) transcript?.toPrompt(event.key === 'PageUp');
+      else transcript?.page(event.key === 'PageUp');
+    } else return false;
+    event.preventDefault();
+    return true;
+  }
   let rootRef = $state<HTMLDivElement>();
 
   /**
@@ -357,7 +371,7 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div class="ai-chat" data-low-power={chatRefresh.current.lowPower || undefined} style="--provider-accent: {accent.ink}; --provider-fill: {accent.fill}; --provider-fill-hover: {accent.fillHover}; --provider-on-fill: {accent.onFill}" bind:this={rootRef} tabindex="-1" role="group" aria-label="{provider.title} chat"
-  onkeydown={(e) => composer?.handleChatKeydown(e)}
+  onkeydown={(e) => { if (!transcriptKey(e)) composer?.handleChatKeydown(e); }}
   {...intake.on}
   onfocusin={() => (userInChat = true)}
   onfocusout={(e) => { if (!(e.relatedTarget instanceof Node && rootRef?.contains(e.relatedTarget))) userInChat = false; }}
@@ -394,6 +408,11 @@
     <div class="header-right">
       {#if headerRightExtra}
         {@render headerRightExtra()}
+      {/if}
+      {#if session.messages.length > 0}
+        <button type="button" class="background-btn" data-testid="chat-find-open" onclick={() => transcript?.find()}
+          title="Find in this chat (Ctrl+F). Page Up and Page Down scroll; with Alt they go from one of your messages to the next"
+        >Find</button>
       {/if}
       {#if canCompact && session.isConnected}
         <button
@@ -463,7 +482,7 @@
   {#if surfaceOwner}<AgentCarousel owners={[surfaceOwner]} {desktopId} />{/if}
 
   {#if brief}<ProjectBriefLine {brief} />{/if}
-  <ChatTranscript {session} {provider} chatRoot={rootRef} {hostId} agentDir={place?.cwd ?? pane?.cwd}
+  <ChatTranscript bind:this={transcript} onFindClosed={() => { if (!composer?.focusInput()) rootRef?.focus({ preventScroll: true }); }} {session} {provider} chatRoot={rootRef} {hostId} agentDir={place?.cwd ?? pane?.cwd}
     {onInsertCommand} {messagesExtra} {foldRowDetail} {emptyExtra} />
 
   {#if reattachFailure}

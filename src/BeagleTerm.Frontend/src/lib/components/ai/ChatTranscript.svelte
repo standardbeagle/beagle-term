@@ -13,6 +13,8 @@
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
   import { attachStickToBottom, type StickToBottom } from '$lib/utils/stick-to-bottom';
   import { getChatPaneControls } from '../chat-pane-context';
+  import { promptStep, setChatFind } from '$lib/utils/chat-find';
+  import ChatFind from './ChatFind.svelte';
   import ChatProse from './ChatProse.svelte';
   import Thought from './Thought.svelte';
   import ToolCall from './ToolCall.svelte';
@@ -36,18 +38,50 @@
     onInsertCommand?: (command: string) => void;
     /** Extra content after messages (reasoning block, compaction indicator). */
     messagesExtra?: Snippet;
+    /** The find bar closed: the keyboard goes back to the message box. */
+    onFindClosed: () => void;
     /** What this provider shows under a work-fold row (an ACP agent's terminals). */
     foldRowDetail?: FoldRowDetail;
     /** More to do in a chat nobody has written in yet. */
     emptyExtra?: Snippet;
   }
 
-  let { session, provider, chatRoot, hostId, agentDir, onInsertCommand, messagesExtra, foldRowDetail, emptyExtra }: Props = $props();
+  let { session, provider, chatRoot, hostId, agentDir, onInsertCommand, messagesExtra, onFindClosed, foldRowDetail, emptyExtra }: Props = $props();
 
   // Set when the chat is a desktop process's pane (ChatPaneSlot); absent in any other host.
   const pane = getChatPaneControls();
 
-  let messagesRef: HTMLDivElement;
+  let messagesRef = $state<HTMLDivElement>()!;
+
+  let finding = $state(false);
+  let query = $state('');
+  let findBar = $state<ReturnType<typeof ChatFind>>();
+  setChatFind(() => (finding ? query : ''));
+
+  /** Opens the find bar, or gives it the keyboard again. */
+  export function find() {
+    if (finding) findBar?.focus();
+    else finding = true;
+  }
+
+  function endFind() {
+    finding = false;
+    onFindClosed();
+  }
+
+  /** One view up or down, less a little to read on from. */
+  export function page(back: boolean) {
+    stick?.restore(messagesRef.scrollTop + (back ? -0.9 : 0.9) * messagesRef.clientHeight);
+  }
+
+  /** To the user's message before or after this place. After the last one: the end. */
+  export function toPrompt(back: boolean) {
+    const top = messagesRef.getBoundingClientRect().top;
+    const tops = [...messagesRef.querySelectorAll('.message.user')].map((e) => e.getBoundingClientRect().top - top);
+    const to = promptStep(tops, back);
+    if (to !== null) stick?.restore(messagesRef.scrollTop + tops[to]);
+    else if (!back) stick?.jumpToEnd();
+  }
 
   /**
    * What the transcript shows: `session.messages`, paced (chat-refresh.svelte.ts, paced-value.ts). A streaming
@@ -189,6 +223,11 @@
   });
 </script>
 
+{#if finding}
+  <ChatFind bind:this={findBar} bind:query {session} items={transcript} view={messagesRef}
+    scrollTo={(top) => stick?.restore(top)} onClose={endFind} />
+{/if}
+
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="messages" bind:this={messagesRef} data-session-manager-id={hostId}
   onclick={onPathClick} onauxclick={onPathClick} oncontextmenu={onPathMenu}>
@@ -196,7 +235,7 @@
        The daemon reduced the turns; layoutTranscript only places what it sent. -->
   {#each transcript as item (keyOf(item))}
     {#if item.kind === 'fold'}
-      <div class="message turn-fold-slot">
+      <div class="message turn-fold-slot" data-entry={keyOf(item)}>
         <TurnFold
           fold={item.fold}
           folded={item.folded}

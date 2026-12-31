@@ -171,3 +171,62 @@ describe('Ctrl+C in an agent chat', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 });
+
+describe('Escape in an agent chat at rest', () => {
+  const hint = (el: HTMLElement) => el.querySelector('[data-testid="chat-escape-hint"]');
+
+  it('says at the first press what a second one does, and leaves at the second', async () => {
+    const onClose = vi.fn();
+    const session = connected();
+    session.inputValue = 'half a thought';
+    const el = mountChat(session, { onClose });
+    await tick();
+    const input = el.querySelector('textarea')!;
+    press(input, 'Escape');
+    await tick();
+    expect(hint(el)?.textContent).toContain('Press Escape again to leave the chat');
+    expect(onClose).not.toHaveBeenCalled();
+    press(input, 'Escape');
+    await tick();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(hint(el)).toBeNull();
+    expect(session.inputValue).toBe('half a thought');
+  });
+
+  it('takes the first press back at any other key, and after the window', async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+    const el = mountChat(connected(), { onClose });
+    await tick();
+    const input = el.querySelector('textarea')!;
+    press(input, 'Escape');
+    press(input, 'a');
+    press(input, 'Escape');
+    vi.advanceTimersByTime(2000);
+    press(input, 'Escape');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('is not the second press of Ctrl+C, nor the other way round', async () => {
+    const onClose = vi.fn();
+    const onEnd = vi.fn();
+    const el = mountChat(connected(), { onClose, onEnd });
+    await tick();
+    const input = el.querySelector('textarea')!;
+    ctrlC(input);
+    press(input, 'Escape');
+    ctrlC(input);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onEnd).not.toHaveBeenCalled();
+  });
+
+  it('stops a running turn at the first press', async () => {
+    const onAbortRequest = vi.fn(() => 'corr-1');
+    const session = connected();
+    session.isProcessing = true;
+    const el = mountChat(session, { onAbortRequest });
+    await tick();
+    press(el.querySelector('.ai-chat')!, 'Escape');
+    expect(onAbortRequest).toHaveBeenCalledTimes(1);
+  });
+});

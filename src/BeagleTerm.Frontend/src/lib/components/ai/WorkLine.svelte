@@ -56,7 +56,7 @@
   <span class="time">{time}</span>
 {/snippet}
 
-<div class={'work state-' + entry.state} class:waiting={waiting === 'user'} class:next={waiting === 'turn'} data-testid="chat-work" data-state={waiting ? (waiting === 'user' ? 'waiting' : 'next') : entry.state}>
+<div class={'work state-' + entry.state} class:waiting={waiting === 'user'} class:next={waiting === 'turn'} data-testid="chat-work" data-entry={entry.id} data-state={waiting ? (waiting === 'user' ? 'waiting' : 'next') : entry.state}>
   {#if detail}
     <button type="button" class="line" aria-expanded={open} title="Ctrl+O opens or folds all"
       onclick={() => session.toggleFold(entry.id)}>{@render line()}</button>

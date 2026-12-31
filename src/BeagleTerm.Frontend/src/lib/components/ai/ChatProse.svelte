@@ -28,7 +28,7 @@
   }
 </script>
 
-<div class="message {message.role}" class:streaming={message.isStreaming}>
+<div class="message {message.role}" data-entry={message.id} class:streaming={message.isStreaming}>
   <div class="message-header">
     <span class="role">
       {#if message.role === 'user'}
