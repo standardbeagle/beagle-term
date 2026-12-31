@@ -157,7 +157,7 @@ internal sealed partial class ChatQueueService
             if (ThreadStore.IsUnread(st.ChatId) || st.OldThreadIds.Any(ThreadStore.IsUnread)) throw new ThreadsUnreadException();
             if (HasFilesOf(st.ChatId, except: st, s => s.OldThreadIds))
                 throw new IOException("the file still holds the threads of the chat that continued this one");
-            await ThreadStore.SaveAsync(st.ChatId, threads).ConfigureAwait(false);
+            await ThreadStore.SaveAsync(st.ChatId, threads, st.OldThreadIds).ConfigureAwait(false);
             foreach (var id in st.OldThreadIds)
             {
                 await ThreadStore.DeleteAsync(id).ConfigureAwait(false);

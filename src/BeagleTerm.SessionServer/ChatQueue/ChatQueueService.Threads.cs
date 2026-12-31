@@ -403,8 +403,5 @@ internal sealed partial class ChatQueueService
                 if (st.Items.RemoveAll(i => moving.Contains(i.Id) && !i.Recovered) == 0) continue;
                 Fire(() => WithChat(chatId, create: false, s => PersistAsync(s)));
             }
-        if (ThreadStore is null) return;
-        foreach (var (chatId, threads) in ThreadStore.LoadAll())
-            _chats.GetOrAdd(chatId, id => new ChatState(id)).Threads.AddRange(threads);
     }
 }

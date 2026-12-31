@@ -62,39 +62,13 @@ internal sealed partial class ChatQueueService
             {
                 try
                 {
-                    if (await ThreadStore!.ReadLateAsync(path).ConfigureAwait(false) is { } list) await TakeInThreadsAsync(list.ChatId, list.Threads).ConfigureAwait(false);
+                    if (await ThreadStore!.ReadLateAsync(path).ConfigureAwait(false) is { } list) await TakeInThreadsAsync(list).ConfigureAwait(false);
                 }
                 catch (Exception ex) { _log?.Invoke($"[queue] a thread list still cannot be read: {ex.GetType().Name}: {ex.Message}"); }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _log?.Invoke($"[queue] the queue files cannot be listed: {ex.GetType().Name}"); }
         ArmLateRead();
-    }
-
-    /// <summary>Puts the threads the file of <paramref name="fileId"/> lists in front of those the chat, by that id or a later one, has started since.</summary>
-    private async Task TakeInThreadsAsync(string fileId, List<ChatThread> threads)
-    {
-        while (true)
-        {
-            var st = _chats.Values.FirstOrDefault(s => s.OldThreadIds.Contains(fileId)) ?? _chats.GetOrAdd(fileId, id => new ChatState(id));
-            await st.Gate.WaitAsync().ConfigureAwait(false);
-            try
-            {
-                if (st.Forgotten || (st.ChatId != fileId && !st.OldThreadIds.Contains(fileId))) continue; // closed or restarted while this waited
-                if (_writesHeld || !ThreadStore!.IsUnread(fileId)) return;
-                lock (_deletes) if (_deletes.Contains((fileId, true))) return; // closed: the file only waits to be deleted
-                lock (st.Items)
-                {
-                    threads.RemoveAll(t => st.Threads.Any(known => known.Id == t.Id));
-                    st.Threads.InsertRange(0, threads);
-                }
-                ThreadStore.MarkRead(fileId);
-                await PersistThreadsAsync(st);
-                Publish(st);
-                return;
-            }
-            finally { st.Gate.Release(); }
-        }
     }
 
     /// <summary>Puts what the file of <paramref name="fileId"/> lists into the chat that has, or had, that id.</summary>

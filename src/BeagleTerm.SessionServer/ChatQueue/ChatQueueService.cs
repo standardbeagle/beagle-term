@@ -207,6 +207,7 @@ internal sealed partial class ChatQueueService : IDisposable
             ArmLimitLook(st);
         }
         SettleRecoveredMoves();
+        ReadThreadLists();
         ArmLateRead();
         return count;
     }
@@ -507,6 +508,8 @@ internal sealed partial class ChatQueueService : IDisposable
         {
             bool empty;
             lock (st.Items) empty = st.Items.Count == 0;
+            // Nobody knows yet what a file that could not be read lists.
+            if (_store is not null && (_store.IsUnread(st.ChatId) || st.OldQueueIds.Any(_store.IsUnread))) empty = false;
             held = empty && hold();
             return Task.CompletedTask;
         });

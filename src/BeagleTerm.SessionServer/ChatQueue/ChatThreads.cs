@@ -139,6 +139,17 @@ internal sealed record ChatThread(
     }
 }
 
+/// <summary>The file of a chat's threads as it was read. <paramref name="Former"/>: the ids whose files it was written to replace.</summary>
+internal sealed record ChatThreadList(string ChatId, List<ChatThread> Threads, DateTime Written, IReadOnlyList<string> Former)
+{
+    /// <summary>Which of two files of one chat is its own: the one that names the other, else the one written last.</summary>
+    public bool Replaces(ChatThreadList other)
+    {
+        var names = Former.Contains(other.ChatId);
+        return names != other.Former.Contains(ChatId) ? names : Written > other.Written;
+    }
+}
+
 /// <summary>The threads a chat started, one small file per chat (kind <c>threads</c>), kept as its queue is.</summary>
 internal sealed class ChatThreadStore(TranscriptStore store)
 {
@@ -156,31 +167,35 @@ internal sealed class ChatThreadStore(TranscriptStore store)
     public void MarkRead(string chatId) => _files.MarkRead(chatId);
 
     /// <summary>Reads one of <see cref="Unread"/>, which stays unread until <see cref="MarkRead"/>. Null, and settled, when it holds no list.</summary>
-    public async Task<(string ChatId, List<ChatThread> Threads)?> ReadLateAsync(string path)
+    public async Task<ChatThreadList?> ReadLateAsync(string path)
     {
         if (await store.LoadFileAsync(path).ConfigureAwait(false) is { Header.Key: { Length: > 0 } chatId } t && store.PathFor(Kind, chatId) == path)
-            return (chatId, ThreadsOf(t));
+            return ListOf(t);
         _files.Settle(path);
         return null;
     }
 
-    public Task SaveAsync(string chatId, IReadOnlyList<ChatThread> threads)
+    /// <param name="formerIds">Ids whose files this one replaces and which are deleted next: a crash in between leaves both.</param>
+    public Task SaveAsync(string chatId, IReadOnlyList<ChatThread> threads, IReadOnlyList<string>? formerIds = null)
     {
         if (threads.Count == 0) return DeleteAsync(chatId);
         MarkRead(chatId);
-        return store.ResetAsync(Kind, chatId, new TranscriptHeader { DaemonInstanceId = SessionServer.InstanceId },
+        var header = new TranscriptHeader { DaemonInstanceId = SessionServer.InstanceId, FormerKeys = formerIds is { Count: > 0 } ? formerIds : null };
+        return store.ResetAsync(Kind, chatId, header,
                 threads.Select(t => t.ToLine()).ToList(), callerTriesAgain: true);
     }
 
     public Task DeleteAsync(string chatId, CancellationToken ct = default) => store.DeleteAsync(Kind, chatId, ct, callerTriesAgain: true);
 
-    public IReadOnlyList<(string ChatId, List<ChatThread> Threads)> LoadAll()
+    /// <summary>Every list that can be read, the one written first in front.</summary>
+    public IReadOnlyList<ChatThreadList> LoadAll()
     {
-        List<(string, List<ChatThread>)> lists = [.. store.LoadAll(Kind).Where(t => !string.IsNullOrEmpty(t.Header.Key)).Select(t => (t.Header.Key!, ThreadsOf(t)))];
-        foreach (var (chatId, _) in lists) MarkRead(chatId);
+        List<ChatThreadList> lists = [.. store.LoadAll(Kind).Where(t => !string.IsNullOrEmpty(t.Header.Key)).Select(ListOf)];
+        foreach (var list in lists) MarkRead(list.ChatId);
         _files.Loaded();
         return lists;
     }
 
-    private static List<ChatThread> ThreadsOf(RecoveredTranscript t) => [.. t.Lines.Select(ChatThread.FromLine).OfType<ChatThread>()];
+    private static ChatThreadList ListOf(RecoveredTranscript t) =>
+        new(t.Header.Key!, [.. t.Lines.Select(ChatThread.FromLine).OfType<ChatThread>()], t.Header.Created, t.Header.FormerKeys ?? []);
 }
