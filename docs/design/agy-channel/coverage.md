@@ -15,9 +15,10 @@ in Worktrack, by the ids in the last column.
 | `session/prompt` in `Turn` (steering) | ignored | a message written during a turn waits for its end, as with every agent. So a turn always has one prompt, and an `end_turn` always means rest | |
 | `session/cancel` | handled | the Stop button | |
 | the outcome `cancelled` for open approvals at Stop | missing | they are answered with an error, before the cancel. agy treats both alike (recorded) | `01mb559jg8b0th89b5panbn48d` |
-| `session/set_mode`, `session/set_config_option` | handled | the chat's lists for mode, model and thinking | |
+| `session/set_config_option` | handled | the chat's lists for mode, model and thinking | |
+| `session/set_mode` | ignored | agy offers the mode as a config option as well, and the chat uses that | |
 | `session/set_model` | ignored | ACP has removed it; the model is a config option | |
-| `authenticate` | handled | from the sign-in card | |
+| `authenticate` | ignored | the sign-in card says to run `agy` in a terminal, and Retry then starts a new session | |
 | `logout` | ignored | the chat has no sign-out; agy in a terminal has one | |
 | `session/list`, `session/resume` | missing | an earlier conversation can't be picked | `01mb502984y680b2w3xts1dh83` |
 | `session/fork` | ignored | not in the stable protocol, and the chat offers no branch | |
@@ -31,6 +32,7 @@ in Worktrack, by the ids in the last column.
 | `session/request_permission` | handled | answered by the chat's permission level, or a card with agy's options. Several wait in order, one on screen | |
 | its `content` (the change) | missing | the card shows the title | `01mb5028qwwtanb43s5a5dd291` |
 | who asks (a subagent) | missing | agy does not say it | `01mb5028qwwtanb43s5a5dd291` |
+| the open request's card after Stop | missing | it stays up, with buttons that reach nobody, until the turn ends (`Left` in the model) | `01mb559jg8b0th89b5panbn48d` |
 | a request after Stop, before the turn's end | missing | it is on screen until the turn ends and then goes without an answer. agy has given it up; another agent may wait for ever | `01mb559jg8b0th89b5panbn48d` |
 | `elicitation/create`, form | handled | a question card | |
 | `elicitation/create`, page | handled | a card with the address. agy has not sent one | |
@@ -45,7 +47,8 @@ in Worktrack, by the ids in the last column.
 | `available_commands_update` | handled | offered after `/` in the message box | |
 | `usage_update`, `usage` of a turn | handled | the line of figures | |
 | `session_info_update` | handled | the chat's title | |
-| `current_mode_update`, `config_option_update` | handled | the lists show what agy applied | |
+| `config_option_update` | handled | the lists show what agy applied | |
+| `current_mode_update` | ignored | agy sends `config_option_update` with it, which says the same | |
 | `_meta.antigravity.autoReview` | ignored | an agent's own judgement never counts towards an approval ([acp-review](../../features/acp-review.md)) | |
 | the duplicate capabilities in snake_case | ignored | the same facts | |
 
@@ -58,6 +61,7 @@ in Worktrack, by the ids in the last column.
 | an error for the prompt | handled | the message | |
 | `-32000` | handled | the sign-in card | |
 | `-32002`, `-32601`, `-32602` | handled | the message, or a new conversation after a failed load | |
+| an error other than `-32000` for `session/new` | missing | the sign-in card, also to a user who is signed in | `01mb502984y680b2w3xts1dh83` |
 | agy ends in a turn | handled | the turn ends, the chat says that the agent is gone, and its open requests go | |
 
 ## Known fault, now gone

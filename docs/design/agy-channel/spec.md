@@ -29,6 +29,8 @@ agy publishes no schema of its own. Where a source and a recording differ, the r
 client answers the later of two requests first, which a panel that shows one at a time cannot do. Those two are full walks of
 agy-channel-end, where agy takes answers in any order, and leave agy-requests at that answer.
 
+Not in a model: work that goes on in the background after a turn, with its updates and requests, and a sign-in that is lost while agy runs.
+
 ## Start
 
 `agy acp` runs over its input and output. Its flags: `--add-dir`, `--agent`, `--sandbox`, `--dangerously-skip-permissions`, `--process-per-session`,
@@ -62,7 +64,7 @@ Not announced: `session/delete`, `session/options`, `session/set_title`, `auth/s
 | `session/fork` | session | answers with a new `sessionId`, ready for a prompt | recorded, `load-resume-fork`; changelog 1.5.23 |
 | `session/list` | any, signed in | the saved conversations, by `cwd` if asked | recorded, `plain-turn`; changelog 1.5.32 |
 | `session/close` | session | `{}`. A running turn is cancelled first; later prompts answer `-32002` | recorded, `close-during-turn`, `load-resume-fork` |
-| `session/set_mode` | session, also in `Turn` | answers, then `current_mode_update` and `config_option_update` | recorded, `settings`, `settings-during-turn` |
+| `session/set_mode` | session, also in `Turn` | answers, then `current_mode_update` and `config_option_update` | recorded, `plan-mode` |
 | `session/set_config_option` | session, also in `Turn` | `configOptions`; ids `model`, `thought_level`, `mode` | recorded, `settings`, `settings-during-turn` |
 | `session/set_model` | session | changes the model. ACP has removed this method | recorded, `settings` |
 | `session/prompt` | `Idle` | starts a turn; answers when it ends, with `usage` | recorded, `plain-turn` |
@@ -78,7 +80,7 @@ Modes are `default`, `accept-edits`, `plan` and, with the sandbox on, `auto` (ve
 
 | Message | May come in | Answers agy takes | Source |
 |---|---|---|---|
-| `session/request_permission` | `Turn`, also while others are open; after a turn when background work asks | option `allow` (`allow_once`), `deny` (`reject_once`), or `cancelled` | recorded, `command-allowed`, `two-approvals`, `two-subagents`; changelog 1.5.10 |
+| `session/request_permission` | `Turn`, also while others are open; after a turn when background work asks | option `allow` (`allow_once`), `deny` (`reject_once`), or `cancelled` | recorded, `edit-allowed`, `two-approvals`, `two-subagents`; changelog 1.5.10 |
 | `elicitation/create`, form | as above, if the client announced forms | `accept` with `q1` or `q1_other`, `decline`, `cancel` | recorded, `question-answered`, `question-declined` |
 
 agy never offers "always". It takes the answers in any order (recorded, `two-approvals` in the other order, `two-approvals-in-order` in the order
@@ -97,7 +99,7 @@ Only `session/update`, of these kinds:
 | `available_commands_update` | session, first after setup | recorded |
 | `usage_update` | session | recorded |
 | `session_info_update` | session | recorded |
-| `current_mode_update`, `config_option_update` | session, after a change of mode | recorded, `settings`, `settings-during-turn` |
+| `current_mode_update`, `config_option_update` | session, after a change of mode | recorded, `plan-mode`, `settings`, `settings-during-turn` |
 
 Never seen: `plan`, also in plan mode (recorded, `plan-mode`: the plan is a file agy writes); `compaction_update`, `notice` and `subagent_update`, though only the first was
 announced by the recorder. That is no proof that agy never sends them.
@@ -150,5 +152,5 @@ load it.
 
 ## Not recorded
 
-A sign-in (it opens a browser), `logout`, a turn that fails, a limit of the account, background work after a turn, and a conversation loaded by a new
+A sign-in (it opens a browser), a sign-in that lapses, `logout`, a turn that fails, a limit of the account, background work after a turn, and a conversation loaded by a new
 agy. The recordings are from one computer whose own agy settings allow some commands without asking; each recording sets the mode to `default` first.
