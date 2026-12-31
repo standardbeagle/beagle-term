@@ -181,7 +181,7 @@ public sealed class PtyHostTests : IAsyncLifetime
     }
 
     /// <summary>Whether <paramref name="pid"/> exists and is not a zombie (an ended process nobody has reaped yet).</summary>
-    private static bool Runs(int pid)
+    internal static bool Runs(int pid)
     {
         try
         {
