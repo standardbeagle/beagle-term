@@ -56,6 +56,8 @@ export default async (d) => {
   await d.sleep(900);
   await clickOn(page, picker.locator('.picker-item', {hasText: 'build-server'}).first());
   await d.mark('connecting');
+  // The first connect to a host asks before it installs the session server there.
+  await clickOn(page, page.getByTestId('first-install-send'));
   try {
     // The button wears .other while another machine is the target ("Runs on build-server, …"), and
     // data-status="ready" once that machine's shell is up (the first connect deploys its server).
