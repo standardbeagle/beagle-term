@@ -11,8 +11,9 @@
   const input = $derived(parseChart(data));
   const layout = $derived(input && input.type !== 'pie' ? layoutChart(input) : null);
   const pie = $derived(input && input.type === 'pie' ? layoutPie(input) : null);
-  const palette = ['var(--accent)', 'var(--accent-green, #6c6)', 'var(--accent-yellow, #cc6)', 'var(--accent-red, #d66)',
-    'var(--accent-purple, #a7d)', 'var(--accent-cyan, #6cc)'];
+  // The accent is green in the default themes and blue in Classic: what looks like it (green, cyan) comes last.
+  const palette = ['var(--accent)', 'var(--accent-yellow, #cc6)', 'var(--accent-purple, #a7d)', 'var(--accent-red, #d66)',
+    'var(--accent-cyan, #6cc)', 'var(--accent-green, #6c6)'];
   const color = (i: number) => palette[i % palette.length];
 </script>
 

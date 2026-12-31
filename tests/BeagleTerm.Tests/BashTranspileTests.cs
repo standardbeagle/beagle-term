@@ -77,7 +77,11 @@ public class BashTranspileStaticTests
     [InlineData("ls | Select-Object Name, @{n='kb';e={$_.Length/1kb}}")]
     [InlineData("ls | Rename-Item -NewName { $_.Name + '.bak' }")]
     [InlineData("grep x f | ForEach-Object { $_ }")]
-    public void APipeIntoACmdletWithAScriptBlock_IsPowerShell(string command) =>
+    [InlineData("ls -la | Select-Object Name, SizeBytes")]
+    [InlineData("ls -la | Select-Object Name,SizeBytes")]
+    [InlineData("ps aux | Sort-Object -Property CPU, PID | head -n 3")]
+    [InlineData("cat package.json | ConvertFrom-Json | Select-Object name, version")]
+    public void APipeIntoACmdletWithAScriptBlockOrAList_IsPowerShell(string command) =>
         Assert.Null(PowerShellHost.TranspileBashStatic(command));
 
     /// <summary>
@@ -124,6 +128,10 @@ public class BashTranspileStaticTests
     [InlineData("{ echo a; echo b; } | cat")]
     [InlineData("x=1; echo ${x} | cat")]
     [InlineData("ls | Where-Object Name -like '*.txt'")]
+    [InlineData("ls | Select-Object Name | grep a,b")]
+    [InlineData("ls | sort -k 1,2")]
+    [InlineData("ls -la | cut -d, -f1,2")]
+    [InlineData("echo 'ls | Select-Object a, b' | cat")]
     [InlineData("echo 'ls | Where-Object { $true }' | cat")]
     [InlineData("cat <<EOF | cat\nls | Where-Object { $true }\nEOF")]
     public void BracesThatAreBash_AreTranspiledAsBefore(string command)

@@ -30,9 +30,9 @@ internal abstract class SupervisedRpcHandler(AddonSupervisor? addons, HookedSour
 
     private static string RecycleLine(AddonEntry entry) => entry.Recycle is not { } r ? ""
         : "\n\nWhere tman can, it is ended and started anew by these rules: " + string.Join(", ", r.Shown().Where(w => w.Key != "health").Select(w => $"`{w.Key} {w.Value}`"))
-            + (r.Health is { } health ? (r.Shown().Count > 1 ? ", and " : "") + "when this shell line, which also runs as you, keeps failing:\n\n" + CommandBlock([AddonRules.ShownLine(health)]) : ".");
+            + (r.Health is { } health ? (r.Shown().Count > 1 ? ", and " : "") + "when this shell line, which also runs as you, keeps failing:\n\n" + UserConsent.CommandBlock([AddonRules.ShownLine(health)]) : ".");
 
-    private static string FolderLine(AddonEntry entry) => entry.Cwd is { } cwd ? "\n\nIn the folder:\n\n" + CommandBlock([cwd]) : "";
+    private static string FolderLine(AddonEntry entry) => entry.Cwd is { } cwd ? "\n\nIn the folder:\n\n" + UserConsent.CommandBlock([cwd]) : "";
 
     /// <summary>
     /// Whether the change may be made: the user's own window always; a remote window only where <paramref name="remote"/>
@@ -57,23 +57,6 @@ internal abstract class SupervisedRpcHandler(AddonSupervisor? addons, HookedSour
         return outcome == UserConsent.Outcome.Allowed ? null : (UserConsent.ReasonOf(outcome), "Nothing was changed: " + UserConsent.Why(outcome));
     }
 
-    /// <summary>What JSON for a web page escapes and a shell line is full of (' &amp; &lt; &gt; +). A backslash of the text itself is passed over whole.</summary>
-    private static readonly System.Text.RegularExpressions.Regex ReadableEscapes = new(@"\\\\|\\u(0027|0026|003C|003E|002B)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-
-    /// <summary>
-    /// The command exactly as it would run — every word, JSON-quoted, in a fence longer than any run of backticks in it — so
-    /// nothing in it can be cut short or drawn as something else in what the user approves.
-    /// </summary>
-    internal static string CommandBlock(IEnumerable<string> argv)
-    {
-        var line = string.Join(' ', argv.Select(a => ReadableEscapes.Replace(JsonSerializer.Serialize(a), m => m.Groups[1].Success
-            ? ((char)Convert.ToInt32(m.Groups[1].Value, 16)).ToString() : m.Value)));
-        int longest = 0, run = 0;
-        foreach (var c in line) longest = Math.Max(longest, run = c == '`' ? run + 1 : 0);
-        var fence = new string('`', Math.Max(3, longest + 1));
-        return $"{fence}\n{line}\n{fence}";
-    }
-
     /// <summary>Whether it may be turned on or off, and the entry that was decided on.</summary>
     protected async Task<((string Reason, string Message)? No, AddonExpectation Seen)> MayTurnAsync(ServerClient client, JsonRpcRequest request, string name, bool on, CancellationToken ct)
     {
@@ -85,7 +68,7 @@ internal abstract class SupervisedRpcHandler(AddonSupervisor? addons, HookedSour
         if (on && AsksForATerminal(client, request) && (!AddonRules.ShownArgs(words).SequenceEqual(words) || entry.Recycle?.Hides == true)) return (HiddenPart, default);
         var no = await MayChangeAsync(client, request, remote: true, on ? $"Turn {Kind.One} on?" : $"Turn {Kind.One} off?",
             who => $"{who} wants to turn the {Kind.Name} **{UserConsent.Clean(name)}** {(on ? $"on: it runs as you on **{Where(entry)}**, {WhenItRuns(entry)}" : "off")}."
-                + (on ? " It runs:\n\n" + CommandBlock(AddonRules.ShownArgs(words)) + ProgramLine(entry) + FolderLine(entry) + RecycleLine(entry) + SecretsLine(entry.Secrets) : ""), ct).ConfigureAwait(false);
+                + (on ? " It runs:\n\n" + UserConsent.CommandBlock(AddonRules.ShownArgs(words)) + ProgramLine(entry) + FolderLine(entry) + RecycleLine(entry) + SecretsLine(entry.Secrets) : ""), ct).ConfigureAwait(false);
         return (no, new AddonExpectation(entry.Stamp));
     }
 
@@ -100,8 +83,8 @@ internal abstract class SupervisedRpcHandler(AddonSupervisor? addons, HookedSour
     /// <summary>Which file a command names on this host now, when the command does not say it itself.</summary>
     private string ProgramLine(AddonEntry entry) =>
         !_addons!.RunsHere(entry) ? "\n\nThat is another computer, where this session server cannot check the command."
-        : _addons.ProgramOf(entry.Command) is not { } file ? "\n\nIts command is not on this host now."
-        : file == entry.Command ? "" : "\n\nThat program is:\n\n" + CommandBlock([file]);
+        : _addons.ProgramOf(entry) is not { } file ? "\n\nIts command is not on this host now."
+        : file == entry.Command ? "" : "\n\nThat program is:\n\n" + UserConsent.CommandBlock([file]);
 
     protected async Task<bool> UnsupportedAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
@@ -241,9 +224,9 @@ internal abstract class SupervisedRpcHandler(AddonSupervisor? addons, HookedSour
                 who => $"{who} wants to {(had is null ? "add" : "replace")} the {Kind.Name} **{UserConsent.Clean(name!)}**. "
                     + (outside ? "BeagleTerm then only shows it, and ends a copy of its own; its supervisor runs:"
                         : enabled ? $"It runs as you on **{Where(entry)}**, {WhenItRuns(entry, now: had is null)}{AgainText(entry)}:" : $"It is {(had is null ? "added turned" : "")} off. Turned on, it runs as you on **{Where(entry)}**:")
-                    + "\n\n" + CommandBlock(words) + ProgramLine(entry) + FolderLine(entry) + RecycleLine(entry)
+                    + "\n\n" + UserConsent.CommandBlock(words) + ProgramLine(entry) + FolderLine(entry) + RecycleLine(entry)
                     + SecretsLine(secrets)
-                    + (had is not null ? "\n\nNow it runs this, until it is restarted:\n\n" + CommandBlock(AddonRules.ShownArgs([had.Command, .. had.Args])) : ""), ct).ConfigureAwait(false) is { } no)
+                    + (had is not null ? "\n\nNow it runs this, until it is restarted:\n\n" + UserConsent.CommandBlock(AddonRules.ShownArgs([had.Command, .. had.Args])) : ""), ct).ConfigureAwait(false) is { } no)
         {
             await RefuseAsync(client, request, no.Reason, no.Message, ct);
             return;

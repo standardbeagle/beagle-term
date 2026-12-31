@@ -7,8 +7,8 @@ namespace BeagleTerm.App.Handlers;
 /// <summary>
 /// <c>secret:*</c> from the frontend (docs/design/secrets/SPEC.md §8.2), relayed to the vault in the
 /// LOCAL session server. The frontend sends a value exactly once, in <c>secret:put</c>; no reply it
-/// receives ever carries one, and <c>secret.leasesFor</c> — the method that does — is not reachable
-/// from here.
+/// receives ever carries one, and the methods that do (<c>secret.leasesFor</c>, <c>secret.credential</c>)
+/// are not reachable from here.
 /// </summary>
 /// <remarks>
 /// After a change the broker re-lends to every connected host, so a new secret, a narrowed scope or a

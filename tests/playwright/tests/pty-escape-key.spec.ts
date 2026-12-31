@@ -3,6 +3,7 @@ import { test, expect } from '../fixtures/shared';
 import type { Locator, Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { closeDockedProcesses, resetAppState, textarea, statusMenu } from '../fixtures/index';
+import { dockCards } from '../fixtures/dock';
 
 /**
  * Escape reaches the program in every kind of live terminal pane.
@@ -156,10 +157,10 @@ test('inline terminal: Escape reaches the program inline, full screen, and after
     // Docked to the rail and brought back: the block becomes a desktop process of its own, and the
     // terminal remounts and re-attaches to the same program, which still has its key loop running.
     await block.locator('[data-testid="pane-dock"]').click();
-    const card = page.locator('aside.dock-sidebar .dock-card');
+    const card = dockCards(page);
     await expect(card).toHaveCount(1, { timeout: 10_000 });
     await card.first().locator('.dock-restore').click();
-    await expect(page.locator('aside.dock-sidebar .dock-card')).toHaveCount(0, { timeout: 10_000 });
+    await expect(dockCards(page)).toHaveCount(0, { timeout: 10_000 });
     await expect(p, 'the restored terminal did not come back attached').toHaveCount(1, { timeout: 30_000 });
     await pressEscapeAndExpectDelivery(p, 3, 'restored from the dock');
   } finally {

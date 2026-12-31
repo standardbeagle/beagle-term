@@ -240,6 +240,13 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// pending until-idle plan driven by a fake host instead of real working terminals. The shutdown RPCs keep the real one.
     /// </summary>
     internal void UseDrainPlannerForTests(Shutdown.ShutdownPlanner planner) => _shutdown = planner;
+
+    /// <summary>
+    /// Test seam, before the first request: a test daemon opens no vault, so a test that needs one gives it the handler over
+    /// its own, made with this daemon's clients.
+    /// </summary>
+    internal void UseSecretsForTests(Func<ConcurrentDictionary<string, ServerClient>, Secrets.SecretRpcHandler> make) =>
+        _secretHandler = make(_clients);
     /// <summary><c>check.*</c>: the build/test/lint runs this host's terminals ran (docs/features/checks.md).</summary>
     private Checks.CheckRpcHandler _checkHandler = null!;
     private Checks.CheckStore? _checkStore;
@@ -314,7 +321,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly SmRuntimeRpcHandler _smRuntimeHandler;
     internal SmRuntimeRpcHandler SmRuntime => _smRuntimeHandler;
     private readonly NetRpcHandler _netHandler;
-    private readonly Secrets.SecretRpcHandler _secretHandler;
+    private Secrets.SecretRpcHandler _secretHandler;
     private readonly WebDeviceRpcHandler _webDeviceHandler;
     private readonly Capabilities.CapabilityComposition _capabilities;
     /// <summary>
@@ -1182,7 +1189,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // The host's own notices are posts the daemon writes; the window renders them from the post feed.
         _hostNotices = new Posts.HostNotices(_noticeHandler.Store) { ShutdownChoice = ChooseShutdownAsync };
         _processHandler.UndeclaredFailed = (name, command, code) => _hostNotices.Addon(name, code is null ? $"{name} ended, and nobody saw how" : $"{name} ended with exit code {code}",
-            $"It ran in the background and is not a declared service, so nothing starts it again:\n\n{Addons.AddonRpcHandler.CommandBlock(Addons.AddonRules.ShownArgs(command))}",
+            $"It ran in the background and is not a declared service, so nothing starts it again:\n\n{UserConsent.CommandBlock(Addons.AddonRules.ShownArgs(command))}",
             about: "ended.", prefix: Posts.HostNotices.ServiceKeyPrefix);
         _unsavedChoices.FilesAreAnothers = () => _displaced;
         _unsavedChoices.Tell = _hostNotices.ChoicesNotSaved;

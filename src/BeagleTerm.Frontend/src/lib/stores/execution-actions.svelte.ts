@@ -832,15 +832,14 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     if (!processId) return;
     ctx.updateProcessState(processId, (state) => {
       const exec = state.executions.find((e) => e.id === executionId);
-      // Not an ending: the command keeps running, and `sm:complete` still reaches this block
-      // through its turn (the route goes below) to show how it ended.
+      // Not an ending: the command keeps running. Its route stays too, so that what it still prints, and how it
+      // ends, reach this block; `sm:complete` takes the route away.
       if (exec) {
         backgroundExecution(exec);
         takeOffActive(state, exec, ctx.ownerOf(processId)?.process.sessionManagerId);
       }
       state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== executionId);
     });
-    ctx.deleteExecutionProcess(executionId);
   }
 
   function addSystemMessage(
@@ -1891,10 +1890,9 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
         // otherwise leak the retry entry for good; completion settles the request
         // whatever id it was filed under.
         pendingExecRequests.delete(payload.executionId);
-        // A backgrounded block has no route (backgrounding unbinds it), and nothing would ever
-        // replay a held event for it: the turn knows its process, so the block still learns how
-        // the command ended instead of saying "(backgrounded)" for good. A docked one has neither
-        // block nor turn here any more: the console whose shell it held is the one it ends on.
+        // A block without a route would never have a held event replayed: the turn knows its process, so it
+        // still learns how the command ended. A docked one has neither block nor turn here any more: the
+        // console whose shell it held is the one it ends on.
         const processId = ctx.getExecutionProcess(payload.executionId) ?? holderOf(payload.executionId) ?? turn?.processId;
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmComplete(payload));
 
@@ -1940,7 +1938,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
           // flushed — otherwise the status-bar/prompt cwd doesn't repaint until the next
           // Svelte-driven event (flush-sync rule; mutated outside, so it also runs under vitest).
           // The repository identity rides in the same message, or the git fields are cleared.
-          if (sessionId) {
+          // Not one that ran on another machine of the console: its folder is not a folder here.
+          if (sessionId && (!proc?.sessionManagerId || payload.sessionId === proc.sessionManagerId)) {
             environmentStore.setCwd(sessionId, cwd, { repo: payload.repo, repoSeq: payload.repoSeq });
             flushSync();
           }

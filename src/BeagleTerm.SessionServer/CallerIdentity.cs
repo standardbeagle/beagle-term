@@ -161,6 +161,19 @@ internal static class CallerIdentity
         return new Caller(processId, client.IsWindow, client.WindowOrigin);
     }
 
+    /// <summary>
+    /// Whether <paramref name="request"/> is a terminal's: it carries a process token, of a terminal that has ended too, or
+    /// its connection has shown a live one.
+    /// What is for the user's window and never for a program in a terminal asks this.
+    /// <para>
+    /// False proves nothing: a program of this user that shows no token is not told apart from a window's backend here. What
+    /// keeps others out is the owner-only socket.
+    /// </para>
+    /// </summary>
+    public static bool IsTerminal(ServerClient client, JsonRpcRequest request) =>
+        Of(client, request).ProcessId is not null || client.IsProcessCaller
+        || request.GetStringParam(ProcessTokens.Param) is { Length: > 0 };
+
     /// <summary>Why <see cref="Self{T}"/> refused.</summary>
     internal sealed record Refusal(string Reason, string Message);
 
