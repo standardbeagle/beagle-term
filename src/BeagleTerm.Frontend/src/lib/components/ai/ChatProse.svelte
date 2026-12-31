@@ -126,8 +126,11 @@
     font-weight: 600;
   }
 
-  .files {
-    display: flex;
+  /* Inline, as wide as the message: a block would leave the space behind it a line of its own. */
+  .message-content .files {
+    display: inline-flex;
+    width: 100%;
+    vertical-align: bottom;
     flex-wrap: wrap;
     gap: 4px;
     margin: 0.4em 0 0;
@@ -136,7 +139,8 @@
     white-space: normal;
   }
 
-  .files li {
+  .message-content .files li {
+    margin: 0;
     padding: 0 0.5em;
     border: 1px solid currentColor;
     border-radius: 4px;

@@ -44,6 +44,8 @@
     agent: string;
     assistantLabel: string;
     emptyStateText: string;
+    /** Only a saved conversation: nothing is ever written here, so no draft is kept. */
+    readOnly?: boolean;
   }
 
   interface Props {
@@ -531,7 +533,7 @@
   <ChatComposer bind:this={composer} {session} title={provider.title} chatRoot={rootRef}
     onStop={turnStop.stop} onUserHere={noteSeen} {canCompact} promptCacheId={promptCacheId ?? surfaceOwner}
     {onSendMessage} {onAbortRequest} {onQueueMessage} {onNewThread}
-    {onClose} {onEnd} {onBackground} {onLocalCommand} {slashCommands} {sessionManagerId} {folder} />
+    {onClose} {onEnd} {onBackground} {onLocalCommand} {slashCommands} {sessionManagerId} {folder} readOnly={provider.readOnly ?? false} />
 
   {#if intake.dropping}
     <div class="drop-files" data-testid="chat-drop">Drop to attach to your message</div>
@@ -624,7 +626,7 @@
     flex: 1 0 100%;
     align-items: center;
     flex-wrap: wrap;
-    gap: 4px var(--spacing-sm);
+    gap: 4px 6px;
   }
 
   .abort-btn {
@@ -645,7 +647,7 @@
 
   .background-btn,
   .pane-mode-btn {
-    padding: 4px 10px;
+    padding: 4px 8px;
     background: var(--bg-tertiary);
     border: 1px solid var(--border-color);
     border-radius: 4px;

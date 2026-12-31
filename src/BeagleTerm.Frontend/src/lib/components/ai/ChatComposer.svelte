@@ -3,7 +3,7 @@
    * Where the user writes to an agent: the message box with its attached files and "/" suggestions, and the chat's keys
    * (Enter, Escape, Ctrl+C), which the whole chat hands here because the box is disabled while a turn runs.
    */
-  import { flushSync, onMount, tick, untrack } from 'svelte';
+  import { flushSync, tick, untrack } from 'svelte';
   import { getChatPaneControls } from '../chat-pane-context';
   import { expandOneShot, oneShotCommands } from '$lib/utils/chat-one-shots';
   import { resolveChatEscapeAction, resolveChatCtrlC, SECOND_PRESS_MS } from '$lib/utils/chat-escape';
@@ -49,13 +49,15 @@
     sessionManagerId?: string;
     /** The agent's folder: `@` offers its files. Null while it is not known. */
     folder: string | null;
+    /** Nothing can be written in this chat, ever. */
+    readOnly: boolean;
     slashCommands: { name: string; description?: string; input?: { hint?: string } | null }[];
   }
 
   let {
     session, title, chatRoot, onStop, onUserHere, canCompact, promptCacheId,
     onSendMessage, onAbortRequest, onQueueMessage, onNewThread,
-    onClose, onEnd, onBackground, onLocalCommand, slashCommands, sessionManagerId, folder
+    onClose, onEnd, onBackground, onLocalCommand, slashCommands, sessionManagerId, folder, readOnly
   }: Props = $props();
 
   // Set when the chat is a desktop process's pane (ChatPaneSlot); absent in any other host.
@@ -106,13 +108,12 @@
   let keptAs: string | null = null;
   $effect(() => {
     const id = session.sessionId;
-    if (!id) return;
+    if (!id || readOnly) return;
     const from = [keptAs, untrack(() => session.init?.restartOf)].find((f) => typeof f === 'string' && f !== id) as string | undefined;
     keptAs = id;
     const mine = draft = chatDraft(hostDrafts, id, { text: untrack(() => session.inputValue), from }, (text) => {
       session.inputValue = text;
       flushSync();
-      fitBox();
     });
     return () => {
       // A restart closes the session too, and keeps what the user has in it (restartChat).
@@ -346,24 +347,19 @@
   function handleInput() {
     noteCaret();
     if (plainAt !== null && session.inputValue[plainAt] !== '@') plainAt = null;
-    fitBox();
   }
 
-  function fitBox() {
-    if (inputRef) {
-      inputRef.style.height = 'auto';
-      inputRef.style.height = Math.min(inputRef.scrollHeight, 200) + 'px';
-    }
-  }
-
-  onMount(() => {
-    tick().then(() => {
-      if (session.inputValue) fitBox();
-      // No focus here: every mount used to take the keyboard — each chat a restore brought back,
-      // and a chat an agent opened while the user typed in a terminal. Focus comes only from a
-      // request (the effect above), which only the user's own actions make.
-    });
+  // As high as its text, whoever put it there or took it away: the user, a sent message, a kept draft.
+  $effect(() => {
+    void session.inputValue;
+    if (!inputRef) return;
+    inputRef.style.height = 'auto';
+    inputRef.style.height = Math.min(inputRef.scrollHeight, 200) + 'px';
   });
+
+  // No focus on mount: every mount used to take the keyboard — each chat a restore brought back,
+  // and a chat an agent opened while the user typed in a terminal. Focus comes only from a
+  // request, which only the user's own actions make.
 
   /** The composer stays open during a turn: the provider queues what is sent. */
   const openDuringTurn = $derived(onQueueMessage != null);

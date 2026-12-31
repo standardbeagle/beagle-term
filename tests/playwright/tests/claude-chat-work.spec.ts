@@ -64,6 +64,8 @@ test('the work stays in the chat, opens on demand, and is there after a reload',
 
 test('the header says what the chat does at any width', async ({ localPage: page }) => {
   await openClaude(page);
+  await say(page, 'hello');
+  await expect(chatMessages(page)).toContainText('Echo: hello', { timeout: 15_000 });
   const chat = claudeChat(page);
   const cut = () => chat.locator('[data-testid="chat-status"], [data-testid="chat-place-name"], [data-testid="chat-place-branch"]')
     .evaluateAll((all) => all.filter((e) => e.scrollWidth > e.clientWidth && getComputedStyle(e).display !== 'inline').map((e) => e.textContent));
@@ -73,6 +75,7 @@ test('the header says what the chat does at any width', async ({ localPage: page
     expect(await cut(), `cut off at ${width} px`).toEqual([]);
     const [status, close, tools] = await Promise.all(['chat-status', 'chat-close', 'chat-tools'].map((id) => chat.getByTestId(id).boundingBox()));
     expect(Math.abs(status!.y - close!.y), 'the status is on the first row').toBeLessThan(12);
+    if (width === 1440) expect(tools!.height, 'which holds all of them').toBeLessThan(40);
     expect(tools!.y, 'the tools have a row of their own').toBeGreaterThan(status!.y + status!.height - 1);
   }
 });
@@ -98,11 +101,11 @@ test('an unsent message and earlier prompts are there after a reload, and Claude
   await expect(page.getByText('--effort needs one of low, medium, high, xhigh, max')).toBeVisible();
   await expect(claudeChat(page), 'nothing started').toHaveCount(0);
 
-  await textarea(page).fill('/claude --model opus --add-dir /tmp');
+  await textarea(page).fill('/claude --model opus --add-dir /usr/share');
   await textarea(page).press('Enter');
   const chat = claudeChat(page);
   await expect(chat).toBeVisible({ timeout: 8_000 });
-  await expect(chat.getByTestId('claude-extra-folders')).toContainText('/tmp', { timeout: 20_000 });
+  await expect(chat.getByTestId('claude-extra-folders')).toContainText('/usr/share', { timeout: 20_000 });
 
   const box = chat.locator('.input-area textarea');
   await say(page, 'the first prompt');
@@ -112,12 +115,21 @@ test('an unsent message and earlier prompts are there after a reload, and Claude
   await page.reload();
   await expect(box).toHaveValue('half a question', { timeout: 20_000 });
 
-  await box.fill('');
+  const height = async () => (await box.boundingBox())!.height;
+  const oneLine = await height();
+  await box.fill('one\ntwo\nthree');
+  expect(await height(), 'as high as its text').toBeGreaterThan(oneLine);
+  await say(page, 'one\ntwo\nthree');
+  await expect(chatMessages(page)).toContainText('Echo: one', { timeout: 15_000 });
+  expect(await height(), 'and one line again once it is sent').toBe(oneLine);
+
+  await box.press('ArrowUp');
+  await expect(box).toHaveValue('one\ntwo\nthree');
   await box.press('ArrowUp');
   await expect(box).toHaveValue('the first prompt');
   await box.fill('first');
   await box.press('Control+r');
-  await expect(chat.getByRole('option')).toHaveText(['the first prompt']);
+  await expect(chat.getByRole('listbox', { name: 'Earlier prompts' }).getByRole('option')).toHaveText(['the first prompt']);
   await box.press('Escape');
   await expect(box).toHaveValue('first');
 });
