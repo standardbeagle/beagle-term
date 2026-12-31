@@ -1935,7 +1935,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <para>Throws as <see cref="WriteInput"/> does, plus <see cref="InputDeliveryUncertainException"/>
     /// when the write or flush threw: some bytes may have reached the agent, and it is never retried.</para>
     /// </summary>
-    public void WriteTurnStart(string base64Data)
+    /// <param name="recorded">The prompt is in the record already, as the user typed it (<see cref="RecordPrompt"/>).</param>
+    public void WriteTurnStart(string base64Data, bool recorded = false)
     {
         if (_turns is null)
         {
@@ -1965,6 +1966,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             throw;
         }
 
+        if (!recorded && ClaudeTerminalToChat.PromptIn(bytes) is { } prompt) RecordPrompt(prompt);
         var said = ReportedNow();
         try
         {
@@ -1979,6 +1981,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _turns.CommitTurnStart(overlapped, _turnSink);
         // A prompt is an answer to whatever the program had asked.
         SettleReported(said.Reported, said.Records, answered: true, unreadSince: null);
+    }
+
+    /// <summary>
+    /// A prompt of the user's goes into the chat's record, ahead of its answer. Claude's CLI does not repeat what it was told, so a
+    /// window that opened the chat again had its answers and none of the user's words.
+    /// </summary>
+    internal void RecordPrompt(string text)
+    {
+        if (_turns is not null) _pump.AppendOwnLine(ClaudeTerminalToChat.PromptLine(text, DateTimeOffset.UtcNow));
     }
 
     /// <summary>
@@ -3830,6 +3841,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
         try
         {
+#if STATEWALK_SEAMS
+            await Task.Yield(); // a park holds a thread of the loop's own, not the one that starts it and has yet to keep _readTask
+#endif
             if (_unreadBefore is { Count: > 0 } secrets)
             {
                 wanted = await WaitForSecretsAsync(secrets, cancellationToken).ConfigureAwait(false);
@@ -3837,6 +3851,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             }
             while (wanted && !cancellationToken.IsCancellationRequested)
             {
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("process.output.read");
+                if (IsFrozen) break; // stopped while it was held there: a read that has not begun takes nothing
+#endif
                 int bytesRead;
                 try
                 {
@@ -3950,9 +3968,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _claudeInit?.LosePlace();
         StreamWatcher?.LosePlace();
         _atLineStart = false;
-        if (_assembler is null) return;
-        _assembler = new ResultLineAssembler(startMidStream: true);
-        if (_turns is { } turns && _turnSink is { } sink) turns.MarkUncertain(sink);
+        if (_assembler is not null) _assembler = new ResultLineAssembler(startMidStream: true);
+        // Also with no output judged yet: the turn may have begun and ended in what is missing.
+        if (Volatile.Read(ref _turnTrackingRequested) == 1 && _turns is { } turns && _turnSink is { } sink) turns.MarkUncertain(sink);
     }
 
     /// <summary>The stream up to here is known to the readers, though the transcript has less of it (<see cref="RestorePipeState"/>).</summary>
@@ -4411,7 +4429,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         lock (_chunkLock)
         {
             if (_placeLost) LosePlaceInStream();
-            foreach (var chunk in _toReaders ?? []) ReadToReaders(Convert.FromBase64String(chunk.Data), chunk.Seq);
+            foreach (var chunk in _toReaders ?? [])
+            {
+                var said = Convert.FromBase64String(chunk.Data);
+                // Output the file could not take: what ended there is not known. The line that says so ends the one cut there,
+                // so what follows it is read from its start.
+                if (PtyHost.PipeStreamMark.IsGap(said)) LosePlaceInStream();
+                ReadToReaders(said, chunk.Seq);
+            }
             _toReaders = null;
         }
     }

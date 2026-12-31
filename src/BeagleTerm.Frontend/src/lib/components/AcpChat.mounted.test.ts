@@ -461,6 +461,26 @@ describe('AcpChat turn work fold', () => {
     expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining('npm test')]);
   });
 
+  it('is rebuilt from the record that another window has replayed, with its question still up', async () => {
+    const { session, el } = await liveChat('acp-1');
+    const said = () => session.messages.filter((m) => m.role === 'assistant').map((m) => m.content);
+    const update = (text: string) => deliver('acp:delta', { sessionId: 'acp-1', content: text });
+    const ask = () => deliver('acp:permissionRequest', { sessionId: 'acp-1',
+      request: JSON.stringify({ requestId: 'r1', options: [], toolCall: { title: 'Write a.txt', kind: 'edit' } }) });
+    update('Hello');
+    ask();
+    await settle();
+    expect(said()).toEqual(['Hello']);
+
+    deliver('acp:created', { sessionId: 'acp-1', correlationId: 'the-other-window' });
+    update('Hello');
+    ask();
+    deliver('acp:attached', { sessionId: 'acp-1', correlationId: 'the-other-window', busy: true, pendingPermissionIds: ['r1'] });
+    await settle();
+    expect(said()).toEqual(['Hello']);
+    expect(el.textContent).toContain('Write a.txt');
+  });
+
   it('a running fold replayed before acp:attached is history; the attach states the current one', async () => {
     const session = openSession();
     const el = mountChat(session, { attachSessionId: 'acp-r' });
