@@ -741,6 +741,7 @@ describe('ClaudeChat Stop and dialogs', () => {
 
         output('proc-1', failed('p1', lastAnswer().message), call('p2', 'ExitPlanMode', second), deniedPrompt('r2', 'ExitPlanMode', 'p2', second));
         await settle();
+        expect(host!.textContent).toContain('Waiting for you: plan');
         const card = host!.querySelector('.permission-card')!;
         expect(card.querySelector('.row.added')!.textContent).toContain('- two');
         await new Promise((done) => setTimeout(done, 0));

@@ -42,6 +42,8 @@
   .pending { white-space: pre-wrap; }
   .text :global(:first-child) { margin-top: 0; }
   .text :global(pre) { overflow-x: auto; }
+  /* The app's reset leaves no room for the numbers, and the card would cut them off. */
+  .text :global(:is(ol, ul)) { padding-left: 1.8em; }
   details { margin-bottom: 0.8rem; }
   summary { cursor: pointer; font-size: 0.9em; color: var(--text-muted); }
   .same { margin: 0 0 0.6rem; font-size: 0.9em; color: var(--text-muted); }
