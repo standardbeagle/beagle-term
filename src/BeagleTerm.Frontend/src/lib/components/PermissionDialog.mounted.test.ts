@@ -100,6 +100,11 @@ describe('PermissionDialog', () => {
     expect(by('permission-rest')!.textContent).toMatch(/query: drop⟨U\+202E⟩ table.*force: true/);
   });
 
+  it('says the path of a file once', () => {
+    const { target } = render({ tool: 'Read', requestId: 'f', path: '/w/a.png', input: { file_path: '/w/a.png' }, description: '/w/a.png' });
+    expect(target.querySelector('.request')!.textContent!.match(/a\.png/g)).toHaveLength(1);
+  });
+
   it('shows what else a plan asks for', () => {
     render({ ...plan, input: { ...plan.input, allowedPrompts: [{ tool: 'Bash', prompt: 'run tests' }] } });
     expect(by('permission-rest')!.textContent).toMatch(/allowedPrompts:.*run tests/s);

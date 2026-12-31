@@ -96,7 +96,7 @@
         <pre class="command" data-testid="permission-command">{showControls(command)}</pre>
       {:else if isChange}
         <ProposedChange {change} />
-      {:else if request.description}
+      {:else if request.description && request.description !== request.path}
         <p class="description">{showControls(request.description)}</p>
       {/if}
     {/if}
