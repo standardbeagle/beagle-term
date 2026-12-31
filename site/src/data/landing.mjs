@@ -1,6 +1,6 @@
 // The landing page's words, kept apart from its layout (src/pages/index.astro) so the copy can be rewritten
-// without touching structure or SEO plumbing. PLACEHOLDER COPY: drawn from README.md and the guide, to be
-// replaced by the docs content pass. Every feature must stay a real, shipped one, linked to its guide page.
+// without touching structure or SEO plumbing. The voice rule in docs/content/docs-voice.md owns these words.
+// Every feature must stay a real, shipped one, linked to its guide page.
 // `href` values are paths under the site's base and are resolved by the page.
 
 export const landing = {
@@ -8,90 +8,92 @@ export const landing = {
   title: 'Persistent terminal for AI agents and shells | BeagleTerm',
   // At most ~160 characters, so search results show all of it.
   description:
-    'A terminal for AI agents: close the window and your shells, builds and coding agents keep running on Windows, in WSL and over SSH. One Inbox for what needs you.',
+    "Close BeagleTerm and your shells, builds, and coding agents keep running on Windows, Linux, WSL, and SSH. Reopen it and your terminals and chats come back.",
   // Describes the social card itself (public/og/beagle-term.png).
   ogImageAlt: 'BeagleTerm by Standard Beagle: terminal sessions that outlive the window. Windows, WSL, SSH, agent chats.',
 
   hero: {
-    eyebrow: 'BeagleTerm · open-source terminal for AI agents',
-    heading: 'The terminal where your shells and coding agents keep running after you close it.',
+    eyebrow: 'BeagleTerm · open source · persistent terminal',
+    heading: 'Close the window and your shells, builds, and coding agents keep running.',
     pitch:
-      'A session server on each machine (your PC, a WSL distro or a Linux x64 SSH host) keeps every shell, build and coding agent running there. When an agent is waiting on you, it shows up in one Inbox on your desktop or, with the optional web host, on your phone.',
+      "A session server runs your programs on your computer, in WSL, or on a Linux x64 SSH host. The window just displays them, so reopening puts you right back in your terminals and chats.",
     primary: { label: 'Install BeagleTerm', href: '/guide/install/' },
     secondary: { label: 'Read the guide', href: '/guide/' },
-    platforms: 'Windows 11 x64 · Linux x64 · macOS preview · Apache-2.0',
+    platforms: 'Beta · Windows 11 x64 · Linux x64 · macOS preview (unsigned) · Apache-2.0',
     // One line on how it differs, with the comparison as its proof.
-    differs: 'Like tmux, but for the whole window: tabs, layout, rich output and agent chats persist, and BeagleTerm installs its session server on WSL and SSH hosts for you.',
+    differs:
+      'Instead of one prompt in one window, each sidebar tab is a desktop where you type commands like ls in its console and programs like htop or make build get their own terminals beside your chats.',
     compare: { label: 'How it compares', href: '/compare/' },
   },
 
   demo: {
-    heading: 'See BeagleTerm at work',
-    caption: 'An illustration: the dock shows a build still running while an agent waits for your answer. A recorded walkthrough is on its way; until then, [the user guide](/guide/) shows each feature step by step.',
+    heading: 'Reopen the app, and your build is further along.',
+    caption:
+      "Watch the app close while the build counts, then check the number after reopening. If you can't play the video, [the user guide](/guide/) covers each feature.",
     // Set `src` (an .mp4/.webm under public/, or a URL) when the demo-video harness publishes one.
     src: undefined,
-    title: 'BeagleTerm demo: shells, builds and coding agents surviving a closed window',
+    title: 'Reopen the app, and your build is further along.',
   },
 
   features: {
-    heading: 'A terminal for AI agents, where work outlives the window',
+    heading: 'What you get in BeagleTerm',
     items: [
       {
-        title: 'Persistent sessions',
-        body: 'A session server owns every terminal, agent chat, desktop layout and command history. Closing a tab detaches it; reattaching paints the current screen, including htop, vim and any Sixel image still showing. A session-server restart or host reboot ends running processes.',
+        title: 'Desktops you can close and reattach',
+        body: "Close a desktop and BeagleTerm asks first if something is running; its work goes on under \"Closed here\" in the sidebar, where the reattach icon on its row brings it back. Shutting it down, rebooting, or stopping the session server ends its processes. On Windows and Linux only, a session-server upgrade keeps open terminals running and asks before ending anything it can't carry over; an update inside the Windows app in the current beta stops the local session server, and asks first.",
         href: '/guide/features/persistence/',
       },
       {
-        title: 'Agents ask, you answer',
-        body: 'With the bundled agent plugin and `bctl mcp`, coding agents ask for decisions as option cards in one Inbox and show tables, plans or diffs beside their terminal.',
-        href: '/guide/features/agents-in-beagleterm/',
-      },
-      {
-        title: 'Answer from your phone',
-        body: 'The optional `beagle-web` host shows the same Inbox on your phone over your Tailscale tailnet. Pair with a one-time QR code, set per-device permissions, and revoke a device immediately.',
-        href: '/guide/features/phone-access/',
-      },
-      {
-        title: 'WSL and SSH hosts, deployed for you',
-        body: '`/wsl` and `/workspace user@host` deploy the session server to a Linux x64 host on first connect and redeploy when the app changes. If the host has no .NET 10 runtime, BeagleTerm uploads a self-contained payload, so you install nothing there.',
-        href: '/guide/features/remoting/',
-      },
-      {
-        title: 'Coding agents you bring',
-        body: 'Start Claude Code with `/claude`, or an ACP agent with `/acp`: GitHub Copilot CLI, Antigravity, opencode, Codex or Cursor. Other agent CLIs run at a shell prompt, and their state is tracked. BeagleTerm has no model of its own; bring your CLI and account.',
-        href: '/guide/features/coding-agents/',
-      },
-      {
-        title: 'A dock for background work',
-        body: 'Backgrounded terminals show their activity state, progress and a live miniature, and raise attention when an agent needs input. `bctl op start` runs jobs with the window closed.',
+        title: 'Run programs side by side, or dock them',
+        body: "A program on PATH like `make build` or `htop`, or anything started with `/x`, gets its own terminal, and the command bar stays free while it runs. Click the command bar to run another command below it. To put it aside with a live miniature, dock it (Dock in its header, or Ctrl+Shift+D). A failed run stays near the top of the dock until you've seen it. For jobs without the window, run `bctl op start` (`bctl` is BeagleTerm's CLI).",
         href: '/guide/features/background-and-dock/',
       },
       {
-        title: 'Automatic port forwarding',
-        body: 'On an SSH workspace, the session server detects new listening TCP ports and offers each one in the Ports drawer: Forward, Always, Ignore or Never.',
+        title: 'Structured output as interactive grids',
+        body: 'The console tries bash first, then PowerShell, so you can mix both. Run `ps aux | Select-Object -First 5` to pipe bash into PowerShell and get five processes in a grid you can sort, filter, and group; the rows you tick can be used in your next command as `$sel`.',
+        href: '/guide/features/live-output/',
+      },
+      {
+        title: 'WSL and SSH hosts, set up for you',
+        body: "Type `/wsl` or `/workspace user@host` in the console and BeagleTerm uploads and updates a session server there, so work survives a dropped connection. Remote session servers need Linux x64. Other hosts work in a plain `/ssh` terminal or PowerShell Remoting tab (when enabled there), without a session server. A plain `/ssh` terminal keeps running when you close the window, but ends when the connection drops.",
+        href: '/guide/features/remoting/',
+      },
+      {
+        title: 'Bring your own coding agents',
+        body: "Use the coding agent you already have. Type `/claude` for Claude Code, `/acp` for an Agent Client Protocol tool (GitHub Copilot CLI, Antigravity, opencode, Codex via `codex-acp`, Cursor, or any ACP CLI), or run a coding agent's CLI in a terminal.",
+        href: '/guide/features/coding-agents/',
+      },
+      {
+        title: 'Remote ports offered as they open',
+        body: 'When a program listens on a TCP port on an SSH host opened with `/workspace`, BeagleTerm offers to forward it in the status bar. The window holds forwards, so they stop when it closes. Ports you had not stopped, or marked Always, are forwarded again once BeagleTerm reopens and detects them.',
         href: '/guide/features/port-forwarding/',
       },
       {
-        title: 'Drop files onto a host',
-        body: 'Drop files or folders on a directory listing or the terminal to upload over the connection it already holds, or use `/upload` and `/sync up`. There is no mounted file share.',
+        title: 'Drop and sync files with remote hosts',
+        body: "There's no mounted file share, so you move files explicitly. Drop files or folders onto a remote directory listing or terminal to upload, use `/upload` or `/sync up` to send up, and `/sync down` or Download on a listing to pull back.",
         href: '/guide/features/file-transfer/',
       },
       {
-        title: 'PowerShell objects as grids',
-        body: 'Commands that return objects render as grids you can sort, filter and group inline, with selected rows bound to `$sel`. Each line is tried as bash first through PsBash, then PowerShell.',
-        href: '/guide/features/live-output/',
+        title: 'Answer coding agents in the Inbox (beta)',
+        body: "With BeagleTerm's bundled plugin, coding agents send questions to one Inbox instead of hiding them in a tab. Claude Code 2.1.280+ loads it automatically in BeagleTerm terminals (turn it off in Settings > Add-ons). For Codex, opencode, Gemini, or Copilot, run `bctl agents setup --agent codex` once, naming your agent after `--agent`.",
+        href: '/guide/features/agents-in-beagleterm/',
+      },
+      {
+        title: 'Check the Inbox (beta) from your phone',
+        body: 'To check the Inbox away from your desk, open Settings > Remote access, click "Start the web host", and pair with a one-time QR code (good for five minutes). Both devices need Tailscale, and your computer asks before letting the phone in.',
+        href: '/guide/features/phone-access/',
       },
     ],
   },
 
   more: {
-    heading: 'Install, docs and source',
+    heading: 'Install, docs, and source',
     links: [
-      { title: 'Install BeagleTerm', body: 'Choose the installer or archive for your platform.', href: '/guide/install/', primary: true },
-      { title: 'User guide', body: 'Install, your first session, every feature, and how BeagleTerm compares.', href: '/guide/' },
-      { title: 'Developer docs', body: 'Architecture, protocols, the plugin and message APIs, and the session server.', href: '/docs/' },
-      { title: 'Source on GitHub', body: 'Code, issues and contributing.', href: 'repo' },
-      { title: 'Releases', body: 'Every release with its notes and downloads.', href: 'releases' },
+      { title: 'Install BeagleTerm', body: 'Pick the installer or archive for Windows 11 x64, Linux x64, or the unsigned macOS preview. Installers add bctl to PATH; Linux needs WebKitGTK 4.1 and libnotify.', href: '/guide/install/', primary: true },
+      { title: 'User guide', body: 'Walk through setup, your first session, each feature, and how BeagleTerm compares.', href: '/guide/' },
+      { title: 'Developer docs', body: 'Read how the architecture, protocols, session server, and plugin and message APIs fit together.', href: '/docs/' },
+      { title: 'Source on GitHub', body: 'Explore the code, open an issue, or contribute a change.', href: 'repo' },
+      { title: 'Releases', body: 'See every release with its notes, downloads, and SHA256SUMS.', href: 'releases' },
     ],
   },
 };
