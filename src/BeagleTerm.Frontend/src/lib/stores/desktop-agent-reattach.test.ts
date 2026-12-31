@@ -67,6 +67,7 @@ function sent(type: string) {
 }
 
 import { desktopStore } from './desktop.svelte';
+import { onConnectionChange } from '$lib/stores/messages';
 import { interruptions } from './interruptions.svelte';
 import { restoreStatus } from './restore-status.svelte';
 
@@ -633,6 +634,19 @@ describe('agent chat reattach on restore', () => {
       expect(desktopStore.takePendingAgentRestores('d1')).toEqual([]);
       expect(desktopStore.takeEndedAgents()).toEqual(['a-empty']);
       expect(desktopStore.takeEndedAgents()).toEqual([]);
+    });
+
+    it('says which processes have a session again after the page lost its link, for the chats they own', async () => {
+      restoreDesktopWithAgents([]);
+      await settle();
+      desktopStore.takeOwnersBack();
+      mockCreateSessionManager.mockResolvedValueOnce({ sessionManagerId: 'sm-new' });
+
+      for (const [listener] of vi.mocked(onConnectionChange).mock.calls) listener({ status: 'connected', reconnected: true });
+      await settle();
+
+      expect(desktopStore.takeOwnersBack()).toEqual([{ processId: 'proc-ps', sessionManagerId: 'sm-new' }]);
+      expect(desktopStore.takeOwnersBack()).toEqual([]);
     });
 
     it('never opens a /claude chat read-only that may still run, and opens it live once it is found', async () => {
