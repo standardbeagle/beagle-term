@@ -310,6 +310,36 @@ public sealed class AcpChatQueueIntegrationTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// The first request is held up until the agent Retry started runs and has the queue: it takes nothing back from that later one,
+    /// and does not stop it. Model: chat-queue-retry.kdl.
+    /// </summary>
+    [SkippableFact]
+    public async Task TheAgentRetryStarted_IsNotStoppedByTheFirstRequest_WhenThatGoesOnLater()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+        var conversation = await ConversationAsync(command!);
+        await Handler.QueueForTest.ApplyAsync("old-chat", "add", "/slow 600000", null);
+        await Handler.QueueForTest.ApplyAsync("old-chat", "add", "the next thing", null);
+        await using var conn = await ConnectAsync();
+        await using var second = await ConnectAsync();
+        var (firstStart, secondStart) = (new Gate(), new Gate());
+        var one = await AskAsync(conn, "late-first", firstStart, command!, conversation);
+        var two = await AskAsync(second, "late-second", secondStart, command!, conversation);
+        secondStart.Release.TrySetResult();
+        Assert.False((await two).TryGetProperty("error", out _));
+        await ReadUntilAsync(second, n => Deltas(n).Contains("Slow: start"));
+        await second.DisposeAsync();
+        await WaitUntilUnheldAsync("late-second");
+
+        firstStart.Release.TrySetResult();
+        Assert.False((await one).TryGetProperty("error", out _));
+
+        Assert.True(await RunsAsync(conn, "late-second"), "the agent Retry started must run on");
+        Assert.Equal(["the next thing"], Handler.QueueForTest.Snapshot("late-second").Items.Select(i => (string?)i["text"]));
+    }
+
+    /// <summary>
     /// The first agent is up and has taken what waited before the link drops, and only then is Retry pressed: the second agent takes over
     /// from it. The first is at a prompt of the queue, so the next one still waits with it.
     /// </summary>

@@ -18,7 +18,7 @@
 //
 // Not modelled: that the agent itself keeps running when its window goes, which is AcpRpcHandler's (AcpReconnectSurvivalTests); a close while the new chat is starting; what becomes of `next` after it has started, which is a chat like the
 // first; a create under the id of a chat that has ended, which the window never asks for (AcpJournalRegressionTests); the order
-// of lines during an attach (checked/agent-notice-behind-attach.kdl); two windows; a full disk; and a read that is not finished
+// of lines during an attach (agent-notice-behind-attach.kdl); two windows; a full disk; and a read that is not finished
 // when the server starts.
 model "agent-chat-journal"
 fixture "an-agent-chat"

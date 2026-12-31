@@ -11,6 +11,8 @@ SUMMIT_TURNS=3 scripts/claude-summit/fleet.sh --tasks 8         # a short versio
 scripts/claude-summit/run.sh --prepare && scripts/claude-summit/run.sh   # directly on a Linux machine
 ```
 
+- `lib/claude.mjs` describes the agent: its commands, its panel, its prompts, its sessions and its refusals. The drivers
+  and the tasks take that description and name no agent themselves.
 - Evidence lands in `~/.cache/agent-work/claude-summit/<name>/`, never in git.
 - It uses the runner's own Claude Code sign-in in place. It never reads or copies it. The sessions cost a little of
   that account's allowance: the model is Haiku unless `--model` says otherwise.

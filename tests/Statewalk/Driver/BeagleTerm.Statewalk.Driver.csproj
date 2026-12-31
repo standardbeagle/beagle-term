@@ -51,4 +51,9 @@
     <Compile Include="..\..\BeagleTerm.Tests\Mosh\LoopbackMoshHost.cs" Link="Hosts\LoopbackMoshHost.cs" />
   </ItemGroup>
 
+  <!-- The unit tests' agent: a node program that speaks ACP (ChatQueueRetryDriver). -->
+  <ItemGroup>
+    <None Include="..\..\BeagleTerm.Tests\Fixtures\mock-acp.js" Link="mock-acp.js" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
