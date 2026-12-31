@@ -100,7 +100,7 @@ internal abstract class SupervisedRpcHandler(AddonSupervisor? addons, HookedSour
     /// <summary>Which file a command names on this host now, when the command does not say it itself.</summary>
     private string ProgramLine(AddonEntry entry) =>
         !_addons!.RunsHere(entry) ? "\n\nThat is another computer, where this session server cannot check the command."
-        : _addons.ProgramOf(entry.Command) is not { } file ? "\n\nIts command is not on this host now."
+        : _addons.ProgramOf(entry) is not { } file ? "\n\nIts command is not on this host now."
         : file == entry.Command ? "" : "\n\nThat program is:\n\n" + CommandBlock([file]);
 
     protected async Task<bool> UnsupportedAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
