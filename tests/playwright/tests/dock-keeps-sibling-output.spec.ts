@@ -2,6 +2,7 @@
 import { test, expect } from '../fixtures/shared';
 import type { Locator } from '@playwright/test';
 import { leaveOneShell, textarea, runCommand, closeDockedProcesses } from '../fixtures/index';
+import { dockCards } from '../fixtures/dock';
 
 /**
  * Docking a terminal takes its block out of the transcript. The blocks around it — a `git --version`
@@ -58,7 +59,7 @@ test('a block run before a dock still shows its output after docking, scrolling 
   const ptyBlock = blocks.last();
   await expect(ptyBlock.locator('[data-testid="pane-dock"]')).toBeVisible({ timeout: 20_000 });
   await ptyBlock.locator('[data-testid="pane-dock"]').click();
-  await expect(page.locator('aside.dock-sidebar .dock-card')).toHaveCount(1, { timeout: 10_000 });
+  await expect(dockCards(page)).toHaveCount(1, { timeout: 10_000 });
   await expect(blocks).toHaveCount(1);
 
   // Scroll the transcript away and back, as the user did.
