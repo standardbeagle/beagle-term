@@ -8,7 +8,8 @@ difference is listed under [Departures](#departures).
 
 - **Version:** GitHub Copilot CLI **1.0.129**, protocol version 1, started as `copilot --acp --stdio`.
 - **Models:** [session](../../states/copilot-cli-session.md), [turn](../../states/copilot-cli-turn.md),
-  [requests](../../states/copilot-cli-requests.md), [end of the channel](../../states/copilot-cli-channel-end.md).
+  [requests](../../states/copilot-cli-requests.md), [end of the channel](../../states/copilot-cli-channel-end.md), and
+  [a turn in the real panel](../../states/copilot-cli-panel.md), which runs the app in a browser.
 - **What BeagleTerm does with each message:** [coverage](coverage.md).
 
 ## Sources
