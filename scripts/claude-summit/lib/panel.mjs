@@ -75,9 +75,9 @@ export function panelDriver(ev, {url, agent}) {
       ev.note(`the turn was not over after ${timeout / 1000}s`);
       return n;
     },
-    async approve() { await d.click(permission.locator(its.approve), 'Approve'); },
+    async approve() { const yes = permission.locator(its.approve); await d.click(yes, (await yes.innerText()).trim()); },
     async deny(label) { await d.click(permission.locator(its.deny).first(), label); },
-    async planMode() { await its.planMode(chat); ev.did('clicks', 'chose Plan in the Permissions list', 2); },
+    async planMode() { ev.did('clicks', `chose Plan in the ${await its.planMode(chat)} list`, 2); },
     /** Reach the approval from the message box with the keyboard alone; how many keys that takes. */
     async approveByKeyboard() {
       for (let i = 1; i <= 25; i++) {
@@ -91,6 +91,12 @@ export function panelDriver(ev, {url, agent}) {
       return d.approve();
     },
     async openFolds() {
+      const fold = chat.getByTestId('turn-fold').last();
+      if (await fold.count()) {
+        await d.click(fold.getByTestId('turn-fold-toggle'), "the line of the turn's work");
+        for (const row of await fold.locator('.row-toggle[aria-expanded="false"]').all()) await d.click(row, (await row.innerText()).trim());
+        return;
+      }
       if (!await chat.getByTestId('chat-work').count()) return ev.note('the finished turn shows nothing of the tools it used');
       await d.click(box, 'the message box');
       await d.press('Control+o');

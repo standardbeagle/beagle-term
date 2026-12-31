@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turns the runs' evidence into what the judges get: evidence.md (all four) and labelled picture sheets (those who see).
 
-usage: judge-evidence.py <outdir> <run dir>...     a later run dir replaces the tasks of an earlier one
+usage: judge-evidence.py claude|agy <outdir> <run dir>...     a later run dir replaces the tasks of an earlier one
 
 It only shortens: long answers and the lines around them, the runner's temporary paths, one line per row of small
 panel labels. It adds no opinion. Read the result before it goes to anyone outside.
@@ -9,7 +9,10 @@ panel labels. It adds no opinion. Read the result before it goes to anyone outsi
 import glob, os, re, sys
 from PIL import Image, ImageDraw, ImageFont
 
-out, runs = sys.argv[1], sys.argv[2:]
+agent, out, runs = sys.argv[1], sys.argv[2], sys.argv[3:]
+ABOUT = {'claude': {'panel': '/claude', 'product': 'Claude Code', 'version': '2.1.358', 'model': 'Haiku 5.5'},
+         'agy': {'panel': '/acp', 'product': 'Antigravity CLI (agy)', 'version': '1.6.6', 'model': 'Gemini 4 Neon, high'}}[agent]
+here = os.path.dirname(os.path.abspath(__file__))
 os.makedirs(out, exist_ok=True)
 TITLES = {1: 'Fix a bug, with edits to approve', 2: 'Approve a plan', 3: 'Answer several questions', 4: 'Paste a screenshot',
           5: 'Interrupt and redirect', 6: "Pick up yesterday's session", 7: 'Follow subagents', 8: 'A very long chat',
@@ -24,7 +27,8 @@ if missing: sys.exit(f'no evidence for {missing}')
 
 def clean(s):
     s = re.sub(r'/tmp/fr\.\w+/t/(?:beagleterm-demo|claude-summit-\w+/terminal)/home', '~', s)
-    return re.sub(r'tmux focus-events off.*', '', s)
+    s = re.sub(r'/tmp/fr\.\w+/t/beagleterm-demo/data', '<app data>', s)
+    return re.sub(r'tmux focus-events off.*| · Claude (Ultra|Max|Pro)\b', '', s)
 
 def shorten(lines, panel):
     lines = [l.rstrip()[:220] for l in lines if l.strip() and not re.fullmatch(r'[\s─▔╌]+', l)]
@@ -49,7 +53,8 @@ def log(d, panel):
     # a repeated accessibility tree says nothing new about the header
     return re.sub(r'(?m)^ +- option .*\n', '', '\n'.join(res))
 
-parts = [open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'judge-intro.md'), encoding='utf-8').read()]
+def read(name): return open(os.path.join(here, name), encoding='utf-8').read()
+parts = [read('judge-intro.md').format(**ABOUT, notes=read(f'judge-notes-{agent}.md').rstrip())]
 for t, title in TITLES.items():
     parts.append(f'\n## Task {t}: {title}\n')
     for s in ('panel', 'terminal'): parts.append(log(dirs[t, s], s == 'panel') + '\n')
