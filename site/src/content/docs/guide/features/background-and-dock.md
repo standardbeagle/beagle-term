@@ -81,7 +81,7 @@ Finished console commands stay on the desktop with `✓` or their exit code and 
 
 - **Succeeded items** leave the dock and move to the dock's own `⋯` menu (for example, `beagle-demo: report (done)`, where `beagle-demo` is the project's name). Open an entry to read its output. That menu also holds **Clear finished (1)**, **Stop all N background jobs** (when two or more are running), and **Hide background work**.
 - **Failed items** stay in the dock marked `failed` until you've seen them: either you open their output, or they sit in front of you for 8 seconds while you're at the window. While you're away, they wait in the dock. Once you've seen them, they move to the dock's own `⋯` menu marked `(failed)` (for example, `beagle-demo: unit-tests (failed)`), keeping their full output.
-- **Failed docked terminals** (whose cards read something like `exit 1` or `test failed`) are the only failures that wait for their own desktop to be open. They stay in the dock until that desktop has been in front of you for 8 seconds.
+- **Failed docked terminals** (whose cards read something like `exit 1` or `test failed`) are the only failures that wait for their own desktop to be open. They stay in the dock until that desktop has been in front of you for 8 seconds. When a card leaves, the ended terminal and its output are gone from its desktop too—one you've opened stays as long as it's on screen—so open it if you need the output.
 
 When work needs your attention, BeagleTerm marks its desktop's tab in the sidebar and lists it in the **Inbox** (beta); the mark clears when you view that desktop. The session server also watches terminal screens for Claude Code, Codex CLI, and Gemini CLI permission prompts and marks those terminals as needing you automatically.
 
