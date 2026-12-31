@@ -235,7 +235,7 @@ public class LeftoverReapLinuxTests
 
     /// <summary>
     /// A living agent's shell leaves followers behind. The one whose pipe nobody reads is ended by the watch's own second sweep; the one that
-    /// is read, the one that writes to a file, and the agent's own child, which nobody reads either, stay. They are <c>cat</c>s that wait for
+    /// is read, the one that writes to a file, the agent's own child, which nobody reads either, and one a living program writes into, stay. They are <c>cat</c>s that wait for
     /// input which never comes: some versions of <c>tail</c> notice by themselves that their reader has gone, and would end before the watch looks.
     /// </summary>
     [SkippableFact]
@@ -250,7 +250,8 @@ public class LeftoverReapLinuxTests
             mkfifo wait
             bash -c 'cat <>wait 2>/dev/null > >(exec sleep 0.01) & echo $!
                      cat <>wait 2>/dev/null > >(exec cat >/dev/null) & echo $!
-                     cat <>wait 2>/dev/null >kept.log & echo $!'
+                     cat <>wait 2>/dev/null >kept.log & echo $!
+                     sleep 600 | cat 2>/dev/null > >(exec sleep 0.01) & echo $!'
             cat <>wait 2>/dev/null > >(exec sleep 0.01) & echo $!
             read -r
             """;
@@ -266,14 +267,18 @@ public class LeftoverReapLinuxTests
         using var agent = Process.Start(psi)!;
         try
         {
-            for (var i = 0; i < 4; i++) pids.Add(int.Parse((await agent.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang))!));
-            var (unread, read, toFile, child) = (pids[0], pids[1], pids[2], pids[3]);
+            for (var i = 0; i < 5; i++) pids.Add(int.Parse((await agent.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang))!));
+            var (unread, read, toFile, fed, child) = (pids[0], pids[1], pids[2], pids[3], pids[4]);
             var host = LinuxLeftoverHost.Create(snapshot: AgentProcessDetector.Snapshot)!;
             using (var bound = TestTimeouts.HangToken())
-                while (!host.OutputIsUnread(unread) || !host.OutputIsUnread(child)
+                while (!host.OutputIsUnread(unread) || !host.OutputIsUnread(child) || !host.OutputIsUnread(fed)
                     || pids.Any(p => File.ReadAllText($"/proc/{p}/cmdline") != "cat\0")) await Task.Delay(10, bound.Token);
             Assert.False(host.OutputIsUnread(read));
             Assert.False(host.OutputIsUnread(toFile));
+            Assert.Empty(host.InputWriters()(unread)!);
+            var writer = Assert.Single(host.InputWriters()(fed)!);
+            pids.Add(writer);
+            Assert.NotEqual(fed, writer);
 
             var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow);
             using var watch = new LeftoverWatch(host, () => new HashSet<string> { "term-a" }, () => new HashSet<int>(), instance: instance, time: time);
@@ -288,6 +293,7 @@ public class LeftoverReapLinuxTests
             Assert.False(Alive(unread));
             Assert.True(Alive(read), "one that is read stays");
             Assert.True(Alive(toFile), "one that writes to a file stays");
+            Assert.True(Alive(fed) && Alive(writer), "one that a living program writes into stays, and so does that program");
             Assert.True(Alive(child), "one whose parent runs stays");
             Assert.False(agent.HasExited);
             Assert.Empty(watch.List());

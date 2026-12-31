@@ -339,7 +339,7 @@ terminal itself ends), and asks nobody. What has a running agent or an open term
 - **A detached job that waits longer than that** (a long `sleep`, a watcher) needs its end given when it starts:
   `BEAGLE_UNTIL=2027-01-05T18:00:00Z nohup ./watch.sh &`. It is left alone until then, and ended after it.
 - **A follower nobody reads** (`tail -f`, `grep`, `cat` and the like, its parent gone, its output a pipe without a reader) is ended
-  within half a minute, also while you run. One that writes to a file stays.
+  within half a minute, also while you run. One that writes to a file, or that a program still writes into, stays.
 - **50 or more processes with one command line** in your terminal bring you a message from BeagleTerm: stop what starts them.
 
 `bctl procs leftover` (MCP: `leftover_list`) shows what is left on this host and why, and what was ended;

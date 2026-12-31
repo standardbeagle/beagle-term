@@ -68,6 +68,9 @@ internal sealed class LeftoverContext
     /// <summary>Whether a process's output is a pipe that nobody can read any more (<see cref="ILeftoverHost.OutputIsUnread"/>). Default: not known to be.</summary>
     public Func<int, bool> OutputIsUnread { get; init; } = static _ => false;
 
+    /// <summary>The processes that can write into the pipe a process reads (<see cref="ILeftoverHost.InputWriters"/>); null when that cannot be told, the default.</summary>
+    public Func<int, IReadOnlyCollection<int>?> InputWriters { get; init; } = static _ => null;
+
     /// <summary>Verdicts already reached against this table: a parent is judged once however many children ask.</summary>
     internal Dictionary<int, LeftoverVerdict> Judged { get; } = [];
 }
@@ -158,7 +161,8 @@ internal sealed record TreeVerdict(TreeStanding Standing, string Reason, DateTim
 /// <para>
 /// One thing is over while its owner still runs: a follower whose parent is gone and whose output is a pipe that no process can
 /// read (<see cref="IsUnread"/>). It can only wait to write to nobody. On 31 Dec 2026 a living agent's shell had left 169 of them.
-/// A reader anywhere, output to anything but a pipe, or a living parent keeps it.
+/// A reader anywhere, output to anything but a pipe, or a living parent keeps it. So does whatever still writes into it, for that would
+/// break on its next write (<c>server | grep ready</c>), unless it is such a follower too (<c>tail -f x | grep y</c>).
 /// </para>
 /// <para>
 /// <b>A process belongs to the parent that holds it.</b> The markers are inherited, so a long job an agent detached
@@ -239,7 +243,7 @@ internal static class LeftoverRules
                 return new(TreeStanding.Live, $"an agent runs in it (pid {m.Pid} {agent})");
             if (m.IsOpenTerminal) return new(TreeStanding.Live, $"an open terminal is in it (pid {m.Pid})");
             var own = JudgeOwn(m, ctx);
-            if (own.Kind == LeftoverKind.Live || (own.Kind == LeftoverKind.NotOurs && HasOtherOwner(m, ctx)))
+            if (own.Kind == LeftoverKind.Live || (own.Kind == LeftoverKind.NotOurs && (root.Unread || HasOtherOwner(m, ctx))))
                 return new(TreeStanding.Live, $"live work is in it (pid {m.Pid}: {own.Reason})");
             if (own.Kind == LeftoverKind.Unproven) unproven ??= own.Reason;
             if (UntilOf(m) is { } t && (until is null || t > until)) until = t;
@@ -376,17 +380,27 @@ internal static class LeftoverRules
             && p.Args.Count >= 2 && p.Args[0] == "-c" && p.Args[1].Contains("/shell-snapshots/snapshot-", StringComparison.Ordinal);
     }
 
-    /// <summary>A follower that init or a subreaper adopted, and whose output nobody can read. The host is asked last: only of the few that fit.</summary>
-    private static bool IsUnread(ProcFacts p, LeftoverContext ctx)
+    /// <summary>
+    /// A follower that init or a subreaper adopted, whose output nobody can read, and which nothing but such followers feeds.
+    /// The host is asked last: only of the few that fit.
+    /// </summary>
+    private static bool IsUnread(ProcFacts p, LeftoverContext ctx) =>
+        IsAdoptedFollower(p, ctx) && ctx.OutputIsUnread(p.Pid) && FedByFollowersOnly(p, ctx, 0);
+
+    private static bool FedByFollowersOnly(ProcFacts p, LeftoverContext ctx, int depth) =>
+        depth < MaxDepth && ctx.InputWriters(p.Pid) is { } writers
+        && writers.All(w => w != p.Pid && ctx.Lookup(w) is { } from && from.Uid == ctx.Uid && OwnedElsewhere(from, ctx) is null
+            && IsAdoptedFollower(from, ctx) && FedByFollowersOnly(from, ctx, depth + 1));
+
+    private static bool IsAdoptedFollower(ProcFacts p, LeftoverContext ctx)
     {
         var name = Path.GetFileName(p.Name);
         if (!StreamFollowers.Contains(name)) return false;
         // tee writes the files it names too, whoever reads its output.
         if (name == "tee" && p.Args.Any(a => !a.StartsWith('-'))) return false;
         // Stricter than IsAdopter: a parent that merely may have adopted it is a living parent here.
-        var parentGone = p.ParentPid <= 1 || (ctx.Lookup(p.ParentPid) is { } parent
+        return p.ParentPid <= 1 || (ctx.Lookup(p.ParentPid) is { } parent
             && (Adopters.Contains(Path.GetFileName(parent.Name)) || parent.StartTicks > p.StartTicks));
-        return parentGone && ctx.OutputIsUnread(p.Pid);
     }
 
     private static bool UnderLiveTerminal(ProcFacts p, LeftoverContext ctx)

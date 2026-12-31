@@ -1281,7 +1281,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                 settingsPath: BeagleTermPaths.LeftoverSettingsPath, envMode: Environment.GetEnvironmentVariable(Leftovers.LeftoverWatch.EnvVar),
                 settled: KnowsItsTerminals)
             { Notices = _hostNotices, FateOf = FateOfTerminal, RunOver = Leftovers.TmanRunStore.IsOver, Unproven = found => _processHandler.Allocations?.NoteUnproven(found.Pid, found.Command, found.Reason),
-                Tell = (terminal, text, ct) => _messageHandler.SendFromDaemonAsync(_processHandler.AgentOver(terminal), "BeagleTerm", text, typed: false, ct) }
+                Tell = async (terminal, text, ct) =>
+                    (await _messageHandler.SendFromDaemonAsync(_processHandler.AgentOver(terminal), "BeagleTerm", text, typed: false, ct).ConfigureAwait(false)).Delivered }
             : null;
         _leftoverHandler = new Leftovers.LeftoverRpcHandler(_leftovers);
         if (_leftovers is not { } watch) return;

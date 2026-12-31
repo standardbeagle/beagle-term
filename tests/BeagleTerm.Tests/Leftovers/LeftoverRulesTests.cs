@@ -135,7 +135,40 @@ public class LeftoverRulesTests
         EndedTerminals = new HashSet<string>(),
         Lookup = pid => table.FirstOrDefault(p => p.Pid == pid),
         OutputIsUnread = _ => unread,
+        InputWriters = _ => [],
     };
+
+    /// <summary>What writes into a follower breaks when the follower ends: <c>server | grep ready</c>, its shell killed, the server at work.</summary>
+    [Theory]
+    [InlineData("node", 1, false)]
+    [InlineData("tail", 1, true)]    // tail -f x | grep y: over, both
+    [InlineData("tail", 50, false)]  // the agent's own
+    [InlineData(null, 1, false)]     // somebody writes who cannot be found
+    public void WhatWritesIntoAFollower_Decides(string? writer, int writersParent, bool over)
+    {
+        var claude = P(50, 10, "claude", start: 40);
+        var from = P(71, writersParent, writer ?? "node", start: 60, env: [Term("t1"), Inst("default"), Agent(50)]);
+        var p = P(70, 1, "grep", start: 60, env: [Term("t1"), Inst("default"), Agent(50)]);
+        ProcFacts[] table = [claude, from, p];
+        var ctx = new LeftoverContext
+        {
+            Uid = Me, Instance = Instance, LiveTerminals = new HashSet<string> { "t1" }, LiveTerminalPids = new HashSet<int> { 10 },
+            EndedTerminals = new HashSet<string>(), Lookup = pid => table.FirstOrDefault(f => f.Pid == pid),
+            OutputIsUnread = pid => pid == 70, InputWriters = pid => pid == 71 ? [] : writer is null ? null : [71],
+        };
+        Assert.Equal(over, Judge(p, ctx).Unread);
+        Assert.Equal(LeftoverKind.Live, Judge(from, ctx).Kind);
+    }
+
+    [Fact]
+    public void AFollowerNobodyReads_WithAChildThatSaysNothingOfItself_IsLeftAlone()
+    {
+        var claude = P(50, 10, "claude", start: 40);
+        var p = P(70, 1, "tail", start: 60, env: [Term("t1"), Inst("default"), Agent(50)]);
+        var child = P(71, 70, "worker", start: 61);
+        var ctx = Unread(true, claude, p, child);
+        Assert.Equal(TreeStanding.Live, LeftoverRules.JudgeTree(Judge(p, ctx), [p, child], ctx, DateTimeOffset.UtcNow).Standing);
+    }
 
     [Fact]
     public void AgentPid_ReusedByAYoungerProcess_IsNotTheAgent()

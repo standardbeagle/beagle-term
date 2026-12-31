@@ -20,8 +20,8 @@ namespace BeagleTerm.SessionServer.Leftovers;
 internal sealed class LinuxLeftoverHost : ILeftoverHost
 {
     private const long SysPidfdSendSignal = 424, SysPidfdOpen = 434;
-    private const int OpenWriteOnly = 1, OpenNonBlocking = 0x800, OpenCloseOnExec = 0x80000;
-    private const short PollError = 8;
+    private const int OpenReadOnly = 0, OpenWriteOnly = 1, OpenNonBlocking = 0x800, OpenCloseOnExec = 0x80000;
+    private const short PollError = 8, PollHangUp = 16;
     private const int FirstEnvironBytes = 16 * 1024, MaxEnvironBytes = 256 * 1024;
     private readonly string _proc;
     private readonly Func<bool, IReadOnlyList<AgentProcessDetector.ProcInfo>> _snapshot;
@@ -221,15 +221,74 @@ internal sealed class LinuxLeftoverHost : ILeftoverHost
         try
         {
             // Only an unnamed pipe: a FIFO has a name, by which a reader may still come.
-            if (new FileInfo(output).LinkTarget is not { } to || !to.StartsWith("pipe:[", StringComparison.Ordinal)) return false;
+            return PipeOf(output) is not null && Poll(output, OpenWriteOnly) is { } said && (said & PollError) != 0;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
-        var fd = open(output, OpenWriteOnly | OpenNonBlocking | OpenCloseOnExec);
-        if (fd < 0) return false;
+    }
+
+    public Func<int, IReadOnlyCollection<int>?> InputWriters()
+    {
+        ILookup<string, (int Pid, string Fd)>? ends = null;
+        return pid =>
+        {
+            var input = Path.Combine(_proc, pid.ToString(CultureInfo.InvariantCulture), "fd", "0");
+            try
+            {
+                if (new FileInfo(input).LinkTarget is null) return File.Exists(Path.Combine(_proc, pid.ToString(CultureInfo.InvariantCulture), "stat")) ? [] : null; // closed
+                if (PipeOf(input) is not { } pipe) return [];
+                if (Poll(input, OpenReadOnly) is not { } said) return null;
+                if ((said & PollHangUp) != 0) return [];
+                ends ??= PipeEnds();
+                var writers = ends[pipe].Where(e => CanWrite(e.Pid, e.Fd)).Select(e => e.Pid).Distinct().ToList();
+                // The kernel says that somebody writes: one that cannot be found is not one that may be cut off.
+                return writers.Count > 0 ? writers : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        };
+    }
+
+    /// <summary>Every open pipe end this user may see, by its pipe.</summary>
+    private ILookup<string, (int Pid, string Fd)> PipeEnds()
+    {
+        var ends = new List<(string Pipe, int Pid, string Fd)>();
+        foreach (var dir in Directory.EnumerateDirectories(_proc))
+        {
+            if (!int.TryParse(Path.GetFileName(dir), NumberStyles.None, CultureInfo.InvariantCulture, out var pid)) continue;
+            try
+            {
+                foreach (var fd in Directory.EnumerateFileSystemEntries(Path.Combine(dir, "fd")))
+                    if (PipeOf(fd) is { } pipe) ends.Add((pipe, pid, Path.GetFileName(fd)));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // gone, or not ours to see
+        }
+        return ends.ToLookup(e => e.Pipe, e => (e.Pid, e.Fd));
+    }
+
+    /// <summary>The access mode is the last two bits of the octal <c>flags:</c> line of <c>fdinfo</c>; 0 is read-only.</summary>
+    private bool CanWrite(int pid, string fd)
+    {
+        try
+        {
+            var flags = File.ReadLines(Path.Combine(_proc, pid.ToString(CultureInfo.InvariantCulture), "fdinfo", fd))
+                .FirstOrDefault(l => l.StartsWith("flags:", StringComparison.Ordinal));
+            return flags is null || ((flags[^1] - '0') & 3) != 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; } // closed meanwhile
+    }
+
+    /// <summary>The unnamed pipe a descriptor leads to, or null.</summary>
+    private static string? PipeOf(string fd) =>
+        new FileInfo(fd).LinkTarget is { } to && to.StartsWith("pipe:[", StringComparison.Ordinal) ? to : null;
+
+    /// <summary>What <c>poll</c> says at once of a pipe end opened for the question; null when it cannot be opened.</summary>
+    private static short? Poll(string path, int access)
+    {
+        var fd = open(path, access | OpenNonBlocking | OpenCloseOnExec);
+        if (fd < 0) return null;
         try
         {
             var asked = new PollFd { Fd = fd };
-            return poll(ref asked, 1, 0) == 1 && (asked.Returned & PollError) != 0;
+            return poll(ref asked, 1, 0) >= 0 ? asked.Returned : null;
         }
         finally { close(fd); }
     }

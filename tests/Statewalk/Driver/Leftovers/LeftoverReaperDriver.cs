@@ -178,4 +178,5 @@ sealed class LeftoverReaperDriver : IScenarioDriver, ILeftoverHost
     public bool MayBeConnected(IReadOnlyCollection<int> pids) => false;
     /// <summary>The logger writes to a file; nobody ever read what the agent's own child writes.</summary>
     public bool OutputIsUnread(int pid) => pid == Child || (pid == Follower && _readerGone);
+    public Func<int, IReadOnlyCollection<int>?> InputWriters() => _ => [];
 }

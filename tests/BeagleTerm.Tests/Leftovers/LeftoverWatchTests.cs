@@ -44,6 +44,8 @@ public class LeftoverWatchTests
 
         public bool OutputIsUnread(int pid) => Unread.Contains(pid);
 
+        public Func<int, IReadOnlyCollection<int>?> InputWriters() => _ => [];
+
         public ProcFacts? Read(AgentProcessDetector.ProcInfo info)
         {
             Reads++;
@@ -247,6 +249,7 @@ public class LeftoverWatchTests
         public IReadOnlyList<AgentProcessDetector.ProcInfo> Snapshot(bool fresh = false) => inner.Snapshot(fresh);
         public bool MayBeConnected(IReadOnlyCollection<int> pids) => false;
         public bool OutputIsUnread(int pid) => false;
+        public Func<int, IReadOnlyCollection<int>?> InputWriters() => _ => null;
         public ProcFacts? Read(AgentProcessDetector.ProcInfo info) => inner.Read(info);
         public long RssBytes(int pid) => 0;
 
@@ -788,6 +791,7 @@ public class LeftoverWatchTests
         host.Add(Tail(70, "t1", agentPid: 50));
         host.Unread.Add(70);
         await watch.SweepAsync(CancellationToken.None);
+        Assert.Equal((70, "clear"), Assert.Single(watch.List().Select(e => (e.Pid, e.Kind))));
         host.BeforeSignals = () => host.Unread.Clear();
         time.Advance(LeftoverWatch.Interval);
         Assert.Empty(await watch.SweepAsync(CancellationToken.None));
@@ -799,7 +803,7 @@ public class LeftoverWatchTests
     {
         var (watch, host, time) = Make(live: ["t1", "t2"]);
         var told = new List<(string Terminal, string Text)>();
-        watch.Tell = (terminal, text, _) => { told.Add((terminal, text)); return Task.CompletedTask; };
+        watch.Tell = (terminal, text, _) => { told.Add((terminal, text)); return Task.FromResult(true); };
         host.Add(new ProcFacts(50, 10, 1000, 40, "claude", [], null, new Dictionary<string, string>()));
         ProcFacts Worker(int pid, string terminal, string argument) => Server(pid, terminal, agentPid: 50) with { Args = [argument] };
         for (var i = 0; i < LeftoverWatch.ManyEqual - 1; i++)
@@ -825,5 +829,35 @@ public class LeftoverWatchTests
         await watch.SweepAsync(CancellationToken.None);
         Assert.Equal(2, told.Count);
         Assert.Empty(host.Signals);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMessageThatDidNotLand_IsSentAgain_AndHoldsNoCleanUpBack(bool throws)
+    {
+        var (watch, host, time) = Make(live: ["t1"]);
+        var (sent, lands) = (0, false);
+        watch.Tell = (_, _, _) =>
+        {
+            sent++;
+            return lands ? Task.FromResult(true) : throws ? Task.FromException<bool>(new IOException()) : Task.FromResult(false);
+        };
+        host.Add(new ProcFacts(50, 10, 1000, 40, "claude", [], null, new Dictionary<string, string>()));
+        for (var i = 0; i < LeftoverWatch.ManyEqual; i++)
+        {
+            host.Add(Tail(100 + i, "t1", agentPid: 50));
+            host.Unread.Add(100 + i);
+            host.Add(Server(1000 + i, "t1", agentPid: 50));
+        }
+        await watch.SweepAsync(CancellationToken.None);
+        Assert.Equal(2, sent);
+        time.Advance(LeftoverWatch.Interval);
+        Assert.Equal(LeftoverWatch.ManyEqual, (await watch.SweepAsync(CancellationToken.None)).Count);
+        Assert.Equal(4, sent);
+
+        lands = true;
+        for (var i = 0; i < 3; i++) await watch.SweepAsync(CancellationToken.None);
+        Assert.Equal(5, sent); // the servers only: the followers are gone
     }
 }

@@ -38,6 +38,12 @@ internal interface ILeftoverHost
 
     /// <summary>Whether its standard output is a pipe that no process holds open for reading. False when that cannot be told.</summary>
     bool OutputIsUnread(int pid);
+
+    /// <summary>
+    /// Answers, for one look at the host, which processes can write into the pipe that is a process's standard input: none when its input
+    /// is no pipe or nobody writes, null when that cannot be told.
+    /// </summary>
+    Func<int, IReadOnlyCollection<int>?> InputWriters();
 }
 
 /// <summary>One leftover as the RPC, the CLI and the MCP tool show it.</summary>
@@ -110,8 +116,6 @@ internal sealed class LeftoverWatch : IDisposable
     /// minutes on 31 Dec 2026 was 20 (looked at every 3 seconds); the shell that overloaded it left 169.</summary>
     internal const int ManyEqual = 50;
     internal static readonly TimeSpan TellAgainAfter = TimeSpan.FromHours(1);
-    /// <summary>How many of the equal processes the message names.</summary>
-    private const int PidsNamed = 5;
     internal const int MaxEnded = 4096;
     internal const int MaxKept = 1024;
     internal const int MaxHistory = 200;
@@ -169,8 +173,8 @@ internal sealed class LeftoverWatch : IDisposable
     /// <summary>Told of each tree whose owner could not be proven, and again every <see cref="SayAgainAfter"/> while it runs, for whoever looks after BeagleTerm: never a question to the user.</summary>
     public Action<LeftoverEntry>? Unproven { get; set; }
 
-    /// <summary>Sends a terminal of this server a message from BeagleTerm: its id, the text. Default: nobody is told.</summary>
-    public Func<string, string, CancellationToken, Task>? Tell { get; set; }
+    /// <summary>Sends a terminal of this server a message from BeagleTerm: its id, the text. True when it landed. Default: nobody is told.</summary>
+    public Func<string, string, CancellationToken, Task<bool>>? Tell { get; set; }
 
     /// <summary>What this server and those before it in its live upgrades ended, newest last.</summary>
     public IReadOnlyList<ReapedEntry> Ended { get { lock (_gate) return [.. _history]; } }
@@ -313,9 +317,9 @@ internal sealed class LeftoverWatch : IDisposable
         }
         await SaveSeenAsync(ct).ConfigureAwait(false);
         SayNew(trees);
-        var reaped = Mode == HostDutyMode.Auto ? await ReapAsync(trees.Where(Due), Due, null, ct).ConfigureAwait(false) : [];
         await TellOfManyAsync(ct).ConfigureAwait(false);
-        return reaped;
+        if (Mode != HostDutyMode.Auto) return [];
+        return await ReapAsync(trees.Where(Due), Due, null, ct).ConfigureAwait(false);
     }, ct);
 
     /// <summary>
@@ -390,6 +394,7 @@ internal sealed class LeftoverWatch : IDisposable
                 Lookup = pid => _facts.TryGetValue(pid, out var f) ? f : null,
                 RunOver = RunOver ?? (static (_, _) => false),
                 OutputIsUnread = _host.OutputIsUnread,
+                InputWriters = _host.InputWriters(),
                 Unreadable = pid => _facts.TryGetValue(pid, out var f) && f is null,
                 FateOf = id =>
                 {
@@ -551,7 +556,7 @@ internal sealed class LeftoverWatch : IDisposable
         return reaped;
     }
 
-    /// <summary>Tells each terminal with a great number of equal processes, before the host is overloaded, and again while it lasts.</summary>
+    /// <summary>Tells each terminal with a great number of equal processes, before the host is overloaded, and again while it lasts. One that did not land is sent again at the next sweep.</summary>
     private async Task TellOfManyAsync(CancellationToken ct)
     {
         if (Tell is not { } tell) return;
@@ -560,16 +565,26 @@ internal sealed class LeftoverWatch : IDisposable
         lock (_gate)
         {
             foreach (var old in _told.Where(t => now - t.Value >= TellAgainAfter).Select(t => t.Key).ToList()) _told.Remove(old);
-            untold = _many.Where(m => _told.TryAdd((m.Terminal, m.CommandLine), now)).ToList();
+            untold = _many.Where(m => !_told.ContainsKey((m.Terminal, m.CommandLine))).ToList();
         }
         foreach (var many in untold)
         {
             // The name only: arguments can hold a secret, and mail is kept.
             var name = CommandLog.Program(many.Processes[0].Command);
-            ServerLog.Log($"leftover: {many.Processes.Count} equal processes in terminal={many.Terminal} cmd=\"{name}\"", "leftover");
-            await tell(many.Terminal, $"{many.Processes.Count} `{name}` processes with the same arguments run from this terminal "
-                + $"(pids {string.Join(", ", many.Processes.Take(PidsNamed).Select(p => p.Pid))}, …). If you did not mean to have that many, stop what starts them "
-                + "and end them by their pids, before this computer is overloaded. BeagleTerm ends nothing for being many.", ct).ConfigureAwait(false);
+            try
+            {
+                if (!await tell(many.Terminal, $"{many.Processes.Count} `{name}` processes with the same arguments run from this terminal. If you did not "
+                    + "mean to have that many, stop what starts them and end those you started, by pid, before this computer is overloaded. "
+                    + "BeagleTerm ends only the ones that are left over (`bctl procs leftover` lists them).", ct).ConfigureAwait(false)) continue;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // What is left over is ended all the same.
+                ServerLog.Log($"leftover: terminal={many.Terminal} was not told of its equal processes: {ex.GetType().Name}", "leftover");
+                continue;
+            }
+            lock (_gate) _told[(many.Terminal, many.CommandLine)] = now;
+            ServerLog.Log($"leftover: told terminal={many.Terminal} of {many.Processes.Count} equal processes cmd=\"{name}\"", "leftover");
         }
     }
 
