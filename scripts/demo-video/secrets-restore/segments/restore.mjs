@@ -2,7 +2,7 @@
 // "Another computer" is the same machine with BeagleTerm's data put aside (freshComputer), which the
 // slate says. The take stops if the new vault is not empty, or if the restored key is not the same key.
 import {installCursor, openApp, clickOn, moveIn, spotlight, say} from '../../lib/beagle.mjs';
-import {closeSettings, fill, line, see, settings, shell, waitShown} from '../../lib/beats.mjs';
+import {closeSettings, closeUp, fill, line, see, settings, shell, waitShown} from '../../lib/beats.mjs';
 import {KEY, NAME, writeForecast} from '../../lib/forecast.mjs';
 import {freshComputer, stackSh} from '../../lib/stack.mjs';
 import {slate} from '../../lib/slate.mjs';
@@ -91,6 +91,7 @@ export default async (d, {slate: words}) => {
   const n8 = say(d, 'n8', {wait: false});
   await closeSettings(page);
   await shell(page);
+  await closeUp(page);
   await line(page, `bctl secret run ${NAME} -- node forecast.mjs`);
   await waitShown(page, /Tomorrow in Chicago/);
   d.mark('same-key');
