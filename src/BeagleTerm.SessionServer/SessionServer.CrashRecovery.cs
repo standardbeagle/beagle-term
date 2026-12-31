@@ -883,9 +883,10 @@ public sealed partial class SessionServer
     private async Task<(HandedPipeState State, long From)> WithConversationAsync(string processId, HandedPipeState state, long noted, long sent, long? skipTo, CancellationToken ct)
     {
         if (_transcripts is not { } store) return (state, skipTo ?? noted);
+        var record = ChatRecord.OfClaude(store, processId);
         try
         {
-            if (await store.LoadAsync(ManagedProcess.TranscriptKind, processId, ct).ConfigureAwait(false) is not { } kept) return (state, skipTo ?? noted);
+            if (await record.ReadAsync(ct).ConfigureAwait(false) is not { } kept) return (state, skipTo ?? noted);
             var lines = kept.Lines;
             long from;
             if (PipeStreamMark.End(lines) is { } end && end.Offset <= sent)
@@ -895,7 +896,7 @@ public sealed partial class SessionServer
                 {
                     // The start of a chunk whose end was held back as a possible secret: the host sends all of it.
                     lines = [.. lines.Take(end.Lines)];
-                    await store.ResetAsync(ManagedProcess.TranscriptKind, processId, kept.Header, lines, ct).ConfigureAwait(false);
+                    await record.ReplaceAsync(kept.Header, lines, ct).ConfigureAwait(false);
                 }
             }
             else

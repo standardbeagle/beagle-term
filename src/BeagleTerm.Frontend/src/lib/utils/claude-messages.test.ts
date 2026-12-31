@@ -5,6 +5,9 @@ import {
 	parsePermissionRequest,
 	parseUserQuestion,
 	shouldAutoApprove,
+	ACCEPT_EDITS,
+	denialOf,
+	grantScope,
 	detectPermissionMode,
 	buildPermissionResponse,
 	describeGrants,
@@ -71,6 +74,7 @@ describe('parsePermissionRequest', () => {
 			requestId: 'a2b50a95',
 			input: { file_path: 'C:\\work\\probe-one.txt', content: 'one' },
 			toolUseId: 'toolu_01L',
+			offersAcceptEdits: true,
 		});
 	});
 
@@ -178,7 +182,7 @@ describe('control responses', () => {
 	const request = parsePermissionRequest(writePrompt)!;
 
 	it('allows with the proposed input handed back as updatedInput', () => {
-		expect(JSON.parse(buildPermissionResponse(request, true))).toEqual({
+		expect(JSON.parse(buildPermissionResponse(request, { allow: true }))).toEqual({
 			type: 'control_response',
 			response: {
 				subtype: 'success',
@@ -215,18 +219,56 @@ describe('control responses', () => {
 
 	it('always-allow hands the grants back as updatedPermissions; a plain allow does not', () => {
 		const req = parsePermissionRequest(bashPrompt)!;
-		const always = JSON.parse(buildPermissionResponse(req, true, true)).response.response;
+		const always = JSON.parse(buildPermissionResponse(req, { allow: true, grants: req.sessionGrants })).response.response;
 		expect(always.behavior).toBe('allow');
 		expect(always.updatedPermissions).toEqual(req.sessionGrants);
-		expect(JSON.parse(buildPermissionResponse(req, true)).response.response.updatedPermissions).toBeUndefined();
-		expect(JSON.parse(buildPermissionResponse(req, false, true)).response.response.updatedPermissions).toBeUndefined();
+		expect(JSON.parse(buildPermissionResponse(req, { allow: true })).response.response.updatedPermissions).toBeUndefined();
 	});
 
 	it('denies with a reason', () => {
-		const sent = JSON.parse(buildPermissionResponse(request, false));
+		const sent = JSON.parse(buildPermissionResponse(request, { allow: false }));
 		expect(sent.response.request_id).toBe('a2b50a95');
 		expect(sent.response.response.behavior).toBe('deny');
 		expect(sent.response.response.message).toMatch(/denied/);
+	});
+
+	it('tells Claude the reason of a no, and knows both again in the result it comes back in', () => {
+		const messageOf = (reason?: string) =>
+			JSON.parse(buildPermissionResponse(request, { allow: false, reason })).response.response.message as string;
+		expect(messageOf('use pnpm\nnot npm')).toContain('use pnpm\nnot npm');
+		expect(denialOf(messageOf('use pnpm\nnot npm'))).toEqual({ reason: 'use pnpm\nnot npm' });
+		expect(denialOf(messageOf('  '))).toEqual({ reason: '' });
+		expect(denialOf(messageOf())).toEqual({ reason: '' });
+		expect(denialOf('Exit code 1\nThe user denied this tool use.')).toBeNull();
+	});
+
+	it('offers to accept edits only for an edit, and grants that with the mode', () => {
+		const offered = parsePermissionRequest({ ...writePrompt, request: { ...writePrompt.request, permission_suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }] } })!;
+		expect(offered.offersAcceptEdits).toBe(true);
+		expect(parsePermissionRequest(bashPrompt)!.offersAcceptEdits).toBeUndefined();
+		expect(JSON.parse(buildPermissionResponse(offered, { allow: true, grants: ACCEPT_EDITS })).response.response.updatedPermissions)
+			.toEqual([{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }]);
+	});
+
+	it.each([
+		// As Claude Code 2.1.358 suggests them.
+		['npm test', 'npm test *', 'every command that begins with “npm test”, until this session ends'],
+		['npm run x', 'npm run:*', 'every command that begins with “npm run”, until this session ends'],
+		['chmod 600 a', 'chmod 600 a', '“chmod 600 a”, until this session ends'],
+		['ls *', 'ls * -l', 'what Claude\'s rule Bash(ls * -l) matches, until this session ends'],
+		['mv a b', 'mv files and folders in Accept edits this session', 'what Claude\'s rule Bash(mv files and folders in Accept edits this session) matches, until this session ends'],
+		['ls', undefined, 'every use of Bash, until this session ends'],
+	])('says what always allowing "%s" by the rule %s covers, never less than the rule', (command, ruleContent, words) => {
+		expect(grantScope({ input: { command }, sessionGrants: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Bash', ruleContent }] }] })).toBe(words);
+	});
+
+	it('leaves a finished plan to the user, whatever is skipped', () => {
+		expect(shouldAutoApprove({ tool: 'ExitPlanMode', requestId: 'r', input: {} }, 'dangerously-skip')).toBeNull();
+	});
+
+	it('keeps what Claude says a command is for beside the command', () => {
+		const req = parsePermissionRequest({ ...bashPrompt, request: { ...bashPrompt.request, input: { command: 'rm -rf build', description: 'Clean up' } } })!;
+		expect([req.description, req.purpose]).toEqual(['rm -rf build', 'Clean up']);
 	});
 
 	it('answers a question by allowing it with answers keyed by question text', () => {
@@ -395,6 +437,13 @@ describe('classifyClaudeMessage', () => {
 		})).toEqual({ type: 'user', toolResults: [{ id: 'toolu_9', text: 'ok' }] });
 	});
 
+	it('takes the notice of a stop in a seeded conversation for that, not for the user\'s words', () => {
+		expect(classifyClaudeMessage({
+			type: 'user', beagleterm_seed: true,
+			message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] },
+		})).toEqual({ type: 'user', toolResults: [], interrupted: true, seeded: true });
+	});
+
 	it('classifies a result message with usage and cost', () => {
 		const msg = classifyClaudeMessage({
 			type: 'result',
@@ -464,7 +513,8 @@ describe('session controls', () => {
 
 	it('answers locally only what the CLI mode still asks, and lets a plan exit reach the user', () => {
 		expect(autoModeForCliMode('bypassPermissions')).toBe('dangerously-skip');
-		expect(autoModeForCliMode('acceptEdits')).toBe('acceptEdits');
+		// What it still asks about is outside the working folder: not covered by "accept edits".
+		expect(autoModeForCliMode('acceptEdits')).toBe('default');
 		expect(autoModeForCliMode('plan')).toBe('default');
 		expect(autoModeForCliMode('auto')).toBe('default');
 	});

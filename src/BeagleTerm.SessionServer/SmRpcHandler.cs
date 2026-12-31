@@ -1212,7 +1212,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // sequence is taken before the read so a slower read cannot carry a later number.
             var cwd = sm.Cwd;
             var repoSeq = sm.NextRepoSeq();
-            var repo = ReadRepo(cwd, refreshRepo);
+            // A command that changed the folder reads the new one again: `git init` in a terminal stands in the folder it
+            // makes, so a look at that program's place may have kept "no repository" for it a moment ago.
+            var repo = ReadRepo(cwd, refreshRepo || !string.Equals(cwd, record.CwdBefore, StringComparison.Ordinal));
             // Where that is as a project (the terminals' rule), read with it: the tab's row names it.
             var place = PlaceWire(cwd);
             // Whether the command failed, and most specifically whether it was a folder change that left the shell where
@@ -2146,7 +2148,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         {
             if (++seen > MaxTranscriptsFor) break;
             if (el.ValueKind != JsonValueKind.String || el.GetString() is not { Length: > 0 and <= 256 } id) continue;
-            if (!left.StillRunning.Contains(id) && store.Exists(ManagedProcess.TranscriptKind, id)) kept.Add(id);
+            if (!left.StillRunning.Contains(id) && ChatRecord.OfClaude(store, id).Exists) kept.Add(id);
         }
         return kept;
     }
@@ -2234,7 +2236,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 await process.DeleteTranscriptAsync(ct);
             }
             else if (_transcripts is { } store)
-                await store.DeleteAsync(ManagedProcess.TranscriptKind, processId, ct);
+                await ChatRecord.OfClaude(store, processId).DeleteAsync(ct);
             return new SmStopResult(Found: process is not null);
         }
 

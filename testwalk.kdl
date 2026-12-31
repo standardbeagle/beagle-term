@@ -73,7 +73,7 @@ tier "models-browser" {
     statewalk "run" "tests/Statewalk/models/browser/acp/*.kdl" "{reports}/features/{model}/transitions.feature" "--driver" "node tests/playwright/statewalk/driver.mjs {reports}" "--adapter" "acp" "--deadline" "180"
 }
 
-// The same, and every pair of steps after one another: named only, and at night in CI (models.yml). Both chats go at once, each
+// The same, and every pair of steps after one another: named only, and at night in CI (models-nightly.yml). Both chats go at once, each
 // with an app of its own (5.5 GB together), so no --jobs.
 tier "models-browser-pairs" {
     named-only

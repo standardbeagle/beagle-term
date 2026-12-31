@@ -97,6 +97,7 @@ internal static class HandoverPolicy
         "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.limit", "backlog.retry",
         "backlog.clear", "backlog.choseHost", "backlog.takeHere", "backlog.addSource", "backlog.updateSource", "backlog.removeSource",
         "backlog.setPlan", "backlog.planNow", "backlog.start", "backlog.hold", "backlog.finish", "backlog.stayOpen", "backlog.reopen", "backlog.planSettings", "backlog.mergeBranch", "backlog.settleBranches", "backlog.dropBranch",
+        BeagleTerm.Capabilities.ClaudeConversationMethods.Rename,
         "project.pin", "project.forget", "check.report", "turn.report", "events.emit",
         // A terminal's status-bar items (in memory; in the manifest).
         "status.set", "status.clear",
@@ -185,7 +186,7 @@ internal static class HandoverPolicy
         "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.suggest", "goal.take", "goal.refuse", "piece.correct",
         // Reads.
         "template.list", "shell.list",
-        "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "copilot.transcript",
+        "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "copilot.transcript", "chat.history",
         "msg.waiting", "msg.status", "events.query", "check.list", "check.get", "status.list",
         "action.list", "action.get",
         "notice.list", "notice.get", "notice.owner", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",

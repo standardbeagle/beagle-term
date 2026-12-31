@@ -4,9 +4,12 @@
  */
 import { flushSync } from 'svelte';
 import { agentTurns } from './agent-turns.svelte';
+import { systemNote } from './ai-chat.svelte';
+import { showIdle } from './claude-phase';
 import type { ClaudeChatContext, ClaudeChatParts } from './claude-process-link.svelte';
 import { LINK_DOWN_CODE } from './late-delivery';
 import { processStore } from './process.svelte';
+import { NOT_RECORDED } from './chat-record';
 import { buildClaudeUserMessage } from '$lib/utils/claude-pty';
 
 /** `boundTo`: the chat's process now, or null. */
@@ -71,6 +74,12 @@ export function createClaudeInput(
       return;
     }
 
+    if (payload.code === 'not-recorded') {
+      systemNote(session, NOT_RECORDED);
+      flushSync();
+      return;
+    }
+
     const uncertain = payload.code === 'delivery-uncertain';
     const reason = payload.code === 'held-elsewhere' ? 'This chat is attached in another window.'
       : payload.code === 'process-exited' || payload.code === 'not-found' ? 'Claude is no longer running in this chat.'
@@ -100,7 +109,7 @@ export function createClaudeInput(
     // earlier turn still runs leaves the chat working.
     const processId = boundTo();
     session.isProcessing = processId ? agentTurns.stateOf(processId)?.running ?? false : false;
-    if (!session.isProcessing) session.updateStatus(session.isConnected ? 'Ready' : 'Disconnected', session.lastResponse);
+    if (!session.isProcessing) showIdle(session);
     flushSync();
   }
 

@@ -8,21 +8,23 @@ import { resolveChatEscapeAction, resolveChatCtrlC } from './chat-escape';
  */
 describe('resolveChatEscapeAction', () => {
   it('aborts when the provider has an interrupt and a turn is running', () => {
-    expect(resolveChatEscapeAction(true, true, true)).toBe('abort');
+    expect(resolveChatEscapeAction(true, true, true, false)).toBe('abort');
   });
 
   it('backgrounds a running turn that has no interrupt (Claude)', () => {
-    expect(resolveChatEscapeAction(true, false, true)).toBe('background');
+    expect(resolveChatEscapeAction(true, false, true, false)).toBe('background');
   });
 
-  it('closes only when idle, whatever the abort/background wiring', () => {
-    expect(resolveChatEscapeAction(false, true, true)).toBe('close');
-    expect(resolveChatEscapeAction(false, false, true)).toBe('close');
-    expect(resolveChatEscapeAction(false, false, false)).toBe('close');
+  it('leaves an idle chat only on the second press, whatever the abort/background wiring', () => {
+    for (const [abort, background] of [[true, true], [false, true], [false, false]]) {
+      expect(resolveChatEscapeAction(false, abort, background, false)).toBe('arm');
+      expect(resolveChatEscapeAction(false, abort, background, true)).toBe('close');
+    }
   });
 
-  it('closes a running turn when there is no way out but close (no background wired)', () => {
-    expect(resolveChatEscapeAction(true, false, false)).toBe('close');
+  it('asks first also in a running turn with no way out but close (no background wired)', () => {
+    expect(resolveChatEscapeAction(true, false, false, false)).toBe('arm');
+    expect(resolveChatEscapeAction(true, false, false, true)).toBe('close');
   });
 });
 

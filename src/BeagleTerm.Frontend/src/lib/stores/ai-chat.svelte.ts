@@ -16,8 +16,9 @@ import { ChatAttachments } from './chat-attachments.svelte';
 import { tryRequest } from './rpc';
 import { endTurn, interruptTurn } from './chat-turns';
 import { clearedAsks } from './cleared-asks.svelte';
-import type { ClaudePermissionRequest, ClaudeQuestion } from '$lib/utils/claude-messages';
+import { EXIT_PLAN_MODE, type ClaudePermissionRequest, type ClaudeQuestion } from '$lib/utils/claude-messages';
 import { resolveActivityState, type ActivityState } from '$lib/utils/activity-state';
+import { cursorBefore, HERE, type RecordPoint } from './chat-record';
 import type { ChatTurnFold } from './chat-turn-fold';
 
 /** Provider-specific initial state passed when opening a session. */
@@ -30,7 +31,10 @@ export interface AiChatInit {
 interface TranscriptEntry {
   id: string;
   content: string;
-  timestamp: Date;
+  /** When it was. Missing for what was recorded before the host kept times. */
+  timestamp?: Date;
+  /** The record's id for the line it begins with (chat-record.ts); missing for what this window says itself. */
+  record?: string;
   isStreaming?: boolean;
   /** The last entry of a turn the agent has ended (chat-turns.ts). */
   endsTurn?: true;
@@ -67,8 +71,11 @@ export interface WorkMarker extends TranscriptEntry {
   turnKey?: string;
 }
 
-/** How far a tool call or a thought is. Waiting for the user is not among them: that is the prompt's to say. */
-export type WorkState = 'running' | 'done' | 'failed' | 'interrupted';
+/**
+ * How far a tool call or a thought is. `denied`: the user said no, so it never ran. Waiting for the user is not among
+ * them: that is the prompt's to say.
+ */
+export type WorkState = 'running' | 'done' | 'failed' | 'interrupted' | 'denied';
 
 /** What a call changes in a file. The lines begin with `+`, `-` or a space. */
 export interface FileChange {
@@ -97,6 +104,8 @@ export interface ToolCallEntry extends TranscriptEntry {
   parentId?: string;
   subagent?: SubagentInfo;
   change?: FileChange;
+  /** Of questions Claude asked: each one that was answered, with the answer. */
+  answers?: { question: string; answer: string }[];
   /** Lines of a file it read. */
   fileLines?: number;
   /** How much text its input holds, for {@link MAX_CHAT_CHARS}. */
@@ -118,6 +127,13 @@ export function endStreaming(messages: ChatMessage[]): ChatMessage[] {
   return messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m));
 }
 
+/** How a chat's agent ended by itself, as its host said it. */
+export interface AgentExit {
+  exitCode: number | null;
+  command?: string;
+  cwd?: string;
+}
+
 export interface AiChatSession {
   /** Whether the session is currently open (component mounted). */
   readonly active: boolean;
@@ -134,6 +150,16 @@ export interface AiChatSession {
 
   /** Persistent chat messages. */
   messages: ChatMessage[];
+  /** Where in the chat's record what is said now stands ({@link HERE} outside of {@link reading}). */
+  readonly point: RecordPoint;
+  /** Runs `show`, whose entries take their ids and times from `point`. */
+  reading(point: RecordPoint, show: () => void): void;
+  /** The host's cursor for what stands in front of the first message, or null when nothing does that can be read. */
+  olderBefore: string | null;
+  /** The reader is up in the older part: nothing they came for is trimmed meanwhile. Plain: nothing renders it. */
+  readingOlder: boolean;
+  /** Puts an older page in front of what is shown. */
+  addOlder(page: Pick<AiChatSession, 'messages' | 'turnFolds'>, before: string | null): void;
   /** Backend session identifier (set after creation). */
   sessionId: string | null;
   /** Stable correlation ID for matching backend responses to this session. */
@@ -191,6 +217,11 @@ export interface AiChatSession {
    * when it was known (what a Resume continues). A plain field: read from setup and handlers only.
    */
   daemonRestarted: { agentSessionId?: string; resume?: unknown } | null;
+  /**
+   * The agent ended by itself while this chat was open: it offers to start over, also after a remount. With what the
+   * host said of it. Plain, as {@link daemonRestarted}.
+   */
+  agentExit: AgentExit | null;
   /**
    * What the provider keeps about its agent beyond the transcript, across a remount — shaped by
    * the provider, read by nobody else (ACP: `acp-chat-state.svelte.ts`). On the session because a
@@ -395,9 +426,8 @@ export interface AiChatSession {
  * closing it at turn end — walked the whole list. The OLDEST go, behind one marker that says how
  * many; the newest message is always kept, however large.
  *
- * Nothing reads the full list back: restore and replay rebuild a chat from the host's journal (or
- * the `/claude` pipe's transcript), which this never touches, and there is no export of it. So a
- * trim is what this page shows, never what the agent's host keeps.
+ * What goes stays in the record on the agent's host, and is read from there when the reader scrolls up
+ * (`olderBefore`). The marker stands only where the host cannot be asked: it stamped none of these entries.
  */
 export const MAX_CHAT_MESSAGES = 3_000;
 /** Folds kept past which those whose turn is no longer on screen are dropped. */
@@ -427,7 +457,7 @@ export function trimChatMessages(
   messages: ChatMessage[],
   alreadyTrimmed: number,
   limits: { maxMessages?: number; maxChars?: number } = {}
-): { messages: ChatMessage[]; trimmed: number } {
+): { messages: ChatMessage[]; trimmed: number; before?: string } {
   const maxMessages = limits.maxMessages ?? MAX_CHAT_MESSAGES;
   const maxChars = limits.maxChars ?? MAX_CHAT_CHARS;
   const body = messages[0]?.id === TRIMMED_MARKER_ID ? messages.slice(1) : messages;
@@ -440,6 +470,12 @@ export function trimChatMessages(
     drop++;
   }
   if (drop === 0) return { messages, trimmed: alreadyTrimmed };
+  // Cut where the record can be asked for what is in front.
+  const from = body.findIndex((m, i) => i >= drop && m.record !== undefined);
+  if (from >= 0) {
+    const kept = body.slice(from);
+    return { messages: kept, trimmed: 0, before: cursorBefore(kept) };
+  }
   const trimmed = alreadyTrimmed + drop;
   return { messages: [trimmedMarker(trimmed), ...body.slice(drop)], trimmed };
 }
@@ -454,10 +490,9 @@ export function noteHeldDropped(session: Pick<AiChatSession, 'messages'>, count:
   session.messages = [
     ...endStreaming(session.messages),
     {
-      id: crypto.randomUUID(),
+      ...HERE.mark(),
       role: 'system',
-      content: `Part of what the agent sent while this chat was hidden was not kept (${count} updates).`,
-      timestamp: new Date()
+      content: `Part of what the agent sent while this chat was hidden was not kept (${count} updates).`
     }
   ];
 }
@@ -471,12 +506,13 @@ export const SIGNED_OUT = 'Signed out';
  */
 export function chatStatusText(session: Pick<AiChatSession, 'status' | 'blockedOnUser' | 'pendingPermission'>): string {
   if (!session.blockedOnUser || session.status === SIGNED_OUT) return session.status;
-  return session.pendingPermission ? `Waiting for you: ${session.pendingPermission.tool}` : 'Waiting for you';
+  const tool = session.pendingPermission?.tool;
+  return tool ? `Waiting for you: ${tool === EXIT_PLAN_MODE ? 'plan' : tool}` : 'Waiting for you';
 }
 
 /** Says something in the transcript that neither the user nor the agent wrote. */
-export function systemNote(session: Pick<AiChatSession, 'messages'>, content: string): void {
-  session.messages = [...session.messages, { id: crypto.randomUUID(), role: 'system', content, timestamp: new Date() }];
+export function systemNote(session: Pick<AiChatSession, 'messages'> & Partial<Pick<AiChatSession, 'point'>>, content: string): void {
+  session.messages = [...session.messages, { ...(session.point ?? HERE).mark(), role: 'system', content }];
 }
 
 /**
@@ -534,6 +570,7 @@ export function createAiChatSession(
   let _resumeRefused = false;
   let _startingCli: { resume: boolean; continuation: string | null } | null = null;
   let _daemonRestarted: { agentSessionId?: string; resume?: unknown } | null = null;
+  let _agentExit: AgentExit | null = null;
   // Plain: the provider's own (reactive) object, swapped only by open/close.
   let _providerState: unknown = null;
   let _backgrounded = $state(false);
@@ -544,9 +581,21 @@ export function createAiChatSession(
   let _messages: ChatMessage[] = $state.raw([]);
   // Plain: how many messages the cap has trimmed so far (the marker's count).
   let _trimmed = 0;
+  let _olderBefore: string | null = $state(null);
+  let _readingOlder = false;
+  // Plain: calls let go of whose result came behind the cut. The page that brings one back does not have it.
+  const _endedBehindCut = new Map<string, ToolCallEntry>();
+  let _point: RecordPoint = HERE;
   function setMessages(v: ChatMessage[]) {
+    if (_readingOlder) { _messages = v; return; }
     const result = trimChatMessages(v, _trimmed);
     _trimmed = result.trimmed;
+    if (result.before) {
+      _olderBefore = result.before;
+      const cutAt = result.messages[0].timestamp;
+      for (const m of v.slice(0, v.length - result.messages.length))
+        if (m.role === 'tool' && m.endedAt && cutAt && m.endedAt >= cutAt) _endedBehindCut.set(m.id, m);
+    }
     _messages = result.messages;
   }
   let _sessionId: string | null = $state(null);
@@ -616,6 +665,7 @@ export function createAiChatSession(
     _isStarting = false;
     _replacedAttempts.clear();
     _daemonRestarted = null;
+    _agentExit = null;
     _providerState = null;
     _turnAbandoned = false;
     _init = null;
@@ -624,6 +674,8 @@ export function createAiChatSession(
     _lastResponse = '';
     _messages = [];
     _trimmed = 0;
+    _olderBefore = null;
+    _readingOlder = false;
     _sessionId = null;
     _inputValue = '';
     _isConnected = false;
@@ -657,6 +709,28 @@ export function createAiChatSession(
 
     get messages() { return _messages; },
     set messages(v) { setMessages(v); },
+    get point() { return _point; },
+    reading(point, show) {
+      const outer = _point;
+      _point = point;
+      try { show(); } finally { _point = outer; }
+    },
+    get olderBefore() { return _olderBefore; },
+    set olderBefore(v) { _olderBefore = v; },
+    get readingOlder() { return _readingOlder; },
+    set readingOlder(v) { _readingOlder = v; },
+    addOlder(page, before) {
+      // A message cut in two by the page's end is there twice, under one id.
+      const shown = new Set(_messages.map((m) => m.id));
+      const whole = page.messages.map((m) => {
+        const ended = m.role === 'tool' ? _endedBehindCut.get(m.id) : undefined;
+        if (ended) _endedBehindCut.delete(m.id);
+        return ended ?? m;
+      });
+      _messages = [...whole.map((m) => (shown.has(m.id) ? { ...m, id: `${m.id}<${before ?? ''}` } : m)), ..._messages];
+      _turnFolds = { ...page.turnFolds, ..._turnFolds };
+      _olderBefore = before;
+    },
     get sessionId() { return _sessionId; },
     set sessionId(v) { _sessionId = v; },
     get correlationId() { return _correlationId; },
@@ -685,6 +759,8 @@ export function createAiChatSession(
     set startingCli(v) { _startingCli = v; },
     get daemonRestarted() { return _daemonRestarted; },
     set daemonRestarted(v) { _daemonRestarted = v; },
+    get agentExit() { return _agentExit; },
+    set agentExit(v) { _agentExit = v; },
     get providerState() { return _providerState; },
     set providerState(v) { _providerState = v; },
     get scrollTop() { return _scrollTop; },
@@ -762,13 +838,13 @@ export function createAiChatSession(
       const next: Record<string, ChatTurnFold> = { ..._turnFolds, [key]: fold };
       // Bounded like the transcript: a fold whose turn has been trimmed off the view goes with it.
       const keys = Object.keys(next);
-      if (keys.length > MAX_TURN_FOLDS) {
+      if (keys.length > MAX_TURN_FOLDS && !_readingOlder) {
         const shown = new Set(_messages.flatMap((m) => (m.role === 'tools' && m.turnKey ? [m.turnKey] : [])));
         for (const k of keys) if (k !== key && !shown.has(k)) delete next[k];
       }
       _turnFolds = next;
       if (fold.hasFold && !_messages.some((m) => m.role === 'tools' && m.turnKey === key)) {
-        setMessages([..._messages, { id: crypto.randomUUID(), role: 'tools', content: '', timestamp: new Date(), turnKey: key }]);
+        setMessages([..._messages, { ..._point.mark(), role: 'tools', content: '', turnKey: key }]);
       }
     },
     get openFolds() { return _openFolds; },
@@ -789,8 +865,8 @@ export function createAiChatSession(
       _turnAbandoned = true;
       syncStats();
       setMessages([
-        ...endTurn(interruptTurn(_messages)),
-        { id: crypto.randomUUID(), role: 'system', content: message, timestamp: new Date() }
+        ...endTurn(interruptTurn(_messages, _point.at), _point.at),
+        { ..._point.mark(), role: 'system', content: message }
       ]);
       _status = 'Stopped';
       _lastActivityAt = Date.now();
@@ -812,6 +888,7 @@ export function createAiChatSession(
       _resumeRefused = false;
       _startingCli = null;
       _daemonRestarted = null;
+      _agentExit = null;
       _providerState = null;
       _turnAbandoned = false;
       _init = init;
@@ -820,6 +897,8 @@ export function createAiChatSession(
       _lastResponse = '';
       _messages = [];
       _trimmed = 0;
+      _olderBefore = null;
+      _readingOlder = false;
       _sessionId = null;
       _inputValue = '';
       _isConnected = false;

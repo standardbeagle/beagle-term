@@ -17,6 +17,8 @@ there is generated from the same registry the commands dispatch from.
 | Command | Opens | Backed by |
 |---------|-------|-----------|
 | `/claude [prompt]` | Claude chat | The `claude` CLI, run on a PTY/pipe process |
+| `/claude --resume [id \| words]` | An earlier conversation, from the list | The same |
+| `/claude --continue` | The newest conversation of this folder | The same |
 | `/acp [agent [args]]` | ACP agent chat | An Agent Client Protocol agent CLI (`copilot`, `agy`, `opencode`, `codex`, `cursor`, or any other) |
 
 Text after `/claude` becomes the first prompt (`/claude Review my script`). There are no
@@ -33,11 +35,51 @@ BeagleTerm runs the Claude CLI and renders its JSON stream as a chat. The CLI mu
 and on the PATH of the machine the session runs on. In a WSL or SSH workspace the CLI runs on
 that host, not on the Windows GUI machine.
 
-**Always allow.** When Claude asks to use a tool and its CLI suggests a rule for it (the rule its
-terminal UI offers as "don't ask again"), the permission prompt shows **Always allow**. It grants
-that rule only until this Claude session ends. BeagleTerm never writes it to
-`.claude/settings.local.json`, which is where the CLI's own suggestion would save it. The CLI's
-suggested mode change is left to the permission-mode picker.
+**Earlier conversations.** `/claude --resume` lists this project's conversations, also those made with
+`claude` in a terminal. Words after it search; an id goes straight to that one. The same list opens with
+`/resume` in a chat. `/claude --continue` opens the newest conversation of the folder without asking.
+
+- Each row shows when it was last used, its folder, branch and size, and whether something has it open.
+  An open one is gone to, never opened twice.
+- **Details** shows the last messages. **Rename** gives the conversation a name of your own, kept by BeagleTerm on
+  that machine; Claude's file is not changed, so `claude --resume` in a terminal still shows its title. An empty
+  name brings the title back.
+- **Copy in the same folder** goes on with a copy beside the original. **Copy to new worktree** gives the copy
+  a worktree and branch of its own.
+
+`--cwd <dir>` or a folder comes before these. `/claude` refuses any other option with a message. To start with
+words that look like an option, write `/claude -- --like this`.
+
+**Permission requests.** When Claude asks to use a tool, the card shows what you need to judge it:
+
+- For a file change, the changed lines with their line numbers and the lines around them, compared with
+  the file as it is now on Claude's host. A write says whether the file is new or overwritten. If the
+  file cannot be read, or the change no longer fits it, the card says so and shows no lines.
+- For a command, the whole command and what Claude says it is for. A command that would run without
+  Claude's sandbox says so.
+- Everything else Claude gives the tool, by name.
+- For a plan, all of it as formatted text, or as it was written where formatting would leave something
+  out. Links show where they go. An approved plan stays in the chat. After you ask for a
+  change, the next version shows what is different.
+
+Characters that would hide or reorder text are shown as marks.
+
+**What an answer covers.** The card says how far each answer reaches:
+
+- **Approve** is for this once.
+- **Accept edits for this session** changes Claude's own permission mode, so the picker in the header
+  follows. In that mode Claude creates, changes and deletes files in its working folder,
+  and in folders added to it, without asking, also with commands such as `rm`. Changes elsewhere are
+  still asked about.
+- **Always allow** appears when the CLI suggests a rule (the one its terminal UI offers as "don't ask
+  again"). It grants that rule only until this Claude session ends. BeagleTerm never writes it to
+  `.claude/settings.local.json`, which is where the CLI's own suggestion would save it.
+- **Deny** can carry a reason, which Claude gets word for word. On a plan the same button is
+  **Change the plan…**.
+
+**Keys.** The card never takes the keyboard by itself. **Alt+A** in the chat brings it there. Then a
+number chooses the button that shows it and Escape denies. In the field for a reason, Enter sends the
+denial. After the answer the keyboard is back where it was.
 
 ### ACP agents (`/acp`)
 
@@ -138,6 +180,10 @@ before the first message. One the agent does not take is said in the chat, which
 
 ### Questions, compaction and usage
 
+**File changes.** When the agent sends the change with its permission request, the prompt shows the
+changed lines. ACP does not say where in the file they are, so they have no line numbers. If the
+agent sends none, the prompt says so.
+
 **Questions.** An agent can ask you something in the middle of a turn: Codex in plan mode and
 Antigravity's ask-question tool both do. The question appears where a permission prompt does, as a
 form built from what the agent asks for (choices, text, numbers, yes/no), or as a link to open with
@@ -182,9 +228,24 @@ link detaches a chat rather than ending it, and a running agent keeps working. W
 the chat reattaches with its transcript replayed. If the session server itself restarted, the
 chat reopens read-only over the recorded conversation, with a Resume button when
 BeagleTerm has a matching resume record, or Start over otherwise. Resume starts a new session if
-the provider cannot resume the recorded one. The chat's close button
+the provider cannot resume the recorded one.
+
+When the agent of an open chat ends by itself, the chat says so at once, with the exit code if it is
+known, and offers Start over. The conversation and what you typed but did not send stay where they are.
+
+The chat's close button
 closes the view only and docks the agent, still running (panel-close.ts); Shut down on its dock
 card, Ctrl+C twice in an idle chat, or shutting down its desktop is what ends it.
+
+### Finding your way in a long chat
+
+| Key | What it does |
+|-----|--------------|
+| `Page Up` / `Page Down` | Scroll the chat, also while you type |
+| `Alt+Page Up` / `Alt+Page Down` | Go to your message before or after this place |
+| `Ctrl+F` | Find in the whole chat, folded work included. `Enter` goes on, `Shift+Enter` goes back, `Escape` closes it |
+| `Ctrl+O` | Open or fold all the work |
+| `Escape` | Stop the running turn. In a chat at rest, two presses leave the chat; the agent keeps running |
 
 ### Copilot chats from older versions
 

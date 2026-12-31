@@ -295,6 +295,10 @@
          otherwise keep shipping from the previous publish. Drop the stamp and both payload dirs
          first so a failure part-way leaves the target out of date, not "current". -->
     <Delete Files="$(_SSDest)/payload.stamp;$(_SSDest)/payload-precompiled.stamp;$(_SSDest)/linux-x64.hash;$(_SSDest)/linux-x64-fd.hash" />
+    <!-- A packed server beside the folder is what a deploy sends (ServerDeployment.FindEmbeddedServerTar). This build
+         makes none, so one that is here is older than what it publishes: the E2E machines deployed such a server to
+         every WSL and SSH host for two days, under the new build's hash. -->
+    <Delete Files="$(_SSDest)/linux-x64.tar.gz;$(_SSDest)/linux-x64.list;$(_SSDest)/linux-x64-fd.tar.gz;$(_SSDest)/linux-x64-fd.list" />
     <RemoveDir Directories="$(_SSDest)/linux-x64;$(_SSDest)/linux-x64-fd" />
     <Exec Command="dotnet publish &quot;$(_SSProj)&quot; -r linux-x64 -c $(Configuration) --self-contained true -p:SkipSessionServer=true -p:SkipFrontend=true -p:UseSharedCompilation=false $(_SSPrecompileProp) $(_SSIsolatedProp) $(_SSVersionProp) -o &quot;$(_SSDest)/linux-x64&quot; -m:1 --nologo -v:q"
           EnvironmentVariables="DOTNET_CLI_USE_MSBUILD_SERVER=0" />

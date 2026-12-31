@@ -94,18 +94,18 @@ internal sealed class OwnHostProof
     /// <summary>A shell or terminal tile.</summary>
     public bool Proves(ProcessSnapshot p) =>
         IsOwnInstance(p.DaemonInstanceId)
-        || Kept(ConsoleProcess.TranscriptKind, SessionManagerRegistry.IndexKeyFor(DesktopStopNames.ShellKey(p), null))
+        || _transcripts?.Exists(ConsoleProcess.TranscriptKind, SessionManagerRegistry.IndexKeyFor(DesktopStopNames.ShellKey(p), null)) == true
         || IsOwnAddress(p.SourceUri);
 
     /// <summary>An inline terminal or a chat.</summary>
     public bool Proves(AttachmentSnapshot a, ProcessSnapshot? holder) =>
         IsOwnInstance(a.DaemonInstanceId)
-        || Kept(a.Kind == DesktopAttachmentKinds.Acp ? "acp" : ManagedProcess.TranscriptKind, a.Id)
+        || KeptChat(a.Kind == DesktopAttachmentKinds.Acp ? ChatRecord.AcpKind : ChatRecord.ClaudeKind, a.Id)
         || IsOwnAddress(a.SourceUri)
         // No host of its own recorded: it ran where its tab ran.
         || (holder is not null && a.SourceKind is null && a.SourceUri is null && Proves(holder));
 
-    private bool Kept(string kind, string key) => _transcripts?.Exists(kind, key) == true;
+    private bool KeptChat(string kind, string chatId) => _transcripts is { } store && new ChatRecord(store, kind, chatId).Exists;
 
     internal bool IsOwnAddress(string? uri)
     {

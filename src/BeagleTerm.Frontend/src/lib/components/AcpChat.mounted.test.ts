@@ -623,6 +623,51 @@ describe('AcpChat agent exit', () => {
     await settle();
     expect(sent('acp:close')[0]).toMatchObject({ sessionId: 'acp-x' });
   });
+
+  const offer = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('[data-testid="restart-recovered"]');
+
+  it('says why and offers to start over at once, and keeps what was typed', async () => {
+    const onRestart = vi.fn();
+    const { session, el } = await liveChat('acp-x', { command: 'opencode', onRestart });
+    session.inputValue = 'not sent yet';
+    deliver('acp:exited', { sessionId: 'acp-x', exitCode: 3, command: 'opencode', cwd: '/src' });
+    await settle();
+
+    expect(el.querySelector('[data-testid="recovered-transcript"]')?.textContent).toContain('This agent ended with exit code 3.');
+    expect(offer(el)?.textContent?.trim()).toBe('Start over');
+    expect(el.querySelector<HTMLTextAreaElement>('.input-area textarea')!.value).toBe('not sent yet');
+    offer(el)!.click();
+    expect(onRestart).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ command: 'opencode', cwd: '/src' }));
+  });
+
+  it('still offers it after a desktop switch', async () => {
+    const { session } = await liveChat('acp-x', { onRestart: vi.fn() });
+    deliver('acp:exited', { sessionId: 'acp-x', exitCode: null });
+    await settle();
+    await destroy();
+    const el = mountChat(session, { onRestart: vi.fn() });
+    await settle();
+    expect(el.textContent).toContain('This agent ended.');
+    expect(offer(el)?.textContent?.trim()).toBe('Start over');
+  });
+
+  it('offers nothing for an agent that its stopping server took along', async () => {
+    const { session, el } = await liveChat('acp-x', { onRestart: vi.fn() });
+    deliver('acp:exited', { sessionId: 'acp-x', exitCode: 143, serverStopping: true });
+    await settle();
+    expect(session.status).toBe('Exited');
+    expect(offer(el)).toBeNull();
+  });
+
+  it('offers nothing for an agent that ended before it had started', async () => {
+    const session = openSession();
+    const el = mountChat(session, { onRestart: vi.fn() });
+    await settle();
+    deliver('acp:exited', { sessionId: 'acp-x', correlationId: sent('acp:create')[0].correlationId, exitCode: 1 });
+    await settle();
+    expect(el.textContent).toContain('exited before it finished starting');
+    expect(offer(el)).toBeNull();
+  });
 });
 
 describe('AcpChat taken off the desktop as dead', () => {

@@ -95,7 +95,7 @@ describe('the work', () => {
       filePath: '/w/a.js', structuredPatch: [{ oldStart: 1, newStart: 1, lines: [' zero', '-one', '+two'] }] } }));
     const done = c.call('t1');
     expect(done).toMatchObject({ state: 'done', change: { path: '/w/a.js', hunks: [{ lines: [' zero', '-one', '+two'] }] } });
-    expect(done.endedAt!.getTime() - done.timestamp.getTime()).toBe(4000);
+    expect(done.endedAt!.getTime() - done.timestamp!.getTime()).toBe(4000);
     expect(runningCall(c.messages)).toBeUndefined();
   });
 
@@ -119,7 +119,21 @@ describe('the work', () => {
     const thought = c.messages[0] as ThinkingEntry;
     expect(c.messages).toHaveLength(1);
     expect(thought).toMatchObject({ state: 'done', content: 'Hmm.' });
-    expect(thought.endedAt!.getTime() - thought.timestamp.getTime()).toBe(5000);
+    expect(thought.endedAt!.getTime() - thought.timestamp!.getTime()).toBe(5000);
+  });
+});
+
+describe('an earlier conversation', () => {
+  const seeded = (content: unknown) => ({ type: 'user', beagleterm_seed: true, message: { role: 'user', content } });
+  const stop = seeded([{ type: 'text', text: '[Request interrupted by user]' }]);
+  const stopped = (...records: object[]) => chat().hear(...records).filter((m) => 'interrupted' in m && m.interrupted).map((m) => m.content);
+
+  it('marks the prompt that was stopped before any answer, not the answer before it', () => {
+    expect(stopped(seeded('one'), text('m1', 'Answer one.'), seeded('two'), stop)).toEqual(['two']);
+  });
+
+  it('marks what the stopped turn said last', () => {
+    expect(stopped(seeded('one'), text('m1', 'Answer one.'), seeded('two'), text('m2', 'Answer'), stop)).toEqual(['Answer']);
   });
 });
 

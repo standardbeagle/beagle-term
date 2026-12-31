@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { addOlderPage } from '$lib/stores/chat-history';
   import { untrack } from 'svelte';
   import AiChat from '$lib/components/AiChat.svelte';
   import { putBackUnsent } from '$lib/utils/put-back-unsent';
@@ -12,6 +13,7 @@
   import ThreadModePicker from '$lib/components/ai/ThreadModePicker.svelte';
   import ChatThreadDiff from '$lib/components/ai/ChatThreadDiff.svelte';
   import { chipLabel, waitingCount, type ChatQueueOp, type ChatQueueTarget, type ChatThreadRow } from '$lib/stores/chat-queue';
+  import type { ResumeWanted } from '$lib/utils/claude-command';
   import ClaudeResumeList from '$lib/components/ai/ClaudeResumeList.svelte';
   import { flagsToPassOn, parseResumeCommand, type AskingChat, type ConversationState } from '$lib/stores/claude-conversations';
   import ClaudeSettingControls from './ClaudeSettingControls.svelte';
@@ -20,6 +22,7 @@
   import { askForThread, chatQueueStateOf, runQueueOp, takeReadyThreads } from '$lib/stores/chat-queue-state.svelte';
   import { subagentOf } from '$lib/stores/chat-turns';
   import { createClaudeControls } from '$lib/stores/claude-controls.svelte';
+  import { showPhase } from '$lib/stores/claude-phase';
   import {
     createClaudeProcessLink, type ClaudeChatContext, type ClaudeChatParts, type ClaudeProcessLink
   } from '$lib/stores/claude-process-link.svelte';
@@ -27,6 +30,7 @@
   import { createClaudeRecovery } from '$lib/stores/claude-recovery.svelte';
   import { createClaudeStream } from '$lib/stores/claude-stream';
   import { buildClaudeSpawnArgs } from '$lib/utils/claude-pty';
+  import { planBefore } from '$lib/utils/tool-call';
 
   interface Props {
     session: AiChatSession;
@@ -200,11 +204,11 @@
     });
   });
 
-  // --- /resume: another conversation of this project, in a chat of its own. This one stays as it is. ---
+  // --- /resume: another conversation of this project, in a chat of its own. This one stays as it is, unless nothing was ever said in it. ---
   /** The open resume list: from whom it asks, and what the command named. */
-  let resuming = $state.raw<{ from: AskingChat; query?: string; pick?: string } | null>(null);
+  let resuming = $state.raw<({ from: AskingChat } & ResumeWanted) | null>(null);
 
-  function openResumeList(what: { query?: string; pick?: string } = {}): void {
+  function openResumeList(what: ResumeWanted = {}): void {
     const here = recovery.claudeCwd ?? folder ?? cwd;
     if (!sessionManagerId) return;
     if (!here) {
@@ -215,10 +219,25 @@
     resuming = { from: { sessionManagerId, cwd: here, argv }, ...what };
   }
 
+  /**
+   * Started here, and nobody wrote in it: the resumed chat takes its place. One that was attached to is left alone, for its
+   * messages may only not have been read.
+   */
+  function unused(): boolean {
+    return !attachProcessId && !resumeArgv && !initialPrompt && !recovery.ended && !session.isProcessing
+      && !session.inputValue.trim() && !session.messages.some((m) => m.role !== 'system') 
+      && session.attachments.items.length === 0 && queueState.queue.items.length === 0;
+  }
+
+  function opened(chat: { chatProcessId: string; sessionManagerId?: string; cwd?: string }): void {
+    onResumed?.(chat);
+    if (unused()) onEnd?.();
+  }
+
   function handleLocalCommand(content: string): boolean {
     const asked = canResume ? parseResumeCommand(content) : null;
     if (!asked) return false;
-    openResumeList('id' in asked ? { pick: asked.id } : { query: asked.query });
+    openResumeList(asked);
     return true;
   }
 
@@ -266,7 +285,7 @@
     if (messageId && queueState.queue.telling && !content.startsWith('/')) {
       _sess.messages = _sess.messages.filter((m) => m.id !== messageId);
       _sess.isProcessing = false;
-      _sess.updateStatus('Ready', _sess.lastResponse);
+      showPhase(_sess, { phase: 'ready' });
       const waits = queueState.queue.items.length > 0 || queueState.queue.paused != null;
       void handleQueueMessage(_sess, content, waits);
       return;
@@ -285,6 +304,7 @@
   {desktopId}
   provider={providerConfig}
   onSetup={link.setup}
+  onLoadOlder={() => addOlderPage(session, { chat: 'claude', id: session.sessionId ?? attachProcessId ?? '', sessionManagerId }, stream.showOlder)}
   onSendMessage={handleSendMessage}
   {sessionManagerId}
   onQueueMessage={queueState.queueSupported && !recovery.ended ? handleQueueMessage : undefined}
@@ -334,22 +354,26 @@
 
   {#snippet overlays()}
     {#if resuming && onResumed && onShowConversation}
-      <ClaudeResumeList {...resuming} onClose={() => { resuming = null; }} {onResumed} onShow={onShowConversation} />
+      <ClaudeResumeList {...resuming} onClose={() => { resuming = null; }} onResumed={opened} onShow={onShowConversation} />
     {/if}
     {#if reviewing && queueTarget()}
       <ChatThreadDiff target={queueTarget()!} thread={reviewing} onClose={() => { reviewing = null; }} />
     {/if}
     <AskGuard asked={session.pendingPermission?.requestId ?? session.pendingQuestion?.requestId ?? null}>
       {#if session.pendingPermission}
-        <PermissionDialog
-          request={session.pendingPermission}
-          askedBy={asker}
-          onApprove={() => prompts.sendPermissionResponse(true)}
-          onAlwaysAllow={() => prompts.sendPermissionResponse(true, true)}
-          onDeny={() => prompts.sendPermissionResponse(false)}
-          failure={prompts.refusalOf(session.pendingPermission.requestId)?.why}
-          onDismiss={prompts.dismissPrompt}
-        />
+        {@const refusal = prompts.refusalOf(session.pendingPermission.requestId)}
+        {#key session.pendingPermission.requestId}
+          <PermissionDialog
+            request={session.pendingPermission}
+            askedBy={asker}
+            {sessionManagerId}
+            planBefore={planBefore(session.messages, session.pendingPermission.toolUseId)}
+            onAnswer={prompts.sendPermissionResponse}
+            failure={refusal?.why}
+            draft={refusal?.reason}
+            onDismiss={prompts.dismissPrompt}
+          />
+        {/key}
       {/if}
 
       {#if session.pendingQuestion}

@@ -51,10 +51,14 @@ export function groupedChoices(choices: AcpConfigChoice[]): { name?: string; cho
 }
 
 export interface AcpPermissionOption { optionId: string; name?: string; kind?: string; }
+/** A change as ACP tells it (a tool call's `diff` content). `before`: null for a new file. */
+export interface AcpFileChange { path: string; before: string | null; after: string; }
 export interface AcpPermissionPrompt {
   requestId: string;
   title: string;
   options: AcpPermissionOption[];
+  /** The changes to files the agent sent with its question; empty when it wants to change one and did not say how. */
+  changes?: AcpFileChange[];
   /**
    * Set when this is the agent ASKING something (ACP `elicitation/create`) rather than asking
    * permission: answered with a form or a link, on the same path (AcpQuestionCard).

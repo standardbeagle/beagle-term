@@ -91,6 +91,15 @@ public sealed class SmRepoIdentityDeliveryTests : IAsyncLifetime
                     second.GetProperty("repo").GetProperty("root").GetString());
             else
                 Assert.Equal("none", state);
+
+            // The folder became a repository after it was looked at, as when `git init` makes it in a terminal of its
+            // own: a folder change into it reads it again, not the "none" kept from that look.
+            await Exec($"Set-Location -LiteralPath '{repo.Replace("'", "''")}'");
+            Directory.CreateDirectory(Path.Combine(outside, ".git"));
+            File.WriteAllText(Path.Combine(outside, ".git", "HEAD"), "ref: refs/heads/fresh\n");
+            var entered = await Exec($"Set-Location -LiteralPath '{outside.Replace("'", "''")}'");
+            Assert.Equal("repo", entered.GetProperty("repo").GetProperty("state").GetString());
+            Assert.Equal("fresh", entered.GetProperty("repo").GetProperty("branch").GetString());
         }
         finally
         {

@@ -353,7 +353,7 @@ public class AcpChannelTests
         // An exit and an error during the handshake are what the chat matches by correlation id
         // while it is still unbound — the one thing that must NOT wait for a created.
         Raise(service, "ErrorOccurred", "s1", "boom");
-        Raise(service, "SessionExited", "s1");
+        Raise(service, "SessionExited", "s1", 3);
         Assert.Equal(["acp:error", "acp:exited"], seen.Select(e => e.Type));
 
         cwd.SetResult(null);
@@ -395,7 +395,7 @@ public class AcpChannelTests
 
         await Assert.ThrowsAsync<KeyNotFoundException>(() => channel.CloseSessionAsync("never-existed"));
 
-        Raise(service, "SessionExited", "gone-1");
+        Raise(service, "SessionExited", "gone-1", 3);
         await channel.CloseSessionAsync("gone-1");
     }
 
@@ -412,7 +412,7 @@ public class AcpChannelTests
         {
             SessionId = "s1", CorrelationId = "corr-1", Scope = SessionScope.For("sm-1"),
         });
-        Raise(service, "SessionExited", "s1");
+        Raise(service, "SessionExited", "s1", 3);
         Assert.Equal(1, channel.ExitedRememberedCount);
 
         cwd.SetResult(null);
@@ -429,7 +429,7 @@ public class AcpChannelTests
         var total = LocalAcpChannel.MaxExitedRemembered + 100;
 
         for (var i = 0; i < total; i++)
-            Raise(service, "SessionExited", $"gone-{i}");
+            Raise(service, "SessionExited", $"gone-{i}", 3);
 
         Assert.Equal(LocalAcpChannel.MaxExitedRemembered, channel.ExitedRememberedCount);
         await channel.CloseSessionAsync($"gone-{total - 1}"); // newest: still "already over"

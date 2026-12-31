@@ -300,6 +300,8 @@ internal static class DispatchOrdering
         Add(Unordered, "pane.split", "pane.list", "pane.newWindow", "pane.windows");
         // "New terminal here" (a phone): creates a terminal no client holds, like a split; owns no stream.
         Add(Unordered, "process.spawnInProject");
+        // A page of a chat's record, read from its file: the chat goes on while somebody scrolls.
+        Add(Unordered, "chat.history");
         // Agent templates: reads files on this host; no stream, no per-client state.
         Add(Unordered, "template.list");
         // The host's Windows shells: a probe of the host, no stream, no per-client state.
@@ -544,6 +546,7 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.ClaudeSessionCwd,
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Host,
             BeagleTerm.Capabilities.ClaudeConversationMethods.List,
+            BeagleTerm.Capabilities.ClaudeConversationMethods.Preview,
             BeagleTerm.Capabilities.AgentCommandCapabilityMethods.List,
             // A few named config reads in one folder, and a bounded wait on a terminal's ports: no stream.
             BeagleTerm.Capabilities.ServeCapabilityMethods.Detect,
@@ -552,6 +555,9 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.StartCapabilityMethods.Found,
             // One fact that only ever becomes true.
             FirstTask.FirstTaskRpcHandler.Get, FirstTask.FirstTaskRpcHandler.NoteMethod);
+
+        // Two names for one conversation: the later one stays.
+        Add((r, _) => Scoped("claude-name", r.GetStringParam("id")), BeagleTerm.Capabilities.ClaudeConversationMethods.Rename);
 
         // Claude accounts: one login per folder is ClaudeLogins' own rule, under its lock; a wait lasts as long as the user
         // takes, so nothing may queue behind it.

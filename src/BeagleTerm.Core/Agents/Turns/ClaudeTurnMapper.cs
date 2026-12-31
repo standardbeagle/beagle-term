@@ -139,6 +139,8 @@ public static class ClaudeTurnMapper
                 return (ChatToolKinds.Fetch, In("query") ?? name, null);
             case "AskUserQuestion":
                 return (ChatToolKinds.Question, FirstQuestion(input) ?? "Question", null);
+            case "ExitPlanMode":
+                return (ChatToolKinds.Plan, "Plan", null);
             case "Task" or "Agent":
                 return (ChatToolKinds.Other, In("description") ?? name, null);
             case "TodoWrite":

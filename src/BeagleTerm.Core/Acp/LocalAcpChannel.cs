@@ -401,10 +401,10 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
 
     // Carries the correlation id when the agent dies BEFORE created: the chat has no session id
     // yet and would otherwise drop the one event telling it the agent is gone.
-    private void OnExited(string sessionId)
+    private void OnExited(string sessionId, int? exitCode)
     {
         RememberExited(sessionId);
-        Emit("acp:exited", new { sessionId, correlationId = Correlation(sessionId) }, sessionId);
+        Emit("acp:exited", new { sessionId, correlationId = Correlation(sessionId), exitCode }, sessionId);
     }
 
     // D9: held like the rest until acp:created, so the chat has bound the session it names.

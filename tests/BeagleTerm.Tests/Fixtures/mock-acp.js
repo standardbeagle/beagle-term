@@ -10,6 +10,7 @@
 //   - prompt "/slow <ms>"    -> streams "Slow: start", holds the turn for <ms> (opt-in; the prompt
 //                               queue tests need a turn that is still running), then "Slow: done"
 //   - "/stream <n> <ms>"     -> streams n chunks <ms> apart (a long, scrolling reply)
+//   - "/bulk <KB> <n>"       -> a tool call with that much output, then "Bulk <n> done."
 //   - prompt "/die"          -> the agent ends in the middle of the turn, without an answer
 //   - prompt "/die-on-cancel" -> the same, once it is asked to cancel
 //   - prompt probes: /cwd, /tool, /permission, /env (identity + mcpServers, digests only), /printtoken
@@ -532,6 +533,20 @@ function handle(msg) {
           else reply(id, { stopReason: 'end_turn' });
         };
         next();
+        break;
+      }
+
+      // `/bulk <KB> <n>` is a test probe: a command with that much output, then "Bulk <n> done" — a chat whose record is large
+      // and its answers short.
+      const bulk = /^\/bulk\s+(\d+)\s+(\d+)$/.exec(text.trim());
+      if (bulk) {
+        const update = (u) => notify('session/update', { sessionId, update: u });
+        const toolCallId = 'bulk-' + bulk[2];
+        update({ sessionUpdate: 'tool_call', toolCallId, title: 'bulk ' + bulk[2], kind: 'execute', status: 'in_progress' });
+        update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed',
+          content: [{ type: 'content', content: { type: 'text', text: ('x'.repeat(1023) + '\n').repeat(Number(bulk[1])) } }] });
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Bulk ' + bulk[2] + ' done.' } });
+        reply(id, { stopReason: 'end_turn' });
         break;
       }
 

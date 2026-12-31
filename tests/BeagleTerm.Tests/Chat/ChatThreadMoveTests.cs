@@ -602,6 +602,41 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
         Assert.Empty(next.Snapshot(Thread).Items);
     }
 
+    /// <summary>The list of a chat's threads cannot be read at start: one begun meanwhile is not written over the earlier ones.</summary>
+    [Fact]
+    public async Task AThreadListReadLate_ComesBack_InFrontOfTheThreadsBegunSince()
+    {
+        var first = await MoveFirstAsync();
+        Assert.NotNull(await _svc.ClaimThreadAsync(Chat, first));
+        Assert.True(await _svc.TakeThreadAsync(Chat, first, FakeHost.Folder, Thread));
+        var second = Id(_svc.Snapshot(Chat), 0);
+        await _store.FlushAsync();
+        _svc.Dispose();
+        _held = _store.PathFor(ChatThreadStore.Kind, Chat);
+        _svc = NewService();
+        _svc.LoadRecovered();
+        Assert.Empty(_svc.Snapshot(Chat).Threads);
+
+        await AskForThreadAsync(second);
+        await Until(() => _svc.Snapshot(Chat).Items[0]["thread"] is not null);
+        Assert.NotNull(await _svc.ClaimThreadAsync(Chat, second));
+        Assert.True(await _svc.TakeThreadAsync(Chat, second, FakeHost.Folder, "thread-2"));
+        Assert.Equal(["b"], Threads(Chat));
+
+        _held = null;
+        Assert.Equal(["a"], OnFile());
+        await Until(() =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            return Threads(Chat).Count == 2 && OnFile().Count == 2;
+        });
+        Assert.Equal(["a", "b"], Threads(Chat));
+        Assert.Equal(["a", "b"], OnFile());
+
+        List<string> Threads(string chat) => [.. _svc.Snapshot(chat).Threads.Select(t => (string)t["text"]!)];
+        List<string> OnFile() => [.. new ChatThreadStore(_store).LoadAll().Single(c => c.ChatId == Chat).Threads.Select(t => t.Text)];
+    }
+
     /// <summary>The same, with the thread's file held at start: by the time it is read, the chat has sent the message.</summary>
     [Fact]
     public async Task ACopyInAThreadsFile_ReadLate_IsNotSentAgain()

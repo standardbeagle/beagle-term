@@ -6,17 +6,20 @@
 import { flushSync, untrack } from 'svelte';
 import { closeClaudeProcess } from './agent-close';
 import { systemNote, type AiChatInit } from './ai-chat.svelte';
+import { pageOpened } from './chat-history';
 import { agentGone } from './chat-turns';
 import { applyAttachedQueue, chatQueueStateOf } from './chat-queue-state.svelte';
 import {
   parseHandover, handoverNotice, openInTerminalBlocked, requestHandover, handoverRefusalCode, type ClaudeHandover
 } from './claude-handover';
+import { showPhase } from './claude-phase';
 import type { ClaudeChatContext, ClaudeChatParts } from './claude-process-link.svelte';
 import { claudeRests, type RestPayload } from './claude-rests.svelte';
 import { on } from './messages';
 import { chatRestart, recordFits } from './resume-records';
 import { tryRequest } from './rpc';
 import { shouldAutoResume } from '$lib/utils/auto-resume';
+import { exitReason } from '$lib/utils/exit-status';
 import { parseResumeRecord, parseResumeRecords, type ResumeRecord } from '$lib/utils/process-resume';
 
 export type ClaudeRecovery = ReturnType<typeof createClaudeRecovery>;
@@ -78,7 +81,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     session.pendingPermission = null;
     session.pendingQuestion = null;
     recoveredNotice = null;
-    session.updateStatus(rest.state === 'waking' ? 'Starting again...' : rest.error ?? 'Finished, stopped to save memory', session.lastResponse);
+    showPhase(session, rest.state === 'waking' ? { phase: 'starting', doing: 'wake' } : { phase: 'ready', after: 'rest', error: rest.error });
   }
 
   /** Opens this chat anew on its own process id: attached to the CLI that was started again, or on what was kept. */
@@ -125,7 +128,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     if (handover) {
       session.isConnected = false;
       session.isProcessing = false;
-      session.updateStatus(handover.state === 'terminal-exited' ? 'Terminal exited' : 'In a terminal', session.lastResponse);
+      showPhase(session, { phase: 'ended', why: handover.state === 'terminal-exited' ? 'terminal-exited' : 'in-terminal' });
     }
   }
 
@@ -244,6 +247,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
    */
   function showDaemonRestarted() {
     daemonRestarted = true;
+    session.agentExit = null;
     cutOffProcessId ??= parts.link.processId;
     claudeSessionId ??= session.daemonRestarted?.agentSessionId ?? null;
     resumeRecord ??= parseResumeRecord(session.daemonRestarted?.resume);
@@ -255,7 +259,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     // Nothing can answer a prompt now; leaving it up invited a click into a dead pipe.
     session.pendingPermission = null;
     session.pendingQuestion = null;
-    session.updateStatus('Session daemon restarted', session.lastResponse);
+    showPhase(session, { phase: 'ended', why: 'daemon-restarted' });
     recoveredNotice = {
       message: (lostWithTerminalHost
         ? 'This Claude session ended because the background process that ran it stopped. '
@@ -264,6 +268,44 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     };
     // From a WS handler or a setup: written directly, flushed after (flush-sync rule).
     flushSync();
+  }
+
+  /**
+   * The CLI ended by itself in front of the user: what a reload would offer, at once. The daemon forgets the resume record
+   * of a CLI that ended by itself, so one read earlier (a thread that was at rest) is not used.
+   */
+  function showEnded(exitCode: number | null) {
+    cutOffProcessId ??= parts.link.processId;
+    resumeRecord = null;
+    const { onRestart: startOver, restartLabel } = restartOffer();
+    recoveredNotice = {
+      message: `This Claude session ended${exitReason(exitCode)}. ` + resumeSentence(),
+      ...(startOver ? {
+        // A fresh chat was never told its directory: asked for when it is needed, so that the new one starts there.
+        // Pressed once: the offer goes at once, here and for a chat mounted again meanwhile.
+        onRestart: () => {
+          session.agentExit = null;
+          recoveredNotice = { message: 'Starting over…' };
+          void readCwd().then(startOver);
+        },
+        restartLabel
+      } : {})
+    };
+  }
+
+  /** What the host kept of a CLI that is gone, for its restart. Undefined when it could not say. */
+  async function readKept(pid: string) {
+    const outcome = await tryRequest<{ result?: { cwd?: string; resume?: unknown } }>(
+      'process:transcript', { processId: pid, sessionManagerId: chat.sessionManagerId }, { timeoutMs: 20_000 });
+    if (!outcome.ok) return undefined;
+    const kept = outcome.value.result;
+    if (kept?.cwd && !claudeCwd) { claudeCwd = kept.cwd; session.agentCwd = claudeCwd; }
+    return kept;
+  }
+
+  async function readCwd() {
+    claudeCwd ??= chat.cwd ?? null;
+    if (!claudeCwd && cutOffProcessId) await readKept(cutOffProcessId);
   }
 
   /**
@@ -304,9 +346,9 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     const outcome = await tryRequest<{
       result?: {
         found?: boolean; chunks?: string[]; lastActivity?: string; cwd?: string; resume?: unknown; continuable?: unknown;
-        queue?: unknown; handover?: unknown; rest?: unknown;
+        queue?: unknown; handover?: unknown; rest?: unknown; before?: unknown;
       };
-    }>('process:transcript', { processId: pid, sessionManagerId: chat.sessionManagerId }, { timeoutMs: 20_000 });
+    }>('process:transcript', { processId: pid, sessionManagerId: chat.sessionManagerId, page: true }, { timeoutMs: 20_000 });
 
     const result = outcome.ok ? outcome.value.result : undefined;
     // The prompts it had queued, kept for its restart (which takes them over). Shown, editable, never sent from here.
@@ -320,7 +362,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     if (!resting && (!outcome.ok || !result?.found)) {
       flushSync(() => {
         session.isConnected = false;
-        session.updateStatus('Transcript unavailable', session.lastResponse);
+        showPhase(session, { phase: 'ended', why: 'record-unavailable' });
         recoveredNotice = {
           message: outcome.ok
             ? 'This Claude session has ended, and its transcript was not kept. '
@@ -335,6 +377,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     // A recovered transcript is all history — and there is no process behind it to answer, so an
     // auto-approve here would write into a pipe that no longer exists.
     flushSync(() => {
+      pageOpened(session, { chat: 'claude', id: pid, sessionManagerId: chat.sessionManagerId }, result);
       parts.link.renderStored(result?.chunks ?? [], resting);
       if (resting) {
         showRest();
@@ -346,7 +389,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
       session.isProcessing = false;
       session.pendingPermission = null;
       session.pendingQuestion = null;
-      session.updateStatus('Saved record (read-only)', session.lastResponse);
+      showPhase(session, { phase: 'ended', why: 'record' });
       recoveredNotice = {
         message: 'Saved record — this Claude session has ended (it exited, or the background service restarted). '
           + resumeSentence(),
@@ -381,14 +424,14 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
         parts.link.rebind(pid);
         showRest();
       } else if (payload.state === 'awake') {
-        if (!session.isProcessing) session.updateStatus('Ready', session.lastResponse);
+        if (!session.isProcessing) showPhase(session, { phase: 'ready' });
         parts.controls.requestControls();
       } else if (payload.state === 'gone') {
         // Its conversation went on elsewhere, or its session is gone: an ended chat, with its own way back.
         parts.link.noteExited();
         session.isConnected = false;
         session.isProcessing = false;
-        session.updateStatus('Ended', session.lastResponse);
+        showPhase(session, { phase: 'ended', exitCode: null });
         recoveredNotice = { message: 'This thread was stopped when it finished, and does not start again here. ' + resumeSentence(), ...restartOffer() };
       } else {
         showRest();
@@ -437,12 +480,8 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
         // background; a record found here updates the offer (Start over -> Resume).
         const interruptedId = parts.link.processId;
         const detailsKnown = interruptedId && (!claudeCwd || !resumeRecord)
-          ? tryRequest<{ result?: { cwd?: string; resume?: unknown } }>(
-            'process:transcript', { processId: interruptedId, sessionManagerId: chat.sessionManagerId }, { timeoutMs: 20_000 }
-          ).then((o) => {
-            if (!o.ok) return;
-            if (o.value.result?.cwd && !claudeCwd) { claudeCwd = o.value.result.cwd; session.agentCwd = claudeCwd; }
-            const found = parseResumeRecord(o.value.result?.resume);
+          ? readKept(interruptedId).then((kept) => {
+            const found = parseResumeRecord(kept?.resume);
             if (found && !resumeRecord) {
               resumeRecord = found;
               if (session.daemonRestarted) session.daemonRestarted = { ...session.daemonRestarted, resume: found };
@@ -490,6 +529,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     forgetSuperseded,
     get daemonRestarted() { return daemonRestarted; },
     showDaemonRestarted,
+    showEnded,
     loadRecoveredTranscript
   };
 }

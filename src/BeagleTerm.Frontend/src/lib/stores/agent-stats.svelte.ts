@@ -59,6 +59,14 @@ export interface AgentUsage {
   cacheWriteTokens?: number;
 }
 
+/** What a chat did before the part of its record that this window reads. */
+export interface PastTotals extends AgentUsage {
+  turns?: number;
+  toolCalls?: number;
+  workingMs?: number;
+  costUsd?: number | null;
+}
+
 function add(a: number | undefined, b: number | undefined): number | undefined {
   if (b === undefined || !Number.isFinite(b)) return a;
   return (a ?? 0) + b;
@@ -138,6 +146,16 @@ export class AgentStats {
     if (!processing) this.toolsRunning = 0;
   }
 
+  /** Turns this chat had before it was opened here, as its record says. The one that still runs is among them. */
+  recordPastTurns(count: number): void {
+    this.turns += count;
+  }
+
+  /** The turn that {@link observe} is about to see run began before this chat was opened here: it is no new one. */
+  turnGoesOn(): void {
+    this.processing = true;
+  }
+
   /** A provider-reported turn duration (real time, even when the turn was replayed in a burst). */
   recordTurnDuration(ms: number | undefined): void {
     if (ms !== undefined && Number.isFinite(ms) && ms > 0) this.reportedWorkingMs += ms;
@@ -152,6 +170,24 @@ export class AgentStats {
     this.toolCalls++;
     this.toolsRunning++;
     if (name) this.lastTool = name;
+  }
+
+  /** What the chat did before the part of its record that was read here, as its host counts it. */
+  recordPast(past: PastTotals): void {
+    this.turns += past.turns ?? 0;
+    this.toolCalls += past.toolCalls ?? 0;
+    this.recordTurnDuration(past.workingMs);
+    // Nothing reported any: unknown, not zero.
+    if (past.inputTokens || past.outputTokens) this.recordUsage(past);
+    // A running total: the newer one stands.
+    if (this.costUsd === undefined) this.recordCost(past.costUsd ?? undefined, 'total');
+  }
+
+  /** The chat's record is read again from its start: what it told is counted anew. The clocks go on. */
+  recordAgain(): void {
+    this.turns = this.toolCalls = this.toolsRunning = this.reportedWorkingMs = 0;
+    this.inputTokens = this.outputTokens = this.cacheReadTokens = this.cacheWriteTokens = undefined;
+    this.seenTools.clear();
   }
 
   recordToolEnd(): void {

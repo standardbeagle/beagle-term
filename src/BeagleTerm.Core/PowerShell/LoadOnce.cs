@@ -18,8 +18,12 @@ internal sealed class LoadOnce(Action work, string threadName)
     private readonly object _gate = new();
     private volatile bool _done;
     private Task? _attempt;
+    private int _waiting;
 
     public bool Done => _done;
+
+    /// <summary>Test seam: how many callers stand in <see cref="Ensure"/> until the attempt ends.</summary>
+    internal int Waiting => Volatile.Read(ref _waiting);
 
     /// <summary>Returns once the work is done; throws what the attempt it waited for threw.</summary>
     public void Ensure()
@@ -31,7 +35,9 @@ internal sealed class LoadOnce(Action work, string threadName)
             if (_done) return;
             attempt = _attempt ??= Start();
         }
-        attempt.GetAwaiter().GetResult();
+        Interlocked.Increment(ref _waiting);
+        try { attempt.GetAwaiter().GetResult(); }
+        finally { Interlocked.Decrement(ref _waiting); }
     }
 
     private Task Start()

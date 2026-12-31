@@ -9,7 +9,7 @@
   import type { AiChatSession, WorkState } from '$lib/stores/ai-chat.svelte';
 
   interface Props {
-    entry: { id: string; state: WorkState; timestamp: Date; endedAt?: Date };
+    entry: { id: string; state: WorkState; timestamp?: Date; endedAt?: Date };
     session: AiChatSession;
     icon: string;
     title: string;
@@ -19,8 +19,10 @@
     waiting?: 'user' | 'turn';
     /** What stands under the line when it is open; without it there is nothing to open. */
     detail?: Snippet;
+    /** What stands under the line folded or not. */
+    stays?: Snippet;
   }
-  let { entry, session, icon, title, target = '', outcome = '', waiting, detail }: Props = $props();
+  let { entry, session, icon, title, target = '', outcome = '', waiting, detail, stays }: Props = $props();
 
   const running = $derived(entry.state === 'running');
   const open = $derived(!!detail && session.isFoldOpen(entry.id));
@@ -33,12 +35,17 @@
 
   const time = $derived.by(() => {
     if (waiting) return waiting === 'user' ? 'waiting for you' : 'not started';
-    const took = formatTurnDuration((entry.endedAt?.getTime() ?? now) - entry.timestamp.getTime());
+    const end = entry.endedAt?.getTime() ?? (running ? now : undefined);
+    const took = end !== undefined && entry.timestamp ? formatTurnDuration(end - entry.timestamp.getTime()) : null;
+    // From before its host kept times.
+    if (took === null) return entry.state === 'done' || entry.state === 'denied' ? '' : entry.state;
     switch (entry.state) {
       case 'running': return `running · ${took}`;
       case 'interrupted': return `interrupted after ${took}`;
       case 'failed': return `failed after ${took}`;
       case 'done': return took;
+      // Nothing ran: how long the user took is not the call's time.
+      case 'denied': return '';
     }
   });
 </script>
@@ -52,13 +59,14 @@
   <span class="time">{time}</span>
 {/snippet}
 
-<div class={'work state-' + entry.state} class:waiting={waiting === 'user'} class:next={waiting === 'turn'} data-testid="chat-work" data-state={waiting ? (waiting === 'user' ? 'waiting' : 'next') : entry.state}>
+<div class={'work state-' + entry.state} class:waiting={waiting === 'user'} class:next={waiting === 'turn'} data-testid="chat-work" data-entry={entry.id} data-state={waiting ? (waiting === 'user' ? 'waiting' : 'next') : entry.state}>
   {#if detail}
     <button type="button" class="line" aria-expanded={open} title="Ctrl+O opens or folds all"
       onclick={() => session.toggleFold(entry.id)}>{@render line()}</button>
   {:else}
     <div class="line">{@render line()}</div>
   {/if}
+  {#if stays}<div class="detail" data-testid="chat-work-stays">{@render stays()}</div>{/if}
   {#if open}
     <div class="detail" data-testid="chat-work-detail">{@render detail?.()}</div>
   {/if}

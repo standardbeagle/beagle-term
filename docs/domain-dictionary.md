@@ -172,6 +172,14 @@ Something a program shows beside its terminal: a note, table, chart, form, plan 
 An agent's question whether it may use a tool or change a file, asked in its chat or terminal.
 - Avoid: approval prompt, consent (another client asking to act on a terminal).
 
+**Proposed change**
+The lines a **permission request** would add to and remove from a file, compared with the file as it is.
+- Avoid: preview, patch.
+
+**Agent's plan**
+What an agent intends to do, handed over in its **chat** for approval before it changes anything.
+- Avoid: plan alone where the **plan** of a backlog item could be meant, proposal.
+
 **Permission level**
 How much an agent chat may do without a **permission request**, from asking each time to Allow all.
 - Avoid: permission mode (Claude Code's own setting).
@@ -185,6 +193,11 @@ A coding program that works from prompts, such as Claude Code or Copilot CLI, in
 **Chat**
 A conversation with an **agent** in its own **pane**, owned by the **session server**.
 - Avoid: session (the agent's own conversation id is one), overlay.
+
+**Chat phase**
+What a **chat** can do now, said in its header: starting, ready, working, not ready or ended. The code's type for a Claude chat is
+`ClaudePhase`.
+- Avoid: status (the header's words for it), state (working, stalled or needs you, which every terminal has too).
 
 **Thread**
 A message of a **chat** that runs as separate work, in a chat and folder of its own.
@@ -206,8 +219,23 @@ writes there itself: Claude does not repeat it.
 - Avoid: partial message (what Claude Code calls it), delta.
 
 **Transcript**
-The kept record of a **chat** or **session**, which outlives a restart and is never deleted for age or size.
+The kept record of a **chat** or **session**, which outlives a restart and is never deleted for age or size. The code's entry to a **chat**'s is
+`ChatRecord`.
 - Avoid: log, history (the list of commands).
+
+**Stamp**
+The id and the time the **session server** gives each entry of a **chat** as it writes it to the **transcript**. The window shows the
+entry under both, live and read back alike. The code's type is `ChatStamp`; the window's is `RecordPoint`.
+- Avoid: message id (the agent's own), arrival time.
+
+**Page**
+A stretch of a **chat**'s **transcript** that a window is given at once: the newest when it opens, the one in front of it as the user
+scrolls up. Its **cursor** says where in the transcript the next older one ends.
+- Avoid: chunk (a piece of the CLI's output), batch.
+
+**Gap**
+The entry that stands in a **chat** where the **session server** could not write a part down.
+- Avoid: truncation, dropped output.
 
 **Resume**
 To go on with work that a restart of the **session server** ended, from what it recorded.

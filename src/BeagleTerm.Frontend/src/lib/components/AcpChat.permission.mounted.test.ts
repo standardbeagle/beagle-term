@@ -257,6 +257,25 @@ describe('AcpChat permission level', () => {
     expect(sent('acp:reviewRule')[0]).toMatchObject({ permissionId: 'r7', answer: 'ask' });
   });
 
+  it('shows the changes an agent sent with its question, and says so when an edit came without', async () => {
+    const { el } = await liveChat('acp-1');
+    const asks = (requestId: string, toolCall: object) => deliver('acp:permissionRequest', {
+      sessionId: 'acp-1', request: JSON.stringify({ requestId, toolCall, options: [{ optionId: 'allow', name: 'Allow' }] })
+    });
+    asks('d1', { title: 'Edit a.ts', kind: 'edit', content: [
+      { type: 'content', content: { type: 'text', text: 'why' } }, { type: 'diff', path: '/w/a.ts', oldText: 'a\nb\n', newText: 'a\nB\u202e\n' }
+    ] });
+    await settle();
+    const changes = el.querySelector('[data-testid="acp-permission-changes"]')!;
+    expect(changes.querySelector('.path')!.textContent).toBe('/w/a.ts');
+    expect([...changes.querySelectorAll('.row')].map((r) => r.textContent!.trim())).toEqual(['a', '−b', '+B⟨U+202E⟩']);
+    el.querySelector<HTMLButtonElement>('.acp-option-btn')!.click();
+    await settle();
+    asks('d2', { title: 'Edit b.ts', kind: 'edit' });
+    await settle();
+    expect(el.textContent).toContain('The agent did not send what it would change.');
+  });
+
   it('says when the agent’s own mode skips the questions the level promises', async () => {
     const { el } = await liveChat('acp-1');
     deliver('acp:configOptions', { sessionId: 'acp-1', options: [], skipsQuestions: 'Full access' });

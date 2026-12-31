@@ -173,6 +173,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:thread-hint", HandleThreadHintAsync);
         register("process:handover", HandleHandoverAsync);
         register("claudeconv:list", HandleClaudeConversationsAsync);
+        register("claudeconv:preview", p => HandleClaudeConversationAsync(p, "claudeconv:preview", ClaudeConversationMethods.Preview,
+            "This host cannot show a conversation before it is opened yet", "The conversation could not be read."));
+        register("claudeconv:rename", p => HandleClaudeConversationAsync(p, "claudeconv:rename", ClaudeConversationMethods.Rename,
+            "This host cannot rename its Claude conversations yet", "The conversation could not be renamed."));
         register("process:claude-resume", HandleClaudeResumeAsync);
         register("process:place", HandlePlaceAsync);
     }
@@ -779,6 +783,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             scope.Error(reply.Refusal!.Message ?? "process.input failed", code,
                 Fields(("processId", processId), ("holderClientId", holder), ("typedThrough", BridgeRefusals.TypedThrough(reply.Refusal))));
         }
+        // The program has it, and the chat's record could not take it: a restart would not show what the user said.
+        else if (turnStart && !reply.Answered && reply.TryGetResult(out var sent)
+                 && sent.TryGetProperty("unsaved", out var unsaved) && unsaved.ValueKind == JsonValueKind.True)
+            scope.Error("The message was sent, but it is not in the chat's record", BridgeRefusals.NotRecordedCode, Fields(("processId", processId)));
         else if (numbered && !reply.Answered && reply.TryGetResult(out var result))
         {
             // Without `typed` in it, the session server is an older one that does not know the number: never sent again.
@@ -1103,6 +1111,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (payload.TryGetProperty("takeover", out var takeoverEl) && takeoverEl.ValueKind == JsonValueKind.String
             && takeoverEl.GetString() is { Length: > 0 } takeoverHolder)
             rpcParams["takeover"] = takeoverHolder;
+        // A chat's window that asks for older pages itself (chat:history).
+        if (payload.TryGetProperty("page", out var pageEl) && pageEl.ValueKind == JsonValueKind.True)
+            rpcParams["page"] = true;
 
         var reply = await _pipeline.CallAsync(bridge, "process.attach", rpcParams, scope);
         if (reply.Answered) return;
@@ -1157,6 +1168,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             rpcParams["forget"] = true;
         if (payload.TryGetProperty("includeArchive", out var archiveEl) && archiveEl.ValueKind == JsonValueKind.True)
             rpcParams["includeArchive"] = true;
+        if (payload.TryGetProperty("page", out var pageEl) && pageEl.ValueKind == JsonValueKind.True)
+            rpcParams["page"] = true;
 
         var reply = await _pipeline.SendAsync(sessionManagerId, "process.transcript", rpcParams, scope);
         if (reply.Answered) return;
@@ -1932,7 +1945,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     }
 
     /// <summary>
-    /// <c>claudeconv:list {cwd, query?, cursor?, limit?}</c> → <c>claudeconv.list</c> on the chat's host: a page of the Claude Code
+    /// <c>claudeconv:list {cwd, query?, cursor?, limit?, here?}</c> → <c>claudeconv.list</c> on the chat's host: a page of the Claude Code
     /// conversations of that folder's project. Answered with the host's page as it is. Cancellable: a new search replaces the last.
     /// </summary>
     private async Task HandleClaudeConversationsAsync(JsonElement payload)
@@ -1945,10 +1958,29 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
         var asked = Fields(("cwd", cwd), ("query", JsonPayload.String(payload, "query")),
-            ("cursor", JsonPayload.String(payload, "cursor")), ("limit", IntOf(payload, "limit")));
+            ("cursor", JsonPayload.String(payload, "cursor")), ("limit", IntOf(payload, "limit")),
+            ("here", JsonPayload.True(payload, "here")));
         var reply = await _pipeline.SendAsync(SessionManagerIdOf(ids), ClaudeConversationMethods.List, asked, scope, GuiRequestCancellation.Token);
         if (reply.Answered) return;
         RelayClaudeReply(reply, scope, "This host cannot list its Claude conversations yet", "The conversations could not be read.");
+    }
+
+    /// <summary>
+    /// <c>claudeconv:preview {id}</c> and <c>claudeconv:rename {id, cwd, name?}</c> → the same on the chat's host, about one of its
+    /// conversations.
+    /// </summary>
+    private async Task HandleClaudeConversationAsync(JsonElement payload, string message, string method, string unknownToHost, string failed)
+    {
+        var ids = RequestIds.From(payload);
+        var scope = ReplyScope.ForMethod(_sender, message, ids);
+        if (JsonPayload.String(payload, "id") is not { Length: > 0 } id)
+        {
+            scope.Error("Missing required 'id' parameter");
+            return;
+        }
+        var asked = Fields(("id", id), ("cwd", JsonPayload.String(payload, "cwd")), ("name", JsonPayload.String(payload, "name")));
+        var reply = await _pipeline.SendAsync(SessionManagerIdOf(ids), method, asked, scope);
+        if (!reply.Answered) RelayClaudeReply(reply, scope, unknownToHost, failed);
     }
 
     /// <summary>

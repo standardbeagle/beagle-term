@@ -154,6 +154,23 @@ internal sealed partial class ProcessRpcHandler
         _claudeQueue.ExpectAdoption(managed.Id, donor, ClaudeTurnTail.FromArgv(argv)?.SessionId);
     }
 
+    /// <summary>
+    /// A spawn that resumes the conversation of a chat whose CLI is gone (<c>process.spawn {adoptQueueOf}</c> with a <c>--resume</c>) takes its
+    /// record along: Claude's CLI shows nothing of the past, and the window forgets the old chat once this one is up. Null when it
+    /// resumes none. Not carried: the old record is the only copy, and stays.
+    /// </summary>
+    private async Task<(bool Carried, string? Before)?> CarryChatRecordAsync(ManagedProcess managed, string? donor, string command, string[]? args)
+    {
+        if (donor is not { Length: > 0 and <= 64 } || donor == managed.Id || TryGetLiveProcess(donor, out _)
+            || ClaudeTurnTail.FromArgv([command, .. args ?? []]) is null) return null;
+        try { return (true, await managed.CarryRecordAsync(donor).ConfigureAwait(false)); }
+        catch (Exception ex)
+        {
+            RpcErrorScrub.LogFault("claude chat record carry", ex);
+            return (false, null);
+        }
+    }
+
     /// <summary>A client's write to a <c>/claude</c> chat, before it goes in: Stop and answers are the queue's facts.</summary>
     private void ObserveChatInput(string processId, string base64)
     {
@@ -291,6 +308,9 @@ internal sealed partial class ProcessRpcHandler
         {
             if (handler.TryGetLiveProcess(processId, out var managed)) managed.RecordPrompt(text);
         }
+
+        public Task SavedAsync(string processId) =>
+            handler.TryGetLiveProcess(processId, out var managed) ? managed.Saved : Task.CompletedTask;
 
         public void Write(string processId, byte[] bytes, bool turnStart)
         {

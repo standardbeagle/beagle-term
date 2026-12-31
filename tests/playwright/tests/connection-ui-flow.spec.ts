@@ -28,6 +28,9 @@ import {
 
 test.describe.configure({ mode: 'serial' });
 
+/** Errors on the desktop in front. A desktop an earlier spec left on the host is restored behind it, old errors and all. */
+const shownErrors = (page: Page) => page.locator('.desktop-content:not(.hidden) .error-message');
+
 // ── Local connection via UI ────────────────────────────────────────────────────
 //
 // Simulates: user opens app → empty desktop shows connection picker →
@@ -54,7 +57,7 @@ test.describe('Local connection via connection picker UI', () => {
       await expect(textarea(page)).toBeEnabled({ timeout: 10_000 });
 
       await runCommand(page, "'local-ui-flow-ok'");
-      await expect(page.locator('.error-message')).toHaveCount(0);
+      await expect(shownErrors(page)).toHaveCount(0);
       await assertTextOutput(page, 'local-ui-flow-ok');
     } finally {
       await context.close();
@@ -154,7 +157,7 @@ test.describe('WSL connection via connection picker UI', () => {
 
       // Run a command to prove the session is actually functional
       await runCommand(page, 'Get-Location');
-      await expect(page.locator('.error-message')).toHaveCount(0);
+      await expect(shownErrors(page)).toHaveCount(0);
       await assertTextOutput(page, /\//);
     } finally {
       await context.close();
@@ -180,7 +183,7 @@ test.describe('WSL connection via connection picker UI', () => {
 
       // Run a command to verify the session works
       await runCommand(page, "'wsl-ui-flow-ok'");
-      await expect(page.locator('.error-message')).toHaveCount(0);
+      await expect(shownErrors(page)).toHaveCount(0);
       await assertTextOutput(page, 'wsl-ui-flow-ok');
     } finally {
       await context.close();
@@ -288,7 +291,7 @@ test.describe('SSH connection via connection picker UI', () => {
       await expect(textarea(page)).toBeEnabled({ timeout: 10_000 });
 
       await runCommand(page, 'Get-Location');
-      await expect(page.locator('.error-message')).toHaveCount(0);
+      await expect(shownErrors(page)).toHaveCount(0);
       await assertTextOutput(page, /\//);
     } finally {
       await context.close();

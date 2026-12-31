@@ -97,13 +97,14 @@ internal sealed class BridgeAiContext : ISessionAgents
     /// <summary>
     /// Reclaims a surviving ACP session. The host answers, then streams the notifications the
     /// session produced while detached — beginning with a fresh <c>acp.created</c> bound to
-    /// <paramref name="correlationId"/>, so the caller binds before the backlog arrives.
+    /// <paramref name="correlationId"/>, so the caller binds before the backlog arrives. Only the
+    /// newest page of the chat is streamed; <c>acp.attached</c> says where the rest is (<c>chat:history</c>).
     /// </summary>
     public async Task AttachAcpSessionAsync(
         string sessionId, string? correlationId, CancellationToken ct = default, string? takeover = null)
     {
         var bridge = await _getBridge(ct);
-        var response = await bridge.SendRequestAsync("acp.attach", new { sessionId, correlationId, takeover }, ct);
+        var response = await bridge.SendRequestAsync("acp.attach", new { sessionId, correlationId, takeover, page = true }, ct);
 
         if (response.IsError)
         {

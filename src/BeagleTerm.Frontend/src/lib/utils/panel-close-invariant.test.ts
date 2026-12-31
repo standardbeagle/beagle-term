@@ -25,7 +25,7 @@ const sources = import.meta.glob<string>('/src/**/*.svelte', { query: '?raw', im
 const ALLOWED: Record<string, string> = {
   'lib/components/surfaces/SurfaceCard.svelte::Dismiss':
     'deliberate: the card IS the surface, so closing it is dismissing it, in one press; nothing of the user\'s is lost',
-  'lib/components/AcpChat.svelte::acp-permission-dismiss':
+  'lib/components/AcpPermissionCard.svelte::acp-permission-dismiss':
     'deliberate: a permission prompt whose request already failed; its Dismiss only takes the dead prompt away',
   'lib/components/ConsoleTarget.svelte::Close':
     'deliberate: a row act in the console picker that ends one machine\'s shell, not a panel\'s ×; its one inline question names the shell',

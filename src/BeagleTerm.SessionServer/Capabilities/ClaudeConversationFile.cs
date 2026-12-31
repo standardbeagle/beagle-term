@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Text.Json;
+using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer.Secrets;
 
 namespace BeagleTerm.SessionServer.Capabilities;
@@ -53,6 +54,50 @@ internal static class ClaudeConversationFile
             return title is null ? null : new(cwd, tail.Branch ?? head.Branch, title);
         }
         finally { ArrayPool<byte>.Shared.Return(buffer); }
+    }
+
+    /// <summary>Read back for a preview: tool output between two messages can be long.</summary>
+    internal const int PreviewBytes = 2 * 1024 * 1024;
+    internal const int MaxPreviewed = 8;
+    internal const int MaxPreviewChars = 600;
+
+    /// <summary>The last messages of a conversation's main thread, oldest first, with the secrets this host keeps left out.</summary>
+    internal static ClaudeConversationPreview Preview(string path)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(PreviewBytes);
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 0);
+            var from = Math.Max(0, stream.Length - PreviewBytes);
+            stream.Seek(from, SeekOrigin.Begin);
+            var read = stream.ReadAtLeast(buffer.AsSpan(0, PreviewBytes), PreviewBytes, throwOnEndOfStream: false);
+            var last = new Queue<ClaudeConversationSaid>();
+            var earlier = from > 0;
+            Lines(buffer.AsSpan(0, read), line =>
+            {
+                if (SaidIn(line) is not { } said) return;
+                last.Enqueue(said);
+                if (last.Count <= MaxPreviewed) return;
+                last.Dequeue();
+                earlier = true;
+            });
+            return new([.. last.Select(s => s with { Text = Short(s.Text) })], earlier);
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
+    }
+
+    private static ClaudeConversationSaid? SaidIn(JsonElement line)
+    {
+        if (Text(line, "type") is not ("user" or "assistant") || Is(line, "isSidechain") || Is(line, "isMeta") || Is(line, "isCompactSummary")
+            || !line.TryGetProperty("message", out var message) || ClaudeTerminalToChat.UserText(message) is not { } text) return null;
+        return new(Text(line, "type")!, text, Text(line, "timestamp"));
+    }
+
+    private static string Short(string text)
+    {
+        // Redacted before the cut that is shown, which could leave half a key that no longer looks like one.
+        var clean = SecretText.Redact(ChatThread.Cut(text.Trim(), 4 * MaxPreviewChars));
+        return clean.Length <= MaxPreviewChars ? clean : ChatThread.Cut(clean, MaxPreviewChars) + "…";
     }
 
     private delegate void Taker(JsonElement line);
@@ -122,7 +167,8 @@ internal static class ClaudeConversationFile
         }
     }
 
-    private static string? OneLine(string? text)
+    /// <summary>A title or name as the list shows it: one line, no secrets, not too long. Null when nothing is left.</summary>
+    internal static string? OneLine(string? text)
     {
         if (text is null) return null;
         // A first message can be a pasted file: what follows the first lines never shows.

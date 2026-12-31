@@ -28,7 +28,7 @@
   }
 </script>
 
-<div class="message {message.role}" class:streaming={message.isStreaming}>
+<div class="message {message.role}" data-entry={message.id} class:streaming={message.isStreaming}>
   <div class="message-header">
     <span class="role">
       {#if message.role === 'user'}
@@ -39,7 +39,7 @@
         System
       {/if}
     </span>
-    <span class="time">{time(message.timestamp.getTime())}</span>
+    {#if message.timestamp}<span class="time">{time(message.timestamp.getTime())}</span>{/if}
   </div>
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->

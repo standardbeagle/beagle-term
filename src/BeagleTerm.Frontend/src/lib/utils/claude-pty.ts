@@ -90,9 +90,12 @@ export function stripAnsi(text: string): string {
   return text.replace(ANSI_CONTROL_SEQUENCES, '');
 }
 
-/** A record this app makes of the daemon's plain line about output it could not keep (`PtyOutputPump.NotKeptLocked`). */
+/**
+ * A record this app makes of the daemon's plain lines about output it could not keep for a window (`PtyOutputPump.NotKeptLocked`)
+ * or could not write to the chat's record (`PipeStreamMark.Gap`).
+ */
 export const OUTPUT_MISSING_SUBTYPE = 'beagleterm_output_missing';
-const OUTPUT_MISSING_LINE = /^\[(earlier output is missing[^\]]*)\]$/;
+const OUTPUT_MISSING_LINE = /^\[(?:(earlier output is missing[^\]]*)|beagleterm: (\d+ bytes could not be written here))\]$/;
 
 /**
  * Stateful parser for a chunked byte stream of the CLI's output.
@@ -125,7 +128,7 @@ export function createClaudeOutputParser(): ClaudeOutputParser {
       return [JSON.parse(trimmed)];
     } catch {
       const missing = OUTPUT_MISSING_LINE.exec(trimmed);
-      return missing ? [{ type: 'system', subtype: OUTPUT_MISSING_SUBTYPE, detail: missing[1] }] : []; // else non-JSON noise
+      return missing ? [{ type: 'system', subtype: OUTPUT_MISSING_SUBTYPE, detail: missing[1] ?? missing[2] }] : []; // else non-JSON noise
     }
   };
 

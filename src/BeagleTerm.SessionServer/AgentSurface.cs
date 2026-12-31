@@ -7,7 +7,8 @@ namespace BeagleTerm.SessionServer;
 /// What an agent chat attach hands its provider to describe the session: the id, THIS attach's
 /// correlation id, and the journal's summary (read when the description is written).
 /// </summary>
-internal readonly record struct AgentAttachView(string SessionId, string? CorrelationId, AgentSessionSummary Summary);
+internal readonly record struct AgentAttachView(string SessionId, string? CorrelationId, AgentSessionSummary Summary,
+    string? Before = null);
 
 /// <summary>
 /// The daemon side of one agent chat surface — <c>acp.*</c> — everything the
@@ -97,8 +98,10 @@ internal sealed partial class AgentSurface
     /// </summary>
     private void Send(string sessionId, string method, object payload, LiveForm? live)
     {
-        var notification = JsonRpcProtocol.SerializeNotification(method, payload);
-        var shown = live is { } l ? JsonRpcProtocol.SerializeNotification(l.Method, l.Payload) : null;
+        // One stamp for the record and for the windows: a reload shows the entry with the id and the time it had live.
+        var stamp = ChatStamp.New(TimeProvider.System);
+        var notification = stamp.Into(JsonRpcProtocol.SerializeNotification(method, payload));
+        var shown = live is { } l ? stamp.Into(JsonRpcProtocol.SerializeNotification(l.Method, l.Payload)) : null;
         var recorded = notification;
         notification = shown ?? notification;
         ToHolder(sessionId, notification, () =>
@@ -369,6 +372,8 @@ internal sealed partial class AgentSurface
 
         var correlationId = request.GetStringParam("correlationId");
         var window = claim.ReplayWindow;
+        var (from, before) = Journal.Store is not null && request.GetParam("page") is { ValueKind: System.Text.Json.JsonValueKind.True }
+            ? entry.NewestPage() : (0, null);
         try
         {
             await WriteInProgressAsync(sessionId, client).WaitAsync(ct).ConfigureAwait(false);
@@ -378,8 +383,8 @@ internal sealed partial class AgentSurface
             // per (client, session), so no earlier replay is still running (see Entry.Attach).
             await client.WriteLineAsync(JsonRpcProtocol.SerializeNotification(
                 Name + ".created", new { sessionId, correlationId }), ct).ConfigureAwait(false);
-            await ReplayAndStateAsync(entry, client, window, () => JsonRpcProtocol.SerializeNotification(
-                Name + ".attached", attached(new AgentAttachView(sessionId, correlationId, entry.Summarize()))),
+            await ReplayAndStateAsync(entry, client, window, from, () => JsonRpcProtocol.SerializeNotification(
+                Name + ".attached", attached(new AgentAttachView(sessionId, correlationId, entry.Summarize(), before))),
                 ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -409,9 +414,8 @@ internal sealed partial class AgentSurface
     /// </para>
     /// </summary>
     private async Task ReplayAndStateAsync(AgentSessionEntry entry, ServerClient client, long window,
-        Func<string> statement, CancellationToken ct)
+        long cursor, Func<string> statement, CancellationToken ct)
     {
-        long cursor = 0;
         var stated = false;
         while (true)
         {

@@ -13,10 +13,11 @@
  * (`acp:attached`) which are still open. Plain: handlers only.
  */
 import { flushSync } from 'svelte';
-import { acpChatStateOf, type AcpPermissionOption, type AcpPermissionPrompt } from './acp-chat-state.svelte';
-import { parseAcpPermission, ACP_PERMISSION_WORDS, type AcpPermissionLevel } from './acp-permission.svelte';
+import { acpChatStateOf, type AcpFileChange, type AcpPermissionOption, type AcpPermissionPrompt } from './acp-chat-state.svelte';
+import { parseAcpPermission, type AcpPermissionLevel } from './acp-permission.svelte';
 import type { AgentChatLifecycle } from './agent-chat-lifecycle';
-import type { AiChatSession } from './ai-chat.svelte';
+import { autoApprovedNote, onRecord } from './acp-stream';
+import { systemNote, type AiChatSession } from './ai-chat.svelte';
 import { notSentAway } from './given-list.svelte';
 import { send } from './messages';
 import { tryRequest } from './rpc';
@@ -28,6 +29,13 @@ import { hostLabelOf } from '$lib/utils/host-name';
 export interface AcpPromptsChat {
   readonly session: AiChatSession;
   readonly sessionManagerId?: string;
+}
+
+/** The diffs among a tool call's content. Anything else in there, and one that is not whole, is no diff. */
+function changesIn(content: unknown): AcpFileChange[] {
+  return (Array.isArray(content) ? content : []).flatMap((c: { type?: unknown; path?: unknown; oldText?: unknown; newText?: unknown } | null) =>
+    (c?.type === 'diff' && typeof c.path === 'string' && typeof c.newText === 'string'
+      ? [{ path: c.path, before: typeof c.oldText === 'string' ? c.oldText : null, after: c.newText }] : []));
 }
 
 /** Call while the chat's component is created: it keeps the session's "the agent waits on you" true. */
@@ -191,7 +199,8 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
   }
 
   /** Shows what the agent asks, until the returned function is called. */
-  function listen(lifecycle: AgentChatLifecycle): () => void {
+  function listen(host: AgentChatLifecycle): () => void {
+    const lifecycle = onRecord(session, host);
     // The level changed — here, on the phone, or in another window. Replayed ones are history; acp:attached restates.
     const unsubPermissionLevel = lifecycle.on<{ sessionId: string; level?: string }>('acp:permissionLevel', (payload) => {
       if (payload.sessionId !== session.sessionId) return;
@@ -207,15 +216,8 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
     }>('acp:permissionAutoApproved', (payload) => {
       if (payload.sessionId !== session.sessionId) return;
       const level = parseAcpPermission(payload.level);
-      const what = payload.title?.trim() || 'a tool call';
       flushSync(() => {
-        session.messages = [...session.messages, {
-          id: crypto.randomUUID(), role: 'system', timestamp: new Date(),
-          content: level === 'review' && payload.reason
-            ? `Allowed by BeagleTerm: ${payload.reason} — ${payload.subject?.trim() || what}`
-            : `Approved automatically (${level ? ACP_PERMISSION_WORDS[level].label : 'permission level'}): ${what}`
-            + (payload.optionName ? ` — “${payload.optionName}”` : '')
-        }];
+        systemNote(session, autoApprovedNote(payload));
         if (level === 'review' && payload.reason && payload.requestId && !lifecycle.replaying)
           kept.lastAllowed = { requestId: payload.requestId, reason: payload.reason, subject: payload.subject ?? null };
         const shown = !!payload.requestId && kept.pendingPermission?.requestId === payload.requestId;
@@ -243,7 +245,7 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
         elicitation?: unknown;
         review?: { reason?: unknown; risky?: unknown; canRemember?: unknown; subject?: unknown };
         options?: AcpPermissionOption[];
-        toolCall?: { title?: string; kind?: string } | null;
+        toolCall?: { title?: string; kind?: string; content?: unknown } | null;
       };
       try {
         req = JSON.parse(payload.request);
@@ -267,10 +269,12 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
       // The agent asking a question (elicitation) arrives on this same path: it blocks the turn
       // the way a permission does, and is journaled, restated and released the same way.
       const elicitation = readElicitation(req);
+      const changes = changesIn(req.toolCall?.content);
       const prompt = {
         requestId: req.requestId,
         title: req.toolCall?.title ?? (elicitation ? elicitation.message : 'The agent requests permission'),
         options: req.options ?? [],
+        ...(changes.length || req.toolCall?.kind === 'edit' ? { changes } : {}),
         ...(elicitation ? { elicitation } : {}),
         ...(typeof req.review?.reason === 'string' ? { review: {
           reason: req.review.reason, risky: req.review.risky === true, canRemember: req.review.canRemember === true,

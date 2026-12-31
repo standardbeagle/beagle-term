@@ -76,7 +76,7 @@ export function start(): Scenario {
         case 'answer': return answer();
         case 'call': {
           const entry = call();
-          return !entry ? 'None' : { running: 'Running', done: 'Returned', interrupted: 'Stopped', failed: 'Failed' }[entry.state];
+          return !entry ? 'None' : { running: 'Running', done: 'Returned', interrupted: 'Stopped', failed: 'Failed', denied: 'Denied' }[entry.state];
         }
         case 'next': return nextShown ? 'Shown' : 'NotSent';
         case 'mark': {

@@ -14,10 +14,8 @@ namespace BeagleTerm.Tests.Capabilities;
 
 /// <summary>
 /// The time limit of db.query and db.schema: it stops the statement however busy the thread pool is, the
-/// connection is free afterwards, and a slow query holds up nobody else's. Serial: the first test takes
-/// every pool thread of the process.
+/// connection is free afterwards, and a slow query holds up nobody else's.
 /// </summary>
-[Collection("TimingSensitive")]
 public sealed class DbQueryLimitTests : IDisposable
 {
     private const string Endless = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT max(x) FROM n";
@@ -26,36 +24,6 @@ public sealed class DbQueryLimitTests : IDisposable
     private readonly TestTempDir _directory = TestTempDir.Create("db-limit");
 
     public void Dispose() => _directory.Dispose();
-
-    /// <summary>
-    /// Every pool thread is held for as long as the query runs, so a limit that needs one never comes.
-    /// The proof is an ordinary pool timer of the same length, started first: it has still not fired
-    /// when the query has been stopped.
-    /// </summary>
-    [Fact]
-    public async Task ALimitStopsTheQuery_WhileNoPoolThreadIsFree()
-    {
-        using var handler = new DbRpcHandler();
-        await using var client = CreateClient(out var output);
-        var id = await Connect(handler, client, output, CreateDatabase());
-
-        JsonElement? reply = null;
-        bool stopped, poolTimerFired;
-        var query = new Thread(() => reply = Dispatch(handler, client, output, DbCapabilityMethods.Query,
-            new { connectionId = id, sql = Endless }).GetAwaiter().GetResult()) { IsBackground = true };
-        using (HeldPool.Take())
-        {
-            using var poolTimer = new CancellationTokenSource(DbRpcHandler.DefaultQueryTimeout);
-            query.Start();
-            stopped = query.Join(TestTimeouts.Hang);
-            poolTimerFired = poolTimer.IsCancellationRequested;
-        }
-
-        Assert.True(query.Join(TestTimeouts.Hang), "the query was never stopped, not even with the pool free again");
-        Assert.True(stopped, "the limit never came: it waited for a pool thread");
-        Assert.False(poolTimerFired, "a pool thread was free: the test proves nothing");
-        Assert.Equal(DbErrorMessages.QueryTimedOut, ErrorOf(reply!.Value));
-    }
 
     [Fact]
     public async Task AfterItsLimit_TheConnectionAnswersTheNextQuery_AndCloses()
@@ -68,7 +36,7 @@ public sealed class DbQueryLimitTests : IDisposable
             return opened;
         }, queryTimeout: Short);
         await using var client = CreateClient(out var output);
-        var id = await Connect(handler, client, output, CreateDatabase());
+        var id = await Connect(handler, client, output, CreateDatabase(_directory));
 
         for (var i = 0; i < 3; i++)
         {
@@ -95,7 +63,7 @@ public sealed class DbQueryLimitTests : IDisposable
         }, queryTimeout: TestTimeouts.Hang * 2);
         await using var client = CreateClient(out var output);
         await using var other = CreateClient(out var otherOutput);
-        var path = CreateDatabase();
+        var path = CreateDatabase(_directory);
         var id = await Connect(handler, client, output, path);
         var otherId = await Connect(handler, other, otherOutput, path);
 
@@ -171,13 +139,13 @@ public sealed class DbQueryLimitTests : IDisposable
     public async Task WhenNoThreadCanBeStarted_TheQueryIsRefused_AndItsConnectionIsFree()
     {
         var refuse = true;
-        using var handler = new DbRpcHandler(deadlines: new QueryDeadlines(start: thread =>
+        using var handler = new DbRpcHandler(queryTimeout: TestTimeouts.Hang, deadlines: new QueryDeadlines(start: thread =>
         {
             if (refuse) throw new OutOfMemoryException("test");
             thread.UnsafeStart();
         }));
         await using var client = CreateClient(out var output);
-        var id = await Connect(handler, client, output, CreateDatabase());
+        var id = await Connect(handler, client, output, CreateDatabase(_directory));
 
         await Assert.ThrowsAsync<OutOfMemoryException>(() => Dispatch(handler, client, output,
             DbCapabilityMethods.Query, new { connectionId = id, sql = "SELECT 7" }));
@@ -195,7 +163,7 @@ public sealed class DbQueryLimitTests : IDisposable
     [Fact]
     public async Task ALimitStopsASchemaRead_OfALockedDatabase()
     {
-        var path = CreateDatabase();
+        var path = CreateDatabase(_directory);
         using var handler = new DbRpcHandler(file =>
         {
             var connection = new SqliteConnection($"Data Source={file};Mode=ReadOnly;Pooling=False;Default Timeout=3600");
@@ -222,15 +190,55 @@ public sealed class DbQueryLimitTests : IDisposable
     private static string? ErrorOf(JsonElement reply) =>
         reply.TryGetProperty("error", out var error) ? error.GetProperty("message").GetString() : $"no error: {reply}";
 
-    private string CreateDatabase()
+    private static string CreateDatabase(TestTempDir directory)
     {
-        var path = Path.Combine(_directory.Path, $"{Guid.NewGuid():N}.sqlite");
+        var path = Path.Combine(directory.Path, $"{Guid.NewGuid():N}.sqlite");
         using var connection = new SqliteConnection($"Data Source={path};Pooling=False");
         connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "CREATE TABLE sample(id INTEGER)";
         command.ExecuteNonQuery();
         return path;
+    }
+
+    /// <summary>Alone, after everything else: it takes every pool thread of the process.</summary>
+    [Collection("TimingSensitive")]
+    public sealed class WithoutAPoolThread : IDisposable
+    {
+        private readonly TestTempDir _directory = TestTempDir.Create("db-limit");
+
+        public void Dispose() => _directory.Dispose();
+
+        /// <summary>
+        /// Every pool thread is held for as long as the query runs, so a limit that needs one never comes.
+        /// The proof is an ordinary pool timer of the same length, started first: it has still not fired
+        /// when the query has been stopped.
+        /// </summary>
+        [Fact]
+        public async Task ALimitStopsTheQuery_WhileNoPoolThreadIsFree()
+        {
+            var limit = TimeSpan.FromMilliseconds(500);
+            using var handler = new DbRpcHandler(queryTimeout: limit);
+            await using var client = CreateClient(out var output);
+            var id = await Connect(handler, client, output, CreateDatabase(_directory));
+
+            JsonElement? reply = null;
+            bool stopped, poolTimerFired;
+            var query = new Thread(() => reply = Dispatch(handler, client, output, DbCapabilityMethods.Query,
+                new { connectionId = id, sql = Endless }).GetAwaiter().GetResult()) { IsBackground = true };
+            using (HeldPool.Take())
+            {
+                using var poolTimer = new CancellationTokenSource(limit);
+                query.Start();
+                stopped = query.Join(TestTimeouts.Hang);
+                poolTimerFired = poolTimer.IsCancellationRequested;
+            }
+
+            Assert.True(query.Join(TestTimeouts.Hang), "the query was never stopped, not even with the pool free again");
+            Assert.True(stopped, "the limit never came: it waited for a pool thread");
+            Assert.False(poolTimerFired, "a pool thread was free: the test proves nothing");
+            Assert.Equal(DbErrorMessages.QueryTimedOut, ErrorOf(reply!.Value));
+        }
     }
 
     /// <summary>

@@ -398,9 +398,13 @@ internal sealed class PtyOutputPump
     /// and before anything changes; returning false refuses the claim. A process's state
     /// transition goes here, so a refused transition leaves the holder untouched.
     /// </param>
+    /// <param name="onNewestPage">
+    /// A chat's window that asks for older pages itself: the replay is the newest one, and this is told the cursor for what is in
+    /// front of it. Null: everything that is held.
+    /// </param>
     /// <param name="displaced">The live holder the takeover displaced, for the caller to notify.</param>
     public bool TryClaim(ServerClient client, string? takeover, bool holdForPaint, Func<bool>? admit,
-        out ServerClient? displaced)
+        out ServerClient? displaced, Action<string?>? onNewestPage = null)
     {
         displaced = null;
         lock (_lock)
@@ -430,6 +434,11 @@ internal sealed class PtyOutputPump
             {
                 _ring.DropPassing(); // they were for the reader before this one
                 _deliveredThroughSeq = -1;
+                if (onNewestPage is not null)
+                {
+                    (_deliveredThroughSeq, var before) = _ring.NewestPage(ChatPage.Chars);
+                    onNewestPage(before);
+                }
                 _claimEpoch++; // a send already in flight belongs to the previous claim
             }
 
@@ -776,6 +785,7 @@ internal sealed class PtyOutputPump
     public async Task EndAsync()
     {
         ReleaseHeld(deliver: false);
+        lock (_lock) EndOwnLinesLocked();
         while (true)
         {
             Task settled;
@@ -940,33 +950,53 @@ internal sealed class PtyOutputPump
     }
 
     /// <summary>Lines of the daemon's own that wait for the end of the program's line (<see cref="AppendOwnLine"/>).</summary>
-    private readonly List<byte[]> _ownLines = [];
+    private readonly List<(byte[] Line, TaskCompletionSource Saved)> _ownLines = [];
 
     /// <summary>
     /// A whole line of the daemon's own in a pipes process's record: a replay and the transcript have it where it was put, between
     /// two lines of the program's. It is no output of the program's: it moves neither its place in the stream nor when it last wrote.
     /// </summary>
-    internal void AppendOwnLine(byte[] line)
+    /// <returns>Completes when the line is where <see cref="Stored"/> keeps it, and faults when it could not be written.</returns>
+    internal Task AppendOwnLine(byte[] line)
     {
         if (_hasScreen) throw new InvalidOperationException("Only a pipes process has a line-protocol transcript");
+        var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_lock)
         {
-            _ownLines.Add(line);
+            _ownLines.Add((line, saved));
             AppendOwnLinesLocked();
         }
+        return saved.Task;
     }
 
     private void AppendOwnLinesLocked()
     {
         if (_ownLines.Count == 0 || _passingLines.InsideLine || _redactor.HasHeld) return;
         var redaction = Secrets.SecretLeaseCache.Process.Redaction;
-        foreach (var line in _ownLines)
+        foreach (var (line, saved) in _ownLines)
         {
-            AppendLocked(_redactor.Process(redaction, line));
-            if (_redactor.HasHeld) AppendLocked(_redactor.Flush(redaction));
+            byte[] shown = [.. _redactor.Process(redaction, line)];
+            if (_redactor.HasHeld) shown = [.. shown, .. _redactor.Flush(redaction)];
+            AppendLocked(shown, saved: saved);
         }
         _ownLines.Clear();
     }
+
+    /// <summary>
+    /// The program will not end the line it was in: what waits for that goes behind it, on a line of its own.
+    /// </summary>
+    private void EndOwnLinesLocked()
+    {
+        if (_ownLines.Count == 0) return;
+        if (_passingLines.InsideLine) TakeLocked("\n"u8, null);
+        AppendOwnLinesLocked();
+    }
+
+    /// <summary>
+    /// Set for a chat: what its program writes is stamped as it is taken in (<see cref="ChatStamp"/>). Not what a new process is
+    /// seeded with.
+    /// </summary>
+    internal TimeProvider? StampedBy { get; set; }
 
     /// <summary>
     /// When output arrived, AFTER the feed and under the same lock. The activity classifier caches its screen read against this
@@ -983,7 +1013,8 @@ internal sealed class PtyOutputPump
     /// The same, with the place in the PTY host's stream all that was stored now reaches (<see cref="PtyHost.PipeStreamMark"/>):
     /// null when it has none, or the redactor still holds bytes from before it back. No bytes: only the place moved.
     /// </summary>
-    internal delegate void StoredThroughSink(ReadOnlySpan<byte> bytes, long? through);
+    /// <remarks><c>saved</c>: told when the bytes are on file, or that they could not be written.</remarks>
+    internal delegate void StoredThroughSink(ReadOnlySpan<byte> bytes, long? through, TaskCompletionSource? saved);
 
     /// <summary>
     /// Where a stored chunk is mirrored (a pipes process's transcript), or null. Every byte the
@@ -1016,13 +1047,19 @@ internal sealed class PtyOutputPump
     private void TakeLocked(ReadOnlySpan<byte> bytes, long? through)
     {
         if (_hasScreen) { AppendLocked(bytes, through); return; }
+        var goesOn = _passingLines.InLastingLine;
         var data = _passingLines.Split(bytes, _pieces);
         if (_passingLines.HasHeld) through = null;
         var last = _pieces.FindLastIndex(p => !p.Passing);
         for (var i = 0; i < _pieces.Count; i++)
         {
             var piece = data.Slice(_pieces[i].Offset, _pieces[i].Length);
-            if (!_pieces[i].Passing) AppendLocked(piece, i == last ? through : null);
+            if (!_pieces[i].Passing)
+            {
+                // Ahead of its lines and without a place: after a crash both are read again, or neither.
+                if (StampedBy is { } clock && !(goesOn && i == 0)) AppendLocked(ChatStamp.New(clock).Line());
+                AppendLocked(piece, i == last ? through : null);
+            }
             else if (_client is not null
                 && _passingText.Redact(Secrets.SecretLeaseCache.Process.Redaction, piece) is { Length: > 0 } shown)
                 _ring.AppendPassing(shown, _deliveredThroughSeq);
@@ -1066,7 +1103,7 @@ internal sealed class PtyOutputPump
     }
 
     /// <summary>One chunk into the ring and (in screen mode) the emulator. Under <see cref="_lock"/>.</summary>
-    private void AppendLocked(ReadOnlySpan<byte> bytes, long? through = null)
+    private void AppendLocked(ReadOnlySpan<byte> bytes, long? through = null, TaskCompletionSource? saved = null)
     {
         {
             _ring.Append(bytes);
@@ -1075,7 +1112,8 @@ internal sealed class PtyOutputPump
             // loop from its own raw buffer, which wrote every leased secret to disk in plaintext
             // (and process.transcript handed it back after a restart) while the ring showed the
             // placeholder. The sink only enqueues (TranscriptStore never blocks an append).
-            Stored?.Invoke(bytes, through);
+            if (Stored is { } stored) stored(bytes, through, saved);
+            else saved?.TrySetResult(); // nothing is kept of this process
             if (through is { } at) _markedThrough = at;
             if (Observed is { } observed)
             {
@@ -1211,7 +1249,12 @@ internal sealed class PtyOutputPump
     internal (RingHandover Ring, DateTime? LastOutputAt) RingForHandover()
     {
         ReleaseHeld();
-        lock (_lock) return (_ring.ExportForHandover(), LastOutputAt);
+        lock (_lock)
+        {
+            // They stay here as well: the upgrade may be called off.
+            var own = _ownLines.Count == 0 ? null : _ownLines.Select(o => Convert.ToBase64String(Secrets.SecretRedactor.Redact(o.Line))).ToList();
+            return (_ring.ExportForHandover() with { OwnLines = own }, LastOutputAt);
+        }
     }
 
     /// <summary>
@@ -1224,6 +1267,9 @@ internal sealed class PtyOutputPump
         {
             _ring.RestoreFromHandover(ring);
             if (!_ring.EndsLine) _passingLines.ContinuesLine();
+            // Nobody waits here for them to be on file: who said them was answered by the server before this one.
+            foreach (var line in ring.OwnLines ?? [])
+                _ownLines.Add((Convert.FromBase64String(line), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)));
         }
         RestoreLastOutputAt(lastOutputAt);
     }
@@ -1286,7 +1332,7 @@ internal sealed class PtyOutputPump
             if (_redactor.HasHeld || _passingLines.HasHeld) return null;
             if (_streamEnd > 0 && _streamEnd != _markedThrough && Stored is { } stored)
             {
-                stored([], _streamEnd);
+                stored([], _streamEnd, null);
                 _markedThrough = _streamEnd;
             }
             return (_ring.CountsForNote(), LastOutputAt, _streamEnd);

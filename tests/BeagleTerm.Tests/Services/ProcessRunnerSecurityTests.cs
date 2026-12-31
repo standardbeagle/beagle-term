@@ -5,10 +5,9 @@ using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Services;
 
-// TimingSensitive (serial, after everything else): the deadline tests bound a whole run at 10s,
-// which a starved thread pool could overrun, and the patch-stdin test points PATH at a fake git.
-// What needs neither is in the nested Parallel class, which runs in parallel: the serial tail
-// is the part of the gate no core count shortens.
+// TimingSensitive (serial, after everything else): the patch-stdin test points PATH at a fake git.
+// What changes nothing process-wide is in the nested Parallel class, which runs in parallel: the
+// serial tail is the part of the gate no core count shortens.
 [Collection("TimingSensitive")]
 public sealed class ProcessRunnerSecurityTests
 {
@@ -21,47 +20,6 @@ public sealed class ProcessRunnerSecurityTests
     // Longer than the test waits: at 30s the orphan ended first, its pipe closed, and a run that did
     // wait for EOF returned in time to pass. The test ends it in its finally.
     private static readonly int OrphanSeconds = (int)(TestTimeouts.Hang * 2).TotalSeconds;
-
-    [Fact]
-    public async Task RunCappedAsync_DeadlineBoundsReaderWhenOrphanHoldsStdout()
-    {
-        var pidFile = DeliberateOrphan.NewPidFile();
-        try
-        {
-            var (command, arguments) = OrphanHoldingStdout(pidFile);
-            var run = ProcessRunner.RunCappedAsync(command, arguments, CancellationToken.None,
-                new ProcessRunner.Options { Timeout = Deadline });
-
-            var completed = await Task.WhenAny(run, Task.Delay(TestTimeouts.Hang));
-
-            Assert.True(completed == run,
-                "RunCappedAsync never returned: the readers awaited EOF on a pipe an orphan still holds");
-            var outcome = await run;
-            Assert.False(outcome.TimedOut, "the program was killed at the deadline, so no orphan was left to prove anything");
-            Assert.NotNull(outcome.Stdout);
-        }
-        finally { DeliberateOrphan.End(pidFile, OrphanProgram); }
-    }
-
-    [Fact]
-    public async Task RunAsync_DeadlineBoundsReaderWhenOrphanHoldsStdout()
-    {
-        var pidFile = DeliberateOrphan.NewPidFile();
-        try
-        {
-            var (command, arguments) = OrphanHoldingStdout(pidFile);
-            var run = ProcessRunner.RunAsync(command, arguments, CancellationToken.None,
-                timeout: Deadline);
-
-            var completed = await Task.WhenAny(run, Task.Delay(TestTimeouts.Hang));
-
-            Assert.True(completed == run,
-                "RunAsync never returned: the legacy readers awaited EOF on a pipe an orphan still holds");
-            var (stdout, _, _) = await run;
-            Assert.NotNull(stdout);
-        }
-        finally { DeliberateOrphan.End(pidFile, OrphanProgram); }
-    }
 
     private static string OrphanProgram => OperatingSystem.IsWindows() ? "pwsh" : "sleep";
 
@@ -80,7 +38,8 @@ public sealed class ProcessRunnerSecurityTests
         using var rootTemp = TestTempDir.Create("patch-stdin-canc");
         var root = rootTemp.Path;
         var fakeGit = Path.Combine(root, "git");
-        var stdinConsumed = Path.Combine(root, "stdin-consumed.txt");
+        var childPid = Path.Combine(root, "child.pid");
+        var go = Path.Combine(root, "go.txt");
         var delayedMarker = Path.Combine(root, "escaped.txt");
         var originalPath = Environment.GetEnvironmentVariable("PATH");
         using var cts = new CancellationTokenSource();
@@ -89,11 +48,15 @@ public sealed class ProcessRunnerSecurityTests
 
         try
         {
+            // The child writes once it is told to, which is after the cancellation, and then ends: one that survived has
+            // written before it is gone.
             File.WriteAllText(fakeGit, $"""
                 #!/bin/sh
                 cat >/dev/null
-                (: > {Quote(stdinConsumed)}; sleep 1.5; printf escaped > {Quote(delayedMarker)}) &
+                (while [ ! -e {Quote(go)} ]; do sleep 0.05; done; printf escaped > {Quote(delayedMarker)}) &
                 child_pid=$!
+                echo "$child_pid" > {Quote(childPid + ".new")}
+                mv {Quote(childPid + ".new")} {Quote(childPid)}
                 wait "$child_pid"
                 """);
             if (!OperatingSystem.IsWindows())
@@ -105,17 +68,22 @@ public sealed class ProcessRunnerSecurityTests
             run = new GitService().StageHunk(root,
                 "diff --git a/file.txt b/file.txt\n" + new string('x', 256 * 1024), cts.Token);
 
-            await WaitForFileAsync(stdinConsumed, TestTimeouts.Hang);
+            await WaitForFileAsync(childPid, TestTimeouts.Hang);
             cts.Cancel();
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
-            await Task.Delay(TimeSpan.FromSeconds(2));
+            File.WriteAllText(go, "");
+            var child = int.Parse(File.ReadAllText(childPid), System.Globalization.CultureInfo.InvariantCulture);
+            // On Linux a child nobody has reaped yet has ended too.
+            Assert.True(SpinWait.SpinUntil(() => !(OperatingSystem.IsLinux() ? PtyHosting.PtyHostTests.Runs(child) : PtyHosting.PtyHostTests.IsAlive(child)),
+                TestTimeouts.Hang), "the child never ended");
             Assert.False(File.Exists(delayedMarker),
                 "The cancelled stdin consumer's child survived and performed its delayed write");
         }
         finally
         {
             cts.Cancel();
+            File.WriteAllText(go, ""); // a child that survived ends too
             try
             {
                 if (run is not null)
@@ -139,14 +107,55 @@ public sealed class ProcessRunnerSecurityTests
     }
 
     /// <summary>
-    /// Process-tree cancellation that needs no serial run: it changes nothing process-wide, and
-    /// load can only make its delayed write later, never earlier. Nested so the security filter
+    /// What needs no serial run: it changes nothing process-wide, and waits for outcomes, so load only
+    /// makes it later. Nested so the security filter
     /// (<c>FullyQualifiedName~ProcessRunnerSecurityTests</c>, scripts/verify-current-source-security.ps1)
     /// still selects it; a nested class is its own xUnit collection and does not inherit the
     /// TimingSensitive one.
     /// </summary>
     public sealed class Parallel
     {
+        [Fact]
+        public async Task RunCappedAsync_DeadlineBoundsReaderWhenOrphanHoldsStdout()
+        {
+            var pidFile = DeliberateOrphan.NewPidFile();
+            try
+            {
+                var (command, arguments) = OrphanHoldingStdout(pidFile);
+                var run = ProcessRunner.RunCappedAsync(command, arguments, CancellationToken.None,
+                    new ProcessRunner.Options { Timeout = Deadline });
+
+                var completed = await Task.WhenAny(run, Task.Delay(TestTimeouts.Hang));
+
+                Assert.True(completed == run,
+                    "RunCappedAsync never returned: the readers awaited EOF on a pipe an orphan still holds");
+                var outcome = await run;
+                Assert.False(outcome.TimedOut, "the program was killed at the deadline, so no orphan was left to prove anything");
+                Assert.NotNull(outcome.Stdout);
+            }
+            finally { DeliberateOrphan.End(pidFile, OrphanProgram); }
+        }
+
+        [Fact]
+        public async Task RunAsync_DeadlineBoundsReaderWhenOrphanHoldsStdout()
+        {
+            var pidFile = DeliberateOrphan.NewPidFile();
+            try
+            {
+                var (command, arguments) = OrphanHoldingStdout(pidFile);
+                var run = ProcessRunner.RunAsync(command, arguments, CancellationToken.None,
+                    timeout: Deadline);
+
+                var completed = await Task.WhenAny(run, Task.Delay(TestTimeouts.Hang));
+
+                Assert.True(completed == run,
+                    "RunAsync never returned: the legacy readers awaited EOF on a pipe an orphan still holds");
+                var (stdout, _, _) = await run;
+                Assert.NotNull(stdout);
+            }
+            finally { DeliberateOrphan.End(pidFile, OrphanProgram); }
+        }
+
         [Fact]
         public async Task TokenizedRunner_CallerCancellationKillsProcessTreeBeforeDelayedSideEffect()
         {

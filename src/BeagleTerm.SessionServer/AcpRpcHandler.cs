@@ -115,7 +115,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
     public AcpRpcHandler(ConcurrentDictionary<string, ServerClient> clients, TranscriptStore? transcripts = null)
     {
         _clients = clients;
-        _journal = new AgentSessionJournal("acp", transcripts);
+        _journal = new AgentSessionJournal(ChatRecord.AcpKind, transcripts);
         _surface = new AgentSurface("acp", _journal, clients);
         // Recovery is a courtesy; starting is not. A store that cannot be read must cost the
         // recovered chats, never the daemon (and every live PTY it would otherwise host).
@@ -126,6 +126,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         {
             // D7: the terminal environment without `auto` secrets and, when the chat has one, its identity.
             LaunchEnvironment = request => AcpAgentEnvironment.Build(request, parent: ParentEnvironmentForTest),
+            OutputRoom = transcripts is null ? null : transcripts.RoomAsync,
         };
         // Before every handler below subscribes: the final fold then goes out ahead of acp.idle.
         _turns = new AcpTurnTracker(_acp);
@@ -136,7 +137,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             else _surface.SendUnjournaled(sid, "acp.turnFold", payload);
         };
         _tracker.Track(() => _turns.Changed += onTurnFold, () => _turns.Changed -= onTurnFold);
-        _queue = new ChatQueueService(new AcpChatQueueAgent(_acp),
+        _queue = new ChatQueueService(new AcpChatQueueAgent(_acp, id => _journal.TryGet(id, out var chat) ? chat.Saved : Task.CompletedTask),
             transcripts is null ? null : new ChatQueueStore(transcripts), PublishQueue, log: msg => ServerLog.Log(msg));
         // As with the transcripts: a queue file that cannot be read costs that queue, never the daemon.
         try { _queue.LoadRecovered(); }
@@ -178,12 +179,12 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         Action<string, string> onPermissionSettled = (sid, requestId) =>
         {
             _turns.NoteUserAnswered(sid);
-            _surface.Announce(sid, "acp.permissionResolved", new { sessionId = sid, requestId, cancelled = true });
+            _surface.SendGated(sid, "acp.permissionResolved", new { sessionId = sid, requestId, cancelled = true });
         };
         // The agent is gone, but the SESSION is not forgotten here: a client that was
         // disconnected at this moment must still learn of the exit when it reattaches, so the
         // entry lingers until the exited TTL or an explicit close; its transcript until the close.
-        Action<string> onExited = OnAgentExited;
+        Action<string, int?> onExited = OnAgentExited;
         // The agent's own settings (model/mode/effort). Forwarded like any other event so a
         // remote session gets the same model picker a local one does — but never BEFORE
         // acp.created, which is what silently cost remote sessions their picker. See
@@ -229,6 +230,9 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         _tracker.Track(() => _acp.ToolExecutionCompleted += onToolComplete, () => _acp.ToolExecutionCompleted -= onToolComplete);
         _tracker.Track(() => _acp.PermissionRequested += onPermission, () => _acp.PermissionRequested -= onPermission);
         _tracker.Track(() => _acp.PermissionAutoAnswered += onAutoApproved, () => _acp.PermissionAutoAnswered -= onAutoApproved);
+        // What the agent said and nobody could take: the chat shows where.
+        Action<string> onOutputLost = sid => _surface.SendGated(sid, "acp.gap", new { sessionId = sid, lost = 1 });
+        _tracker.Track(() => _acp.OutputLost += onOutputLost, () => _acp.OutputLost -= onOutputLost);
         _tracker.Track(() => _acp.PermissionSettled += onPermissionSettled, () => _acp.PermissionSettled -= onPermissionSettled);
         _tracker.Track(() => _acp.SessionExited += onExited, () => _acp.SessionExited -= onExited);
         // D9: the agent is signed out. Gated (it is raised inside the handshake, before acp.created) and
@@ -251,7 +255,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             _queue.Post(q => q.OnTurnEndedAsync(sid, state.CompletedOrdinal, outcome));
         };
         Action<string, string> queueOnPermission = (sid, _) => _queue.Post(q => q.OnPermissionRequestedAsync(sid));
-        Action<string> queueOnExited = sid => _queue.Post(q => q.OnAgentExitedAsync(sid));
+        Action<string, int?> queueOnExited = (sid, _) => _queue.Post(q => q.OnAgentExitedAsync(sid));
         _tracker.Track(() => _acp.SessionIdle += queueOnIdle, () => _acp.SessionIdle -= queueOnIdle);
         _tracker.Track(() => _acp.PermissionRequested += queueOnPermission, () => _acp.PermissionRequested -= queueOnPermission);
         _tracker.Track(() => _acp.SessionExited += queueOnExited, () => _acp.SessionExited -= queueOnExited);
@@ -946,7 +950,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
     /// early notifications past the frontend's bind. The exit's drain clears it.
     /// </para>
     /// </summary>
-    private void OnAgentExited(string sessionId)
+    private void OnAgentExited(string sessionId, int? exitCode)
     {
         // Its tools act for nobody once the agent is gone.
         EndChatCaller(sessionId);
@@ -959,14 +963,26 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         // handshake has no created notification, so force its drain and retain the correlation id.
         var correlationId = _surface.CreatingCorrelationOf(sessionId);
         _journal.MarkExited(sessionId);
-        _surface.SendGated(sessionId, "acp.exited", new { sessionId, correlationId });
+        var chat = entry.Summarize();
+        _surface.SendGated(sessionId, "acp.exited", new
+        {
+            sessionId,
+            correlationId,
+            // Why it ended, as far as the process says.
+            exitCode,
+            // What a window that has the chat open starts over, as acp.attached says it to one that opens it later.
+            command = chat.Command,
+            cwd = chat.Cwd,
+            // Taken down with this server: its resume record is kept, so the next server offers Resume.
+            serverStopping = _journal.Store is { DaemonStopping: true } ? true : (bool?)null,
+        });
     }
 
     /// <summary>The surface (send chain, created-gate, attach), for tests.</summary>
     internal AgentSurface SurfaceForTest => _surface;
 
     /// <summary>Test seam: drives the same path the agent's own exit event does.</summary>
-    internal void SimulateAgentExitedForTest(string sessionId) => OnAgentExited(sessionId);
+    internal void SimulateAgentExitedForTest(string sessionId, int? exitCode = null) => OnAgentExited(sessionId, exitCode);
 
     /// <summary>Test seam: whether the created-gate still holds state for this session.</summary>
     internal bool IsAnnouncedForTest(string sessionId) => _surface.IsAnnouncedForTest(sessionId);
@@ -1011,9 +1027,17 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
                     _ = _acp.StartTurn(sessionId, content);
             }
             finally { _sendingPromptId.Value = null; }
+            // On file before anybody says it was sent. The agent has it, whatever the disk says.
+            var unsaved = false;
+            if (started && _journal.TryGet(sessionId, out var chat) && !await ChatRecord.IsSavedAsync(sessionId, chat.Saved))
+            {
+                unsaved = true;
+                // The windows that show it are told now. The record says it itself, once it can be written again.
+                _surface.Announce(sessionId, "acp.gap", new { sessionId, lost = 1, prompt = true });
+            }
             // Had it already: no turn of its own will end, so the sender is told whether one is running.
             await client.ReplyAsync(request, started
-                ? new { ok = true }
+                ? unsaved ? new { ok = true, unsaved } : new { ok = true }
                 : (object)new { ok = true, already = true, busy = _acp.IsTurnInFlight(sessionId) || _acp.HasRunningTerminals(sessionId) }, ct);
         }
         catch (KeyNotFoundException)
@@ -1135,9 +1159,11 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         // Answered here: every other window showing the question puts it away (the desktop's card when the phone
         // answered, and the other way round).
         if (answered)
-            _surface.Announce(sessionId, "acp.permissionResolved", new
+            _surface.SendGated(sessionId, "acp.permissionResolved", new
             {
                 sessionId, requestId, optionId, cancelled, answered = answer is not null,
+                // In the record behind the question: the agent does not repeat what it was told.
+                answer = answer is null ? null : new { action = answer.Action, content = Secrets.SecretRedactor.Redact(answer.Content) },
             });
         if (request.IsNotification) return;
 
@@ -1303,6 +1329,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             {
                 sessionId,
                 correlationId = v.CorrelationId,
+                // Where what is older than the replay ends (chat.history). Absent when all of it is replayed.
+                before = v.Before,
                 // Read after the replay: an agent that exited while its backlog drained was
                 // reported here as running, and the replayed exit is history the chat ignores.
                 exited = v.Summary.Exited,

@@ -31,6 +31,8 @@ export interface ClaudePermissionRequest {
   tool: string;
   path?: string;
   description?: string;
+  /** Of a command: what Claude says it is for. Claude's own words, shown beside the command and never instead of it. */
+  purpose?: string;
   /** The CLI's control request id; the answer must name it. */
   requestId: string;
   /** The tool input as the CLI proposed it; an allow hands it back unchanged as `updatedInput`. */
@@ -42,12 +44,21 @@ export interface ClaudePermissionRequest {
    * UI offers as "don't ask again"), scoped to this session. Absent when the CLI suggested none.
    */
   sessionGrants?: ClaudePermissionUpdate[];
+  /** The CLI offers to stop asking about edits for the rest of the session ({@link ACCEPT_EDITS}). */
+  offersAcceptEdits?: boolean;
 }
+
+/** The user's answer to a permission request. `grants`: what it allows beyond this one use. `reason`: told to Claude. */
+export type ClaudePermissionAnswer = { allow: true; grants?: ClaudePermissionUpdate[] } | { allow: false; reason?: string };
+
+/** The tool Claude hands a finished plan over with. Its plan is always the user's to judge. */
+export const EXIT_PLAN_MODE = 'ExitPlanMode';
 
 /** A permission rule change the CLI applies with an allow (`updatedPermissions`). */
 export interface ClaudePermissionUpdate {
-  type: 'addRules' | 'addDirectories';
+  type: 'addRules' | 'addDirectories' | 'setMode';
   destination: 'session';
+  mode?: 'acceptEdits' | 'default';
   behavior?: 'allow';
   rules?: { toolName: string; ruleContent?: string }[];
   directories?: string[];
@@ -86,6 +97,52 @@ export function describeGrants(grants: ClaudePermissionUpdate[]): string {
     for (const d of g.directories ?? []) parts.push(`files in ${d}`);
   }
   return parts.join(', ');
+}
+
+/** Claude changes files without asking from here on, and asks about everything else as before. */
+export const ACCEPT_EDITS: ClaudePermissionUpdate[] = [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }];
+/** Claude asks before each change of a file. */
+export const ASK_EACH_EDIT: ClaudePermissionUpdate[] = [{ type: 'setMode', mode: 'default', destination: 'session' }];
+/**
+ * What {@link ACCEPT_EDITS} allows. Seen with 2.1.358: in that mode mkdir, touch, cp, rm, rmdir, sed and `>` run in the
+ * working folder without a question too, so "edits" alone would say less than is granted.
+ */
+export const ACCEPT_EDITS_SCOPE = 'Claude creates, changes and deletes files in its working folder and any folder added to it without asking, also with commands such as rm and sed, until this session ends or you change the mode';
+
+/** What the card of a plan, a command or a change draws in its own way. */
+const DRAWN = {
+  plan: ['plan', 'planFilePath'],
+  command: ['command'],
+  change: ['file_path', 'notebook_path', 'old_string', 'new_string', 'replace_all', 'edits', 'content', 'cell_id', 'cell_type', 'edit_mode', 'new_source']
+};
+
+/** The rest of what Claude calls the tool with: an approval covers it too, so it is shown. `risky`: it lifts a protection. */
+export function restOfInput(request: ClaudePermissionRequest, drawnAs?: keyof typeof DRAWN): { name: string; value: string; risky: boolean }[] {
+  const drawn = new Set<string>(drawnAs ? DRAWN[drawnAs] : []);
+  return Object.entries(request.input)
+    .filter(([name, value]) => !drawn.has(name) && value !== undefined && value !== request.path && value !== request.purpose)
+    .map(([name, value]) => ({
+      name, value: typeof value === 'string' ? value : JSON.stringify(value, null, 1),
+      risky: name === 'dangerouslyDisableSandbox' && value !== false
+    }));
+}
+
+/** What allowing the request's {@link ClaudePermissionRequest.sessionGrants} covers, in words that are never narrower than the rule. */
+export function grantScope(request: Pick<ClaudePermissionRequest, 'sessionGrants' | 'input'>): string {
+  const parts = (request.sessionGrants ?? []).flatMap((g) => [
+    ...(g.rules ?? []).map((r) => ruleScope(r, request.input.command)),
+    ...(g.directories ?? []).map((d) => `${d} as a folder Claude works in`)
+  ]);
+  return parts.length ? `${parts.join(', and ')}, until this session ends` : '';
+}
+
+function ruleScope({ toolName, ruleContent }: { toolName: string; ruleContent?: string }, command: unknown): string {
+  if (!ruleContent) return `every use of ${toolName}`;
+  const beginning = typeof command === 'string' ? /^([^*]+)(?: |:)\*$/.exec(ruleContent)?.[1] : undefined;
+  if (beginning) return `every command that begins with “${beginning}”`;
+  if (ruleContent === command && !ruleContent.includes('*')) return `“${ruleContent}”`;
+  // Any other rule is the CLI's to read: as it is written.
+  return `what Claude's rule ${toolName}(${ruleContent}) matches`;
 }
 
 /** One question of an `AskUserQuestion` call. */
@@ -185,10 +242,16 @@ export function parsePermissionRequest(msg: Record<string, unknown>): ClaudePerm
   const description = typeof input.command === 'string'
     ? input.command
     : typeof control.request.description === 'string' ? control.request.description : undefined;
+  const purpose = typeof input.command === 'string' ? str(input.description) ?? str(control.request.description) : undefined;
+  const suggestions = control.request.permission_suggestions;
+  const offersAcceptEdits = EDIT_TOOLS.has(tool) && Array.isArray(suggestions)
+    && suggestions.some((s) => isRecord(s) && s.type === 'setMode' && s.mode === 'acceptEdits');
   return {
     tool,
     path,
     description,
+    ...(purpose ? { purpose } : {}),
+    ...(offersAcceptEdits ? { offersAcceptEdits } : {}),
     requestId: control.requestId,
     input,
     toolUseId: typeof control.request.tool_use_id === 'string' ? control.request.tool_use_id : undefined,
@@ -363,6 +426,8 @@ export interface ClaudeUserMessage {
   at?: number;
   /** The CLI's notice that the user stopped the turn; its `result` follows. */
   interrupted?: true;
+  /** That notice stands in an earlier conversation, where no `result` follows. */
+  seeded?: true;
   /**
    * The user's own prompt, on a line of the daemon's (`beagleterm_seed`): each one it gave the CLI, and those of a
    * terminal's conversation that opened as a chat. The CLI's own `user` lines never carry it: they echo tool results only.
@@ -406,6 +471,12 @@ export interface ClaudeRateLimitMessage {
   utilization?: number;
 }
 
+/** The host's note in the stream that a permission or a question was answered, in whichever window. */
+export interface ClaudeAnswerMessage {
+  type: 'answer';
+  requestId: string;
+}
+
 /** Anything malformed or of an unrecognized `type` — handled, never thrown. */
 export interface ClaudeUnknownMessage {
   type: 'unknown';
@@ -430,6 +501,7 @@ export type ClaudeStreamMessage =
   | ClaudeUserMessage
   | ClaudeResultMessage
   | ClaudeRateLimitMessage
+  | ClaudeAnswerMessage
   | ClaudeUnknownMessage;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -658,14 +730,14 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
       }));
       const at = toEpochMs(raw.timestamp);
       const when = at !== undefined ? { at } : {};
-      if (raw.beagleterm_seed === true && toolResults.length === 0) {
+      const interrupted = content.some((c) => isRecord(c) && c.type === 'text' && str(c.text)?.startsWith('[Request interrupted by user'));
+      if (raw.beagleterm_seed === true && toolResults.length === 0 && !interrupted) {
         const text = typeof body?.content === 'string' ? body.content
           : content.filter((c): c is Record<string, unknown> => isRecord(c) && c.type === 'text' && typeof c.text === 'string')
             .map((c) => c.text as string).join('\n');
         if (text.trim()) return { type: 'user', toolResults, seededText: text, ...when };
       }
-      const interrupted = content.some((c) => isRecord(c) && c.type === 'text' && str(c.text)?.startsWith('[Request interrupted by user'));
-      return { type: 'user', toolResults, ...(interrupted ? { interrupted: true } : {}), ...when };
+      return { type: 'user', toolResults, ...(interrupted ? { interrupted: true, ...(raw.beagleterm_seed === true ? { seeded: true } : {}) } : {}), ...when };
     }
     case 'result': {
       const failure = parseTurnFailure(raw);
@@ -678,6 +750,8 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
         ...(maxContextWindow(raw.modelUsage) !== undefined ? { contextWindow: maxContextWindow(raw.modelUsage) } : {}),
       };
     }
+    case 'beagleterm_answer':
+      return str(raw.request_id) ? { type: 'answer', requestId: raw.request_id as string } : { type: 'unknown', raw };
     case 'rate_limit_event':
       return parseRateLimit(raw);
     default:
@@ -686,16 +760,18 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
 }
 
 /** Tools that are auto-approved in acceptEdits mode. */
-const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit']);
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
 /**
  * Determines whether a permission request should be auto-approved
  * based on the current mode.
  *
  * - `dangerously-skip`: auto-approve everything
- * - `acceptEdits`: auto-approve Edit/Write/MultiEdit, prompt for others
+ * - `acceptEdits`: auto-approve the tools that change files, prompt for others
  * - `plan`: deny everything (Claude operates in read-only mode)
  * - `default`: always prompt the user
+ *
+ * A finished plan is judged by the user in every mode but `plan`, whose answer is no.
  */
 export function shouldAutoApprove(
   request: ClaudePermissionRequest,
@@ -703,7 +779,7 @@ export function shouldAutoApprove(
 ): boolean | null {
   switch (mode) {
     case 'dangerously-skip':
-      return true;
+      return request.tool === EXIT_PLAN_MODE ? null : true;
     case 'plan':
       return false;
     case 'acceptEdits':
@@ -742,19 +818,31 @@ function controlSuccess(requestId: string, response: Record<string, unknown>): s
   return JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } });
 }
 
+const DENIED = 'The user denied this tool use';
+const DISMISSED = 'The user dismissed the question without answering.';
+
 /**
  * The answer to a tool permission prompt. An allow hands the CLI's proposed input back unchanged
  * (`updatedInput` is required); a deny carries the reason the model is shown.
  */
-export function buildPermissionResponse(
-  request: Pick<ClaudePermissionRequest, 'requestId' | 'input' | 'sessionGrants'>,
-  allowed: boolean,
-  always = false,
-): string {
-  const grants = allowed && always ? request.sessionGrants : undefined;
-  return controlSuccess(request.requestId, allowed
-    ? { behavior: 'allow', updatedInput: request.input, ...(grants ? { updatedPermissions: grants } : {}) }
-    : { behavior: 'deny', message: 'The user denied this tool use.' });
+export function buildPermissionResponse(request: Pick<ClaudePermissionRequest, 'requestId' | 'input'>, answer: ClaudePermissionAnswer): string {
+  if (!answer.allow) {
+    const reason = answer.reason?.trim();
+    return controlSuccess(request.requestId, { behavior: 'deny', message: reason ? `${DENIED}, and says: ${reason}` : `${DENIED}.` });
+  }
+  return controlSuccess(request.requestId, {
+    behavior: 'allow', updatedInput: request.input, ...(answer.grants?.length ? { updatedPermissions: answer.grants } : {})
+  });
+}
+
+/**
+ * Whether a failed call's result is the user's own no, as this chat words it ({@link buildPermissionResponse}), with the
+ * reason that was given. The CLI hands the words back as the call's result, so a replay and another window know it too.
+ */
+export function denialOf(result: string): { reason: string } | null {
+  if (result === `${DENIED}.` || result === DISMISSED) return { reason: '' };
+  const says = `${DENIED}, and says: `;
+  return result.startsWith(says) ? { reason: result.slice(says.length) } : null;
 }
 
 /**
@@ -767,7 +855,7 @@ export function buildQuestionResponse(
   answers: Record<string, string> | null,
 ): string {
   if (!answers) {
-    return controlSuccess(question.requestId, { behavior: 'deny', message: 'The user dismissed the question without answering.' });
+    return controlSuccess(question.requestId, { behavior: 'deny', message: DISMISSED });
   }
   return controlSuccess(question.requestId, {
     behavior: 'allow',
@@ -885,10 +973,11 @@ export function currentModelChoice(models: readonly ClaudeModelChoice[], running
 /**
  * The local auto-answer mode a CLI permission mode implies. The CLI applies its own mode before it
  * asks anything, so only what it still asks reaches this chat; `plan` maps to `default` here rather
- * than to the args' deny-all, because plan mode asks to EXIT plan, and that must reach the user.
+ * than to the args' deny-all, because plan mode asks to EXIT plan, and that must reach the user. `acceptEdits` too: the edits
+ * it still asks about are outside the working folder or in protected files, which "accept edits" does not cover.
  */
 export function autoModeForCliMode(mode: string): ClaudePermissionMode {
-  return mode === 'bypassPermissions' ? 'dangerously-skip' : mode === 'acceptEdits' ? 'acceptEdits' : 'default';
+  return mode === 'bypassPermissions' ? 'dangerously-skip' : 'default';
 }
 
 export function buildControlRequest(requestId: string, request: Record<string, unknown>): string {

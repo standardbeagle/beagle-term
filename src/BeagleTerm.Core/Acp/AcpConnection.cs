@@ -48,6 +48,10 @@ internal sealed class AcpConnection : IDisposable
     /// a process token the agent prints is masked before a chat, a transcript or a log sees it.
     /// </summary>
     private Func<string, string>? _redact;
+    /// <summary>Awaited before each read: whoever keeps what the agent says can take more.</summary>
+    private Func<CancellationToken, ValueTask>? _room;
+    /// <summary>Told of a line that was too long to take.</summary>
+    private Action? _onLost;
 
     /// <summary>Handles an agent-initiated request. Returns the JSON-serializable result.</summary>
     public Func<string, JsonElement?, Task<object?>>? OnRequest { get; set; }
@@ -72,6 +76,16 @@ internal sealed class AcpConnection : IDisposable
     }
 
     internal bool HasExited => _process.HasExited;
+
+    /// <summary>The code the agent ended with; null while it runs, or when it cannot be read any more.</summary>
+    internal int? ExitCode
+    {
+        get
+        {
+            try { return _process.HasExited ? _process.ExitCode : null; }
+            catch (InvalidOperationException) { return null; }
+        }
+    }
 
     /// <summary>
     /// UTF-8 WITHOUT a byte-order mark. <see cref="Encoding.UTF8"/> carries one, and on Linux the
@@ -100,7 +114,8 @@ internal sealed class AcpConnection : IDisposable
     public static AcpConnection Launch(
         string command, string[] args, string? cwd, Action<string>? logger = null,
         Action<int>? onExited = null, IReadOnlyDictionary<string, string>? environment = null,
-        IReadOnlyDictionary<string, string>? baseEnvironment = null, Func<string, string>? redact = null)
+        IReadOnlyDictionary<string, string>? baseEnvironment = null, Func<string, string>? redact = null,
+        Func<CancellationToken, ValueTask>? room = null, Action? onLost = null)
     {
         // Resolve against the user's shell PATH, not just the daemon's. A CLI installed by a
         // script that appends to ~/.bashrc is invisible to this process otherwise — see
@@ -138,7 +153,7 @@ internal sealed class AcpConnection : IDisposable
         // process.StandardInput, which only becomes available once the process
         // has started (otherwise it throws "StandardIn has not been redirected").
         process.Start();
-        var conn = new AcpConnection(process, logger) { _redact = redact };
+        var conn = new AcpConnection(process, logger) { _redact = redact, _room = room, _onLost = onLost };
         if (onExited is not null)
             conn._subscriptions.Track(() => conn.Exited += onExited, () => conn.Exited -= onExited);
 
@@ -334,8 +349,10 @@ internal sealed class AcpConnection : IDisposable
         try
         {
             int read;
-            while ((read = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+            while (true)
             {
+                if (_room is { } room) await room(CancellationToken.None).ConfigureAwait(false);
+                if ((read = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) <= 0) break;
                 var start = 0;
                 for (var i = 0; i < read; i++)
                 {
@@ -370,6 +387,7 @@ internal sealed class AcpConnection : IDisposable
                     AcpLog($"agent emitted a line over {MaxLineChars} chars; it was dropped");
                     line.Append(buffer, start, Math.Min(tail, 4096));
                     FailReplyOf(line);
+                    _onLost?.Invoke();
                     line.Clear();
                     overflowed = true;
                     continue;

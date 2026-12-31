@@ -3,7 +3,8 @@ namespace BeagleTerm.Agents.Turns;
 /// <summary>
 /// The kinds a turn's tool call is typed as, shared by every adapter (design §4.6). ACP's own
 /// kinds map one to one; /claude's tool names are mapped onto them. <see cref="Question"/> is an
-/// agent asking the user something (<c>AskUserQuestion</c>) — never folded.
+/// agent asking the user something (<c>AskUserQuestion</c>), <see cref="Plan"/> one it hands over to be approved
+/// (<c>ExitPlanMode</c>) — neither is ever folded.
 /// </summary>
 public static class ChatToolKinds
 {
@@ -16,12 +17,13 @@ public static class ChatToolKinds
     public const string Think = "think";
     public const string Fetch = "fetch";
     public const string Question = "question";
+    public const string Plan = "plan";
     public const string Other = "other";
 
     /// <summary>A known kind as it is, anything else as <see cref="Other"/>.</summary>
     public static string Normalize(string? kind) => kind switch
     {
-        Read or Edit or Delete or Move or Search or Execute or Think or Fetch or Question => kind,
+        Read or Edit or Delete or Move or Search or Execute or Think or Fetch or Question or Plan => kind,
         _ => Other,
     };
 }
@@ -313,7 +315,7 @@ public sealed class ChatTurnFold
     private bool RowFolded(Row row)
         => !(row.Status == ChatToolStatuses.Failed
              || row.AwaitingUser
-             || row.Kind == ChatToolKinds.Question
+             || row.Kind is ChatToolKinds.Question or ChatToolKinds.Plan
              || (!Ended && ChatToolStatuses.IsOpen(row.Status)));
 
     /// <summary>
@@ -338,7 +340,7 @@ public sealed class ChatTurnFold
         if (_order.Count <= MaxRows) return null;
         static int Rank(Row r) => r.AwaitingUser || ChatToolStatuses.IsOpen(r.Status) ? 0
             : r.Terminals is { Count: > 0 } ? 1
-            : r.Status == ChatToolStatuses.Failed || r.Kind == ChatToolKinds.Question ? 2 : 3;
+            : r.Status == ChatToolStatuses.Failed || r.Kind is ChatToolKinds.Question or ChatToolKinds.Plan ? 2 : 3;
         return _order.OrderBy(Rank).ThenBy(r => Rank(r) < 3 ? -r.Order : r.Order).Take(MaxRows).ToHashSet();
     }
 
@@ -370,7 +372,7 @@ public sealed class ChatTurnFold
                     break;
                 case ChatToolKinds.Search: searches++; break;
                 case ChatToolKinds.Fetch: fetches++; break;
-                case ChatToolKinds.Question: break;
+                case ChatToolKinds.Question or ChatToolKinds.Plan: break;
                 default: other++; break;
             }
             if (listed is null || listed.Contains(row))
