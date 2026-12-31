@@ -13,6 +13,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {loadSpec} from './lib/spec.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -42,9 +43,9 @@ for (const group of groups.values()) await rehearseGroup(group);
 async function rehearseGroup(group) {
 // A demo may bring its own upstream (setup.upstream, e.g. one that adds an SSH host around
 // start-demo-stack.mjs); rehearse with it so the segments see what they will record against.
-const specFile = path.join(path.dirname(path.dirname(group[0])), 'demo.json');
-const upstreamRel = fs.existsSync(specFile) ? JSON.parse(fs.readFileSync(specFile, 'utf8')).setup?.upstream : null;
-const upstream = upstreamRel ? path.resolve(path.dirname(specFile), upstreamRel) : path.join(here, 'start-demo-stack.mjs');
+const demoDir = path.dirname(path.dirname(group[0]));
+const spec = fs.existsSync(path.join(demoDir, 'demo.json')) ? loadSpec(demoDir) : {};
+const upstream = spec.setup?.upstream || path.join(here, 'start-demo-stack.mjs');
 const stack = spawn('node', [upstream], {stdio: ['ignore', 'inherit', 'inherit']});
 const stop = () => new Promise((r) => { if (stack.exitCode !== null) return r(); stack.once('exit', r); stack.kill('SIGTERM'); });
 try {
@@ -59,8 +60,6 @@ try {
   for (const seg of group) {
     const name = path.basename(seg, '.mjs');
     // The take's size: the demo's viewport less its caption band, as the engine records it.
-    const specFile = path.join(path.dirname(path.dirname(seg)), 'demo.json');
-    const spec = fs.existsSync(specFile) ? JSON.parse(fs.readFileSync(specFile, 'utf8')) : {};
     const vp = spec.viewport || {width: 1440, height: 900};
     const viewport = {width: vp.width, height: vp.height - (spec.captionBand || 0)};
     const ctx = await browser.newContext({viewport, colorScheme: 'dark'});

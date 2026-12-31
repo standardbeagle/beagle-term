@@ -1,23 +1,6 @@
 {
   "name": "ps-assist",
-  "viewport": {
-    "width": 1440,
-    "height": 900
-  },
-  "fps": 25,
   "captionBand": 100,
-  "brand": {
-    "image": "../../assets/sb-logo-light.png",
-    "position": "band"
-  },
-  "cardBrand": {
-    "name": "BeagleTerm",
-    "sub": "standard beagle"
-  },
-  "setup": {
-    "upstream": "../../start-demo-stack.mjs",
-    "waitFor": "http://127.0.0.1:5373/"
-  },
   "poster": 8,
   "segments": [
     {
@@ -51,9 +34,6 @@
     }
   ],
   "narration": {
-    "voice": "en-US-AndrewNeural",
-    "rate": "+4%",
-    "optional": true,
     "segments": [
       {
         "id": "n1",

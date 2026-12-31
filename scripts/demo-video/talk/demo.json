@@ -1,12 +1,7 @@
 {
   "name": "agents-talk",
-  "viewport": {"width": 1440, "height": 900},
-  "fps": 25,
-  "captionBand": 90,
   "poster": 10,
-  "brand": {"image": "../assets/sb-logo-light.png", "position": "band"},
-  "cardBrand": {"name": "BeagleTerm", "sub": "standard beagle"},
-  "setup": {"upstream": "../start-demo-stack.mjs", "waitFor": "http://127.0.0.1:5373/", "upstreamReadyMs": 180000},
+  "setup": {"upstreamReadyMs": 180000},
   "segments": [
     {"id": "card-intro", "type": "card", "dur": 3.2, "kicker": "BeagleTerm · agents talk to you",
      "title": "Agents ask. You answer in place.",
@@ -17,7 +12,6 @@
      "title": "More than a terminal's scrollback", "sub": "bctl and the MCP tools give any agent a voice in the window"}
   ],
   "narration": {
-    "voice": "en-US-AndrewNeural", "rate": "+4%", "optional": true,
     "segments": [
       {"id": "n1", "text": "This agent is a script, but every call it makes to BeagleTerm is real bctl, the same tools any agent gets over MCP."},
       {"id": "n2", "text": "It needs a decision, so it asks in the window, its recommendation already picked. One click answers it."},
