@@ -2,6 +2,7 @@
 // by the PTY host, and the next server takes it over. A chat without an agent keeps its conversation, says so and takes no message.
 // One whose server ended offers to resume: one new agent on the same conversation. One whose agent ended by itself has nothing to
 // resume after two seconds, and offers to start over once the page is loaded again: one new agent, and an empty conversation.
+// Closed in any of these states, a chat stays away.
 //
 // The chat is the real panel in a browser over a real session server, once /claude and once /acp (the driver's adapters). In each state
 // the driver also holds the page to this: every message once, in order, and one running agent where the chat has one, none otherwise.
@@ -17,6 +18,7 @@ machine "Chat" {
     state "Ended" terminal=#true observe="it takes no message, and says that its agent is gone"
     state "CutOff" terminal=#true observe="the same, and it offers to resume"
     state "Over" terminal=#true observe="the same, and it offers to start over"
+    state "Closed" terminal=#true observe="it is on no desktop, and says nothing about it"
     field "agents" type="int" initial=1 bound=1 observe="how many agents run"
     instance "chat"
 
@@ -52,6 +54,15 @@ machine "Chat" {
         move from="Ended" to="Over"
         move from="CutOff" to="CutOff"
         move from="Over" to="Over"
+        move from="Closed" to="Closed"
+    }
+    action "close" environment=#true description="the user closes the chat: its agent ends, and it does not come back" {
+        move from="Rests" to="Closed"
+        move from="Works" to="Closed"
+        move from="Ended" to="Closed"
+        move from="CutOff" to="Closed"
+        move from="Over" to="Closed"
+        set "agents" 0
     }
     action "resume" environment=#true description="the Resume button" {
         move from="CutOff" to="Rests"
@@ -63,8 +74,8 @@ machine "Chat" {
     }
 }
 
-invariant "an-agent-where-it-says-so" "chat is Ended or chat is CutOff or chat is Over or chat.agents == 1"
-invariant "none-where-it-is-gone" "not (chat is Ended or chat is CutOff or chat is Over) or chat.agents == 0"
+invariant "an-agent-where-it-says-so" "chat is Ended or chat is CutOff or chat is Over or chat is Closed or chat.agents == 1"
+invariant "none-where-it-is-gone" "not (chat is Ended or chat is CutOff or chat is Over or chat is Closed) or chat.agents == 0"
 
 variant "resumed-by-nobody" expect="an-agent-where-it-says-so" description="Resume gives the chat back without an agent" {
     remove "Chat.resume" "add" "agents"
@@ -74,4 +85,7 @@ variant "started-over-by-nobody" expect="an-agent-where-it-says-so" description=
 }
 variant "left-running" expect="none-where-it-is-gone" description="a chat is given up while its agent runs on" {
     remove "Chat.agent-ends" "set" "agents"
+}
+variant "closed-and-running" expect="none-where-it-is-gone" description="a chat is closed while its agent runs on" {
+    remove "Chat.close" "set" "agents"
 }

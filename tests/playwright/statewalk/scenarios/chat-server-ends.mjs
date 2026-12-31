@@ -34,9 +34,10 @@ export async function start({ chat, agents }) {
   await answer();
   await waitUntil('the first answer to show', () => chat.shows(), (s) => !!s && !s.working && s.entries.some((e) => e.text.startsWith('The answer to m1')));
 
+  let closed = false;
   let endedAt = -Infinity;
   /** An agent that ended by itself can be resumed for two seconds more (ExitGrace), and nothing outside shows when that is over. */
-  const nothingToResume = () => waitUntil('its resume record to be gone', () => performance.now() - endedAt, (ms) => ms > 3_000);
+  const nothingToResume = () => waitUntil('its resume record to be gone', () => performance.now() - endedAt, (ms) => ms > 4_500);
 
   const reload = async () => {
     await nothingToResume();
@@ -70,6 +71,10 @@ export async function start({ chat, agents }) {
       // Which of the two the product promises is the chat's: the other is unsupported, and its scenarios are not checked.
       ...(chat.kind === 'claude' ? { 'server-crashes': serverCrashes } : { 'server-ends': serverEnds }),
       'reload': reload,
+      'close': async () => {
+        await chat.end();
+        closed = true;
+      },
       'resume': async () => {
         await chat.resume();
         agent = await agents.only();
@@ -84,6 +89,10 @@ export async function start({ chat, agents }) {
     },
     async observe() {
       const shown = await chat.shows();
+      if (closed && !shown && await chat.rows.count() === 0) {
+        const left = agents.running().length;
+        return { state: left === 0 ? 'Closed' : 'ClosedButItsAgentRuns', fields: { agents: left } };
+      }
       if (!shown) return { state: `NoPanel(${await chat.rows.evaluateAll((all) => all.map((row) => row.getAttribute('data-status')))})` };
       const fields = { agents: agents.running().length };
       // The stand-in of /claude says which conversation it goes on with.
