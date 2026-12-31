@@ -309,9 +309,10 @@ internal sealed partial class SecretRpcHandler
         }
     }
 
-    /// <summary>The window the user approved in takes the values — once, and only that window.</summary>
+    /// <summary>The window the user approved in takes the values — once, and only that window, never a terminal.</summary>
     private async Task HandleTakeStore(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
+        if (await RefusedTerminalAsync(client, request, ct)) return;
         var id = request.GetStringParam("storeId");
         if (id is null || !client.IsLocalWindow || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id
             || !pending.TryClaim(client.Id))
