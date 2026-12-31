@@ -71,11 +71,21 @@ export async function glide(page, x, y, {steps = 22} = {}) {
 export async function clickOn(page, locator, {position, pause = 220} = {}) {
   const loc = typeof locator === 'string' ? page.locator(locator) : locator;
   await loc.waitFor({state: 'visible', timeout: 15_000});
-  const box = await loc.boundingBox();
-  const x = box.x + (position ? position.x : box.width / 2);
-  const y = box.y + (position ? position.y : box.height / 2);
-  await glide(page, x, y);
+  const target = async () => {
+    const box = await loc.boundingBox();
+    return {x: box.x + (position ? position.x : box.width / 2), y: box.y + (position ? position.y : box.height / 2)};
+  };
+  let at = await target();
+  await glide(page, at.x, at.y);
   await sleep(page, pause);
+  // The page may have scrolled under the pointer on its way: follow, instead of clicking where it was.
+  for (let i = 0; i < 3; i++) {
+    const now = await target();
+    if (Math.hypot(now.x - at.x, now.y - at.y) < 3) break;
+    at = now;
+    await glide(page, at.x, at.y);
+    await sleep(page, pause);
+  }
   await page.mouse.down();
   await sleep(page, 90);
   await page.mouse.up();
@@ -441,6 +451,19 @@ export async function moveIn(page, {x, y}, {scale = 1.7, ms = 2400, ease = 'cubi
     await sleep(page, back + 60);
     await page.evaluate(() => { for (const k of ['transform', 'transition', 'transformOrigin']) document.body.style[k] = ''; });
   };
+}
+
+/** Open a block that folded when a newer command started, with the arrow in its header, and wait until `shown` inside it is visible. */
+export async function unfoldBlock(page, block, shown) {
+  const arrow = block.locator('.collapse-toggle').first();
+  if (await arrow.getAttribute('aria-expanded') === 'false') await clickOn(page, arrow);
+  await shown.waitFor({state: 'visible', timeout: 5_000});
+}
+
+/** Open a film on something: the camera moves in on it from the first frame, by default on the command bar. `top` keeps its upper left corner in place, for a terminal. */
+export async function openOn(page, locator = page.locator(sel.textarea).first(), {scale = 1.6, ms = 2700, top = false} = {}) {
+  const box = await locator.boundingBox();
+  return moveIn(page, {x: box.x, y: box.y + (top ? 0 : box.height)}, {scale, ms, ease: 'cubic-bezier(.3,0,.8,.9)'});
 }
 
 /**
