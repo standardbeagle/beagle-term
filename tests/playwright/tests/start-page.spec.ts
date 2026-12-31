@@ -330,4 +330,7 @@ test('"Start an agent" lists the agents that are installed and asks again for a 
   await shoot(page, 'start-an-agent-again');
   await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(form).toHaveCount(0);
+  // Its answered notice stays until somebody dismisses it, and would take half the window from the next spec.
+  await panel.getByRole('button', { name: 'Dismiss', exact: true }).click();
+  await expect(panel).toHaveCount(0);
 });
