@@ -13,10 +13,14 @@
 #
 # What it does, in run-e2e.ps1's shape (fixtures once, a fresh backend for every batch of 8, one
 # journal), adapted to a SHARED machine rather than a dedicated box:
-#   * one E2E stack per instance (BEAGLE_E2E_INSTANCE, `e2e`) and machine at a time, and one run with the Docker
-#     fixtures per machine: the instance's local daemon socket and the fixtures' names and ports are machine-wide. Each
-#     has a lock under ~/.local/state/beagle-e2e. A second run waits for the first (BEAGLE_E2E_LOCK_WAIT_MIN, 30) and
-#     says whose it is. When only the fixtures stay taken, the specs that need them are left out and named as notRun;
+#   * one E2E stack per instance and machine at a time. Without BEAGLE_E2E_INSTANCE a run takes the first free of `e2e`,
+#     `e2e-w1`, `e2e-w2` and `e2e-w3` (the lanes of fixtures/lanes.ts), so runs from separate checkouts go side by side; a
+#     named instance is the only one it takes. One run per checkout: its build outputs, Playwright's test-results and
+#     .ssh-test-state are the checkout's;
+#   * one user of the Docker fixtures per machine: their names and ports are machine-wide. The specs that need them run in
+#     batches of their own, first when the fixtures are free, else last, and the fixtures go with the last of those batches;
+#   * a lock for each of these, under ~/.local/state/beagle-e2e (the checkout's in test-results/e2e). A run waits at most
+#     BEAGLE_E2E_LOCK_WAIT_MIN (30) in all, and says for whom. When the fixtures stay taken, their specs are named as notRun;
 #   * free ports for the backend and the frontend, never 5280/5273 (a developer's dev servers);
 #   * every app location (data, state, logs, crash, transcripts, plugins, history) under the run's
 #     own temp root, removed at the end; BEAGLE_PATHS_FILE names a missing file, as in CI;
@@ -64,18 +68,26 @@ if ("$env:BEAGLE_E2E_WORKERS".Trim() -notin '', '1') {
     Say "BEAGLE_E2E_WORKERS='$($env:BEAGLE_E2E_WORKERS)' does not work on Linux, where a run has one app stack. Unset it (scripts/run-e2e.ps1 has the lanes, on Windows)." Red
     exit 2
 }
-$instance = if ($env:BEAGLE_E2E_INSTANCE) { $env:BEAGLE_E2E_INSTANCE } else { 'e2e' }
+$instances = @(if ($env:BEAGLE_E2E_INSTANCE) { $env:BEAGLE_E2E_INSTANCE } else { 'e2e', 'e2e-w1', 'e2e-w2', 'e2e-w3' })
 # BeagleTermPaths.IsTestInstance: on any other name the reset between two tests leaves terminals running, and a later test finds them.
-if ($instance -cnotmatch '^(e2e|ci|e2e-w[0-9]+)$') {
-    Say "BEAGLE_E2E_INSTANCE='$instance' is no test instance. Use e2e, ci or a lane (e2e-w<number>)." Red
+if ($instances -cnotmatch '^(e2e|ci|e2e-w[0-9]+)$') {
+    Say "BEAGLE_E2E_INSTANCE='$instances' is no test instance. Use e2e, ci or a lane (e2e-w<number>)." Red
     exit 2
 }
 
 # ── The journal ──────────────────────────────────────────────────────────────────────────
 $e2eRoot = Join-Path $repo 'test-results/e2e'
-$runDir = Join-Path $e2eRoot $runId
-New-Item -ItemType Directory -Force -Path $runDir | Out-Null
-$run = [ordered]@{ runId = $runId; platform = 'linux'; host = [Environment]::MachineName; state = 'running'; reason = $null
+New-Item -ItemType Directory -Force -Path $e2eRoot | Out-Null
+# A run is named by its second. mkdir, because it fails on a folder that is there: that one is another run's journal.
+while ($true) {
+    $runDir = Join-Path $e2eRoot $runId
+    & mkdir $runDir 2>$null
+    if ($LASTEXITCODE -eq 0) { break }
+    if (-not (Test-Path $runDir)) { Say "cannot make the journal folder $runDir" Red; exit 2 }
+    Start-Sleep -Seconds 1
+    $runId = Get-Date -Format 'yyyyMMdd-HHmmss'
+}
+$run = [ordered]@{ runId = $runId; platform = 'linux'; host = [Environment]::MachineName; instance = $null; state = 'running'; reason = $null
                    pid = $PID; startedAt = $began.ToString('o'); endedAt = $null
                    commit = (& git -C $repo rev-parse --short HEAD 2>$null); dirty = [bool](& git -C $repo status --porcelain 2>$null)
                    batchSize = $null; specs = $specs; leftOut = $windowsOnly; fixtures = $null; ports = $null
@@ -84,53 +96,65 @@ $run = [ordered]@{ runId = $runId; platform = 'linux'; host = [Environment]::Mac
 function Write-Run { $run | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $runDir 'run.json') }
 Write-Run
 
-# ── One E2E stack per instance, one user of the fixtures ─────────────────────────────────
+# ── One run per checkout, one E2E stack per instance, one user of the fixtures ───────────
 $stateDir = Join-Path $HOME '.local/state/beagle-e2e'
 New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
 $lockWaitMin = if ($env:BEAGLE_E2E_LOCK_WAIT_MIN) { [int]$env:BEAGLE_E2E_LOCK_WAIT_MIN } else { 30 }
-$lockDeadline = (Get-Date).AddMinutes($lockWaitMin)
-$script:locks = [ordered]@{}
-# Whether this run has the lock now. Not in time: $run.reason says who has it.
-function Enter-Lock([string]$Name, [string]$What) {
-    $path = Join-Path $stateDir $Name
-    while ($true) {
-        try { $script:locks[$path] = [IO.File]::Open($path, 'OpenOrCreate', 'ReadWrite', 'None'); break }
-        catch {
-            $owner = Get-Content "$path.owner" -ErrorAction SilentlyContinue
-            if ((Get-Date) -gt $lockDeadline) { $run.reason = "another E2E $What still holds this machine after $lockWaitMin min ($owner)"; Say $run.reason Red; return $false }
-            Say "another E2E $What runs on this machine ($owner); waiting" Yellow
-            Start-Sleep -Seconds 20
-        }
+$checkoutLock = Join-Path $e2eRoot 'checkout.lock'
+$fixturesLock = Join-Path $stateDir 'linux-fixtures.lock'
+$script:locks = @{}
+$script:waited = [TimeSpan]::Zero   # for all locks together: a caller plans with one wait
+# Takes the first free one of the locks and returns its path; nothing when all are taken.
+function Enter-FreeLock([string[]]$Paths) {
+    foreach ($path in $Paths) {
+        try { $script:locks[$path] = [IO.File]::Open($path, 'OpenOrCreate', 'ReadWrite', 'None') } catch { continue }
+        "pid $PID run $runId in $repo since $((Get-Date).ToString('s'))" | Set-Content "$path.owner"
+        return $path
     }
-    "pid $PID run $runId in $repo since $((Get-Date).ToString('s'))" | Set-Content "$path.owner"
-    $true
 }
-function Exit-Locks {
-    foreach ($path in @($script:locks.Keys)) { Remove-Item "$path.owner" -ErrorAction SilentlyContinue; $script:locks[$path].Dispose() }
+function Get-LockOwners([string[]]$Paths) { @($Paths | ForEach-Object { Get-Content "$_.owner" -ErrorAction SilentlyContinue }) -join '; ' }
+# The same, and waits for one. Not in time: returns nothing, and $run.reason says who has them.
+function Wait-Lock([string[]]$Paths, [string]$What) {
+    $since = Get-Date
+    $before = $script:waited
+    $said = $null
+    while (-not ($got = Enter-FreeLock $Paths)) {
+        $script:waited = $before + ((Get-Date) - $since)
+        $owner = Get-LockOwners $Paths
+        if ($script:waited.TotalMinutes -ge $lockWaitMin) { $run.reason = "another E2E $What still holds this machine after $lockWaitMin min ($owner)"; Say $run.reason Red; return }
+        if ($owner -ne $said) { Say "another E2E $What runs on this machine ($owner); waiting" Yellow; $said = $owner }
+        Start-Sleep -Seconds ([math]::Max(1, [math]::Min(5, $lockWaitMin * 60 - $script:waited.TotalSeconds)))
+    }
+    $script:waited = $before + ((Get-Date) - $since)
+    $got
 }
-$fixtureSpecs = @($specs | Where-Object { Test-E2eUsesFixtures (Join-Path $playwrightDir "tests/$_") })
-$fixturesTaken = $null   # why the specs that need the fixtures are not run
-$mayRun = Enter-Lock $(if ($instance -eq 'e2e') { 'linux-stack.lock' } else { "linux-stack-$instance.lock" }) 'stack'
-if ($mayRun -and $fixtureSpecs -and -not (Enter-Lock 'linux-fixtures.lock' 'run with the Docker fixtures')) {
-    $fixturesTaken = "$($run.reason); not run: $($fixtureSpecs -join ' ')"
-    $run.reason = $null
-    $specs = @($specs | Where-Object { $_ -notin $fixtureSpecs })
-    $run.notRun = $fixtureSpecs
-    if (-not $specs) { $mayRun = $false; $run.reason = $fixturesTaken }
+function Exit-Lock([string]$Path) {
+    if (-not $script:locks[$Path]) { return }
+    Remove-Item "$Path.owner" -ErrorAction SilentlyContinue
+    $script:locks[$Path].Dispose()
+    $script:locks.Remove($Path)
 }
-$run.waitMinutes = [math]::Round(((Get-Date) - $began).TotalMinutes, 1)
-if (-not $mayRun) {
+function Exit-Locks { foreach ($path in @($script:locks.Keys)) { Exit-Lock $path } }
+$stackLocks = [ordered]@{}
+foreach ($i in $instances) { $stackLocks[(Join-Path $stateDir $(if ($i -eq 'e2e') { 'linux-stack.lock' } else { "linux-stack-$i.lock" }))] = $i }
+$stackLock = if (Wait-Lock $checkoutLock 'run in this checkout') { Wait-Lock @($stackLocks.Keys) 'stack' }
+$run.waitMinutes = [math]::Round($script:waited.TotalMinutes, 1)
+if (-not $stackLock) {
     $run.state = 'aborted'; $run.notJudged = $true; $run.exit = 2; $run.endedAt = (Get-Date).ToString('o')
     Write-Run
     Say "RUN STOPPED: $($run.reason); journal $runDir" Red
     Exit-Locks
     exit 2
 }
+$instance = $stackLocks[$stackLock]
+$env:BEAGLE_E2E_INSTANCE = $instance   # Playwright, the SSH fixtures' setup and the stand-ins' state go by it
+$run.instance = $instance
+$fixtureSpecs = @($specs | Where-Object { Test-E2eUsesFixtures (Join-Path $playwrightDir "tests/$_") })
 $worksSince = Get-Date
 
 # ── The run's own everything ─────────────────────────────────────────────────────────────
 $tmpBase = if ($env:TMPDIR) { $env:TMPDIR } else { [IO.Path]::GetTempPath() }
-$root = Join-Path $tmpBase "bt-e2e-$runId"
+$root = Join-Path $tmpBase "bt-$instance-$runId"   # the instance too: another checkout's run can have started in the same second
 New-Item -ItemType Directory -Force -Path $root | Out-Null
 $dirs = [ordered]@{ BEAGLE_DATA_DIR = 'data'; BEAGLE_STATE_DIR = 'state'; BEAGLE_LOG_DIR = 'logs'; BEAGLE_CRASH_DIR = 'crash'
                     BEAGLE_TRANSCRIPT_DIR = 'transcripts'; BEAGLE_PLUGINS_DIR = 'plugins'; BEAGLE_SCREENS_DIR = 'screens' }
@@ -211,7 +235,40 @@ function Restart-Backend {
     $false
 }
 
+# ── Fixtures, for the batches whose specs drive them ─────────────────────────────────────
 $script:fixturesUp = $false
+# With the lock held. Whether they are up; if not, $run.reason says why.
+function Start-Fixtures {
+    & docker info *> $null
+    if ($LASTEXITCODE -ne 0) { $run.reason = "docker does not answer, and $($fixtureSpecs.Count) selected spec(s) need its fixtures"; Say $run.reason Red; return $false }
+    $script:fixturesUp = $true   # from the first on: a setup that fails half way leaves containers too
+    New-Item -ItemType File -Force -Path (Join-Path $runDir 'fixtures-up') | Out-Null   # for whoever cleans up after a killed run
+    foreach ($f in 'ssh', 'docker') {
+        Say "setting up the $f fixture (once for this run)" Cyan
+        & bash (Join-Path $playwrightDir "fixtures/$f/setup.sh") 2>&1 | Select-Object -Last 4 | ForEach-Object { Write-Host "    $_" }
+        if ($LASTEXITCODE -ne 0) { $run.reason = "$f fixture setup failed (exit $LASTEXITCODE)"; Say $run.reason Red; return $false }
+    }
+    $run.fixtures = 'up'
+    $true
+}
+# The containers first, then the lock: the next run must not find them. The backend before both, or it reconnects to them.
+function Stop-Fixtures {
+    if ($script:fixturesUp) {
+        Stop-Group 'backend'
+        Stop-LocalDaemon
+        foreach ($f in 'ssh', 'docker') { & bash (Join-Path $playwrightDir "fixtures/$f/teardown.sh") *> $null }
+        Remove-Item (Join-Path $runDir 'fixtures-up') -ErrorAction SilentlyContinue
+        $script:fixturesUp = $false
+    }
+    Exit-Lock $fixturesLock
+}
+# Spec files in batches of $Size, each knowing whether it needs the fixtures.
+function Split-Batches([string[]]$Specs, [int]$Size, [bool]$Fixtures) {
+    for ($i = 0; $i -lt $Specs.Count; $i += $Size) {
+        [pscustomobject]@{ specs = @($Specs[$i..([Math]::Min($i + $Size, $Specs.Count) - 1)]); fixtures = $Fixtures }
+    }
+}
+
 # The run, start to verdict, into $script:result; every way out goes through the `finally` below.
 function Invoke-Run {
     # ── Build ────────────────────────────────────────────────────────────────────────────
@@ -252,20 +309,8 @@ function Invoke-Run {
         Say $run.reason Red; $run.notJudged = $true; $script:result = 2; return
     }
 
-    # ── Fixtures, once, when a selected spec drives them ──────────────────────────────────
-    $env:BEAGLE_SKIP_FIXTURE_SETUP = 'true'
-    if ($fixtureSpecs -and -not $fixturesTaken) {
-        & docker info *> $null
-        if ($LASTEXITCODE -ne 0) { $run.reason = "docker does not answer, and $($fixtureSpecs.Count) selected spec(s) need its fixtures"; Say $run.reason Red; $run.notJudged = $true; $script:result = 2; return }
-        $script:fixturesUp = $true   # from the first on: a setup that fails half way leaves containers too
-        New-Item -ItemType File -Force -Path (Join-Path $runDir 'fixtures-up') | Out-Null   # for whoever cleans up after a killed run
-        foreach ($f in 'ssh', 'docker') {
-            Say "setting up the $f fixture (once for this run)" Cyan
-            & bash (Join-Path $playwrightDir "fixtures/$f/setup.sh") 2>&1 | Select-Object -Last 4 | ForEach-Object { "    $_" }
-            if ($LASTEXITCODE -ne 0) { $run.reason = "$f fixture setup failed (exit $LASTEXITCODE)"; Say $run.reason Red; $run.notJudged = $true; $script:result = 2; return }
-        }
-        $run.fixtures = 'up'
-    } else { $run.fixtures = 'not needed' }
+    $env:BEAGLE_SKIP_FIXTURE_SETUP = 'true'   # Start-Fixtures does it, once
+    $run.fixtures = if ($fixtureSpecs) { 'not up' } else { 'not needed' }
 
     # ── Frontend, for the whole run ─────────────────────────────────────────────────────
     [void](Start-Group 'frontend' (Join-Path $root 'frontend.log') @('pnpm', '--dir', 'src/BeagleTerm.Frontend', 'dev', '--host', '127.0.0.1',
@@ -280,17 +325,50 @@ function Invoke-Run {
     # ── Batches ─────────────────────────────────────────────────────────────────────────
     $batchSize = if ($env:BEAGLE_E2E_BATCH) { [int]$env:BEAGLE_E2E_BATCH } else { 8 }
     $run.batchSize = $batchSize
-    $total = [math]::Ceiling($specs.Count / $batchSize)
-    Say "run $runId on $([Environment]::MachineName): $($specs.Count) spec file(s), $total batch(es) of $batchSize, backend :$backendPort frontend :$frontendPort, fixtures $($run.fixtures); journal $runDir" Cyan
+    $batches = @(Split-Batches @($specs | Where-Object { $_ -notin $fixtureSpecs }) $batchSize $false)
+    if ($fixtureSpecs) {
+        $needing = @(Split-Batches $fixtureSpecs $batchSize $true)
+        # Free: first, so that a run beside this one can have them after. Taken: last, when they may be free.
+        if (Enter-FreeLock $fixturesLock) { $batches = $needing + $batches }
+        else {
+            $batches += $needing
+            Say "another E2E run has the Docker fixtures ($(Get-LockOwners $fixturesLock)); the $($fixtureSpecs.Count) spec(s) that need them run last" Yellow
+        }
+    }
+    $total = $batches.Count
+    Say "run $runId on $([Environment]::MachineName): $($specs.Count) spec file(s), $total batch(es) of $batchSize, instance $instance, backend :$backendPort frontend :$frontendPort; journal $runDir" Cyan
     Write-Run
-    $sum = @{ passed = 0; failed = 0; skipped = 0 }; $failedBatches = 0; $late = @()
+    $sum = @{ passed = 0; failed = 0; skipped = 0 }; $failedBatches = 0; $late = @(); $fixturesTaken = $null
     Set-Location $playwrightDir
     $stopAfter = if ($env:BEAGLE_E2E_STOP_AFTER_MIN) { [double]$env:BEAGLE_E2E_STOP_AFTER_MIN } else { 0 }
     for ($n = 1; $n -le $total; $n++) {
         # Under a minute is no time for a batch: its backend has to start first.
         $leftSeconds = if ($stopAfter) { [int]($stopAfter * 60 - ((Get-Date) - $worksSince).TotalSeconds) } else { 0 }
-        if ($stopAfter -and $leftSeconds -lt 60) { $late = @($specs[(($n - 1) * $batchSize)..($specs.Count - 1)]); break }
-        $batch = @($specs[(($n - 1) * $batchSize)..([Math]::Min($n * $batchSize, $specs.Count) - 1)] | ForEach-Object { "tests/$_" })
+        if ($stopAfter -and $leftSeconds -lt 60) { $late = @($batches[($n - 1)..($total - 1)].specs); break }
+        if (-not $batches[$n - 1].fixtures) { Stop-Fixtures }
+        elseif (-not $script:fixturesUp) {
+            Stop-Group 'backend'   # not up while the fixtures are waited for and set up: it would connect to hosts that restart
+            Stop-LocalDaemon
+            $waitedBefore = $script:waited
+            $got = $script:locks[$fixturesLock] -or (Wait-Lock $fixturesLock 'run with the Docker fixtures')
+            $worksSince += $script:waited - $waitedBefore
+            $run.waitMinutes = [math]::Round($script:waited.TotalMinutes, 1)
+            if (-not $got) {
+                # Only specs that need the fixtures are left: they are the last batches when the lock was not free at once.
+                $untried = @($batches[($n - 1)..($total - 1)].specs)
+                $fixturesTaken = "$($run.reason); not run: $($untried -join ' ')"
+                $run.reason = $null
+                $run.notRun = $untried
+                if ($n -eq 1) { $run.reason = $fixturesTaken; $run.notJudged = $true; $script:result = 2; return }
+                break
+            }
+            if (-not (Start-Fixtures)) {
+                $run.notRun = @($batches[($n - 1)..($total - 1)].specs)
+                # A failure in an earlier batch is a verdict all the same.
+                $run.notJudged = -not $failedBatches; $script:result = if ($failedBatches) { 1 } else { 2 }; return
+            }
+        }
+        $batch = @($batches[$n - 1].specs | ForEach-Object { "tests/$_" })
         if (-not (Restart-Backend)) { $run.reason = "the backend did not come up before batch $n"; $script:result = 2; return }
         Say "batch $n/$total`: $($batch -join ' ')" Cyan
         $json = Join-Path $runDir "batch-$n.json"
@@ -327,7 +405,7 @@ function Invoke-Run {
         if ($code -ne 0 -and -not ($cutOff -and [int]$record.failed -eq 0)) { $failedBatches++ }
         Say "batch $n/$total exit $code in $($record.minutes) min: passed $($record.passed) failed $($record.failed) skipped $($record.skipped)" $(if ($code -eq 0) { 'Green' } else { 'Red' })
         foreach ($f in $record.failures) { Write-Host "  x batch ${n}: $($f.file) > $($f.title)" -ForegroundColor Red }
-        if ($cutOff) { $late = @($specs[(($n - 1) * $batchSize)..($specs.Count - 1)]); break }
+        if ($cutOff) { $late = @($batches[($n - 1)..($total - 1)].specs); break }
     }
     $run.notRun = @($run.notRun) + $late
     if ($run.notRun) {
@@ -352,10 +430,7 @@ try {
     Stop-Group 'backend'
     Stop-LocalDaemon
     Stop-Group 'frontend'
-    if ($script:fixturesUp) {
-        foreach ($f in 'ssh', 'docker') { & bash (Join-Path $playwrightDir "fixtures/$f/teardown.sh") *> $null }
-        Remove-Item (Join-Path $runDir 'fixtures-up') -ErrorAction SilentlyContinue
-    }
+    Stop-Fixtures
     if ($run.state -eq 'running') { $run.state = 'aborted' }
     if ($run.state -eq 'aborted') { Say "RUN STOPPED: $($run.reason)" Red }
     $run.endedAt = (Get-Date).ToString('o')
