@@ -56,11 +56,12 @@ See [Persistence](../persistence/) for what survives a disconnect versus a serve
 
 ## Agent CLIs started at a shell prompt
 
-You do not have to use a chat slash command to get status tracking. When you start a bare agent CLI in any terminal, the session server looks for `claude`, `codex`, `gemini`, `opencode`, `copilot`, `kimi`, `goose`, `aider`, `amp`, `crush`, `cursor-agent`, `qwen`, or `agy` among the shell's child processes (including when hosted by a Node or Python launcher).
+You do not have to use a chat slash command to get status tracking. When you start a bare agent CLI in any terminal, the session server looks for `claude`, `codex`, `gemini`, `opencode`, `copilot`, `kimi`, `goose`, `aider`, `amp`, `crush`, `cursor-agent`, `qwen`, `agy`, `droid`, `pi`, `atomic`, or `kiro-cli` among the shell's child processes (including when hosted by a Node or Python launcher).
 
 - BeagleTerm infers `working` or `ready` for every recognised agent from how recently it wrote output. `bctl` and hooks call `ready` by its wire name, `idle`.
-- Claude Code, Codex CLI, and Gemini CLI also report `needs-input` when an approval prompt or question dialog is on screen.
-- Self-reports from hooks or `OSC 7501` take precedence over screen detection.
+- Most of these agents report their own state (`OSC 7501`), with nothing to set up: Claude Code, Codex CLI, Antigravity, Copilot CLI, opencode 2, Qwen Code, Goose, Crush, Kimi, Pi, Atomic, Factory Droid, Amp, and Kiro. Their word takes precedence over everything below.
+- For Claude Code, Codex CLI, Gemini CLI, and opencode, an approval prompt or question dialog on screen also shows as `needs-input`.
+- When an agent that does not report its state sends a desktop notification or rings the bell, it shows as `needs-input`, never as done.
 - Process-list detection runs on Windows and Linux hosts. On a macOS client's local sessions, detection falls back to self-reports.
 
 To make Claude Code, Codex CLI, or Gemini CLI report state directly through hooks:
