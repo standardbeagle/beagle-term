@@ -418,8 +418,9 @@ sealed class ChatCrashDriver : IScenarioDriver
                     foreach (var s in left) host.SendControl(new JsonObject { ["op"] = "close", ["session"] = s.Session });
                     return left.Count == 0;
                 }, "the host lets go of the chat");
-            try { using var program = System.Diagnostics.Process.GetProcessById(_pid); program.Kill(); }
-            catch (Exception e) when (e is ArgumentException or InvalidOperationException) { } // ended with its session
+            if (_pid > 0) // 0 would be this process's own group
+                try { using var program = System.Diagnostics.Process.GetProcessById(_pid); program.Kill(); }
+                catch (Exception e) when (e is ArgumentException or InvalidOperationException) { } // ended with its session
             try { Directory.Delete(_servers[0].IsolatedStateRootForTests!, recursive: true); } catch (IOException) { }
             try { File.Delete(_servers[0].SocketPath + ".bind"); } catch (IOException) { }
         }
