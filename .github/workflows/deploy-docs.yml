@@ -14,6 +14,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -77,6 +78,19 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: site/dist
+
+      # GitHub's list of a run's artifacts can lag behind the upload; deploy-pages looks once and gives up.
+      - name: Wait until GitHub lists the artifact (2 minutes at most)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 24); do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages" --jq .total_count) || n=0
+            [ "$n" -gt 0 ] && exit 0
+            sleep 5
+          done
+          echo "::error::GitHub does not list the uploaded github-pages artifact"
+          exit 1
 
       - name: Deploy to GitHub Pages
         id: deployment
