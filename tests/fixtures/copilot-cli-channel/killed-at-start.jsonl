@@ -1,0 +1,5 @@
+{"program":"GitHub Copilot CLI","version":"1.0.129","model":"scripted"}
+{"to":{"id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"session":{"configOptions":{"boolean":{}},"compaction":{}},"elicitation":{"form":{},"url":{}},"terminal":true}}}}
+{"from":{"id":1,"result":{"protocolVersion":1,"agentCapabilities":{"auth":{"logout":{}},"loadSession":true,"mcpCapabilities":{"http":true,"sse":true},"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true},"sessionCapabilities":{"close":{},"list":{}}},"agentInfo":{"name":"Copilot","title":"Copilot","version":"1.0.129"},"authMethods":[{"id":"copilot-login","name":"Log in with Copilot CLI","_meta":{}}],"_meta":{"steering":{"supported":true},"github.com/copilot":{"approveReadOnlyShellCommands":false}}}}}
+{"ends":"SIGKILL"}
+{"exit":null,"signal":"SIGKILL"}
