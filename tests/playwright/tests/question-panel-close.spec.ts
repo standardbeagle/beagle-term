@@ -64,6 +64,10 @@ test.describe('the question panel goes with one act', () => {
       // A path, not a name: a name must already be registered on the host ("No such project on this host").
       const project = join(dir, `qclose-${token}`);
       mkdirSync(project);
+      // A page: a plain notice is read by looking at its terminal for two seconds (InboxRule), so on a slow machine it
+      // was gone from the queue before the answer had landed.
+      const note = join(dir, 'note.html');
+      writeFileSync(note, '<!doctype html><title>Note</title><p>Nothing to answer here.</p>');
       const shoot = (name: string) => page.screenshot({ path: testInfo.outputPath(`${size.name}-${name}.png`) });
 
       await page.setViewportSize({ width: 1600, height: 900 });
@@ -77,7 +81,7 @@ test.describe('the question panel goes with one act', () => {
       const ask = (name: string) => `(${ctl} notice post --project ${psQuote(project)} --kind action --key ${token}-${name}`
         + ` --title ${psQuote(`Pick for ${name} ${token}?`)} --option ${psQuote('a=Alpha')} --option ${psQuote('b=Bravo')} --recommend a | Select-Object -First 1)`;
       const script = [
-        `$u1 = (${ctl} notice post --project ${psQuote(project)} --kind update --key ${token}-read --title ${psQuote(`Read me ${token}`)} --body ${psQuote('Nothing to answer here.')} | Select-Object -First 1)`,
+        `$u1 = (${ctl} notice post --project ${psQuote(project)} --kind update --key ${token}-read --title ${psQuote(`Read me ${token}`)} --html-file ${psQuote(note)} | Select-Object -First 1)`,
         `$q1 = ${ask('one')}`,
         // Said only when both went out: a refused post prints its error instead of an id.
         `if ($u1 -and $q1) { Write-Host 'asked-${token}' } else { Write-Host 'post-failed-${token}' }`,
