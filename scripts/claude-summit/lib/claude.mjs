@@ -49,6 +49,8 @@ export const claude = {
     layer: '.claude-layer',
     permission: '.permission-overlay', approve: '.approve-btn', deny: '.deny-btn',
     question: '.question-overlay',
+    /** Brings the keyboard to the card from the message box; then a number answers. */
+    reachKey: 'Alt+a',
     /** The app has a home of its own in the demo stack; it finds the agent's conversations where the agent keeps them. */
     prepareHome(home) {
       fs.mkdirSync(path.join(home, '.claude'), {recursive: true});

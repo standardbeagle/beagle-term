@@ -30,7 +30,7 @@ export function start(host: ScenarioHost): Scenario {
     readBack() { channel = 'Attached'; ready().readBack(); },
     ends() { turnOver = true; ready().says(toolResult('call-running'), claudeResult()); },
     asks() { request = 'Open'; ready().says(claudeSays('m2', { type: 'tool_use', id: 'call-r1', name: 'Bash', input: INPUT }), toolRequest('r1', 'Bash', INPUT)); },
-    allow() { request = 'Answered'; ready().parts.prompts.sendPermissionResponse(true); },
+    allow() { request = 'Answered'; ready().parts.prompts.sendPermissionResponse({ allow: true }); },
     returns() { request = 'Settled'; ready().says(toolResult('call-r1')); },
     failsUnanswered() { request = 'Settled'; ready().says(toolResult('call-r1', true)); }
   };

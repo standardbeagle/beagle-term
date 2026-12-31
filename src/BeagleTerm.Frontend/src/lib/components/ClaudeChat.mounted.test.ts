@@ -692,6 +692,86 @@ describe('ClaudeChat Stop and dialogs', () => {
       expect(lines()[1].textContent).toContain('not started');
     });
 
+    describe('and the user decided', () => {
+      const deniedPrompt = (requestId: string, tool: string, toolUseId: string, input: object) => ({
+        type: 'control_request', request_id: requestId, request: { subtype: 'can_use_tool', tool_name: tool, input, tool_use_id: toolUseId }
+      });
+      const failed = (id: string, content: string) =>
+        ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content }] } });
+      const clickOn = async (text: string) => {
+        [...host!.querySelectorAll('button')].find((b) => b.textContent!.includes(text))!.click();
+        await settle();
+      };
+      const lastAnswer = () => inputs('proc-1').at(-1)!.response.response;
+
+      it('says "Denied by you" of a call they said no to, and not that it failed', async () => {
+        await liveChat('proc-1');
+        output('proc-1', call('b', 'Bash', { command: 'npm test' }), deniedPrompt('r1', 'Bash', 'b', { command: 'npm test' }));
+        await settle();
+        await clickOn('Deny');
+        output('proc-1', failed('b', lastAnswer().message));
+        await settle();
+        expect(lines()[0].dataset.state).toBe('denied');
+        expect(lines()[0].textContent).toContain('Denied by you');
+        expect(lines()[0].textContent).not.toContain('failed');
+      });
+
+      it('denies with Escape in the card, and lets the turn go on', async () => {
+        const session = await liveChat('proc-1');
+        session.isProcessing = true;
+        output('proc-1', call('b', 'Bash', { command: 'npm test' }), deniedPrompt('r1', 'Bash', 'b', { command: 'npm test' }));
+        await settle();
+        expect(session.isProcessing, 'a turn runs, so Escape outside the card would stop it').toBe(true);
+        const escape = (isComposing: boolean) => host!.querySelector('.permission-overlay')!
+          .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing, bubbles: true, cancelable: true }));
+        const before = inputs('proc-1').length;
+        escape(true);
+        await settle();
+        expect(inputs('proc-1'), 'the key was the input method\'s').toHaveLength(before);
+        escape(false);
+        await settle();
+        expect(lastAnswer()).toMatchObject({ behavior: 'deny' });
+        expect(inputs('proc-1').filter((r) => r.request?.subtype === 'interrupt')).toEqual([]);
+      });
+
+      it('shows a changed plan with what is different before it can be approved, and keeps the approved one in the chat', async () => {
+        await liveChat('proc-1');
+        const first = { plan: '- one' }, second = { plan: '- one\n- two' };
+        output('proc-1', call('p1', 'ExitPlanMode', first), deniedPrompt('r1', 'ExitPlanMode', 'p1', first));
+        await settle();
+        await clickOn('Change the plan');
+        const reason = host!.querySelector<HTMLTextAreaElement>('[data-testid="permission-reason"]')!;
+        reason.value = 'add two';
+        reason.dispatchEvent(new Event('input', { bubbles: true }));
+        await settle();
+        await clickOn('Ask for this change');
+        expect(lastAnswer()).toMatchObject({ behavior: 'deny', message: expect.stringContaining('add two') });
+
+        output('proc-1', failed('p1', lastAnswer().message), call('p2', 'ExitPlanMode', second), deniedPrompt('r2', 'ExitPlanMode', 'p2', second));
+        await settle();
+        expect(host!.textContent).toContain('Waiting for you: plan');
+        const card = host!.querySelector('.permission-card')!;
+        expect(card.querySelector('.row.added')!.textContent).toContain('- two');
+        await new Promise((done) => setTimeout(done, 0));
+        await clickOn('Approve and ask for each edit');
+        expect(lastAnswer()).toMatchObject({ behavior: 'allow', updatedPermissions: [{ type: 'setMode', mode: 'default', destination: 'session' }] });
+        output('proc-1', answer('p2', 'User has approved your plan.'), { type: 'result', subtype: 'success', is_error: false });
+        await settle();
+        const kept = host!.querySelectorAll('[data-testid="chat-work-stays"]');
+        expect(kept).toHaveLength(1);
+        expect(kept[0].textContent).toContain('two');
+      });
+
+      it('keeps every question with its answer', async () => {
+        await liveChat('proc-1');
+        const questions = [{ question: 'Colour?', options: [] }, { question: 'Size?', options: [] }];
+        output('proc-1', call('q', 'AskUserQuestion', { questions }),
+          { ...answer('q', 'answered'), tool_use_result: { questions, answers: { 'Colour?': 'Red', 'Size?': 'Large' } } });
+        await settle();
+        expect(host!.querySelector('[data-testid="answers"]')!.textContent).toBe('Colour?RedSize?Large');
+      });
+    });
+
     it('stays ready while a subagent goes on after the turn', async () => {
       await liveChat('proc-1');
       output('proc-1', call('a', 'Agent', { description: 'look', subagent_type: 'Explore', prompt: 'Look.', run_in_background: true }),
@@ -1571,6 +1651,14 @@ describe('ClaudeChat session controls', () => {
     output('proc-1', writePrompt('perm-1'));
     await settle();
     // Now it asks.
+    expect(session.pendingPermission?.requestId).toBe('perm-1');
+  });
+
+  it('still asks about an edit the CLI asks about in its accept-edits mode: it is outside the folder', async () => {
+    const session = await controlledChat();
+    output('proc-1', { type: 'system', subtype: 'status', permissionMode: 'acceptEdits' }, writePrompt('perm-1'));
+    await settle();
+    expect(select('Permissions')!.value).toBe('acceptEdits');
     expect(session.pendingPermission?.requestId).toBe('perm-1');
   });
 

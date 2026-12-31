@@ -27,6 +27,7 @@
   import { createClaudeRecovery } from '$lib/stores/claude-recovery.svelte';
   import { createClaudeStream } from '$lib/stores/claude-stream';
   import { buildClaudeSpawnArgs } from '$lib/utils/claude-pty';
+  import { planBefore } from '$lib/utils/tool-call';
 
   interface Props {
     session: AiChatSession;
@@ -341,15 +342,19 @@
     {/if}
     <AskGuard asked={session.pendingPermission?.requestId ?? session.pendingQuestion?.requestId ?? null}>
       {#if session.pendingPermission}
-        <PermissionDialog
-          request={session.pendingPermission}
-          askedBy={asker}
-          onApprove={() => prompts.sendPermissionResponse(true)}
-          onAlwaysAllow={() => prompts.sendPermissionResponse(true, true)}
-          onDeny={() => prompts.sendPermissionResponse(false)}
-          failure={prompts.refusalOf(session.pendingPermission.requestId)?.why}
-          onDismiss={prompts.dismissPrompt}
-        />
+        {@const refusal = prompts.refusalOf(session.pendingPermission.requestId)}
+        {#key session.pendingPermission.requestId}
+          <PermissionDialog
+            request={session.pendingPermission}
+            askedBy={asker}
+            {sessionManagerId}
+            planBefore={planBefore(session.messages, session.pendingPermission.toolUseId)}
+            onAnswer={prompts.sendPermissionResponse}
+            failure={refusal?.why}
+            draft={refusal?.reason}
+            onDismiss={prompts.dismissPrompt}
+          />
+        {/key}
       {/if}
 
       {#if session.pendingQuestion}

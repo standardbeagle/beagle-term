@@ -75,11 +75,19 @@ export function panelDriver(ev, {url, agent}) {
       ev.note(`the turn was not over after ${timeout / 1000}s`);
       return n;
     },
-    async approve() { const yes = permission.locator(its.approve); await d.click(yes, (await yes.innerText()).trim()); },
+    async approve() { const yes = permission.locator(its.approve); await d.click(yes, (await yes.innerText()).replace(/^\d\s*/, '').trim()); },
     async deny(label) { await d.click(permission.locator(its.deny).first(), label); },
+    /** Says no with a text, in the card itself. */
+    async denyWithReason(text) {
+      await d.click(permission.getByTestId('permission-explain'), 'the button that opens the field for a reason');
+      await permission.getByTestId('permission-reason').fill(text); ev.did('typed', `typed the reason: ${text}`, text.length);
+      await ev.shot('reason-typed');
+      await d.press('Enter');
+    },
     async planMode() { ev.did('clicks', `chose Plan in the ${await its.planMode(chat)} list`, 2); },
     /** Reach the approval from the message box with the keyboard alone; how many keys that takes. */
     async approveByKeyboard() {
+      if (its.reachKey) { await d.press(its.reachKey); await d.sleep(300); await ev.shot('card-reached'); return d.press('1'); }
       for (let i = 1; i <= 25; i++) {
         await page.keyboard.press('Tab'); ev.counts.keys++;
         if (await permission.locator(its.approve).evaluate((b) => b === document.activeElement)) {

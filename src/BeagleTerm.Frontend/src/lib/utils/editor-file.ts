@@ -157,18 +157,23 @@ export interface DiffLine {
   text: string;
 }
 
-/** Above this many LCS cells (lines × lines, after trimming the common ends) compare shows the
- * two texts without a line diff rather than allocate for one. */
+/** Above this many LCS cells (lines × lines, after trimming the common ends) only a small number of
+ * changes is looked for, which costs by the changes and not by the lines. */
 const MAX_DIFF_CELLS = 1_000_000;
+
+/** More changed lines than this in so large a middle, and the two are shown without a line diff. */
+const MAX_CHANGES = 1_000;
 
 /**
  * Line diff of the disk copy against the draft, for the editor's Compare view. A plain LCS with
  * the common prefix and suffix trimmed first — conflicts are usually a few lines in a large file.
  * Null when the differing middle is too large to diff cheaply.
  */
-export function diffLines(disk: string, draft: string): DiffLine[] | null {
-  const a = lines(disk).split('\n');
-  const b = lines(draft).split('\n');
+export const diffLines = (disk: string, draft: string): DiffLine[] | null =>
+  compareLines(lines(disk).split('\n'), lines(draft).split('\n'));
+
+/** {@link diffLines} of lines already split, each taken as it is. */
+export function compareLines(a: string[], b: string[]): DiffLine[] | null {
   let start = 0;
   while (start < a.length && start < b.length && a[start] === b[start]) start++;
   let endA = a.length;
@@ -179,7 +184,12 @@ export function diffLines(disk: string, draft: string): DiffLine[] | null {
   const midB = b.slice(start, endB);
   const n = midA.length;
   const m = midB.length;
-  if ((n + 1) * (m + 1) > MAX_DIFF_CELLS) return null;
+  const around = (middle: DiffLine[]): DiffLine[] =>
+    [...a.slice(0, start).map(same), ...middle, ...a.slice(endA).map(same)];
+  if ((n + 1) * (m + 1) > MAX_DIFF_CELLS) {
+    const few = fewChanges(midA, midB);
+    return few && around(few);
+  }
 
   // lcs[i][j] = LCS length of midA[i..] and midB[j..], flattened.
   const width = m + 1;
@@ -192,7 +202,7 @@ export function diffLines(disk: string, draft: string): DiffLine[] | null {
     }
   }
 
-  const out: DiffLine[] = a.slice(0, start).map((text) => ({ kind: 'same', text }));
+  const out: DiffLine[] = [];
   let i = 0;
   let j = 0;
   while (i < n && j < m) {
@@ -202,8 +212,48 @@ export function diffLines(disk: string, draft: string): DiffLine[] | null {
   }
   while (i < n) out.push({ kind: 'disk', text: midA[i++] });
   while (j < m) out.push({ kind: 'draft', text: midB[j++] });
-  for (const text of a.slice(endA)) out.push({ kind: 'same', text });
-  return out;
+  return around(out);
+}
+
+const same = (text: string): DiffLine => ({ kind: 'same', text });
+
+/**
+ * The shortest way from `a` to `b` (Myers' greedy algorithm), or null when it takes more than {@link MAX_CHANGES} lines.
+ * `k` is a diagonal: how many more lines of `a` than of `b` were used; `reach` has how far into `a` each one got.
+ */
+function fewChanges(a: string[], b: string[]): DiffLine[] | null {
+  const reach = new Int32Array(2 * MAX_CHANGES + 3);
+  const zero = MAX_CHANGES + 1;
+  /** After each number of changes, the reach of its diagonals -d..d. */
+  const steps: Int32Array[] = [];
+  for (let d = 0; d <= MAX_CHANGES; d++) {
+    for (let k = -d; k <= d; k += 2) {
+      const adds = k === -d || (k !== d && reach[zero + k - 1] < reach[zero + k + 1]);
+      let x = adds ? reach[zero + k + 1] : reach[zero + k - 1] + 1;
+      while (x < a.length && x - k < b.length && a[x] === b[x - k]) x++;
+      reach[zero + k] = x;
+      if (x >= a.length && x - k >= b.length) return wayBack(a, b, steps);
+    }
+    steps.push(reach.slice(zero - d, zero + d + 1));
+  }
+  return null;
+}
+
+function wayBack(a: string[], b: string[], steps: Int32Array[]): DiffLine[] {
+  const out: DiffLine[] = [];
+  let [x, y] = [a.length, b.length];
+  for (let d = steps.length; d > 0; d--) {
+    const before = (k: number) => steps[d - 1][k + d - 1];
+    const k = x - y;
+    const adds = k === -d || (k !== d && before(k - 1) < before(k + 1));
+    const from = adds ? before(k + 1) : before(k - 1);
+    const start = adds ? from : from + 1;
+    while (x > start) { out.push(same(a[--x])); y--; }
+    if (adds) out.push({ kind: 'draft', text: b[--y] });
+    else out.push({ kind: 'disk', text: a[--x] });
+  }
+  while (x > 0) out.push(same(a[--x]));
+  return out.reverse();
 }
 
 /** The file an open editor saves to: the one it was opened on, or the one it was saved as since. */
