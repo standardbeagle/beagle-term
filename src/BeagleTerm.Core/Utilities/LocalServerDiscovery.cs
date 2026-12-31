@@ -400,6 +400,12 @@ public static class LocalServerDiscovery
     /// <summary>How long a daemon is given to exit on its own after it acknowledges the stop.</summary>
     public static readonly TimeSpan GracePeriod = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// Test seam: how long a daemon that says nothing is waited for, instead of <see cref="AskBudget"/> and
+    /// <see cref="ShutdownRpcTimeout"/>, for a test that is about what follows the silence.
+    /// </summary>
+    internal static TimeSpan? SilenceBudgetForTests;
+
     /// <summary>Budget for the shutdown RPC itself (connect, write, read the ack).</summary>
     private static readonly TimeSpan ShutdownRpcTimeout = TimeSpan.FromSeconds(2);
 
@@ -532,7 +538,7 @@ public static class LocalServerDiscovery
     /// <param name="budget">Test seam: instead of <see cref="ShutdownRpcTimeout"/>, for a test that is not about the budget.</param>
     internal static async Task<ShutdownAck> RequestShutdownAsync(string socketPath, string reason, bool immediately, TimeSpan? grace, TimeSpan? budget = null)
     {
-        using var cts = new CancellationTokenSource(budget ?? ShutdownRpcTimeout);
+        using var cts = new CancellationTokenSource(budget ?? SilenceBudgetForTests ?? ShutdownRpcTimeout);
         using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), cts.Token);
 
@@ -653,7 +659,7 @@ public static class LocalServerDiscovery
         // An answer from a socket in a directory others could have made names whatever they like.
         if (LocalDaemonProof.WhyNotSafeToConnect(socketPath) is not null) return null;
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(AskBudget);
+        cts.CancelAfter(SilenceBudgetForTests ?? AskBudget);
         try
         {
             using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
