@@ -10,6 +10,7 @@ checkout, comparing state and data after every step.
 ```
 fleet-run -- testwalk --tier models        # build the driver, generate the scenarios, check and run every model
 tman state-docs [-Check]                   # write (or compare) docs/states; about 10 s, light enough for any machine
+fleet-run -- testwalk --tier models-browser # the chat panels in a browser, once as /claude and once as /acp
 fleet-run -- testwalk --tier models-tlc    # TLC on every model (docker: the container is --rm, --network none, labelled)
 testwalk --tier models --select mailbox    # one model's checks and scenarios (ids match by substring)
 ```
@@ -26,7 +27,7 @@ nodes build the driver (`-c Statewalk`, into its own `bin/Statewalk`) and its `s
 `{reports}/features/<model>`, the tier's own report directory, which testwalk makes fresh for every run: they never drift
 from a model's edit, and two runs in one checkout never share or clear each other's; both run only when
 the tier does, so `models-tlc` builds none of it (`models-domain`, below, builds the driver for itself). Needs dotnet, statewalk and testwalk;
-it is not part of `tman gate`; CI runs all three tiers (`models.yml`).
+it is not part of `tman gate`; CI runs all four tiers (`models.yml`).
 
 What each model holds the daemon to is in its page under [docs/states](../../docs/states/index.md), generated from the
 model: its states and how each is seen, its actions, refusals and rules, and how the rule breaks without the protection.
@@ -35,7 +36,7 @@ Never edit a page. After a change to a model run `tman state-docs` (statewalk on
 compares the whole text, where statewalk is installed.
 
 The models under `models/window/` are the window's own lifecycles, driven against its TypeScript by a driver of their own (see
-"The window driver" below).
+"The window driver" below). Those under `models/browser/` are the two agent chats as a person has them ("The browser driver").
 
 ## What a model proves
 
@@ -92,6 +93,19 @@ backend. Timers are node's mock timers, so a deadline passes at once. The scenar
 `src/BeagleTerm.Frontend/src/test-setup/statewalk/`, one file per fixture, found by its `export const fixture`; what it plays is in its header. The type check covers them. It
 draws nothing: what is on screen, focus and typing stay with the mounted tests.
 
+## The browser driver
+
+`tests/playwright/statewalk/driver.mjs` drives the real `/claude` and `/acp` panels in Chromium, over a backend, a session server and a Vite
+of its own (`stack.mjs`, with the environment the Playwright specs' stack has), in the tier `models-browser`. Every model there runs twice, with `--adapter claude` and
+`--adapter acp`: what the chats share is one model, and a move only one of them has says so with `surface="claude"`. The scenarios are in
+`tests/playwright/statewalk/scenarios/`, one file per fixture, found by its `export const fixture`. They act only by keyboard and mouse and
+read only what is on the page; what a chat's panel offers and shows is in `chats.mjs`. The agent is the specs' stand-in, led by the
+scenario over a socket (`agents.mjs`): it makes a move when the model does, and says what it was told, so an answer is held to what
+reached the agent and not to what the page says it sent.
+
+One page and one session server serve all scenarios of a model. Before each one the driver ends the last chat and proves that no
+panel and no agent is left. It prints its scenarios per second at the end.
+
 ## The driver
 
 `BeagleTerm.Statewalk.Driver` speaks statewalk's driver protocol v1 itself (no Statewalk.DriverKit, so the repo
@@ -108,9 +122,9 @@ code, since one list is what every branch that adds a model would edit.
 
 To add a model, add these files and edit no list:
 
-1. the model in `models/` or `models/window/` (a concept goes in `models/checked/`, with its `Checked only:` line);
+1. the model in `models/`, `models/window/` or `models/browser/` (a concept goes in `models/checked/`, with its `Checked only:` line);
 2. in it, a `variant` without the protection;
-3. for a driven model, its driver (for one in `models/window/`, its scenario in `src/test-setup/statewalk/`);
+3. for a driven model, its driver (for one in `models/window/`, its scenario in `src/test-setup/statewalk/`; for one in `models/browser/`, in `tests/playwright/statewalk/scenarios/`);
 4. its page, by `tman state-docs`.
 
 `StatewalkModelsTests` (fast gate) fails when a driven model has no driver, a driver no model, a model no variant, or a folder

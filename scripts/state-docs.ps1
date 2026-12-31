@@ -1,6 +1,6 @@
 #!/usr/bin/env pwsh
 # The state documentation (docs/states/), generated from the state models in tests/Statewalk/models (driven against the
-# daemon), models/window (driven against the window) and models/checked (checked alone) by statewalk. A page is named for its model, wherever it is.
+# daemon), models/window (driven against the window), models/browser (driven against the chat panels in a browser) and models/checked (checked alone) by statewalk. A page is named for its model, wherever it is.
 #
 #   tman state-docs              write every page and the index (docs/states/index.md)
 #   tman state-docs -Check       write nothing; exit 1 when a page differs from what its model generates now
@@ -22,7 +22,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $root = Split-Path -Parent $PSScriptRoot
 # Each directory of models, as the repository spells it.
-$modelDirs = @('tests/Statewalk/models', 'tests/Statewalk/models/window', 'tests/Statewalk/models/checked')
+$modelDirs = @('tests/Statewalk/models', 'tests/Statewalk/models/window', 'tests/Statewalk/models/browser', 'tests/Statewalk/models/checked')
 $pagesDir = Join-Path $root 'docs/states'
 if (-not (Get-Command statewalk -ErrorAction SilentlyContinue)) {
     Write-Error 'statewalk is not on PATH: dotnet tool install -g Statewalk' -ErrorAction Continue
@@ -191,9 +191,9 @@ $index = @(
     '# States', '',
     'How the session server''s lifecycles work, state by state. Each page is generated from a statewalk model that is also',
     'a test: statewalk searches every state the model can reach, and a model with a driver is then run against the daemon''s own',
-    'handlers, or the window''s own code, with each state compared after every step ([how](../../tests/Statewalk/README.md)). The page of such a model says what the product does.',
+    'handlers, the window''s own code or the app in a browser, with each state compared after every step ([how](../../tests/Statewalk/README.md)). The page of such a model says what the product does.',
     'One whose text has a line that begins "Checked only:" or "Check and TLC only:" has no driver: its page says what the product should do, or, for a concept, what a design would do.', '',
-    'Do not edit a page. Change the model in `tests/Statewalk/models` (or `models/window`; `models/checked` has the models checked alone), run',
+    'Do not edit a page. Change the model in `tests/Statewalk/models` (or `models/window`, `models/browser`; `models/checked` has the models checked alone), run',
     '`tman state-docs`, and commit both. The fast gate',
     'fails when a page and its model are out of step.', '',
     'There is one page per model, named for it, in this folder: the folder''s listing (or the sidebar) is the index. A',

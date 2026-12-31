@@ -95,7 +95,7 @@ export function e2ePtyHosts() {
           { encoding: "utf8", timeout: 30_000, windowsHide: true })
       : execFileSync("pgrep", ["-af", "beagle-ptyhost-"], { encoding: "utf8", timeout: 10_000 });
     return listed.split(/\r?\n/)
-      .filter((line) => /PtyHost(\.dll|\.exe)/i.test(line) && new RegExp(`--pipe\\s+"?beagle-ptyhost-\\S*${suffix}\\d`).test(line))
+      .filter((line) => /PtyHost(\.dll|\.exe)/i.test(line) && new RegExp(`--pipe\\s+"?\\S*beagle-ptyhost-\\S*${suffix}\\d`).test(line))
       .map((line) => Number(line.trim().split(/\s+/)[0])).filter((pid) => pid > 0);
   } catch {
     return []; // pgrep exits 1 when nothing matches

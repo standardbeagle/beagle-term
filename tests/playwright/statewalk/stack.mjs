@@ -1,0 +1,126 @@
+import { spawn } from 'node:child_process';
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from '@playwright/test';
+import { startAgents } from './agents.mjs';
+import { buildRoot } from './build-root.mjs';
+import { stackEnv } from '../fixtures/stack-env.mjs';
+import { waitUntil } from './statewalk-io.mjs';
+
+const playwrightDir = fileURLToPath(new URL('..', import.meta.url));
+const repo = join(playwrightDir, '..', '..');
+const frontend = join(repo, 'src', 'BeagleTerm.Frontend');
+
+const freePort = () => new Promise((resolve, reject) => {
+  const probe = createServer();
+  probe.on('error', reject);
+  probe.listen(0, '127.0.0.1', () => {
+    const { port } = /** @type {import('node:net').AddressInfo} */ (probe.address());
+    probe.close(() => resolve(port));
+  });
+});
+
+/**
+ * One whole app of this driver's own, for all its scenarios: backend, session server, Vite, a browser with one page, and
+ * the agents it leads. An instance, ports and folders nobody else has, so several drivers run side by side
+ * and none meets a developer's app. Everything goes when the driver ends.
+ */
+export async function startStack() {
+  const root = mkdtempSync(join(tmpdir(), 'bt-statewalk-'));
+  const [backendPort, frontendPort] = [await freePort(), await freePort()];
+  // `e2e-w<number>` is a test instance (BeagleTermPaths.IsTestInstance): on any other name closing all sessions leaves work running.
+  const instance = `e2e-w${process.pid}`;
+  const agents = await startAgents(root);
+
+  // The driver's own environment first: stack-env starts from it, and session-daemons.mjs reads the instance and port there.
+  const folders = { BEAGLE_DATA_DIR: 'data', BEAGLE_STATE_DIR: 'state', BEAGLE_LOG_DIR: 'logs', BEAGLE_CRASH_DIR: 'crash',
+    BEAGLE_TRANSCRIPT_DIR: 'transcripts', BEAGLE_PLUGINS_DIR: 'plugins', BEAGLE_SCREENS_DIR: 'screens', BEAGLE_DEBUG_LOG_DIR: 'logs',
+    BEAGLE_E2E_TEMP_ROOT: 'files', CLAUDE_CONFIG_DIR: 'claude' };
+  for (const [name, dir] of Object.entries(folders)) {
+    mkdirSync(join(root, dir), { recursive: true });
+    process.env[name] = join(root, dir);
+  }
+  // As somebody who has used Claude here left it, or the daemon asks to trust the folder first (ClaudeAccountSetup).
+  writeFileSync(join(root, 'claude', '.claude.json'),
+    JSON.stringify({ hasCompletedOnboarding: true, projects: { [homedir()]: { hasTrustDialogAccepted: true } } }));
+  Object.assign(process.env, {
+    BEAGLE_HISTORY_FILE: join(root, 'history.txt'),
+    BEAGLE_PATHS_FILE: join(root, 'paths.conf.absent'),
+    BEAGLE_E2E_INSTANCE: instance,
+    BEAGLE_E2E_UID: 'statewalk',
+    BACKEND_PORT: String(backendPort),
+    BEAGLE_FRONTEND_PORT: String(frontendPort),
+    BEAGLE_DEV_TOKEN_FILE: join(root, 'token', 'devserver.token'),
+    BEAGLE_VITE_CACHE_DIR: join(root, 'vite'),
+    BEAGLE_CLAUDE_PATH: agents.program('claude'),
+    BEAGLE_ACP_COMMAND: agents.program('acp'),
+    BEAGLE_PLAYWRIGHT_BUILD_ROOT: buildRoot,
+    BEAGLE_E2E_BACKEND_BUILT: 'true',
+  });
+  const env = stackEnv(playwrightDir);
+  const stack = { instance, uid: 'statewalk', backendPort, frontendPort, devTokenFile: process.env.BEAGLE_DEV_TOKEN_FILE ?? '',
+    agentRefusalsLog: join(root, 'agent-refusals.log') };
+
+  /** @type {import('node:child_process').ChildProcess[]} */
+  const children = [];
+  /** @param {string} name @param {string[]} command @param {object} environment @param {string} cwd */
+  const start = (name, [program, ...args], environment, cwd) => {
+    const child = spawn(program, args, { cwd, env: /** @type {any} */ (environment), stdio: ['ignore', 'pipe', 'pipe'] });
+    const log = createWriteStream(join(root, `${name}.log`));
+    child.stdout?.pipe(log);
+    child.stderr?.pipe(log);
+    children.push(child);
+    return child;
+  };
+  /** @param {string} name @param {string} url @param {import('node:child_process').ChildProcess} child */
+  const answers = async (name, url, child) => {
+    const ok = () => fetch(url).then((r) => r.ok, () => false);
+    await waitUntil(`${name} to answer`, async () => child.exitCode !== null ? 'ended' : await ok(), (v) => v !== false, 120_000)
+      .then((v) => { if (v === 'ended') throw new Error(`${name} ended with ${child.exitCode}`); })
+      .catch((e) => { throw new Error(`${e.message}\n${tail(join(root, `${name}.log`))}`); });
+  };
+
+  /** @type {import('@playwright/test').Browser | undefined} */
+  let browser;
+  const stop = async () => {
+    await browser?.close().catch(() => {});
+    agents.stop();
+    for (const child of children.reverse()) await end(child);
+    // The PTY host outlives its daemon on purpose (live-upgrade.md §10.7), so nobody else ends this instance's. Read after the
+    // environment is set: the module takes its instance from there.
+    const { e2ePtyHosts } = await import('../fixtures/session-daemons.mjs');
+    for (const pid of e2ePtyHosts()) try { process.kill(pid, 'SIGTERM'); } catch { /* it had just ended */ }
+    rmSync(root, { recursive: true, force: true });
+  };
+  try {
+    const backend = start('backend', [process.execPath, 'fixtures/start-backend.mjs'], env.backendEnvironment(stack), playwrightDir);
+    const vite = start('vite', [process.execPath, 'node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(frontendPort), '--strictPort'],
+      env.frontendEnvironment(stack), frontend);
+    [browser] = await Promise.all([chromium.launch(), answers('backend', `http://127.0.0.1:${backendPort}/health`, backend),
+      answers('vite', `http://127.0.0.1:${frontendPort}/`, vite)]);
+    const page = await browser.newPage({ baseURL: `http://127.0.0.1:${frontendPort}` });
+    page.on('pageerror', (e) => console.error(`[page] ${e.message}`));
+    page.setDefaultTimeout(10_000);
+    return { page, agents, root, stop };
+  } catch (e) {
+    await stop();
+    throw e;
+  }
+}
+
+/** @param {import('node:child_process').ChildProcess} child */
+async function end(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const gone = new Promise((resolve) => child.once('exit', resolve));
+  child.kill('SIGTERM');
+  // Its own end stops the session daemon too (start-backend.mjs), which takes a moment.
+  const late = setTimeout(() => child.kill('SIGKILL'), 20_000);
+  await gone;
+  clearTimeout(late);
+}
+
+/** @param {string} file */
+export const tail = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').slice(-30).join('\n') : '');
