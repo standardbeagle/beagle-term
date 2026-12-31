@@ -355,6 +355,93 @@ public sealed class ChatRecordTests : IAsyncLifetime
         Assert.True(ChatPage.CursorOf(Enumerable.Range(0, 50).Select(n => $"{n}")).Length <= ChatPage.MaxCursorChars);
     }
 
+    /// <summary>The disk refused a line inside the window's page: the page in front of it repeats nothing the window has.</summary>
+    [Fact]
+    public async Task ACursorWithAGapBehindItsFirstLine_StillEndsAtTheFirst()
+    {
+        var record = ChatRecord.OfClaude(_store, "c");
+        record.Begin(new TranscriptHeader());
+        await WriteTurnsAsync(record, 5);
+        var page = (await record.ReadPageAsync("eu3", CancellationToken.None))!;
+        var lines = (await record.ReadAsync(CancellationToken.None))!.Lines.Where(l => !PipeStreamMark.Is(l)).Skip(page.Lines.Count).ToList();
+        lines.Insert(1, Convert.ToBase64String(Answer(99)));
+
+        Assert.Equal(page.Lines, (await record.ReadPageAsync(ChatPage.CursorOf(lines), CancellationToken.None))!.Lines);
+        Assert.Equal(page.Lines, (await record.ReadPageAsync("enever-written,u3,u4", CancellationToken.None))!.Lines);
+    }
+
+    /// <summary>A crash in the very first move: the archive is there, and the live file still has all it holds.</summary>
+    [Fact]
+    public async Task AFirstMoveThatWasCutOff_ShowsNoLineTwice()
+    {
+        var record = ChatRecord.OfClaude(_store, "c");
+        record.Begin(new TranscriptHeader());
+        await WriteTurnsAsync(record, 5);
+        var whole = (await ReadAllPagesAsync(record)).Stream;
+        var live = _store.PathFor("pipes", "c");
+        var archive = Path.ChangeExtension(live, ".archive");
+        Assert.False(File.Exists(archive));
+        await _store.DisposeAsync();
+        await File.WriteAllLinesAsync(archive, (await File.ReadAllLinesAsync(live)).Take(6));
+
+        _store = Open();
+        record = ChatRecord.OfClaude(_store, "c");
+        Assert.Equal(whole, (await ReadAllPagesAsync(record)).Stream);
+        await WriteTurnsAsync(record, 300); // moves
+        Assert.StartsWith(whole, (await ReadAllPagesAsync(record)).Stream);
+    }
+
+    /// <summary>The same for a chat of an older build, whose header says nothing of an archive: without one, and with one.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMoveThatWasCutOff_InAnOlderBuildsChat_ShowsNoLineTwice(bool hasArchive)
+    {
+        var record = ChatRecord.OfClaude(_store, "c");
+        record.Begin(new TranscriptHeader());
+        await WriteTurnsAsync(record, hasArchive ? 300 : 5);
+        var live = _store.PathFor("pipes", "c");
+        Assert.Equal(hasArchive, File.Exists(Path.ChangeExtension(live, ".archive")));
+        await _store.DisposeAsync();
+        var lines = await File.ReadAllLinesAsync(live);
+        lines[0] = System.Text.RegularExpressions.Regex.Replace(lines[0], ",\"archiveLength\":\\d+", "");
+        Assert.DoesNotContain("archiveLength", lines[0]);
+        await File.WriteAllLinesAsync(live, lines);
+
+        _store = Open();
+        record = ChatRecord.OfClaude(_store, "c");
+        var before = (await ReadAllPagesAsync(record)).Stream;
+        var moves = 0;
+        _store.MovedToArchiveForTests = () => { moves++; throw new InvalidOperationException("the daemon ends here"); };
+        try { await WriteTurnsAsync(record, 300); } catch (InvalidOperationException) { }
+        await _store.DisposeAsync();
+        Assert.True(moves > 0);
+
+        _store = Open();
+        var stream = (await ReadAllPagesAsync(ChatRecord.OfClaude(_store, "c"))).Stream;
+        Assert.StartsWith(before, stream);
+        var ids = System.Text.RegularExpressions.Regex.Matches(stream, "beagleterm_stamp\",\"id\":\"([^\"]+)").Select(m => m.Groups[1].Value).ToList();
+        Assert.Equal(ids.Distinct(), ids);
+    }
+
+    /// <summary>What waits to be begun: a clear reaches its lines, and what goes on from it goes behind it.</summary>
+    [Fact]
+    public async Task WhatWaitsToBeBegun_IsClearedToo_AndGoesOnInOrder()
+    {
+        var full = true;
+        _store.WritingWholeForTests = _ => { if (full) throw new IOException("full"); };
+        _store.Reset("console", "k", new TranscriptHeader(), ["a", "secret"]);
+        _store.Continue("console", "k", new TranscriptHeader(), ["b"]);
+        await Assert.ThrowsAsync<IOException>(() => _store.RemoveLinesAsync("console", "k", l => l != "secret"));
+        await Assert.ThrowsAsync<IOException>(() => _store.AppendAsync("console", "k", "too early"));
+        full = false;
+        await Assert.ThrowsAsync<IOException>(() => _store.AppendAsync("console", "k", "still too early"));
+        await _store.RemoveLinesAsync("console", "k", l => l != "secret");
+        await _store.AppendAsync("console", "k", "c");
+
+        Assert.Equal(["a", "b", "c"], (await _store.LoadAsync("console", "k"))!.Lines);
+    }
+
     /// <summary>A read leaves the files as they are: another server may be moving lines in them.</summary>
     [Fact]
     public async Task ARead_ChangesNoArchive()

@@ -108,9 +108,11 @@ internal sealed class ChatRecord(TranscriptStore store, string kind, string chat
     internal async Task<ChatPage?> ReadPageAsync(string? before, CancellationToken ct)
     {
         long? place = null;
-        Func<string, bool>? isIt = null;
-        var met = false;
-        if (before is not null && !ChatPage.TryRead(before, out place, out isIt)) return null;
+        if (before is not null)
+        {
+            if (!ChatPage.TryRead(before, out place, out var rankOf)) return null;
+            if (rankOf is not null && (place = await PlaceOfAsync(rankOf, ct).ConfigureAwait(false)) is null) return null;
+        }
 
         var lines = new List<string>();
         var places = new List<long>();
@@ -118,15 +120,6 @@ internal sealed class ChatRecord(TranscriptStore store, string kind, string chat
         var more = false;
         var found = await store.ReadBackAsync(kind, chatId, place, (at, line) =>
         {
-            if (isIt is not null)
-            {
-                // Every line the cursor names stands behind the page.
-                if (PipeStreamMark.Is(line)) return true;
-                var named = isIt(line);
-                met |= named;
-                if (named || !met) return true;
-                isIt = null;
-            }
             if (PipeStreamMark.Is(line)) return true;
             // This line ends where the page may begin: at a turn, or in one that is too long at any line's start. Not between a
             // stamp and what it is the stamp of.
@@ -142,10 +135,25 @@ internal sealed class ChatRecord(TranscriptStore store, string kind, string chat
             first = at;
             return true;
         }, ct).ConfigureAwait(false);
-        if (!found || isIt is not null && !met) return null;
+        if (!found) return null;
         lines.Reverse();
         places.Reverse();
         return new ChatPage(kind == ClaudeKind ? Stamped(lines, places) : lines, more ? ChatPage.CursorOf(first) : null);
+    }
+
+    /// <summary>
+    /// Where the first of the lines a cursor names stands. A later one counts only when those before it are nowhere in the record,
+    /// because the disk refused them. Null when none is there.
+    /// </summary>
+    private async Task<long?> PlaceOfAsync(Func<string, int> rankOf, CancellationToken ct)
+    {
+        (int Rank, long Place)? best = null;
+        await store.ReadBackAsync(kind, chatId, null, (at, line) =>
+        {
+            if (rankOf(line) is >= 0 and var rank && (best is null || rank < best.Value.Rank)) best = (rank, at);
+            return best is not { Rank: 0 };
+        }, ct).ConfigureAwait(false);
+        return best?.Place;
     }
 
     /// <summary>What the chat had done in front of <paramref name="before"/>. Page by page, so that a long record holds up nobody's writes. Null as <see cref="ReadPageAsync"/>.</summary>

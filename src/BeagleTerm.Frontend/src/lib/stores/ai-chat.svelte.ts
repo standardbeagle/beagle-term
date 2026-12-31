@@ -472,7 +472,10 @@ export function trimChatMessages(
   if (drop === 0) return { messages, trimmed: alreadyTrimmed };
   // Cut where the record can be asked for what is in front.
   const from = body.findIndex((m, i) => i >= drop && m.record !== undefined);
-  if (from >= 0) return { messages: body.slice(from), trimmed: 0, before: cursorBefore(body[from].record!) };
+  if (from >= 0) {
+    const kept = body.slice(from);
+    return { messages: kept, trimmed: 0, before: cursorBefore(kept) };
+  }
   const trimmed = alreadyTrimmed + drop;
   return { messages: [trimmedMarker(trimmed), ...body.slice(drop)], trimmed };
 }

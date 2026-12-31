@@ -177,7 +177,7 @@ describe('a long chat', () => {
     const session = createAiChatSession();
     fill(session, MAX_CHAT_MESSAGES + 10);
     expect(session.messages[0].id).toBe('i11');
-    expect(session.olderBefore).toBe('er11');
+    expect(session.olderBefore).toBe('er11,r13,r15,r17');
   });
 
   it('has the result of a call it let go of when the page with the call comes back', () => {

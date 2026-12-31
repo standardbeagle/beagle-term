@@ -89,8 +89,21 @@ export function createStampReader() {
   };
 }
 
-/** The cursor for what stands in front of the entry the record calls `record`. */
-export const cursorBefore = (record: string) => `e${record}`;
+/** How many entries a cursor names. Its host takes 160 characters, and an id has up to 36. */
+const NAMED_ENTRIES = 4;
+
+/**
+ * The cursor for what stands in front of `messages`, oldest first. The first few entries are named: one could be an entry the
+ * host's disk refused, which is not in the record.
+ */
+export function cursorBefore(messages: ChatMessage[]): string {
+  const named = new Set<string>();
+  for (const { record } of messages) {
+    if (record) named.add(record);
+    if (named.size === NAMED_ENTRIES) break;
+  }
+  return `e${[...named].join(',')}`;
+}
 
 /** What was said is on record now: the message on screen takes the record's id and time. */
 export function withPlace(messages: ChatMessage[], text: string, point: RecordPoint): ChatMessage[] {

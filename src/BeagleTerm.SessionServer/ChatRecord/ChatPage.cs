@@ -51,20 +51,20 @@ internal sealed record ChatPage(IReadOnlyList<string> Lines, string? Before)
     internal static string CursorOf(long place) => "p" + place.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// Reads a cursor back: a place, or the test for the line it names. False for anything else. A window that lets go of the
-    /// older part of a chat names the entry it kept (<c>e</c> and the entry's id).
+    /// Reads a cursor back: a place, or what ranks a line by which of the named ones it is (0 the first, -1 none). False for anything
+    /// else. A window that lets go of the older part of a chat names the entries it kept, the first few: <c>e</c> and their ids.
     /// </summary>
-    internal static bool TryRead(string cursor, out long? place, out Func<string, bool>? isIt)
+    internal static bool TryRead(string cursor, out long? place, out Func<string, int>? rankOf)
     {
         place = null;
-        isIt = null;
-        if (cursor.Length == 0) return false;
-        if (cursor.StartsWith('e'))
+        rankOf = null;
+        if (cursor.Length is 0 or > MaxCursorChars) return false;
+        if (cursor[0] == 'e')
         {
-            var id = cursor[1..];
-            if (id.StartsWith('p')) return TryRead(id, out place, out isIt);
-            if (id.Length is 0 or > 64 || !id.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')) return false;
-            isIt = line => ChatStamp.Names(line, id);
+            var ids = cursor[1..].Split(',');
+            if (ids[0].StartsWith('p')) return TryRead(ids[0], out place, out rankOf);
+            if (!ids.All(id => id.Length > 0 && id.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'))) return false;
+            rankOf = line => Array.FindIndex(ids, id => ChatStamp.Names(line, id));
             return true;
         }
         if (cursor.Length > 1 && cursor[0] == 'p'
@@ -73,16 +73,16 @@ internal sealed record ChatPage(IReadOnlyList<string> Lines, string? Before)
             place = at;
             return true;
         }
-        if (cursor[0] != 'h' || cursor.Length == 1 || (cursor.Length - 1) % DigestChars != 0 || cursor.Length > MaxCursorChars) return false;
-        var named = cursor[1..].Chunk(DigestChars).Select(c => new string(c)).ToHashSet(StringComparer.Ordinal);
-        isIt = line => named.Contains(Digest(line));
+        if (cursor[0] != 'h' || cursor.Length == 1 || (cursor.Length - 1) % DigestChars != 0) return false;
+        var named = cursor[1..].Chunk(DigestChars).Select(c => new string(c)).ToArray();
+        rankOf = line => Array.IndexOf(named, Digest(line));
         return true;
     }
 
     private const int DigestChars = 16;
 
     /// <summary>No cursor is longer.</summary>
-    internal const int MaxCursorChars = 1 + NamedLines * DigestChars;
+    internal const int MaxCursorChars = 160;
 
     private static string Digest(string line) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(line)).AsSpan(0, DigestChars / 2));
 }
