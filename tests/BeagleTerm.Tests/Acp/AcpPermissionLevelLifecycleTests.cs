@@ -362,6 +362,44 @@ public class AcpPermissionLevelLifecycleTests
         await turn.WaitAsync(Timeout);
     }
 
+    /// <summary>Copilot runs a second call once the first is always allowed, and leaves the second's request open.</summary>
+    [SkippableFact]
+    public async Task ARequestWhoseCallEndedWithoutAnAnswer_IsOver()
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        var settled = new ConcurrentQueue<string>();
+        svc.PermissionSettled += (_, id) => settled.Enqueue(id);
+        await svc.CreateSessionAsync(null, Cwd, command, "beside", sendInitialPrompt: false).WaitAsync(Timeout);
+
+        var turn = watch.TurnAsync(svc, "beside", "/beside");
+        await WaitUntilAsync(() => watch.Asked.Count == 2);
+        var ids = watch.Asked.Select(json => JsonDocument.Parse(json).RootElement.GetProperty("requestId").GetString()!).ToArray();
+        Assert.True(svc.RespondPermission("beside", ids[0], "allow_once", cancelled: false));
+
+        Assert.Equal("BESIDE: cancelled", await turn);
+        Assert.Equal([ids[1]], settled);
+        Assert.Empty(svc.PendingPermissionRequestIds("beside"));
+        Assert.False(svc.RespondPermission("beside", ids[1], "allow_once", cancelled: false));
+    }
+
+    [SkippableFact]
+    public async Task WhatASubagentSays_IsNotTheAnswer()
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        var thoughts = new ConcurrentQueue<string>();
+        svc.ReasoningDeltaReceived += (_, text) => thoughts.Enqueue(text);
+        await svc.CreateSessionAsync(null, Cwd, command, "sub", sendInitialPrompt: false).WaitAsync(Timeout);
+
+        Assert.Equal("the answer", await watch.TurnAsync(svc, "sub", "/subagent"));
+        Assert.Empty(thoughts);
+    }
+
     [Fact]
     public async Task SetPermission_OnAnUnknownChat_Throws()
     {
