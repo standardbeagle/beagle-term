@@ -56,6 +56,9 @@ internal sealed class LeftoverContext
     /// <summary>What became of a terminal that is neither running here nor seen to end here (<see cref="TerminalFate"/>).</summary>
     public Func<string, TerminalFate> FateOf { get; init; } = static _ => TerminalFate.Unknown;
 
+    /// <summary>Whether a tman run or hold has ended, by its id and the store its processes name: from then on it owns nothing. Default: not known to.</summary>
+    public Func<string, string?, bool> RunOver { get; init; } = static (_, _) => false;
+
     /// <summary>A pid that is in the process table but could not be read: it is not proof that its process ended.</summary>
     public Func<int, bool> Unreadable { get; init; } = static _ => false;
 
@@ -179,9 +182,15 @@ internal static class LeftoverRules
     /// <summary>Markers of work a supervisor owns: tman runs and holds (a shared machine's jobs all run under tman).</summary>
     internal static readonly string[] OwnedElsewhereVars = ["TMAN_RUN_ID", "TMAN_HOLD_ID"];
 
+    /// <summary>Where the tman that started a process keeps its records, when not in its usual place.</summary>
+    private const string TmanStoreVar = "TMAN_HOME";
+
     /// <summary>The environment variables read from a process; nothing else of its environment is kept.</summary>
     internal static readonly string[] Keys =
-        [TerminalVar, InstanceVar, AgentPidVar, AgentSessionVar, "CLAUDECODE", UntilVar, LastCommandVar, .. OwnedElsewhereVars];
+        [TerminalVar, InstanceVar, AgentPidVar, AgentSessionVar, "CLAUDECODE", UntilVar, LastCommandVar, TmanStoreVar, .. OwnedElsewhereVars];
+
+    /// <summary>How the unit of a tman run's processes begins; the run's id follows.</summary>
+    private const string TmanUnit = "tman-";
 
     /// <summary>Processes that exist only to feed a reader.</summary>
     private static readonly HashSet<string> Followers = new(StringComparer.Ordinal)
@@ -232,7 +241,7 @@ internal static class LeftoverRules
 
     /// <summary>Not ours for a reason of its own, and not merely because it says nothing (no markers, or none that can be read).</summary>
     private static bool HasOtherOwner(ProcFacts p, LeftoverContext ctx) =>
-        p.Uid != ctx.Uid || p.Get(TerminalVar) is not null || OwnedElsewhere(p, ctx.OwnCgroup) is not null;
+        p.Uid != ctx.Uid || p.Get(TerminalVar) is not null || OwnedElsewhere(p, ctx) is not null;
 
     /// <summary>A date and a time, both: "08:00" alone would be read as today's, and be over when tomorrow's was meant.</summary>
     private static DateTimeOffset? UntilOf(ProcFacts p) =>
@@ -291,7 +300,7 @@ internal static class LeftoverRules
         if (p.Get(TerminalVar) is not { } terminal) return new(LeftoverKind.NotOurs, "not started in a BeagleTerm terminal");
         if (!string.Equals(BeagleTermPaths.Normalize(p.Get(InstanceVar)), ctx.Instance, StringComparison.Ordinal))
             return new(LeftoverKind.NotOurs, "another BeagleTerm instance's", terminal);
-        if (OwnedElsewhere(p, ctx.OwnCgroup) is { } owner) return new(LeftoverKind.NotOurs, owner, terminal);
+        if (OwnedElsewhere(p, ctx) is { } owner) return new(LeftoverKind.NotOurs, owner, terminal);
 
         var session = p.Get(AgentSessionVar);
         if (ctx.LiveTerminalPids.Contains(p.Pid)) return new(LeftoverKind.Live, "a running terminal", terminal, session);
@@ -317,20 +326,21 @@ internal static class LeftoverRules
     }
 
     /// <summary>
-    /// Who else owns the process, or null: a tman run or hold, a container, by marker or by cgroup unit. The
+    /// Who else owns the process, or null: a tman run or hold that is not over, a container, by marker or by cgroup unit. The
     /// daemon's own cgroup is not evidence: a daemon tman started puts every terminal it spawns in tman's scope.
     /// </summary>
-    internal static string? OwnedElsewhere(ProcFacts p, string? ownCgroup = null)
+    private static string? OwnedElsewhere(ProcFacts p, LeftoverContext ctx)
     {
+        bool Over(string run) => ctx.RunOver(run, p.Get(TmanStoreVar));
         foreach (var v in OwnedElsewhereVars)
-            if (p.Get(v) is not null) return "owned by tman";
+            if (p.Get(v) is { } run && !Over(run)) return "owned by tman";
         var name = Path.GetFileName(p.Name);
         if (ContainerClients.Contains(name)) return "a container's";
         if (OwnServers.Any(o => name.StartsWith(o, StringComparison.Ordinal) || (p.Args.Count > 0 && Path.GetFileName(p.Args[0]).StartsWith(o, StringComparison.Ordinal))))
             return "a BeagleTerm server";
-        if (p.Cgroup is not { } cg || cg == ownCgroup) return null;
+        if (p.Cgroup is not { } cg || cg == ctx.OwnCgroup) return null;
         var unit = cg[(cg.LastIndexOf('/') + 1)..];
-        if (unit.StartsWith("tman-", StringComparison.Ordinal)) return "owned by tman";
+        if (unit.StartsWith(TmanUnit, StringComparison.Ordinal)) return Over(Path.GetFileNameWithoutExtension(unit)[TmanUnit.Length..]) ? null : "owned by tman";
         if (unit.Contains("hold", StringComparison.Ordinal)) return "a hold's";
         if (cg.Contains("docker", StringComparison.Ordinal) || cg.Contains("containerd", StringComparison.Ordinal)
             || cg.Contains("libpod", StringComparison.Ordinal) || cg.Contains("/lxc", StringComparison.Ordinal))

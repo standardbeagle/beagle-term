@@ -332,7 +332,7 @@ When your session ends, the session server ends what you left running, with ever
 as well as a `tail -F`. It knows your processes by your terminal and your agent's pid, waits two minutes (none when your
 terminal itself ends), and asks nobody. What has a running agent or an open terminal in it is never touched.
 
-- **Something that must outlive you** belongs in `bctl op start`, `bctl service` or a tman run, which own their processes.
+- **Something that must outlive you** belongs in `bctl op start`, `bctl service` or a tman run, which own their processes while they run.
 - **A job you detach** is left alone while it works. `setsid` always shows; `nohup` shows when bash or zsh runs it, but a
   Node program started by `nohup` inside an `sh` script does not, so use `setsid` there. It counts as over after 30 minutes without
   processor time and without an established connection; listening on a port alone does not count as work.

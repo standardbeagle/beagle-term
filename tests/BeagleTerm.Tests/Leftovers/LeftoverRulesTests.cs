@@ -166,6 +166,28 @@ public class LeftoverRulesTests
         Assert.Equal(LeftoverKind.NotOurs, Judge(p, Ctx([p], ended: ["t1"])).Kind);
     }
 
+    /// <summary>
+    /// What "op start" starts runs under tman, and tman ends with the run's first process: an agent that ended there left its server
+    /// marked and in the run's scope for good. The run owned it only while it ran.
+    /// </summary>
+    [Theory]
+    [InlineData("over", "over", true)]
+    [InlineData("live", "live", false)]
+    [InlineData("over", "live", false)] // a run in a run that goes on: the outer one's scope
+    [InlineData("live", "over", false)]
+    public void ATmanRunThatIsOver_OwnsNothingAnyMore(string marker, string scope, bool leftover)
+    {
+        var p = P(70, 1, "python3", start: 60, cgroup: $"/user.slice/user@1000.service/app.slice/tman-{scope}.scope",
+            env: [Term("t1"), Inst("default"), Agent(50), ("TMAN_RUN_ID", marker), ("TMAN_HOME", "/work/store")]);
+        var table = Ctx([p], ended: ["t1"]);
+        var ctx = new LeftoverContext
+        {
+            Uid = table.Uid, Instance = table.Instance, LiveTerminals = table.LiveTerminals, LiveTerminalPids = table.LiveTerminalPids,
+            EndedTerminals = table.EndedTerminals, Lookup = table.Lookup, RunOver = (id, store) => id == "over" && store == "/work/store",
+        };
+        Assert.Equal(leftover ? LeftoverKind.Ended : LeftoverKind.NotOurs, Judge(p, ctx).Kind);
+    }
+
     [Fact]
     public void TheDaemonsOwnCgroup_IsNoEvidence()
     {
