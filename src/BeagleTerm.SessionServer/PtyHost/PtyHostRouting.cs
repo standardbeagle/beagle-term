@@ -320,7 +320,8 @@ internal static class PtyHostRouting
     /// (<c>&lt;program copies&gt;/ptyhost/&lt;content hash&gt;/</c>): an installer renames the app directory under a
     /// running host, and a host must never run from the directory the next install deletes.
     /// </summary>
-    internal static void Start(Options options)
+    /// <returns>The host's process id.</returns>
+    internal static int Start(Options options)
     {
         // Only where a running program's folder cannot be renamed: that refusal is what keeps the sweep off a copy in use.
         var dir = MakeReady(options, sweepFormer: OperatingSystem.IsWindows());
@@ -329,6 +330,7 @@ internal static class PtyHostRouting
         // The host writes to no console; closing our ends keeps it from holding the daemon's.
         try { process.StandardInput.Close(); process.StandardOutput.Close(); process.StandardError.Close(); } catch { }
         ServerLog.Log($"ptyhost: started pid {process.Id} from {dir}");
+        return process.Id;
     }
 
     /// <summary>The copy to run the host from, with the folder of its lock and log there. Clears the copies earlier builds kept in that folder.</summary>

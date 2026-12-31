@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using BeagleTerm.PtyHost;
 using BeagleTerm.PtyHost.Protocol;
 using BeagleTerm.Utilities;
@@ -7,6 +10,9 @@ using BeagleTerm.Utilities;
 // The --advertise ones exist for the compatibility tests: they make this host say what an older (or newer)
 // host would, so a daemon's handling of one is tested without keeping old binaries around. --longest-wait-ms
 // shortens RingRoom.Longest for a test of a real host.
+//
+// Exit codes: 0 ended by itself; 1 stopped by an error; 2 wrong arguments; 3 another host has the lock;
+// 4 it cannot start: a file is gone from its folder, or its lock cannot be opened. 1 and 4 say why in one line.
 
 string? Arg(string name)
 {
@@ -32,6 +38,23 @@ if (string.IsNullOrEmpty(pipe))
 using var log = new BoundedLineLog(Arg("--log"), $"ptyhost {Environment.ProcessId}",
     LogFiles.ParseFiles(Environment.GetEnvironmentVariable(LogFiles.FilesEnvVar)),
     LogFiles.ParseDays(Environment.GetEnvironmentVariable(LogFiles.DaysEnvVar)));
+
+// The runtime aborts, with a core dump, on an exception nobody caught. The reason in the log is worth more than that dump.
+// This is for the other threads: what leaves the main program is not asked about here, so it catches its own below.
+ExceptionHandling.SetUnhandledExceptionHandler(ex =>
+{
+    Say($"host stopped by an unhandled error: {ex}");
+    Environment.Exit(1);
+    return true;
+});
+
+try { LoadWhatIsNeededLater(); }
+catch (Exception ex) when (ex is IOException or BadImageFormatException)
+{
+    Say($"host cannot start from {AppContext.BaseDirectory}: {ex.GetType().Name}: {ex.Message}");
+    return 4;
+}
+
 FileStream? lockFile = null;
 if (Arg("--lock") is { } lockPath)
 {
@@ -45,6 +68,11 @@ if (Arg("--lock") is { } lockPath)
     {
         log.Write($"another PTY host holds {lockPath}; exiting");
         return 3;
+    }
+    catch (UnauthorizedAccessException ex)
+    {
+        Say($"host cannot start: {ex.GetType().Name}: {ex.Message}");
+        return 4;
     }
 }
 
@@ -63,10 +91,32 @@ try
 }
 catch (Exception ex)
 {
-    log.Write($"host stopped: {ex.GetType().Name}: {ex.Message}");
+    Say($"host stopped: {ex.GetType().Name}: {ex.Message}");
     return 1;
 }
 finally
 {
     lockFile?.Dispose();
+}
+
+// One line, in the log and on stderr (which the session server closes, but a person or a test reads).
+void Say(string why)
+{
+    var line = why.ReplaceLineEndings(" | ");
+    log.Write(line);
+    try { Console.Error.WriteLine(line); }
+    catch (IOException) { /* nobody reads it */ }
+}
+
+// A host runs for as long as its terminals do, and its folder may be removed meanwhile. Porta.Pty and its native library
+// would be loaded by the first terminal, so they are loaded now. Not on Windows, where a folder in use cannot be removed.
+// Not inlined: a missing Porta.Pty is then an exception of this call, and not of the whole program's.
+[MethodImpl(MethodImplOptions.NoInlining)]
+void LoadWhatIsNeededLater()
+{
+    var porta = typeof(Porta.Pty.IPtyConnection).Assembly;
+    if (OperatingSystem.IsWindows()) return;
+    // Without it there are no terminals, but pipes processes need none.
+    if (!NativeLibrary.TryLoad("libporta_pty", porta, null, out _))
+        log.Write("libporta_pty cannot be loaded; terminals will be refused");
 }

@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Diagnostics;
+using System.Text;
 using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
@@ -49,9 +51,9 @@ public sealed class PtyHostTroubleTests : IAsyncLifetime
     [Fact]
     public async Task AHostThatCannotBeHad_IsReportedOnTheSecondTry()
     {
-        using var temp = TestTempDir.Create("host-trouble");
+        using var temp = ShortSocketDir.Create("host-trouble");
         var said = new List<string?>();
-        var options = PtyHostTests.NewOptions(temp.Path) with { SourceDir = temp.File("not-there") };
+        var options = NewShortOptions(temp) with { SourceDir = temp.File("not-there") };
         PtyHostRouting.Configure(options);
         PtyHostRouting.ReportTo(said.Add);
         said.Clear();
@@ -94,9 +96,9 @@ public sealed class PtyHostTroubleTests : IAsyncLifetime
     [InlineData(false)]
     public async Task AHostThatComesBackByAnotherWay_TakesTheNoticeBack(bool handover)
     {
-        using var temp = TestTempDir.Create("host-back");
+        using var temp = ShortSocketDir.Create("host-back");
         var said = new List<string?>();
-        var options = PtyHostTests.NewOptions(temp.Path);
+        var options = NewShortOptions(temp);
         PtyHostRouting.ReportTo(said.Add);
         said.Clear();
         for (var i = 0; i < 2; i++)
@@ -107,11 +109,130 @@ public sealed class PtyHostTroubleTests : IAsyncLifetime
         Assert.NotNull(Assert.Single(said));
 
         PtyHostRouting.Configure(options);
-        PtyHostRouting.Start(options);
-        var client = handover ? await PtyHostRouting.ClientForAsync(options.PipeName, CancellationToken.None).WaitAsync(TestTimeouts.Hang) : null;
-        for (var sw = System.Diagnostics.Stopwatch.StartNew(); client is null && sw.Elapsed < TestTimeouts.Hang; await Task.Delay(100))
-            client = await PtyHostRouting.ExistingAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
-        try { Assert.Null(said[^1]); }
-        finally { System.Diagnostics.Process.GetProcessById(client!.HostPid).Kill(); }
+        // Ended however this goes, and gone before its folder is: a connect that failed at once left a host starting in a folder
+        // that was being removed, and the runtime aborts, with a core dump, when it cannot find the program it was given.
+        using var host = Process.GetProcessById(PtyHostRouting.Start(options));
+        try
+        {
+            var client = handover ? await PtyHostRouting.ClientForAsync(options.PipeName, CancellationToken.None).WaitAsync(TestTimeouts.Hang) : null;
+            for (var sw = Stopwatch.StartNew(); client is null && sw.Elapsed < TestTimeouts.Hang; await Task.Delay(100))
+                client = await PtyHostRouting.ExistingAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+            Assert.Equal(host.Id, client?.HostPid);
+            Assert.Null(said[^1]);
+        }
+        finally
+        {
+            host.Kill();
+            await host.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+        }
+    }
+
+    /// <summary>
+    /// The options with a socket in <paramref name="dir"/>. A plain pipe name is a socket under <c>TMPDIR</c>, which under a
+    /// runner is too long for one, and every connect then fails at once.
+    /// </summary>
+    private static PtyHostRouting.Options NewShortOptions(ShortSocketDir dir)
+    {
+        var options = PtyHostTests.NewOptions(dir.Path);
+        return OperatingSystem.IsWindows() ? options : options with { PipeName = dir.File("h.sock") };
+    }
+
+    /// <summary>A host as the session server starts it, but with its exit code and error output kept.</summary>
+    private static Process StartKept(PtyHostRouting.Options options, string dir)
+    {
+        var psi = PtyHostRouting.StartInfo(options, dir, BeagleTerm.Utilities.PathSettings.Current);
+        return Process.Start(psi)!;
+    }
+
+    /// <summary>
+    /// The folder went while the host was starting: the program itself was read, and the library it needs next is gone. (The
+    /// runtime's own list of the program's files goes too, or it refuses before the program runs.)
+    /// </summary>
+    [SkippableFact]
+    [Trait("Category", "Integration")]
+    public async Task AHostWhoseFolderGoesWhileItStarts_SaysSoInOneLine_AndDoesNotAbort()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a folder in use cannot be removed on Windows");
+        using var temp = ShortSocketDir.Create("host-gone");
+        var options = NewShortOptions(temp);
+        var dir = PtyHostRouting.MakeReady(options, sweepFormer: false);
+        File.Delete(Path.Combine(dir, "Porta.Pty.dll"));
+        File.Delete(Path.Combine(dir, "BeagleTerm.PtyHost.deps.json"));
+
+        using var host = StartKept(options, dir);
+        try
+        {
+            var error = await host.StandardError.ReadToEndAsync().WaitAsync(TestTimeouts.Hang);
+            await host.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+            Assert.True(host.ExitCode == 4, $"exit code {host.ExitCode}: {error}");
+            var line = Assert.Single(error.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+            Assert.Contains($"host cannot start from {dir}", line);
+            Assert.Contains("Porta.Pty", line);
+            Assert.Contains(line, await File.ReadAllTextAsync(options.LogPath!));
+        }
+        finally { if (!host.HasExited) host.Kill(); }
+    }
+
+    [SkippableFact]
+    [Trait("Category", "Integration")]
+    public async Task AHostThatMayNotOpenItsLock_SaysSoInOneLine_AndDoesNotAbort()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "checked where a host that ends badly leaves a core dump");
+        using var temp = ShortSocketDir.Create("host-lock");
+        var options = NewShortOptions(temp);
+        var dir = PtyHostRouting.MakeReady(options, sweepFormer: false);
+        Directory.CreateDirectory(options.LockPath); // a folder in its place: refused as access denied, for root too
+
+        using var host = StartKept(options, dir);
+        try
+        {
+            var error = await host.StandardError.ReadToEndAsync().WaitAsync(TestTimeouts.Hang);
+            await host.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+            Assert.True(host.ExitCode == 4, $"exit code {host.ExitCode}: {error}");
+            Assert.Contains("host cannot start: UnauthorizedAccessException", Assert.Single(error.Split('\n', StringSplitOptions.RemoveEmptyEntries)));
+        }
+        finally { if (!host.HasExited) host.Kill(); }
+    }
+
+    /// <summary>A host that runs needs nothing from its folder any more: it opens its first terminal and ends by itself.</summary>
+    [SkippableFact]
+    [Trait("Category", "Integration")]
+    public async Task AHostWhoseFolderIsRemovedWhileItRuns_StillOpensTerminals_AndEndsByItself()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a folder in use cannot be removed on Windows");
+        using var temp = ShortSocketDir.Create("host-gone");
+        var options = NewShortOptions(temp);
+        var dir = PtyHostRouting.MakeReady(options, sweepFormer: false);
+        using var host = StartKept(options, dir);
+        try
+        {
+            PtyHostClient? client = null;
+            for (var sw = Stopwatch.StartNew(); client is null && sw.Elapsed < TestTimeouts.Hang; await Task.Delay(100))
+                client = await PtyHostClient.ConnectAsync(options.PipeName, TimeSpan.FromMilliseconds(500), CancellationToken.None);
+            await using (Assert.IsType<PtyHostClient>(client))
+            {
+                Directory.Delete(dir, recursive: true);
+                using (var terminal = await client!.SpawnAsync(PtyHostTests.Shell("echo still-here; exit 3"), CancellationToken.None).WaitAsync(TestTimeouts.Hang))
+                {
+                    var read = new StringBuilder();
+                    var buffer = new byte[4096];
+                    using var cts = new CancellationTokenSource(TestTimeouts.Hang);
+                    while (!read.ToString().Contains("still-here"))
+                    {
+                        var n = await terminal.ReaderStream.ReadAsync(buffer, cts.Token);
+                        Assert.True(n > 0, $"the terminal ended early: {read}");
+                        read.Append(Encoding.UTF8.GetString(buffer, 0, n));
+                    }
+                    Assert.True(terminal.WaitForExit((int)TestTimeouts.Hang.TotalMilliseconds));
+                    Assert.Equal(3, terminal.ExitCode);
+                }
+                // Answered after the close before it: a close still queued when the connection goes is lost, and the host keeps the terminal.
+                await client.ListAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+            }
+            await host.WaitForExitAsync().WaitAsync(TestTimeouts.Hang); // idle for 2 s
+            Assert.Equal(0, host.ExitCode);
+            Assert.False(Directory.Exists(dir));
+        }
+        finally { if (!host.HasExited) host.Kill(); }
     }
 }
