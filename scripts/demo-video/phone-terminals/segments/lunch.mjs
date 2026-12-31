@@ -1,0 +1,80 @@
+// The desk's window and the phone's client side by side, both live: a build and a scripted coding assistant, watched and answered from
+// the phone. The take stops if the two show different builds or if the assistant's question is not answered by the phone's tap.
+import {frontConsole, openTile, runCommand, say} from '../../lib/beagle.mjs';
+import {openDesk} from '../../lib/desk.mjs';
+import {DESK_ID, openPhone, phoneScreen, tap} from '../../lib/phone.mjs';
+import {bctl, findTerminal} from '../../lib/stack.mjs';
+
+const PROJECT = '/home/demo/beagle-demo';
+const stepIn = (text) => Math.max(0, ...[...text.matchAll(/\[ *(\d+)\/\d+\]/g)].map((m) => Number(m[1])));
+
+export default async (d) => {
+  const {page} = d;
+  const setup = await openDesk(d);
+  await runCommand(setup, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
+  await frontConsole(setup);
+  const build = await openTile(setup, 'npm', ['run', 'build'], PROJECT);
+  await openTile(setup, 'claude', ['--role', 'api', 'Add retry with backoff to the payments client'], PROJECT,
+    {beside: build, split: {dir: 'h', share: 0.5}});
+  const assistant = await findTerminal(['claude', 'api']);
+  const screenOf = async () => bctl('screen', assistant.id);
+  await setup.close();
+
+  const phone = await openPhone(page, `${d.env.UPSTREAM_URL}m/`, {desk: d.env.UPSTREAM_URL});
+  const desk = page.frameLocator(`#${DESK_ID}`);
+  await phoneScreen(page, false);
+  await phone.getByTestId('mobile-link').and(phone.locator('[data-link="connected"]')).waitFor({timeout: 60_000});
+  const cards = phone.getByTestId('mobile-terminal-card');
+  await phone.getByTestId('mobile-tab-terminals').dispatchEvent('click');
+  await cards.filter({hasText: /build/}).first().waitFor({timeout: 30_000});
+  await desk.locator('.xterm').first().waitFor({timeout: 60_000});
+
+  d.mark('go');
+  await say(d, 'n1');
+  await phoneScreen(page, true);
+  d.mark('phone-on');
+  await say(d, 'n2');
+
+  const n3 = say(d, 'n3', {wait: false});
+  await tap(page, cards.filter({hasText: /build/}).first());
+  const screen = phone.getByTestId('watch-screen');
+  await screen.filter({hasText: /\[ *\d+\/\d+\]/}).waitFor({timeout: 20_000});
+  const [here, there] = [stepIn(await screen.innerText()), stepIn(await deskText(page))];
+  if (!here || Math.abs(here - there) > 5) throw new Error(`the phone shows step ${here}, the desk ${there}`);
+  d.mark('same');
+  await n3;
+
+  const n4 = say(d, 'n4', {wait: false});
+  await tap(page, phone.getByTestId('terminal-back'));
+  await tap(page, cards.filter({hasText: /claude/}).first());
+  const yes = phone.getByTestId('terminal-answer').filter({hasText: /Yes/}).first();
+  await yes.waitFor({timeout: 30_000});
+  d.mark('asks');
+  await d.sleep(1800);
+  await tap(page, yes);
+  const anyway = phone.getByRole('button', {name: 'Type anyway'});
+  if (await anyway.waitFor({timeout: 1500}).then(() => true, () => false)) await tap(page, anyway);
+  d.mark('answered');
+  await n4;
+  const n5 = say(d, 'n5', {wait: false});
+  for (let i = 0; !/vitest/.test(await screenOf()); i++) {
+    if (i > 40) throw new Error('the assistant did not go on after the phone\'s answer');
+    await d.sleep(500);
+  }
+  d.mark('goes-on');
+  await n5;
+
+  const n6 = say(d, 'n6', {wait: false});
+  await tap(page, phone.getByTestId('terminal-back'));
+  d.mark('list');
+  await n6;
+  await say(d, 'n7');
+  await say(d, 'n8');
+  d.mark('end');
+};
+
+/** What the desk window's terminals show, from its own buffers. */
+const deskText = async (page) => {
+  const {allPtyText} = await import('../../lib/beagle.mjs');
+  return allPtyText(page.frame({url: (u) => !u.pathname.startsWith('/m') && u.protocol === 'http:'}));
+};
