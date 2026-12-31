@@ -45,7 +45,7 @@
       },
       {
         "id": "n5",
-        "text": "My computer is devbox, so without switching I type @devbox node --version. That's a much newer one, and both answers sit one under the other, each with its machine's name."
+        "text": "My computer is devbox, so without switching I type @devbox node --version. That's a much newer one, and both answers sit one under the other: only build-server's has a badge with its name."
       },
       {
         "id": "n6",
