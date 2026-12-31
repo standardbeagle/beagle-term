@@ -435,7 +435,10 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
+      // The replay came first. Where it was too long for the window, that let go of its beginning, and what is in front starts there.
+      const cut = sess.olderBefore;
       pageOpened(sess, { chat: 'acp', id: payload.sessionId, sessionManagerId: chat.sessionManagerId }, payload);
+      if (cut !== null) sess.olderBefore = cut;
       if (payload.command) attachedCommand = payload.command;
       // The level now, after the replay (whose acp:permissionLevel lines are history).
       // An ended chat has no level now; the last one replayed is what a Start over carries.

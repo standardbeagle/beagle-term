@@ -12,7 +12,7 @@ vi.mock('./rpc', async (original) => ({ ...(await original<typeof import('./rpc'
 import { listenToAcpStream, showOlderAcp } from './acp-stream';
 import type { AgentChatLifecycle } from './agent-chat-lifecycle';
 import { createAiChatSession, MAX_CHAT_MESSAGES, type AiChatSession, type ChatMessage } from './ai-chat.svelte';
-import { addOlderPage, pageOpened } from './chat-history';
+import { addOlderPage, createPageSession, pageOpened } from './chat-history';
 import { createClaudeStream } from './claude-stream';
 import type { ClaudeChatContext, ClaudeChatParts } from './claude-process-link.svelte';
 import { createClaudeOutputParser } from '$lib/utils/claude-pty';
@@ -178,6 +178,20 @@ describe('a long chat', () => {
     fill(session, MAX_CHAT_MESSAGES + 10);
     expect(session.messages[0].id).toBe('i11');
     expect(session.olderBefore).toBe('er11');
+  });
+
+  it('has the result of a call it let go of when the page with the call comes back', () => {
+    const session = createAiChatSession();
+    const call = (id: string, ended: number): ChatMessage =>
+      ({ id, role: 'tool', content: 'ok', name: 'Bash', input: {}, size: 0, state: 'done', timestamp: new Date(1), endedAt: new Date(ended) });
+    const later = Array.from({ length: MAX_CHAT_MESSAGES }, (_, n): ChatMessage => ({ id: `m${n}`, role: 'user', content: 'x', record: `m${n}`, timestamp: new Date(10) }));
+    session.messages = [call('before', 5), call('behind', 20), ...later];
+    expect(session.messages[0].id).toBe('m0');
+
+    const page = createPageSession();
+    page.messages = [call('before', 5), { ...call('behind', 20), content: '', state: 'interrupted', endedAt: undefined } as ChatMessage];
+    session.addOlder(page, null);
+    expect(session.messages.slice(0, 2)).toMatchObject([{ id: 'before', state: 'done' }, { id: 'behind', state: 'done', content: 'ok' }]);
   });
 
   it('keeps everything while the reader is up in it', () => {

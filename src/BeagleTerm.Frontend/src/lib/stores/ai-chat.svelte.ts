@@ -580,12 +580,19 @@ export function createAiChatSession(
   let _trimmed = 0;
   let _olderBefore: string | null = $state(null);
   let _readingOlder = false;
+  // Plain: calls let go of whose result came behind the cut. The page that brings one back does not have it.
+  const _endedBehindCut = new Map<string, ToolCallEntry>();
   let _point: RecordPoint = HERE;
   function setMessages(v: ChatMessage[]) {
     if (_readingOlder) { _messages = v; return; }
     const result = trimChatMessages(v, _trimmed);
     _trimmed = result.trimmed;
-    if (result.before) _olderBefore = result.before;
+    if (result.before) {
+      _olderBefore = result.before;
+      const cutAt = result.messages[0].timestamp;
+      for (const m of v.slice(0, v.length - result.messages.length))
+        if (m.role === 'tool' && m.endedAt && cutAt && m.endedAt >= cutAt) _endedBehindCut.set(m.id, m);
+    }
     _messages = result.messages;
   }
   let _sessionId: string | null = $state(null);
@@ -712,7 +719,12 @@ export function createAiChatSession(
     addOlder(page, before) {
       // A message cut in two by the page's end is there twice, under one id.
       const shown = new Set(_messages.map((m) => m.id));
-      _messages = [...page.messages.map((m) => (shown.has(m.id) ? { ...m, id: `${m.id}<${before ?? ''}` } : m)), ..._messages];
+      const whole = page.messages.map((m) => {
+        const ended = m.role === 'tool' ? _endedBehindCut.get(m.id) : undefined;
+        if (ended) _endedBehindCut.delete(m.id);
+        return ended ?? m;
+      });
+      _messages = [...whole.map((m) => (shown.has(m.id) ? { ...m, id: `${m.id}<${before ?? ''}` } : m)), ..._messages];
       _turnFolds = { ...page.turnFolds, ..._turnFolds };
       _olderBefore = before;
     },
