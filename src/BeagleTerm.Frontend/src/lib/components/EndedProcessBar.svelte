@@ -22,7 +22,8 @@
   const what = $derived(
     process.state === 'exited'
       ? `exited${process.exitCode !== undefined && process.exitCode !== null ? ` with code ${process.exitCode}` : ''}`
-      : 'lost its session when the session daemon restarted'
+      // Its own panel says how a chat's agent ended.
+      : process.type === 'agent' ? 'has no agent running' : 'lost its session when the session daemon restarted'
   );
 </script>
 
