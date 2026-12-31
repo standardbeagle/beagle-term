@@ -1,0 +1,49 @@
+// A turn in an open chat, as the user meets it: a prompt is sent, the agent answers it or fails, and the next can be sent.
+//
+// The chat is the real panel in a browser over a real session server, once /claude and once /acp (the driver's adapters);
+// the agent is a stand-in whose moves are the model's.
+model "chat-turn"
+fixture "an-open-chat"
+actor "ann" role="user"
+
+machine "Prompt" {
+    state "Unsent" unborn=#true
+    state "Working" observe="it is in the chat with nothing under it, and Stop is there"
+    state "Answered" terminal=#true observe="its answer is under it"
+    state "Failed" terminal=#true observe="under it the chat says why there is no answer"
+    instance "p1" initial="Unsent"
+    instance "p2" initial="Unsent"
+
+    action "send" creates=#true {
+        move from="Unsent" to="Working"
+        requires "chat is Idle" bound=#true
+        effect instance="chat" from="Idle" to="Working"
+        set "chat.shown" "chat.shown + ' ' + $instance"
+    }
+    // The agent's two moves. No refusal to probe: nobody but the agent can make them.
+    action "answer" environment=#true {
+        move from="Working" to="Answered"
+        effect instance="chat" from="Working" to="Idle"
+        set "chat.shown" "chat.shown + ' ' + $instance + ':answer'"
+    }
+    action "fail" environment=#true {
+        move from="Working" to="Failed"
+        effect instance="chat" from="Working" to="Idle"
+        set "chat.shown" "chat.shown + ' ' + $instance + ':failure'"
+    }
+}
+
+machine "Chat" {
+    state "Idle" initial=#true terminal=#true observe="no Stop button; the message box takes a prompt"
+    state "Working" observe="a Stop button in the header"
+    field "shown" type="string" initial="" observe="the prompts, answers and failures in the chat, in their order"
+    instance "chat" initial="Idle"
+}
+
+invariant "one-turn" "count(Prompt, Working) <= 1"
+invariant "idle-after-the-turn" "chat is Working => count(Prompt, Working) == 1"
+invariant "stop-while-working" "chat is Idle => count(Prompt, Working) == 0"
+
+variant "unheard" expect="idle-after-the-turn" description="the chat does not hear that a turn failed" {
+    remove "Prompt.fail" "effect" instance="chat" from="Working"
+}

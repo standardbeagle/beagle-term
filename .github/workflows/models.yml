@@ -1,6 +1,6 @@
 name: Models
 
-# The state models (tests/Statewalk/README.md): checked, driven against the daemon's own handlers or the window's own code, and model-checked with TLC.
+# The state models (tests/Statewalk/README.md): checked, driven against the daemon's own handlers, the window's own code or the chat panels in a browser, and model-checked with TLC.
 # testwalk and statewalk come from nuget.org, pinned. GitHub-hosted, so it takes no fleet runner.
 on:
   push:
@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tier: [models, models-tlc]
+        tier: [models, models-browser, models-tlc]
     name: ${{ matrix.tier }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -37,21 +37,28 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
-      # The window driver runs on node over the window's packages; the tier's own build node installs them.
+      # The window and browser drivers run on node; the tiers' own build nodes install their packages.
       - uses: pnpm/action-setup@v4
-        if: matrix.tier == 'models'
+        if: matrix.tier != 'models-tlc'
         with:
           version: 10
       - uses: actions/setup-node@v4
-        if: matrix.tier == 'models'
+        if: matrix.tier != 'models-tlc'
         with:
           node-version: "22"
           cache: pnpm
-          cache-dependency-path: src/BeagleTerm.Frontend/pnpm-lock.yaml
+          cache-dependency-path: |
+            src/BeagleTerm.Frontend/pnpm-lock.yaml
+            tests/playwright/pnpm-lock.yaml
       - name: Install testwalk and statewalk
         run: |
           dotnet tool install -g Testwalk --version 0.8.0
           dotnet tool install -g Statewalk --version 1.10.0
+      - name: Install Chromium
+        if: matrix.tier == 'models-browser'
+        run: |
+          pnpm --dir tests/playwright install --frozen-lockfile
+          pnpm --dir tests/playwright exec playwright install --with-deps chromium
       # statewalk downloads TLC from a GitHub release on first use; a 502 there failed the tier
       # as "unreadable". Keep the jar in the Actions cache and prefetch it with retries on a miss.
       - name: Cache TLC
