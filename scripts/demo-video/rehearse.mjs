@@ -83,7 +83,7 @@ try {
     };
     const mod = await import(pathToFileURL(seg).href);
     try {
-      await mod.default(d, {});
+      await mod.default(d, spec.segments?.find((s) => s.script === seg)?.args || {});
     } catch (e) {
       console.log(`  ${name} FAILED: ${e.stack || e}`);
       process.exitCode = 1;
