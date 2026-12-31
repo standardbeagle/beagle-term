@@ -26,7 +26,7 @@ import { freshConversationNotice } from '$lib/utils/auto-resume';
 import { base64ToBytes } from '$lib/utils/base64';
 import { buildInterruptRequest } from '$lib/utils/claude-messages';
 import { createClaudeOutputParser, buildClaudeSpawnArgs, CLAUDE_INPUT_EOL } from '$lib/utils/claude-pty';
-import { reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
+import { endedForGood, reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
 import { briefInArgs, splitBrief } from '$lib/utils/project-brief';
 
 /** What the chat's parts read of its props, at each use. ClaudeChat documents them. */
@@ -553,16 +553,21 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
 
   /**
    * The exit nobody here heard: the CLI ended while no chat was mounted, or before the answer that named it.
-   * The process store has it. Without an exit code it may be a daemon restart, which is not an exit.
+   * The process store has it. With no exit reported and no code it may be a daemon restart, which is not an exit.
    */
   function noticeExit() {
+    if (session.agentExit) {   // reported before this mount
+      cliExited = true;
+      flushSync(() => parts.recovery.showEnded(session.agentExit!.exitCode));
+      return;
+    }
     const process = processId && !chat.recovered && !session.daemonRestarted ? processStore.getProcess(processId) : undefined;
-    if (process?.state !== 'exited' || process.exitCode === null) return;
-    if (session.startingCli || session.isConnected) onExit(process.id, process.exitCode);
-    else cliExited = true;   // reported before this mount
+    if (process?.state !== 'exited' || (process.exitCode === null && process.endedForGood === undefined)) return;
+    if (session.startingCli || session.isConnected) onExit(process.id, process.exitCode, process.endedForGood);
+    else cliExited = true;   // the same, with nothing to offer
   }
 
-  function onExit(pid: string, exitCode: number | null) {
+  function onExit(pid: string, exitCode: number | null, forGood = true) {
     // The exit of a CLI its host stopped is not this chat's end (process:rest says what is).
     if (claudeRests.of(pid)) return;
     releaseSent(); // before the end is shown: a held prompt must not make an ended chat look busy
@@ -574,6 +579,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     // only the user's Close forgets it. Whether anything is left to reopen is the daemon's verdict.
 
     const resuming = session.startingCli?.resume;
+    const cameUp = !session.startingCli;
     // With it goes the held continuation, never sent: there is no conversation left to continue.
     session.startingCli = null;
     if (resuming) {
@@ -612,6 +618,9 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     // Exited, NOT gone: the record and the kept transcript stay until the user closes the chat,
     // and that close discards the transcript (there is no process left to kill).
     cliExited = true;
+    // One that never came up has said why.
+    const over = cameUp && forGood && !parts.recovery.inTerminal;
+    if (over) session.agentExit = { exitCode };
     // flushSync: exit status mutated from a WS handler — paint now.
     flushSync(() => {
       session.isConnected = false;
@@ -623,6 +632,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       session.messages = agentGone(session.messages);
       // Ended for a handover (D8): the conversation goes on in a terminal, which is not an exit to report.
       session.updateStatus(parts.recovery.inTerminal ? 'In a terminal' : exitCode === null ? 'Ended' : `Exited (${exitCode})`, session.lastResponse);
+      if (over) parts.recovery.showEnded(exitCode);
     });
   }
 
@@ -830,7 +840,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     });
 
     const unsubExited = on<{ processId: string } & ExitReport>('process:exited', (payload) => {
-      if (payload.processId === processId) onExit(payload.processId, reportedExitCode(payload));
+      if (payload.processId === processId) onExit(payload.processId, reportedExitCode(payload), endedForGood(payload));
     });
 
     // A reattach that failed names a process the host no longer has — it died between the

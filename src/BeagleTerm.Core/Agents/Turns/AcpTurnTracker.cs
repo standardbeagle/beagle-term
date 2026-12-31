@@ -38,7 +38,7 @@ public sealed class AcpTurnTracker : IDisposable
         Action<string, string, JsonElement> onUpdate = OnUpdate;
         Action<string, string> onPermission = OnPermission;
         Action<string, AgentTurnSnapshot> onIdle = OnIdle;
-        Action<string> onExited = OnExited;
+        Action<string, int?> onExited = (sid, _) => OnExited(sid);
         _tracker.Track(() => _service.TurnBegan += onBegan, () => _service.TurnBegan -= onBegan);
         _tracker.Track(() => _service.SessionUpdateReceived += onUpdate, () => _service.SessionUpdateReceived -= onUpdate);
         _tracker.Track(() => _service.PermissionRequested += onPermission, () => _service.PermissionRequested -= onPermission);

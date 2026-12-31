@@ -17,6 +17,7 @@ import { on } from './messages';
 import { chatRestart, recordFits } from './resume-records';
 import { tryRequest } from './rpc';
 import { shouldAutoResume } from '$lib/utils/auto-resume';
+import { exitReason } from '$lib/utils/exit-status';
 import { parseResumeRecord, parseResumeRecords, type ResumeRecord } from '$lib/utils/process-resume';
 
 export type ClaudeRecovery = ReturnType<typeof createClaudeRecovery>;
@@ -244,6 +245,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
    */
   function showDaemonRestarted() {
     daemonRestarted = true;
+    session.agentExit = null;
     cutOffProcessId ??= parts.link.processId;
     claudeSessionId ??= session.daemonRestarted?.agentSessionId ?? null;
     resumeRecord ??= parseResumeRecord(session.daemonRestarted?.resume);
@@ -264,6 +266,44 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     };
     // From a WS handler or a setup: written directly, flushed after (flush-sync rule).
     flushSync();
+  }
+
+  /**
+   * The CLI ended by itself in front of the user: what a reload would offer, at once. The daemon forgets the resume record
+   * of a CLI that ended by itself, so one read earlier (a thread that was at rest) is not used.
+   */
+  function showEnded(exitCode: number | null) {
+    cutOffProcessId ??= parts.link.processId;
+    resumeRecord = null;
+    const { onRestart: startOver, restartLabel } = restartOffer();
+    recoveredNotice = {
+      message: `This Claude session ended${exitReason(exitCode)}. ` + resumeSentence(),
+      ...(startOver ? {
+        // A fresh chat was never told its directory: asked for when it is needed, so that the new one starts there.
+        // Pressed once: the offer goes at once, here and for a chat mounted again meanwhile.
+        onRestart: () => {
+          session.agentExit = null;
+          recoveredNotice = { message: 'Starting over…' };
+          void readCwd().then(startOver);
+        },
+        restartLabel
+      } : {})
+    };
+  }
+
+  /** What the host kept of a CLI that is gone, for its restart. Undefined when it could not say. */
+  async function readKept(pid: string) {
+    const outcome = await tryRequest<{ result?: { cwd?: string; resume?: unknown } }>(
+      'process:transcript', { processId: pid, sessionManagerId: chat.sessionManagerId }, { timeoutMs: 20_000 });
+    if (!outcome.ok) return undefined;
+    const kept = outcome.value.result;
+    if (kept?.cwd && !claudeCwd) { claudeCwd = kept.cwd; session.agentCwd = claudeCwd; }
+    return kept;
+  }
+
+  async function readCwd() {
+    claudeCwd ??= chat.cwd ?? null;
+    if (!claudeCwd && cutOffProcessId) await readKept(cutOffProcessId);
   }
 
   /**
@@ -437,12 +477,8 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
         // background; a record found here updates the offer (Start over -> Resume).
         const interruptedId = parts.link.processId;
         const detailsKnown = interruptedId && (!claudeCwd || !resumeRecord)
-          ? tryRequest<{ result?: { cwd?: string; resume?: unknown } }>(
-            'process:transcript', { processId: interruptedId, sessionManagerId: chat.sessionManagerId }, { timeoutMs: 20_000 }
-          ).then((o) => {
-            if (!o.ok) return;
-            if (o.value.result?.cwd && !claudeCwd) { claudeCwd = o.value.result.cwd; session.agentCwd = claudeCwd; }
-            const found = parseResumeRecord(o.value.result?.resume);
+          ? readKept(interruptedId).then((kept) => {
+            const found = parseResumeRecord(kept?.resume);
             if (found && !resumeRecord) {
               resumeRecord = found;
               if (session.daemonRestarted) session.daemonRestarted = { ...session.daemonRestarted, resume: found };
@@ -490,6 +526,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     forgetSuperseded,
     get daemonRestarted() { return daemonRestarted; },
     showDaemonRestarted,
+    showEnded,
     loadRecoveredTranscript
   };
 }

@@ -378,6 +378,7 @@ public sealed class BacklogSourcesTests : IDisposable
         if (when != "while it runs")
         {
             Assert.Equal(BacklogService.Outcome.Done, service.SetLanding(item.Id, BacklogLanding.GivenUp));
+            await sources.EndingsSettled(); // the word tells the source at once, which does not answer yet
             _fake.Reachable = true;
             _time.Advance(TimeSpan.FromHours(1));
             await sources.RenewAsync(CancellationToken.None);
@@ -404,6 +405,7 @@ public sealed class BacklogSourcesTests : IDisposable
         service.OnExited(item.ProcessId!, 0);
         await sources.EndingsSettled();
         Assert.Equal(BacklogService.Outcome.Done, service.SetLanding(item.Id, BacklogLanding.Landed));
+        await sources.EndingsSettled(); // the word tells the source at once, which does not answer yet
         _fake.Reachable = true;
         _time.Advance(TimeSpan.FromHours(1));
         await sources.RenewAsync(CancellationToken.None);

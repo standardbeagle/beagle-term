@@ -121,7 +121,8 @@ public sealed class AcpAgentIdentityIntegrationTests : IAsyncLifetime
         var pid = AgentPid("d7-exit");
 
         using (var agent = System.Diagnostics.Process.GetProcessById(pid)) agent.Kill(entireProcessTree: true);
-        await _client.WaitForNotificationAsync("acp.exited");
+        var exited = (await _client.WaitForNotificationAsync("acp.exited")).GetProperty("params");
+        Assert.NotEqual(0, exited.GetProperty("exitCode").GetInt32());
 
         Assert.Null(ProcessTokens.ProcessOf(token));
         Assert.False(AgentChatCallers.IsLive(processId));

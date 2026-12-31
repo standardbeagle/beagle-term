@@ -135,6 +135,8 @@ export interface ProcessModel {
   name: string;
   state: ProcessModelState;
   exitCode: number | null;
+  /** Its host reported an exit, and whether that was for good (endedForGood). Absent: no exit was reported. */
+  endedForGood?: boolean;
   cols: number;
   rows: number;
   history: HistoryEntryModel[];

@@ -2762,6 +2762,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             exitCode,
             exitCodeKnown,
             lostWith = lostWithHost ? PtyHost.LostWithHost.TerminalHost : null,
+            // It may have been taken down with this server: what brings it back is the next server's to say.
+            serverStopping = ServerStopping() ? true : (bool?)null,
+            // A /claude chat's CLI, ended for a terminal: only the window that asked knows of the handover yet.
+            handedOver = _terminalHandovers.Holds(processId) ? true : (bool?)null,
             // A terminal on another computer: whether it ended or was lost, and why.
             remote = exiting?.RemoteLink,
             // Not an end but a start that failed, in words for the user.

@@ -123,6 +123,13 @@ export function endStreaming(messages: ChatMessage[]): ChatMessage[] {
   return messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m));
 }
 
+/** How a chat's agent ended by itself, as its host said it. */
+export interface AgentExit {
+  exitCode: number | null;
+  command?: string;
+  cwd?: string;
+}
+
 export interface AiChatSession {
   /** Whether the session is currently open (component mounted). */
   readonly active: boolean;
@@ -196,6 +203,11 @@ export interface AiChatSession {
    * when it was known (what a Resume continues). A plain field: read from setup and handlers only.
    */
   daemonRestarted: { agentSessionId?: string; resume?: unknown } | null;
+  /**
+   * The agent ended by itself while this chat was open: it offers to start over, also after a remount. With what the
+   * host said of it. Plain, as {@link daemonRestarted}.
+   */
+  agentExit: AgentExit | null;
   /**
    * What the provider keeps about its agent beyond the transcript, across a remount — shaped by
    * the provider, read by nobody else (ACP: `acp-chat-state.svelte.ts`). On the session because a
@@ -540,6 +552,7 @@ export function createAiChatSession(
   let _resumeRefused = false;
   let _startingCli: { resume: boolean; continuation: string | null } | null = null;
   let _daemonRestarted: { agentSessionId?: string; resume?: unknown } | null = null;
+  let _agentExit: AgentExit | null = null;
   // Plain: the provider's own (reactive) object, swapped only by open/close.
   let _providerState: unknown = null;
   let _backgrounded = $state(false);
@@ -622,6 +635,7 @@ export function createAiChatSession(
     _isStarting = false;
     _replacedAttempts.clear();
     _daemonRestarted = null;
+    _agentExit = null;
     _providerState = null;
     _turnAbandoned = false;
     _init = null;
@@ -691,6 +705,8 @@ export function createAiChatSession(
     set startingCli(v) { _startingCli = v; },
     get daemonRestarted() { return _daemonRestarted; },
     set daemonRestarted(v) { _daemonRestarted = v; },
+    get agentExit() { return _agentExit; },
+    set agentExit(v) { _agentExit = v; },
     get providerState() { return _providerState; },
     set providerState(v) { _providerState = v; },
     get scrollTop() { return _scrollTop; },
@@ -818,6 +834,7 @@ export function createAiChatSession(
       _resumeRefused = false;
       _startingCli = null;
       _daemonRestarted = null;
+      _agentExit = null;
       _providerState = null;
       _turnAbandoned = false;
       _init = init;

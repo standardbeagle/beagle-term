@@ -211,7 +211,12 @@ link detaches a chat rather than ending it, and a running agent keeps working. W
 the chat reattaches with its transcript replayed. If the session server itself restarted, the
 chat reopens read-only over the recorded conversation, with a Resume button when
 BeagleTerm has a matching resume record, or Start over otherwise. Resume starts a new session if
-the provider cannot resume the recorded one. The chat's close button
+the provider cannot resume the recorded one.
+
+When the agent of an open chat ends by itself, the chat says so at once, with the exit code if it is
+known, and offers Start over. The conversation and what you typed but did not send stay where they are.
+
+The chat's close button
 closes the view only and docks the agent, still running (panel-close.ts); Shut down on its dock
 card, Ctrl+C twice in an idle chat, or shutting down its desktop is what ends it.
 
