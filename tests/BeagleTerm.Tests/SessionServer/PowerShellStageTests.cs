@@ -4,7 +4,7 @@ using Xunit;
 
 namespace BeagleTerm.Tests.Sessions;
 
-/// <summary>A line typed in bash mode that pipes into a cmdlet with a script block runs as PowerShell, and answers.</summary>
+/// <summary>A line typed in bash mode that pipes into a cmdlet with a script block or a list runs as PowerShell, and answers.</summary>
 [Trait("Category", "Integration")]
 [Collection("PsRunspaceSerial")]
 public sealed class PowerShellStageTests : IDisposable
@@ -32,6 +32,8 @@ public sealed class PowerShellStageTests : IDisposable
     [InlineData("ls *.txt | Where-Object { $_.Name -like 'a*' }", "ab.txt")]
     [InlineData("ls *.txt | Where-Object {$_.Name -like 'c*'}", "cd.txt")]
     [InlineData("ls *.txt | ForEach-Object { $_.Name }", "ab.txt,cd.txt")]
+    [InlineData("ls *.txt | Select-Object Name, SizeBytes | ConvertTo-Csv -UseQuotes Never -Delimiter ';'", "Name;SizeBytes,ab.txt;5,cd.txt;5")]
+    [InlineData("echo '{\"name\":\"shop\",\"version\":\"1.2\"}' | ConvertFrom-Json | Select-Object name, version | ConvertTo-Csv -UseQuotes Never -Delimiter ';'", "name;version,shop;1.2")]
     [InlineData("grep -h x ab.txt | ForEach-Object { \"got $_\" }", "got x-ab")]
     public async Task ItAnswers_AlsoAfterABashLine(string line, string expected)
     {

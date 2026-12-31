@@ -270,7 +270,7 @@ internal sealed partial class SecretVault
     /// <summary>
     /// The secrets <paramref name="connectionKey"/> may have, decrypted, as leases that expire at
     /// <paramref name="expiresAt"/> — and records the delivery in <c>lastUsed</c> (SPEC §4.3).
-    /// The one path a value leaves the vault by.
+    /// A value leaves the vault for a host only here; for a login, by <see cref="CredentialValue"/>.
     /// </summary>
     public IReadOnlyList<SecretLease> LeasesFor(string connectionKey, DateTimeOffset expiresAt) =>
         GrantsFor(connectionKey, expiresAt).Select(g => g.Lease).ToList();

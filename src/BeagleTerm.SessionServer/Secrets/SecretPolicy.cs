@@ -1,3 +1,5 @@
+using BeagleTerm.Pty.Transport;
+
 namespace BeagleTerm.SessionServer.Secrets;
 
 /// <summary>
@@ -24,6 +26,24 @@ internal static class SecretPolicy
 
     /// <summary>The connection key the GUI uses for this computer's own daemon.</summary>
     public const string LocalConnectionKey = "local";
+
+    private const string MoshKeyPrefix = MoshTransportConfig.Scheme + ":";
+
+    /// <summary>
+    /// Whether <paramref name="connectionKey"/> has the shape of a key a host is lent secrets under: <c>local</c>, a WSL
+    /// distro's name, <c>user@host:port</c>, or that behind <c>mosh:</c>. Any other prefix (<c>ssh-login:</c>,
+    /// <c>psremote:</c>) names a credential's own scope, which no session server connects as: such a secret is read through
+    /// <see cref="SecretVault.CredentialValue"/> alone.
+    /// </summary>
+    public static bool IsHostKey(string connectionKey)
+    {
+        var key = connectionKey.StartsWith(MoshKeyPrefix, StringComparison.OrdinalIgnoreCase)
+            ? connectionKey[MoshKeyPrefix.Length..]
+            : connectionKey;
+        // Neither a user name nor a distro's name has a colon; a host behind the @ may (a port, an IPv6 address).
+        var at = key.LastIndexOf('@');
+        return key.Length > 0 && !(at < 0 ? key : key[..at]).Contains(':');
+    }
 
     public static bool IsValidScope(string? scope) =>
         scope is Local or AllHosts

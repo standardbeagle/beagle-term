@@ -16,7 +16,7 @@
 import { notices, type Post } from './posts.svelte';
 import { noticeHeadline } from './post-model';
 import { PROMPT_CARRIER, surfaces, type Surface } from './surfaces.svelte';
-import { widgetPanelStore, repoLabel, type WidgetPanel } from './widget-panels.svelte';
+import { widgetPanelStore, type WidgetPanel } from './widget-panels.svelte';
 import { panelKinds } from './widget-panel-kinds.svelte';
 import { surfaceRoute } from '$lib/utils/post-open';
 import { paneTabs } from './pane-tabs.svelte';
@@ -44,7 +44,7 @@ function surfaceTitle(s: Surface): string {
 }
 
 function widgetTitle(p: WidgetPanel): string {
-  return `${panelKinds.titleOf(p.kind)} · ${repoLabel(p.target.repoPath)}`;
+  return `${panelKinds.titleOf(p.kind)} · ${panelKinds.subjectOf(p.kind, p.target, p.args)}`;
 }
 
 /** The desktops a caller can see, as the few facts this needs. */
