@@ -59,6 +59,44 @@ public class BashModeExitStatusTests : IDisposable
     private static string FailingNativeCommand(int code) =>
         OperatingSystem.IsWindows() ? $"cmd /c exit {code}" : $"/bin/sh -c \"exit {code}\"";
 
+    /// <summary>`x=5; echo $((x*2))` printed 0 in the window and 10 in ps-bash.</summary>
+    [Theory]
+    [InlineData("x=5; echo $((x*2))", "10")]
+    [InlineData("X=5; echo $((X*2))", "10")]
+    [InlineData("qty=5; echo $((qty*2))", "10")]
+    [InlineData("export qty=5; echo $((qty*2))", "10")]
+    [InlineData("qty=5; echo $((qty*2)) $qty", "10 5")]
+    [InlineData("qty=5; echo $(( $qty * 2 ))", "10")]
+    [InlineData("qty=5; (( qty > 3 )) && echo more", "more")]
+    public async Task AVariableInArithmetic_HasItsValue(string line, string expected)
+    {
+        using var sm = new SessionManagerInstance("bash-arithmetic", "test");
+
+        var run = await BashAsync(sm, line);
+
+        Assert.True(expected == run.Text, $"{line} printed '{run.Text}' ({string.Join("; ", run.Errors)}), run as: {sm.TranspileBash(line)}");
+    }
+
+    /// <summary>What a ps-bash command writes, the session reads, and the reverse; none of it leaves the session.</summary>
+    [Theory]
+    [InlineData("read btv_a <<< hello; echo $btv_a", "hello")]
+    [InlineData("printf -v btv_a '%03d' 7; echo $btv_a", "007")]
+    [InlineData("btv_a=1; [[ -v btv_a ]] && echo set", "set")]
+    [InlineData("btv_a=1; (( btv_a++ )); echo $btv_a", "2")]
+    [InlineData("btv_a=1; unset btv_a; echo ${btv_a-gone}", "gone")]
+    public async Task AShellVariable_IsOneVariable_InsideItsSessionOnly(string line, string expected)
+    {
+        using var sm = new SessionManagerInstance("bash-variables", "test");
+        using var other = new SessionManagerInstance("bash-variables-other", "test");
+
+        var run = await BashAsync(sm, line);
+        var seen = await BashAsync(other, "echo \"[${btv_a-unset}]\"");
+
+        Assert.True(expected == run.Text, $"{line} printed '{run.Text}' ({string.Join("; ", run.Errors)}), run as: {sm.TranspileBash(line)}");
+        Assert.Equal("[unset]", seen.Text);
+        Assert.Null(Environment.GetEnvironmentVariable("btv_a"));
+    }
+
     [Fact]
     public async Task False_IsAFailure_AndEchoStatusAgrees()
     {

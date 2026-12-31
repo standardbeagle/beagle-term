@@ -79,6 +79,8 @@ public class NetListenerTrackerTests
 
     [Theory]
     [InlineData(NetworkProtocol.Tcp, "127.0.0.1", 3000, true)]
+    [InlineData(NetworkProtocol.Tcp, "127.0.0.53", 53, false)]
+    [InlineData(NetworkProtocol.Tcp, "127.0.0.11", 38237, false)]
     [InlineData(NetworkProtocol.Tcp6, "::", 5173, true)]
     [InlineData(NetworkProtocol.Tcp, "0.0.0.0", 22, false)]
     [InlineData(NetworkProtocol.Tcp, "192.168.1.4", 3000, false)]

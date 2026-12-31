@@ -19,6 +19,7 @@ scripts/demo-video/
   lib/spec.mjs           loadSpec(demoDir): house.json with the video's demo.json over it
   lib/voice.mjs          speaks a video's narration where the key is; the runner gets only the sound
   lib/beagle.mjs         segment helpers: cursor dot, human-paced typing, readiness waits, desktops
+  lib/ssh-host.mjs       setup.upstream of a video with an SSH host: the stack plus a container named build-server
   lib/stack.mjs          act inside the running stack from a segment: stackSh, bctl
   lib/phone.mjs          a phone-sized frame around the mobile client, with touch input
   lib/imgdemo.py         prints a sixel card and an iTerm2 card (the `show-images` command)
@@ -123,7 +124,8 @@ has git, htop, vim, less, man, tmux and python3-pil for the terminals to use. In
   can run `bctl` against the demo daemon (`await bctl('notice', 'post', ...)`);
 - `BEAGLETERM_INSTANCE=demo` and a run-unique `UID` give it its own socket namespace;
 - the SSH config and known_hosts it is given are empty files in that root, and the demos connect
-  to no remote host;
+  to no remote host. A demo with `"setup": {"upstream": "../lib/ssh-host.mjs"}` and
+  `"remotePayloads": true` gets one: a container named `build-server` on a private docker network;
 - the terminals' PATH starts with the root's `bin/`: the `bctl` built from this tree,
   `show-images` (prints the two image cards) and `write-notes` (fills an editor overlay a line at a
   time through `bctl editor write`, then saves it: an agent writing into what you see);
