@@ -504,6 +504,43 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             .Where(p => p.Category == "chat-waits-for-secrets" && p.Resolved is null).Select(p => p.Id);
     }
 
+    /// <summary>
+    /// The note names a secret by the time its lease is answered. Were it named only by the next pass, a crash in between
+    /// left the next server reading what the chat printed of it as it was.
+    /// </summary>
+    [SkippableFact]
+    public async Task ASecretLentToAChatsServer_IsInTheNoteWhenTheLeaseIsAnswered()
+    {
+        Skip.IfNot(CanRunChat, SkipChat);
+        const string name = "CRASH_CHAT_LATE_SECRET_TEST";
+        UseHost();
+        var server = await StartAsync(Daemon.CreateIsolatedForTests());
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var (_, chatId, pid) = await StartChatAsync(client, LiveUpgradeHostTests.PipesAgent);
+            server.StopCrashNotesForTests();
+            await TellAsync(client, chatId, "stop");
+            await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => s.Contains("\"result\"", StringComparison.Ordinal), "the chat rests");
+            Assert.DoesNotContain(name, (await NoteChatAsync(server, chatId)).Process!.PipeState!.Secrets ?? []);
+
+            LiveUpgradeTests.Result(await client.RequestAsync("secret.lease", new
+            {
+                leases = new[] { new { name, value = "sk-" + Guid.NewGuid().ToString("N"), delivery = "auto" } },
+            }), "secret.lease");
+
+            using var limit = new CancellationTokenSource(TestTimeouts.Hang);
+            Assert.Contains(name, (await ListedAsync(chatId, limit.Token))!.Value.Note.Process!.PipeState!.Secrets ?? []);
+            await client.RequestAsync("process.kill", new { processId = chatId });
+            await AssertEndsAsync(pid, "process.kill reaches the chat");
+        }
+        finally
+        {
+            SecretLeaseCache.Process.Revoke([name]);
+            await server.DisposeAsync();
+        }
+    }
+
     private static async Task UntilAsync(Func<bool> done, string what)
     {
         var sw = Stopwatch.StartNew();

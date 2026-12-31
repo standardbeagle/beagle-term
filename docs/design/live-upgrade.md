@@ -921,6 +921,7 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
     replaced; the chat is not read until each is held again. A secret the user denies or removed is not, and the chat
     waits on. The program waits once the host's buffer is full, for a minute; then the host gives up the oldest output,
     and the chat says that some is missing. After 20 s with a window attached an Inbox notice says why it stands still.
+    A secret another host lends is in the note when its lease is answered (which waits 2 s for that at most), not only after the next pass.
   - **A live upgrade before the file has caught up** hands on how far the readers are (`HandedPipeState.ReadThrough`).
   - **Output the file could not take** (full queue, full disk) is said in the file where it is missing, so a mark never
     vouches for what is not there. Where the note is older than that, the next server's readers are told of it too: a turn that may have
