@@ -2,7 +2,6 @@
 import {deflateSync, crc32} from 'node:zlib';
 import fs from 'node:fs';
 import path from 'node:path';
-import {sessionDir} from './lib/seed.mjs';
 
 const FIX = 'The test in test/cart.test.js fails. Find the bug in src/cart.js, fix it, then run npm test to check.';
 const PLAN = 'Plan how to add a discount code to the cart (10 percent off with the code FOLD10). Keep the plan under 12 lines. Do not ask me questions.';
@@ -38,13 +37,6 @@ function savePicture(dir, png) {
 }
 
 /** Yesterday's session: a real conversation, held now with the same program and dated back 26 hours. */
-function yesterday({cwd, claude, backdate, uuid}) {
-  const id = uuid();
-  claude(['-p', '--session-id', id, YESTERDAY[0]]);
-  claude(['-p', '--resume', id, YESTERDAY[1]]);
-  backdate(cwd, id);
-  return id;
-}
 const YESTERDAY = [
   'Remember for later: the launch codeword is TANGERINE and we decided to ship the glider first. Reply with one short line.',
   'Which file should we change first to ship the glider? Read src/catalog.js and answer in one line.',
@@ -75,14 +67,13 @@ export const tasks = {
   2: {
     async panel({ui, ev, cwd}) {
       await ui.open(cwd);
-      const mode = ui.chat.locator('label.claude-config', {hasText: 'Permissions'}).locator('select');
-      await mode.selectOption('plan'); ev.did('clicks', 'chose Plan in the Permissions list', 2);
+      await ui.planMode();
       await ui.sleep(1000); await ev.shot('plan-mode');
       await ui.say(PLAN);
       await ui.settle({onPrompt: async (_k, n) => {
         await ev.shot(`prompt-${n}`);
         if (n === 1) {
-          await ui.click(ui.permission.locator('.deny-btn').first(), 'Deny (the plan needs a change; there is no field for a reason)');
+          await ui.deny('Deny (the plan needs a change; there is no field for a reason)');
           await ui.sleep(1500); await ev.shot('after-deny');
         } else await ui.approve();
       }});
@@ -91,26 +82,16 @@ export const tasks = {
       await ui.settle({onPrompt: async (_k, n) => { await ev.shot(`second-prompt-${n}`); await ui.approve(); }});
       await ev.shot('finished');
     },
-    async terminal({ui, ev, cwd}) {
+    async terminal({ui, ev, cwd, agent}) {
       await ui.open(cwd);
-      for (let i = 0; i < 4 && !/plan mode on/i.test(ui.screen()); i++) { await ui.press('Shift+Tab'); await ui.sleep(500); }
+      for (let i = 0; i < 4 && !agent.terminal.planMode.test(ui.screen()); i++) { await ui.press('Shift+Tab'); await ui.sleep(500); }
       await ev.shot('plan-mode');
       await ui.say(PLAN);
       let told = false;
       await ui.settle({onPrompt: async (s, n) => {
         await ev.shot(`prompt-${n}`);
-        if (!told && /to comment/i.test(s)) {
-          told = true;
-          await ui.press('ArrowRight'); await ui.sleep(500); await ev.shot('comment-opened');
-          await ui.type('The code must also work in lower case.'); await ev.shot('reason-typed'); await ui.press('Enter');
-          await ui.sleep(1500); return ev.shot('reason-sent');
-        }
-        const change = s.match(/(\d)\. .*(tell claude|type here|change|keep planning)/i);
-        if (!told && change) {
-          told = true;
-          await ui.press(change[1]); await ui.sleep(500);
-          await ui.type('The code must also work in lower case.'); await ev.shot('reason-typed'); await ui.press('Enter');
-        } else await ui.press('Enter');
+        if (!told && await agent.terminal.changePlan({ui, ev}, s, 'The code must also work in lower case.')) told = true;
+        else await ui.press('Enter');
       }});
       await ev.shot('finished');
     },
@@ -139,18 +120,11 @@ export const tasks = {
       }});
       await ev.shot('finished');
     },
-    async terminal({ui, ev, cwd}) {
+    async terminal({ui, ev, cwd, agent}) {
       await ui.open(cwd); await ui.say(ASK);
       await ui.settle({onPrompt: async (s, n) => {
         await ev.shot(`question-${n}`);
-        if (/submit answers|ready to submit/i.test(s)) return ui.press('Enter');
-        if (n === 1) { await ui.press('ArrowDown'); return ui.press('Enter'); }
-        if (n === 2) { await ui.press('ArrowDown'); return ui.press('Enter'); }
-        if (n === 3) {
-          await ui.press('Enter'); await ui.press('ArrowDown'); await ui.press('Enter');
-          await ev.shot('several-chosen'); return ui.press('ArrowRight');
-        }
-        await ui.press('Enter');
+        await agent.terminal.answerQuestion({ui, ev}, s, n);
       }});
       await ev.shot('finished');
     },
@@ -199,9 +173,9 @@ export const tasks = {
       await ui.say(TURN, 'Control+Enter'); await ui.sleep(2500); await ev.shot('interrupt-and-send');
       await ui.settle(); await ev.shot('finished');
     },
-    async terminal({ui, ev, cwd}) {
+    async terminal({ui, ev, cwd, agent}) {
       await ui.open(cwd); await ui.say(COUNT); await ui.sleep(4000); await ev.shot('four-seconds-in');
-      await ui.waitFor(/^● /m); await ui.sleep(2500); await ev.shot('running');
+      await ui.waitFor(agent.terminal.answering); await ui.sleep(2500); await ev.shot('running');
       await ui.press('Escape'); await ui.sleep(1500); await ev.shot('interrupted');
       await ui.settle();
       await ui.say(TURN); await ui.settle(); await ev.shot('redirected');
@@ -213,8 +187,8 @@ export const tasks = {
   },
   6: {
     async panel(c) {
-      const {ui, ev, cwd} = c;
-      const id = yesterday(c);
+      const {ui, ev, cwd, agent} = c;
+      const id = agent.sessions.hold(c, YESTERDAY);
       ev.note('yesterday\'s session is a real one, held just before this recording and dated back 26 hours');
       await ui.open(cwd); await ev.shot('opened');
       await ui.box.click(); await ui.page.keyboard.type('/res'); ev.did('typed', 'typed /res in the message box', 4);
@@ -226,11 +200,11 @@ export const tasks = {
       await ui.say(RECALL); await ui.settle({onPrompt: () => ui.approve()}); await ev.shot('recalled');
     },
     async terminal(c) {
-      const {ui, ev, cwd} = c;
-      // Held in the terminal itself: /resume leaves out sessions made with `claude -p`.
+      const {ui, ev, cwd, agent} = c;
+      // Held in the terminal itself: Claude Code's /resume leaves out sessions made with `claude -p`.
       await ui.open(cwd); await ui.say(YESTERDAY[0]); await ui.settle(); await ui.say(YESTERDAY[1]);
       await ui.settle({onPrompt: () => ui.press('Enter')}); await ui.say('/exit'); await ui.sleep(3000);
-      for (const f of fs.readdirSync(sessionDir(cwd))) if (f.endsWith('.jsonl')) c.backdate(cwd, f.slice(0, -6));
+      agent.sessions.backdateAll(cwd);
       ev.begin('the steps above only made yesterday\'s session, a real one now dated back 26 hours; the task and its clock start here');
       await ui.open(cwd); await ui.say('/resume'); await ui.sleep(2500); await ev.shot('session-list');
       await ui.press('Enter'); await ui.sleep(3000); await ev.shot('resumed');
@@ -246,7 +220,7 @@ export const tasks = {
     },
     async terminal({ui, ev, cwd}) {
       await ui.open(cwd); await ui.say(AGENTS);
-      const watch = (async () => { for (const s of [6, 6, 8]) { await ui.sleep(s * 1000); if (/esc to interrupt/i.test(ui.screen())) await ev.shot('running'); } })();
+      const watch = (async () => { for (const s of [6, 6, 8]) { await ui.sleep(s * 1000); if (await ui.busy()) await ev.shot('running'); } })();
       await ui.settle({onPrompt: async (_s, n) => { await ev.shot(`prompt-${n}`); await ui.press('Enter'); }}); await watch;
       await ev.shot('finished'); await ui.press('Control+o'); await ui.sleep(1500); await ev.shot('work-opened');
     },
@@ -294,8 +268,8 @@ export const tasks = {
 const long = (i) => `Turn ${i}: without tools, write a numbered list of 25 short facts about ${['paper', 'wind', 'birds', 'glue', 'kites'][i % 5]}.`;
 
 async function refused(c, open) {
-  const {ui, ev, mock} = c;
-  ev.note('MOCKED: real Claude Code, but its server is a stand-in that refuses with an expired sign-in (401), then a used-up limit (429)');
+  const {ui, ev, mock, agent} = c;
+  ev.note(`MOCKED: real ${agent.product}, but its server is a stand-in that refuses with an expired sign-in (401), then a used-up limit (429)`);
   mock.on('401');
   await open(c); await ev.shot('opened');
   await ui.say('Say hello.'); await ui.settle({timeout: 90_000, onPrompt: async () => { await ev.shot('prompt'); await ui.press('Escape'); }}); await ev.shot('expired-sign-in');
