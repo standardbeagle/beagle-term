@@ -114,6 +114,7 @@ public sealed class BrowserOpenExternalTests : IDisposable
         public IReadOnlyList<BrowserProfile> Profiles(ProfileBrowser browser) => [new("Default", "Home"), new("Profile 3", "Work")];
         public string NewProfileDir(ProfileBrowser browser) => throw new NotSupportedException();
         public void Open(ProfileBrowser browser, string profileDir, string url) => Opened.Add($"{browser.Id}|{profileDir}|{url}");
+        public void OpenDefault(string url) => throw new NotSupportedException();
         public TimeSpan? Idle() => null;
     }
 

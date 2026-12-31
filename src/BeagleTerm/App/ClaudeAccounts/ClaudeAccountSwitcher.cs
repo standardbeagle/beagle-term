@@ -27,7 +27,7 @@ internal sealed record ClaudeAccountSettings(
 /// its profiles' names. A page opens only after a press of Switch, or at <see cref="ClaudeAccountSettings.OpenAt"/> if the user
 /// set it; then never over someone at work (<see cref="OutOfTheWay"/>), and once per shortage.</para>
 /// </summary>
-internal sealed class ClaudeAccountSwitcher : IMessageHandler, IDisposable
+internal sealed partial class ClaudeAccountSwitcher : IMessageHandler, IDisposable
 {
     internal const string PreferenceKey = "claudeAccounts";
     internal const string SignInPage = "https://claude.ai/";
@@ -119,6 +119,7 @@ internal sealed class ClaudeAccountSwitcher : IMessageHandler, IDisposable
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
+        RegisterSignIn(register);
         On("claude-accounts:get", async p => { if (True(p, "refresh")) await RefreshAsync(true).ConfigureAwait(false); });
         On("claude-accounts:save", p => { Save(p); return Task.CompletedTask; });
         On("claude-accounts:openProfile", p => { OpenProfile(Text(p, "browser"), Text(p, "profile")); return Task.CompletedTask; });

@@ -43,6 +43,9 @@ public sealed class ClaudeAccountSwitcherTests : IDisposable
             Logins[dir] = new(TaskCreationOptions.RunContinuationsAsynchronously);
             return Task.FromResult(new ClaudeLoginResponse(dir, Link ?? ClaudeAccountRulesTests.Link(back: "http%3A%2F%2Flocalhost%3A4000%2Fcallback", more: "&for=" + Uri.EscapeDataString(key + dir)), 4000, Joined));
         }
+        public async Task<ClaudeLoginResponse> ChatLoginAsync(string processId, CancellationToken ct) => await LoginAsync(processId, "", ct) with { Email = ChatEmail };
+        /// <summary>Who the chat's folder still names, though its sign-in no longer holds.</summary>
+        public string? ChatEmail { get; set; }
         public Task<ClaudeLoginResult> LoginWaitAsync(string id, CancellationToken ct) => Logins[id].Task.WaitAsync(ct);
         public Task LoginCancelAsync(string id, CancellationToken ct) { Logins[id].TrySetResult(new(ClaudeLoginOutcomes.Abandoned, Old)); return Task.CompletedTask; }
         public Task ResumeAsync(IReadOnlyList<string> ids, CancellationToken ct)
@@ -73,6 +76,7 @@ public sealed class ClaudeAccountSwitcherTests : IDisposable
         public IReadOnlyList<BrowserProfile> Profiles(ProfileBrowser browser) => [new("Default", "Main"), new("Profile 3", "ai")];
         public string NewProfileDir(ProfileBrowser browser) => "Profile 4";
         public void Open(ProfileBrowser browser, string dir, string url) { if (Broken) throw new IOException(); Opened.Enqueue($"{dir} {(url.Split("&for=") is [_, var login] ? Uri.UnescapeDataString(login) : url)}"); }
+        public void OpenDefault(string url) { if (Broken) throw new IOException(); Opened.Enqueue("default"); }
         public TimeSpan? Idle() => Still;
     }
 
@@ -111,7 +115,8 @@ public sealed class ClaudeAccountSwitcherTests : IDisposable
 
     private ClaudeAccountSwitcher New()
     {
-        var s = new ClaudeAccountSwitcher(new MessageSender(_wire, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }), () => [_hub, _box], _browser, () => _saved, j => _saved = j, _time);
+        var s = new ClaudeAccountSwitcher(new MessageSender(_wire, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }), () => [_hub, _box], _browser, () => _saved, j => _saved = j, _time)
+            { HostOf = id => id == "sm-box" ? _box : null };
         s.Register((type, act) => _on[type] = act);
         return s;
     }
@@ -173,6 +178,54 @@ public sealed class ClaudeAccountSwitcherTests : IDisposable
         Assert.Null(Error(await Ask("save", new { settings = new ClaudeAccountSettings([new(Old, Early: early)]) })));
         await _switcher.RefreshAsync(false);
         Assert.Equal(level, Card().ValueKind == JsonValueKind.Null ? null : Card().GetProperty("level").GetString());
+    }
+
+    private Task<JsonElement> SignIn() => Ask("signIn", new { sessionManagerId = "sm-box", processId = "chat" });
+    private static string? Outcome(JsonElement reply) => reply.GetProperty("payload").GetProperty("outcome").GetString();
+
+    [Theory]
+    [InlineData(null, "default")]
+    [InlineData(Other, "default")] // it has no profile
+    [InlineData(Ai, "Profile 3 u@box:22chat")]
+    public async Task ASignedOutChat_SignsInOnItsOwnHost_InTheAccountsBrowserWhenThatIsKnown(string? names, string opened)
+    {
+        _box.ChatEmail = names;
+        var asked = SignIn();
+        await Until(() => !_browser.Opened.IsEmpty);
+        Assert.Equal([opened], _browser.Opened);
+        Assert.Equal(1, _box.Held);
+        Assert.False(asked.IsCompleted);
+        _box.Logins["chat"].SetResult(new(ClaudeLoginOutcomes.Verified, Ai));
+        Assert.Equal(ClaudeLoginOutcomes.Verified, Outcome(await asked));
+        Assert.Equal(0, _box.Held);
+        Assert.Empty(_hub.Asked);
+    }
+
+    [Fact]
+    public async Task ASignInOfAChat_CanBeGivenUp()
+    {
+        var asked = SignIn();
+        await Until(() => !_browser.Opened.IsEmpty);
+        await _on["claude-accounts:signInCancel"](JsonSerializer.SerializeToElement(new { processId = "chat" })).WaitAsync(Bound);
+        Assert.Equal(ClaudeLoginOutcomes.Abandoned, Outcome(await asked));
+        Assert.Equal(0, _box.Held);
+    }
+
+    [Fact]
+    public async Task ASignInOfAChatThatCannotOpen_LeavesNothingBehind()
+    {
+        Assert.NotNull(Error(await Ask("signIn", new { sessionManagerId = "gone", processId = "chat" })));
+        _box.Link = "https://evil.example/";
+        Assert.Contains("not opened", Error(await SignIn()));
+        _box.Link = null;
+        _box.PortTaken = "Port 4000 is taken here";
+        Assert.Contains("Port 4000 is taken here", Error(await SignIn()));
+        _box.PortTaken = null;
+        _browser.Broken = true;
+        Assert.Contains("could not be opened", Error(await SignIn()));
+        Assert.Empty(_browser.Opened);
+        Assert.Equal(0, _box.Held);
+        Assert.Equal(ClaudeLoginOutcomes.Abandoned, (await _box.LoginWaitAsync("chat", CancellationToken.None).WaitAsync(Bound)).Outcome);
     }
 
     [Fact]
