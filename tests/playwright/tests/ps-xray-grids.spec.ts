@@ -24,8 +24,11 @@ test('Ctrl+Shift+F opens the typed command as a form', async ({ localPage: page 
   await textarea(page).press('Control+Shift+F');
   const form = page.getByTestId('command-form');
   await expect(form.locator('[data-testid="form-field"][data-parameter="Path"]')).toBeVisible({ timeout: 20_000 });
+  // The form has the keyboard: typing fills its first field, and Escape gives the keyboard back to the line.
+  await expect(form.locator('.cf-field [id]').first()).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(form).toBeHidden();
+  await expect(textarea(page)).toBeFocused();
   await textarea(page).fill('');
 });
 
