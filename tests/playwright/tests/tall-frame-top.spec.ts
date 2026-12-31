@@ -94,6 +94,18 @@ async function anyTerminalHas(page: Page, text: string): Promise<boolean> {
   }), { sel: active, text });
 }
 
+/** What each terminal on the desktop holds, for a failure's message: its trace is gone with the machine it ran on. */
+async function terminalsHold(page: Page): Promise<string> {
+  return page.evaluate((sel) => Array.from(document.querySelectorAll<HTMLElement>(`${sel} .xterm`)).map((el) => {
+    type Buffer = { type: string; length: number; getLine(i: number): { translateToString(t?: boolean): string } | undefined };
+    const t = (el as HTMLElement & { __beagleXterm?: { rows: number; cols: number; buffer: { active: Buffer } } }).__beagleXterm;
+    if (!t) return 'no terminal';
+    const buf = t.buffer.active;
+    const lines = Array.from({ length: buf.length }, (_, i) => buf.getLine(i)?.translateToString(true) ?? '');
+    return `${t.cols}x${t.rows} ${buf.type}\n${lines.map((l, i) => `${i}: ${l}`).filter((l) => !/: $/.test(l)).join('\n')}`;
+  }).join('\n---\n') || 'no terminals', active);
+}
+
 async function shoot(page: Page, name: string) {
   mkdirSync(SHOTS, { recursive: true });
   await page.screenshot({ path: join(SHOTS, `${name}.png`) });
@@ -119,7 +131,9 @@ test.describe('a full-screen frame taller than its card', () => {
 
     await expect.poll(async () => (await frameView(page))?.last.text ?? '', {
       timeout: 45_000, message: 'the replayed /usage frame never reached the terminal',
-    }).toContain('claude');
+    }).toContain('claude').catch(async (error: Error) => {
+      throw new Error(`${error.message}\nThe terminals hold:\n${await terminalsHold(page)}`);
+    });
     // Let the card settle (its window is applied a frame after the output), then look.
     await page.waitForTimeout(1500);
     await shoot(page, 'usage-in-focused-card');

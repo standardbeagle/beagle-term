@@ -558,12 +558,28 @@ public class TerminalImageTests
     }
 
     [Fact]
-    public void Serializer_ADifferentCellSize_SkipsTheImage()
+    public void Serializer_ACellSizeThatPutsTheImageOnOtherCells_SkipsIt()
     {
         var source = NewTerminal();
-        Feed(source, Sixel(10, 20));
-        source.Images.SetCellSize(12, 24);
+        Feed(source, Sixel(40, 60));
+        source.Images.SetCellSize(16, 32);
         Assert.DoesNotContain($"{Esc}P", TerminalSerializer.Serialize(source));
+    }
+
+    /// <summary>xterm rounds a cell's width to the whole row: the page that loads again measured a hair more or less.</summary>
+    [Theory]
+    [InlineData(8.4000001)]
+    [InlineData(8.3928571)]
+    public void Serializer_ACellSizeAHairDifferent_KeepsTheImage(double width)
+    {
+        var source = NewTerminal(cw: 8.4, ch: 16);
+        Feed(source, Sixel(40, 60));
+        source.Images.SetCellSize(width, 16);
+
+        var target = RoundTrip(source);
+
+        Assert.NotEmpty(TileMap(source));
+        Assert.Equal(TileMap(source), TileMap(target));
     }
 
     [Fact]
