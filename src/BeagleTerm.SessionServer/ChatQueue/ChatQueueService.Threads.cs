@@ -404,7 +404,18 @@ internal sealed partial class ChatQueueService
                 Fire(() => WithChat(chatId, create: false, s => PersistAsync(s)));
             }
         if (ThreadStore is null) return;
-        foreach (var (chatId, threads) in ThreadStore.LoadAll())
-            _chats.GetOrAdd(chatId, id => new ChatState(id)).Threads.AddRange(threads);
+        foreach (var (chatId, threads, written) in ThreadStore.LoadAll().Reverse())
+        {
+            if (OwnerOfCopy(chatId, threads) is { } owner)
+            {
+                owner.St.OldThreadIds = owner.St.OldThreadIds.Add(chatId);
+                owner.St.ThreadsUnsaved = true;
+                ArmSaveRetry(owner.St);
+                continue;
+            }
+            var st = _chats.GetOrAdd(chatId, id => new ChatState(id));
+            st.Threads.AddRange(threads);
+            NoteRead(st, threads, written);
+        }
     }
 }

@@ -62,7 +62,7 @@ internal sealed partial class ChatQueueService
             {
                 try
                 {
-                    if (await ThreadStore!.ReadLateAsync(path).ConfigureAwait(false) is { } list) await TakeInThreadsAsync(list.ChatId, list.Threads).ConfigureAwait(false);
+                    if (await ThreadStore!.ReadLateAsync(path).ConfigureAwait(false) is { } list) await TakeInThreadsAsync(list.ChatId, list.Threads, list.Written).ConfigureAwait(false);
                 }
                 catch (Exception ex) { _log?.Invoke($"[queue] a thread list still cannot be read: {ex.GetType().Name}: {ex.Message}"); }
             }
@@ -72,7 +72,51 @@ internal sealed partial class ChatQueueService
     }
 
     /// <summary>Puts the threads the file of <paramref name="fileId"/> lists in front of those the chat, by that id or a later one, has started since.</summary>
-    private async Task TakeInThreadsAsync(string fileId, List<ChatThread> threads)
+    private async Task TakeInThreadsAsync(string fileId, List<ChatThread> threads, DateTime written)
+    {
+        var other = OwnerOfCopy(fileId, threads);
+        if (other is { } owner && owner.Written >= written)
+        {
+            await DropThreadCopyAsync(owner.St, fileId).ConfigureAwait(false);
+            return;
+        }
+        if (!await TakeInOwnThreadsAsync(fileId, threads, written).ConfigureAwait(false) || other is not { St: var older, Written: var before }) return;
+        // What was read at start was the copy: all of it goes, and its file when the chat has begun no thread since.
+        var copy = threads.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+        copy.UnionWith(_threadsReadInto.Where(r => r.Value.St == older && r.Value.Written == before).Select(r => r.Key));
+        await older.Gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (older.Forgotten) return;
+            lock (older.Items) older.Threads.RemoveAll(t => copy.Contains(t.Id));
+            await PersistThreadsAsync(older);
+            Publish(older);
+        }
+        finally { older.Gate.Release(); }
+    }
+
+    /// <summary>The file of <paramref name="fileId"/> is an older copy of this chat's list: it is not shown, and deleted.</summary>
+    private async Task DropThreadCopyAsync(ChatState st, string fileId)
+    {
+        await st.Gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_writesHeld || !ThreadStore!.IsUnread(fileId)) return;
+            ThreadStore.MarkRead(fileId);
+            if (st.Forgotten)
+            {
+                await DeleteFilesAsync(st, [], [fileId], CancellationToken.None).ConfigureAwait(false);
+                return;
+            }
+            st.OldThreadIds = st.OldThreadIds.Add(fileId);
+            await PersistThreadsAsync(st);
+            Publish(st);
+        }
+        finally { st.Gate.Release(); }
+    }
+
+    /// <summary>False when nothing was taken in: the chat was closed, or somebody else read the file.</summary>
+    private async Task<bool> TakeInOwnThreadsAsync(string fileId, List<ChatThread> threads, DateTime written)
     {
         while (true)
         {
@@ -81,17 +125,18 @@ internal sealed partial class ChatQueueService
             try
             {
                 if (st.Forgotten || (st.ChatId != fileId && !st.OldThreadIds.Contains(fileId))) continue; // closed or restarted while this waited
-                if (_writesHeld || !ThreadStore!.IsUnread(fileId)) return;
-                lock (_deletes) if (_deletes.Contains((fileId, true))) return; // closed: the file only waits to be deleted
+                if (_writesHeld || !ThreadStore!.IsUnread(fileId)) return false;
+                lock (_deletes) if (_deletes.Contains((fileId, true))) return false; // closed: the file only waits to be deleted
                 lock (st.Items)
                 {
                     threads.RemoveAll(t => st.Threads.Any(known => known.Id == t.Id));
                     st.Threads.InsertRange(0, threads);
                 }
+                NoteRead(st, threads, written);
                 ThreadStore.MarkRead(fileId);
                 await PersistThreadsAsync(st);
                 Publish(st);
-                return;
+                return true;
             }
             finally { st.Gate.Release(); }
         }

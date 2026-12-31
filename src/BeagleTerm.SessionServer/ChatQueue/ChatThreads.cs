@@ -156,10 +156,10 @@ internal sealed class ChatThreadStore(TranscriptStore store)
     public void MarkRead(string chatId) => _files.MarkRead(chatId);
 
     /// <summary>Reads one of <see cref="Unread"/>, which stays unread until <see cref="MarkRead"/>. Null, and settled, when it holds no list.</summary>
-    public async Task<(string ChatId, List<ChatThread> Threads)?> ReadLateAsync(string path)
+    public async Task<(string ChatId, List<ChatThread> Threads, DateTime Written)?> ReadLateAsync(string path)
     {
         if (await store.LoadFileAsync(path).ConfigureAwait(false) is { Header.Key: { Length: > 0 } chatId } t && store.PathFor(Kind, chatId) == path)
-            return (chatId, ThreadsOf(t));
+            return (chatId, ThreadsOf(t), t.Header.Created);
         _files.Settle(path);
         return null;
     }
@@ -174,10 +174,12 @@ internal sealed class ChatThreadStore(TranscriptStore store)
 
     public Task DeleteAsync(string chatId, CancellationToken ct = default) => store.DeleteAsync(Kind, chatId, ct, callerTriesAgain: true);
 
-    public IReadOnlyList<(string ChatId, List<ChatThread> Threads)> LoadAll()
+    /// <summary>Every list that can be read, the one written first in front.</summary>
+    public IReadOnlyList<(string ChatId, List<ChatThread> Threads, DateTime Written)> LoadAll()
     {
-        List<(string, List<ChatThread>)> lists = [.. store.LoadAll(Kind).Where(t => !string.IsNullOrEmpty(t.Header.Key)).Select(t => (t.Header.Key!, ThreadsOf(t)))];
-        foreach (var (chatId, _) in lists) MarkRead(chatId);
+        List<(string, List<ChatThread>, DateTime)> lists = [.. store.LoadAll(Kind).Where(t => !string.IsNullOrEmpty(t.Header.Key))
+            .Select(t => (t.Header.Key!, ThreadsOf(t), t.Header.Created))];
+        foreach (var (chatId, _, _) in lists) MarkRead(chatId);
         _files.Loaded();
         return lists;
     }

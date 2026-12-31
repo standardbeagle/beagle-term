@@ -637,6 +637,55 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
         List<string> OnFile() => [.. new ChatThreadStore(_store).LoadAll().Single(c => c.ChatId == Chat).Threads.Select(t => t.Text)];
     }
 
+    /// <summary>
+    /// A crash between the two writes of a restarted chat leaves its thread list under both ids. It is shown once, under the new one,
+    /// whichever file could be read at start.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("old-chat")]
+    [InlineData("new-chat")]
+    public async Task AThreadListACrashLeftUnderBothIds_IsShownOnce(string? unread)
+    {
+        var files = new ChatThreadStore(_store);
+        ChatThread kept = Of("kept"), takenOff = Of("taken off");
+        await files.SaveAsync("old-chat", [kept, takenOff]);
+        await _store.ResetAsync(ChatThreadStore.Kind, "new-chat", new TranscriptHeader { Created = DateTime.UtcNow.AddSeconds(5) }, [kept.ToLine()]);
+        await files.SaveAsync("other-chat", [Of("another chat's")]);
+        _svc.Dispose();
+        _held = unread is null ? null : _store.PathFor(ChatThreadStore.Kind, unread);
+        _svc = NewService();
+        _svc.LoadRecovered();
+
+        _held = null;
+        await Until(() =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            return !_store.Exists(ChatThreadStore.Kind, "old-chat") && Threads("new-chat").Count > 0;
+        });
+        Assert.Equal(["kept"], Threads("new-chat"));
+        Assert.Empty(Threads("old-chat"));
+        Assert.Equal(["another chat's"], Threads("other-chat"));
+        Assert.Equal(["another chat's", "kept"], new ChatThreadStore(_store).LoadAll().SelectMany(l => l.Threads).Select(t => t.Text).Order());
+
+        static ChatThread Of(string text) => new("id-" + text, text, "thread of " + text, "/w/app", "thread/x", 0, 1);
+        List<string> Threads(string chat) => [.. _svc.Snapshot(chat).Threads.Select(t => (string)t["text"]!)];
+    }
+
+    /// <summary>A chat whose queue file could not be read yet is not empty: its agent is not put to rest.</summary>
+    [Fact]
+    public async Task AQueueThatIsNotReadYet_IsNotEmpty()
+    {
+        await _svc.ApplyAsync(Thread, "add", "sent", null); // the agent is free: nothing waits
+        Assert.True(await _svc.TryHoldEmptyAsync(Thread, () => true));
+        await new ChatQueueStore(_store).SaveAsync(Chat, [new ChatQueueItem { Id = "i", Text = "a", CreatedAt = _time.GetUtcNow() }]);
+        _svc.Dispose();
+        _held = _store.PathFor(ChatQueueStore.Kind, Chat);
+        _svc = NewService();
+        _svc.LoadRecovered();
+        Assert.False(await _svc.TryHoldEmptyAsync(Chat, () => throw new InvalidOperationException("must not be asked")));
+    }
+
     /// <summary>The same, with the thread's file held at start: by the time it is read, the chat has sent the message.</summary>
     [Fact]
     public async Task ACopyInAThreadsFile_ReadLate_IsNotSentAgain()

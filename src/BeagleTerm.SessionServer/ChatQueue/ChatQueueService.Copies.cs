@@ -29,6 +29,26 @@ internal sealed partial class ChatQueueService
         return copies;
     }
 
+    /// <summary>The threads read from the files of thread lists, by id, with the chat each came to and when that file was written.</summary>
+    private readonly ConcurrentDictionary<string, (ChatState St, DateTime Written)> _threadsReadInto = new(StringComparer.Ordinal);
+
+    private void NoteRead(ChatState st, List<ChatThread> threads, DateTime written)
+    {
+        foreach (var thread in threads) _threadsReadInto[thread.Id] = (st, written);
+    }
+
+    /// <summary>
+    /// The chat that has the threads listed in the file of <paramref name="fileId"/> from another file: a crash left the list under a
+    /// restarted chat's old id and its new one. A thread is in one chat only, so one that both list is proof. The file written last is the
+    /// chat's. What only the other lists was taken off the list since.
+    /// </summary>
+    private (ChatState St, DateTime Written)? OwnerOfCopy(string fileId, List<ChatThread> threads)
+    {
+        foreach (var thread in threads)
+            if (_threadsReadInto.TryGetValue(thread.Id, out var read) && read.St.ChatId != fileId && !read.St.OldThreadIds.Contains(fileId)) return read;
+        return null;
+    }
+
     /// <summary>
     /// Makes the ids that the file of <paramref name="fileId"/>, read into <paramref name="st"/>, replaces that queue's own again: those of <paramref name="copies"/>, and those whose file could
     /// not be read yet, which is looked at when it can be. Until such a file is deleted or let go, nothing is sent.
