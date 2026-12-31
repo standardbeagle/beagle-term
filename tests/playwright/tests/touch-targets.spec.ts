@@ -82,8 +82,8 @@ test('the first tap in a long table leaves the rows where they are', async ({ pa
   await textarea(page).click();
   await expect(page.locator('html')).toHaveAttribute('data-input-mode', 'pointer');
   await runCommand(page, "1..3000 | ForEach-Object { [pscustomobject]@{ N = $_; Name = \"row$_\" } }");
-  const list = page.locator('.execution-block').last().locator('.fallback-list');
-  await expect(list.locator('.fallback-row').first()).toBeVisible({ timeout: 60_000 });
+  const list = page.locator('.execution-block').last().locator('.object-grid');
+  await expect(list.locator('.row[data-tree-row]').first()).toBeVisible({ timeout: 60_000 });
   // The table replaces its rows as it scrolls, so nothing here holds on to one: the list and its scroller stay.
   const scroller = await list.evaluateHandle((el) => {
     let p = el.parentElement;
@@ -94,7 +94,7 @@ test('the first tap in a long table leaves the rows where they are', async ({ pa
   /** The row in the middle of what the table's scroller shows: its number, its top and its height. Null between two draws, when the rows drawn are still those of the old place. */
   const middle = () => scroller.evaluate((el) => {
     const box = el.getBoundingClientRect();
-    const at = [...el.querySelectorAll<HTMLElement>('.fallback-row')]
+    const at = [...el.querySelectorAll<HTMLElement>('.row[data-tree-row]')]
       .map((r) => ({ n: Number(/row(\d+)/.exec(r.innerText)?.[1]), r: r.getBoundingClientRect() }))
       .find(({ r }) => r.bottom > (box.top + box.bottom) / 2 && r.top < box.bottom);
     return at ? { n: at.n, x: at.r.left + at.r.width / 2, y: at.r.top + at.r.height / 2, height: at.r.height } : null;
