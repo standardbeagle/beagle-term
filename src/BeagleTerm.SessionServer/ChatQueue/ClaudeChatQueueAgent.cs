@@ -19,6 +19,9 @@ internal interface IClaudeChatProcesses
     /// Throws when it was not written.
     /// </summary>
     void Write(string processId, byte[] bytes, bool turnStart);
+
+    /// <summary>Puts a prompt into the chat's record as the user typed it, before it is written.</summary>
+    void RecordPrompt(string processId, string text);
 }
 
 /// <summary>
@@ -114,6 +117,7 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
     /// <summary>A message of the user's reached the CLI. A command of the CLI's own says nothing of the work.</summary>
     public void Sent(string chatId, string text)
     {
+        _processes.RecordPrompt(chatId, text);
         if (!text.TrimStart().StartsWith('/')) _recent.AddOrUpdate(chatId, _ => ChatRecent.None.WithMessage(text), (_, r) => r.WithMessage(text));
     }
 
