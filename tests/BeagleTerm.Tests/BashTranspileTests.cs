@@ -84,6 +84,39 @@ public class BashTranspileStaticTests
     public void APipeIntoACmdletWithAScriptBlockOrAList_IsPowerShell(string command) =>
         Assert.Null(PowerShellHost.TranspileBashStatic(command));
 
+    /// <summary>
+    /// `$sel | Stop-Process` is what a grid's "Pipe to…" button starts. As bash it ran the program `$sel` names, which is
+    /// none: nothing was stopped, and the line succeeded.
+    /// </summary>
+    [Theory]
+    [InlineData("$sel | Stop-Process")]
+    [InlineData("$sel | grep python")]
+    [InlineData("$SEL | Stop-Process -Force")]
+    [InlineData("$rows | Stop-Process")]
+    [InlineData("$rows | Microsoft.PowerShell.Management\\Stop-Process")]
+    [InlineData("cd src; $sel | Remove-Item")]
+    [InlineData("cd src && $sel | Remove-Item")]
+    [InlineData("$sel[0] | Stop-Process")]
+    [InlineData("$sel.Name | Set-Clipboard")]
+    [InlineData("[pscustomobject]@{ A = 1 }, [pscustomobject]@{ A = 2 } | Format-List")]
+    [InlineData("[pscustomobject]@{ Name = 'a'; Count = 1 }")]
+    [InlineData("[pscustomobject]@{PSTypeName='Deploy';Service='a'}")]
+    public void ALineThatStartsFromAValue_IsPowerShell(string command) =>
+        Assert.Null(PowerShellHost.TranspileBashStatic(command));
+
+    [Theory]
+    [InlineData("$CMD | grep x")]
+    [InlineData("$CMD | clang-format | cat")]
+    [InlineData("$GEN | docker-compose -f - up | cat")]
+    [InlineData("curl -s \\\n  $URL | Select-Object -First 3")]
+    [InlineData("echo $sel | grep x")]
+    [InlineData("echo '$sel | Stop-Process' | cat")]
+    [InlineData("cat <<EOF | cat\n$sel | Stop-Process\nEOF")]
+    [InlineData("[ -f a.txt ] && echo yes | cat")]
+    [InlineData("[[ -n $sel ]] && echo yes | cat")]
+    public void AVariableOrBracketThatIsBash_IsTranspiledAsBefore(string command) =>
+        Assert.NotNull(PowerShellHost.TranspileBashStatic(command));
+
     [Theory]
     [InlineData("ls | sort {a,b}.txt")]
     [InlineData("ls | apt-get {a,b}")]

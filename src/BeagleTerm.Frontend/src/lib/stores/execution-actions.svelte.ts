@@ -1938,7 +1938,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
           // flushed — otherwise the status-bar/prompt cwd doesn't repaint until the next
           // Svelte-driven event (flush-sync rule; mutated outside, so it also runs under vitest).
           // The repository identity rides in the same message, or the git fields are cleared.
-          if (sessionId) {
+          // Not one that ran on another machine of the console: its folder is not a folder here.
+          if (sessionId && (!proc?.sessionManagerId || payload.sessionId === proc.sessionManagerId)) {
             environmentStore.setCwd(sessionId, cwd, { repo: payload.repo, repoSeq: payload.repoSeq });
             flushSync();
           }

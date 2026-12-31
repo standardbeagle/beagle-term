@@ -191,7 +191,7 @@ internal sealed class DaemonAddonHost(
     public void AddedOutside(string name, string? commandLine) => notices.Addon(name,
         $"The {kind.Name} {name} was added or changed in {kind.FileName}",
         (commandLine is null ? "Something else starts it now, and this session server no longer does."
-            : $"With this session server it now runs:\n\n{AddonRpcHandler.CommandBlock([commandLine])}") + $"\n\nIf you did not do this, turn it off or remove it {kind.Off}.",
+            : $"With this session server it now runs:\n\n{UserConsent.CommandBlock([commandLine])}") + $"\n\nIf you did not do this, turn it off or remove it {kind.Off}.",
         Posts.HostNotices.AddonAdded, NoticePrefix);
 
     public void ForgetCut(string processId)

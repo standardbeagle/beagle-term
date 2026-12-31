@@ -216,16 +216,16 @@ internal sealed class AddonRpcHandler : SupervisedRpcHandler
             && _sources.StatusCommands().Where(c => HookedItems.StatusPrefix + c.Spec.Id == id).Select(c => c.Spec).FirstOrDefault() is { } spec)
             return ("a status-bar command. " + (on
                 ? $"It runs {(spec.IntervalSeconds is { } s ? $"every {s} s" : "when you click it")} on this host:" : "It no longer runs:")
-                + "\n\n" + CommandBlock([AddonRules.ShownLine(spec.Command)]), false, AddonRules.ShownLine(spec.Command) != spec.Command);
+                + "\n\n" + UserConsent.CommandBlock([AddonRules.ShownLine(spec.Command)]), false, AddonRules.ShownLine(spec.Command) != spec.Command);
         if (id.StartsWith(HookedItems.AgentPrefix, StringComparison.Ordinal) && _sources.Agents is { } agents
             && (await agents.ListAsync(ct).ConfigureAwait(false)).FirstOrDefault(a => a.Installed && HookedItems.AgentPrefix + a.Agent == id) is { } agent)
             return agent.Agent == ClaudeAgent
                 ? ($"BeagleTerm's skills and tools for {UserConsent.Clean(agent.Title)} sessions started on this host.", false, false)
-                : ($"BeagleTerm's tools for {UserConsent.Clean(agent.Title)}. This edits its settings file{(agent.File is { } f ? ":\n\n" + CommandBlock([f]) : ".")}", true, false);
+                : ($"BeagleTerm's tools for {UserConsent.Clean(agent.Title)}. This edits its settings file{(agent.File is { } f ? ":\n\n" + UserConsent.CommandBlock([f]) : ".")}", true, false);
         if (id == HookedItems.PromptTableId && _sources.HasPromptTable())
             return ("the `tbl` command in PowerShell terminals started on this host.", false, false);
         if (_sources.Actions().Where(a => HookedItems.ActionPrefix + a.Action.Id == id).Select(a => a.Action).FirstOrDefault() is { } action)
-            return ($"the action **{UserConsent.Clean(action.Title)}** in your menus." + (on ? " Choosing it runs:\n\n" + CommandBlock(AddonRules.ShownArgs(action.Command)) : ""), false, !AddonRules.ShownArgs(action.Command).SequenceEqual(action.Command));
+            return ($"the action **{UserConsent.Clean(action.Title)}** in your menus." + (on ? " Choosing it runs:\n\n" + UserConsent.CommandBlock(AddonRules.ShownArgs(action.Command)) : ""), false, !AddonRules.ShownArgs(action.Command).SequenceEqual(action.Command));
         throw new AddonRefusal("not-found", "No such thing on this host");
     }
 
