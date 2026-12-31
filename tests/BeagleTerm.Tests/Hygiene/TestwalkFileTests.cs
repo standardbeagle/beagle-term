@@ -46,15 +46,22 @@ public partial class TestwalkFileTests
             $"testwalk.kdl line {n.Line} names {string.Join(' ', n.Args)}: a statewalk node is a glob over {Run}, {Window}, {Browser}, {BrowserAcp} or {Checked}, so adding a model edits nothing here."));
         Assert.Equal([$"check {Run}/*.kdl", $"check {Checked}/*.kdl", $"check {Window}/*.kdl", $"gen {Run}/*.kdl", $"gen {Window}/*.kdl",
             $"run {Run}/*.kdl", $"run {Window}/*.kdl"], Kinds(tiers["models"]));
-        // Twice: once for each chat, which the adapter names. A model of one tool that only /acp runs, once.
+        // The shared models twice, once for each chat, which the adapter names; a model of one tool that only /acp runs, once.
+        // Each step in the merge queue, the pairs of steps at night.
         Assert.Equal([$"check {Browser}/*.kdl", $"check {BrowserAcp}/*.kdl", $"gen {Browser}/*.kdl", $"gen {BrowserAcp}/*.kdl",
             $"run {Browser}/*.kdl", $"run {Browser}/*.kdl", $"run {BrowserAcp}/*.kdl"], Kinds(tiers["models-browser"]));
-        Assert.Equal([$"{Browser}/*.kdl acp", $"{Browser}/*.kdl claude", $"{BrowserAcp}/*.kdl acp"],
-            tiers["models-browser"].Where(n => n.Name == "statewalk" && (string)n.Args[0]! == "run")
-                .Select(n => $"{n.Args[1]} {n.Args[n.Args.IndexOf("--adapter") + 1]}").Order(StringComparer.Ordinal));
+        Assert.Equal([$"gen {Browser}/*.kdl", $"gen {BrowserAcp}/*.kdl",
+            $"run {Browser}/*.kdl", $"run {Browser}/*.kdl", $"run {BrowserAcp}/*.kdl"], Kinds(tiers["models-browser-pairs"]));
+        foreach (var (tier, features) in new[] { ("models-browser", "{reports}/features/{model}/transitions.feature"), ("models-browser-pairs", "{reports}/features/{model}") })
+        {
+            var runs = tiers[tier].Where(n => n.Name == "statewalk" && (string)n.Args[0]! == "run").ToList();
+            Assert.Equal([$"{Browser}/*.kdl acp", $"{Browser}/*.kdl claude", $"{BrowserAcp}/*.kdl acp"],
+                runs.Select(n => $"{n.Args[1]} {n.Args[n.Args.IndexOf("--adapter") + 1]}").Order(StringComparer.Ordinal));
+            Assert.All(runs, n => Assert.Equal(features, (string)n.Args[2]!));
+        }
         Assert.Equal([$"tlc {Run}/*.kdl", $"tlc {Browser}/*.kdl", $"tlc {BrowserAcp}/*.kdl", $"tlc {Checked}/*.kdl", $"tlc {Window}/*.kdl"], Kinds(tiers["models-tlc"]));
         foreach (var n in nodes.Where(n => (string)n.Args[0]! is "gen" or "run"))
-            Assert.Contains(n.Args.Skip(2).OfType<string>(), a => a == "{reports}/features/{model}");
+            Assert.Contains(n.Args.Skip(2).OfType<string>(), a => a is "{reports}/features/{model}" or "{reports}/features/{model}/transitions.feature");
     }
 
     [Fact]

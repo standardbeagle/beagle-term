@@ -12,6 +12,7 @@ What BeagleTerm does with each message is in [coverage.md](coverage.md). The sta
 | [cursor-cli-turn](../../states/cursor-cli-turn.md) | a turn and all that streams in it, a second prompt, cancel | the window's code |
 | [cursor-cli-requests](../../states/cursor-cli-requests.md) | what Cursor asks, two requests open at once | the window's code |
 | [cursor-cli-channel-end](../../states/cursor-cli-channel-end.md) | exit, lost channel, closing | the window's code |
+| [cursor-cli-panel](../../states/cursor-cli-panel.md) | a turn with its requests, limits and endings | the real panel in a browser, over a real session server |
 
 ## Version and sources
 
