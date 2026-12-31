@@ -337,6 +337,14 @@ export function restoredData(args: Record<string, unknown> | null | undefined): 
   }
 }
 
+/** A panel's title: method, host and path. Login and query stay out, since either can hold a credential. */
+export function requestSubject(args: Record<string, unknown> | null | undefined): string {
+  const request = restoredData(args).request as HttpRequestSpec | undefined;
+  if (!request) return 'request';
+  const address = request.url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/[?#].*$/s, '').replace(/^[^/]*@/, '');
+  return `${request.method} ${address}`;
+}
+
 // --- the panel client --------------------------------------------------------------------------
 
 /**

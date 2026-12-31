@@ -125,13 +125,6 @@ export interface WidgetPanel {
   client: PanelClient;
 }
 
-/** Short repo label for a panel title: the last path segment, or the whole path if there is none. */
-export function repoLabel(repoPath: string): string {
-  const trimmed = repoPath.replace(/[/\\]+$/, '');
-  const idx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
-  return idx >= 0 ? trimmed.slice(idx + 1) || trimmed : trimmed;
-}
-
 /** Persisted args, read defensively: the layout hands back whatever was stored. */
 function readArgs(raw: unknown): PanelArgs | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
