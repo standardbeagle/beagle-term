@@ -10,6 +10,7 @@
   import { focusIsIdle } from '$lib/utils/center-focus';
   import { composerSendAction } from '$lib/stores/chat-queue';
   import ChatAttachmentList from './ChatAttachmentList.svelte';
+  import ComposerSuggestions, { type Suggestion } from './ComposerSuggestions.svelte';
   import { attachToChat, messageWithFiles } from '$lib/stores/chat-attachments.svelte';
   import AgentCacheNote from '../AgentCacheNote.svelte';
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
@@ -318,59 +319,22 @@
       .slice(0, 8);
   });
 
-  let slashIndex = $state(0);
-  $effect(() => { void slashQuery; slashIndex = 0; });
+  // Trailing space when the command takes an argument, so the user keeps typing rather than having to clear a
+  // selection first.
+  const slashSuggestions = $derived(slashMatches.map((c): Suggestion => ({
+    label: '/' + c.name, hint: c.input?.hint, description: c.description, text: '/' + c.name + (c.input ? ' ' : '')
+  })));
 
-  function applySlash(command: { name: string; input?: { hint?: string } | null }) {
-    // Trailing space when the command takes an argument, so the user keeps typing rather than
-    // having to clear a selection first.
-    session.inputValue = '/' + command.name + (command.input ? ' ' : '');
+  let suggestions: ComposerSuggestions;
+
+  function takeSuggestion(item: Suggestion) {
+    session.inputValue = item.text;
     inputRef?.focus();
-  }
-
-  /** Returns true when the key was consumed by the popover. */
-  function handleSlashKey(e: KeyboardEvent): boolean {
-    if (slashMatches.length === 0) return false;
-    switch (e.key) {
-      case 'ArrowDown':
-        e.preventDefault(); slashIndex = (slashIndex + 1) % slashMatches.length; return true;
-      case 'ArrowUp':
-        e.preventDefault();
-        slashIndex = (slashIndex - 1 + slashMatches.length) % slashMatches.length; return true;
-      case 'Tab':
-      case 'Enter': {
-        const command = slashMatches[slashIndex];
-        // Typed in full, with nothing left to add: Enter sends it, as it sends any message.
-        if (e.key === 'Enter' && !command.input && session.inputValue === '/' + command.name) return false;
-        e.preventDefault(); applySlash(command); return true;
-      }
-      case 'Escape':
-        e.preventDefault(); e.stopPropagation(); session.inputValue = ''; return true;
-      default:
-        return false;
-    }
   }
 </script>
 
-{#if slashMatches.length > 0}
-  <div class="slash-popover" role="listbox" aria-label="Agent commands">
-    {#each slashMatches as cmd, i (cmd.name)}
-      <button
-        type="button"
-        class="slash-item"
-        role="option"
-        aria-selected={i === slashIndex}
-        data-highlighted={i === slashIndex}
-        onmouseenter={() => (slashIndex = i)}
-        onmousedown={(e) => { e.preventDefault(); applySlash(cmd); }}
-      >
-        <span class="slash-name">/{cmd.name}</span>
-        {#if cmd.input?.hint}<span class="slash-hint">{cmd.input.hint}</span>{/if}
-        {#if cmd.description}<span class="slash-desc">{cmd.description}</span>{/if}
-      </button>
-    {/each}
-  </div>
-{/if}
+<ComposerSuggestions bind:this={suggestions} name="Agent commands" items={slashSuggestions} typed={session.inputValue}
+  onTake={takeSuggestion} onDismiss={() => { session.inputValue = ''; }} />
 
 {#if asked}
   <div class="again-hint" data-testid={asked === 'Escape' ? 'chat-escape-hint' : 'chat-ctrl-c-hint'} role="status">
@@ -403,7 +367,7 @@
     oninput={handleInput}
     onfocus={() => { composerHadFocus = true; onUserHere(); }}
     onblur={(e) => { if (e.relatedTarget || !inputRef?.disabled) composerHadFocus = false; }}
-    onkeydown={(e) => { if (!handleSlashKey(e)) handleKeyDownInner(e); }}
+    onkeydown={(e) => { if (!suggestions.handleKey(e)) handleKeyDownInner(e); }}
     placeholder={placeholder}
     aria-label="Message {title}"
     disabled={inputDisabled}
@@ -427,40 +391,6 @@
 </div>
 
 <style>
-  .slash-popover {
-    margin: 0 0.5rem;
-    max-height: 14rem;
-    overflow-y: auto;
-    background: var(--surface-base, #181818);
-    border: 1px solid var(--border, #3a3a3a);
-    border-radius: 6px;
-    padding: 0.2rem;
-  }
-  .slash-item {
-    display: grid;
-    grid-template-columns: auto auto 1fr;
-    gap: 0.5rem;
-    align-items: baseline;
-    width: 100%;
-    font: inherit;
-    font-size: 0.78rem;
-    text-align: left;
-    background: none;
-    border: 0;
-    color: var(--text-primary, #ddd);
-    padding: 0.25rem 0.5rem;
-    border-radius: 4px;
-    cursor: pointer;
-  }
-  .slash-item[data-highlighted='true'] { background: var(--surface-selected, #2a3f5f); }
-  .slash-name { font-weight: 600; }
-  .slash-hint { opacity: 0.7; font-style: italic; }
-  .slash-desc {
-    opacity: 0.6;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
   .again-hint {
     padding: 2px 12px;
     font-size: calc(11 * var(--px));
