@@ -1385,6 +1385,20 @@ export async function closeDockedProcesses(page: Page): Promise<void> {
 }
 
 export async function resetAppState(page: Page): Promise<void> {
+  // A credential prompt an earlier spec left pending covers the window, and every click below. It can come at any
+  // moment of the reset: the backend asks the next page that loads (auth:resync), and a connect asks when its host has
+  // answered. So it is cancelled whenever it is in a click's way, which also ends the connect that asked.
+  const authOverlay = page.locator('.overlay[aria-label="Authentication required"]');
+  await page.addLocatorHandler(authOverlay, () => authOverlay.locator('.cancel-btn').first().click({ timeout: 2_000 }).catch(() => {}),
+    { noWaitAfter: true });
+  try {
+    await resetPage(page);
+  } finally {
+    await page.removeLocatorHandler(authOverlay);
+  }
+}
+
+async function resetPage(page: Page): Promise<void> {
   // ── Step -1: a session an earlier spec's closeAllSessions() ended ───────────
   // The worker-scoped localPage outlives spec files, and a spec that resets the backend in its
   // own beforeAll (acp-ssh, alias-pty-routing, ...) ends the session behind it without the page
@@ -1392,19 +1406,7 @@ export async function resetAppState(page: Page): Promise<void> {
   // page is re-established the way it was first established. See reestablishSessionIfClosed.
   await reestablishSessionIfClosed(page);
 
-  // ── Step 0: dismiss a credential prompt an earlier spec left pending ─────────
-  // The auth overlay intercepts every click beneath it, so a prompt leaked by an SSH
-  // password/passphrase spec fails the NEXT spec's reset with "<div role=dialog
-  // aria-label='Authentication required'> intercepts pointer events" — and that spec is
-  // usually a local one with nothing to do with SSH. Cancelling answers the request, so the
-  // backend side settles too; nothing here is a product assertion.
-  const authOverlay = page.locator('.overlay[aria-label="Authentication required"]');
-  for (let i = 0; i < 3 && (await authOverlay.isVisible().catch(() => false)); i++) {
-    await authOverlay.locator(".cancel-btn").first().click({ timeout: 2_000 }).catch(() => {});
-    await page.waitForTimeout(150);
-  }
-
-  // ── Step 0b: close a dialog an earlier spec left open ───────────────────────
+  // ── Step 0: close a dialog an earlier spec left open ───────────────────────
   // It covers the window, so the click on the desktop tab below waited out this hook's whole 30s and the
   // NEXT spec failed: `history` whenever `fleet-queue`, which ends with its fleet panel open, ran before it.
   const openDialog = page.locator('[role="dialog"][aria-modal="true"]:visible');
