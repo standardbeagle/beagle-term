@@ -25,7 +25,7 @@ export async function start({ chat, agent }) {
   async function asks(/** @type {string} */ ask) {
     await update({ ...call(ask), sessionUpdate: 'tool_call', status: 'in_progress' });
     await update({ ...call(ask), status: 'pending' });
-    await agent.do('ask', ask === QUESTION ? {
+    await agent.do('request', ask === QUESTION ? {
       key: ask, method: 'elicitation/create',
       params: { toolCallId: ask, mode: 'form', message: ask, requestedSchema: { type: 'object', required: ['q1'], properties: {
         q1: { type: 'string', title: 'Which colour?', oneOf: [{ const: 'red', title: 'red' }, { const: 'blue', title: 'blue' }] },
@@ -63,7 +63,8 @@ export async function start({ chat, agent }) {
       },
       async refuse(/** @type {string} */ ask) {
         await press(ask, ask === QUESTION ? 'Decline' : 'Deny');
-        await goOn(ask, ask === QUESTION ? 'completed' : 'failed');
+        if (ask === QUESTION) await goOn(ask, 'completed');
+        else await update({ ...call(ask), status: 'failed' });
       },
       async stop() {
         await chat.panel.getByTestId('chat-stop').click();
@@ -86,7 +87,7 @@ export async function start({ chat, agent }) {
       if (instance === 'turn') return { state: !shown.working ? 'Ended' : agent.heard.some((h) => h.heard === 'cancel') ? 'Stopping' : 'Running' };
       const onScreen = shown.asked.some((title) => title.includes(instance));
       const answer = got(instance);
-      if (answer) return { state: onScreen ? 'AnsweredAndOnScreen' : said(answer) ?? 'TakenBack' };
+      if (answer) return { state: !onScreen ? said(answer) ?? 'TakenBack' : said(answer) ? 'AnsweredAndOnScreen' : 'Left' };
       if (onScreen) return { state: 'Shown' };
       if (!asked.includes(instance)) return { state: 'Unasked' };
       // Its turn is over, and agy has given it up.

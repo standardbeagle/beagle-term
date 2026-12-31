@@ -72,7 +72,9 @@ machine "Prompt" {
     action "answered" environment=#true description="the turn ends" {
         move from="Open" to="Answered"
         roles "agent"
-        requires "agy is Running and not (request1 is Open) and not (request2 is Open)" bound=#true
+        requires "agy is Running" bound=#true
+        effect instance="request1" from="Open" to="GivenUp"
+        effect instance="request2" from="Open" to="GivenUp"
     }
 }
 
@@ -80,6 +82,7 @@ machine "Request" {
     state "None" initial=#true terminal=#true observe="agy asks nothing"
     state "Open" observe="agy waits for an answer"
     state "Answered" terminal=#true observe="agy has its answer"
+    state "GivenUp" terminal=#true observe="its turn ended first, by a cancel or a close: agy ignores an answer"
     state "Lost" terminal=#true observe="agy ended first: an answer reaches nobody"
     instance "request1"
     instance "request2"
@@ -87,11 +90,13 @@ machine "Request" {
     action "asks" environment=#true description="session/request_permission or elicitation/create" {
         move from="None" to="Open"
         move from="Answered" to="Open"
+        move from="GivenUp" to="Open"
         roles "agent"
         requires "agy is Running and prompt is Open" bound=#true
     }
     action "answer" description="the client answers" {
         move from="Open" to="Answered"
+        move from="GivenUp" to="GivenUp"
         roles "client"
         requires "input is Open and agy is Running"
     }

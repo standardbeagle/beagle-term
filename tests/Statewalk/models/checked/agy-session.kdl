@@ -32,10 +32,10 @@ machine "Channel" {
 
 machine "SignIn" {
     state "In" initial=#true terminal=#true observe="somebody is signed in"
-    state "Out" terminal=#true observe="session/new, load, list and prompt answer -32000"
+    state "Out" terminal=#true observe="session/new, load and list answer -32000"
     instance "account"
 
-    action "signedOut" environment=#true description="there is no sign-in, or it has lapsed" {
+    action "signedOut" environment=#true description="agy starts with nobody signed in" {
         move from="In" to="Out"
         roles "agent"
         requires "original is NotMade and copy is NotMade" bound=#true

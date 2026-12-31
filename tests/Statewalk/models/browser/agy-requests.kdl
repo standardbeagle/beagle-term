@@ -4,6 +4,9 @@
 // other behind it. Stop answers everything that is open and tells agy, which then ends the turn. A request that crossed that Stop
 // on its way is taken back by the end of the turn: agy has given it up, and gets no answer to it.
 //
+// This is the chat as it is, and one part of it is a fault: Stop leaves the card it has answered on screen until the turn ends (`Left`),
+// and a request that crossed the Stop waits behind it. Worktrack 01mb559jg8b0th89b5panbn48d takes the card down at Stop; `Left` goes with it.
+//
 // The driver's `request1` is an approval and its `request2` a question.
 //
 // Safety: a request that agy waits on is never dropped from the chat (`none-lost`); there is one on screen while any waits
@@ -29,8 +32,8 @@ machine "Turn" {
     action "stop" environment=#true description="the user presses Stop; agy gets an answer to all that is open, and session/cancel" {
         move from="Running" to="Stopping"
         roles "user"
-        effect instance="request1" from="Shown" to="TakenBack"
-        effect instance="request2" from="Shown" to="TakenBack"
+        effect instance="request1" from="Shown" to="Left"
+        effect instance="request2" from="Shown" to="Left"
         effect instance="request1" from="Waits" to="TakenBack"
         effect instance="request2" from="Waits" to="TakenBack"
     }
@@ -44,6 +47,8 @@ machine "Turn" {
         roles "agent"
         effect instance="request1" from="Shown" to="TakenBack"
         effect instance="request2" from="Shown" to="TakenBack"
+        effect instance="request1" from="Left" to="TakenBack"
+        effect instance="request2" from="Left" to="TakenBack"
         effect instance="request1" from="Waits" to="TakenBack"
         effect instance="request2" from="Waits" to="TakenBack"
     }
@@ -56,6 +61,7 @@ machine "Ask" {
     state "Agreed" terminal=#true observe="agy got `allow`, or the choice"
     state "Refused" terminal=#true observe="agy got `deny`, or `decline`"
     state "TakenBack" terminal=#true observe="it is not on screen, and agy waits for it no more: it got an answer that is neither, or ended the turn"
+    state "Left" observe="it is still on screen, though agy has its answer from the Stop: its buttons do nothing for agy"
     state "Lost" observe="agy waits for it, and nothing on screen says so"
     instance "request1"
     instance "request2"
@@ -63,12 +69,12 @@ machine "Ask" {
     action "asks" environment=#true description="agy asks, and nothing else is open" {
         move from="Unasked" to="Shown"
         roles "agent"
-        requires "not (turn is Ended) and count(Ask, Shown, Waits) == 0" bound=#true
+        requires "not (turn is Ended) and count(Ask, Shown, Waits, Left) == 0" bound=#true
     }
     action "asksBehind" environment=#true description="agy asks while the other request is open" {
         move from="Unasked" to="Waits"
         roles "agent"
-        requires "not (turn is Ended) and count(Ask, Shown, Waits) == 1" bound=#true
+        requires "not (turn is Ended) and count(Ask, Shown, Waits, Left) == 1" bound=#true
     }
     action "agree" environment=#true description="the user presses Allow, or picks a choice and presses Answer" {
         move from="Shown" to="Agreed"
@@ -85,8 +91,8 @@ machine "Ask" {
 }
 
 invariant "none-lost" "count(Ask, Lost) == 0"
-invariant "one-to-answer" "count(Ask, Waits) > 0 => count(Ask, Shown) == 1"
-invariant "nothing-open-after-the-turn" "turn is Ended => count(Ask, Shown, Waits) == 0"
+invariant "one-to-answer" "count(Ask, Waits) > 0 => count(Ask, Shown, Left) == 1"
+invariant "nothing-open-after-the-turn" "turn is Ended => count(Ask, Shown, Waits, Left) == 0"
 
 variant "replaced" expect="none-lost" description="the chat has one place for a request, and a second one takes it" {
     change "Ask.asksBehind" "move" from="Unasked" to="Shown"

@@ -6,6 +6,9 @@
 // ends the turn's open tool call first and answers the prompt after it. session/close cancels the turn too, and there the tool call
 // gets no last update. To a client that takes no forms agy asks no question: it goes on, and that tool call stays pending.
 //
+// The model follows one tool call; of calls that run side by side each one makes such a walk. Work that goes on in the background after a
+// turn is not in it.
+//
 // Safety: while agy works the client knows it (`work-is-seen`); a turn that is over leaves no tool call open (`no-call-left-open`).
 // The unprotected variants, for which statewalk check finds the fault: agy-turn-steered-looks-over (the answer to a steered prompt is
 // taken for the end of the turn) and agy-turn-call-left (the turn ends beside a tool call that runs, as agy did before 1.5.15).
@@ -79,6 +82,7 @@ machine "Agent" {
 
     action "says" environment=#true description="agent_message_chunk or agent_thought_chunk" {
         move from="Working" to="Working"
+        move from="Cancelling" to="Cancelling"
         roles "agent"
     }
     action "cancel" description="session/cancel; with no turn it does nothing" {
@@ -109,19 +113,19 @@ machine "Call" {
         move from="Completed" to="Running"
         move from="Failed" to="Running"
         roles "agent"
-        requires "agent is Working" bound=#true
+        requires "agent in (Working, Cancelling)" bound=#true
     }
     action "startsAsking" environment=#true description="tool_call that is pending from the first, as a subagent's are" {
         move from="None" to="Asking"
         move from="Completed" to="Asking"
         move from="Failed" to="Asking"
         roles "agent"
-        requires "agent is Working" bound=#true
+        requires "agent in (Working, Cancelling)" bound=#true
     }
     action "waits" environment=#true description="tool_call_update back to pending, before agy asks" {
         move from="Running" to="Asking"
         roles "agent"
-        requires "agent is Working" bound=#true
+        requires "agent in (Working, Cancelling)" bound=#true
     }
     action "drops" environment=#true description="nothing is sent: agy goes on without the answer it did not ask for" {
         move from="Asking" to="Dropped"
