@@ -501,13 +501,15 @@ public sealed class SessionStoreOpenerTests : IDisposable
     }
 
     [Fact]
-    public async Task TheWindowsFile_HeldForAMoment_IsWaitedFor()
+    public void TheWindowsFile_HeldForAMoment_IsWaitedFor()
     {
         Make("a");
-        var hold = StoreHold.Alone(Db)!;
-        var release = Task.Run(async () => { await Task.Delay(300); hold.Dispose(); });
-        BeagleTerm.App.WindowStore.Open(Db).Store.Dispose();
-        await release.WaitAsync(TestTimeouts.Hang);
+        using var hold = StoreHold.Alone(Db)!;
+        var retries = 0;
+        // Let go by the wait itself: a timer on a busy machine can fire after the wait has given up.
+        var (store, _) = BeagleTerm.App.WindowStore.Open(Db, beforeRetry: () => { retries++; hold.Dispose(); });
+        using (store) Assert.Equal(["a"], Names(store));
+        Assert.Equal(1, retries);
     }
 
     [Fact]

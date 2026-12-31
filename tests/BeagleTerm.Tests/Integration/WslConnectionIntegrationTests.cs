@@ -325,6 +325,16 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
     /// <summary>
     /// A terminal asked for without a directory starts in the Linux home, never in a Windows path the
     /// client happened to run in: htop and others fail when they cannot enter their directory.
+    ///
+    /// <para>
+    /// Skipped on every CI machine: none has Windows with a WSL distro for the user the job runs as. It is proven by hand
+    /// on a Windows E2E machine (last 2026-12-30, passed), as a user whose default distro answers:
+    /// <c>dotnet build tests/BeagleTerm.Tests -p:SkipFrontend=true</c>, copy
+    /// <c>src/BeagleTerm/bin/Debug/net10.0/session-server</c> beside the test's own binaries, set
+    /// <c>BEAGLETERM_INSTANCE</c> to a name of its own (else it deploys over the default server in the distro), then
+    /// <c>dotnet test tests/BeagleTerm.Tests --no-build --filter "FullyQualifiedName~WslSession_WithNoDirectory"</c>.
+    /// It must say passed: skipped proves nothing.
+    /// </para>
     /// </summary>
     [SkippableFact]
     public async Task WslSession_WithNoDirectory_StartsInTheLinuxHome()
