@@ -387,6 +387,23 @@ public sealed class ClaudeTurnMapperTests
     }
 
     [Fact]
+    public void AFinishedPlan_StaysInView_AndCountsAsNoWork()
+    {
+        var f = new ChatTurnFold(1, new FakeTimeProvider());
+        Feed(f, """{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"r","name":"Read","input":{"file_path":"/w/a.ts"}}]}}""");
+        Feed(f, """{"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"p","name":"ExitPlanMode","input":{"plan":"1. Do it"}}]}}""");
+        Feed(f, """{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"r"},{"type":"tool_result","tool_use_id":"p","content":"User has approved your plan."}]}}""");
+        f.End(ChatTurnStates.Completed);
+
+        var s = f.Snapshot();
+        var rows = s.Rows.ToDictionary(r => r.Id);
+        Assert.True(rows["r"].Folded);
+        Assert.False(rows["p"].Folded);
+        Assert.Equal(ChatToolKinds.Plan, rows["p"].Kind);
+        Assert.Equal(0, s.Counts.Other);
+    }
+
+    [Fact]
     public void ThinkingAndNoise_ChangeNothing()
     {
         var f = new ChatTurnFold(1, new FakeTimeProvider());
