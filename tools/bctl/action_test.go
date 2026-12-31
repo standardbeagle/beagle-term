@@ -247,9 +247,9 @@ func TestActionRunWaitFollowsTheRunToItsEnd(t *testing.T) {
 	c := &sequenceCaller{replies: map[string][]string{
 		"action.run": {`{"runId":"r1","processId":"p1","context":{"path":"/src/app"}}`},
 		"action.get": {
-			`{"runId":"r1","actionId":"lint","title":"Lint","state":"running","exitCode":null,"endedAt":null}`,
-			`{"runId":"r1","actionId":"lint","title":"Lint","state":"exited","exitCode":0,"endedAt":"2026-12-21T10:00:00Z",
-			  "result":{"toast":"12 Go files","tone":"ok","messaged":false}}`},
+			`{"run":{"runId":"r1","actionId":"lint","title":"Lint","state":"running","exitCode":null,"endedAt":null}}`,
+			`{"run":{"runId":"r1","actionId":"lint","title":"Lint","state":"exited","exitCode":0,"endedAt":"2026-12-21T10:00:00Z",
+			  "result":{"toast":"12 Go files","tone":"ok","messaged":false}}}`},
 	}}
 	var out, errOut bytes.Buffer
 	if code := runAction(c, mustParseAction(t, "run", "lint", "--path", "/src/app", "--wait"), &out, &errOut); code != 0 {
@@ -273,7 +273,7 @@ func TestActionRunWaitFollowsTheRunToItsEnd(t *testing.T) {
 
 	failed := &sequenceCaller{replies: map[string][]string{
 		"action.run": {`{"runId":"r2","processId":"p2","context":{}}`},
-		"action.get": {`{"runId":"r2","actionId":"lint","title":"Lint","state":"exited","exitCode":3,"endedAt":"2026-12-21T10:00:00Z"}`},
+		"action.get": {`{"run":{"runId":"r2","actionId":"lint","title":"Lint","state":"exited","exitCode":3,"endedAt":"2026-12-21T10:00:00Z"}}`},
 	}}
 	out.Reset()
 	errOut.Reset()
@@ -287,6 +287,15 @@ func TestActionRunWaitFollowsTheRunToItsEnd(t *testing.T) {
 	out.Reset()
 	if code := runAction(quick, mustParseAction(t, "run", "lint"), &out, &errOut); code != 0 || strings.TrimSpace(out.String()) != "r3" {
 		t.Fatalf("exit %d, out %q", code, out.String())
+	}
+}
+
+func TestActionGetReadsTheRunInTheReply(t *testing.T) {
+	c := &sequenceCaller{replies: map[string][]string{"action.get": {
+		`{"run":{"runId":"r1","actionId":"lint","title":"Lint","state":"exited","exitCode":0,"endedAt":"2026-12-21T10:00:00Z","result":{"toast":"12 Go files"}}}`}}}
+	var out, errOut bytes.Buffer
+	if code := runAction(c, mustParseAction(t, "get", "r1"), &out, &errOut); code != 0 || !strings.Contains(out.String(), "12 Go files") {
+		t.Fatalf("exit %d, out %q, stderr %q", code, out.String(), errOut.String())
 	}
 }
 
