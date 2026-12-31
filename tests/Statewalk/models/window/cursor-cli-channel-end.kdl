@@ -1,0 +1,141 @@
+// How an /acp chat with Cursor CLI ends: Cursor's program goes away, the user closes the chat, or either happens while the chat is off
+// screen. Cursor CLI 2026.12.29-c9d2c23, `agent acp`; docs/design/cursor-cli-channel/spec.md.
+//
+// Cursor sends no goodbye. When its input is closed it runs on (recorded: still there ten seconds later), so closing a chat has to end
+// the program. When the user's team was switched it answers the open request with an error and ends with exit code 0; the
+// chat then shows the error, and that Cursor is gone.
+//
+// Safety: closing a chat leaves no program behind (`none-left-running`); once the program is gone, a chat on screen neither asks a
+// question for it (`no-dead-question`) nor says that it works (`no-work-without-program`).
+//   variant `polite`  closing the chat only closes Cursor's input
+//   variant `stale`   the end of the program leaves its question on screen
+//   variant `silent`  the end of the program leaves the chat working
+//
+// Driven against the window's own code (the session link, the lifecycle and what it holds for a chat off screen) by the window driver. The
+// driver plays Cursor and the session daemon, which ends the program when the window closes the chat.
+//
+// Not modelled: closing a chat that is off screen; an end during the start (cursor-cli-session); a lost link to the session server and the
+// way back to a chat that runs (agent-chat-attach); a server that was restarted, after which the chat is a record (AcpChat.mounted.test.ts).
+model "cursor-cli-channel-end"
+fixture "cursor-cli-going-away"
+
+actor "daemon" role="daemon"
+
+machine "Program" {
+    state "Running" initial=#true terminal=#true observe="Cursor runs"
+    state "Exited" terminal=#true observe="Cursor ended by itself, or something else ended it"
+    state "Ended" terminal=#true observe="the user closed the chat, and Cursor was ended with it"
+    state "LeftRunning" terminal=#true observe="the user closed the chat, and Cursor runs on without one"
+    instance "program"
+
+    action "exits" environment=#true description="end of Cursor's output" {
+        move from="Running" to="Exited"
+        roles "daemon"
+        requires "chat is Shown" bound=#true
+        effect instance="turn" from="Working" to="CutOff"
+        effect instance="question" from="Shown" to="TakenDown"
+    }
+    action "exitsUnseen" environment=#true description="the same, with the chat off screen" {
+        move from="Running" to="Exited"
+        roles "daemon"
+        requires "chat is Hidden" bound=#true
+    }
+    action "teamSwitched" environment=#true description="-32603 Your team has switched, then the end of Cursor's output" {
+        move from="Running" to="Exited"
+        roles "daemon"
+        requires "chat is Shown and turn is Working and not (question is Shown)" bound=#true
+        effect instance="turn" from="Working" to="CutOff"
+        effect instance="reason" from="Unsaid" to="Said"
+    }
+}
+
+machine "Chat" {
+    state "Shown" initial=#true terminal=#true observe="it is on screen"
+    state "Hidden" terminal=#true observe="another desktop is on screen; the chat is not closed"
+    state "Closed" terminal=#true observe="the user closed it"
+    instance "chat"
+
+    action "hide" environment=#true description="the user goes to another desktop" {
+        move from="Shown" to="Hidden"
+        roles "daemon"
+    }
+    action "show" environment=#true description="the user comes back, and Cursor still runs" {
+        move from="Hidden" to="Shown"
+        roles "daemon"
+        requires "program is Running" bound=#true
+    }
+    action "showAfterEnd" environment=#true description="the user comes back, and Cursor is gone" {
+        move from="Hidden" to="Shown"
+        roles "daemon"
+        requires "program is Exited" bound=#true
+        effect instance="turn" from="Working" to="CutOff"
+        effect instance="question" from="Shown" to="TakenDown"
+    }
+    action "close" environment=#true description="the user closes the chat, and the daemon ends the program and all it started" {
+        move from="Shown" to="Closed"
+        roles "daemon"
+        effect instance="program" from="Running" to="Ended"
+        effect instance="turn" from="Working" to="CutOff"
+        effect instance="question" from="Shown" to="TakenDown"
+    }
+}
+
+machine "Turn" {
+    state "Idle" initial=#true terminal=#true observe="nothing was asked"
+    state "Working" terminal=#true observe="the chat says that Cursor works"
+    state "Over" terminal=#true observe="Cursor answered the prompt"
+    state "CutOff" terminal=#true observe="the prompt will get no answer, and the chat does not wait for one"
+    instance "turn"
+
+    action "send" environment=#true description="session/prompt" {
+        move from="Idle" to="Working"
+        roles "daemon"
+        requires "chat is Shown and program is Running" bound=#true
+    }
+    action "ends" environment=#true description="stopReason end_turn" {
+        move from="Working" to="Over"
+        roles "daemon"
+        requires "chat is Shown and program is Running and not (question is Shown)" bound=#true
+    }
+}
+
+machine "Question" {
+    state "Unasked" initial=#true terminal=#true observe="Cursor has not asked"
+    state "Shown" terminal=#true observe="Cursor asks for a permission, and the chat has the question"
+    state "Answered" terminal=#true observe="Cursor has the answer"
+    state "TakenDown" terminal=#true observe="nobody is there to hear an answer, and the question is gone"
+    instance "question"
+
+    action "asks" environment=#true description="session/request_permission" {
+        move from="Unasked" to="Shown"
+        roles "daemon"
+        requires "chat is Shown and program is Running and turn is Working" bound=#true
+    }
+    action "answer" environment=#true description="the user answers" {
+        move from="Shown" to="Answered"
+        roles "daemon"
+        requires "chat is Shown and program is Running" bound=#true
+    }
+}
+
+machine "Reason" {
+    state "Unsaid" initial=#true terminal=#true observe="Cursor gave no reason for an end"
+    state "Said" terminal=#true observe="the chat shows the reason Cursor gave"
+    instance "reason"
+}
+
+invariant "none-left-running" "count(Program, LeftRunning) == 0"
+invariant "no-dead-question" "not (program is Exited and chat is Shown and question is Shown)"
+invariant "no-work-without-program" "not (program is Exited and chat is Shown and turn is Working)"
+
+variant "polite" expect="none-left-running" description="the daemon closes Cursor's input and waits for it to end, which it does not" {
+    change "Chat.close" "effect" instance="program" from="Running" to="LeftRunning"
+}
+
+variant "stale" expect="no-dead-question" description="the question stays on screen, and the user's answer reaches nobody" {
+    remove "Program.exits" "effect" instance="question" from="Shown"
+}
+
+variant "silent" expect="no-work-without-program" description="the chat waits for the answer to a prompt that nobody has" {
+    remove "Program.exits" "effect" instance="turn" from="Working"
+}

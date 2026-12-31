@@ -1,0 +1,160 @@
+// How the channel to GitHub Copilot CLI 1.0.129 ends under an /acp chat: the program exits while it starts, between turns, in a turn or
+// while it waits for an answer, or the user closes the chat. Copilot ends with code 0 when its input closes or it is told to
+// terminate, in a turn too, and says nothing about it: a prompt that was out is never answered. One of four models of its
+// channel (copilot-cli-session.kdl names them).
+//
+// Safety: a chat without its agent says so and offers no prompt (`gone-is-said`), also when the end of the turn is told
+// after the exit; it asks nothing that nobody can hear (`asks-nobody`); and nothing in it looks as if it were still being written
+// (`nothing-goes-on`). Each protection has a variant without it, and statewalk check finds the fault in each:
+//   variant `silent`   an exit during the start is not told to the chat
+//   variant `revives`  the end of the turn, told after the exit, makes the chat ready again
+//   variant `asking`   a request stays on screen after the exit
+//   variant `unended`  the turn that the exit cut off is not ended
+//
+// Driven against the window's own code (the chat's link, stream and prompts) by the window driver, which plays Copilot and the session
+// server. The recordings in tests/fixtures/copilot-cli-channel are walks of this model (copilot-channel-recordings.test.ts).
+//
+// Not modelled: the window losing the session server, which keeps the agent and its conversation (agent-chat-attach.kdl, agent-chat-journal.kdl); a
+// chat closed while it starts (agent-chat-start.kdl); a program that is not installed (AcpAgentRegistryTests).
+model "copilot-cli-channel-end"
+fixture "a-copilot-chat-whose-agent-ends"
+
+actor "daemon" role="daemon"
+
+machine "Chat" {
+    state "Starting" initial=#true terminal=#true observe="it waits for its agent"
+    state "Ready" terminal=#true observe="a prompt can be sent"
+    state "Working" terminal=#true observe="it shows that the agent is at work"
+    state "Asking" terminal=#true observe="it shows what the agent asks"
+    state "NotStarted" terminal=#true observe="it says that the agent exited before it finished starting"
+    state "Exited" terminal=#true observe="it says that the agent is gone, and keeps the conversation"
+    state "AskingNobody" terminal=#true observe="the agent is gone, and its request is still on screen"
+    state "Closed" terminal=#true observe="the user closed it"
+    instance "chat"
+
+    action "close" environment=#true description="the user closes the chat: the session server closes Copilot's input, and it exits" {
+        move from="Ready" to="Closed"
+        move from="Working" to="Closed"
+        move from="Asking" to="Closed"
+        roles "daemon"
+        effect instance="agent" from="Idle" to="Gone"
+        effect instance="agent" from="InTurn" to="Gone"
+        effect instance="agent" from="Waiting" to="Gone"
+    }
+    action "closeEnded" environment=#true description="the user closes a chat whose agent is gone" {
+        move from="Exited" to="Closed"
+        move from="NotStarted" to="Closed"
+        roles "daemon"
+        requires "not (word is Due)" bound=#true
+    }
+}
+
+machine "Agent" {
+    state "Starting" initial=#true terminal=#true observe="it has no session yet"
+    state "Idle" terminal=#true observe="no prompt is out"
+    state "InTurn" terminal=#true observe="a prompt is out"
+    state "Waiting" terminal=#true observe="it waits for an answer of the user"
+    state "Gone" terminal=#true observe="the program has ended"
+    instance "agent"
+
+    action "opens" environment=#true description="session/new is answered" {
+        move from="Starting" to="Idle"
+        roles "daemon"
+        effect instance="chat" from="Starting" to="Ready"
+    }
+    action "asks" environment=#true description="the user sends a prompt" {
+        move from="Idle" to="InTurn"
+        roles "daemon"
+        effect instance="chat" from="Ready" to="Working"
+        effect instance="answer" from="Finished" to="None"
+    }
+    action "says" environment=#true description="Copilot sends a piece of its answer" {
+        move from="InTurn" to="InTurn"
+        roles "daemon"
+        effect instance="answer" from="None" to="Streaming"
+    }
+    action "asksPermission" environment=#true description="Copilot asks for permission" {
+        move from="InTurn" to="Waiting"
+        roles "daemon"
+        effect instance="chat" from="Working" to="Asking"
+    }
+    action "answer" environment=#true description="the user answers" {
+        move from="Waiting" to="InTurn"
+        roles "daemon"
+        effect instance="chat" from="Asking" to="Working"
+    }
+    action "ends" environment=#true description="Copilot answers the prompt" {
+        move from="InTurn" to="Idle"
+        roles "daemon"
+        effect instance="chat" from="Working" to="Ready"
+        effect instance="answer" from="Streaming" to="Finished"
+    }
+    action "exitsAtStart" environment=#true description="the program ends before it has a session" {
+        move from="Starting" to="Gone"
+        roles "daemon"
+        effect instance="chat" from="Starting" to="NotStarted"
+    }
+    action "exits" environment=#true description="the program ends between turns" {
+        move from="Idle" to="Gone"
+        roles "daemon"
+        effect instance="chat" from="Ready" to="Exited"
+    }
+    action "exitsInTurn" environment=#true description="the program ends in a turn; the chat hears the end of the turn, then the exit" {
+        move from="InTurn" to="Gone"
+        move from="Waiting" to="Gone"
+        roles "daemon"
+        effect instance="chat" from="Working" to="Exited"
+        effect instance="chat" from="Asking" to="Exited"
+        effect instance="answer" from="Streaming" to="Finished"
+    }
+    action "exitsBeforeWord" environment=#true description="the same, but the chat hears the exit first" {
+        move from="InTurn" to="Gone"
+        move from="Waiting" to="Gone"
+        roles "daemon"
+        effect instance="chat" from="Working" to="Exited"
+        effect instance="chat" from="Asking" to="Exited"
+        effect instance="word" from="None" to="Due"
+    }
+}
+
+machine "Word" {
+    state "None" initial=#true terminal=#true observe="no end of a turn is outstanding after an exit"
+    state "Due" terminal=#true observe="the chat heard the exit, and not yet that the turn failed"
+    state "Told" terminal=#true observe="the chat heard both"
+    instance "word"
+
+    action "turnFails" environment=#true description="the session server tells that the turn failed and ended" {
+        move from="Due" to="Told"
+        roles "daemon"
+        effect instance="answer" from="Streaming" to="Finished"
+    }
+}
+
+machine "Answer" {
+    state "None" initial=#true terminal=#true observe="the agent has said nothing in this turn"
+    state "Streaming" terminal=#true observe="it is being written"
+    state "Finished" terminal=#true observe="nothing more is awaited of it"
+    instance "answer"
+}
+
+invariant "gone-is-said" "agent is Gone => chat in (NotStarted, Exited, AskingNobody, Closed)"
+invariant "asks-nobody" "count(Chat, AskingNobody) == 0"
+invariant "nothing-goes-on" "(chat is Exited and not (word is Due)) => not (answer is Streaming)"
+
+variant "silent" expect="gone-is-said" description="an exit during the start is not told to the chat" {
+    remove "Agent.exitsAtStart" "effect" instance="chat"
+}
+
+variant "revives" expect="gone-is-said" description="the end of the turn, told after the exit, makes the chat ready again" {
+    add "Word.turnFails" {
+        effect instance="chat" from="Exited" to="Ready"
+    }
+}
+
+variant "asking" expect="asks-nobody" description="a request stays on screen after the exit" {
+    change "Agent.exitsInTurn" "effect" instance="chat" from="Asking" to="AskingNobody"
+}
+
+variant "unended" expect="nothing-goes-on" description="the turn that the exit cut off is not ended" {
+    remove "Agent.exitsInTurn" "effect" instance="answer"
+}

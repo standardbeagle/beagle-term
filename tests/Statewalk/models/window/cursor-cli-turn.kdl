@@ -1,0 +1,230 @@
+// A prompt to Cursor CLI in an /acp chat, from the moment it is sent until Cursor answers it, and all that Cursor streams meanwhile.
+// Cursor CLI 2026.12.29-c9d2c23, `agent acp`; every message is in docs/design/cursor-cli-channel/spec.md.
+//
+// Cursor knows two ends of a turn, end_turn and cancelled. A limit, an expired plan, a missing sign-in and a fault of the model are text
+// followed by end_turn: `text` is then LimitSaid, and the chat cannot tell it from an answer. Two tool calls can run at once; one is
+// never reported as failed. The turn lasts until the shells and subagents it left behind are done, which Cursor shows as a tool call
+// of its own ("Watching: ..."). The conversation's title comes when it is ready, also after the turn.
+//
+// Cursor cancels a running prompt when a second one arrives. BeagleTerm keeps the second in the daemon's queue until the first is over.
+//
+// Safety: no prompt is cut short by the next (`first-finished`); what the user was told is stopped stays stopped
+// (`stopped-stays-stopped`); the chat says it works only while a prompt runs (`busy-means-busy`); a tool call does not run on after
+// its turn (`no-tool-left-running`).
+//   variant `unqueued`  the second prompt is sent at once
+//   variant `late`      text that comes after the chat gave the turn up is shown
+//   variant `title`     every update counts as work, the title too
+//   variant `tools`     a stopped turn leaves its tool calls as they were
+//
+// Driven against the window's own code (the stream, the chat session, the session link) by the window driver. The driver plays
+// Cursor, the session daemon (its queue and its record of the tool calls) and the chat's composer and Stop button.
+//
+// Not modelled: what the tools do after the chat gave the turn up; what Cursor asks (cursor-cli-requests); a turn cut off by Cursor's
+// end (cursor-cli-channel-end); pictures and files in a prompt, which BeagleTerm does not send; subagents as conversations of their own,
+// which Cursor sends only to a client that announces them, and BeagleTerm does not (coverage.md).
+model "cursor-cli-turn"
+fixture "cursor-cli-working"
+
+actor "daemon" role="daemon"
+
+machine "First" {
+    state "Unsent" initial=#true terminal=#true observe="nothing was asked"
+    state "Working" terminal=#true observe="Cursor has the prompt"
+    state "Stopping" terminal=#true observe="the user pressed Stop, and Cursor has not answered"
+    state "GivenUp" terminal=#true observe="Cursor was silent after Stop, and the chat told the user that the turn is stopped"
+    state "Done" terminal=#true observe="Cursor answered end_turn"
+    state "Stopped" terminal=#true observe="Cursor answered cancelled"
+    state "CutShort" terminal=#true observe="Cursor answered cancelled, and nobody had stopped it"
+    instance "first"
+
+    action "send" environment=#true description="the user sends a prompt: session/prompt" {
+        move from="Unsent" to="Working"
+        roles "daemon"
+        effect instance="chat" from="Ready" to="Busy"
+    }
+    action "ends" environment=#true description="stopReason end_turn" {
+        move from="Working" to="Done"
+        roles "daemon"
+        requires "count(Tool, Pending) == 0 and count(Tool, Running) == 0" bound=#true
+        effect instance="chat" from="Busy" to="Ready"
+        effect instance="text" from="Streaming" to="Whole"
+        effect instance="thought" from="Shown" to="Cleared"
+    }
+    action "stop" environment=#true description="the user presses Stop: session/cancel" {
+        move from="Working" to="Stopping"
+        roles "daemon"
+    }
+    action "stopped" environment=#true description="stopReason cancelled" {
+        move from="Stopping" to="Stopped"
+        roles "daemon"
+        effect instance="chat" from="Busy" to="Ready"
+        effect instance="text" from="Streaming" to="Cut"
+        effect instance="thought" from="Shown" to="Cleared"
+        effect instance="shell" from="Pending" to="CutOff"
+        effect instance="shell" from="Running" to="CutOff"
+        effect instance="search" from="Pending" to="CutOff"
+        effect instance="search" from="Running" to="CutOff"
+    }
+    action "giveUp" environment=#true description="Cursor stays silent after Stop, and the chat ends the turn by itself" {
+        move from="Stopping" to="GivenUp"
+        roles "daemon"
+        effect instance="chat" from="Busy" to="Ready"
+        effect instance="text" from="Streaming" to="Cut"
+        effect instance="thought" from="Shown" to="Cleared"
+    }
+    action "stoppedLate" environment=#true description="stopReason cancelled, after the chat gave the turn up" {
+        move from="GivenUp" to="Stopped"
+        roles "daemon"
+        effect instance="shell" from="Pending" to="CutOff"
+        effect instance="shell" from="Running" to="CutOff"
+        effect instance="search" from="Pending" to="CutOff"
+        effect instance="search" from="Running" to="CutOff"
+    }
+}
+
+machine "Second" {
+    state "Unsent" initial=#true terminal=#true observe="there is no second prompt"
+    state "Queued" terminal=#true observe="it waits on the host, and the chat shows it as waiting"
+    state "Working" terminal=#true observe="Cursor has it, and it stands in the chat as the user's message"
+    state "Done" terminal=#true observe="Cursor answered end_turn"
+    instance "second"
+
+    action "queue" environment=#true description="the user sends another prompt while the first runs" {
+        move from="Unsent" to="Queued"
+        roles "daemon"
+        requires "first in (Working, Stopping)" bound=#true
+    }
+    action "handOver" environment=#true description="the daemon sends it: session/prompt. After a Stop it waits until the user resumes the queue" {
+        move from="Queued" to="Working"
+        roles "daemon"
+        requires "first in (Done, Stopped)" bound=#true
+        effect instance="chat" from="Ready" to="Busy"
+    }
+    action "secondEnds" environment=#true description="stopReason end_turn" {
+        move from="Working" to="Done"
+        roles "daemon"
+        effect instance="chat" from="Busy" to="Ready"
+    }
+}
+
+machine "Chat" {
+    state "Ready" initial=#true terminal=#true observe="the chat waits for a prompt"
+    state "Busy" terminal=#true observe="the chat says that Cursor works"
+    instance "chat"
+}
+
+machine "Text" {
+    state "None" initial=#true terminal=#true observe="Cursor said nothing"
+    state "Streaming" terminal=#true observe="its answer grows in the chat"
+    state "Whole" terminal=#true observe="its answer stands in the chat"
+    state "Cut" terminal=#true observe="what it had said stands in the chat, marked as interrupted"
+    state "LimitSaid" terminal=#true observe="it said why it cannot go on, as an answer like any other"
+    state "Withheld" terminal=#true observe="it said more after the chat gave the turn up, and the chat does not show it"
+    state "Revived" terminal=#true observe="a turn the user was told is stopped speaks again"
+    instance "text"
+
+    action "speaks" environment=#true description="agent_message_chunk" {
+        move from="None" to="Streaming"
+        roles "daemon"
+        requires "first in (Working, Stopping)" bound=#true
+    }
+    action "saysLimit" environment=#true description="agent_message_chunk with a limit, an expired plan, a missing sign-in or a fault, then end_turn" {
+        move from="None" to="LimitSaid"
+        roles "daemon"
+        requires "first is Working and count(Tool, Pending) == 0 and count(Tool, Running) == 0" bound=#true
+        effect instance="first" from="Working" to="Done"
+        effect instance="chat" from="Busy" to="Ready"
+        effect instance="thought" from="Shown" to="Cleared"
+    }
+    action "speaksLate" environment=#true description="agent_message_chunk, after the chat gave the turn up" {
+        move from="Cut" to="Withheld"
+        roles "daemon"
+        requires "first is GivenUp" bound=#true
+    }
+}
+
+machine "Thought" {
+    state "None" initial=#true terminal=#true observe="Cursor showed no reasoning"
+    state "Shown" terminal=#true observe="its reasoning is in the chat while it works"
+    state "Cleared" terminal=#true observe="the turn is over, and its reasoning is gone"
+    instance "thought"
+
+    action "thinks" environment=#true description="agent_thought_chunk" {
+        move from="None" to="Shown"
+        roles "daemon"
+        requires "first in (Working, Stopping)" bound=#true
+    }
+}
+
+machine "Tool" {
+    state "Unseen" initial=#true terminal=#true observe="there is no such call"
+    state "Pending" terminal=#true observe="the call is announced"
+    state "Running" terminal=#true observe="the call runs"
+    state "Finished" terminal=#true observe="the call is over; that it failed is in its text alone"
+    state "CutOff" terminal=#true observe="the turn was stopped, and the call with it"
+    instance "shell"
+    instance "search"
+
+    action "announces" environment=#true description="tool_call, always pending" {
+        move from="Unseen" to="Pending"
+        roles "daemon"
+        requires "first in (Working, Stopping)" bound=#true
+    }
+    action "starts" environment=#true description="tool_call_update in_progress" {
+        move from="Pending" to="Running"
+        roles "daemon"
+        requires "first in (Working, Stopping)" bound=#true
+    }
+    action "finishes" environment=#true description="tool_call_update completed" {
+        move from="Running" to="Finished"
+        roles "daemon"
+        requires "first in (Working, Stopping)" bound=#true
+    }
+}
+
+machine "Title" {
+    state "Unnamed" initial=#true terminal=#true observe="the conversation has no name"
+    state "Named" terminal=#true observe="the name Cursor gave it is in the chat's header"
+    instance "title"
+
+    action "names" environment=#true description="session_info_update, in the turn or after it" {
+        move from="Unnamed" to="Named"
+        roles "daemon"
+        requires "not (first is Unsent)" bound=#true
+    }
+}
+
+invariant "first-finished" "count(First, CutShort) == 0"
+invariant "stopped-stays-stopped" "count(Text, Revived) == 0"
+invariant "busy-means-busy" "not (chat is Busy and not (first in (Working, Stopping)) and not (second is Working))"
+invariant "no-tool-left-running" "not (first in (Done, Stopped) and (count(Tool, Pending) > 0 or count(Tool, Running) > 0))"
+
+variant "unqueued" expect="first-finished" description="the second prompt goes to Cursor at once, and Cursor cancels the first" {
+    add "Second" {
+        action "sendAtOnce" environment=#true description="session/prompt while the first is unanswered" {
+            move from="Unsent" to="Working"
+            roles "daemon"
+            requires "first is Working" bound=#true
+            effect instance="first" from="Working" to="CutShort"
+        }
+    }
+}
+
+variant "late" expect="stopped-stays-stopped" description="text that comes after the chat gave the turn up is shown as if it ran on" {
+    change "Text.speaksLate" "move" from="Cut" to="Revived"
+}
+
+variant "title" expect="busy-means-busy" description="every update counts as work: a title that comes after the turn leaves the chat working for ever" {
+    add "Title" {
+        action "namesAsWork" environment=#true description="session_info_update, after the turn" {
+            move from="Unnamed" to="Named"
+            roles "daemon"
+            requires "first is Done" bound=#true
+            effect instance="chat" from="Ready" to="Busy"
+        }
+    }
+}
+
+variant "tools" expect="no-tool-left-running" description="a stopped turn leaves its calls as they were: Cursor sends no end for them" {
+    remove "First.stopped" "effect" instance="shell" from="Running"
+}

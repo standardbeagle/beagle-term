@@ -1,0 +1,172 @@
+// A turn of GitHub Copilot CLI 1.0.129 in an /acp chat: its thoughts and its answer as they stream, two tool calls side by side, a
+// subagent, a model that cannot be reached, and the user's Stop. One of four models of its channel (copilot-cli-session.kdl names them).
+//
+// Safety: once the user was told that the turn stopped, what still comes of it does not set the chat to work again
+// (`stopped-stays-stopped`); the answer holds only what the agent itself said, never a subagent's words (`answer-is-the-agents-own`); and a
+// turn that ended leaves nothing that looks as if it went on (`nothing-goes-on`). Copilot sends no end for the calls of a cancelled turn. Each protection has
+// a variant without it, and statewalk check finds the fault in each:
+//   variant `late`     what comes after the chat gave up on the turn counts as work
+//   variant `subagent` a subagent's text goes into the answer
+//   variant `open`     a cancelled turn's calls stay open until Copilot ends them
+//
+// Driven against the window's own code (the chat's stream, its Stop and its transcript) by the window driver, which plays Copilot and the
+// session server. The recordings in tests/fixtures/copilot-cli-channel are walks of this model (copilot-channel-recordings.test.ts).
+//
+// Not modelled: what Copilot asks in a turn (copilot-cli-requests.kdl); its exit in one (copilot-cli-channel-end.kdl); that a
+// background command keeps the prompt open after the answer, which looks here like any turn that has not ended; steering, and a second prompt that
+// overtakes the first: BeagleTerm sends neither, its queue waits (docs/design/copilot-cli-channel/spec.md).
+model "copilot-cli-turn"
+fixture "a-copilot-chat-with-a-prompt"
+
+actor "daemon" role="daemon"
+
+machine "Chat" {
+    state "Ready" initial=#true terminal=#true observe="a prompt can be sent"
+    state "Working" terminal=#true observe="it shows that the agent is at work"
+    state "GaveUp" terminal=#true observe="it told the user that the turn stopped, though Copilot has not confirmed it"
+    state "BackAtWork" terminal=#true observe="it is at work again on a turn it called stopped"
+    instance "chat"
+}
+
+machine "Turn" {
+    state "Idle" initial=#true terminal=#true observe="no prompt is out"
+    state "Running" terminal=#true observe="a prompt is out"
+    state "Cancelling" terminal=#true observe="session/cancel is out, and the prompt is not answered"
+    instance "turn"
+
+    action "asks" environment=#true description="the user sends a prompt" {
+        move from="Idle" to="Running"
+        roles "daemon"
+        effect instance="chat" from="Ready" to="Working"
+        effect instance="answer" from="Whole" to="None"
+        effect instance="answer" from="CutOff" to="None"
+        effect instance="first" from="Done" to="None"
+        effect instance="first" from="Failed" to="None"
+        effect instance="first" from="Interrupted" to="None"
+        effect instance="second" from="Done" to="None"
+        effect instance="second" from="Failed" to="None"
+        effect instance="second" from="Interrupted" to="None"
+    }
+    action "stops" environment=#true description="the user presses Stop" {
+        move from="Running" to="Cancelling"
+        roles "daemon"
+    }
+    action "ends" environment=#true description="Copilot answers the prompt: end_turn" {
+        move from="Running" to="Idle"
+        roles "daemon"
+        requires "not (first is Running) and not (second is Running)" bound=#true
+        effect instance="chat" from="Working" to="Ready"
+        effect instance="answer" from="Streaming" to="Whole"
+    }
+    action "refusesPrompt" environment=#true description="Copilot answers the prompt with an error (-32602, a session it does not know)" {
+        move from="Running" to="Idle"
+        roles "daemon"
+        requires "answer is None and first is None" bound=#true
+        effect instance="chat" from="Working" to="Ready"
+    }
+    action "endsCancelled" environment=#true description="Copilot answers the prompt: cancelled" {
+        move from="Cancelling" to="Idle"
+        roles "daemon"
+        effect instance="chat" from="Working" to="Ready"
+        effect instance="chat" from="GaveUp" to="Ready"
+        effect instance="answer" from="Streaming" to="CutOff"
+        effect instance="first" from="Running" to="Interrupted"
+        effect instance="second" from="Running" to="Interrupted"
+    }
+    action "endsAnyway" environment=#true description="the turn had ended when the cancel came: end_turn" {
+        move from="Cancelling" to="Idle"
+        roles "daemon"
+        requires "chat is Working and not (first is Running) and not (second is Running)" bound=#true
+        effect instance="chat" from="Working" to="Ready"
+        effect instance="answer" from="Streaming" to="Whole"
+    }
+    action "waitsTooLong" environment=#true description="Copilot does not confirm the stop within five seconds" {
+        move from="Cancelling" to="Cancelling"
+        roles "daemon"
+        requires "chat is Working" bound=#true
+        effect instance="chat" from="Working" to="GaveUp"
+        effect instance="answer" from="Streaming" to="CutOff"
+        effect instance="first" from="Running" to="Interrupted"
+        effect instance="second" from="Running" to="Interrupted"
+    }
+}
+
+machine "Answer" {
+    state "None" initial=#true terminal=#true observe="the agent has said nothing in this turn"
+    state "Streaming" terminal=#true observe="it is being written"
+    state "Whole" terminal=#true observe="it is finished"
+    state "CutOff" terminal=#true observe="it says that it was interrupted"
+    state "Mixed" terminal=#true observe="it holds what a subagent said"
+    instance "answer"
+
+    action "thinks" environment=#true description="Copilot sends a thought" {
+        move from="None" to="None"
+        move from="Streaming" to="Streaming"
+        roles "daemon"
+        requires "turn is Running" bound=#true
+    }
+    action "says" environment=#true description="Copilot sends a piece of its answer, or in its place an error of its model or a note of its own" {
+        move from="None" to="Streaming"
+        move from="Streaming" to="Streaming"
+        roles "daemon"
+        requires "turn in (Running, Cancelling) and chat is Working" bound=#true
+    }
+    action "saysLate" environment=#true description="the same, after the chat gave up on the turn" {
+        move from="None" to="None"
+        move from="CutOff" to="CutOff"
+        roles "daemon"
+        requires "chat is GaveUp" bound=#true
+    }
+    action "subagentSpeaks" environment=#true description="a subagent's thought or text comes, marked with its id" {
+        move from="None" to="None"
+        move from="Streaming" to="Streaming"
+        roles "daemon"
+        requires "turn is Running and first is Running" bound=#true
+    }
+}
+
+machine "Call" {
+    state "None" initial=#true terminal=#true observe="not made in this turn"
+    state "Running" terminal=#true observe="it is shown as going on"
+    state "Done" terminal=#true observe="it is shown as done"
+    state "Failed" terminal=#true observe="it is shown as failed"
+    state "Interrupted" terminal=#true observe="it is shown as interrupted"
+    instance "first"
+    instance "second"
+
+    action "calls" environment=#true description="Copilot announces a tool call, or a subagent, which is one too" {
+        move from="None" to="Running"
+        roles "daemon"
+        requires "turn is Running and (self is first or not (first is None))" bound=#true
+    }
+    action "completes" environment=#true description="Copilot sends the call's result" {
+        move from="Running" to="Done"
+        roles "daemon"
+        requires "chat is Working" bound=#true
+    }
+    action "fails" environment=#true description="Copilot says that the call failed" {
+        move from="Running" to="Failed"
+        roles "daemon"
+        requires "chat is Working" bound=#true
+    }
+}
+
+invariant "stopped-stays-stopped" "count(Chat, BackAtWork) == 0"
+invariant "answer-is-the-agents-own" "count(Answer, Mixed) == 0"
+invariant "nothing-goes-on" "turn is Idle => (count(Call, Running) == 0 and not (answer is Streaming))"
+invariant "ready-when-over" "turn is Idle => chat is Ready"
+
+variant "late" expect="stopped-stays-stopped" description="what comes after the chat gave up on the turn counts as work" {
+    add "Answer.saysLate" {
+        effect instance="chat" from="GaveUp" to="BackAtWork"
+    }
+}
+
+variant "subagent" expect="answer-is-the-agents-own" description="a subagent's text goes into the answer" {
+    change "Answer.subagentSpeaks" "move" from="Streaming" to="Mixed"
+    change "Answer.subagentSpeaks" "move" from="None" to="Mixed"
+}
+
+variant "open" expect="nothing-goes-on" description="a cancelled turn's calls stay open until Copilot ends them, which it never does" {
+    remove "Turn.endsCancelled" "effect" instance="first"
+}

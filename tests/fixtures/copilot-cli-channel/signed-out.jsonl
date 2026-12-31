@@ -1,0 +1,11 @@
+{"program":"GitHub Copilot CLI","version":"1.0.129","model":null}
+{"to":{"id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"session":{"configOptions":{"boolean":{}},"compaction":{}},"elicitation":{"form":{},"url":{}},"terminal":true}}}}
+{"from":{"id":1,"result":{"protocolVersion":1,"agentCapabilities":{"auth":{"logout":{}},"loadSession":true,"mcpCapabilities":{"http":true,"sse":true},"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true},"sessionCapabilities":{"close":{},"list":{}}},"agentInfo":{"name":"Copilot","title":"Copilot","version":"1.0.129"},"authMethods":[{"id":"copilot-login","name":"Log in with Copilot CLI","_meta":{}}],"_meta":{"steering":{"supported":true},"github.com/copilot":{"approveReadOnlyShellCommands":false}}}}}
+{"to":{"id":2,"method":"session/new","params":{"cwd":"/work","mcpServers":[]}}}
+{"from":{"id":2,"error":{"code":-32000,"message":"Authentication required"}}}
+{"to":{"id":3,"method":"authenticate","params":{"methodId":"copilot-login"}}}
+{"from":{"id":3,"error":{"code":-32000,"message":"Authentication required"}}}
+{"to":{"id":4,"method":"session/load","params":{"sessionId":"id-1","cwd":"/work","mcpServers":[]}}}
+{"from":{"id":4,"error":{"code":-32000,"message":"Authentication required"}}}
+{"ends":"input closed"}
+{"exit":0,"signal":null}

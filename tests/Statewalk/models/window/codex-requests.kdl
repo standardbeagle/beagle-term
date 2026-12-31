@@ -1,0 +1,177 @@
+// What Codex asks the user in one prompt: leave to run a command, a question (request_user_input), and, in plan mode, whether to
+// carry the plan out. The first two can be open at once, since Codex runs calls and subagents side by side; the plan is asked about
+// when the turn that made it is over, inside the same session/prompt. What codex-acp may ask, and when: docs/design/codex-channel/spec.md.
+//
+// Codex may give a question a time limit. It then goes on without an answer and says so with `$/cancel_request`, which BeagleTerm does
+// not pass on today: the card stays, and an answer to it reaches nobody. The model has it as it is (`Outdated`, `Unheard`), and
+// docs/design/codex-channel/coverage.md lists it as missing.
+//
+// Safety: what Codex asked is on screen or waits behind what is (`none-lost`), one at a time (`one-on-screen`), and nothing can be
+// answered once the prompt has its answer (`none-after-the-end`). Each protection has a variant without it, and statewalk check finds the
+// fault in each:
+//   variant `unprotected`  a second request takes the place of the first
+//   variant `left-up`      the end of the turn leaves a card on screen
+//
+// Driven against the window's own code by the window driver; the scenario plays the daemon, with codex-acp's messages. The same moves
+// are found in recordings of the real codex-acp (codex-channel-recordings.test.ts).
+//
+// Not modelled: more than two at once; two commands at once, which go the way of a command and a question; an answer given after Stop; leave to change a file, for more rights, or for a tool of an MCP server, which differ from a command's
+// in their options; a question with a web address; an answer the host could not deliver (AcpChat.permission.mounted.test.ts); levels at which
+// BeagleTerm answers by itself.
+model "codex-requests"
+fixture "codex-asks-while-it-works"
+
+actor "daemon" role="daemon"
+
+machine "Prompt" {
+    state "Working" initial=#true observe="the chat says that Codex works"
+    state "Stopping" observe="the user pressed Stop, and Codex was asked to cancel"
+    state "Answered" terminal=#true observe="the chat takes the next prompt"
+    state "Cancelled" terminal=#true observe="the chat says that the turn was stopped, and takes the next prompt"
+    instance "prompt"
+
+    action "ends" environment=#true description="session/prompt is answered with end_turn" {
+        move from="Working" to="Answered"
+        roles "daemon"
+        requires "permission in (Unasked, Allowed) and not (question in (Shown, Behind)) and not (plan is Shown)" bound=#true
+        effect instance="question" from="Outdated" to="Dropped"
+    }
+    action "cancelsItself" environment=#true description="the user refused the command: Codex ends its own turn as cancelled" {
+        move from="Working" to="Cancelled"
+        roles "daemon"
+        requires "permission is Refused" bound=#true
+        effect instance="question" from="Shown" to="Dropped"
+        effect instance="question" from="Outdated" to="Dropped"
+    }
+    action "stop" environment=#true description="the user presses Stop; the daemon takes back what is open and asks Codex to cancel" {
+        move from="Working" to="Stopping"
+        roles "daemon"
+    }
+    action "cancelled" environment=#true description="session/prompt is answered with cancelled" {
+        move from="Stopping" to="Cancelled"
+        roles "daemon"
+        effect instance="permission" from="Shown" to="Dropped"
+        effect instance="permission" from="Behind" to="Dropped"
+        effect instance="question" from="Shown" to="Dropped"
+        effect instance="question" from="Behind" to="Dropped"
+        effect instance="question" from="Outdated" to="Dropped"
+        effect instance="question" from="OutdatedBehind" to="Dropped"
+        effect instance="plan" from="Shown" to="Dropped"
+    }
+}
+
+machine "Permission" {
+    state "Unasked" initial=#true terminal=#true observe="Codex has not asked"
+    state "Shown" observe="the card asks whether the command may run"
+    state "Behind" observe="it waits behind the question on screen"
+    state "Allowed" terminal=#true observe="Codex was told that it may"
+    state "Refused" terminal=#true observe="Codex was told that it may not"
+    state "Dropped" terminal=#true observe="it went away unanswered, with its turn"
+    state "Lost" terminal=#true observe="Codex waits for an answer, and nothing on screen asks for one"
+    instance "permission"
+
+    action "asksToRun" environment=#true description="session/request_permission for a command" {
+        move from="Unasked" to="Shown"
+        roles "daemon"
+        requires "prompt is Working and not (question in (Shown, Outdated)) and not (plan is Shown)" bound=#true
+    }
+    action "asksToRunToo" environment=#true description="the same, with the question on screen" {
+        move from="Unasked" to="Behind"
+        roles "daemon"
+        requires "prompt is Working and question in (Shown, Outdated)" bound=#true
+    }
+    action "allow" environment=#true description="the user allows the command" {
+        move from="Shown" to="Allowed"
+        roles "daemon"
+        requires "prompt is Working" bound=#true
+        effect instance="question" from="Behind" to="Shown"
+        effect instance="question" from="OutdatedBehind" to="Outdated"
+    }
+    action "refuse" environment=#true description="the user refuses it" {
+        move from="Shown" to="Refused"
+        roles "daemon"
+        requires "prompt is Working" bound=#true
+        effect instance="question" from="Behind" to="Shown"
+        effect instance="question" from="OutdatedBehind" to="Outdated"
+    }
+}
+
+machine "Question" {
+    state "Unasked" initial=#true terminal=#true observe="Codex has not asked"
+    state "Shown" observe="the card shows the question"
+    state "Behind" observe="it waits behind the command's card"
+    state "Outdated" observe="the card shows it, and Codex has gone on without an answer"
+    state "OutdatedBehind" observe="it waits behind the command's card, and Codex has gone on without an answer"
+    state "Answered" terminal=#true observe="Codex has the answer"
+    state "Declined" terminal=#true observe="Codex was told that the user does not answer"
+    state "Unheard" terminal=#true observe="the user answered, and Codex had gone on"
+    state "Dropped" terminal=#true observe="it went away unanswered, with its turn"
+    state "Lost" terminal=#true observe="Codex waits for an answer, and nothing on screen asks for one"
+    instance "question"
+
+    action "asks" environment=#true description="elicitation/create for a question" {
+        move from="Unasked" to="Shown"
+        roles "daemon"
+        requires "prompt is Working and permission in (Unasked, Allowed) and not (plan is Shown)" bound=#true
+    }
+    action "asksToo" environment=#true description="the same, with the command's card on screen" {
+        move from="Unasked" to="Behind"
+        roles "daemon"
+        requires "prompt is Working and permission is Shown" bound=#true
+    }
+    action "answer" environment=#true description="the user answers it" {
+        move from="Shown" to="Answered"
+        move from="Outdated" to="Unheard"
+        roles "daemon"
+        requires "prompt is Working" bound=#true
+        effect instance="permission" from="Behind" to="Shown"
+    }
+    action "decline" environment=#true description="the user declines to answer" {
+        move from="Shown" to="Declined"
+        roles "daemon"
+        requires "prompt is Working" bound=#true
+        effect instance="permission" from="Behind" to="Shown"
+    }
+    action "timesOut" environment=#true description="Codex goes on without an answer: $/cancel_request" {
+        move from="Shown" to="Outdated"
+        move from="Behind" to="OutdatedBehind"
+        roles "daemon"
+        requires "prompt is Working" bound=#true
+    }
+}
+
+machine "Plan" {
+    state "None" initial=#true terminal=#true observe="there is no plan to carry out"
+    state "Shown" observe="the card asks whether to carry the plan out"
+    state "CarriedOut" terminal=#true observe="Codex was told to, and the chat is out of plan mode"
+    state "Kept" terminal=#true observe="Codex was told not to, and the chat is still in plan mode"
+    state "Dropped" terminal=#true observe="it went away unanswered, with its turn"
+    instance "plan"
+
+    action "proposes" environment=#true description="the turn that planned is over: session/request_permission with the plan" {
+        move from="None" to="Shown"
+        roles "daemon"
+        requires "prompt is Working and permission in (Unasked, Allowed) and question in (Unasked, Answered, Declined)" bound=#true
+    }
+    action "carryOut" environment=#true description="the user approves; Codex leaves plan mode and goes on in the same prompt" {
+        move from="Shown" to="CarriedOut"
+        roles "daemon"
+        requires "prompt is Working" bound=#true
+    }
+    action "keepPlanning" environment=#true description="the user does not" {
+        move from="Shown" to="Kept"
+        roles "daemon"
+        requires "prompt is Working" bound=#true
+    }
+}
+
+invariant "none-lost" "count(Permission, Lost) == 0 and count(Question, Lost) == 0"
+invariant "one-on-screen" "not (permission is Shown and question in (Shown, Outdated))"
+invariant "none-after-the-end" "prompt in (Answered, Cancelled) => (not (permission in (Shown, Behind)) and not (question in (Shown, Behind, Outdated, OutdatedBehind)) and not (plan is Shown))"
+
+variant "unprotected" expect="none-lost" description="a second request takes the place of the first" {
+    add "Permission.asksToRunToo" { effect instance="question" from="Shown" to="Lost" }
+}
+variant "left-up" expect="none-after-the-end" description="the end of the turn leaves a card on screen" {
+    remove "Prompt.cancelled" "effect" instance="permission" from="Shown"
+}
