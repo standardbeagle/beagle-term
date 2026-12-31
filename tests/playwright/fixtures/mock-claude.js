@@ -175,6 +175,8 @@ if (resumedId && !interactive) emitResponse(resumedId, 'Resumed session: ');
 //                assistant paragraphs <ms> apart, then the result: a long answer arriving, as the perf specs need
 // An interrupt (`control_request` subtype interrupt) is acknowledged, voids an open prompt with
 // `control_cancel_request`, and ends the turn with a `result` -- the order the real CLI uses.
+//
+// With --lead=<port> a test makes every move of a turn itself (agent-lead.js), and no probe is read.
 const hostPrompts = process.argv.includes('--permission-prompt-tool');
 let pending = null;      // { requestId, kind, toolUseId }
 let turnOpen = false;
@@ -327,9 +329,20 @@ function onControlRequest(msg) {
 
 const lines = (text) => Array.from({ length: 60 }, (_, i) => `${text} ${i + 1}`).join('\n');
 
+const lead = hasStreamInput ? require('./agent-lead.js').led({
+  say: ({ text }) => emitText(text, null),
+  finish: ({ text }) => { emitText(text); emitResult(text); },
+  fail: ({ text }) => {
+    turnOpen = false;
+    emit({ type: 'result', subtype: 'error_during_execution', is_error: true, duration_ms: 5, num_turns: 1, errors: [text],
+      session_id: sessionId, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });
+  },
+}) : null;
+
 function onUserMessage(content) {
   if (initWithEachTurn) emitInit();
   turnOpen = true;
+  if (lead) { lead('prompt', { text: content }); return; }
   if (hostPrompts && content === '/permission') {
     askHost('permission', 'Write', { file_path: '/tmp/mock-file.txt', content: 'x' });
   } else if (hostPrompts && content === '/permission long') {
