@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path';
 import { test, expect, type Browser, type Page } from '@playwright/test';
 import { AxeBuilder } from '@axe-core/playwright';
 import { fixedTerminals, readableNames, routeFixedHost, DESKTOP_ID, type FixedHost, type FixedTerminal } from '../fixtures/fixed-desktop';
-import { dockOpen } from '../fixtures/dock';
+import { dockCards, dockOpen } from '../fixtures/dock';
 
 const SHOTS = process.env.BEAGLE_DOCK_LIST_SHOTS || resolve(__dirname, '../../../test-results/dock-list-shots');
 
@@ -41,7 +41,7 @@ async function open(browser: Browser, baseURL: string | undefined, opts: {
       ...(opts.text ? { 'settings.font.uiSize': String(opts.text) } : {}) } };
   await routeFixedHost(page, host);
   await page.goto('/');
-  await expect(cards(page)).toHaveCount(terminals.length, { timeout: 30_000 });
+  await expect(dockCards(page)).toHaveCount(terminals.length, { timeout: 30_000 });
   await expect(page.locator(`[data-row-key="desktop:${DESKTOP_ID}"]`)).toBeVisible();
   if (await rows(page).count() === 0) await page.locator(`[data-row-key="desktop:${DESKTOP_ID}"] .chev`).click();
   // The console's own row and every terminal's; a chat is listed there once it is attached.
@@ -52,7 +52,6 @@ async function open(browser: Browser, baseURL: string | undefined, opts: {
   return { page, host, close: () => context.close() };
 }
 
-const cards = (page: Page) => page.locator('aside.dock-sidebar .dock-card');
 const rows = (page: Page) => page.locator('nav.sidebar [data-testid="process-row"]');
 
 /** What in `root` is drawn past its own card, row or column, in words; empty when everything fits. */
@@ -80,7 +79,7 @@ for (const count of [1, 5, 12]) {
     const { page, close } = await open(browser, baseURL, { count });
     try {
       await page.screenshot({ path: join(SHOTS, `count-${count}.png`) });
-      for (const list of [cards(page), rows(page)]) {
+      for (const list of [dockCards(page), rows(page)]) {
         const said = await list.evaluateAll((els) => els.map((e) => ({ text: (e as HTMLElement).innerText, name: e.querySelector(':scope > .dock-open')?.getAttribute('aria-label') ?? e.getAttribute('aria-label') ?? '' })));
         for (const s of said) expect(`${s.text} ${s.name}`).not.toMatch(/--dangerously|--open|\d+ · agy/);
         // What it is, without what it is doing: two that differ only by a state are not told apart.
@@ -93,7 +92,7 @@ for (const count of [1, 5, 12]) {
       const axe = await new AxeBuilder({ page }).include('nav.sidebar').analyze();
       expect(axe.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ')}`)).toEqual([]);
       // The one waiting for the user stands where the user has it, which is first here; in the rail right after the console.
-      await expect(cards(page).first()).toHaveAttribute('data-process-id', 't-ask');
+      await expect(dockCards(page).first()).toHaveAttribute('data-process-id', 't-ask');
       await expect(rows(page).nth(1)).toHaveAttribute('data-process-id', 't-ask');
       await expect(rows(page).nth(1)).toContainText('Ship the billing migration');
     } finally {
@@ -132,7 +131,7 @@ for (const colorScheme of ['dark', 'light'] as const) {
 test('a state that changes marks that one and moves nothing', async ({ browser, baseURL }) => {
   const { page, host, close } = await open(browser, baseURL, { count: 12 });
   try {
-    const order = () => cards(page).evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.processId));
+    const order = () => dockCards(page).evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.processId));
     const railOrder = () => rows(page).evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.processId));
     const before = await order();
     const railBefore = await railOrder();
@@ -157,14 +156,14 @@ test('an ended program leaves both lists by itself; a failed one once it has bee
   try {
     await expect(rows(page)).toHaveCount(6);
     await host.push!('process:exited', { processId: 't-idle', exitCode: 0 });
-    await expect(cards(page)).toHaveCount(4, { timeout: 5_000 });
+    await expect(dockCards(page)).toHaveCount(4, { timeout: 5_000 });
     await expect(rows(page)).toHaveCount(5);
     await host.push!('process:exited', { processId: 't-work', exitCode: 2, outcome: { outcome: 'failed-verdict', cause: 'tests-failed', alerts: false } });
     // Failing tests are a verdict: said plainly, never as the terminal's own failure.
     await expect(rows(page).filter({ hasText: 'tests failed' })).toHaveCount(1);
     // Nobody at the window: it waits. Somebody is: it goes after a few seconds.
     await page.mouse.move(600, 400);
-    await expect(cards(page)).toHaveCount(3, { timeout: 15_000 });
+    await expect(dockCards(page)).toHaveCount(3, { timeout: 15_000 });
     await expect(rows(page)).toHaveCount(4);
   } finally {
     await close();
@@ -174,10 +173,10 @@ test('an ended program leaves both lists by itself; a failed one once it has bee
 test('the arrows walk the dock in the order it is drawn', async ({ browser, baseURL }) => {
   const { page, close } = await open(browser, baseURL, { count: 5 });
   try {
-    const ids = await cards(page).evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.processId));
-    await dockOpen(cards(page).first()).focus();
+    const ids = await dockCards(page).evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.processId));
+    await dockOpen(dockCards(page).first()).focus();
     await page.keyboard.press('ArrowDown');
-    await expect(dockOpen(cards(page).nth(1))).toBeFocused();
+    await expect(dockOpen(dockCards(page).nth(1))).toBeFocused();
     await page.keyboard.press('End');
     await expect(dockOpen(page.locator(`.dock-card[data-process-id="${ids.at(-1)}"]`))).toBeFocused();
   } finally {

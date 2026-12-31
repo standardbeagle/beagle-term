@@ -87,7 +87,7 @@ test('two agents on different projects read differently in the dock, and hoverin
   await startAndDock(page, base, 'codex', join(base, 'beta-proj'));
 
   const rail = page.locator('aside.dock-sidebar');
-  const cards = rail.locator('.dock-card');
+  const cards = rail.getByTestId('dock-card');
   await expect(cards).toHaveCount(2, { timeout: 15_000 });
 
   // Give the daemon's 1s activity tick a moment so the screenshot shows what a user would see.
