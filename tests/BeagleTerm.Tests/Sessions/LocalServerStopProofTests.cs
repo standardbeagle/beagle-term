@@ -191,6 +191,8 @@ public sealed class LocalServerStopProofTests : IDisposable
         listener.Listen(4);
         WriteInfo(dir, Path.GetFileName(LocalServerDiscovery.FilePath), victim.Id, LocalServerDiscovery.ProcessStartTicks(victim.Id), socketPath);
         LocalDaemonProof.PeerOverrideForTests = path => path == socketPath ? new LocalDaemonProof.Peer(victim.Id, SameUser: true) : null;
+        // It is asked twice (who serves the socket, then to stop) and never answers: 5 s of the product's own limits.
+        LocalServerDiscovery.SilenceBudgetForTests = TimeSpan.FromMilliseconds(100);
         try
         {
             var entry = Assert.Single(LocalServerDiscovery.StopAll(reason: "test", immediately: true));
@@ -200,6 +202,7 @@ public sealed class LocalServerStopProofTests : IDisposable
         }
         finally
         {
+            LocalServerDiscovery.SilenceBudgetForTests = null;
             LocalDaemonProof.PeerOverrideForTests = null;
         }
     }

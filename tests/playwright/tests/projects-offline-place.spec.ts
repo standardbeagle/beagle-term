@@ -19,7 +19,7 @@
 import { test, expect } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, runCommand, waitForSession, checkSshFixture, checkWorkspaceServer, desktopSidebar } from '../fixtures';
+import { closeAllSessions, runCommand, runProgram, waitForSession, checkSshFixture, checkWorkspaceServer, desktopSidebar } from '../fixtures';
 import { installBackendSocketSeam, waitForRestoreSettled } from '../fixtures/layout-signals';
 
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
@@ -120,8 +120,8 @@ test.describe('Projects lens with a host down', () => {
     const project = `offproj-${randomUUID().slice(0, 8)}`;
     let key = '';
     try {
-      await runCommand(page, `git init -q "$HOME/${project}"`);
-      await runCommand(page, `git -C "$HOME/${project}" remote add origin https://example.com/acme/${project}.git`);
+      await runProgram(page, `git init -q "$HOME/${project}"`);
+      await runProgram(page, `git -C "$HOME/${project}" remote add origin https://example.com/acme/${project}.git`);
       await runCommand(page, `Set-Location "$HOME/${project}"`);
 
       await openProjects(page);

@@ -29,18 +29,23 @@ internal static class RepoIdentityResolver
     /// is <c>error</c>, a directory that is not a filesystem path (a PowerShell provider path such
     /// as <c>HKLM:\</c>) or that has no <c>.git</c> above it is <c>none</c>.
     /// </summary>
-    public static RepoIdentity Resolve(string? cwd)
+    public static RepoIdentity Resolve(string? cwd) => Resolve(cwd, out _);
+
+    /// <summary><see cref="Resolve(string?)"/>, and for an <c>error</c> what could not be read, for the daemon's log.</summary>
+    internal static RepoIdentity Resolve(string? cwd, out string? why)
     {
+        why = null;
         try
         {
-            return Locate(cwd) is not { } found ? RepoIdentity.NoRepo
-                : found.GitDir is { } gitDir ? FromGitDir(found.Root, gitDir)
-                : RepoIdentity.Failed;
+            if (Locate(cwd) is not { } found) return RepoIdentity.NoRepo;
+            if (found.GitDir is { } gitDir) return FromGitDir(found.Root, gitDir, out why);
+            why = "the .git file names no git directory";
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            return RepoIdentity.Failed;
+            why = $"{ex.GetType().Name}: {ex.Message}";
         }
+        return RepoIdentity.Failed;
     }
 
     /// <summary>
@@ -96,14 +101,15 @@ internal static class RepoIdentityResolver
         return Directory.Exists(commonDir) ? commonDir : null;
     }
 
-    private static RepoIdentity FromGitDir(string root, string gitDir)
+    private static RepoIdentity FromGitDir(string root, string gitDir, out string? why)
     {
+        why = null;
         // A linked worktree's git directory names the repository's common directory.
-        if (CommonDirOf(gitDir) is not { } commonDir) return RepoIdentity.Failed;
+        if (CommonDirOf(gitDir) is not { } commonDir) return Unreadable("its common directory is not there", out why);
         var linked = File.Exists(Path.Combine(gitDir, "commondir"));
 
-        var head = ReadCapped(Path.Combine(gitDir, "HEAD"), MaxSmallFileBytes)?.Trim();
-        if (string.IsNullOrEmpty(head)) return RepoIdentity.Failed;
+        var head = ReadCapped(Path.Combine(gitDir, "HEAD"), MaxSmallFileBytes, out var unread)?.Trim();
+        if (string.IsNullOrEmpty(head)) return Unreadable($"HEAD: {unread ?? "empty"}", out why);
         string? branch = null;
         var detached = false;
         if (head.StartsWith("ref:", StringComparison.Ordinal))
@@ -112,7 +118,7 @@ internal static class RepoIdentityResolver
             branch = reference.StartsWith("refs/heads/", StringComparison.Ordinal)
                 ? reference["refs/heads/".Length..]
                 : reference;
-            if (branch.Length == 0) return RepoIdentity.Failed;
+            if (branch.Length == 0) return Unreadable("HEAD names no branch", out why);
         }
         else if (IsObjectId(head))
         {
@@ -120,7 +126,7 @@ internal static class RepoIdentityResolver
         }
         else
         {
-            return RepoIdentity.Failed;
+            return Unreadable("HEAD is neither a reference nor a commit", out why);
         }
 
         var config = ReadCapped(Path.Combine(commonDir, "config"), MaxConfigBytes);
@@ -143,6 +149,12 @@ internal static class RepoIdentityResolver
             IsLinkedWorktree: linked,
             OriginUrl: origin is null ? null : RepoUrlNormalizer.Normalize(origin),
             Detached: detached);
+    }
+
+    private static RepoIdentity Unreadable(string reason, out string? why)
+    {
+        why = reason;
+        return RepoIdentity.Failed;
     }
 
     private static bool IsObjectId(string s)
@@ -211,11 +223,14 @@ internal static class RepoIdentityResolver
     }
 
     /// <summary>The file's text, at most <paramref name="maxBytes"/> of it; null when it cannot be read.</summary>
-    private static string? ReadCapped(string path, int maxBytes)
+    private static string? ReadCapped(string path, int maxBytes) => ReadCapped(path, maxBytes, out _);
+
+    private static string? ReadCapped(string path, int maxBytes, out string? why)
     {
+        why = null;
         try
         {
-            if (!File.Exists(path)) return null;
+            if (!File.Exists(path)) { why = "not there"; return null; }
             // Never blocks: a `.git` that is a FIFO would hold the caller (the backlog's one tick) for good.
             using var handle = RegularFileOpen.Open(path, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.None);
             using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 0);
@@ -229,8 +244,11 @@ internal static class RepoIdentityResolver
             }
             return Encoding.UTF8.GetString(buffer, 0, read);
         }
-        catch (IOException) { return null; }
-        catch (UnauthorizedAccessException) { return null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            why = $"{ex.GetType().Name}: {ex.Message}";
+            return null;
+        }
     }
 }
 
@@ -414,7 +432,7 @@ internal static class RepoUrlNormalizer
 /// A small daemon-wide cache of <see cref="RepoIdentityResolver.Resolve"/>, keyed by the
 /// directory asked about. An entry lives <see cref="Ttl"/> (60s): a repository's branch and
 /// origin change under it, so nothing is cached forever, and a command whose first word is
-/// <c>git</c> re-reads regardless (<see cref="Get"/> with <c>refresh</c>). An <c>error</c> is not kept. Bounded; when full it
+/// <c>git</c>, or one that changed the folder, re-reads regardless (<see cref="Get"/> with <c>refresh</c>). An <c>error</c> is not kept. Bounded; when full it
 /// forgets everything rather than tracking recency, which costs one re-read per directory.
 /// </summary>
 internal sealed class RepoIdentityCache(TimeProvider? time = null, Func<string?, RepoIdentity>? resolve = null)
@@ -423,9 +441,9 @@ internal sealed class RepoIdentityCache(TimeProvider? time = null, Func<string?,
     internal const int MaxEntries = 512;
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
-    private readonly Func<string?, RepoIdentity> _resolve = resolve ?? RepoIdentityResolver.Resolve;
     private readonly Dictionary<string, (RepoIdentity Identity, DateTimeOffset ReadAt)> _entries = new(StringComparer.Ordinal);
     private readonly object _lock = new();
+    private string? _lastUnreadable;
 
     /// <summary>
     /// Every identity read from disk (not a cache hit), with the directory it was read for: the
@@ -447,7 +465,7 @@ internal sealed class RepoIdentityCache(TimeProvider? time = null, Func<string?,
         }
 
         // The read is file I/O: never under the lock.
-        var identity = _resolve(cwd);
+        var identity = resolve is null ? Read(cwd) : resolve(cwd);
         try { Observed?.Invoke(cwd, identity); }
         catch (Exception) { /* bookkeeping only: never fails the read it describes */ }
         lock (_lock)
@@ -462,6 +480,16 @@ internal sealed class RepoIdentityCache(TimeProvider? time = null, Func<string?,
             if (_entries.Count >= MaxEntries && !_entries.ContainsKey(cwd)) _entries.Clear();
             _entries[cwd] = (identity, now);
         }
+        return identity;
+    }
+
+    /// <summary>Reads it, and logs why a repository could not be read: once, not for every look at the same one.</summary>
+    private RepoIdentity Read(string cwd)
+    {
+        var identity = RepoIdentityResolver.Resolve(cwd, out var why);
+        if (why is null) return identity;
+        var said = $"repository of {cwd} not read: {why}";
+        if (Interlocked.Exchange(ref _lastUnreadable, said) != said) ServerLog.Log(said);
         return identity;
     }
 

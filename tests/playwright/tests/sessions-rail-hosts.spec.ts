@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { expect } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { test } from '../fixtures/shared';
-import { addDesktop, checkSshFixture, checkWorkspaceServer, closeAllSessions, closeDockedProcesses, desktopSidebar, resetAppState, runCommand, waitForSession } from '../fixtures';
+import { addDesktop, checkSshFixture, checkWorkspaceServer, closeAllSessions, closeDockedProcesses, desktopSidebar, resetAppState, runCommand, runProgram, waitForSession } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
@@ -107,7 +107,7 @@ test.describe('Desktops rail host labels', () => {
 
     const token = randomUUID().slice(0, 8);
     const project = `railhost-${token}`;
-    await runCommand(page, `git init -q "$HOME/${project}"`);
+    await runProgram(page, `git init -q "$HOME/${project}"`);
     await runCommand(page, `Set-Location "$HOME/${project}"`);
     await runCommand(page, '/x sleep 600');
 

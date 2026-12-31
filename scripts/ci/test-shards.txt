@@ -29,7 +29,8 @@
 1 BeagleTerm.Tests.Deployment.  # 1s of small classes
 1 BeagleTerm.Tests.App.DaemonDesktopLiveTests.  # 3s
 1 BeagleTerm.Tests.PowerShell.BeagleJobManagerTests.  # 3s
-1 BeagleTerm.Tests.Capabilities.DbQueryLimitTests.  # 4s alone
+1 BeagleTerm.Tests.Capabilities.DbQueryLimitTests.  # 2s
+1 BeagleTerm.Tests.Capabilities.DbQueryLimitTests+WithoutAPoolThread.  # 2s alone
 1 BeagleTerm.Tests.Sessions.ExitNotificationSweepTests.  # 4s
 1 BeagleTerm.Tests.Transport.  # 0s of small classes
 1 BeagleTerm.Tests.App.Web.WebHostPairingFlowTests.  # 4s
@@ -208,7 +209,8 @@
 3 BeagleTerm.Tests.PtyHosting.PtyHostTroubleTests.  # 4s alone
 3 BeagleTerm.Tests.Sessions.UnreadTypingDaemonTests.  # 11s
 3 BeagleTerm.Tests.Sessions.DesktopsFileStartTests.  # 9s
-3 BeagleTerm.Tests.Sessions.ScreenPatternTests.  # 11s alone
+3 BeagleTerm.Tests.Sessions.ScreenPatternTests.  # 2s
+3 BeagleTerm.Tests.Sessions.ScreenPatternTests+Timed.  # 5s alone
 4 BeagleTerm.Tests.PtyHosting.CrashRecoveryTests.  # 85s alone
 4 BeagleTerm.Tests.Services.GitHistoryApplyPlatformTests.  # 86s
 4 BeagleTerm.Tests.Services.GitHistoryStackTests.  # 136s

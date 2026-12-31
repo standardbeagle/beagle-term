@@ -29,13 +29,39 @@ public sealed class HostPortsTests
         return _ports.Find("sm-1", 5173);
     }
 
+    /// <summary>
+    /// A server on <paramref name="address"/>. 127.0.0.1 is asked first, so for a server on ::1 its port is held there, with
+    /// nothing listening: another program with the same number would answer in the server's place.
+    /// </summary>
+    private static (TcpListener Listener, Socket? Held) ListenOn(IPAddress address)
+    {
+        for (var tries = 0; ; tries++)
+        {
+            var listener = new TcpListener(address, 0);
+            listener.Start();
+            if (address.Equals(IPAddress.Loopback)) return (listener, null);
+            var held = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            try
+            {
+                held.Bind(new IPEndPoint(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port));
+                return (listener, held);
+            }
+            catch (SocketException) when (tries < 20)
+            {
+                held.Dispose();
+                listener.Dispose();
+            }
+        }
+    }
+
     [Theory]
     [InlineData("127.0.0.1")]
     [InlineData("::1")]
     public async Task NoId_IsThisComputer_WhicheverLoopbackTheServerListensOn(string address)
     {
-        using var listener = new TcpListener(IPAddress.Parse(address), 0);
-        listener.Start();
+        var (server, held) = ListenOn(IPAddress.Parse(address));
+        using var listener = server;
+        using var _ = held;
         var found = _ports.Find(null, ((IPEndPoint)listener.LocalEndpoint).Port)!;
         Assert.Null(found.Host);
         using var hang = TestTimeouts.HangToken();
