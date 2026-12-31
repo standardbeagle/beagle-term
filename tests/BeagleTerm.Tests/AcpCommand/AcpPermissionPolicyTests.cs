@@ -129,7 +129,7 @@ public class AcpPermissionPolicyTests
     {
         var asked = JsonDocument.Parse(request).RootElement;
         foreach (var level in Enum.GetValues<AcpPermissionLevel>())
-            Assert.True(AcpPermissionPolicy.AutoAnswer(level, asked, Path.GetTempPath()) is null, $"{what}, at {level}");
+            Assert.True(AcpPermissionPolicy.AutoAnswer(level, asked, "/work/x") is null, $"{what}, at {level}");
         Assert.Null(AcpPermissionPolicy.AllowOnceOption(asked));
     }
 

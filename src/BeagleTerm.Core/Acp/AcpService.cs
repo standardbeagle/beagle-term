@@ -390,7 +390,7 @@ public sealed class AcpService : IAsyncDisposable
         string? actsUnasked = null;
         if (launch.Agent?.Id == AcpAgentRegistry.Opencode)
         {
-            var environment = AcpConnection.ComposeEnvironment(new System.Diagnostics.ProcessStartInfo().Environment, host?.Process, overlay);
+            var environment = AcpConnection.ComposeEnvironment(new System.Diagnostics.ProcessStartInfo { WorkingDirectory = workdir }.Environment, host?.Process, overlay);
             if (await OpencodeRules.ReadAsync(cmd, workdir, environment, (mcpServers ?? []).Select(m => m.Name), _logger, ct).ConfigureAwait(false) is { } rules)
                 overlay[OpencodeRules.ContentVariable] = rules;
             else actsUnasked = OpencodeRules.Unread;

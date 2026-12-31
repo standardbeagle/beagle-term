@@ -286,8 +286,12 @@ public class AcpPermissionLevelLifecycleTests
         Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
         await using var svc = new AcpService();
         var watch = new Watch(svc);
+        var told = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        svc.ConfigOptionsReceived += (id, options) => { if (svc.AgentOf(id) is not null && svc.SkipsQuestionsOf(id, options) == skips) told.TrySetResult(); };
         await svc.CreateSessionAsync(null, Cwd, command, "codex", sendInitialPrompt: false).WaitAsync(Timeout);
         Assert.Equal("MODE: " + mode, await watch.TurnAsync(svc, "codex", "/mode"));
+        // The agent has the mode; its answer that it does may still be on its way through the client.
+        if (svc.SkipsQuestionsOf("codex", svc.ConfigOptionsOf("codex")!) != skips) await told.Task.WaitAsync(Timeout);
         Assert.Equal(skips, svc.SkipsQuestionsOf("codex", svc.ConfigOptionsOf("codex")!));
     }
 

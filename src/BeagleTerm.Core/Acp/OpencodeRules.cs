@@ -51,7 +51,7 @@ public static class OpencodeRules
             {
                 WorkingDirectory = cwd, Timeout = ReadTimeout, MaxOutputBytes = MaxConfigBytes, Environment = environment,
                 // The chat's environment replaces this process's own, here as at the launch.
-                WithoutEnvironment = [.. new System.Diagnostics.ProcessStartInfo().Environment.Keys.Where(name => !environment.ContainsKey(name))],
+                WithoutEnvironment = [.. Environment.GetEnvironmentVariables().Keys.Cast<string>().Where(name => !environment.ContainsKey(name))],
                 OutputEncoding = System.Text.Encoding.UTF8, NullStandardInput = true,
             }).ConfigureAwait(false);
             if (run is { ExitCode: 0, TimedOut: false }
