@@ -3,7 +3,7 @@
 import {ACTIVE, clickOn, installCursor, moveIn, openApp, runCommand, say, sel, spotlight, statusMenu, typeSlow, waitForPty, waitReady, waitScreen} from '../../lib/beagle.mjs';
 import {lastStep, waitStepAbove} from '../../lib/build-steps.mjs';
 import {installCard, onHost, targetIs, useDemoKey} from '../../lib/remote.mjs';
-import {killWindow} from '../../lib/stack.mjs';
+import {killWindow, windowBack} from '../../lib/stack.mjs';
 import {note, slate} from '../../lib/slate.mjs';
 
 const HOST = 'build-server';
@@ -94,7 +94,7 @@ export default async (d, {slate: words, labels}) => {
   const slateOff = await slate(page, words.title, words.sub.replace('{step}', before), {label: labels.slate_live, read});
   d.mark('closed');
   await n8;
-  await d.sleep(600);
+  await windowBack();
   await slateOff();
 
   d.mark('opening');

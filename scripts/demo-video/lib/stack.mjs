@@ -83,6 +83,14 @@ export async function killWindow() {
   }
 }
 
+/**
+ * Resolves when the new window's backend answers. A page opened before that warns that settings were not loaded, which the app
+ * never shows: there the window and its backend start together.
+ */
+export const windowBack = () => stackSh('port=$(basename "$BEAGLE_DEV_TOKEN_FILE" .token) && port=${port#devserver-} && '
+  + 'for i in $(seq 1 100); do curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port/health/session-capacity" && exit 0; sleep 0.2; done; '
+  + 'echo "the backend on port $port did not come back" >&2; exit 1');
+
 /** The SessionServer dll inside the stack (for --upgrade-daemon and friends). */
 export function serverDll() {
   const t = stackTarget();

@@ -1,6 +1,6 @@
 // The desk's window and the phone's client side by side, both live: a build and a scripted coding assistant, watched and answered from
 // the phone. The take stops if the two show different builds or if the assistant's question is not answered by the phone's tap.
-import {frontConsole, openTile, runCommand, say} from '../../lib/beagle.mjs';
+import {allPtyText, frontConsole, openTile, runCommand, say} from '../../lib/beagle.mjs';
 import {openDesk} from '../../lib/desk.mjs';
 import {note} from '../../lib/slate.mjs';
 import {DESK_ID, openPhone, phoneScreen, tap} from '../../lib/phone.mjs';
@@ -89,6 +89,6 @@ export default async (d, {labels}) => {
 
 /** What the desk window's terminals show, from its own buffers. */
 const deskText = async (page) => {
-  const {allPtyText} = await import('../../lib/beagle.mjs');
-  return allPtyText(page.frame({url: (u) => !u.pathname.startsWith('/m') && u.protocol === 'http:'}));
+  const frame = await (await page.locator(`#${DESK_ID}`).elementHandle()).contentFrame();
+  return allPtyText(frame);
 };
