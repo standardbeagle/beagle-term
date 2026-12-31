@@ -460,6 +460,16 @@
     else if (cliRow) await runInPane(line, cliRow, target?.submittedAt, onMachine);
   }
 
+  /** The CLI's Ctrl+Shift+Enter (`command:new-pane`): always a new pane, so its host is not asked for an enhanced view. */
+  function runInNewPane(line: string) {
+    // Before the entry is emptied: a line that cannot be sent stays in it.
+    if (!cli || !line.trim() || holdWhileLinkDown(line)) return;
+    const onMachine = consoleStore.targetOf(cli);
+    clearCompletions();
+    desktopStore.setInput('');
+    void runInPane(line, cli, submitTarget()?.submittedAt, onMachine);
+  }
+
   /** The line as its host will read it: an `@machine` in front names the host and is not part of the command. */
   function enhanceQuestion(line: string) {
     const token = isCli ? parseOneShot(line) : null;
@@ -496,7 +506,7 @@
   });
 
   /**
-   * The CLI's Ctrl+Enter: the line runs as a terminal in a new pane to the right, on the effective target (the force-PTY path
+   * The CLI's Ctrl+Enter and Ctrl+Shift+Enter: the line runs as a terminal in a new pane to the right, on the effective target (the force-PTY path
    * with a pane placement), accepted in the CLI's order like any command.
    */
   async function runInPane(line: string, cliRow: NonNullable<typeof cli>, submittedAt: number | undefined, onMachine: ConsoleMachine | undefined) {
@@ -1290,6 +1300,12 @@
         desktopStore.setInput(desktopStore.inputBuffer + machineGhost + ' ');
         return;
       }
+    }
+
+    if (isCli && keybindingsStore.matchCommandAction(event) === 'command:new-pane') {
+      event.preventDefault();
+      runInNewPane(inputElement?.value ?? desktopStore.inputBuffer);
+      return;
     }
 
     // A completion picked from the list is Enter's to apply, in a shell of its own.

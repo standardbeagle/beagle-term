@@ -259,6 +259,8 @@ The states are in [console-clear](../states/console-clear.md).
 - **`Ctrl+Enter`** runs the line as a terminal in a new pane to the right, on the effective target, accepted in the
   CLI's order (`place: pane-right`). On a line an [enhanced command](enhanced-commands.md) covers, it runs the standard
   command in place instead.
+- **`Ctrl+Shift+Enter`** always runs the line in a new pane to the right, also when an enhanced command covers it. With an
+  empty line it does nothing.
 - **PsBash check.** With `ps-bash` and another machine as the target, Enter first asks that machine's session whether
   PsBash loaded (`bashMode:status`); if it did not: `PsBash didn't load on buildhost1. Run this as pwsh · Cancel`.
 - **The home shell** is the CLI's own runspace; `exit` does not end it (the host ignores `SetShouldExit`), and a shell
