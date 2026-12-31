@@ -65,6 +65,30 @@ public class UiPreferencesHandlerTests : IDisposable
         Assert.True(_routes.ContainsKey("ui:pref:list"));
     }
 
+    // ---- ui:pref:delete, plain ----
+
+    [Fact]
+    public async Task Delete_OfAPlainKey_RemovesIt_AndNothingElse()
+    {
+        await Dispatch("ui:pref:set", new { key = "chat.draft.a", value = "half a question" });
+        await Dispatch("ui:pref:set", new { key = "chat.draft.ab", value = "another" });
+
+        await Dispatch("ui:pref:delete", new { key = "chat.draft.a", correlationId = "c1" });
+        await Dispatch("ui:pref:get", new { key = "chat.draft.a" });
+        await Dispatch("ui:pref:get", new { key = "chat.draft.ab" });
+
+        var said = GetMessages();
+        Assert.Equal("c1", Assert.Single(said, m => m.Type == "ui:pref:delete:result").Payload.GetProperty("correlationId").GetString());
+        Assert.Equal([null, "another"], said.Where(m => m.Type == "ui:pref:value").Select(m => m.Payload.GetProperty("value").GetString()));
+    }
+
+    [Fact]
+    public async Task Delete_OfAThreadMark_StillNeedsItsStamp()
+    {
+        await Dispatch("ui:pref:delete", new { key = "inbox.t.x", correlationId = "c1" });
+        Assert.Equal("ui:pref:delete:error", Assert.Single(GetMessages()).Type);
+    }
+
     // ---- ui:pref:get ----
 
     [Fact]
