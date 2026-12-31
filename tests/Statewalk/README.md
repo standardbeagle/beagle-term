@@ -28,7 +28,7 @@ nodes build the driver (`-c Statewalk`, into its own `bin/Statewalk`) and its `s
 `{reports}/features/<model>`, the tier's own report directory, which testwalk makes fresh for every run: they never drift
 from a model's edit, and two runs in one checkout never share or clear each other's; both run only when
 the tier does, so `models-tlc` builds none of it (`models-domain`, below, builds the driver for itself). Needs dotnet, statewalk and testwalk;
-it is not part of `tman gate`; CI runs all four tiers (`models.yml`).
+it is not part of `tman gate`; CI runs them in `models.yml`, and `models-browser-pairs` once a night in `models-nightly.yml`.
 
 What each model holds the daemon to is in its page under [docs/states](../../docs/states/index.md), generated from the
 model: its states and how each is seen, its actions, refusals and rules, and how the rule breaks without the protection.
