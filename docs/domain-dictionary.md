@@ -214,7 +214,8 @@ writes there itself: Claude does not repeat it.
 - Avoid: partial message (what Claude Code calls it), delta.
 
 **Transcript**
-The kept record of a **chat** or **session**, which outlives a restart and is never deleted for age or size.
+The kept record of a **chat** or **session**, which outlives a restart and is never deleted for age or size. The code's entry to a **chat**'s is
+`ChatRecord`.
 - Avoid: log, history (the list of commands).
 
 **Resume**

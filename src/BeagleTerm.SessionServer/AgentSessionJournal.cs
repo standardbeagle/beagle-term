@@ -113,6 +113,9 @@ internal sealed class AgentSessionJournal
     /// <summary>Where this journal's transcripts and its chats' resume records are kept, or null.</summary>
     internal TranscriptStore? Store => _store;
 
+    /// <summary>The transcript of one chat of this surface, or null when they are memory-only.</summary>
+    private ChatRecord? RecordOf(string sessionId) => _store is { } store ? new ChatRecord(store, _kind, sessionId) : null;
+
     /// <summary>The clock the resume record's exit grace runs on (tests).</summary>
     internal TimeProvider ResumeTime { get; set; } = TimeProvider.System;
 
@@ -153,7 +156,7 @@ internal sealed class AgentSessionJournal
         {
             if (!_entries.TryGetValue(entry.SessionId, out var current) || !ReferenceEquals(current, entry))
                 throw new InvalidOperationException("Agent session creation was superseded");
-            entry.StartPersisting(_store, _kind, agentSessionId);
+            entry.StartPersisting(RecordOf(entry.SessionId), agentSessionId);
             _reservedCreates.Remove(entry.SessionId);
             // The chat's resume record: from here a daemon restart offers Resume for it.
             if (_store is { } store && ResumeRecordFor(entry, agentSessionId) is { } resume)
@@ -178,15 +181,15 @@ internal sealed class AgentSessionJournal
         lock (_entries)
         {
             var entry = new AgentSessionEntry(sessionId, command, cwd) { OwnerClientId = ownerClientId };
-            if (_store is { } store)
+            if (RecordOf(sessionId) is { } record)
             {
-                store.Begin(_kind, sessionId, new TranscriptHeader
+                record.Begin(new TranscriptHeader
                 {
                     Command = command,
                     Cwd = cwd,
                     DaemonInstanceId = SessionServer.InstanceId,
                 });
-                entry.Persist = line => store.Append(_kind, sessionId, line);
+                entry.Persist = record.Append;
             }
             _entries[sessionId] = entry;
             return entry;
@@ -211,7 +214,7 @@ internal sealed class AgentSessionJournal
     public int RecoverFromStore(TimeSpan? timeout = null)
     {
         if (_store is null) return 0;
-        var count = AddRecovered(_store.LoadAll(_kind, out var remainder, timeout));
+        var count = AddRecovered(ChatRecord.ReadAll(_store, _kind, out var remainder, timeout));
         if (count > 0)
             ServerLog.Log($"Recovered {count} {_kind} transcript(s) from a previous session server");
         if (remainder is not null)
@@ -329,7 +332,7 @@ internal sealed class AgentSessionJournal
         var store = _store!;
         return Task.Run(() =>
         {
-            var list = store.LoadAll(_kind, out var rest);
+            var list = ChatRecord.ReadAll(store, _kind, out var rest);
             return rest ?? Task.FromResult(list);
         });
     }
@@ -427,7 +430,7 @@ internal sealed class AgentSessionJournal
     /// </summary>
     public async Task<bool> TryRecoverAsync(string sessionId, CancellationToken ct = default)
     {
-        if (_store is null) return false;
+        if (RecordOf(sessionId) is not { } record) return false;
         lock (_entries)
         {
             if (!_recoveryIncomplete || _entries.ContainsKey(sessionId)
@@ -435,7 +438,7 @@ internal sealed class AgentSessionJournal
         }
 
         RecoveredTranscript? transcript;
-        try { transcript = await _store.LoadAsync(_kind, sessionId, ct).ConfigureAwait(false); }
+        try { transcript = await record.ReadAsync(ct).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ServerLog.Log($"Reading the {_kind} transcript of {sessionId} failed: {ex.GetType().Name}: {ex.Message}");
@@ -671,7 +674,7 @@ internal sealed class AgentSessionJournal
         _entries.TryGetValue(sessionId, out var entry);
         if (_store is { } store)
         {
-            await store.DeleteAsync(_kind, sessionId, ct).ConfigureAwait(false);
+            await new ChatRecord(store, _kind, sessionId).DeleteAsync(ct).ConfigureAwait(false);
             // The user closed the chat: nothing is left to resume.
             if (ResumeKinds.IsAgent(_kind)) ProgramResumeStore.Forget(store, sessionId);
         }
@@ -915,21 +918,21 @@ internal sealed class AgentSessionEntry
         Cwd = cwd;
     }
 
-    internal void StartPersisting(TranscriptStore? store, string kind, string? agentSessionId)
+    internal void StartPersisting(ChatRecord? record, string? agentSessionId)
     {
         lock (_lock)
         {
-            if (store is not null)
+            if (record is not null)
             {
                 // Continue, never Reset: a create under a recovered or exited chat's id (a restart,
                 // a reuse of an exited id) is the same conversation carried on, and a
                 // reset replaced the recorded transcript with this entry's few new lines.
-                store.Continue(kind, SessionId, new TranscriptHeader
+                record.Continue(new TranscriptHeader
                 {
                     Command = Command, Cwd = Cwd, AgentSessionId = agentSessionId,
                     DaemonInstanceId = SessionServer.InstanceId,
                 }, _transcript.Select(item => item.Json).ToArray());
-                Persist = line => store.Append(kind, SessionId, line);
+                Persist = record.Append;
             }
             AgentSessionId = agentSessionId;
         }

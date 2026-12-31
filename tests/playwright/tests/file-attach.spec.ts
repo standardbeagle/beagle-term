@@ -119,11 +119,14 @@ test.describe('attach a file to a terminal', () => {
       el?.setAttribute('data-attach-target', 'true');
     }, { tok: token, active: ACTIVE });
 
+    // From here the terminal is given the keyboard without a click: a path on its screen is a link, and a click that
+    // lands on one opens the file.
+
     // ---- drop ---------------------------------------------------------------------------------------------
     const dropped = `a pdf, say ${token}`;
     await dispatchFile(page, `${ACTIVE} .xterm[data-attach-target]`, 'drop', `spec-${token}.pdf`, bytesOf(dropped));
     await expect.poll(() => agentText(page, token), { timeout: 30_000 }).toContain(`spec-${token}.pdf`);
-    await page.locator(`${ACTIVE} .xterm[data-attach-target]`).click();
+    await page.locator(`${ACTIVE} .xterm[data-attach-target] textarea`).focus();
     await page.keyboard.press('Enter');
     await expect.poll(() => agentText(page, token), { timeout: 15_000 }).toMatch(new RegExp(`ENTER:.*spec-${token}\\.pdf`));
     const first = unquote(new RegExp(`ENTER:(.*spec-${token}\\.pdf.*)$`, 'm').exec(await agentText(page, token))![1]);
@@ -135,7 +138,7 @@ test.describe('attach a file to a terminal', () => {
     const pasted = `a pasted zip ${token}`;
     await dispatchFile(page, `${ACTIVE} .xterm[data-attach-target] textarea`, 'paste', `bundle-${token}.zip`, bytesOf(pasted));
     await expect.poll(() => agentText(page, token), { timeout: 30_000 }).toContain(`bundle-${token}.zip`);
-    await page.locator(`${ACTIVE} .xterm[data-attach-target]`).click();
+    await page.locator(`${ACTIVE} .xterm[data-attach-target] textarea`).focus();
     await page.keyboard.press('Enter');
     await expect.poll(() => agentText(page, token), { timeout: 15_000 }).toMatch(new RegExp(`ENTER:.*bundle-${token}\\.zip`));
     const second = unquote(new RegExp(`ENTER:(.*bundle-${token}\\.zip.*)$`, 'm').exec(await agentText(page, token))![1]);
@@ -154,7 +157,7 @@ test.describe('attach a file to a terminal', () => {
     await page.screenshot({ path: test.info().outputPath('terminal-offer.png') });
     await offer.getByRole('button', { name: 'Attach', exact: true }).click();
     await expect(offer).toBeHidden();
-    await page.locator(`${ACTIVE} .xterm[data-attach-target]`).click();
+    await page.locator(`${ACTIVE} .xterm[data-attach-target] textarea`).focus();
     await expect.poll(() => agentText(page, token), { timeout: 30_000 }).toContain(`copied-${token}.png`);
     await page.keyboard.press('Enter');
     await expect.poll(() => agentText(page, token), { timeout: 15_000 }).toMatch(new RegExp(`ENTER:words.*copied-${token}\\.png`));

@@ -115,7 +115,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
     public AcpRpcHandler(ConcurrentDictionary<string, ServerClient> clients, TranscriptStore? transcripts = null)
     {
         _clients = clients;
-        _journal = new AgentSessionJournal("acp", transcripts);
+        _journal = new AgentSessionJournal(ChatRecord.AcpKind, transcripts);
         _surface = new AgentSurface("acp", _journal, clients);
         // Recovery is a courtesy; starting is not. A store that cannot be read must cost the
         // recovered chats, never the daemon (and every live PTY it would otherwise host).

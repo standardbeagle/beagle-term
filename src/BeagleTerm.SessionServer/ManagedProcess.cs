@@ -2468,10 +2468,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal const int PreviewLines = 4;
     internal const int PreviewChars = 480;
 
-    internal const string TranscriptKind = "pipes";
+    internal const string TranscriptKind = ChatRecord.ClaudeKind;
 
-    /// <summary>The store the ring is mirrored into, keyed by process id. Pipes processes only.</summary>
-    private TranscriptStore? _transcripts;
+    /// <summary>The record the ring is mirrored into. Pipes processes only.</summary>
+    private ChatRecord? _record;
 
     /// <summary>
     /// Mirrors every chunk this process emits into <paramref name="store"/> under its own id, as
@@ -2485,11 +2485,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal void BindTranscriptPersistence(TranscriptStore store, TranscriptHeader header, bool continued = false)
     {
         if (_pump.HasScreen) throw new InvalidOperationException("Only a pipes process persists its ring");
-        if (continued) store.Continue(TranscriptKind, Model.Id, header, []);
-        else store.Begin(TranscriptKind, Model.Id, header);
-        _transcripts = store;
+        var record = ChatRecord.OfClaude(store, Model.Id);
+        if (continued) record.Continue(header, []);
+        else record.Begin(header);
+        _record = record;
         // Where this process's stream begins in the file, which may hold an earlier one's.
-        if (_connection is PtyHost.HostPtyConnection) _streamMarked = store.AppendMarkAsync(TranscriptKind, Model.Id, PtyHost.PipeStreamMark.Of(0));
+        if (_connection is PtyHost.HostPtyConnection) _streamMarked = record.MarkAsync(0);
         if (!continued) _pump.Stored = MirrorToTranscript;
     }
 
@@ -2501,12 +2502,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// does the I/O, so a slow disk never stalls the ring. Fed with what the RING kept, never the
     /// read buffer: the ring's copy has had the daemon's leased secrets replaced.
     /// </summary>
-    private void MirrorToTranscript(ReadOnlySpan<byte> bytes, long? through)
-    {
-        var mark = through is { } at ? PtyHost.PipeStreamMark.Of(at) : null;
-        if (!bytes.IsEmpty) _transcripts?.AppendBase64(TranscriptKind, Model.Id, bytes, mark);
-        else if (mark is not null) _ = _transcripts?.AppendMarkAsync(TranscriptKind, Model.Id, mark);
-    }
+    private void MirrorToTranscript(ReadOnlySpan<byte> bytes, long? through) => _record?.AppendOutput(bytes, through);
 
     /// <summary>
     /// A <c>/claude</c> chat coming back from a terminal (D8): the conversation so far — the previous chat process's
@@ -2657,20 +2653,20 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal void DeleteTranscript()
     {
         _resume?.Forget();
-        _transcripts?.Delete(TranscriptKind, Model.Id);
-        _transcripts = null;
+        _record?.Delete();
+        _record = null;
     }
 
     /// <summary>
     /// <see cref="DeleteTranscript"/> that completes when the file is gone and throws if it could
-    /// not be removed. The store is kept on failure, so a retry can still delete it.
+    /// not be removed. The record is kept on failure, so a retry can still delete it.
     /// </summary>
     internal async Task DeleteTranscriptAsync(CancellationToken ct)
     {
         _resume?.Forget();
-        if (_transcripts is not { } store) return;
-        await store.DeleteAsync(TranscriptKind, Model.Id, ct);
-        _transcripts = null;
+        if (_record is not { } record) return;
+        await record.DeleteAsync(ct);
+        _record = null;
     }
 
     /// <summary>
@@ -4339,13 +4335,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     internal (LiveUpgrade.HandedPipeState State, long Offset)? CheckpointPipeState()
     {
-        if (_pump.HasScreen || _transcripts is not { } store) return null;
+        if (_pump.HasScreen || _record is not { } record) return null;
         lock (_chunkLock)
         {
             if (_pump.CheckpointPipe() is not { } now) return null;
             if (!_streamMarked.IsCompletedSuccessfully)
             {
-                if (_streamMarked.IsFaulted) _streamMarked = store.AppendMarkAsync(TranscriptKind, Model.Id, PtyHost.PipeStreamMark.Of(now.Offset));
+                if (_streamMarked.IsFaulted) _streamMarked = record.MarkAsync(now.Offset);
                 return null;
             }
             return (PipeStateWith(now.Counts, now.LastOutputAt), Math.Max(now.Offset, _readThrough));
@@ -4376,7 +4372,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             ClaudeInit = _claudeInit?.ExportForHandover(),
             ClaudeArgv = _claudeArgv,
             ClaudeCwd = _claudeCwd,
-            TranscriptBound = _transcripts is not null,
+            TranscriptBound = _record is not null,
             WatcherTail = watcher is { } w ? Convert.ToBase64String(w.Tail) : null,
             WatcherDiscarding = watcher?.Discarding ?? false,
             Secrets = secrets.Count > 0 ? secrets : null,
@@ -4410,7 +4406,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (state.TranscriptBound && transcripts is not null)
         {
             // Not Begin: that rewrites the file, and the file is this conversation.
-            _transcripts = transcripts;
+            _record = ChatRecord.OfClaude(transcripts, Model.Id);
             _pump.Stored = MirrorToTranscript;
         }
         _unreadBefore = state.Secrets;

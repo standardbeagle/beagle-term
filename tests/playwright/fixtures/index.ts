@@ -705,7 +705,7 @@ export async function reestablishSessionIfClosed(page: Page): Promise<boolean> {
 }
 
 /**
- * Close all backend sessions to prevent resource accumulation across tests.
+ * Close all backend sessions to prevent resource accumulation across tests, and take what was posted off this computer's lists.
  *
  * Every page still open with a session is invalidated by this; `resetAppState` re-establishes
  * one it is given (see `reestablishSessionIfClosed`).
@@ -739,6 +739,22 @@ export async function backendHealthy(timeoutMs = 3_000): Promise<boolean> {
     });
     req.on("error", () => resolveHealth(false));
   });
+}
+
+/**
+ * What `read` answers once it has answered the same for a second. For a terminal's size: the window starts a program at a size it
+ * reckons and fits the terminal once its block is drawn, after the first output (115x31, then 117x34).
+ */
+export async function settled<T>(read: () => Promise<T>): Promise<T> {
+  let last = await read();
+  let since = Date.now();
+  await expect.poll(async () => {
+    const now = await read();
+    if (JSON.stringify(now) !== JSON.stringify(last)) since = Date.now();
+    last = now;
+    return Date.now() - since;
+  }, { timeout: 15_000, message: 'it never stayed the same for a second' }).toBeGreaterThan(1_000);
+  return last;
 }
 
 /**
@@ -2171,4 +2187,17 @@ export async function addTerminalBeside(page: Page, front: 'console' | 'terminal
   await expect.poll(inFront).toBe(front === 'console' ? console : terminal);
   if (front === 'console') await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
   return { console, terminal };
+}
+
+/**
+ * Ends the SSH connection to the password fixture, so the next connect logs in afresh rather than
+ * reusing the one an earlier test (or an earlier step of the same one) left open.
+ * The backend holds it as the user's own disconnect: only opening the host from the page connects it again.
+ */
+export async function dropPasswordHostConnection(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const msgs = (await import('/src/lib/stores/messages.ts' as string)) as { send: (t: string, p: unknown) => void };
+    msgs.send('connection:detach', { connectionKey: 'testuser@beagle-test-ssh-password:2223' });
+  });
+  await page.waitForTimeout(1_000);
 }

@@ -19,7 +19,7 @@ import { test, expect, devices, type Page, type Browser } from '@playwright/test
 import { mkdtempSync, writeFileSync, chmodSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, runCommand, waitForSession, isWindows } from '../fixtures';
+import { closeAllSessions, runCommand, settled, waitForSession, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const ACTIVE = '.desktop-content:not(.hidden)';
@@ -97,7 +97,10 @@ test.describe('mobile terminal view', () => {
     await expect.poll(async () => (await desktopTerminal(page, token))?.text ?? '', {
       timeout: 30_000, message: 'the mock agent never drew its menu on the desktop',
     }).toContain('Do you want to proceed?');
-    const before = (await desktopTerminal(page, token))!;
+    const before = await settled(async () => {
+      const { cols, rows } = (await desktopTerminal(page, token))!;
+      return { cols, rows };
+    });
 
     const phone = await openPhone(browser, baseURL);
     try {

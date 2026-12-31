@@ -2148,7 +2148,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         {
             if (++seen > MaxTranscriptsFor) break;
             if (el.ValueKind != JsonValueKind.String || el.GetString() is not { Length: > 0 and <= 256 } id) continue;
-            if (!left.StillRunning.Contains(id) && store.Exists(ManagedProcess.TranscriptKind, id)) kept.Add(id);
+            if (!left.StillRunning.Contains(id) && ChatRecord.OfClaude(store, id).Exists) kept.Add(id);
         }
         return kept;
     }
@@ -2236,7 +2236,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 await process.DeleteTranscriptAsync(ct);
             }
             else if (_transcripts is { } store)
-                await store.DeleteAsync(ManagedProcess.TranscriptKind, processId, ct);
+                await ChatRecord.OfClaude(store, processId).DeleteAsync(ct);
             return new SmStopResult(Found: process is not null);
         }
 

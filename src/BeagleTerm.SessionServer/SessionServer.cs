@@ -1301,7 +1301,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // One that cannot be named yet may be this one.
         if (left.Unnamed || left.UnnamedRemote || !_heldElsewhere.IsEmpty) return Leftovers.TerminalFate.Unknown;
         // A chat has a transcript, cut-off work a ledger record, and the watch saves the id of every terminal it sees.
-        return _leftovers?.HasSeen(id) == true || _transcripts?.Exists(ManagedProcess.TranscriptKind, id) == true || _processHandler.Ledger?.Peek(id) is not null
+        return _leftovers?.HasSeen(id) == true || (_transcripts is { } kept && ChatRecord.OfClaude(kept, id).Exists) || _processHandler.Ledger?.Peek(id) is not null
             ? Leftovers.TerminalFate.Ended : Leftovers.TerminalFate.Unknown;
     }
 
