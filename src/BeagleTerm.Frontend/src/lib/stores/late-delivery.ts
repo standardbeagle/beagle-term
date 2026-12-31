@@ -20,7 +20,7 @@
  */
 export const LATE_SAFE: ReadonlySet<string> = new Set([
   // State the page has already shown as saved. The newest write wins, in order.
-  'ui:pref:set',
+  'ui:pref:set', 'ui:pref:delete',
   'desktop:create', 'desktop:close', 'desktop:rename', 'desktop:reorder', 'desktop:setHomeHost',
   'desktop:setActive', 'desktop:setForeground', 'desktop:setPlacement', 'desktop:setDockColumns',
   'desktop:addProcess', 'desktop:removeProcess', 'desktop:updateProcess', 'desktop:moveProcess',

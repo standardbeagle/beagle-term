@@ -52,6 +52,17 @@ describe('a message that is written and not sent', () => {
     expect([...kept]).toEqual([['c', 'kept'], ['old', 'older']]);
   });
 
+  it('is gone once it was sent, also when the host never said what it had', async () => {
+    const { keep, kept } = host({}, false);
+    const draft = chatDraft(keep, 'c', { text: '' }, () => {});
+    await settle();
+    draft.holds('a question');
+    await vi.advanceTimersByTimeAsync(KEEP_AFTER_MS);
+    expect([...kept]).toEqual([['c', 'a question']]);
+    draft.holds('');
+    expect([...kept]).toEqual([]);
+  });
+
   it('is kept up to a bound', async () => {
     const { keep, writes } = host();
     const draft = chatDraft(keep, 'c', { text: 'x'.repeat(MAX_DRAFT_CHARS + 5) }, () => {});

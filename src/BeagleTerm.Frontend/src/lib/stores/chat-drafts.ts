@@ -51,11 +51,14 @@ export function chatDraft(
   const reading = new AbortController();
   /** What was kept has been looked at. Until then an empty box is no reason to throw it away. */
   let known = false;
+  /** What is kept is this box's own: that is thrown away with it, whatever the look at it said. */
+  let written = false;
 
   function flush() {
     if (timer === null) return;
     clearTimeout(timer);
     timer = null;
+    written = true;
     keep.write(chat, text.slice(0, MAX_DRAFT_CHARS));
   }
 
@@ -64,7 +67,7 @@ export function chatDraft(
     text = next;
     if (timer !== null) clearTimeout(timer);
     timer = next ? setTimeout(flush, KEEP_AFTER_MS) : null;
-    if (!next && known) keep.forget(chat);
+    if (!next && (known || written)) keep.forget(chat);
   }
 
   async function read() {
@@ -76,7 +79,7 @@ export function chatDraft(
     // Typed meanwhile: that is what the user wants to say now.
     if (kept && !text) {
       text = kept;
-      if (moved) keep.write(chat, kept);
+      if (moved || written) keep.write(chat, kept);
       show(kept);
     }
     if (now.from) {
