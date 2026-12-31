@@ -9,7 +9,7 @@
   import { onMount, tick, type Snippet } from 'svelte';
   import { keepClear } from '$lib/actions/clear-of-entry';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
-  import { cardKey, keyboardOf, type CardKeyboard } from '$lib/utils/approval-keyboard';
+  import { cardKey, isComposing, keyboardOf, type CardKeyboard } from '$lib/utils/approval-keyboard';
   import { placeQuestion, type QuestionPlacement } from '$lib/utils/question-placement';
 
   interface Choice {
@@ -61,11 +61,20 @@
     reasonRef?.focus();
   }
 
-  const deny = () => onDeny(reason.trim() || undefined);
+  let answered = false;
+  /** The no, with the reason if one was written: whichever key or button says it. */
+  function deny() {
+    answered = true;
+    onDeny(reason.trim() || undefined);
+  }
+  function approve(choice: Choice) {
+    answered = true;
+    choice.act();
+  }
 
   /** The choices as the numbers on the card name them. */
   function choose(n: number) {
-    if (n <= approvals.length) approvals[n - 1].act();
+    if (n <= approvals.length) approve(approvals[n - 1]);
     else if (n === denyKey) deny();
     else if (n === denyKey + 1) void explain();
     else return false;
@@ -73,6 +82,8 @@
   }
 
   function handleKeyDown(event: KeyboardEvent) {
+    // Not the chat's either: Escape there would stop the turn.
+    if (isComposing(event)) return event.stopPropagation();
     const key = cardKey(event);
     if (!key) return;
     if (key === 'deny') {
@@ -97,7 +108,7 @@
   onMount(() => {
     const chat = rootRef.closest<HTMLElement>('.ai-chat');
     const messageBox = () => chat?.querySelector<HTMLTextAreaElement>('.input-area textarea:not(:disabled)') ?? chat;
-    const own = keyboard = keyboardOf(rootRef, () => (placement === 'in-place' ? messageBox() : null));
+    const own = keyboard = keyboardOf(rootRef, chat, () => (placement === 'in-place' ? messageBox() : null));
     chat?.addEventListener('keydown', reach, true);
     // On screen, the chat's ring is the signal and the card waits at the bottom of the chat for the
     // user to come to it: nothing takes the keyboard. Off screen it is a dialog, and takes the
@@ -108,7 +119,7 @@
     return () => {
       chat?.removeEventListener('keydown', reach, true);
       if (asked) centerFocus.releaseDialog(asked);
-      own.giveBack();
+      own.giveBack(answered && !failure);
     };
   });
 </script>
@@ -138,14 +149,15 @@
       {#if failure && onDismiss}
         <button data-panel-close type="button" class="deny-btn" data-testid="permission-dismiss" title="Close this without answering" onclick={onDismiss}>Dismiss</button>
       {/if}
-      {#each approvals as { label, scope, act }, i (label)}
+      {#each approvals as choice, i (choice.label)}
+        {@const { label, scope } = choice}
         {#if i === 0}
-          <button type="button" class="approve-btn" aria-keyshortcuts="1" title={scope} bind:this={approveRef} onclick={act}>{@render key(1)}{label}</button>
+          <button type="button" class="approve-btn" aria-keyshortcuts="1" title={scope} bind:this={approveRef} onclick={() => approve(choice)}>{@render key(1)}{label}</button>
         {:else}
-          <button type="button" class="always-btn" aria-keyshortcuts={String(i + 1)} data-testid="permission-always" title={scope} onclick={act}>{@render key(i + 1)}{label}</button>
+          <button type="button" class="always-btn" aria-keyshortcuts={String(i + 1)} data-testid="permission-always" title={scope} onclick={() => approve(choice)}>{@render key(i + 1)}{label}</button>
         {/if}
       {/each}
-      <button type="button" class="deny-btn" aria-keyshortcuts={`${denyKey} Escape`} data-testid="permission-deny" onclick={() => onDeny()}>{@render key(denyKey)}Deny</button>
+      <button type="button" class="deny-btn" aria-keyshortcuts={`${denyKey} Escape`} data-testid="permission-deny" onclick={deny}>{@render key(denyKey)}Deny</button>
       {#if explaining}
         <button type="button" class="explain-btn" data-testid="permission-deny-reason" disabled={!reason.trim()} onclick={deny}>{denyWithReason.send}</button>
       {:else}

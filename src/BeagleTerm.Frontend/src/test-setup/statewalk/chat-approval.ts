@@ -34,11 +34,12 @@ export function start(host: ScenarioHost): Scenario {
   const reason = document.createElement('textarea');
   const messageBox = document.createElement('textarea');
   card.tabIndex = -1;
+  chatRoot.tabIndex = -1;
 
   function show() {
     document.body.replaceChildren(chatRoot);
     chatRoot.append(card, messageBox);
-    keyboard = keyboardOf(card, () => messageBox);
+    keyboard = keyboardOf(card, chatRoot, () => messageBox);
     messageBox.focus();
     void proposedChange({ tool: 'Edit', input: EDIT, path: EDIT.file_path }, () => new Promise((resolve) => { read = resolve; }))
       .then((is) => { change = is; });
@@ -59,7 +60,7 @@ export function start(host: ScenarioHost): Scenario {
     const own = keyboard;
     keyboard = null;
     card.remove();
-    own.giveBack();
+    own.giveBack(!withdrawn);
   }
 
   function keyDown(key: string) {
@@ -117,6 +118,7 @@ export function start(host: ScenarioHost): Scenario {
           if (document.activeElement === messageBox) return downKey ? 'InMessageBoxStillDown' : 'InMessageBox';
           if (document.activeElement === card) return 'OnCard';
           if (document.activeElement === reason) return 'InReason';
+          if (document.activeElement === chatRoot) return 'OnChat';
           return downKey ? 'StillDown' : 'Nowhere';
         case 'stray': return told[0]?.behavior === 'allow' && !chosen ? 'Approved' : 'None';
         default: throw new Error(`no instance '${instance}'`);

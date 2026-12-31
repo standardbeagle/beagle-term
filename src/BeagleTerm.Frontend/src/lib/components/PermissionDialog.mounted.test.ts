@@ -89,7 +89,35 @@ describe('PermissionDialog', () => {
     expect(by('permission-purpose')!.textContent).toContain('Say ok');
   });
 
+  it('shows everything else the call would do, and warns when it leaves the sandbox', () => {
+    render({ ...base, input: { command: 'touch x', description: 'Touch', timeout: 5000, dangerouslyDisableSandbox: true }, purpose: 'Touch' });
+    expect([...by('permission-rest')!.children].map((d) => d.textContent!.trim())).toEqual(['timeout: 5000', 'dangerouslyDisableSandbox: true (runs without the sandbox)']);
+    expect(by('permission-rest')!.querySelector('.risky')!.textContent).toContain('Sandbox');
+  });
+
+  it('shows what a tool it does not know is called with', () => {
+    render({ tool: 'mcp__db__run', requestId: 'm', input: { query: 'drop\u202e table', force: true }, description: 'Run' });
+    expect(by('permission-rest')!.textContent).toMatch(/query: drop⟨U\+202E⟩ table.*force: true/);
+  });
+
+  it('shows what else a plan asks for', () => {
+    render({ ...plan, input: { ...plan.input, allowedPrompts: [{ tool: 'Bash', prompt: 'run tests' }] } });
+    expect(by('permission-rest')!.textContent).toMatch(/allowedPrompts:.*run tests/s);
+  });
+
   describe('for a change of a file', () => {
+    it('draws only the changed part of a very long line, and says what it leaves out', async () => {
+      const long = 'a'.repeat(5000);
+      read.reply = { ok: true, value: { content: `${long}b${long}\n`, isNew: false } };
+      const { target } = render(edit);
+      await settle();
+      const added = target.querySelector('.row.added .text')!;
+      expect(added.textContent).toMatch(/^4,900 characters before this a{100}Ba{899} 4,101 characters after this$/);
+      by('change-all')!.click();
+      flushSync();
+      expect(target.querySelector('.row.added .text')!.textContent).toHaveLength(10_001);
+    });
+
     it('shows the lines it changes with their numbers, read on the agent\'s host', async () => {
       read.reply = { ok: true, value: { content: 'a\nb\nc\n', isNew: false } };
       const { target } = render(edit);
@@ -119,7 +147,7 @@ describe('PermissionDialog', () => {
 
     it('accepts edits for the session, and says how far that goes', () => {
       const { onAnswer } = render(edit);
-      expect(by('permission-scope')!.textContent).toMatch(/Accept edits for this session:.*deletes files in its working folder.*until this session ends/);
+      expect(by('permission-scope')!.textContent).toMatch(/Accept edits for this session:.*deletes files in its working folder and any folder added to it.*until this session ends/);
       button('Accept edits').click();
       expect(onAnswer).toHaveBeenCalledWith({ allow: true, grants: ACCEPT_EDITS });
     });
@@ -188,6 +216,32 @@ describe('PermissionDialog', () => {
         reason.dispatchEvent(new Event('input', { bubbles: true }));
         flushSync();
       }
+    });
+
+    it('sends the written reason with the Deny button too', async () => {
+      const { onAnswer } = render(base);
+      await explain('use pnpm');
+      by('permission-deny')!.click();
+      expect(onAnswer).toHaveBeenCalledExactlyOnceWith({ allow: false, reason: 'use pnpm' });
+    });
+
+    it('is not said by a key that belongs to an input method', async () => {
+      const { onAnswer } = render(base);
+      await explain('使');
+      press('Escape', { isComposing: true });
+      press('Enter', { keyCode: 229 } as KeyboardEventInit);
+      expect(onAnswer).not.toHaveBeenCalled();
+    });
+
+    it('nobody waits for any more leaves the message box alone', async () => {
+      render(base);
+      box.focus();
+      altA();
+      await explain('use pn');
+      const m = mounted!;
+      mounted = null;
+      void unmount(m);
+      expect(document.activeElement).toBe(chat);
     });
 
     it('keeps the reason of one that did not arrive', () => {

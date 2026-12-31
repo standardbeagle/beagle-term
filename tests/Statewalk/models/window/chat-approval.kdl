@@ -5,11 +5,13 @@
 // Safety: lines are shown only when the change fits the file as it is (`no-guess`); a key pressed in a text field, the message box
 // or the reason, never approves (`typed-never-approves`); once the card is gone the keyboard is back in the message box, or the key
 // that answered is still down (`keyboard-comes-back`); and that key does not go on there, where Enter sends and Escape stops the
-// turn (`held-key-stays-out`). Each protection has a variant without it, and statewalk check finds the fault in each:
+// turn (`held-key-stays-out`); and what the user goes on to write of a reason nobody waits for any more is not sent as a message
+// (`reason-stays-out`). Each protection has a variant without it, and statewalk check finds the fault in each:
 //   variant `unprotected`  the card takes the keys from a text field
 //   variant `guesses`      the change is shown from the request alone
 //   variant `loses`        a card that goes leaves the keyboard nowhere
 //   variant `hasty`        the keyboard goes back while the key is down
+//   variant `spills`       a card withdrawn from under a reason puts the keyboard in the message box
 //
 // Driven against a real chat by the window driver. The card's own buttons and drawing are not driven: PermissionDialog.mounted.test.ts.
 //
@@ -45,6 +47,8 @@ machine "Keyboard" {
     state "InReason" observe="the user writes why not"
     state "StillDown" observe="the card is gone, and the key that answered is not up yet"
     state "InMessageBoxStillDown" observe="the message box has it, and the key that answered is still down"
+    state "OnChat" terminal=#true observe="the chat has it, and no text field"
+    state "InMessageBoxMidSentence" terminal=#true observe="the message box has it, and the user still writes the reason"
     state "Nowhere" terminal=#true observe="nothing has it"
     instance "keyboard"
 
@@ -107,7 +111,7 @@ machine "Card" {
         move from="Open" to="Withdrawn"
         roles "daemon"
         effect instance="keyboard" from="OnCard" to="InMessageBox"
-        effect instance="keyboard" from="InReason" to="InMessageBox"
+        effect instance="keyboard" from="InReason" to="OnChat"
     }
 }
 
@@ -119,8 +123,9 @@ machine "Stray" {
 
 invariant "no-guess" "count(Change, Guessed) == 0"
 invariant "typed-never-approves" "count(Stray, Approved) == 0"
-invariant "keyboard-comes-back" "not (card is Open) => (keyboard is InMessageBox or keyboard is StillDown or keyboard is InMessageBoxStillDown)"
+invariant "keyboard-comes-back" "not (card is Open) => (keyboard is InMessageBox or keyboard is OnChat or keyboard is StillDown or keyboard is InMessageBoxStillDown)"
 invariant "held-key-stays-out" "count(Keyboard, InMessageBoxStillDown) == 0"
+invariant "reason-stays-out" "count(Keyboard, InMessageBoxMidSentence) == 0"
 
 variant "unprotected" expect="typed-never-approves" description="the card takes the keys from a text field" {
     remove "Card.typesInAField"
@@ -145,4 +150,8 @@ variant "loses" expect="keyboard-comes-back" description="a card that goes leave
 
 variant "hasty" expect="held-key-stays-out" description="the keyboard goes back while the key is down" {
     change "Card.approve" "effect" instance="keyboard" from="OnCard" to="InMessageBoxStillDown"
+}
+
+variant "spills" expect="reason-stays-out" description="a card withdrawn from under a reason puts the keyboard in the message box" {
+    change "Card.withdraw" "effect" instance="keyboard" from="InReason" to="InMessageBoxMidSentence"
 }

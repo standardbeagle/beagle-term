@@ -722,7 +722,13 @@ describe('ClaudeChat Stop and dialogs', () => {
         output('proc-1', call('b', 'Bash', { command: 'npm test' }), deniedPrompt('r1', 'Bash', 'b', { command: 'npm test' }));
         await settle();
         expect(session.isProcessing, 'a turn runs, so Escape outside the card would stop it').toBe(true);
-        host!.querySelector('.permission-overlay')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        const escape = (isComposing: boolean) => host!.querySelector('.permission-overlay')!
+          .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing, bubbles: true, cancelable: true }));
+        const before = inputs('proc-1').length;
+        escape(true);
+        await settle();
+        expect(inputs('proc-1'), 'the key was the input method\'s').toHaveLength(before);
+        escape(false);
         await settle();
         expect(lastAnswer()).toMatchObject({ behavior: 'deny' });
         expect(inputs('proc-1').filter((r) => r.request?.subtype === 'interrupt')).toEqual([]);

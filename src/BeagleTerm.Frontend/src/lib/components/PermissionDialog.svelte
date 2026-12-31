@@ -6,7 +6,7 @@
   import { onMount } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import {
-    ACCEPT_EDITS, ACCEPT_EDITS_SCOPE, ASK_EACH_EDIT, EXIT_PLAN_MODE, grantScope,
+    ACCEPT_EDITS, ACCEPT_EDITS_SCOPE, ASK_EACH_EDIT, EXIT_PLAN_MODE, grantScope, restOfInput,
     type ClaudePermissionAnswer, type ClaudePermissionRequest
   } from '$lib/utils/claude-messages';
   import { showControls } from '$lib/utils/control-marks';
@@ -38,6 +38,8 @@
   const isChange = $derived(changesFile(request));
   const command = $derived(typeof request.input?.command === 'string' ? request.input.command : null);
 
+  const rest = $derived(restOfInput(request, isPlan ? 'plan' : command !== null ? 'command' : isChange ? 'change' : undefined));
+
   let change = $state.raw<Change | null>(null);
   onMount(() => {
     if (!changesFile(request)) return;
@@ -68,7 +70,7 @@
     {#if askedBy}
       <div class="tool-info" data-testid="permission-asked-by">
         <span class="tool-label">Subagent:</span>
-        <span>{askedBy}</span>
+        <span>{showControls(askedBy)}</span>
       </div>
     {/if}
     {#if isPlan}
@@ -76,7 +78,7 @@
     {:else}
       <div class="tool-info">
         <span class="tool-label">Tool:</span>
-        <span class="tool-name">{request.tool}</span>
+        <span class="tool-name">{showControls(request.tool)}</span>
       </div>
       {#if request.path}
         <div class="tool-info">
@@ -97,6 +99,13 @@
       {:else if request.description}
         <p class="description">{showControls(request.description)}</p>
       {/if}
+    {/if}
+    {#if rest.length > 0}
+      <dl class="rest" data-testid="permission-rest">
+        {#each rest as { name, value, risky } (name)}
+          <div class:risky><dt>{showControls(name)}:</dt> <dd>{showControls(value)}{risky ? ' (runs without the sandbox)' : ''}</dd></div>
+        {/each}
+      </dl>
     {/if}
   </div>
 </ApprovalCard>
@@ -141,6 +150,16 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
+
+  .rest {
+    margin: 8px 0 0;
+    font-size: 0.85em;
+    font-family: var(--font-mono, monospace);
+  }
+
+  .rest dt { display: inline; color: var(--text-muted); }
+  .rest dd { display: inline; margin: 0; white-space: pre-wrap; }
+  .risky, .risky dt { color: var(--intent-warning); }
 
   .description {
     margin: 12px 0 0;

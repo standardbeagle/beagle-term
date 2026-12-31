@@ -107,7 +107,25 @@ export const ASK_EACH_EDIT: ClaudePermissionUpdate[] = [{ type: 'setMode', mode:
  * What {@link ACCEPT_EDITS} allows. Seen with 2.1.358: in that mode mkdir, touch, cp, rm, rmdir, sed and `>` run in the
  * working folder without a question too, so "edits" alone would say less than is granted.
  */
-export const ACCEPT_EDITS_SCOPE = 'Claude creates, changes and deletes files in its working folder without asking, also with commands such as rm and sed, until this session ends or you change the mode';
+export const ACCEPT_EDITS_SCOPE = 'Claude creates, changes and deletes files in its working folder and any folder added to it without asking, also with commands such as rm and sed, until this session ends or you change the mode';
+
+/** What the card of a plan, a command or a change draws in its own way. */
+const DRAWN = {
+  plan: ['plan', 'planFilePath'],
+  command: ['command'],
+  change: ['file_path', 'notebook_path', 'old_string', 'new_string', 'replace_all', 'edits', 'content', 'cell_id', 'cell_type', 'edit_mode', 'new_source']
+};
+
+/** The rest of what Claude calls the tool with: an approval covers it too, so it is shown. `risky`: it lifts a protection. */
+export function restOfInput(request: ClaudePermissionRequest, drawnAs?: keyof typeof DRAWN): { name: string; value: string; risky: boolean }[] {
+  const drawn = new Set<string>(drawnAs ? DRAWN[drawnAs] : []);
+  return Object.entries(request.input)
+    .filter(([name, value]) => !drawn.has(name) && value !== undefined && value !== request.path && value !== request.purpose)
+    .map(([name, value]) => ({
+      name, value: typeof value === 'string' ? value : JSON.stringify(value, null, 1),
+      risky: name === 'dangerouslyDisableSandbox' && value !== false
+    }));
+}
 
 /** What allowing the request's {@link ClaudePermissionRequest.sessionGrants} covers, in words that are never narrower than the rule. */
 export function grantScope(request: Pick<ClaudePermissionRequest, 'sessionGrants' | 'input'>): string {
