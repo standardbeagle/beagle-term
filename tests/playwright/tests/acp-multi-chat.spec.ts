@@ -30,6 +30,13 @@ import { installBackendSocketSeam, countAttachments, waitForLayoutPersisted, wai
  */
 const ACP_MOCK = process.env.BEAGLE_ACP_COMMAND;
 
+/** Escape in a chat at rest only says so at the first press; the second one leaves. */
+async function leaveChat(page: Page): Promise<void> {
+  await shownInput(page).press('Escape');
+  await expect(page.getByTestId('chat-escape-hint')).toBeVisible();
+  await shownInput(page).press('Escape');
+}
+
 test.describe.configure({ mode: 'serial' });
 
 // The taskbar and the dock show the ACTIVE desktop, so neither needs desktop scoping.
@@ -137,7 +144,7 @@ test.describe('two /acp chats on one desktop', () => {
       await expect(shellTab).toHaveCount(1);
 
       // Escape hands the keyboard (and the front) back to the shell; the chat's tab stays.
-      await shownInput(page).press('Escape');
+      await leaveChat(page);
       await expect(textarea(page)).toBeFocused({ timeout: 5_000 });
       await expect(shownChats(page)).toHaveCount(0);
       await expect(agentTabs(page)).toHaveCount(1);
@@ -155,7 +162,7 @@ test.describe('two /acp chats on one desktop', () => {
       await expect(split, 'split did not put the shell beside the chat').toBeVisible({ timeout: 5_000 });
       await expect(shown(page)).toBeVisible();
       // Escape in a split moves to the other pane and leaves the chat on screen.
-      await shownInput(page).press('Escape');
+      await leaveChat(page);
       await expect(textarea(page)).toBeFocused({ timeout: 5_000 });
       // Live panes (4f9d61ef): the unfocused, idle chat beside the shell is drawn as a glance, its
       // chat slot hidden under it; it is its PANE that stays on screen. Clicking the pane hands
@@ -183,7 +190,7 @@ test.describe('two /acp chats on one desktop', () => {
       await expect(agentTabs(page), 'undocking removed the taskbar tab').toHaveCount(1);
 
       // ── Chat B, opened beside A — never replacing it ──────────────────────────────────
-      await shownInput(page).press('Escape');
+      await leaveChat(page);
       await expect(textarea(page)).toBeFocused({ timeout: 5_000 });
       await openAcp(page);
       await expect(agentTabs(page), 'a second /acp did not add a second agent tab').toHaveCount(2);
