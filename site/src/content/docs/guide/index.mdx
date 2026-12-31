@@ -44,6 +44,8 @@ BeagleTerm runs coding agents on the session server, so chats survive a closed w
     - [Port forwarding](features/port-forwarding/)
     - [File transfer](features/file-transfer/)
     - [Background tasks and the dock](features/background-and-dock/)
+    - [Notifications and the status bar](features/notifications-and-status-bar/)
+    - [Secrets](features/secrets/)
   </Card>
   <Card title="Agents" icon="star">
     Start agent chats, connect the agent plugin and MCP server, or pair a phone over Tailscale.
@@ -59,6 +61,8 @@ BeagleTerm runs coding agents on the session server, so chats survive a closed w
 
     - [Live output](features/live-output/)
     - [Cross-platform bash](features/bash/)
+    - [Your own commands](features/your-own-commands/)
+    - [HTTP requests](features/http-requests/)
   </Card>
   <Card title="Reference" icon="open-book">
     - [bctl](reference/bctl/)
@@ -78,7 +82,7 @@ BeagleTerm runs coding agents on the session server, so chats survive a closed w
 
 ## Where it stands
 
-- **Windows 11 x64:** Choose the portable zip or installer, with no prerequisites. The installed app updates itself, though the installer isn't Authenticode-signed yet.
+- **Windows 11 x64:** Choose the portable zip or installer; v1.2.0-beta.3 needs Microsoft's .NET 10 runtime, which the next beta includes. The installer downloads and installs it if it's missing (Windows asks for administrator approval), while the portable zip doesn't, so install .NET 10 first. The installed app updates itself, though the installer isn't Authenticode-signed yet.
 - **Linux x64:** The self-contained archive needs no .NET; the window requires WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`) and libnotify (`libnotify4`).
 - **macOS:** Unsigned, unnotarized preview archives ship for Apple silicon and Intel.
 
