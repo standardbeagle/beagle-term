@@ -3,6 +3,8 @@
  * over by another window, answered with an error, or is only a saved record. The start-and-end machine is
  * `agent-chat-lifecycle.ts`; this is ACP's messages and what the chat shows for each.
  */
+import { pageOpened } from './chat-history';
+import { pointOfNotification } from './chat-record';
 import { flushSync, untrack } from 'svelte';
 import { acpChatStateOf } from './acp-chat-state.svelte';
 import { acpMcpFacts } from './acp-mcp-preferences.svelte';
@@ -14,7 +16,7 @@ import { DISPLACED_MESSAGE } from './agent-attempt';
 import { createAgentChatLifecycle, watchCreateOn, type StartFailure } from './agent-chat-lifecycle';
 import { closeAgentSession } from './agent-close';
 import { agentTurns, readTurnState } from './agent-turns.svelte';
-import { endStreaming, noteHeldDropped, SIGNED_OUT, type AgentExit, type AiChatInit, type AiChatSession } from './ai-chat.svelte';
+import { endStreaming, noteHeldDropped, SIGNED_OUT, systemNote, type AgentExit, type AiChatInit, type AiChatSession } from './ai-chat.svelte';
 import { autoContinueFields } from './auto-continue.svelte';
 import { applyAttachedQueue } from './chat-queue-state.svelte';
 import { parseTurnFold } from './chat-turn-fold';
@@ -84,6 +86,8 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
     kept.replayedPermissions = [];
     session.isProcessing = false;
     session.messages = [];
+    session.olderBefore = null;
+    session.stats.recordAgain();
   }
 
   /*
@@ -427,9 +431,14 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       queue?: unknown;
       turnFold?: unknown;
       terminals?: unknown;
+      before?: unknown;
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
+      // The replay came first. Where it was too long for the window, that let go of its beginning, and what is in front starts there.
+      const cut = sess.olderBefore;
+      pageOpened(sess, { chat: 'acp', id: payload.sessionId, sessionManagerId: chat.sessionManagerId }, payload);
+      if (cut !== null) sess.olderBefore = cut;
       if (payload.command) attachedCommand = payload.command;
       // The level now, after the replay (whose acp:permissionLevel lines are history).
       // An ended chat has no level now; the last one replayed is what a Start over carries.
@@ -553,12 +562,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
         sess.updateStatus(
           failedAnswer || kept.pendingPermission ? 'Permission requested...' : heldOffer?.actionLabel ? 'Open in another window' : 'Error',
           sess.lastResponse);
-        sess.messages = [...sess.messages, {
-          id: crypto.randomUUID(),
-          role: 'system' as const,
-          content: payload.error,
-          timestamp: new Date()
-        }];
+        sess.reading(pointOfNotification(payload, false), () => systemNote(sess, payload.error));
       });
     });
 

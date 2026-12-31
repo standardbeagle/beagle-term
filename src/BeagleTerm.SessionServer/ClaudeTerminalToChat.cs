@@ -209,9 +209,38 @@ internal static class ClaudeTerminalToChat
         ["type"] = "user",
         ["message"] = new JsonObject { ["role"] = "user", ["content"] = text },
         ["parent_tool_use_id"] = null,
+        ["uuid"] = Guid.NewGuid().ToString(),
         ["timestamp"] = at.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
         [SeedMarker] = true,
     }.ToJsonString() + "\n");
+
+    /// <summary>The type of the line that says what the user answered.</summary>
+    internal const string AnswerType = "beagleterm_answer";
+
+    /// <summary>
+    /// The user's answer in a message on its way to the CLI, as a line of the chat's stream: what was allowed or refused, or the
+    /// answers to its questions. Without the tool's input, which the question in front of it has. Null when the bytes hold none.
+    /// </summary>
+    internal static byte[]? AnswerIn(ReadOnlySpan<byte> input, DateTimeOffset at)
+    {
+        if (input.IndexOf("\"control_response\""u8) < 0) return null;
+        try
+        {
+            if (JsonNode.Parse(input) is not JsonObject message || (string?)message["type"] != "control_response"
+                || message["response"] is not JsonObject { } reply || (string?)reply["request_id"] is not { } request
+                || reply["response"] is not JsonObject { } said || (string?)said["behavior"] is not { } behavior) return null;
+            var line = new JsonObject
+            {
+                ["type"] = AnswerType, ["uuid"] = Guid.NewGuid().ToString(),
+                ["timestamp"] = at.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                ["request_id"] = request, ["behavior"] = behavior,
+            };
+            if (said["message"] is JsonValue why) line["message"] = why.DeepClone();
+            if ((said["updatedInput"] as JsonObject)?["answers"] is JsonObject answers) line["answers"] = answers.DeepClone();
+            return Encoding.UTF8.GetBytes(line.ToJsonString() + "\n");
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return null; }
+    }
 
     /// <summary>The prompt in a message on its way to the CLI; null when the bytes hold none.</summary>
     internal static string? PromptIn(byte[] input)

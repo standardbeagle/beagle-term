@@ -12,6 +12,7 @@ import type { AiChatInit, AiChatSession } from './ai-chat.svelte';
 import {
   applyAttachedQueue, applyQueueNotification, chatQueueStateOf, holdEarly, takeEarly, type QueueNews
 } from './chat-queue-state.svelte';
+import { pageOpened } from './chat-history';
 import { agentGone, endTurn } from './chat-turns';
 import type { ClaudeControls } from './claude-controls.svelte';
 import { createClaudeInput } from './claude-input';
@@ -138,7 +139,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       if (turn.running) session.stats.turnGoesOn();
       session.isProcessing = turn.running;
       if (!turn.running) {
-        session.messages = endTurn(session.messages);
+        session.messages = endTurn(session.messages, session.point.at);
         showIdle(session);
       }
       flushSync();
@@ -229,7 +230,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       // Everything the daemon sends back first is the ring, replayed from the top — history.
       replaying = true;
       const correlationId = crypto.randomUUID();
-      send('process:attach', { processId: targetProcessId, sessionManagerId: chat.sessionManagerId, correlationId });
+      send('process:attach', { processId: targetProcessId, sessionManagerId: chat.sessionManagerId, correlationId, page: true });
       return correlationId;
     },
     // A recovered chat has no process to kill — its persisted stream is what closing discards.
@@ -418,7 +419,9 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
    * The answer to this chat's own spawn: bind the process, and budget the CLI's init. Reached
    * from `process:spawned`, and from a remount whose spawn was answered while it was unmounted.
    */
-  function bindSpawned(pid: string) {
+  function bindSpawned(pid: string, answer?: { before?: unknown; carried?: unknown }) {
+    // The record of the chat it replaces was not carried over: that one is the only copy, and stays.
+    if (answer?.carried === false) parts.recovery.supersede(null);
     // The process exists; the CLI in it has not yet said it is ready. Budget that too — armed
     // BEFORE the bind, because the bind replays whatever the CLI already wrote (output that
     // beat this answer, or arrived while the chat was unmounted), and an init in there must
@@ -435,6 +438,8 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     parts.controls.requestControls();
     flushSync(() => {
       session.sessionId = pid;
+      // It goes on from that record: what is in it is read as the user scrolls up.
+      if (answer?.before) pageOpened(session, { chat: 'claude', id: pid, sessionManagerId: chat.sessionManagerId }, answer);
     });
     armReady();
   }
@@ -631,7 +636,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       // Nothing can answer a prompt now; leaving it up invited a click into a dead pipe.
       session.pendingPermission = null;
       session.pendingQuestion = null;
-      session.messages = agentGone(session.messages);
+      session.messages = agentGone(session.messages, session.point.at);
       // Ended for a handover (D8): the conversation goes on in a terminal, which is not an exit to report.
       showPhase(session, parts.recovery.inTerminal ? { phase: 'ended', why: 'in-terminal' } : { phase: 'ended', exitCode });
       if (over) parts.recovery.showEnded(exitCode);
@@ -748,7 +753,8 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       // This chat's spawn was answered while it was unmounted: the CLI is running and already
       // recorded on the desktop (recordUnmountedBinding). Bind it now — never spawn again.
       const pid = lifecycle.takeAnswered();
-      if (pid) bindSpawned(pid);
+      // The answer itself is gone with the unmounted chat: whether the old record was carried is not known, so it stays.
+      if (pid) bindSpawned(pid, { carried: false });
     } else if (lifecycle.resumePending()) {
       // Remounted while this chat's own spawn is still out: wait for ITS answer. Spawning again
       // here started a second CLI that nothing would ever bind or stop.
@@ -783,6 +789,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       if (payload.processId && payload.processId !== chat.attachProcessId) return;
       // The reply is the attach's snapshot (B11), sent BEFORE the replay; the spinner is corrected
       // from it when the replay ends. No state (an older daemon): the turn is unresolved.
+      pageOpened(session, { chat: 'claude', id: chat.attachProcessId, sessionManagerId: chat.sessionManagerId }, payload);
       agentTurns.apply(chat.attachProcessId, 'snapshot', readTurnState(payload) ?? null);
       // The prompt queue as the daemon holds it now. A host that sends none keeps none (an older daemon).
       applyAttachedQueue(queueState, (payload as { queue?: unknown }).queue);
@@ -823,12 +830,12 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       if (change.status === 'disconnected' && processId) agentTurns.invalidate(processId);
     });
 
-    const unsubSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string; continue?: { text?: unknown }; queues?: boolean }>('process:spawned', (payload) => {
+    const unsubSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string; continue?: { text?: unknown }; queues?: boolean; before?: unknown; carried?: unknown }>('process:spawned', (payload) => {
       // Binds only on the answer to the spawn in flight (its own correlation id), once.
       if (!lifecycle.bind(payload.correlationId, payload.processId)) return;
       // The host keeps a prompt queue for this chat (process:queue): Enter queues while a turn runs.
       queueState.queueSupported = payload.queues === true;
-      bindSpawned(payload.processId);
+      bindSpawned(payload.processId, payload);
       // A resume of a CLI a replace cut off mid-turn: the daemon took its record and says what to send to continue.
       // Sent as the user's message (the stream-json envelope; the CLI reads stdin from the start), shown as one.
       const text = typeof payload.continue?.text === 'string' ? payload.continue.text : null;

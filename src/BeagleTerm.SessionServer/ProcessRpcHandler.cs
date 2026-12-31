@@ -425,6 +425,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         _operations = operations;
         TileStarts.IsLive = id => TryGetLiveProcess(id, out _);
         Register("process.transcript", RpcWork.Plumbing, HandleProcessTranscript);
+        Register("chat.history", RpcWork.Plumbing, HandleChatHistory);
 
         Register("process.run", RpcWork.NewWork, HandleProcessRun);
         Register("process.spawn", RpcWork.NewWork, HandleProcessSpawn);
@@ -827,6 +828,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 WireChatQueue(managed, midStream: false);
                 ExpectQueueAdoption(managed, request.GetStringParam("adoptQueueOf"), command, args);
             }
+            var past = queues ? await CarryChatRecordAsync(managed, request.GetStringParam("adoptQueueOf"), command, args) : null;
 
             ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={CommandLog.Name(command, args)} cwd={cwd}");
 
@@ -856,6 +858,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 @continue = ContinueFor(continued, usePty),
                 // A /claude chat: this host keeps its prompt queue (process.queue). Absent otherwise.
                 queues = queues ? true : (bool?)null,
+                // It goes on from another chat's record: whether that is in its own now, and where it ends (chat.history).
+                carried = past?.Carried,
+                before = past?.Before,
                 // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
                 place = ChatPlaceNow(managed),
             }, cancellationToken);
@@ -1874,6 +1879,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         if (Ledger is { } ledger) await ledger.WhenGoneAsync([processId], cancellationToken);
 
         RecoveredTranscript? transcript = null;
+        string? before = null;
         if (_transcripts is { } store)
         {
             // The live file by default: bounded by the store's cap, which is what a recovered chat
@@ -1881,7 +1887,18 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             // order); it is unbounded by that cap, so it is opt-in — no reply frame is made larger
             // than a caller asked for.
             var includeArchive = request.GetParam("includeArchive") is { ValueKind: System.Text.Json.JsonValueKind.True };
-            try { transcript = await ChatRecord.OfClaude(store, processId).ReadAsync(cancellationToken, includeArchive); }
+            try
+            {
+                var record = ChatRecord.OfClaude(store, processId);
+                transcript = await record.ReadAsync(cancellationToken, includeArchive);
+                // A window that fetches older pages itself: the newest, and where the rest is.
+                if (transcript is not null && request.GetParam("page") is { ValueKind: System.Text.Json.JsonValueKind.True }
+                    && await record.ReadPageAsync(null, cancellationToken) is { } page)
+                {
+                    transcript = transcript with { Lines = page.Lines };
+                    before = page.Before;
+                }
+            }
             catch (Exception ex)
             {
                 await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "process.transcript", ex,
@@ -1925,6 +1942,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             // The ring's own encoding: base64 per chunk, in order, so a client feeds them
             // through the same decoder a live process.output goes through.
             chunks = transcript.Lines,
+            // Where what is older than these chunks ends (chat.history). Absent when they are all there is.
+            before,
             // How many leading chunks came from the archive (0 unless includeArchive).
             archivedChunks = transcript.ArchivedLineCount,
             // The archive's oldest chunks were left out: it is larger than one read returns.
@@ -1940,6 +1959,53 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             // A finished thread the daemon stopped: its next message starts it again.
             rest = RestWireOf(processId),
         }, cancellationToken);
+    }
+
+    /// <summary>
+    /// <c>chat.history {chat, id, before?}</c>: a page of a chat's record, archive included (<see cref="ChatRecord.ReadPageAsync"/>).
+    /// <c>chat</c> is <c>claude</c> (lines are base64 chunks of its stream) or <c>acp</c> (notifications). <c>before</c>: the cursor
+    /// an attach, a transcript or the page after it gave; without one the newest page. <c>totals: true</c> with a cursor: what the chat
+    /// had done in front of it, for the counts in its header, in the place of the lines.
+    /// A <c>/claude</c> chat that runs is read by who may attach to it, as its stream is; an <c>/acp</c> one by who may watch it.
+    /// </summary>
+    private async Task HandleChatHistory(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+    {
+        var id = request.GetStringParam("id");
+        var kind = request.GetStringParam("chat") switch { "claude" => ChatRecord.ClaudeKind, "acp" => ChatRecord.AcpKind, _ => null };
+        if (string.IsNullOrEmpty(id) || kind is null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Missing required 'id' and/or 'chat' parameter", cancellationToken);
+            return;
+        }
+        if (kind == ChatRecord.ClaudeKind && _processIndex.TryGetValue(id, out var running))
+        {
+            if (!IsClaudeChat(running))
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "The process is not a chat", cancellationToken);
+                return;
+            }
+            client.TryDeclareWindow(request);
+            if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync(client, request, running.GuardedBy, cancellationToken, SubjectOf(running)))
+                return;
+        }
+        ChatPage? page = null;
+        var before = request.GetStringParam("before");
+        try
+        {
+            if (before is not null && request.GetParam("totals") is { ValueKind: System.Text.Json.JsonValueKind.True })
+            {
+                var totals = _transcripts is { } kept ? await new ChatRecord(kept, kind, id).ReadTotalsAsync(before, cancellationToken) : null;
+                await client.ReplyAsync(request, new { id, found = totals is not null, totals }, cancellationToken);
+                return;
+            }
+            if (_transcripts is { } store) page = await new ChatRecord(store, kind, id).ReadPageAsync(before, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "chat.history", ex, cancellationToken);
+            return;
+        }
+        await client.ReplyAsync(request, new { id, found = page is not null, lines = page?.Lines ?? [], before = page?.Before }, cancellationToken);
     }
 
     /// <summary>What a consent question about <paramref name="managed"/> shows the user.</summary>
@@ -2184,6 +2250,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                     waitedForDraftMs = draft.Held ? (long?)draft.Waited.TotalMilliseconds : null,
                     draftExpired = draft.Expired ? true : (bool?)null,
                     typed = turn.Said(managed),
+                    unsaved = outcome.Unsaved ? true : (bool?)null,
                 },
                 cancellationToken);
             await turn.HeardAsync(managed);
@@ -2520,6 +2587,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         // from a window; anyone else is refused and is not told the window's id.
         if (OwnershipGuard.IsUserHeld(managed.GuardedBy, client)) takeover = null;
 
+        // A window that fetches older pages itself (chat.history) gets the newest one, and where the rest is.
+        var paged = _transcripts is not null && IsClaudeChat(managed) && request.GetParam("page") is { ValueKind: System.Text.Json.JsonValueKind.True };
+        string? before = null;
+
         // Claim first, reply, THEN replay. ManagedProcess.ResumeAfterAttachAsync replays a pipes
         // process's entire retained transcript (a /claude chat), and the GUI binds its processId
         // on this reply and drops notifications for processes it has not heard of — so a replay
@@ -2530,7 +2601,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         // it over in between is the later owner, and was overwritten by the one it displaced, which then got its exit.
         // Model: tests/Statewalk/models/checked/attach-owner.kdl.
         if (!managed.TryClaim(client, cols, rows, takeover, CellPixelSize.FromRequest(request),
-                onClaimed: () => _processOwners[processId] = client.Id))
+                onClaimed: () => _processOwners[processId] = client.Id,
+                onNewestPage: paged ? cursor => before = cursor : null))
         {
             // Refused because it has just ended: the last screen is there once the exit has been reported.
             if (managed.Model.State == ProcessModelState.Exited)
@@ -2570,6 +2642,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                     // B11: a pipes process's turn state, BEFORE the replay (claim, reply, replay).
                     // Absent for a PTY.
                     turnState = managed.Turns?.Snapshot().ToWire(),
+                    // Where what is older than the replay ends (chat.history). Absent when all of it is replayed.
+                    before,
                     secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
                     secretsWithheld = managed.SecretsWithheld.Count > 0 ? managed.SecretsWithheld : null,
                     // A /claude chat's prompt queue (§6.1), as it stands. Later changes arrive as process.queue.

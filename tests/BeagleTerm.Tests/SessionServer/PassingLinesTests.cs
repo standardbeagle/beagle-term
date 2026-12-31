@@ -30,7 +30,7 @@ public class PassingLinesTests
         {
             Pump = new PtyOutputPump("Process t", hasScreen: false, 80, 24, ringBytes, ringChunks,
                 new OutputNotificationFrame("process.output", "processId", "t"));
-            Pump.Stored = (bytes, through) => Stored.Add((Encoding.UTF8.GetString(bytes), through));
+            Pump.Stored = (bytes, through, _) => Stored.Add((Encoding.UTF8.GetString(bytes), through));
             Window = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(_sent, new UTF8Encoding(false)) { AutoFlush = true });
         }
 
@@ -219,6 +219,24 @@ public class PassingLinesTests
         Assert.Equal(Record("one") + Piece("lo") + Record("Hello!"), before.Transcript + after.Transcript);
         await after.AttachAsync();
         Assert.Equal(Record("one") + Piece("lo") + Record("Hello!"), await after.SeenAsync());
+    }
+
+    /// <summary>What the user said while the program was in the middle of a line goes with the upgrade, behind that line's end.</summary>
+    [Fact]
+    public async Task WhatWaitsForTheEndOfALine_IsHandedOver()
+    {
+        await using var before = new Pipe();
+        before.Read(Record("one") + Record("two")[..5]);
+        var saved = before.Pump.AppendOwnLine(Encoding.UTF8.GetBytes("said\n"));
+        var (ring, at) = before.Pump.RingForHandover();
+        Assert.False(saved.IsCompleted);
+
+        await using var after = new Pipe();
+        after.Pump.RestoreRingFromHandover(
+            System.Text.Json.JsonSerializer.Deserialize<RingHandover>(System.Text.Json.JsonSerializer.Serialize(ring))!, at);
+        after.Read(Record("two")[5..]);
+
+        Assert.Equal(Record("one") + Record("two") + "said\n", before.Transcript + after.Transcript);
     }
 
     [Fact]

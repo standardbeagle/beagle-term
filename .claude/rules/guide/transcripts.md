@@ -44,8 +44,22 @@ deletes. **Nothing deletes a transcript by age or size** — it is core data, an
 limits are for incidental data: there is no retention window (the start-up sweep removes only
 leftover `*.jsonl.tmp` rewrite files), and the abandonment sweep never deletes a transcript.
 
-Writes go through one bounded channel and one writer task. A full queue drops append operations
-and counts them without blocking a PTY read loop. Flush, reset, header, and delete operations
+**A chat has one record, and every window reads it page by page** (`ChatRecord`, for `/claude` and `/acp` alike). The daemon puts
+a stamp (id, time) on each entry as it records it, and the window gets the same one live: in an `/acp` notification as
+`params.entry`, in `/claude`'s stream as a line `beagleterm_stamp` in front of what was read then. A prompt or an answer to
+Claude is a line of the daemon's own that says both itself. So a reload, a second window, a dropped link, a restart and a live
+upgrade show the same messages, order and times. Never give an entry the time it is read at: one from before there were stamps
+is named by its place in the record and shows no time. A window opens with the newest page (`page: true` on the attach or
+`process.transcript`), about 256 KB that begins with a prompt, and asks for the one in front of it with the cursor it was given
+(`chat.history`), archive included; `totals: true` counts what is in front, for the header. The `/acp` replay ring no longer
+limits what can be read back. A prompt's sender is answered when it is on file; one the disk refused was still sent, and the
+answer says `unsaved`; so it does when the disk has not answered in 5 s (`ChatRecord.SaveLimit`), because a hung disk must not hold up
+the chat's Stop. "On file" is what the end of the daemon leaves there. Lines are not fsynced one by one, so the end of the machine may
+take the last seconds. Model: `docs/states/chat-record.md`, and `chat-record-window.md` for the panels.
+
+Writes go through one bounded channel and one writer task. **A chat's agent is not read while the queue is full** (`RoomAsync`), so a
+slow disk holds it back and no line of a chat is dropped; what the disk itself refused is said by a gap entry in front of the next line
+that is written. For everything else a full queue drops append operations and counts them without blocking a PTY read loop. Flush, reset, header, and delete operations
 fail explicitly if the queue cannot accept them, and a control that then fails on disk faults its own
 `DeleteAsync` and the next `FlushAsync` — a green flush means the controls before it landed. Callers
 must preserve retryable state on rejection or failure (`sm.stop`, `process.kill`, `process.transcript
@@ -56,7 +70,7 @@ half is MOVED to `<hash>.archive` beside it (appended, never truncated) — arch
 line in order. The move appends and fsyncs the archive before replacing the live file (flushed temp
 + rename), so a crash between the two can duplicate a run of lines in the archive, never lose one;
 an archive that cannot be written (disk full) leaves the live file untouched and the append goes in
-past the cap. Readers see the live file only, except `process.transcript {includeArchive: true}`
+past the cap. Readers see the live file only, except a chat's pages and `process.transcript {includeArchive: true}`
 (and `LoadAsync(…, includeArchive: true)`), which returns archive + live with `archivedChunks`.
 Only a line over 4 MB (`MaxLineBytes`, a framing bound) is refused; deletes take the archive too.
 File names are hashes of the key, never the key (an index key or a client-supplied id is not a path component). Switch it
