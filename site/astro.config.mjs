@@ -103,6 +103,7 @@ export default defineConfig({
             {
               label: 'Core features',
               items: [
+                'guide/features/desktops-and-command-bar',
                 'guide/features/persistence',
                 'guide/features/remoting',
                 'guide/features/file-transfer',
