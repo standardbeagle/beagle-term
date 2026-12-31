@@ -96,7 +96,7 @@ leave; only what is written down is blanked.
 ## History, collections, environments
 
 History is the host's, in memory, 200 entries at most. Its list shows a URL without the password in its
-userinfo. One entry comes with its request; typed credentials are in it only when the window asks
+userinfo. One entry comes with its request; typed credentials are in it only when asked for
 (`includeCredentials`, what opening from history uses). A terminal gets the same entry with them
 redacted: the caller rule of `secret.credential`.
 
