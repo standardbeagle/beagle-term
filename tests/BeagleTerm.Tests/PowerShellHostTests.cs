@@ -53,6 +53,25 @@ public class PowerShellHostTests : IClassFixture<SharedPowerShellHostFixture>
         Assert.Equal("page.tsx", Assert.Single(_host.GetChildren(brackets)).DisplayName);
     }
 
+    /// <summary>The caller's thread has no runspace of its own, and pwsh reads a row's mode, owner and group with one.</summary>
+    [SkippableFact]
+    public async Task GetChildren_FromAPlainThread_ReadsModeOwnerAndGroup()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Unix members");
+        using var dir = TestTempDir.Create("unix-members");
+        File.WriteAllText(Path.Combine(dir.Directory("shop"), "logo.svg"), "1");
+
+        var row = await Task.Run(() =>
+        {
+            System.Management.Automation.Runspaces.Runspace.DefaultRunspace = null;
+            return Assert.Single(_host.GetChildren(dir.Directory("shop")));
+        });
+
+        Assert.StartsWith("-rw", row.Properties["UnixMode"]?.ToString());
+        Assert.Equal(Environment.UserName, row.Properties["User"]?.ToString());
+        Assert.DoesNotContain("<error reading value>", row.Properties.Values);
+    }
+
     [Fact]
     public async Task ExecuteAsync_ErrorCommand_ReturnsError()
     {

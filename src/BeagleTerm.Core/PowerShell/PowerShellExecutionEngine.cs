@@ -511,6 +511,9 @@ internal sealed class PowerShellExecutionEngine : IDisposable
     {
         var results = new List<ObjectData>();
 
+        // UnixMode, User and Group are script properties, read below, after the pipeline: they need a runspace on this thread.
+        var previous = Runspace.DefaultRunspace;
+        Runspace.DefaultRunspace = _runspace;
         try
         {
             using var ps = System.Management.Automation.PowerShell.Create();
@@ -534,6 +537,10 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         catch (Exception ex)
         {
             Console.Error.WriteLine($"Failed to get children for {directoryPath}: {ex.Message}");
+        }
+        finally
+        {
+            Runspace.DefaultRunspace = previous;
         }
 
         return results;
