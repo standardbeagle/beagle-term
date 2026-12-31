@@ -20,7 +20,7 @@ public sealed class ClaudeLoginsTests : IDisposable
     private readonly TestTempDir _home = TestTempDir.Create("claude-logins");
     private readonly FakeClaude _claude = new();
     private readonly FakeTimeProvider _time = new();
-    private readonly List<string> _typed = [];
+    private readonly List<string> _typed = [], _signedIn = [];
     private readonly ClaudeAccountsRpcHandler _handler;
     private bool _limit = true;
 
@@ -29,6 +29,7 @@ public sealed class ClaudeLoginsTests : IDisposable
         _handler = new ClaudeAccountsRpcHandler(_claude, _time)
         {
             Home = _home, Processes = _ => [], ConfigDirOf = _ => Main,
+            ChatFolder = id => id == "chat" ? Team : null, SignedIn = _signedIn.Add,
             Terminals = () => [new ClaudeTerminal("t1", "api", 10, () => _limit)],
             Type = (id, text, _) => { _typed.Add($"{id}:{text}"); return Task.FromResult<string?>(null); },
         };
@@ -51,7 +52,7 @@ public sealed class ClaudeLoginsTests : IDisposable
         public Task<ClaudeWho> WhoAsync(ClaudeFolder folder, CancellationToken ct) =>
             Task.FromResult(new ClaudeWho(SignedIn.GetValueOrDefault(folder.Dir), true));
         public Task<string?> UsageAsync(CancellationToken ct) => Task.FromResult<string?>(null);
-        public IClaudeLoginProcess StartLogin(ClaudeFolder folder, string email)
+        public IClaudeLoginProcess StartLogin(ClaudeFolder folder, string? email)
         {
             var login = new Login(Link);
             lock (Started) Started.Add(login);
@@ -161,6 +162,34 @@ public sealed class ClaudeLoginsTests : IDisposable
         Assert.Equal("bad-request", Reason(await AskAsync(ClaudeAccountMethods.Login, new { window = true, dir = Main, email = "--console" })));
         Assert.Empty(_claude.Started);
         Assert.Equal(4000, (await AskAsync(ClaudeAccountMethods.Login, new { window = true, dir = Main, email = B })).GetProperty("result").GetProperty("port").GetInt32());
+    }
+
+    /// <summary>The Sign in button of a signed-out chat: no email, and the folder is the host's to know.</summary>
+    [Fact]
+    public async Task AChat_IsSignedInWhereItRuns_AsWhoeverTheUserIs()
+    {
+        Assert.Equal("window-only", Reason(await AskAsync(ClaudeAccountMethods.Login, new { processId = "chat" })));
+        Assert.Equal("unknown-chat", Reason(await AskAsync(ClaudeAccountMethods.Login, new { window = true, processId = "other", dir = Main, email = B })));
+        Assert.Empty(_claude.Started);
+
+        var login = (await AskAsync(ClaudeAccountMethods.Login, new { window = true, processId = "chat" })).GetProperty("result").Deserialize<ClaudeLoginResponse>()!;
+        Assert.Equal(login.LoginId, _handler.Logins.ActiveIn(Team));
+        _claude.SignedIn[Team] = C;
+        _claude.Started[^1].Exit.SetResult(0);
+        Assert.Equal(new ClaudeLoginResult(ClaudeLoginOutcomes.Verified, C), await EndAsync(login));
+        Assert.Equal([Team], _signedIn);
+    }
+
+    [Fact]
+    public async Task GivenUp_NobodyIsToldOfASignIn()
+    {
+        var login = await _handler.Logins.StartAsync(Folder, null, CancellationToken.None).WaitAsync(Bound);
+        Assert.Equal(A, login.Email); // who the folder still names: its browser profile is known by it
+        Assert.True((await _handler.Logins.StartAsync(Folder, null, CancellationToken.None).WaitAsync(Bound)).Joined);
+        Assert.Equal("busy", (await Assert.ThrowsAsync<ClaudeLoginRefused>(() => _handler.Logins.StartAsync(Folder, B, CancellationToken.None).WaitAsync(Bound))).Reason);
+        _handler.Logins.Cancel(login.LoginId);
+        Assert.Equal(ClaudeLoginOutcomes.Abandoned, (await EndAsync(login)).Outcome);
+        Assert.Empty(_signedIn);
     }
 
     [Fact]

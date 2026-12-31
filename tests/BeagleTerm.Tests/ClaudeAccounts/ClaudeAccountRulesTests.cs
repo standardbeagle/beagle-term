@@ -32,6 +32,14 @@ public sealed class ClaudeAccountRulesTests
         Assert.Equal(after, result.Email);
     }
 
+    [Theory]
+    [InlineData(null, C, true, false, ClaudeLoginOutcomes.Verified)]
+    [InlineData(A, A, true, false, ClaudeLoginOutcomes.Verified)] // it named the account, whose sign-in had expired
+    [InlineData(A, A, false, true, ClaudeLoginOutcomes.Abandoned)]
+    [InlineData(null, null, true, false, ClaudeLoginOutcomes.Failed)]
+    public void AskedForAnybody_AnyFinishedSignInWillDo(string? before, string? after, bool finished, bool cancelled, string outcome) =>
+        Assert.Equal(outcome, ClaudeAccountRules.Decide(null, Who(before), Who(after), finished, cancelled, false).Outcome);
+
     [Fact]
     public void AFolderThatCannotBeRead_IsNeverReportedAsSwitched() =>
         Assert.Equal(ClaudeLoginOutcomes.Failed, ClaudeAccountRules.Decide(B, Who(A), ClaudeWho.Unread, true, false, false).Outcome);

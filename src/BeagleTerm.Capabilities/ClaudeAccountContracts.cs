@@ -15,7 +15,8 @@ public static class ClaudeAccountMethods
     /// <summary>What every account has used, from <c>ai-usage pace --json</c> on this host, when it is installed.</summary>
     public const string Usage = "claudeacct.usage";
 
-    /// <summary>Starts <c>claude auth login</c> for one folder; answers with the link to open. The local window only.</summary>
+    /// <summary>Starts <c>claude auth login</c> for one folder, or (<c>processId</c>) for the one a <c>/claude</c> chat runs on, as whoever
+    /// the user is; answers with the link to open. The local window only.</summary>
     public const string Login = "claudeacct.login";
 
     /// <summary>Waits for a sign-in to end; answers with who the folder is signed in as.</summary>
@@ -80,12 +81,14 @@ public sealed record ClaudeUsageResponse(
 /// <summary>
 /// A sign-in under way. <paramref name="Joined"/>: another window had already started it for the same account, so its page is open
 /// already and this caller only waits. <paramref name="Port"/> is the host port the page returns to.
+/// <paramref name="Email"/>: the account asked for, or that the folder still names; null when nobody knows.
 /// </summary>
 public sealed record ClaudeLoginResponse(
     [property: JsonPropertyName("loginId")] string LoginId,
     [property: JsonPropertyName("url")] string Url,
     [property: JsonPropertyName("port")] int Port,
-    [property: JsonPropertyName("joined")] bool Joined = false);
+    [property: JsonPropertyName("joined")] bool Joined = false,
+    [property: JsonPropertyName("email")] string? Email = null);
 
 /// <summary>How a sign-in ended (<see cref="ClaudeLoginOutcomes"/>); <paramref name="Email"/> is who the folder is signed in as now.</summary>
 public sealed record ClaudeLoginResult(
@@ -122,6 +125,7 @@ public static class ClaudeAccountReasons
         ["window-only"] = "Only the BeagleTerm window can do that",
         ["bad-request"] = "The request is not valid",
         ["unknown-folder"] = "That is not a Claude folder of this host",
+        ["unknown-chat"] = "That Claude chat is not running on this host",
         ["busy"] = "Another account is being signed in to that folder",
         ["no-claude"] = "Claude Code is not installed on this host",
         ["no-bctl"] = "This host's BeagleTerm is missing its bctl tool",

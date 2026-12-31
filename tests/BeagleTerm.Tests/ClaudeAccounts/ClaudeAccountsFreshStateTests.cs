@@ -70,6 +70,6 @@ public sealed class ClaudeAccountsFreshStateTests : IDisposable
         public bool Installed => true;
         public Task<ClaudeWho> WhoAsync(ClaudeFolder folder, CancellationToken ct) => Task.FromResult(new ClaudeWho("a@example.com", true));
         public Task<string?> UsageAsync(CancellationToken ct) => Task.FromResult<string?>(null);
-        public IClaudeLoginProcess StartLogin(ClaudeFolder folder, string email) => throw new NotSupportedException();
+        public IClaudeLoginProcess StartLogin(ClaudeFolder folder, string? email) => throw new NotSupportedException();
     }
 }

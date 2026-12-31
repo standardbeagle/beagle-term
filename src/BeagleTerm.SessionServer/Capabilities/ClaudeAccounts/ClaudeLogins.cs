@@ -14,11 +14,11 @@ internal sealed class ClaudeLogins : IDisposable
     internal static readonly TimeSpan Patience = TimeSpan.FromMinutes(10);
     private const int MaxKept = 64;
 
-    private sealed class Login(string id, ClaudeFolder folder, string email)
+    private sealed class Login(string id, ClaudeFolder folder, string? email)
     {
         public string Id { get; } = id;
         public ClaudeFolder Folder { get; } = folder;
-        public string Email { get; } = email;
+        public string? Email { get; } = email;
         public CancellationTokenSource Cancel { get; } = new();
         public TaskCompletionSource<ClaudeLoginResponse> Link { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<ClaudeLoginResult> Done { get; set; } = null!;
@@ -31,8 +31,8 @@ internal sealed class ClaudeLogins : IDisposable
 
     public ClaudeLogins(IClaudeCli cli, TimeProvider? time = null) => (_cli, _time) = (cli, time ?? TimeProvider.System);
 
-    /// <summary>A folder's sign-in may have changed.</summary>
-    public Action<ClaudeFolder>? Ended { get; set; }
+    /// <summary>A folder's sign-in may have changed; how the login ended says whether it did.</summary>
+    public Action<ClaudeFolder, ClaudeLoginResult>? Ended { get; set; }
 
     /// <summary>The login under way in a folder, or null.</summary>
     public string? ActiveIn(string dir)
@@ -41,7 +41,8 @@ internal sealed class ClaudeLogins : IDisposable
     }
 
     /// <summary>Starts a login, or joins the one under way for the same account. Throws <see cref="ClaudeLoginRefused"/>.</summary>
-    public async Task<ClaudeLoginResponse> StartAsync(ClaudeFolder folder, string email, CancellationToken ct)
+    /// <param name="email">Null: the folder only needs a sign-in, whoever's, so any that is under way will do.</param>
+    public async Task<ClaudeLoginResponse> StartAsync(ClaudeFolder folder, string? email, CancellationToken ct)
     {
         Login login;
         var joined = false;
@@ -49,7 +50,7 @@ internal sealed class ClaudeLogins : IDisposable
         {
             if (_logins.FirstOrDefault(l => ClaudeHost.Paths.Equals(l.Folder.Dir, folder.Dir) && !l.Done.IsCompleted) is { } active)
             {
-                if (!ClaudeAccountRules.SameAccount(active.Email, email)) throw new ClaudeLoginRefused("busy");
+                if (email is not null && !ClaudeAccountRules.SameAccount(active.Email, email)) throw new ClaudeLoginRefused("busy");
                 (login, joined) = (active, true);
             }
             else
@@ -97,7 +98,7 @@ internal sealed class ClaudeLogins : IDisposable
                 var link = await process.LinkAsync(stop.Token).ConfigureAwait(false);
                 if (ClaudeSignInLink.CallbackPort(link) is { } port)
                 {
-                    login.Link.TrySetResult(new ClaudeLoginResponse(login.Id, link!, port));
+                    login.Link.TrySetResult(new ClaudeLoginResponse(login.Id, link!, port, Email: login.Email ?? before.Email));
                     finished = await process.ExitAsync(stop.Token).ConfigureAwait(false) == 0;
                 }
                 else refused = "no-link";
@@ -120,7 +121,7 @@ internal sealed class ClaudeLogins : IDisposable
         _ = login.Link.Task.Exception; // observed: a joined caller may have gone
         var result = ClaudeAccountRules.Decide(login.Email, before, after, finished, login.Cancel.IsCancellationRequested, timedOut);
         ServerLog.Log($"claude login {login.Id[..8]}: {result.Outcome}");
-        Ended?.Invoke(login.Folder);
+        Ended?.Invoke(login.Folder, result);
         return result;
     }
 
