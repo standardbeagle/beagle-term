@@ -42,25 +42,11 @@ internal static partial class UiActionText
 
     internal static bool IsValidId(string? id) => id is not null && IdPattern().IsMatch(id) && !DeviceName().IsMatch(id) && !id.EndsWith('.');
 
-    /// <summary>One line with control characters removed and whitespace collapsed; null when nothing is left.</summary>
-    /// <summary>
-    /// A command as the user is asked about it: every word, uncut, each JSON-quoted (control, bidi and other non-ASCII
-    /// characters escaped, so nothing renders as something it is not), in a code fence its words cannot close.
-    /// </summary>
-    internal static string CommandBlock(IReadOnlyList<string> argv)
-    {
-        var line = string.Join(' ', argv.Select(a => System.Text.Json.JsonSerializer.Serialize(a)));
-        var longest = 0;
-        for (int i = 0, run = 0; i < line.Length; i++)
-            longest = Math.Max(longest, run = line[i] == '`' ? run + 1 : 0);
-        var fence = new string('`', Math.Max(3, longest + 1));
-        return $"{fence}\n{line}\n{fence}";
-    }
-
     /// <summary>Whether a program is named relative to the folder it runs in (<c>./lint.sh</c>, <c>scripts/x</c>), not looked up on PATH.</summary>
     internal static bool IsFolderRelative(string program) =>
         !Path.IsPathRooted(program) && (program.Contains('/') || program.Contains('\\'));
 
+    /// <summary>One line with control characters removed and whitespace collapsed; null when nothing is left.</summary>
     internal static string? OneLine(string? raw, int max)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;

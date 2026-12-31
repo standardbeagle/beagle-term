@@ -750,7 +750,7 @@ public sealed class ServiceSupervisorTests : IDisposable
             Assert.Equal("literal-secret", Reason(await CallAsync(handler, c, "service.start", new { name = "hidden", callerToken = token })));
             Assert.Equal(4, asked.Count);
             // Only what JSON escaped is shown plain: a text that looks like an escape stays what it is.
-            Assert.Contains("\"\\\\u0027 \\u202E\"", SupervisedRpcHandler.CommandBlock(["\\u0027 \u202E"]));
+            Assert.Contains("\"\\\\u0027 \\u202E\"", UserConsent.CommandBlock(["\\u0027 \u202E"]));
             Assert.Equal("outside", Reason(await CallAsync(handler, c, "service.stop", new { name = "lane", callerToken = token })));
             Assert.Empty(_host.Spawns);
         }

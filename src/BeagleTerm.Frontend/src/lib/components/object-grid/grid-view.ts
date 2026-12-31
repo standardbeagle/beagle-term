@@ -32,6 +32,13 @@ export function formatCellValue(value: unknown): string {
   return String(value);
 }
 
+/** A property in a row's details: whole, because a cell may have cut it. */
+export function detailValue(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(v => (v !== null && typeof v === 'object' ? '{...}' : String(v ?? ''))).join(', ');
+  return formatCellValue(value);
+}
+
 /** An ISO instant that names its zone. Without one ("2026-12-18T14:14:00") nobody knows which moment it is. */
 const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 
@@ -51,6 +58,29 @@ function ownText(obj: ObjectData, col: string): string | null {
   if (col === 'Length' && obj.kind === 'fileInfo') return count(prop);
   if (col === 'CPU' && obj.kind === 'process') return count(prop, 2);
   return null;
+}
+
+/** Headings a table of rows of different shapes has at most: the host's own bound for one row. */
+const MAX_MIXED_COLUMNS = 16;
+
+/**
+ * A table's headings: the first row's, and for objects a script made, whose shape can change from row to row, those
+ * the later rows add. By the first row alone, a row that shares none of its names was blank.
+ */
+export function tableColumns(objects: readonly ObjectData[]): ColumnDef[] {
+  const first = objects[0]?.columns ?? [];
+  if (first.length === 0 || objects[0].kind !== 'generic') return first;
+  const names = new Set(first.map(c => c.name));
+  const added: ColumnDef[] = [];
+  for (const obj of objects) {
+    for (const col of obj.columns ?? []) {
+      if (names.has(col.name)) continue;
+      if (names.size >= MAX_MIXED_COLUMNS) return [...first, ...added];
+      names.add(col.name);
+      added.push(col);
+    }
+  }
+  return added.length ? [...first, ...added] : first;
 }
 
 /**
