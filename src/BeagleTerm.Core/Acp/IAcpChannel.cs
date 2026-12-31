@@ -34,6 +34,8 @@ public readonly record struct AcpChannelEvent(string Type, object Payload, strin
 /// restart can resume by (<c>session/load</c>).</param>
 /// <param name="TurnState">The daemon's turn state (B11) in its wire shape, forwarded as it came;
 /// null when the host reported none (a recovered conversation, an older daemon).</param>
+/// <param name="TranscriptKept">True when the agent is gone and the host kept the conversation: restore opens it again
+/// to read. False makes restore forget the chat.</param>
 public readonly record struct AcpSessionSummary(
     string SessionId,
     string? Command,
@@ -42,7 +44,8 @@ public readonly record struct AcpSessionSummary(
     bool Exited,
     bool Recovered = false,
     string? AgentSessionId = null,
-    object? TurnState = null);
+    object? TurnState = null,
+    bool TranscriptKept = false);
 
 /// <summary>
 /// The answer to <see cref="IAcpChannel.ListSessionsAsync"/>: the sessions, and WHICH host
