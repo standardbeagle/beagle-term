@@ -95,6 +95,17 @@
     return scopes.length === 0 ? 'nowhere yet' : showControls(scopes.map(describeScope).join(', '));
   }
 
+  /** The whole command: what is hidden gets a mark, and empty lines, which could push the rest out of sight, are counted. */
+  function commandOf(command: string): string {
+    return showControls(command).replace(/\n(?:[ \t]*\n){3,}/g, (gap) => `\n⟨${gap.split('\n').length - 2} empty lines⟩\n`);
+  }
+
+  const HANDED_OUT = {
+    auto: 'put into every new terminal',
+    'auto-agents': 'put into every new terminal, agents too',
+    'on-request': 'handed out only when asked for'
+  } as const;
+
   function countOf(q: SecretConsentQuestion): string {
     return q.names.length === 1 ? q.names[0] : `${q.names.length} secrets`;
   }
@@ -130,7 +141,7 @@
         {#each q.terminal.stores as s (s.name)}
           <li>
             <code>{s.name}</code>{#if s.aliases.length > 0}, also set as <code>{s.aliases.join(', ')}</code>{/if}:
-            {placesOf(s.scopes)}{#if s.delivery === 'auto-agents'}; agents get it in their terminals too{/if}
+            {placesOf(s.scopes)}; {HANDED_OUT[s.delivery]}{#if s.description}; described as “{showControls(s.description)}”{/if}
           </li>
         {/each}
       </ul>
@@ -205,10 +216,11 @@
     <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="secret-consent-title"
       aria-describedby="secret-consent-body" use:focusTrap data-kind="hook">
       <h2 id="secret-consent-title">Run this command after every backup?</h2>
-      <pre class="command" data-testid="secret-hook-command">{showControls(q.terminal.command)}</pre>
+      <pre class="command" data-testid="secret-hook-command">{commandOf(q.terminal.command)}</pre>
       <p id="secret-consent-body" class="body">
         {askerOf(q)} on this computer asked for this. The command runs as you, after each backup of your secrets{#if q.terminal.timeoutSeconds},
         for {q.terminal.timeoutSeconds} seconds at most{/if}, and takes the place of the one that is set now.
+        {#if q.terminal.command.includes('\n')}It has {q.terminal.command.split('\n').length} lines.{/if}
         {#if q.names.length > 0}
           It can read <code data-testid="secret-hook-secrets">{q.names.join(', ')}</code>.
         {:else}

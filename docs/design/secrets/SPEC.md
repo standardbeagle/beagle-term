@@ -104,8 +104,9 @@ shown a live one, is a terminal's.
 - `secret.store`, `secret.setDelivery`, `secret.backup.hook.set`: done at once for the window, and for a
   program that shows no token. For a terminal they are a question to the user in a local window, over the
   exchange a host without a vault uses (`secret.storeRequested`, `secret.deliveryRequested`,
-  `secret.hookRequested`; model `secret-terminal-request`). The dialog names the terminal and shows where
-  each secret may go, or the whole command. With no window the caller hears `no-window`. What the vault
+  `secret.hookRequested`; model `secret-terminal-request`). The dialog names the terminal and shows each
+  secret as it would be stored (places, aliases, delivery, description; what the request leaves out stays
+  as it is in a secret it replaces), or the whole command. With no window the caller hears `no-window`. What the vault
   would refuse is refused before anybody is asked, and one window's answer ends the request, because all
   windows of this computer have the same vault.
 - `secret.backup.hook.clear`, `.test` and `.log`: any caller.

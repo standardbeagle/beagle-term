@@ -22,8 +22,7 @@ internal enum SecretConsentAnswer
 }
 
 /// <summary>A secret a terminal wants stored, as it would be in the vault. Never its value.</summary>
-/// <param name="Delivery">Null: the usual one, or for a replaced secret the one it has.</param>
-internal sealed record SecretToStore(string Name, IReadOnlyList<string> Aliases, IReadOnlyList<string> Scopes, string? Delivery);
+internal sealed record SecretToStore(string Name, IReadOnlyList<string> Aliases, IReadOnlyList<string> Scopes, string Delivery, string? Description);
 
 /// <summary>
 /// What a terminal on this computer wants to change in the vault. <paramref name="Kind"/> is "store" (with
@@ -186,7 +185,7 @@ internal sealed class SecretConsentService : ISecretConsentAsker
         terminal = pending.Terminal is { } t ? new
         {
             processId = t.ProcessId,
-            stores = (t.Stores ?? []).Select(s => new { name = s.Name, aliases = s.Aliases, scopes = s.Scopes, delivery = s.Delivery }),
+            stores = (t.Stores ?? []).Select(s => new { name = s.Name, aliases = s.Aliases, scopes = s.Scopes, delivery = s.Delivery, description = s.Description }),
             command = t.Command,
             timeoutSeconds = t.TimeoutSeconds,
         } : null,

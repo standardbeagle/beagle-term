@@ -258,8 +258,8 @@ describe('a terminal on this computer asking for a change to the vault', () => {
     expect(text).not.toContain('on that host');
     const places = [...host!.querySelectorAll('[data-testid="secret-store-places"] li')].map((li) => li.textContent!.replace(/\s+/g, ' ').trim());
     expect(places).toEqual([
-      'B2_KEY, also set as B2: This computer, Every remote host; agents get it in their terminals too',
-      'PLAIN: This computer'
+      'B2_KEY, also set as B2: This computer, Every remote host; put into every new terminal, agents too',
+      'PLAIN: This computer; put into every new terminal'
     ]);
     expect(document.activeElement?.getAttribute('data-testid')).toBe('secret-store-deny');
     expect(await press('secret-store-accept')).toEqual({ correlationId: 't1', answer: 'store' });
@@ -289,6 +289,25 @@ describe('a terminal on this computer asking for a change to the vault', () => {
     askHere('hook', { command: 'upload.sh \u202e# x\u001b[8m' });
     await tick();
     expect(host!.querySelector('[data-testid="secret-hook-command"]')?.textContent).toBe('upload.sh ⟨U+202E⟩# x␛[8m');
+  });
+
+  it('empty lines hide nothing of the command either', async () => {
+    askHere('hook', { command: `upload.sh${'\n'.repeat(200)}second.sh` });
+    await tick();
+    expect(host!.querySelector('[data-testid="secret-hook-command"]')?.textContent).toBe('upload.sh\n⟨199 empty lines⟩\nsecond.sh');
+    expect(host!.textContent).toContain('It has 201 lines.');
+  });
+
+  it('a store says how each secret is handed out and described', async () => {
+    askHere('store', { stores: [
+      { name: 'B2_KEY', aliases: [], scopes: ['local'], delivery: 'on-request', description: 'for \u202ebackups' },
+      { name: 'PLAIN', aliases: [], scopes: ['local'], delivery: 'auto' }
+    ] }, { names: ['B2_KEY', 'PLAIN'] });
+    await tick();
+    const rows = [...host!.querySelectorAll('[data-testid="secret-store-places"] li')].map((li) => li.textContent!.replace(/\s+/g, ' '));
+    expect(rows[0]).toContain('handed out only when asked for; described as “for ⟨U+202E⟩backups”');
+    expect(rows[1]).toContain('put into every new terminal');
+    expect(rows[1]).not.toContain('described');
   });
 
   it('a backup command without secrets is a question too', async () => {

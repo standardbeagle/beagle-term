@@ -524,7 +524,7 @@ public sealed class SecretConsentTests
         var sent = new ConcurrentQueue<(string Type, JsonElement Payload)>();
         var service = new SecretConsentService((t, p) => sent.Enqueue((t, JsonSerializer.SerializeToElement(p))));
 
-        var ask = service.AskTerminalAsync(new SecretTerminalQuestion(kind, "t-1", ["A_KEY"], [], [new SecretToStore("A_KEY", [], ["local", "hosts:*"], null)],
+        var ask = service.AskTerminalAsync(new SecretTerminalQuestion(kind, "t-1", ["A_KEY"], [], [new SecretToStore("A_KEY", [], ["local", "hosts:*"], "auto", "for backups")],
             "auto", "upload.sh", 90), CancellationToken.None);
         var request = Assert.Single(sent, m => m.Type == "secret:consentRequested").Payload;
         Assert.Equal(kind, request.GetProperty("kind").GetString());
@@ -532,6 +532,8 @@ public sealed class SecretConsentTests
         Assert.Equal(("t-1", "upload.sh", 90),
             (terminal.GetProperty("processId").GetString(), terminal.GetProperty("command").GetString(), terminal.GetProperty("timeoutSeconds").GetInt32()));
         Assert.Equal("hosts:*", terminal.GetProperty("stores")[0].GetProperty("scopes")[1].GetString());
+        Assert.Equal(("auto", "for backups"), (terminal.GetProperty("stores")[0].GetProperty("delivery").GetString(),
+            terminal.GetProperty("stores")[0].GetProperty("description").GetString()));
         service.HandleAnswer(JsonSerializer.SerializeToElement(new { correlationId = request.GetProperty("correlationId").GetString(), answer = said }));
         Assert.Equal((SecretConsentAnswer)means, await ask.WaitAsync(Bound));
     }

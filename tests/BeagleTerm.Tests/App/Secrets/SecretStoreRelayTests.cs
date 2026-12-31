@@ -391,16 +391,17 @@ public sealed class SecretStoreRelayTests
         new(_ => Task.FromResult<ISessionBridge>(vault), asker, () => Task.CompletedTask);
 
     [Fact]
-    public async Task ATerminalsStore_ShowsWhereEachSecretMayGo_AndStoresExactlyThat()
+    public async Task ATerminalsStore_ShowsEachSecretAsItWouldBe_AndStoresExactlyThat()
     {
-        var vault = new Recorder { Lists = _ => new { secrets = new[] { new { name = "HELD", scopes = new[] { "local", "host:" + Key } } } } };
+        var vault = new Recorder { Lists = _ => new { secrets = new[] { new { name = "HELD", aliases = new[] { "H" }, delivery = "on-request",
+            description = "for backups", scopes = new[] { "local", "host:" + Key } } } } };
         vault.Replies["secret.takeStore"] = new
         {
             replace = true,
             secrets = new object[]
             {
                 // What the vault hands out for the request is stored where the dialog said, not where this says.
-                new { name = "WIDE", value = "v-canary", scopes = new[] { "local", "hosts:*", "host:elsewhere" } },
+                new { name = "WIDE", value = "v-canary", aliases = new[] { "OTHER" }, delivery = "auto-agents", description = "other", scopes = new[] { "local", "hosts:*", "host:elsewhere" } },
                 new { name = "PLAIN", value = "v2" }, new { name = "HELD", value = "v3" },
             },
         };
@@ -416,13 +417,28 @@ public sealed class SecretStoreRelayTests
 
         var question = asker.Terminal!;
         Assert.Equal(("store", "t-1", "HELD"), (question.Kind, question.ProcessId, string.Join(",", question.Replacing!)));
-        Assert.Equal(["WIDE local hosts:* W", "PLAIN local ", $"HELD local host:{Key} "],
-            question.Stores!.Select(s => $"{s.Name} {string.Join(' ', s.Scopes)} {string.Join(' ', s.Aliases)}"));
+        string[] expected = ["WIDE|local,hosts:*|W|auto|", "PLAIN|local||auto|", $"HELD|local,host:{Key}|H|on-request|for backups"];
+        Assert.Equal(expected, question.Stores!.Select(s =>
+            $"{s.Name}|{string.Join(',', s.Scopes)}|{string.Join(',', s.Aliases)}|{s.Delivery}|{s.Description}"));
         var stored = Assert.Single(vault.Sent, s => s.Method == "secret.store").Params.GetProperty("secrets").EnumerateArray();
-        Assert.Equal(["local,hosts:*", "local", "local,host:" + Key],
-            stored.Select(s => string.Join(',', s.GetProperty("scopes").EnumerateArray().Select(e => e.GetString()))));
+        static string List(JsonElement s, string field) => string.Join(',', s.GetProperty(field).EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal(expected, stored.Select(s => $"{s.GetProperty("name").GetString()}|{List(s, "scopes")}|{List(s, "aliases")}|"
+            + $"{s.GetProperty("delivery").GetString()}|{s.GetProperty("description").GetString()}"));
         Assert.Equal(3, Assert.Single(vault.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("stored").GetArrayLength());
         Assert.All(vault.Sent.Where(s => s.Method == "secret.list"), s => Assert.Equal(JsonValueKind.Null, s.Params.GetProperty("forHost").ValueKind));
+    }
+
+    [Fact]
+    public async Task ATerminalsStore_IsNoQuestion_WhenTheVaultDoesNotSayWhatItHolds()
+    {
+        var vault = new Recorder { Lists = _ => new { } };
+        var asker = new Asker(SecretConsentAnswer.Store);
+        var relay = Relay(vault, asker);
+        relay.OnNotification(vault, "local", "secret.storeRequested",
+            Terminals(new { storeId = "s1", secrets = new[] { new { name = "A_KEY" } } }), ownVault: true);
+        await relay.Last.WaitAsync(Bound);
+        Assert.Null(asker.Terminal);
+        Assert.Equal("failed", Assert.Single(vault.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
     }
 
     [Fact]

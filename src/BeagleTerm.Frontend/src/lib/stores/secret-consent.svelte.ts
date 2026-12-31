@@ -38,7 +38,7 @@ export interface SecretTerminalAsk {
   /** The terminal, when it is still there. */
   processId: string | null;
   /** For a store: each secret as it would be in the vault. */
-  stores: { name: string; aliases: string[]; scopes: string[]; delivery: SecretDelivery | null }[];
+  stores: { name: string; aliases: string[]; scopes: string[]; delivery: SecretDelivery; description: string }[];
   /** For a hook: the command, and how long it may run. */
   command: string;
   timeoutSeconds: number | null;
@@ -73,7 +73,8 @@ function normalizeTerminal(value: unknown): SecretTerminalAsk | null {
     stores: (Array.isArray(t.stores) ? t.stores : []).flatMap((s: Record<string, unknown> | null) =>
       typeof s?.name === 'string'
         ? [{ name: s.name, aliases: strings(s.aliases), scopes: strings(s.scopes),
-            delivery: s.delivery === 'auto' || s.delivery === 'auto-agents' || s.delivery === 'on-request' ? s.delivery : null }]
+            delivery: s.delivery === 'auto-agents' || s.delivery === 'on-request' ? s.delivery : 'auto',
+            description: typeof s.description === 'string' ? s.description : '' }]
         : []),
     command: typeof t.command === 'string' ? t.command : '',
     timeoutSeconds: typeof t.timeoutSeconds === 'number' ? t.timeoutSeconds : null

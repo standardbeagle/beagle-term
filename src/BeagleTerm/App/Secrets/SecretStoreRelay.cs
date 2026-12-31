@@ -224,6 +224,12 @@ internal sealed class SecretStoreRelay
         var vault = await _vault(cts.Token);
         var inVault = await HeldAsync(vault, null, cts.Token);
         var existing = Existing(inVault, names);
+        if (forHost is null && inVault is null)
+        {
+            // Nothing to show the user, and no vault to store in.
+            await AnswerAsync(bridge, new { storeId, reason = "failed" });
+            return;
+        }
         // A host is told only about secrets it may use; the user is shown all that would be replaced.
         var known = forHost is null ? existing : Existing(await HeldAsync(vault, forHost, cts.Token), names);
         if (known.Count > 0 && !replace)
@@ -232,7 +238,7 @@ internal sealed class SecretStoreRelay
             return;
         }
 
-        // For a terminal on this computer: where each secret would go, which is what the dialog shows and what is stored.
+        // For a terminal on this computer: each secret as it would be, which is what the dialog shows and what is stored.
         var shown = forHost is null ? ToStore(secrets, inVault) : null;
         var answer = shown is not null
             ? await _asker.AskTerminalAsync(new SecretTerminalQuestion("store", asked.ProcessId, names, existing, shown), cts.Token)
@@ -285,8 +291,11 @@ internal sealed class SecretStoreRelay
         }
         if (shown is null && items.Any(i => i.asked > i.scopes.Length))
             DiagnosticLog.Log($"[SecretStoreRelay] {connectionKey} asked for wider scopes than this computer and itself; narrowed");
-        var toStore = items.Select(i => new { i.name, i.value, i.aliases, i.envName, i.description, i.delivery,
-            scopes = shown?.First(s => s.Name == i.name).Scopes ?? (i.scopes.Length == 0 ? origin : i.scopes) }).ToList();
+        var toStore = items.Select(i => shown?.First(s => s.Name == i.name) is { } s
+            ? new { i.name, i.value, aliases = (IReadOnlyList<string>?)s.Aliases, envName = (string?)null, description = s.Description,
+                delivery = (string?)s.Delivery, scopes = s.Scopes }
+            : new { i.name, i.value, aliases = (IReadOnlyList<string>?)i.aliases, i.envName, i.description, i.delivery,
+                scopes = (IReadOnlyList<string>)(i.scopes.Length == 0 ? origin : i.scopes) }).ToList();
 
         // The user agreed to replace exactly the ones the dialog named, and no other: the vault refuses the store otherwise.
         // An older one doesn't know mayReplace, so the list is read once more here; without a list nothing is stored.
@@ -315,20 +324,20 @@ internal sealed class SecretStoreRelay
         have is null ? [] : names.Where(have.ContainsKey).ToList();
 
     /// <summary>
-    /// The secrets a terminal wants stored, as they would be in the vault: one that names no scopes keeps those of the secret it
-    /// replaces, and a new one is for this computer.
+    /// The secrets a terminal wants stored, as they would be in the vault: what the request leaves out stays as it is in a secret
+    /// it replaces, and a new one is for this computer and every new terminal on it.
     /// </summary>
     private static List<SecretToStore> ToStore(JsonElement secrets, Dictionary<string, Held>? inVault) =>
         secrets.EnumerateArray().Where(s => Str(s, "name") is not null).Select(s =>
         {
             var name = Str(s, "name")!;
-            var scopes = s.TryGetProperty("scopes", out var sc) && sc.ValueKind == JsonValueKind.Array ? Names(s, "scopes")
-                : inVault is not null && inVault.TryGetValue(name, out var held) ? held.Scopes : ["local"];
-            return new SecretToStore(name, Names(s, "aliases"), scopes, Str(s, "delivery"));
+            var held = inVault?.GetValueOrDefault(name);
+            return new SecretToStore(name, NamesOrNull(s, "aliases") ?? held?.Aliases ?? [], NamesOrNull(s, "scopes") ?? held?.Scopes ?? ["local"],
+                Str(s, "delivery") ?? held?.Delivery ?? "auto", Str(s, "description") ?? held?.Description);
         }).ToList();
 
     /// <summary>What the vault says of a secret it has.</summary>
-    private sealed record Held(string? Delivery, IReadOnlyList<string> Scopes);
+    private sealed record Held(string? Delivery, IReadOnlyList<string> Scopes, IReadOnlyList<string> Aliases, string? Description);
 
     /// <summary>
     /// The vault's secrets, by name: all, or those <paramref name="forHost"/> may be given. Null when the vault did
@@ -342,13 +351,16 @@ internal sealed class SecretStoreRelay
             || !result.TryGetProperty("secrets", out var secrets) || secrets.ValueKind != JsonValueKind.Array
             || Str(result, "forHost") != forHost) return null;
         foreach (var secret in secrets.EnumerateArray())
-            if (Str(secret, "name") is { } name) have[name] = new Held(Str(secret, "delivery"), Names(secret, "scopes"));
+            if (Str(secret, "name") is { } name) have[name] = new Held(Str(secret, "delivery"), Names(secret, "scopes"), Names(secret, "aliases"), Str(secret, "description"));
         return have;
     }
 
-    private static List<string> Names(JsonElement e, string name) =>
+    private static List<string> Names(JsonElement e, string name) => NamesOrNull(e, name) ?? [];
+
+    /// <summary>Null: the field is not there.</summary>
+    private static List<string>? NamesOrNull(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array
-            ? v.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).Distinct().ToList() : [];
+            ? v.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).Distinct().ToList() : null;
 
     private static Task AnswerAsync(ISessionBridge bridge, object answer) =>
         bridge.SendRequestAsync("secret.answerStore", answer, CancellationToken.None);
