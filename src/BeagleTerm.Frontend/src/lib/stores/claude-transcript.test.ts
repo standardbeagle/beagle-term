@@ -123,6 +123,20 @@ describe('the work', () => {
   });
 });
 
+describe('an earlier conversation', () => {
+  const seeded = (content: unknown) => ({ type: 'user', beagleterm_seed: true, message: { role: 'user', content } });
+  const stop = seeded([{ type: 'text', text: '[Request interrupted by user]' }]);
+  const stopped = (...records: object[]) => chat().hear(...records).filter((m) => 'interrupted' in m && m.interrupted).map((m) => m.content);
+
+  it('marks the prompt that was stopped before any answer, not the answer before it', () => {
+    expect(stopped(seeded('one'), text('m1', 'Answer one.'), seeded('two'), stop)).toEqual(['two']);
+  });
+
+  it('marks what the stopped turn said last', () => {
+    expect(stopped(seeded('one'), text('m1', 'Answer one.'), seeded('two'), text('m2', 'Answer'), stop)).toEqual(['Answer']);
+  });
+});
+
 describe('subagents', () => {
   const agent = (id: string, description: string, extra: object = {}) =>
     call('m1', id, 'Agent', { description, subagent_type: 'Explore', prompt: 'Look.', ...extra });
