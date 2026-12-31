@@ -1,5 +1,5 @@
 // The start of an opencode chat (`/acp opencode`) and its settings: a new conversation, or an old one taken up again with
-// `session/load`, until the chat is ready; then a change of the model. opencode 1.19.6 answers `session/new` and
+// `session/load`, until the chat is ready, which it is as soon as the conversation is in: nothing works in it yet; then a change of the model. opencode 1.19.6 answers `session/new` and
 // `session/load` with its settings (model, effort, mode), and a change with all of them again. A load it refuses (an unknown
 // conversation is an internal error) is followed by a `session/new`, and the chat has to say that nothing was taken up. Any refusal
 // of `session/new` is shown as a missing sign-in, whatever the reason was: opencode always names a way to sign in.
@@ -25,7 +25,6 @@ machine "Chat" {
     state "Opened" initial=#true observe="nothing was asked of the host yet"
     state "Starting" terminal=#true observe="a new conversation was asked for"
     state "Loading" terminal=#true observe="the old conversation was asked for"
-    state "Replaying" terminal=#true observe="the agent runs, and the old conversation is coming in"
     state "Ready" terminal=#true observe="the user can write"
     state "SignedOut" terminal=#true observe="the agent runs without a conversation, and the chat says how to sign in"
     state "Failed" terminal=#true observe="no agent runs, and the chat says why"
@@ -46,14 +45,10 @@ machine "Chat" {
         effect instance="picker" from="None" to="One"
     }
     action "loads" environment=#true description="opencode sends the conversation and answers session/load" {
-        move from="Loading" to="Replaying"
+        move from="Loading" to="Ready"
         roles "daemon"
         effect instance="talk" from="Wanted" to="Back"
         effect instance="picker" from="None" to="One"
-    }
-    action "loaded" environment=#true description="the conversation is in" {
-        move from="Replaying" to="Ready"
-        roles "daemon"
     }
     action "loadRefused" environment=#true description="opencode refuses session/load, and the host starts a new conversation" {
         move from="Loading" to="Ready"

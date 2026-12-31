@@ -174,6 +174,12 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         // — live, replayed on attach, or recovered after a restart — says what was approved without the user.
         Action<string, AcpAutoApproval> onAutoApproved = (sid, approval) =>
             _surface.SendGated(sid, "acp.permissionAutoApproved", approval.Wire(sid));
+        // Its call is over without the user's answer. Told like an answer given elsewhere: every window puts the question away.
+        Action<string, string> onPermissionSettled = (sid, requestId) =>
+        {
+            _turns.NoteUserAnswered(sid);
+            _surface.Announce(sid, "acp.permissionResolved", new { sessionId = sid, requestId, cancelled = true });
+        };
         // The agent is gone, but the SESSION is not forgotten here: a client that was
         // disconnected at this moment must still learn of the exit when it reattaches, so the
         // entry lingers until the exited TTL or an explicit close; its transcript until the close.
@@ -223,6 +229,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         _tracker.Track(() => _acp.ToolExecutionCompleted += onToolComplete, () => _acp.ToolExecutionCompleted -= onToolComplete);
         _tracker.Track(() => _acp.PermissionRequested += onPermission, () => _acp.PermissionRequested -= onPermission);
         _tracker.Track(() => _acp.PermissionAutoAnswered += onAutoApproved, () => _acp.PermissionAutoAnswered -= onAutoApproved);
+        _tracker.Track(() => _acp.PermissionSettled += onPermissionSettled, () => _acp.PermissionSettled -= onPermissionSettled);
         _tracker.Track(() => _acp.SessionExited += onExited, () => _acp.SessionExited -= onExited);
         // D9: the agent is signed out. Gated (it is raised inside the handshake, before acp.created) and
         // recorded like every other notification, so a reattach replays the card along with the chat.

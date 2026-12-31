@@ -2,11 +2,9 @@
 // at a time: its second approval comes after the first is answered, also when that answer was Stop. Then it comes between the cancel
 // and the end of the turn (recorded: tests/fixtures/opencode-channel/stopped-while-two-wait).
 //
-// Safety: one approval is on screen at a time (`one-at-a-time`), and none is left there when its turn is over (`none-after-the-turn`).
-// Variants without it: `side-by-side`, `left-up`.
-//
-// A fault the model shows and does not forbid: the approval that comes after Stop goes off the screen with its turn, and opencode
-// hears no answer (`Unanswered`). docs/design/opencode-channel/coverage.md names the task.
+// Safety: one approval is on screen at a time (`one-at-a-time`), none is left there when its turn is over (`none-after-the-turn`), and
+// opencode has an answer to each by then (`all-answered`): without one it asks for nothing more in that conversation. opencode ends the
+// tool call it asked about before it ends the turn, and the host answers then. Variants without it: `side-by-side`, `left-up`, `unsettled`.
 //
 // Driven in a browser over a real session server , in /acp alone. What was answered is what the agent
 // heard, never what the page says was sent. The agent is the stand-in, making opencode's moves in opencode's order. The same turn with
@@ -32,10 +30,10 @@ machine "Turn" {
         move from="Working" to="Over"
         requires "count(Approval, Shown) == 0" bound=#true
     }
-    action "end-stopped" environment=#true description="opencode answers the prompt with cancelled" {
+    action "end-stopped" environment=#true description="opencode ends the tool calls that did not run, then the turn" {
         move from="Stopping" to="Over"
-        effect instance="second" from="Shown" to="Unanswered"
-        effect instance="second" from="Behind" to="Unanswered"
+        effect instance="second" from="Shown" to="Released"
+        effect instance="second" from="Behind" to="Released"
     }
 }
 
@@ -45,7 +43,7 @@ machine "Approval" {
     state "Behind" observe="asked, not on screen, and the agent has no answer"
     state "Allowed" terminal=#true observe="not on screen; the agent heard yes once"
     state "Refused" terminal=#true observe="not on screen; the agent heard no once"
-    state "Released" terminal=#true observe="the agent heard that its request is over"
+    state "Released" terminal=#true observe="the agent heard that its request is over, at Stop or when it ended the tool call"
     state "Unanswered" terminal=#true observe="not on screen, its turn is over, and the agent heard nothing"
     instance "first"
     instance "second"
@@ -77,6 +75,7 @@ machine "Approval" {
 }
 
 invariant "one-at-a-time" "count(Approval, Shown) <= 1"
+invariant "all-answered" "turn is Over => count(Approval, Unanswered) == 0"
 invariant "none-after-the-turn" "turn is Over => count(Approval, Shown) == 0"
 
 variant "side-by-side" expect="one-at-a-time" description="opencode does not wait for the first answer" {
@@ -85,4 +84,8 @@ variant "side-by-side" expect="one-at-a-time" description="opencode does not wai
 
 variant "left-up" expect="none-after-the-turn" description="the end of the turn does not take a card down" {
     remove "Turn.end-stopped" "effect" instance="second" from="Shown"
+}
+
+variant "unsettled" expect="all-answered" description="the host does not answer a request whose tool call is over" {
+    change "Turn.end-stopped" "effect" instance="second" from="Behind" to="Unanswered"
 }

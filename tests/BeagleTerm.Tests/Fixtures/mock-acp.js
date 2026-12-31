@@ -305,6 +305,8 @@ function ledAsk(name) {
 const lead = process.argv.some((a) => a.startsWith('--lead=')) ? require('../../playwright/fixtures/agent-lead.js').led({
   say: ({ text }) => ledSay(text),
   tool: () => ledTool({ sessionUpdate: 'tool_call', toolCallId: `tc-led-${++ledTools}`, title: 'echo hi', kind: 'execute', status: 'in_progress' }),
+  // The tool call it asked leave for ends without having run.
+  callFails: ({ name }) => ledTool({ sessionUpdate: 'tool_call_update', toolCallId: `tc-${name}-${ledTimes[name]}`, status: 'failed' }),
   toolDone: () => ledTool({ sessionUpdate: 'tool_call_update', toolCallId: `tc-led-${ledTools}`, status: 'completed' }),
   ask: ({ name }) => ledAsk(name),
   finish: ({ text, stopReason = 'end_turn' }) => {
@@ -622,6 +624,34 @@ function handle(msg) {
           });
           reply(id, { stopReason: 'end_turn' });
         });
+        break;
+      }
+
+      // `/beside` and `/subagent` do what GitHub Copilot CLI 1.0.129 does (tests/fixtures/copilot-cli-channel). `/beside` asks about two calls
+      // at once and, once the first is answered, runs both: the second request is never taken back. `/subagent` has a
+      // subagent speak, marked as Copilot marks it, before it answers itself.
+      if (text.trim() === '/beside') {
+        const ask = (toolCallId) => request('session/request_permission', {
+          sessionId, options: [{ optionId: 'allow_once', name: 'Allow', kind: 'allow_once' }], toolCall: { toolCallId, title: 'Run ' + toolCallId, kind: 'execute' },
+        });
+        const first = ask('beside-1');
+        const second = ask('beside-2');
+        first.then(() => {
+          for (const toolCallId of ['beside-1', 'beside-2']) notify('session/update', { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' } });
+          return second;
+        }).then((answer) => {
+          notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: 'BESIDE: ' + answer.result?.outcome?.outcome } } });
+          reply(id, { stopReason: 'end_turn' });
+        });
+        break;
+      }
+      if (text.trim() === '/subagent') {
+        const say = (sessionUpdate, body, _meta) => notify('session/update', { sessionId, update: { sessionUpdate, content: { type: 'text', text: body }, ...(_meta ? { _meta } : {}) } });
+        const marked = { 'github.com/copilot': { agentId: 'subagent-1' } };
+        say('agent_thought_chunk', 'SUBAGENT', marked);
+        say('agent_message_chunk', 'SUBAGENT', marked);
+        say('agent_message_chunk', 'the answer');
+        reply(id, { stopReason: 'end_turn' });
         break;
       }
 
