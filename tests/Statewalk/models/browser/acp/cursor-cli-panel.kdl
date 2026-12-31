@@ -1,0 +1,172 @@
+// A turn of Cursor CLI in the real /acp panel, over a real session server: what Cursor asks, how the user answers, and how it ends.
+// Cursor CLI 2026.12.29-c9d2c23, `agent acp`; every message is in docs/design/cursor-cli-channel/spec.md.
+//
+// The part of Cursor's channel that only the whole app can show: the daemon refuses cursor/ask_question and cursor/create_plan, which
+// are Cursor's own, and Cursor goes on without them. It asks the question as a permission, and takes the refused plan as accepted.
+// The orders in which the rest can come are in the four models of the window's own code (window/cursor-cli-session, -turn, -requests
+// and -channel-end).
+//
+// Safety: no question is on screen when no turn runs (`no-dead-question`); one is on screen at a time (`one-on-screen`).
+//   variant `kept`      the end of a stopped turn leaves its question up
+//   variant `together`  a second question comes up beside the first
+//
+// Driven in a browser by tests/playwright/statewalk, with a stand-in that sends Cursor's messages.
+//
+// Not modelled: a second prompt while one runs (chat-turn); the start, the sign-in and a chat off screen (the window's models).
+model "cursor-cli-panel"
+fixture "cursor-cli-in-a-panel"
+
+actor "daemon" role="daemon"
+
+machine "Turn" {
+    state "Unsent" initial=#true terminal=#true observe="nothing was asked"
+    state "Running" terminal=#true observe="a Stop button in the header"
+    state "Stopping" terminal=#true observe="Cursor heard session/cancel and has not ended the turn"
+    state "Answered" terminal=#true observe="Cursor's answer is under the prompt"
+    state "Limited" terminal=#true observe="Cursor's words about a limit are under the prompt, as if they were its answer"
+    state "Stopped" terminal=#true observe="no Stop button, and no answer"
+    state "Lost" terminal=#true observe="Cursor is gone, and the chat does not wait for it"
+    instance "turn"
+
+    action "send" environment=#true description="the user sends a prompt: session/prompt" {
+        move from="Unsent" to="Running"
+        roles "daemon"
+    }
+    action "ends" environment=#true description="an answer, then stopReason end_turn" {
+        move from="Running" to="Answered"
+        roles "daemon"
+        requires "not (edit is Shown) and not (fetch in (Shown, Waiting)) and not (question is Shown)" bound=#true
+    }
+    action "meetsLimit" environment=#true description="the limit as a message of the assistant, then stopReason end_turn: Cursor sends no error" {
+        move from="Running" to="Limited"
+        roles "daemon"
+        requires "not (edit is Shown) and not (fetch in (Shown, Waiting)) and not (question is Shown)" bound=#true
+    }
+    action "stop" environment=#true description="the user presses Stop: session/cancel" {
+        move from="Running" to="Stopping"
+        roles "daemon"
+    }
+    action "stopped" environment=#true description="stopReason cancelled" {
+        move from="Stopping" to="Stopped"
+        roles "daemon"
+        effect instance="edit" from="Shown" to="Withdrawn"
+        effect instance="fetch" from="Shown" to="Withdrawn"
+        effect instance="fetch" from="Waiting" to="Withdrawn"
+        effect instance="question" from="Shown" to="Withdrawn"
+    }
+    action "exits" environment=#true description="Cursor's program ends" {
+        move from="Running" to="Lost"
+        roles "daemon"
+        effect instance="edit" from="Shown" to="Withdrawn"
+        effect instance="fetch" from="Shown" to="Withdrawn"
+        effect instance="fetch" from="Waiting" to="Withdrawn"
+        effect instance="question" from="Shown" to="Withdrawn"
+    }
+}
+
+machine "Edit" {
+    state "Unasked" initial=#true terminal=#true observe="Cursor has not asked"
+    state "Shown" terminal=#true observe="its card is on screen"
+    state "Once" terminal=#true observe="Cursor heard allow-once"
+    state "Rejected" terminal=#true observe="Cursor heard reject-once"
+    state "Withdrawn" terminal=#true observe="the turn is over, and Cursor heard no yes"
+    instance "edit"
+
+    action "asksToEdit" environment=#true description="session/request_permission: a change to a file" {
+        move from="Unasked" to="Shown"
+        roles "daemon"
+        requires "turn is Running and not (edit is Shown) and not (fetch is Shown) and not (question is Shown)" bound=#true
+    }
+    action "allowEdit" environment=#true description="the user presses Allow once" {
+        move from="Shown" to="Once"
+        roles "daemon"
+        requires "turn is Running" bound=#true
+        effect instance="fetch" from="Waiting" to="Shown"
+    }
+    action "rejectEdit" environment=#true description="the user presses Reject" {
+        move from="Shown" to="Rejected"
+        roles "daemon"
+        requires "turn is Running" bound=#true
+        effect instance="fetch" from="Waiting" to="Shown"
+    }
+}
+
+machine "Fetch" {
+    state "Unasked" initial=#true terminal=#true observe="Cursor has not asked"
+    state "Shown" terminal=#true observe="its card is on screen"
+    state "Waiting" terminal=#true observe="Cursor waits for the answer, and another card is on screen"
+    state "Once" terminal=#true observe="Cursor heard allow-once"
+    state "Always" terminal=#true observe="Cursor heard allow-always"
+    state "Withdrawn" terminal=#true observe="the turn is over, and Cursor heard no yes"
+    instance "fetch"
+
+    action "asksToFetch" environment=#true description="session/request_permission: a page from the web" {
+        move from="Unasked" to="Shown"
+        roles "daemon"
+        requires "turn is Running and not (edit is Shown) and not (fetch is Shown) and not (question is Shown)" bound=#true
+    }
+    action "asksToFetchToo" environment=#true description="the same, while another card is on screen" {
+        move from="Unasked" to="Waiting"
+        roles "daemon"
+        requires "turn is Running and (edit is Shown or question is Shown)" bound=#true
+    }
+    action "allowFetch" environment=#true description="the user presses Allow once" {
+        move from="Shown" to="Once"
+        roles "daemon"
+        requires "turn is Running" bound=#true
+    }
+    action "alwaysAllowFetch" environment=#true description="the user presses Allow always" {
+        move from="Shown" to="Always"
+        roles "daemon"
+        requires "turn is Running" bound=#true
+    }
+}
+
+machine "Question" {
+    state "Unasked" initial=#true terminal=#true observe="Cursor has not asked"
+    state "Shown" terminal=#true observe="its card is on screen"
+    state "Answered" terminal=#true observe="Cursor heard the choice that was pressed"
+    state "Withdrawn" terminal=#true observe="the turn is over, and Cursor heard no yes"
+    instance "question"
+
+    action "asksQuestion" environment=#true description="cursor/ask_question, which the daemon refuses, then the question as session/request_permission" {
+        move from="Unasked" to="Shown"
+        roles "daemon"
+        requires "turn is Running and not (edit is Shown) and not (fetch is Shown) and not (question is Shown)" bound=#true
+    }
+    action "answer" environment=#true description="the user presses a choice" {
+        move from="Shown" to="Answered"
+        roles "daemon"
+        requires "turn is Running" bound=#true
+        effect instance="fetch" from="Waiting" to="Shown"
+    }
+}
+
+machine "Plan" {
+    state "Unmade" initial=#true terminal=#true observe="Cursor made no plan"
+    state "TakenAsAccepted" terminal=#true observe="the plan is in the chat, nobody was asked, and Cursor takes it as accepted"
+    instance "plan"
+
+    action "proposesPlan" environment=#true description="cursor/create_plan, which the daemon refuses, then the plan as session/update" {
+        move from="Unmade" to="TakenAsAccepted"
+        roles "daemon"
+        requires "turn is Running" bound=#true
+    }
+}
+
+invariant "no-dead-question" "turn in (Running, Stopping) or (not (edit is Shown) and not (fetch in (Shown, Waiting)) and not (question is Shown))"
+invariant "one-on-screen" "not (edit is Shown and fetch is Shown) and not (question is Shown and (edit is Shown or fetch is Shown))"
+
+variant "kept" expect="no-dead-question" description="the end of a stopped turn leaves its question on screen" {
+    remove "Turn.stopped" "effect" instance="edit" from="Shown"
+}
+
+variant "together" expect="one-on-screen" description="a second question comes up beside the first, and a press can answer the wrong one" {
+    add "Fetch" {
+        action "asksBeside" environment=#true description="Cursor asks while another card is on screen" {
+            move from="Unasked" to="Shown"
+            roles "daemon"
+            requires "turn is Running and edit is Shown" bound=#true
+        }
+    }
+}
