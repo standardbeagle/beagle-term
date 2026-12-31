@@ -4,6 +4,8 @@
 
 It is rules only: no model, no network, no cost.
 
+A question or a plan is never answered for you, at this level or any other: which colour, or whether to carry a plan out, is yours to say.
+
 ## What it cannot do
 
 It is a filter on what an agent **asks**, not a fence around the agent.
@@ -102,9 +104,11 @@ Build files such as `package.json` and `Makefile` **are** ordinary files: they r
 
 ## The agent's own modes
 
-Some agents have a mode in which they act without asking (`bypassPermissions`, `full-access`, `autopilot`, `auto`). BeagleTerm never chooses one, not even for Allow all, because the agent would then ask nothing and nothing could be recorded. If an agent starts in one, BeagleTerm asks it to switch to one that asks. If it stays, the chat's header says so. Only you can choose such a mode, not another agent.
+Some agents have a mode in which they act without asking (`bypassPermissions`, `full-access`, `autopilot`, `auto`). In Codex that is also Auto review (`agent`, where it starts) and Workspace access; the mode called `agent` in Cursor and Copilot does ask. Copilot's own **Allow all** setting counts as such a mode. BeagleTerm never chooses one, not even for Allow all, because the agent would then ask nothing and nothing could be recorded. If an agent starts in one, BeagleTerm asks it to switch to one that asks, before your first message. For Codex that is Read-only. At Allow all, Codex stays in the mode it is in unless that is full access. If it stays, the chat's header says so. Only you can choose such a mode, not another agent.
 
-This was tested with the names those modes have in Claude Code, Codex, Copilot, Cursor and opencode, but only agy was run for real.
+opencode has no such mode: its own rules decide what it asks. BeagleTerm starts it with rules that ask about commands, edits, web pages, helpers and MCP tools, and keeps what you allow or deny in opencode's configuration. A helper is asked about when it starts, not for each thing it does.
+
+agy, Codex and opencode were run for real. For Claude Code, Copilot and Cursor this was tested with the names of their modes.
 
 ## agy's own review marks
 

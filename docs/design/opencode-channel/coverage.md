@@ -38,7 +38,7 @@ gives opencode 2, so a user who follows it has another program (spec.md says wha
 
 | Message | State | Status | How, or why not | Model |
 |---|---|---|---|---|
-| `session/request_permission` | `Turn` | handled | a card with opencode's three answers, or the chat's permission level answers. The change of an edit is not on the card: missing (A) | opencode-requests |
+| `session/request_permission` | `Turn` | handled | a card with opencode's three answers, or the chat's permission level answers. opencode acts unasked by its own default, so the host starts it with rules that ask ([below](#what-makes-opencode-ask)). The change of an edit is not on the card: missing (A) | opencode-requests |
 | the same after `session/cancel` | `Cancelling` | handled | opencode ends its tool call before the turn, and the host then answers `cancelled`. Without an answer opencode would hold back every later approval | opencode-requests and opencode-approvals, `all-answered` |
 | a subagent's | `Turn` | missing: A | opencode does not send it, so BeagleTerm can't show it. The turn waits until Stop, and the chat doesn't say why | |
 | `fs/write_text_file` | `Turn` | handled | host writes the file; the approval just given covers it | opencode-requests |
@@ -96,3 +96,18 @@ gives opencode 2, so a user who follows it has another program (spec.md says wha
 | Approvals and Stop, with the approval that comes after Stop, in the real panel over a real session server | the browser driver, `tests/Statewalk/models/browser/acp/opencode-approvals.kdl` |
 
 A model from a real provider was not used: the stand-in decides what the model says, and opencode does the rest.
+
+## What makes opencode ask
+
+Without rules of the user's, opencode runs commands, changes files, opens pages and starts helpers without a request. So the host
+(`OpencodeRules`) reads opencode's whole configuration with `opencode debug config`, in the chat's folder and environment, and starts it
+with one more in `OPENCODE_CONFIG_CONTENT`:
+
+- `bash`, `edit`, `webfetch`, `websearch`, `task` and the tools of every MCP server ask, for each agent the user can talk to. Plan mode
+  keeps its own refusal of edits.
+- The user's own rules hold: what they deny stays denied, and what they allow by name in opencode's configuration runs unasked.
+- Reading and searching inside the project stay unasked.
+- A helper (`task`) is asked about when it is started. What it then does is not: opencode shows a helper's requests to no client.
+
+When the configuration can't be read, opencode starts as it is, and the chat's header says that it may not ask. The host logs that it
+failed, never what the configuration holds.
