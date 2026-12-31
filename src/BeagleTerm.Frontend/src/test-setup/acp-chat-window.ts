@@ -18,6 +18,8 @@ export function openAcpChat({ link }: ScenarioHost, command: string, init: Parti
   /** What the window sent, in order. */
   const sent: BackendMessage[] = [];
   link.sent = (message) => { sent.push(message); };
+  /** The daemon's count of the chat's turns (AgentTurnState): it goes out with every beginning and end. */
+  const turns = { stateVersion: 0, turnOrdinal: 0, completedOrdinal: 0, uncertain: false, errorReported: false };
 
   const chat: AcpChatContext = { session, command, ...init };
   let mounted: { prompts: AcpPrompts; unmount: () => void } | null = null;
@@ -51,16 +53,29 @@ export function openAcpChat({ link }: ScenarioHost, command: string, init: Parti
       if (!asked) throw new Error('the chat asked for no agent');
       opened.deliver('acp:created', { correlationId: asked.payload.correlationId, queues: true, permission: 'ask', ...payload });
     },
+    /** The daemon handed the agent a prompt. */
+    turnBegan() {
+      turns.stateVersion++;
+      turns.turnOrdinal++;
+      opened.deliver('acp:turnBegan', { turnState: { ...turns } });
+    },
+    /** The agent answered the prompt, or a loaded conversation is all there. */
+    idle() {
+      turns.stateVersion++;
+      turns.completedOrdinal = turns.turnOrdinal;
+      opened.deliver('acp:idle', { turnState: { ...turns } });
+    },
     asksPermission(requestId: string, title: string, options: AcpPermissionOption[]) {
       opened.deliver('acp:permissionRequest', { request: JSON.stringify({ requestId, options, toolCall: { title } }) });
     },
-    /** The composer and AcpChat.svelte's part of sending a prompt. */
+    /** The composer and AcpChat.svelte's part of sending a prompt, and the daemon's word that the turn began. */
     prompt(content: string) {
       session.beginTurn();
       session.messages = [...session.messages, { id: crypto.randomUUID(), role: 'user', content, timestamp: new Date() }];
       session.isProcessing = true;
       session.updateStatus('Thinking...', session.lastResponse);
       send('acp:input', { sessionId, content });
+      opened.turnBegan();
     },
     /** The Stop button. */
     stop() { send('acp:abort', { sessionId, correlationId: crypto.randomUUID() }); }

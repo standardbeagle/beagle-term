@@ -123,7 +123,7 @@ export function start(host: ScenarioHost): Scenario {
         case 'ends':
         case 'stopped':
           over = true;
-          chat.deliver('acp:idle');
+          chat.idle();
           return true;
         default: return false;
       }

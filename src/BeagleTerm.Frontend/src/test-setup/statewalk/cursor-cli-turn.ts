@@ -50,7 +50,7 @@ export function start(host: ScenarioHost): Scenario {
     first = how;
     if (how === 'Stopped') for (const [id, status] of calls) if (status !== 'completed') calls.set(id, 'interrupted');
     fold(how === 'Done' ? 'completed' : 'stopped');
-    chat.deliver('acp:idle');
+    chat.idle();
   }
 
   function says(content: string) {
@@ -105,8 +105,9 @@ export function start(host: ScenarioHost): Scenario {
         case 'handOver':
           second = 'Working';
           chat.deliver('acp:queue', { queue: { items: [], paused: false }, sent: queued });
+          chat.turnBegan();
           return true;
-        case 'secondEnds': second = 'Done'; chat.deliver('acp:idle'); return true;
+        case 'secondEnds': second = 'Done'; chat.idle(); return true;
         case 'speaks': says(ANSWER); return true;
         case 'saysLimit': says(LIMIT); firstEnds('Done'); return true;
         case 'speaksLate': saidLate = true; says(MORE); return true;
