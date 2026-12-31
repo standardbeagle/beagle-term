@@ -25,9 +25,9 @@ export const targetIs = (page, label, timeout = 240_000) =>
 
 export const installCard = (page) => page.getByTestId('first-install-card').filter({visible: true}).first();
 
-/** `/workspace demo@<host>` off camera, helper and all; the command bar runs there afterwards. */
+/** `/workspace <host>` off camera, helper and all; the command bar runs there afterwards, and `@<host>` names it. */
 export async function connectHost(page, host) {
-  await runCommand(page, `/workspace demo@${host}`, {delay: 0, jitter: 0, wait: false});
+  await runCommand(page, `/workspace ${host}`, {delay: 0, jitter: 0, wait: false});
   await clickOn(page, page.getByTestId('first-install-send').filter({visible: true}).first());
   await targetIs(page, host);
   await waitReady(page, 60_000);

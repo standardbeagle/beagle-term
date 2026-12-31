@@ -67,7 +67,7 @@ export default async (d) => {
   await n5;
   await say(d, 'n6');
   const n7 = say(d, 'n7', {wait: false});
-  await runCommand(page, '@3 node --version');
+  await runCommand(page, '@staging node --version');
   await lastSays(page, /v12\./);
   d.mark('staging');
   await n7;
