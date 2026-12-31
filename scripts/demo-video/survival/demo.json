@@ -1,16 +1,7 @@
 {
   "name": "session-survival",
-  "viewport": {"width": 1440, "height": 900},
-  "fps": 25,
-  "captionBand": 90,
   "poster": 14,
-  "brand": {"image": "../assets/sb-logo-light.png", "position": "band"},
-  "cardBrand": {"name": "BeagleTerm", "sub": "standard beagle"},
-  "setup": {
-    "upstream": "../start-demo-stack.mjs",
-    "waitFor": "http://127.0.0.1:5373/",
-    "upstreamReadyMs": 180000
-  },
+  "setup": {"upstreamReadyMs": 180000},
   "segments": [
     {
       "id": "card-intro",
@@ -48,9 +39,6 @@
     }
   ],
   "narration": {
-    "voice": "en-US-AndrewNeural",
-    "rate": "+4%",
-    "optional": true,
     "segments": [
       {"id": "n1", "text": "A build is running in BeagleTerm, and htop on a second desktop."},
       {"id": "n2", "text": "Now kill the window. Not a reload: the app process is gone."},

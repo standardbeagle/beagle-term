@@ -1,12 +1,7 @@
 {
   "name": "latest-features",
-  "viewport": {"width": 1440, "height": 900},
-  "fps": 25,
-  "captionBand": 90,
   "poster": 10,
-  "brand": {"image": "../assets/sb-logo-light.png", "position": "band"},
-  "cardBrand": {"name": "BeagleTerm", "sub": "standard beagle"},
-  "setup": {"upstream": "../start-demo-stack.mjs", "waitFor": "http://127.0.0.1:5373/", "upstreamReadyMs": 180000, "pageLoadMs": 180000},
+  "setup": {"upstreamReadyMs": 180000, "pageLoadMs": 180000},
   "segments": [
     {"id": "card-intro", "type": "card", "dur": 3.4, "kicker": "BeagleTerm · what's new",
      "title": "The latest in BeagleTerm",
@@ -51,7 +46,6 @@
      "title": "Your terminal, kept", "sub": "Local, WSL and SSH hosts · standardbeagle.com"}
   ],
   "narration": {
-    "voice": "en-US-AndrewNeural", "rate": "+4%", "optional": true,
     "segments": [
       {"id": "n1", "text": "BeagleTerm's dock is now columns beside your tiles. A preview column shows each docked terminal's live screen."},
       {"id": "n2", "text": "Move a card to a compact column, and it becomes an icon with its state ring and badges."},

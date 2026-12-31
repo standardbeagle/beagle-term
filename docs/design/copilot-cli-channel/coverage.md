@@ -2,7 +2,7 @@
 
 Every message of [Copilot's channel](spec.md) (version 1.0.129), and whether BeagleTerm handles it, leaves it out on purpose, or lacks it.
 **Gap** marks what a user would notice; the gaps are listed again [below](#gaps) with where they are tracked. "Model" names the model
-in which the message is a step: S session, T turn, R requests, E end of the channel.
+in which the message is a step: S session, T turn, R requests, E end of the channel, P a turn in the real panel.
 
 ## BeagleTerm to Copilot
 
@@ -28,8 +28,8 @@ in which the message is a step: S session, T turn, R requests, E end of the chan
 
 | Message | BeagleTerm | Model |
 |---|---|---|
-| `session/request_permission` | shown one at a time, the oldest first, or answered by the permission level | R, E |
-| …whose call Copilot ended itself | taken off the screen and answered `cancelled`: Copilot does not withdraw it | R |
+| `session/request_permission` | shown one at a time, the oldest first, or answered by the permission level | R, E, P |
+| …whose call Copilot ended itself | taken off the screen and answered `cancelled`: Copilot does not withdraw it | R, P |
 | …open when the turn is stopped | taken off the screen and answered. The answer is an error where the protocol asks for `cancelled`; Copilot does not wait for it | R |
 | `elicitation/create` | shown as a form; accept, decline, cancel | R |
 | any other request | answered with an error. The code is `-32603`; the protocol's is `-32601` for a method nobody has. No such request was seen | none |
@@ -40,9 +40,9 @@ in which the message is a step: S session, T turn, R requests, E end of the chan
 |---|---|---|
 | `agent_message_chunk`, the answer | shown as it streams | T, E |
 | …a remark in a turn | shown as part of the answer | T |
-| …a remark outside a turn | shown, and the chat stays ready | S |
+| …a remark outside a turn | shown, and the chat stays ready | S, P |
 | …an error of its model | shown as text. **Gap 3**: the turn counts as done | T |
-| …of a subagent | kept out of the answer. **Gap 1**: shown nowhere | T |
+| …of a subagent | kept out of the answer. **Gap 1**: shown nowhere | T, P |
 | `agent_thought_chunk` | shown as reasoning; a subagent's as above | T |
 | `user_message_chunk` | shown when a conversation is loaded | S |
 | `tool_call`, `tool_call_update` | rows of the turn's work; those open when a turn is cancelled are marked interrupted | T |

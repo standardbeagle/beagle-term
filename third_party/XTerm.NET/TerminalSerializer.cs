@@ -299,8 +299,8 @@ public static class TerminalSerializer
     /// </summary>
     /// <remarks>
     /// An image is re-emitted only when the receiver will place it exactly where it is: its
-    /// sequence was kept (<see cref="Images.TerminalImages.MaxCaptureBytes"/>), the cell size is
-    /// the one it was placed with, and its whole top-left is on screen with every row below
+    /// sequence was kept (<see cref="Images.TerminalImages.MaxCaptureBytes"/>), it covers as many
+    /// cells at the size they have now, and its whole top-left is on screen with every row below
     /// fitting (a scrolling image), or it is still at the top-left (a non-scrolling one, sent
     /// inside <c>CSI ?80h</c> … <c>CSI ?80l</c>). An image whose top has scrolled off is not
     /// redrawn — see EMULATOR-GAPS.md.
@@ -341,7 +341,7 @@ public static class TerminalSerializer
         foreach (var image in images.All)
         {
             if (image.Sequence is null || image.Layer != layer) continue;
-            if (image.CellWidth != images.CellWidth || image.CellHeight != images.CellHeight) continue;
+            if (!images.CoversTheSameCells(image)) continue;
             if (!first.TryGetValue(image.Id, out var seen)) continue;
 
             var row0 = seen.Row - seen.Tile / image.Cols;

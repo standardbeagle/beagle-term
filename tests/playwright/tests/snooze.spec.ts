@@ -100,7 +100,8 @@ test('a question put off leaves every list and comes back: by the user, by its t
 
   await card().getByTestId('snooze').click();
   const hour = choices.locator('[data-choice="hour"]');
-  const when = (await hour.locator('.when').innerText()).trim();
+  // The time of day alone: past midnight the phone writes the date with it, and the choice only the weekday.
+  const when = /\d{1,2}:\d{2}(\s?[AP]M)?/.exec(await hour.locator('.when').innerText())![0];
   await hour.click();
   // The panel goes on to the next question.
   await expect(card()).toContainText(OTHER);

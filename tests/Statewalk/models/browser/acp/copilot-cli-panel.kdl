@@ -1,0 +1,139 @@
+// A turn of GitHub Copilot CLI 1.0.129 as a person has it in the /acp panel: two commands it asks about at once, what its subagent says, and the
+// remark it makes when no turn runs. What Copilot sends and when is in docs/design/copilot-cli-channel/spec.md; its whole channel is in
+// copilot-cli-session, copilot-cli-turn, copilot-cli-requests and copilot-cli-channel-end.
+//
+// Here is what those cannot show, because their driver plays the session server: that the session server takes a request off the screen
+// when Copilot has ended its call. Copilot does that when the other call is refused or always allowed, and never says that the request is over.
+//
+// Safety: a request stays while Copilot waits for it (`none-dropped`) and goes when its call is over (`nothing-stale`); the chat is at work
+// exactly while the turn runs (`work-is-the-turn`); a subagent's words are not in the answer (`answer-is-the-agents-own`).
+// The variants without the protection, for which statewalk check finds the fault:
+//   variant `kept`     the request whose call Copilot ended stays on screen
+//   variant `replaces` the second request takes the place of the first
+//   variant `remark`   a remark after the turn sets the chat to work
+//   variant `subagent` a subagent's text goes into the answer
+//
+// Driven on the real /acp panel by tests/playwright/statewalk/scenarios/copilot-cli-panel.mjs, with a stand-in that sends what the recordings of the
+// real program have (two-commands, always-allow, cancel-two-permissions, subagent).
+// The user's own moves are marked `environment` because a request that is not on screen has no button to try.
+model "copilot-cli-panel"
+fixture "a-copilot-turn-in-the-panel"
+
+actor "ann" role="user"
+actor "copilot" role="agent"
+
+machine "Turn" {
+    state "Running" initial=#true observe="the chat works, and Stop is there"
+    state "Ended" terminal=#true observe="the chat takes the next message"
+    state "Revived" observe="the turn is over, and the chat works"
+    instance "turn"
+
+    action "ends" environment=#true description="Copilot answers the prompt: end_turn" {
+        move from="Running" to="Ended"
+        roles "agent"
+        requires "count(Request, Shown) == 0 and count(Request, Waits) == 0" bound=#true
+    }
+    action "stop" environment=#true description="the user presses Stop, and Copilot answers the prompt at once: cancelled" {
+        move from="Running" to="Ended"
+        roles "user"
+        effect instance="first" from="Shown" to="TakenBack"
+        effect instance="first" from="Waits" to="TakenBack"
+        effect instance="second" from="Shown" to="TakenBack"
+        effect instance="second" from="Waits" to="TakenBack"
+    }
+    action "remarks" environment=#true description="Copilot writes a warning with no turn running" {
+        move from="Ended" to="Ended"
+        roles "agent"
+        requires "remark is Unsaid" bound=#true
+        effect instance="remark" from="Unsaid" to="Said"
+    }
+}
+
+machine "Request" {
+    state "Unasked" initial=#true terminal=#true observe="Copilot has not asked it"
+    state "Shown" observe="it is on screen with its buttons"
+    state "Waits" observe="it is behind the one on screen"
+    state "Allowed" terminal=#true observe="Copilot got the user's yes"
+    state "Refused" terminal=#true observe="Copilot got the user's no"
+    state "TakenBack" terminal=#true observe="it is gone without the user's answer, for Copilot needs none"
+    state "Stale" observe="it is on screen, and its call is over"
+    state "Dropped" observe="it is not on screen, and Copilot waits for it"
+    instance "first"
+    instance "second"
+
+    action "asks" environment=#true description="Copilot asks about a command, and nothing is open" {
+        move from="Unasked" to="Shown"
+        roles "agent"
+        requires "turn is Running and count(Request, Shown) == 0 and count(Request, Refused) == 0" bound=#true
+        effect instance="answer" from="Own" to="Folded"
+    }
+    action "asksBeside" environment=#true description="Copilot asks about a command while the other is on screen" {
+        move from="Unasked" to="Waits"
+        roles "agent"
+        requires "turn is Running and count(Request, Shown) == 1" bound=#true
+        effect instance="answer" from="Own" to="Folded"
+    }
+    action "allow" environment=#true description="the user allows it once; Copilot runs it" {
+        move from="Shown" to="Allowed"
+        roles "user"
+        effect instance="first" from="Waits" to="Shown"
+        effect instance="second" from="Waits" to="Shown"
+    }
+    action "alwaysAllow" environment=#true description="the user always allows it; Copilot runs the other one too, without its answer" {
+        move from="Shown" to="Allowed"
+        roles "user"
+        effect instance="first" from="Waits" to="TakenBack"
+        effect instance="second" from="Waits" to="TakenBack"
+    }
+    action "refuse" environment=#true description="the user denies it; Copilot ends the other call as failed too" {
+        move from="Shown" to="Refused"
+        roles "user"
+        effect instance="first" from="Waits" to="TakenBack"
+        effect instance="second" from="Waits" to="TakenBack"
+    }
+}
+
+machine "Answer" {
+    state "None" initial=#true terminal=#true observe="there is no answer yet"
+    state "Own" terminal=#true observe="it is what Copilot itself said"
+    state "Folded" terminal=#true observe="a call came after it, so it is folded into the work of the turn"
+    state "Mixed" observe="it has a subagent's words in it"
+    instance "answer"
+
+    action "subagentSpeaks" environment=#true description="a subagent's thought and text come, marked as its own; then Copilot says a word itself" {
+        move from="None" to="Own"
+        roles "agent"
+        requires "turn is Running" bound=#true
+    }
+}
+
+machine "Remark" {
+    state "Unsaid" initial=#true terminal=#true observe="Copilot made no remark"
+    state "Said" terminal=#true observe="it is in the chat"
+    instance "remark"
+}
+
+invariant "none-dropped" "count(Request, Dropped) == 0"
+invariant "nothing-stale" "count(Request, Stale) == 0"
+invariant "one-to-answer" "count(Request, Waits) >= 1 => count(Request, Shown) == 1"
+invariant "work-is-the-turn" "count(Turn, Revived) == 0"
+invariant "answer-is-the-agents-own" "count(Answer, Mixed) == 0"
+
+variant "kept" expect="nothing-stale" description="the request whose call Copilot ended stays on screen" {
+    change "Request.refuse" "effect" instance="second" from="Waits" to="Stale"
+}
+
+variant "replaces" expect="none-dropped one-to-answer" description="the second request takes the place of the first" {
+    add "Request.asksBeside" {
+        effect instance="first" from="Shown" to="Dropped"
+        effect instance="second" from="Shown" to="Dropped"
+    }
+}
+
+variant "remark" expect="work-is-the-turn" description="a remark after the turn sets the chat to work" {
+    change "Turn.remarks" "move" from="Ended" to="Revived"
+}
+
+variant "subagent" expect="answer-is-the-agents-own" description="a subagent's text goes into the answer" {
+    change "Answer.subagentSpeaks" "move" from="None" to="Mixed"
+}

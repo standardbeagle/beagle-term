@@ -10,11 +10,13 @@ burned-in captions, puts the Standard Beagle logo on, and writes `out/<name>.web
 scripts/demo-video/
   fleet.sh               record (or rehearse) on a fleet runner and copy the result back
   record.sh              record + assemble + deliver one video on THIS machine
+  house.json             what every video shares: stack, viewport, frame rate, brand, caption band, voice
   fetch-engine.sh        the pinned agnt engine + Playwright, cached under ~/.cache/bt-demo-engine
   start-demo-stack.mjs   the app under demo: an isolated backend + daemon + Vite (setup.upstream)
   stack/Dockerfile       the box the stack runs in: hostname devbox, user demo
   rehearse.mjs           run segments without recording; a screenshot at every d.mark()
   finish.sh              poster still + animated webp from an assembled video (record.sh does this)
+  lib/spec.mjs           loadSpec(demoDir): house.json with the video's demo.json over it
   lib/beagle.mjs         segment helpers: cursor dot, human-paced typing, readiness waits, desktops
   lib/stack.mjs          act inside the running stack from a segment: stackSh, bctl
   lib/phone.mjs          a phone-sized frame around the mobile client, with touch input
@@ -63,9 +65,13 @@ Two recordings on one machine wait for each other (a lock per frontend port). `f
 fleet-run worktree (`FLEET_NAME`, default `bt-demo-videos`) so the next build is incremental; use
 your own `FLEET_NAME` when another agent is recording, and `fleet-run done --name <it>` at the end.
 
-Branding: every demo but `tour` (the first) declares `"brand": {"image": "../assets/sb-logo-light.png", "position": "band"}`
-with a `captionBand`, so the logo sits in the caption strip for the whole video and never over the
-app. Without a band the engine shows it on cards only, which is not enough for a delivered video.
+Shared settings: `house.json` holds them once, and a `demo.json` says only what is its own. A key in
+`demo.json` wins over the house's (`"captionBand": 100`), objects merge key by key (`"setup":
+{"pageLoadMs": 180000}` keeps the house's stack), and `null` takes a house setting away. File paths
+are relative to the file they stand in.
+
+Branding: the house `brand` puts the logo in the `captionBand` for every demo but `tour` (the
+first), so it sits in the caption strip for the whole video and never over the app. Without a band the engine shows it on cards only, which is not enough for a delivered video.
 Say "BeagleTerm" in at least one narration line: the band's wordmark lights up when the name is
 spoken, and with no line saying it the engine's final mux hangs at full CPU instead of finishing
 (`record.sh` refuses such a spec, and bounds every take at `BEAGLE_DEMO_TAKE_TIMEOUT`, 35m).
@@ -114,8 +120,8 @@ streamed command repeats a few lines across a reload).
 
 ## Write another video
 
-1. `mkdir scripts/demo-video/<name>/segments` and copy `survival/demo.json` as a start. Keep
-   `setup` as it is; change `name`, the cards and the segments.
+1. `mkdir scripts/demo-video/<name>/segments` and copy `survival/demo.json` as a start. Change
+   `name`, the cards and the segments; the rest comes from `house.json`.
 2. A browser segment is `export default async (d) => { ... }`. `d.page` is already on the app
    (`"url"` in the segment, `http://127.0.0.1:5373/`); `d.mark(name)` stamps
    a time; `d.sleep(ms)` holds the shot. Start every segment with:

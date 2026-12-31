@@ -26,7 +26,7 @@ export interface JobOutput {
   /** How far it has read: a refresh asks only for what lies past it, and appends that. */
   cursor?: JobOutputCursor;
   loading: boolean;
-  /** Why the last read failed; the next one that succeeds clears it. */
+  /** Why the last read failed; the next one clears it as it starts. */
   error?: string;
 }
 
@@ -43,7 +43,8 @@ function createBackgroundJobsStore() {
   const owners = new Set<string>();
   let holders = 0;
   let unsubs: Array<() => void> = [];
-  let lifetime = new AbortController();
+  /** The read under way per job. */
+  const reads = new Map<string, AbortController>();
 
   function ownerOf(id: string): string | undefined {
     return jobs.find((j) => j.instanceId === id)?.sessionManagerId;
@@ -64,13 +65,18 @@ function createBackgroundJobsStore() {
 
   /**
    * Reads what the job has produced since the last read. One read per job at a time: a second would ask from the same
-   * cursor and append the same entries twice.
+   * cursor and append the same entries twice. `again` is the user's own press: it takes the place of a read under way,
+   * which may be waiting for an answer that never comes.
    */
-  async function readOutput(id: string) {
-    if (outputs.get(id)?.loading) return;
-    const signal = lifetime.signal;
+  async function readOutput(id: string, again = false) {
+    const running = reads.get(id);
+    if (running && !again) return;
+    running?.abort();
+    const read = new AbortController();
+    reads.set(id, read);
+    const { signal } = read;
     const after = outputs.get(id)?.cursor ?? { output: 0, errors: 0, warnings: 0 };
-    setOutput(id, { loading: true });
+    setOutput(id, { loading: true, error: undefined });
     const outcome = await tryRequest<JobOutputPayload>(
       'getJobOutput',
       // A cursor read never consumes; `keep` only matters to a host too old to know cursors.
@@ -78,6 +84,7 @@ function createBackgroundJobsStore() {
       { resultTypes: ['job:output'], errorTypes: ['getJobOutput:error'], signal }
     );
     if (signal.aborted) return;
+    reads.delete(id);
     // Removed while the read was in flight: there is nothing to attach the answer to.
     if (!jobs.some((j) => j.instanceId === id)) { dropOutput(id); flushSync(); return; }
     if (!outcome.ok) {
@@ -102,7 +109,6 @@ function createBackgroundJobsStore() {
   }
 
   function subscribe() {
-    lifetime = new AbortController();
     unsubs = [
       on<JobListPayload>('job:list', (payload) => {
         // One list per owning session manager: replace that manager's jobs only.
@@ -146,7 +152,8 @@ function createBackgroundJobsStore() {
   }
 
   function unsubscribe() {
-    lifetime.abort();
+    for (const read of reads.values()) read.abort();
+    reads.clear();
     unsubs.forEach((u) => u());
     unsubs = [];
     // An aborted read never settles its own flag.
@@ -187,7 +194,7 @@ function createBackgroundJobsStore() {
         else watched.delete(id);
       };
     },
-    refresh: (id: string) => void readOutput(id),
+    refresh: (id: string) => void readOutput(id, true),
     markSeen,
     stop,
     /** Takes it off its session's list; one still running is stopped first. */
