@@ -622,8 +622,11 @@ func runAction(c caller, req actionRequest, out, errOut io.Writer) int {
 		}
 		return printRun(raw, run, req.json, out, errOut)
 	case "action.get":
-		var run actionRun
-		_ = json.Unmarshal(result, &run)
+		run, err := readActionRun(result)
+		if err != nil {
+			fmt.Fprintf(errOut, "bctl: %v\n", err)
+			return 1
+		}
 		if req.params["waitMs"] != nil && !run.ended() {
 			raw, r2, err := waitActionRun(c, run.RunID, actionMaxWaitMs)
 			if err != nil {
@@ -661,6 +664,21 @@ func printRun(raw json.RawMessage, run actionRun, asJSON bool, out, errOut io.Wr
 	return 0
 }
 
+// readActionRun takes the run out of action.get's reply, {"run": {...}}. A reply without one is an error: read as a
+// run that has not ended, it would be waited for without end.
+func readActionRun(raw json.RawMessage) (actionRun, error) {
+	var reply struct {
+		Run *actionRun `json:"run"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return actionRun{}, fmt.Errorf("unreadable action.get reply: %v", err)
+	}
+	if reply.Run == nil {
+		return actionRun{}, errors.New("unreadable action.get reply: it carries no run")
+	}
+	return *reply.Run, nil
+}
+
 // waitActionRun asks action.get with waitMs until the run has ended. Each wait is bounded by the daemon (600 s);
 // the daemon's heartbeat keeps the connection's silence deadline from firing meanwhile.
 func waitActionRun(c caller, runID string, waitMs int) (json.RawMessage, actionRun, error) {
@@ -669,9 +687,9 @@ func waitActionRun(c caller, runID string, waitMs int) (json.RawMessage, actionR
 		if err != nil {
 			return nil, actionRun{}, err
 		}
-		var run actionRun
-		if err := json.Unmarshal(raw, &run); err != nil {
-			return nil, actionRun{}, fmt.Errorf("unreadable action.get reply: %v", err)
+		run, err := readActionRun(raw)
+		if err != nil {
+			return nil, actionRun{}, err
 		}
 		if run.ended() {
 			return raw, run, nil

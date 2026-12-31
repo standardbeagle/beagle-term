@@ -8,18 +8,28 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// <c>secret.*</c> (docs/design/secrets/SPEC.md). Two halves, one per role a daemon can play:
 /// <list type="bullet">
 /// <item><b>The vault</b> — only the local daemon has one: <c>secret.list</c>, <c>secret.put</c>,
-/// <c>secret.update</c>, <c>secret.delete</c>, and <c>secret.leasesFor</c>, the one method a value
-/// leaves the vault by (to the GUI backend, which lends it on to a remote host's daemon). A daemon
-/// without a vault answers these with <c>reason: "no-vault"</c>.</item>
+/// <c>secret.update</c>, <c>secret.delete</c>, and the two a value leaves the vault by, both to the GUI
+/// backend: <c>secret.leasesFor</c>, which it lends on to a remote host's daemon, and <c>secret.credential</c>,
+/// for a login it makes itself. A daemon without a vault answers these with <c>reason: "no-vault"</c>.</item>
 /// <item><b>The lease cache</b> — every daemon: <c>secret.lease</c> takes values in memory,
 /// <c>secret.revoke</c> forgets them, <c>secret.status</c> says what is held (names, never values),
 /// and <c>secret.resolve</c> hands held values to a program on this host that asks by name
 /// (<c>bctl secret run</c> — SPEC §5.3 on-request delivery).</item>
 /// </list>
-/// Only <c>secret.leasesFor</c> and <c>secret.resolve</c> reply with values; no log line ever carries
-/// one. Errors name the field, never echo the input. The daemon socket is owner-only, so a caller of
-/// either is a process of this user — the boundary SPEC §4.1 states, not a new one.
+/// No log line ever carries a value. Errors name the field, never echo the input.
 /// </summary>
+/// <remarks>
+/// Who is answered, for each method that replies with a value:
+/// <list type="bullet">
+/// <item><c>secret.leasesFor</c>, <c>secret.credential</c> and <c>secret.recovery.create</c> (the recovery key): anyone but a
+/// terminal (<see cref="RefusedTerminalAsync"/>).</item>
+/// <item><c>secret.takeStore</c>: the user's local window, and no terminal.</item>
+/// <item><c>secret.resolve</c>: any caller, terminals included. It is what <c>bctl secret run</c> asks, and gives what this
+/// host holds.</item>
+/// </list>
+/// The rule knows a terminal by its token. A program of this user that shows none is answered: the boundary is the
+/// owner-only socket (SPEC §4.1).
+/// </remarks>
 internal sealed partial class SecretRpcHandler : RpcHandlerBase
 {
     /// <summary>How long a lease lives without renewal (SPEC §5.2). The broker renews well inside it.</summary>
@@ -219,13 +229,21 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
     /// <summary>
     /// The secrets a host may have, with their values, as leases. Asked by the GUI backend for a
     /// remote host it is connected to; the answer goes down that host's bridge as <c>secret.lease</c>.
+    /// The same caller rule as <c>secret.credential</c>, and only for a key a host connects under
+    /// (<see cref="SecretPolicy.IsHostKey"/>).
     /// </summary>
     private async Task HandleLeasesFor(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
+        if (await RefusedTerminalAsync(client, request, ct)) return;
         if (await NoVaultAsync(client, request, ct) is not { } vault) return;
         if (request.GetStringParam("connectionKey") is not { Length: > 0 and <= 512 } key)
         {
             await BadAsync(client, request, "connectionKey is required", ct);
+            return;
+        }
+        if (!SecretPolicy.IsHostKey(key))
+        {
+            await BadAsync(client, request, "connectionKey is not a host's", ct);
             return;
         }
         var expiresAt = _time.GetUtcNow() + LeaseLifetime(request);
@@ -244,21 +262,13 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
     /// (<c>SshLoginPasswords</c>) — under the rule <see cref="CredentialValue"/> already applies to a
     /// <c>psremote://</c> credential: only an EXPLICIT <c>host:</c> scope naming one of <c>keys</c>
     /// counts, never <c>hosts:*</c>. The keys a caller names are login identities
-    /// (<c>ssh-login:user@host:22</c>), which are never a session server's connection key, so such a
-    /// secret is never lent to a host by <c>secret.leasesFor</c> and never reaches a terminal.
-    /// <para>
-    /// A terminal never reads one: a request carrying a process token is refused (<c>not-you</c>).
-    /// The rest of the boundary is the socket's — an owner-only socket, as for <c>secret.leasesFor</c>.
-    /// </para>
+    /// (<c>ssh-login:user@host:22</c>), which are never a session server's connection key:
+    /// <c>secret.leasesFor</c> refuses them, so such a secret is never lent to a host.
+    /// A terminal is refused (<see cref="RefusedTerminalAsync"/>).
     /// </summary>
     private async Task HandleCredential(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (CallerIdentity.Of(client, request).ProcessId is not null || client.IsProcessCaller)
-        {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                "A terminal cannot read a login credential", new { reason = "not-you" }, ct);
-            return;
-        }
+        if (await RefusedTerminalAsync(client, request, ct)) return;
         if (await NoVaultAsync(client, request, ct) is not { } vault) return;
         var name = request.GetStringParam("name");
         var keys = StringList(request, "keys");
@@ -490,6 +500,18 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         foreach (var el in array.EnumerateArray())
             if (el.ValueKind == JsonValueKind.String && el.GetString() is { } s) list.Add(s);
         return list;
+    }
+
+    /// <summary>
+    /// The caller rule of the methods that answer with a value for the window alone: true, and refused with <c>not-you</c>,
+    /// when a terminal asks (<see cref="CallerIdentity.IsTerminal"/>).
+    /// </summary>
+    private static async Task<bool> RefusedTerminalAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (!CallerIdentity.IsTerminal(client, request)) return false;
+        await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+            "A terminal is not given this", new { reason = "not-you" }, ct);
+        return true;
     }
 
     private async Task<SecretVault?> NoVaultAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
