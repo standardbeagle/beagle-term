@@ -289,6 +289,54 @@ public class ApiServiceBoundsTests
         Assert.Equal(1, calls);
     }
 
+    [Fact]
+    public async Task ACookieSetOnARedirect_GoesOnlyToTheHostThatSetIt()
+    {
+        var sent = new List<string>();
+        using var handler = new StubHandler(req =>
+        {
+            var cookie = req.Headers.TryGetValues("Cookie", out var values) ? string.Join(" | ", values) : "";
+            sent.Add(req.RequestUri!.Host + " " + cookie);
+            var response = sent.Count switch
+            {
+                1 => Redirect(HttpStatusCode.Found, "https://other.example.net/hop"),
+                2 => Redirect(HttpStatusCode.Found, "https://api.example.com/back"),
+                _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") },
+            };
+            if (sent.Count == 1) response.Headers.Add("Set-Cookie", "sid=made-up; Path=/");
+            return response;
+        });
+        using var sut = new ApiService(handler);
+
+        await sut.SendAsync(Get(headers: new() { ["Cookie"] = "typed=1" })).WaitAsync(TestBound);
+
+        Assert.Equal(["api.example.com typed=1", "other.example.net ", "api.example.com typed=1; sid=made-up"], sent);
+    }
+
+    [Fact]
+    public async Task ACookieSetOnARedirect_GoesBesideAnApiKeySentAsACookie()
+    {
+        var sent = new List<string>();
+        using var handler = new StubHandler(req =>
+        {
+            sent.Add(string.Join(" | ", req.Headers.GetValues("Cookie")));
+            if (sent.Count > 1) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") };
+            var response = Redirect(HttpStatusCode.Found, "/next");
+            response.Headers.Add("Set-Cookie", "sid=made-up; Path=/");
+            return response;
+        });
+        using var sut = new ApiService(handler);
+        sut.CreateSession("s", "https://api.example.com", new ApiAuthConfig
+        {
+            Strategy = ApiAuthStrategy.ApiKey, ApiKeyName = "Cookie", ApiKeyValue = "key=1", ApiKeyLocation = ApiKeyLocation.Header,
+        });
+        sut.SetActiveSession("s");
+
+        await sut.SendAsync(Get()).WaitAsync(TestBound);
+
+        Assert.Equal(["key=1", "key=1; sid=made-up"], sent);
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>

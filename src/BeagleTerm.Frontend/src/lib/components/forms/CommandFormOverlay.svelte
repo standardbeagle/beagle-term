@@ -2,6 +2,7 @@
   /** The window's one command form (commandForm store), over the desktop like the other overlays. */
   import { commandForm } from '$lib/stores/command-form.svelte';
   import { prefillInput, runOnProducer } from '../object-grid/grid-client';
+  import { focusTrap } from '$lib/utils/focus-trap';
   import CommandForm from './CommandForm.svelte';
 
   function close() { commandForm.close(); }
@@ -33,7 +34,7 @@
 {#if commandForm.request}
   {@const r = commandForm.request}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="cf-overlay" onkeydown={onKey}>
+  <div class="cf-overlay" onkeydown={onKey} use:focusTrap>
     {#key commandForm.serial}
       <CommandForm command={r.command} line={r.line} sessionManagerId={r.sessionManagerId} onRun={run} onInsert={insert} onClose={close} />
     {/key}

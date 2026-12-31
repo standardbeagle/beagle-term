@@ -56,7 +56,8 @@ monitor, job) in the project's colour, and says how long it has run.
 
 While a command is running, a **Background** button ("Move to background") appears beside
 "Running...". It only puts the command out of the way: a console command keeps the shell until it
-ends, so the command bar says "Still running ..." and the next line waits. A program in its own
+ends, so the command bar says "Still running ..." and the next line waits. What it prints from then on
+still goes to its block, which shows in the end how it went. A program in its own
 terminal (`/x htop`) leaves the prompt free from the start. A job started in the session (for example
 `Start-Job -Name collector -ScriptBlock { ... }`) is announced by the session. Reading a job's
 output here leaves it in the job: `Receive-Job` still gets it.

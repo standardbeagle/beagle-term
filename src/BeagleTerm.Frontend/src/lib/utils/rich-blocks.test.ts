@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
 // Mounts the REAL SurfaceChart; force Svelte's client build (see file-editor.test.ts).
@@ -24,6 +25,10 @@ vi.mock('mermaid', () => {
 
 import { hydrateRichBlocks, mermaidConfig } from './rich-blocks';
 import { renderNoticeMarkdown } from './markdown';
+import { darkTheme } from '$lib/theme/themes/dark';
+import { lightTheme } from '$lib/theme/themes/light';
+import { classicDarkTheme } from '$lib/theme/themes/classic-dark';
+import { classicLightTheme } from '$lib/theme/themes/classic-light';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -57,6 +62,25 @@ describe('chart blocks', () => {
     expect(pie.textContent).toContain('pass 95%');
     const scatter = body('```chart\n{"type":"scatter","series":[{"name":"s","points":[[1,2],[3,4],[5,1]]}]}\n```');
     expect(scatter.querySelectorAll('svg circle')).toHaveLength(3);
+  });
+
+  it('tells the first three lines apart by hue in every theme', () => {
+    const el = body('```chart\n{"type":"line","series":[{"name":"a","points":[[0,1],[1,2]]},{"name":"b","points":[[0,2],[1,3]]},{"name":"c","points":[[0,3],[1,4]]}]}\n```');
+    const names = [...el.querySelectorAll('svg path')].map((p) => /var\(--([\w-]+)/.exec(p.getAttribute('stroke')!)![1]);
+    expect(names).toHaveLength(3);
+    const globalCss = readFileSync('src/styles/global.css', 'utf8');   // vitest imports CSS as nothing
+    const hue = (hex: string) => {
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+      return (Math.atan2(Math.sqrt(3) * (g - b), 2 * r - g - b) * 180) / Math.PI;
+    };
+    for (const theme of [darkTheme, lightTheme, classicDarkTheme, classicLightTheme]) {
+      const tokens = theme.tokens as Record<string, string>;
+      const hues = names.map((n) => hue(tokens[n] ?? tokens[new RegExp(`--${n}: var\\(--([\\w-]+)\\)`).exec(globalCss)![1]]));
+      for (const [i, j] of [[0, 1], [0, 2], [1, 2]]) {
+        const d = Math.abs(hues[i] - hues[j]) % 360;
+        expect(Math.min(d, 360 - d), `${theme.id}: ${names[i]} and ${names[j]}`).toBeGreaterThan(40);
+      }
+    }
   });
 
   it('shows the error above the source for bad JSON or nothing to chart', () => {
