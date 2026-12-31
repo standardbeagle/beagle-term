@@ -66,9 +66,11 @@ export default async (d, {slate: words, labels}) => {
   d.mark('tree');
   await d.sleep(1200);
   await runCommand(page, 'git status');
-  await page.locator(sel.block).last().filter({hasText: 'sale-banner'}).waitFor({timeout: 20_000});
+  // The git panel is a tab in front of the console's own.
+  await page.locator(`${ACTIVE}[data-testid="pane-panel-view"]`).filter({hasText: 'sale-banner'}).waitFor({timeout: 20_000});
   d.mark('git');
   await n5;
+  await clickOn(page, page.locator(`${ACTIVE}[data-testid="pane-tab"][data-tab-kind="cli"]`).first());
 
   const n6 = say(d, 'n6', {wait: false});
   await runCommand(page, 'alias logs');
