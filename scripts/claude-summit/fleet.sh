@@ -8,7 +8,7 @@ name="${FLEET_NAME:-claude-summit}"
 to="${SUMMIT_PULL_TO:-$HOME/.cache/agent-work/claude-summit/$name}"
 log="$(mktemp)"; trap 'rm -f "$log"' EXIT
 args=""; for a in "$@"; do args+=" $(printf '%q' "$a")"; done
-prepare="scripts/claude-summit/run.sh --prepare && "
+prepare="scripts/claude-summit/run.sh --prepare$args && "
 case " $* " in *" --side terminal "*) prepare="";; esac   # the terminal needs no app
 status=0
 fleet-run --dirty --name "$name" --kind e2e ${FLEET_CORES:+--cores "$FLEET_CORES"} ${FLEET_MEM:+--mem "$FLEET_MEM"} -- \

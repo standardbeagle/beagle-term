@@ -97,7 +97,6 @@ R9::tests/BeagleTerm.Tests/RunspaceHosting/RunspaceHostTests.cs::class RunspaceH
 R9::tests/BeagleTerm.Tests/SessionServer/RuntimeTempPrivateTests.cs::class RuntimeTempPrivateTests  # not debt: names the shared temp directory only to assert the sweep never lists it; reads and writes nothing there
 R9::tests/BeagleTerm.Tests/Pty/DaemonStartScriptShellTests.cs::class PrivateLog  # the product's own old location: the start script removes exactly /tmp/beagle-term-daemon-<uid>-<instance>.log, and the instance is random per test
 R9-playwright::tests/playwright/fixtures/build-layout.ts::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
-R9-playwright::tests/playwright/fixtures/index.ts::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
 R9-playwright::tests/playwright/fixtures/mock-claude.js::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
 R9-playwright::tests/playwright/fixtures/start-backend.mjs::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
 R9-playwright::tests/playwright/tests/acp-permission-level.spec.ts::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
