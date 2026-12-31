@@ -45,6 +45,10 @@ func main() {
 	}
 
 	if c := findCommand(cmd); c != nil {
+		if c.inUsage && len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
+			fmt.Print(usageOf(c.name))
+			return
+		}
 		if err := checkTargetFlags(c.name, args); err != nil {
 			fatal(err.Error())
 		}
@@ -62,6 +66,7 @@ type command struct {
 	name    string
 	aliases []string
 	hidden  bool // still dispatched (to say what replaced it), never reported as a verb
+	inUsage bool // no help text of its own: --help prints its lines of `bctl help`
 	run     func(args []string)
 }
 
@@ -74,17 +79,17 @@ func init() {
 		{name: "open", run: cmdOpen},
 		{name: "port", run: cmdPort},
 		{name: "claude", run: cmdClaude},
-		{name: "exec", run: cmdExec},
-		{name: "var", run: cmdVar},
-		{name: "list", run: cmdList},
+		{name: "exec", inUsage: true, run: cmdExec},
+		{name: "var", inUsage: true, run: cmdVar},
+		{name: "list", inUsage: true, run: cmdList},
 		{name: "status", run: cmdStatus},
 		{name: "action", run: cmdAction},
 		// The bundled UI actions' commands (New agent here, Remove this worktree).
 		{name: "agent-here", run: cmdAgentHere},
 		{name: "widget", run: cmdWidget},
-		{name: "report", run: func([]string) { cmdReport() }},
-		{name: "feedback", run: cmdFeedback},
-		{name: "send", run: cmdSend},
+		{name: "report", inUsage: true, run: func([]string) { cmdReport() }},
+		{name: "feedback", inUsage: true, run: cmdFeedback},
+		{name: "send", inUsage: true, run: cmdSend},
 		// The GUI control socket never had exec.wait. Waiting is an operation on the daemon now.
 		{name: "wait", hidden: true, run: func([]string) {
 			fatal("wait was replaced by: bctl op wait <operation-id> (see bctl help)")
@@ -93,16 +98,16 @@ func init() {
 		{name: "skill", run: cmdSkill},
 		{name: "plugin", run: cmdPlugin},
 		{name: "agents", run: cmdAgents},
-		{name: "activity", run: cmdActivity},
+		{name: "activity", inUsage: true, run: cmdActivity},
 		// The agent plugin's turn hooks (turn.go): prompts and their turns for the project view.
 		{name: "turn", hidden: true, run: cmdTurn},
 		{name: "resume", run: cmdResume},
-		{name: "op", run: cmdOp},
+		{name: "op", inUsage: true, run: cmdOp},
 		{name: "check", run: cmdCheck},
 		{name: "templates", aliases: []string{"template"}, run: cmdTemplates},
 		{name: "shells", aliases: []string{"shell"}, run: cmdShells},
-		{name: "term", run: cmdTerm},
-		{name: "desktop", run: cmdDesktop},
+		{name: "term", inUsage: true, run: cmdTerm},
+		{name: "desktop", inUsage: true, run: cmdDesktop},
 		{name: "browser", run: cmdBrowser},
 		{name: "editor", run: window("editor")},
 		{name: "viewer", run: window("viewer")},
@@ -111,7 +116,7 @@ func init() {
 		{name: "overlay", run: window("overlay")},
 		{name: "dock", run: window("dock")},
 		{name: "window", run: window("window")},
-		{name: "screenshot", run: func(a []string) { cmdWindow("window", append([]string{"screenshot"}, a...)) }},
+		{name: "screenshot", inUsage: true, run: func(a []string) { cmdWindow("window", append([]string{"screenshot"}, a...)) }},
 		{name: "http", run: cmdHTTP},
 		{name: "serve", run: cmdServe},
 		{name: "mcp", run: cmdMCP},
@@ -131,7 +136,7 @@ func init() {
 		{name: "paths", run: cmdPaths},
 		{name: "provenance", run: cmdProvenance},
 		{name: "formats", run: cmdFormats},
-		{name: "web", run: cmdWeb},
+		{name: "web", inUsage: true, run: cmdWeb},
 		{name: "surface", run: cmdSurface},
 		{name: "notice", run: cmdNotice},
 		{name: "backlog", run: cmdBacklog},
@@ -177,7 +182,25 @@ func commandNames() []string {
 }
 
 func printUsage() {
-	fmt.Fprintf(os.Stderr, `bctl — BeagleTerm CLI tool v%s
+	fmt.Fprintf(os.Stderr, usageText, version)
+}
+
+// usageOf is one verb's lines of the usage text: each entry that starts with it, and the lines that go on with it.
+func usageOf(verb string) string {
+	var out strings.Builder
+	in := false
+	for _, line := range strings.Split(usageText, "\n") {
+		if !strings.HasPrefix(line, "     ") {
+			in = strings.HasPrefix(line, "  bctl "+verb+" ")
+		}
+		if in {
+			out.WriteString(line + "\n")
+		}
+	}
+	return out.String()
+}
+
+const usageText = `bctl — BeagleTerm CLI tool v%s
 
 Usage:
   bctl exec <command>          Execute a PowerShell command, get JSON output
@@ -384,8 +407,7 @@ Environment:
   BEAGLE_DAEMON_KEY      Its key, when the daemon wants one
   BEAGLETERM_INSTANCE    Which instance's daemon to find (default: the installed app's)
   PROGRAM_QUESTION_SOCKET, PROGRAM_QUESTION_TOKEN   The Program Question / Edit endpoint (ask, edit)
-`, version)
-}
+`
 
 // parseFlagsAndArgs extracts --pretty and --session flags from args.
 func parseFlagsAndArgs(args []string) (remaining []string, pretty bool, sessionID string) {
