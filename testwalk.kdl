@@ -52,12 +52,29 @@ tier "models-domain" {
     driver-command "statewalk" "serve" "tests/Statewalk/models/lease.kdl" "--binders" "tests/Statewalk/binders/lease.kdl" "--binder" "domain" "--deadline" "60" "--build" "tests/Statewalk/Driver/bin/Statewalk"
 }
 
+// The two agent chats as a person has them: the models of tests/Statewalk/models/browser, driven in a browser against the real panel over
+// a real session server, with a stand-in agent whose moves the scenario makes (tests/playwright/statewalk). Each model runs twice, the
+// adapter saying which chat it is held to; a move only one chat has names it with `surface`. A tier of its own, because it builds the
+// app and starts all of it once per model and chat.
+tier "models-browser" {
+    named-only
+    build "node" "tests/playwright/statewalk/build.mjs" "{reports}"
+    build "pnpm" "--dir" "src/BeagleTerm.Frontend" "install" "--frozen-lockfile"
+    build "pnpm" "--dir" "tests/playwright" "install" "--frozen-lockfile"
+    statewalk "gen" "tests/Statewalk/models/browser/*.kdl" "--out" "{reports}/features/{model}"
+    statewalk "check" "tests/Statewalk/models/browser/*.kdl" "--variants"
+    // --deadline: the first reset starts the app and loads its page from a cold Vite.
+    statewalk "run" "tests/Statewalk/models/browser/*.kdl" "{reports}/features/{model}" "--driver" "node tests/playwright/statewalk/driver.mjs {reports}" "--adapter" "claude" "--deadline" "180"
+    statewalk "run" "tests/Statewalk/models/browser/*.kdl" "{reports}/features/{model}" "--driver" "node tests/playwright/statewalk/driver.mjs {reports}" "--adapter" "acp" "--deadline" "180"
+}
+
 // TLC in a container (statewalk tlc: --rm, --network none, labelled with the tman run testwalk puts it under).
 // It reads the models alone, so it builds nothing.
 tier "models-tlc" {
     named-only
     statewalk "tlc" "tests/Statewalk/models/*.kdl"
     statewalk "tlc" "tests/Statewalk/models/window/*.kdl"
+    statewalk "tlc" "tests/Statewalk/models/browser/*.kdl"
     statewalk "tlc" "tests/Statewalk/models/checked/*.kdl"
 }
 
@@ -93,7 +110,6 @@ known-undriven "tests/Statewalk/models/checked/backlog-tracker-lease.kdl"
 known-undriven "tests/Statewalk/models/checked/backlog-worktree.kdl"
 known-undriven "tests/Statewalk/models/checked/cancel-names-its-command.kdl"
 known-undriven "tests/Statewalk/models/checked/changed-files-upload.kdl"
-known-undriven "tests/Statewalk/models/checked/chat-crash.kdl"
 known-undriven "tests/Statewalk/models/checked/choices-saved-later.kdl"
 known-undriven "tests/Statewalk/models/checked/claude-account-switch.kdl"
 known-undriven "tests/Statewalk/models/checked/claude-account-two-windows.kdl"
@@ -236,7 +252,6 @@ known-undriven "tests/Statewalk/models/checked/terminal-host-notice.kdl"
 known-undriven "tests/Statewalk/models/checked/terminal-press-shows-question.kdl"
 known-undriven "tests/Statewalk/models/checked/terminal-size-told.kdl"
 known-undriven "tests/Statewalk/models/checked/terminal-start-call.kdl"
-known-undriven "tests/Statewalk/models/checked/thread-wake.kdl"
 known-undriven "tests/Statewalk/models/checked/tile-context.kdl"
 known-undriven "tests/Statewalk/models/checked/typed-after-answer.kdl"
 known-undriven "tests/Statewalk/models/checked/typed-in-order.kdl"

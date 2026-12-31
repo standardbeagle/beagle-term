@@ -24,6 +24,8 @@
 //                               session/new refused" case.
 //   `authenticate` is refused while signed out (-32000).
 //
+//   --lead=<port>               a test makes every move of a turn itself (tests/playwright/fixtures/agent-lead.js), and no
+//                               probe is read.
 //   --hold-turns                no prompt is ever answered: every turn stays open until the agent is stopped.
 //
 // Exits on stdin end. No network, no real agent, no API key required.
@@ -269,6 +271,15 @@ function promptText(params) {
   return '';
 }
 
+// The turn a test leads (--lead): { id, sessionId }.
+let ledTurn = null;
+const ledSay = (text) => notify('session/update', { sessionId: ledTurn.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } });
+const lead = process.argv.some((a) => a.startsWith('--lead=')) ? require('../../playwright/fixtures/agent-lead.js').led({
+  say: ({ text }) => ledSay(text),
+  finish: ({ text }) => { ledSay(text); reply(ledTurn.id, { stopReason: 'end_turn' }); },
+  fail: ({ text }) => send({ jsonrpc: '2.0', id: ledTurn.id, error: { code: -32603, message: text } }),
+}) : null;
+
 function handle(msg) {
   const { id, method, params } = msg;
 
@@ -365,6 +376,7 @@ function handle(msg) {
       const text = promptText(params);
       const trimmed = text.trim();
       if (process.argv.includes('--hold-turns')) break;
+      if (lead) { ledTurn = { id, sessionId }; lead('prompt', { text }); break; }
       if (trimmed === '/mcp' || trimmed === '/mcp-tools' || trimmed.startsWith('/mcp-notice')) {
         const say = (body) => {
           notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: body } } });

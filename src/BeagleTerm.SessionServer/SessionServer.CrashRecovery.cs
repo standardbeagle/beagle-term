@@ -77,6 +77,7 @@ public sealed partial class SessionServer
         _servingSince = Environment.TickCount64;
         _crashNoteTimer ??= new Timer(_ => _ = WriteCrashNotesAsync(skipIfRunning: true), null, CrashNotes.Interval, CrashNotes.Interval);
         _processHandler.AttentionChanged = WriteCrashNotesOnceMoreAsync;
+        _secretHandler.Lent = WriteCrashNotesOnceMoreAsync;
         // A live upgrade's successor never looked at the host for anyone else's terminals (its donor's were handed to it):
         // it looks once, after it serves, so a server beside it — or one that ended without a word — is not left unseen.
         if (!TakesCrashLeftovers) ScheduleHostScan();

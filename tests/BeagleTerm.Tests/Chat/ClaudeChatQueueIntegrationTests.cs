@@ -310,9 +310,10 @@ public sealed partial class ClaudeChatQueueIntegrationTests : IDisposable
             Assert.Equal(["something else"], Sent(client, thread));
             Assert.Empty(Sent(client, chat));
 
+            // The chat's queue and the thread's output are told apart, in no order between them.
+            await UntilAsync(() => LastQueue(client, chat) is { } q && q.GetProperty("items").GetArrayLength() == 0, "the message to leave the chat's queue");
             // The daemon, not the window, chose the folder: the chat's own place in the copy.
             var queue = LastQueue(client, chat)!.Value;
-            Assert.Equal(0, queue.GetProperty("items").GetArrayLength());
             var row = Assert.Single(queue.GetProperty("threads").EnumerateArray());
             Assert.Equal(thread, row.GetProperty("chatId").GetString());
             var folder = row.GetProperty("cwd").GetString()!;

@@ -364,8 +364,8 @@ export interface ClaudeUserMessage {
   /** The CLI's notice that the user stopped the turn; its `result` follows. */
   interrupted?: true;
   /**
-   * The user's own prompt, on a line the daemon seeded from Claude's transcript when a terminal's conversation
-   * opened as a chat (`beagleterm_seed`). The CLI's own `user` lines never carry it: they echo tool results only.
+   * The user's own prompt, on a line of the daemon's (`beagleterm_seed`): each one it gave the CLI, and those of a
+   * terminal's conversation that opened as a chat. The CLI's own `user` lines never carry it: they echo tool results only.
    */
   seededText?: string;
 }
