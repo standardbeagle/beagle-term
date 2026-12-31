@@ -54,4 +54,10 @@ Each pair is rewritten in this voice without adding extra claims, and when the o
 
 ## What the user said
 
-Nothing yet; remarks on the pilot's pages and films go here.
+31 December 2026, on the pilot (README, landing page, guide start page, first session, persistence, and the films
+"Reopen the app, and your build is further along" and "More than one prompt in one window"):
+
+- All five pages and both films were approved as shown, with no changes asked for. They are the reference for the rest.
+- The pages go out before their films. A film waits for the release that has what it shows.
+- Finished films live in their own public repository, `standardbeagle/beagle-term-media`, in 1080p; the site build
+  fetches one pinned commit.
