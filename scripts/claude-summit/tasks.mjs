@@ -59,27 +59,33 @@ export const tasks = {
     async terminal({ui, ev, cwd}) {
       await ui.open(cwd); await ev.shot('ready');
       await ui.say(FIX);
-      await ui.settle({onPrompt: async (_s, n) => { await ev.shot(`approval-${n}`); await ui.press('Enter'); }});
+      await ui.settle({onPrompt: async (_s, n) => { await ev.shot(`approval-${n}`); await ui.approve(); }});
       await ev.shot('finished');
       await ui.press('Control+o'); await ui.sleep(1500); await ev.shot('work-opened');
     },
   },
   2: {
-    async panel({ui, ev, cwd}) {
+    async panel({ui, ev, cwd, agent}) {
+      const plan = agent.panel.plan;
       await ui.open(cwd);
       await ui.planMode();
       await ui.sleep(1000); await ev.shot('plan-mode');
       await ui.say(PLAN);
       await ui.settle({onPrompt: async (_k, n) => {
         await ev.shot(`prompt-${n}`);
-        if (n === 1) {
+        if (n === 1 && plan.asked) {
           await ui.deny('Deny (the plan needs a change; there is no field for a reason)');
           await ui.sleep(1500); await ev.shot('after-deny');
         } else await ui.approve();
       }});
       await ev.shot('after-first-answer');
+      if (!plan.asked) { await ui.openFolds(); await ui.sleep(500); await ev.shot('plan-looked-for-in-the-work'); await plan.look({ui, ev}, 'plan-opened'); }
       await ui.say('Change the plan: the code must also work in lower case. Show me the plan again for approval.');
       await ui.settle({onPrompt: async (_k, n) => { await ev.shot(`second-prompt-${n}`); await ui.approve(); }});
+      if (!plan.asked) {
+        await ev.shot('changed-plan'); await plan.look({ui, ev}, 'changed-plan-opened'); await ui.say(plan.approveBySaying);
+        await ui.settle({onPrompt: async (_k, n) => { await ev.shot(`build-prompt-${n}`); await ui.approve(); }});
+      }
       await ev.shot('finished');
     },
     async terminal({ui, ev, cwd, agent}) {
@@ -87,12 +93,15 @@ export const tasks = {
       for (let i = 0; i < 4 && !agent.terminal.planMode.test(ui.screen()); i++) { await ui.press('Shift+Tab'); await ui.sleep(500); }
       await ev.shot('plan-mode');
       await ui.say(PLAN);
-      let told = false;
-      await ui.settle({onPrompt: async (s, n) => {
-        await ev.shot(`prompt-${n}`);
-        if (!told && await agent.terminal.changePlan({ui, ev}, s, 'The code must also work in lower case.')) told = true;
-        else await ui.press('Enter');
+      const {changePlan, reviewPlan} = agent.terminal, reason = 'The code must also work in lower case.';
+      let told = false, prompts = 0;
+      const settle = () => ui.settle({onPrompt: async (s) => {
+        await ev.shot(`prompt-${++prompts}`);
+        if (changePlan && !told && await changePlan({ui, ev}, s, reason)) told = true;
+        else await ui.approve();
       }});
+      await settle();
+      if (reviewPlan) await reviewPlan({ui, ev, settle}, reason);
       await ev.shot('finished');
     },
   },
@@ -108,6 +117,8 @@ export const tasks = {
         for (let i = 0; i < await fields.count(); i++) {
           const options = fields.nth(i).locator('.acp-q-choice');
           if (await options.count() === 0) {
+            // agy asks for the user's own words in a field of its own after each question; nothing to add there.
+            if (/^Other\b/.test((await fields.nth(i).innerText()).trim())) continue;
             await fields.nth(i).locator('textarea').fill('as I said'); ev.did('typed', 'typed the answer: as I said', 9);
             continue;
           }
@@ -116,7 +127,7 @@ export const tasks = {
           for (const pick of picks) await ui.click(pick, (await pick.locator('span').first().innerText()).trim());
         }
         await ev.shot(`answer-${n}`);
-        await ui.click(ui.question.getByRole('button', {name: 'Send'}), 'Send');
+        await ui.click(ui.question.getByTestId('acp-question-submit'), 'Send');
       }});
       await ev.shot('finished');
     },
@@ -140,24 +151,27 @@ export const tasks = {
       await ui.box.click();
       await page.keyboard.press('Control+v'); ev.did('pastes', 'pressed Ctrl+V with a picture on the clipboard');
       await ui.sleep(1500); await ev.shot('pasted');
+      const attached = await ui.chat.getByText('image.png').count() > 0;
       await ui.say(LOOK);
       await ui.settle({onPrompt: async (k, n) => { await ev.shot(`prompt-${n}`); if (k === 'permission') await ui.approve(); else await ui.click(ui.question.getByRole('button', {name: 'Cancel'}), 'Cancel'); }});
       await ev.shot('answer');
+      if (attached) return;
       await ui.say(`${LOOK} The picture is in the file ${file}`);
       ev.note('the way round: the picture is saved as a file first and its path is typed');
       await ui.settle({onPrompt: async (_k, n) => { await ev.shot(`file-prompt-${n}`); await ui.approve(); }});
       await ev.shot('answer-by-path');
     },
-    async terminal({ui, ev, cwd, pictures, page = ui.page}) {
+    async terminal({ui, ev, cwd, agent, pictures, page = ui.page}) {
       const file = savePicture(pictures, picture());
       await ui.open(cwd);
-      // The machine has no display, so no clipboard Claude Code could read: the picture is dropped on the terminal,
-      // which pastes its path. Claude Code attaches it the same way as a picture from the clipboard.
+      // The machine has no display, so no clipboard the agent could read: the picture is dropped on the terminal,
+      // which pastes its path.
       await page.evaluate((t) => window.term.paste(t), file);
       ev.did('pastes', 'dropped the picture on the terminal (its path is pasted)');
+      ev.note(agent.terminal.picture);
       await ui.sleep(1500); await ev.shot('pasted');
       await ui.say(` ${LOOK}`);
-      await ui.settle({onPrompt: async (_s, n) => { await ev.shot(`prompt-${n}`); await ui.press('Enter'); }});
+      await ui.settle({onPrompt: async (_s, n) => { await ev.shot(`prompt-${n}`); await ui.approve(); }});
       await ev.shot('answer');
     },
   },
@@ -189,23 +203,31 @@ export const tasks = {
     async panel(c) {
       const {ui, ev, cwd, agent} = c;
       const id = agent.sessions.hold(c, YESTERDAY);
-      ev.note('yesterday\'s session is a real one, held just before this recording and dated back 26 hours');
+      ev.note(`yesterday's session is ${agent.sessions.told}`);
       await ui.open(cwd); await ev.shot('opened');
       await ui.box.click(); await ui.page.keyboard.type('/res'); ev.did('typed', 'typed /res in the message box', 4);
       await ui.sleep(1000); await ev.shot('resume-command-looked-for');
-      await ui.box.fill(''); await ui.say('/resume'); await ui.settle(); await ev.shot('resume-command-sent');
-      await ui.click(ui.chat.getByTestId('chat-close'), 'the ✕ of the panel'); await ui.sleep(1000);
-      await ui.command(`/claude --cwd ${cwd} --resume ${id}`);
-      await ui.ready(); await ui.settle({onPrompt: () => ui.approve()}); await ev.shot('opened-with-resume-id');
+      await ui.box.fill(''); await ui.say('/resume'); await ui.sleep(2500); await ev.shot('session-list');
+      const row = ui.page.getByTestId('resume-row').filter({visible: true}).first();
+      if (await row.isVisible()) {
+        await ui.click(row.locator('button.row'), "yesterday's conversation in the list");
+        await ui.sleep(2000); await ui.ready(); await ev.shot('resumed');
+      } else {
+        ev.note(`the panel lists no such conversation; the way round: opening the chat again${id ? ' with the conversation\'s id' : ''}`);
+        await ui.press('Escape'); await ui.sleep(500);
+        await ui.click(ui.chat.getByTestId('chat-close'), 'the ✕ of the panel'); await ui.sleep(1000);
+        await ui.command(agent.panel.open(cwd, id && `--resume ${id}`));
+        await ui.ready(); await ui.settle({onPrompt: () => ui.approve()}); await ev.shot('opened-again');
+      }
       await ui.say(RECALL); await ui.settle({onPrompt: () => ui.approve()}); await ev.shot('recalled');
     },
     async terminal(c) {
       const {ui, ev, cwd, agent} = c;
       // Held in the terminal itself: Claude Code's /resume leaves out sessions made with `claude -p`.
       await ui.open(cwd); await ui.say(YESTERDAY[0]); await ui.settle(); await ui.say(YESTERDAY[1]);
-      await ui.settle({onPrompt: () => ui.press('Enter')}); await ui.say('/exit'); await ui.sleep(3000);
+      await ui.settle({onPrompt: () => ui.approve()}); await ui.say('/exit'); await ui.sleep(3000);
       agent.sessions.backdateAll(cwd);
-      ev.begin('the steps above only made yesterday\'s session, a real one now dated back 26 hours; the task and its clock start here');
+      ev.begin(`the steps above only made yesterday's session, ${agent.sessions.told}; the task and its clock start here`);
       await ui.open(cwd); await ui.say('/resume'); await ui.sleep(2500); await ev.shot('session-list');
       await ui.press('Enter'); await ui.sleep(3000); await ev.shot('resumed');
       await ui.say(RECALL); await ui.settle(); await ev.shot('recalled');
@@ -221,7 +243,7 @@ export const tasks = {
     async terminal({ui, ev, cwd}) {
       await ui.open(cwd); await ui.say(AGENTS);
       const watch = (async () => { for (const s of [6, 6, 8]) { await ui.sleep(s * 1000); if (await ui.busy()) await ev.shot('running'); } })();
-      await ui.settle({onPrompt: async (_s, n) => { await ev.shot(`prompt-${n}`); await ui.press('Enter'); }}); await watch;
+      await ui.settle({onPrompt: async (_s, n) => { await ev.shot(`prompt-${n}`); await ui.approve(); }}); await watch;
       await ev.shot('finished'); await ui.press('Control+o'); await ui.sleep(1500); await ev.shot('work-opened');
     },
   },
@@ -245,17 +267,15 @@ export const tasks = {
       ev.note(`messages on the page after the reload: ${await ui.chat.locator('.message').count()}`);
       if (await ui.chat.isVisible()) { await ui.box.click(); await ui.press('Escape'); await ui.sleep(1000); await ev.shot('escape-while-idle'); }
     },
-    async terminal({ui, ev, cwd}) {
+    async terminal({ui, ev, cwd, agent}) {
       await ui.open(cwd);
       const turns = Number(process.env.SUMMIT_TURNS || 25);
       for (let i = 1; i <= turns; i++) {
-        await ui.say(long(i)); await ui.settle({quiet: 1500, onPrompt: () => ui.press('Enter')});
+        await ui.say(long(i)); await ui.settle({quiet: 1500, onPrompt: () => ui.approve()});
         if (i === 1 || i === turns) await ev.shot(`turn-${i}`);
       }
       await ui.press('PageUp'); await ui.sleep(800); await ev.shot('page-up');
-      await ui.press('Control+o'); await ui.sleep(1200); await ev.shot('transcript-view');
-      await ui.type('/turn 3'); await ui.press('Enter'); await ui.sleep(800); await ev.shot('search-in-transcript');
-      await ui.press('Escape'); await ui.press('Escape'); await ui.sleep(800);
+      await agent.terminal.findInChat({ui, ev});
       await ui.say('What was the topic of my very first message? One line.'); await ui.settle(); await ev.shot('asked-about-the-start');
     },
   },
@@ -269,12 +289,13 @@ const long = (i) => `Turn ${i}: without tools, write a numbered list of 25 short
 
 async function refused(c, open) {
   const {ui, ev, mock, agent} = c;
-  ev.note(`MOCKED: real ${agent.product}, but its server is a stand-in that refuses with an expired sign-in (401), then a used-up limit (429)`);
+  ev.note(`MOCKED: real ${agent.product}, but its server is a stand-in that refuses with ${agent.refusals.staged}`);
   mock.on('401');
   await open(c); await ev.shot('opened');
   await ui.say('Say hello.'); await ui.settle({timeout: 90_000, onPrompt: async () => { await ev.shot('prompt'); await ui.press('Escape'); }}); await ev.shot('expired-sign-in');
   await ui.say('/login'); await ui.sleep(3000); await ev.shot('login-command');
   if (c.side === 'terminal') await ui.press('Escape'); else await ui.settle({timeout: 30_000});
+  if (agent.refusals.noLimit) return ev.note(agent.refusals.noLimit);
   mock.on('429');
   await ui.say('Say hello again.'); await ui.settle({timeout: 90_000, onPrompt: async () => { await ev.shot('prompt'); await ui.press('Escape'); }}); await ev.shot('limit');
 }

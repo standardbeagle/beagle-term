@@ -1,8 +1,8 @@
-# Evidence: nine tasks in the `/claude` panel and in a terminal
+# Evidence: nine tasks in the `{panel}` panel and in a terminal
 
-A script played the user. It did each task once in the panel and once with Claude Code in a terminal. Both sides ran
-the same Claude Code version (2.1.358), the same model (Haiku), the same prompts and equal copies of an invented
-project, with no personal settings, and both asked before edits. The answers come from a real model, so their wording
+A script played the user. It did each task once in the panel and once with {product} in a terminal. Both sides ran
+the same {product} version ({version}), the same model ({model}), the same prompts and equal copies of an invented
+project, with no personal settings. The answers come from a real model, so their wording
 and the number of approvals differ a little between the sides.
 
 How to read it:
@@ -16,12 +16,5 @@ How to read it:
 - Long answers are shortened, and the text says where. Choices in lists are left out of the accessibility trees.
 - Clicks by the script are its own choice. Where it matters, one approval in task 1 was reached with the keyboard only.
 - Typing and waiting times of the script are not a person's. Compare steps, not seconds.
-- In plan mode the model line showed Sonnet in the panel although Haiku was chosen.
-- Task 5, panel: the second long answer ended by itself just before the extra message was sent, so that message did
-  not have to wait. An extra picture from an earlier run of the same task (older BeagleTerm commit, same panel code
-  path) shows a message that did wait: a row "1 queued" with the text and the buttons Edit, Remove, "Send now" and
-  "New thread".
-- Task 6: yesterday's session was a real one, dated back 26 hours. Claude's automatic notes were off on both sides.
-- Task 9 is mocked: real Claude Code, talking to a stand-in server that answers with an expired sign-in (401) and then
-  a used-up limit (429).
+{notes}
 - Recordings exist for all of this, but you do not get them.
