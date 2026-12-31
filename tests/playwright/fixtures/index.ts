@@ -731,6 +731,22 @@ export async function backendHealthy(timeoutMs = 3_000): Promise<boolean> {
 }
 
 /**
+ * What `read` answers once it has answered the same for a second. For a terminal's size: the window starts a program at a size it
+ * reckons and fits the terminal once its block is drawn, after the first output (115x31, then 117x34).
+ */
+export async function settled<T>(read: () => Promise<T>): Promise<T> {
+  let last = await read();
+  let since = Date.now();
+  await expect.poll(async () => {
+    const now = await read();
+    if (JSON.stringify(now) !== JSON.stringify(last)) since = Date.now();
+    last = now;
+    return Date.now() - since;
+  }, { timeout: 15_000, message: 'it never stayed the same for a second' }).toBeGreaterThan(1_000);
+  return last;
+}
+
+/**
  * Navigate to the app, auto-start a local session, and wait for it to be ready.
  * Uses ?auto-session to skip the connection picker.
  *
