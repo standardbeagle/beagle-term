@@ -432,7 +432,7 @@ internal static class RepoUrlNormalizer
 /// A small daemon-wide cache of <see cref="RepoIdentityResolver.Resolve"/>, keyed by the
 /// directory asked about. An entry lives <see cref="Ttl"/> (60s): a repository's branch and
 /// origin change under it, so nothing is cached forever, and a command whose first word is
-/// <c>git</c> re-reads regardless (<see cref="Get"/> with <c>refresh</c>). An <c>error</c> is not kept. Bounded; when full it
+/// <c>git</c>, or one that changed the folder, re-reads regardless (<see cref="Get"/> with <c>refresh</c>). An <c>error</c> is not kept. Bounded; when full it
 /// forgets everything rather than tracking recency, which costs one re-read per directory.
 /// </summary>
 internal sealed class RepoIdentityCache(TimeProvider? time = null, Func<string?, RepoIdentity>? resolve = null)
