@@ -7,7 +7,7 @@
   import { getChatPaneControls } from '../chat-pane-context';
   import { expandOneShot, oneShotCommands } from '$lib/utils/chat-one-shots';
   import { resolveChatEscapeAction, resolveChatCtrlC, SECOND_PRESS_MS } from '$lib/utils/chat-escape';
-  import { focusIsIdle } from '$lib/utils/center-focus';
+  import { messageBoxKeyboard } from '$lib/utils/message-box-keyboard';
   import { composerSendAction } from '$lib/stores/chat-queue';
   import ChatAttachmentList from './ChatAttachmentList.svelte';
   import ComposerSuggestions, { type Suggestion } from './ComposerSuggestions.svelte';
@@ -50,7 +50,7 @@
   // Set when the chat is a desktop process's pane (ChatPaneSlot); absent in any other host.
   const pane = getChatPaneControls();
 
-  let inputRef: HTMLTextAreaElement;
+  let inputRef = $state<HTMLTextAreaElement>();
 
   /** Puts the keyboard in the box. False when it cannot take it: mid-turn it is disabled. */
   export function focusInput(): boolean {
@@ -242,19 +242,10 @@
     if (event.key === 'Escape' && event.target !== inputRef) handleKeyDownInner(event);
   }
 
-  // A turn disables the input, and a disabled element drops focus to the page: keep it in the
-  // chat so Ctrl+C and Escape still reach this panel mid-turn.
-  /** The composer had the keyboard and lost it only to being disabled (a turn starting). */
-  let composerHadFocus = false;
+  const keyboard = $derived(inputRef && chatRoot ? messageBoxKeyboard(inputRef, chatRoot) : null);
   $effect(() => {
-    if (!inputDisabled || !chatRoot || !inputRef) return;
-    // Only when the composer HAD the keyboard. From the body it took focus for any turn that
-    // started — an agent's own turn, or a restore replaying a conversation — which made the
-    // startup focus land on whichever chat replayed last.
-    const active = document.activeElement;
-    if (active === inputRef || (focusIsIdle(active) && composerHadFocus)) {
-      untrack(() => chatRoot?.focus({ preventScroll: true }));
-    }
+    const [now, closed] = [keyboard, inputDisabled];
+    untrack(() => (closed ? now?.closed() : now?.opened()));
   });
 
   function handleInput() {
@@ -365,8 +356,8 @@
     bind:this={inputRef}
     bind:value={session.inputValue}
     oninput={handleInput}
-    onfocus={() => { composerHadFocus = true; onUserHere(); }}
-    onblur={(e) => { if (e.relatedTarget || !inputRef?.disabled) composerHadFocus = false; }}
+    onfocus={() => { keyboard?.focused(); onUserHere(); }}
+    onblur={(e) => keyboard?.blurred(e.relatedTarget)}
     onkeydown={(e) => { if (!suggestions.handleKey(e)) handleKeyDownInner(e); }}
     placeholder={placeholder}
     aria-label="Message {title}"

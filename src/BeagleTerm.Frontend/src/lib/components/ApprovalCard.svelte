@@ -10,6 +10,7 @@
   import { keepClear } from '$lib/actions/clear-of-entry';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { cardKey, isComposing, keyboardOf, type CardKeyboard } from '$lib/utils/approval-keyboard';
+  import { messageBoxOf } from '$lib/utils/message-box-keyboard';
   import { placeQuestion, type QuestionPlacement } from '$lib/utils/question-placement';
 
   interface Choice {
@@ -107,8 +108,7 @@
 
   onMount(() => {
     const chat = rootRef.closest<HTMLElement>('.ai-chat');
-    const messageBox = () => chat?.querySelector<HTMLTextAreaElement>('.input-area textarea:not(:disabled)') ?? chat;
-    const own = keyboard = keyboardOf(rootRef, chat, () => (placement === 'in-place' ? messageBox() : null));
+    const own = keyboard = keyboardOf(rootRef, chat, () => (placement === 'in-place' ? messageBoxOf(chat) : null));
     chat?.addEventListener('keydown', reach, true);
     // On screen, the chat's ring is the signal and the card waits at the bottom of the chat for the
     // user to come to it: nothing takes the keyboard. Off screen it is a dialog, and takes the

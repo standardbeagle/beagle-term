@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { keyboardBack } from '$lib/actions/keyboard-back';
   import AcpSettingControls from './AcpSettingControls.svelte';
   import AskGuard from './AskGuard.svelte';
   import AcpPermissionCard from './AcpPermissionCard.svelte';
@@ -308,25 +309,26 @@
       <AcpSignInCard signIn={kept.signedOut} onRetry={link.retrySignIn} />
     {/if}
     <AskGuard asked={kept.pendingPermission?.requestId ?? null}>
-      {#if kept.pendingPermission?.elicitation}
-        <div class="acp-permission">
-          {#key kept.pendingPermission.requestId}
-            <AcpQuestionCard
-              elicitation={kept.pendingPermission.elicitation}
-              failure={kept.pendingPermission.failure}
-              draft={kept.pendingPermission.draft}
-              onAnswer={prompts.answerQuestion}
-              onCancel={() => prompts.respondPermission(null)}
-              onDismiss={prompts.dismissPermission}
-            >
-              {#snippet cost()}<AgentCacheNote agentId={`acp-${session.sessionId}`} />{/snippet}
-            </AcpQuestionCard>
-          {/key}
-        </div>
-      {:else if kept.pendingPermission}
-        <div class="acp-permission">
-          <AcpPermissionCard asked={kept.pendingPermission} {prompts} />
-        </div>
+      {#if kept.pendingPermission}
+        {@const asked = kept.pendingPermission}
+        {#key asked.requestId}
+          <div class="acp-permission" use:keyboardBack={asked.requestId}>
+            {#if asked.elicitation}
+              <AcpQuestionCard
+                elicitation={asked.elicitation}
+                failure={asked.failure}
+                draft={asked.draft}
+                onAnswer={prompts.answerQuestion}
+                onCancel={() => prompts.respondPermission(null)}
+                onDismiss={prompts.dismissPermission}
+              >
+                {#snippet cost()}<AgentCacheNote agentId={`acp-${session.sessionId}`} />{/snippet}
+              </AcpQuestionCard>
+            {:else}
+              <AcpPermissionCard {asked} {prompts} />
+            {/if}
+          </div>
+        {/key}
       {/if}
     </AskGuard>
   {/snippet}

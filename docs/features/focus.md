@@ -48,7 +48,10 @@ exception is an explicit request to be shown something: `desktop focus`, "Go to 
 
 **d. Overlays and dialogs.** A layer the user opens (editor, viewer, database) takes focus when it
 mounts (`noteOpen` → `claimOpen`). Chats use their own `session.focusRequest`, checked with
-`focusIsLost`/`focusMovedSince`, and `AiChat` calls `.focus()` itself. Closing or Esc returns focus
+`focusIsLost`/`focusMovedSince`, and `AiChat` calls `.focus()` itself. While a chat's message
+box is closed (the chat still starts, or a turn of an agent without a queue runs) the chat's frame holds
+the keyboard for it, and the box has it as soon as it opens; the card of an approval or a question gives
+it back the same way (`message-box-keyboard.ts`, [the model](../states/chat-message-box.md)). Closing or Esc returns focus
 to exactly the element it came from if it still exists (`focus-return.ts`), else rule a. That return
 happens only when focus was in a layer or lost: an agent closing an editor while the user types
 elsewhere moves nothing. Focus traps release on close.

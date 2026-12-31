@@ -1043,6 +1043,22 @@ describe('ClaudeChat Stop and dialogs', () => {
       expect(session.pendingQuestion).toBeNull();
     });
 
+    it('gives the keyboard back to the message box once it is answered, and the key that sent it is up', async () => {
+      await liveChat('proc-1');
+      output('proc-1', ask);
+      await settle();
+      pick('wrap').click();
+      const box = write('q0', 'teal');
+      await settle();
+      box.focus();
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await settle();
+      expect(host!.querySelector('.question-card')).toBeNull();
+      expect(document.activeElement, 'a held Enter does not go on in the message box').not.toBe(host!.querySelector('.input-area textarea'));
+      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter' }));
+      expect(document.activeElement).toBe(host!.querySelector('.input-area textarea'));
+    });
+
     it('takes own words instead of an option, and Enter sends them', async () => {
       await liveChat('proc-1');
       output('proc-1', ask);
