@@ -770,7 +770,9 @@ describe('an inline terminal\'s screen across a remount', () => {
   it('a block whose program ended before it was drawn shows the last screen the daemon kept', async () => {
     const onSessionCreated = vi.fn();
     const onSessionExited = vi.fn();
-    mountBlock({ executionId: 'exec-quick', attachSessionId: 'proc-quick', completed: true, onSessionCreated, onSessionExited });
+    const onFocus = vi.fn();
+    const foreground = processStore.foregroundProcessId;
+    mountBlock({ executionId: 'exec-quick', attachSessionId: 'proc-quick', fromCommand: true, completed: true, onSessionCreated, onSessionExited, onFocus });
     await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
 
     deliver('process:attached', { processId: 'proc-quick', state: 'Exited' });
@@ -783,6 +785,9 @@ describe('an inline terminal\'s screen across a remount', () => {
     // It ended long ago, and was told so then.
     expect(onSessionCreated).not.toHaveBeenCalled();
     expect(onSessionExited).not.toHaveBeenCalled();
+    // And it takes neither the keyboard nor the foreground from what runs.
+    expect(onFocus).not.toHaveBeenCalled();
+    expect(processStore.foregroundProcessId).toBe(foreground);
   });
 
   it('such a block stays an empty record when the daemon has no last screen for it', async () => {
