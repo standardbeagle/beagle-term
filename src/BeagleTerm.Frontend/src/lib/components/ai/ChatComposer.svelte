@@ -351,10 +351,11 @@
 
   // As high as its text, whoever put it there or took it away: the user, a sent message, a kept draft.
   $effect(() => {
-    void session.inputValue;
+    const empty = !session.inputValue;
     if (!inputRef) return;
     inputRef.style.height = 'auto';
-    inputRef.style.height = Math.min(inputRef.scrollHeight, 200) + 'px';
+    // Empty is one line (`rows`), never measured: the browser can report two lines for an empty box.
+    if (!empty) inputRef.style.height = Math.min(inputRef.scrollHeight, 200) + 'px';
   });
 
   // No focus on mount: every mount used to take the keyboard — each chat a restore brought back,
