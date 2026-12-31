@@ -1847,7 +1847,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             {
                 if (_transcripts is { } forgetStore)
                 {
-                    await forgetStore.DeleteAsync(ManagedProcess.TranscriptKind, processId, cancellationToken);
+                    await ChatRecord.OfClaude(forgetStore, processId).DeleteAsync(cancellationToken);
                     // Closing the chat discards its resume record too.
                     ProgramResumeStore.Forget(forgetStore, processId);
                 }
@@ -1881,7 +1881,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             // order); it is unbounded by that cap, so it is opt-in — no reply frame is made larger
             // than a caller asked for.
             var includeArchive = request.GetParam("includeArchive") is { ValueKind: System.Text.Json.JsonValueKind.True };
-            try { transcript = await store.LoadAsync(ManagedProcess.TranscriptKind, processId, includeArchive, cancellationToken); }
+            try { transcript = await ChatRecord.OfClaude(store, processId).ReadAsync(cancellationToken, includeArchive); }
             catch (Exception ex)
             {
                 await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "process.transcript", ex,

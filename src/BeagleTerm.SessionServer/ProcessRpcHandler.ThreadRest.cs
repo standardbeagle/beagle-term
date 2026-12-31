@@ -445,7 +445,7 @@ internal sealed partial class ProcessRpcHandler
             await chat.TerminateAsync().ConfigureAwait(false);
             await chat.ExitSettled.WaitAsync(HandoverExitTimeout, ActivityClock).ConfigureAwait(false);
             if (_transcripts is not { } store) return;
-            await store.DeleteAsync(ManagedProcess.TranscriptKind, chatId, CancellationToken.None).ConfigureAwait(false);
+            await ChatRecord.OfClaude(store, chatId).DeleteAsync(CancellationToken.None).ConfigureAwait(false);
             ProgramResumeStore.Forget(store, chatId);
         }
         catch (Exception ex) { RpcErrorScrub.LogFault("thread wake forgotten", ex); }
@@ -497,17 +497,6 @@ internal sealed partial class ProcessRpcHandler
     /// The chat's stream so far, flushed first so what is read back is all of it. A transcript that cannot be read throws:
     /// starting over it would leave the window without the conversation.
     /// </summary>
-    private async Task<List<byte[]>> ChatTranscriptAsync(string chatId, CancellationToken ct)
-    {
-        var chunks = new List<byte[]>();
-        if (_transcripts is not { } store) return chunks;
-        await store.FlushAsync(ct).ConfigureAwait(false);
-        if (await store.LoadAsync(ManagedProcess.TranscriptKind, chatId, ct).ConfigureAwait(false) is not { } transcript) return chunks;
-        foreach (var line in transcript.Lines)
-        {
-            try { chunks.Add(Convert.FromBase64String(line)); }
-            catch (FormatException) { /* one bad line does not cost the conversation */ }
-        }
-        return chunks;
-    }
+    private async Task<List<byte[]>> ChatTranscriptAsync(string chatId, CancellationToken ct) =>
+        _transcripts is { } store ? await ChatRecord.OfClaude(store, chatId).ReadOutputAsync(ct).ConfigureAwait(false) : [];
 }

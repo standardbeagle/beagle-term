@@ -1245,7 +1245,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         try
         {
             WriteWhole(path, SerializeHeader(current.Header), current.Lines, reserve,
-                lineChunks: current.Header.Kind == ManagedProcess.TranscriptKind,
+                lineChunks: current.Header.Kind == ChatRecord.ClaudeKind,
                 minKeepFrom: current.Lines.Count / 2, abandonOnArchiveFailure: true);
             _archiveRetryAt.Remove(path);
         }
