@@ -717,9 +717,11 @@ describe('ClaudeChat Stop and dialogs', () => {
       });
 
       it('denies with Escape in the card, and lets the turn go on', async () => {
-        await liveChat('proc-1');
+        const session = await liveChat('proc-1');
+        session.isProcessing = true;
         output('proc-1', call('b', 'Bash', { command: 'npm test' }), deniedPrompt('r1', 'Bash', 'b', { command: 'npm test' }));
         await settle();
+        expect(session.isProcessing, 'a turn runs, so Escape outside the card would stop it').toBe(true);
         host!.querySelector('.permission-overlay')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         await settle();
         expect(lastAnswer()).toMatchObject({ behavior: 'deny' });
