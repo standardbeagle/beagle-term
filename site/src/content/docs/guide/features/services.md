@@ -27,7 +27,7 @@ To confirm that `web` is up, list the services on this host:
 bctl service list
 ```
 
-The list prints five columns: `NAME`, `STATE`, `RESTART`, `PROCESS`, and `COMMAND`. If no services are declared on the host, it tells you to declare one with `bctl service add`. States you may see in `STATE` include:
+The list prints five columns: `NAME`, `STATE`, `RESTART`, `PROCESS`, and `COMMAND`. The number in `PROCESS` is BeagleTerm's own number for the terminal a service runs in, not the system's process ID, so you can't pass it to `kill`; use the commands on this page to stop or restart a service. If no services are declared on the host, it tells you to declare one with `bctl service add`. States you may see in `STATE` include:
 
 - `running`: the service is up.
 - `waiting to restart`: after a crash, with the time it will try again.
