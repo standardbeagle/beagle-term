@@ -2078,6 +2078,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
           return true;
         },
         (again) => queueKindRestores(desktopId, ownerProcessId, again, sessionManagerId));
+      // Its record is gone, but a chat of it may be open here (a reconnect): it is told, or it goes on as if its agent ran.
+      for (const { sessionId } of records) {
+        if (alive.has(sessionId) || recoverable.has(sessionId) || verdictFor(outcome.value.verdicts, sessionId).verdict !== 'exited') continue;
+        ctx.noteAgentEnded(sessionId);
+      }
       publishAgentRestores(desktopId, ownerProcessId, kind, sessionManagerId, live, recovered);
       flushSync();
     });
