@@ -1,0 +1,165 @@
+// What GitHub Copilot CLI 1.0.129 asks the user in one turn of an /acp chat: permission for two tool calls and a question of its own
+// (ask_user), at the same time and in any order. The chat shows one, the oldest, and the others wait behind it. Copilot never
+// takes a request back: when one call is refused, or always allowed, it ends the other call itself and leaves its request open; and it answers a
+// cancelled prompt without waiting for the answers. One of four models of its channel (copilot-cli-session.kdl names them).
+//
+// Safety: no request is dropped while Copilot waits for it (`nothing-dropped`), one is always on screen while any is open
+// (`one-is-shown`), one whose call is over is put away (`nothing-stale`), and a turn that is over, or that the user was told is, asks
+// nothing (`over-asks-nothing`). Each protection has a variant without it, and statewalk check finds the fault in each:
+//   variant `replaces` a second request takes the place of the one on screen
+//   variant `kept`     a request whose call Copilot ended itself stays
+//   variant `asked`    a request of a turn the chat gave up on is shown
+//
+// Driven against the window's own code (the chat's prompts) by the window driver, which plays Copilot and the session server; that the
+// session server settles a request whose call is over is tested in AcpPermissionLevelLifecycleTests. The recordings in
+// tests/fixtures/copilot-cli-channel are walks of this model (copilot-channel-recordings.test.ts).
+//
+// Not modelled: requests that the chat's permission level answers (docs/features/acp-review.md); an answer that does not arrive (AcpChat.mounted.test.ts), and
+// one given between Stop and Copilot's confirmation; a plan to approve: Copilot asks no client of BeagleTerm's kind for it.
+model "copilot-cli-requests"
+fixture "a-copilot-turn-that-asks"
+
+actor "daemon" role="daemon"
+
+machine "Turn" {
+    state "Running" initial=#true terminal=#true observe="the prompt is out"
+    state "Cancelling" terminal=#true observe="the user pressed Stop, and Copilot has not confirmed it"
+    state "GivenUp" terminal=#true observe="the chat told the user that the turn stopped; Copilot has not"
+    state "Over" terminal=#true observe="Copilot answered the prompt"
+    instance "turn"
+
+    action "stops" environment=#true description="the user presses Stop: the session server answers every open request and sends session/cancel" {
+        move from="Running" to="Cancelling"
+        roles "daemon"
+    }
+    action "waitsTooLong" environment=#true description="Copilot does not confirm the stop within five seconds" {
+        move from="Cancelling" to="GivenUp"
+        roles "daemon"
+        effect instance="first" from="Shown" to="Over"
+        effect instance="first" from="Next" to="Over"
+        effect instance="first" from="Last" to="Over"
+        effect instance="second" from="Shown" to="Over"
+        effect instance="second" from="Next" to="Over"
+        effect instance="second" from="Last" to="Over"
+        effect instance="question" from="Shown" to="Over"
+        effect instance="question" from="Next" to="Over"
+        effect instance="question" from="Last" to="Over"
+    }
+    action "ends" environment=#true description="Copilot answers the prompt, also with requests still open" {
+        move from="Running" to="Over"
+        move from="Cancelling" to="Over"
+        move from="GivenUp" to="Over"
+        roles "daemon"
+        effect instance="first" from="Shown" to="Over"
+        effect instance="first" from="Next" to="Over"
+        effect instance="first" from="Last" to="Over"
+        effect instance="second" from="Shown" to="Over"
+        effect instance="second" from="Next" to="Over"
+        effect instance="second" from="Last" to="Over"
+        effect instance="question" from="Shown" to="Over"
+        effect instance="question" from="Next" to="Over"
+        effect instance="question" from="Last" to="Over"
+    }
+}
+
+machine "Request" {
+    state "NotAsked" initial=#true terminal=#true observe="Copilot has not asked it"
+    state "Shown" terminal=#true observe="it is on screen"
+    state "Next" terminal=#true observe="it waits behind the one on screen"
+    state "Last" terminal=#true observe="it waits behind two"
+    state "Answered" terminal=#true observe="Copilot has the user's answer"
+    state "Over" terminal=#true observe="put away without the user's answer: Copilot needs none any more"
+    state "Dropped" terminal=#true observe="gone from the chat while Copilot waits for its answer"
+    state "Stale" terminal=#true observe="still in the chat although its call is over"
+    instance "first"
+    instance "second"
+    instance "question"
+
+    action "asked" environment=#true description="Copilot asks, and nothing else is open" {
+        move from="NotAsked" to="Shown"
+        roles "daemon"
+        requires "turn is Running and count(Request, Shown) == 0" bound=#true
+    }
+    action "askedBeside" environment=#true description="Copilot asks while another is on screen" {
+        move from="NotAsked" to="Next"
+        roles "daemon"
+        requires "turn is Running and count(Request, Shown) == 1 and count(Request, Next) == 0" bound=#true
+    }
+    action "askedThird" environment=#true description="Copilot asks while two others are open" {
+        move from="NotAsked" to="Last"
+        roles "daemon"
+        requires "turn is Running and count(Request, Next) == 1" bound=#true
+    }
+    action "askedLate" environment=#true description="Copilot asks in a turn the chat gave up on: it is answered cancelled at once" {
+        move from="NotAsked" to="Over"
+        roles "daemon"
+        requires "turn is GivenUp" bound=#true
+    }
+    action "accept" environment=#true description="the user allows the call, or sends an answer to the question" {
+        move from="Shown" to="Answered"
+        roles "daemon"
+        requires "turn is Running" bound=#true
+        effect instance="first" from="Next" to="Shown"
+        effect instance="first" from="Last" to="Next"
+        effect instance="second" from="Next" to="Shown"
+        effect instance="second" from="Last" to="Next"
+        effect instance="question" from="Next" to="Shown"
+        effect instance="question" from="Last" to="Next"
+    }
+    action "refuse" environment=#true description="the user refuses the call, or declines the question" {
+        move from="Shown" to="Answered"
+        roles "daemon"
+        requires "turn is Running" bound=#true
+        effect instance="first" from="Next" to="Shown"
+        effect instance="first" from="Last" to="Next"
+        effect instance="second" from="Next" to="Shown"
+        effect instance="second" from="Last" to="Next"
+        effect instance="question" from="Next" to="Shown"
+        effect instance="question" from="Last" to="Next"
+    }
+    action "endedByAgent" environment=#true description="Copilot ends the call of the request on screen without an answer to it" {
+        move from="Shown" to="Over"
+        roles "daemon"
+        requires "turn is Running and not (self is question)" bound=#true
+        effect instance="first" from="Next" to="Shown"
+        effect instance="first" from="Last" to="Next"
+        effect instance="second" from="Next" to="Shown"
+        effect instance="second" from="Last" to="Next"
+        effect instance="question" from="Next" to="Shown"
+        effect instance="question" from="Last" to="Next"
+    }
+    action "nextEndedByAgent" environment=#true description="the same for the one behind it" {
+        move from="Next" to="Over"
+        roles "daemon"
+        requires "turn is Running and not (self is question)" bound=#true
+        effect instance="first" from="Last" to="Next"
+        effect instance="second" from="Last" to="Next"
+        effect instance="question" from="Last" to="Next"
+    }
+    action "lastEndedByAgent" environment=#true description="the same for the last" {
+        move from="Last" to="Over"
+        roles "daemon"
+        requires "turn is Running and not (self is question)" bound=#true
+    }
+}
+
+invariant "nothing-dropped" "count(Request, Dropped) == 0"
+invariant "nothing-stale" "count(Request, Stale) == 0"
+invariant "one-is-shown" "count(Request, Shown) <= 1 and ((count(Request, Next) >= 1 or count(Request, Last) >= 1) => count(Request, Shown) == 1)"
+invariant "over-asks-nothing" "turn in (GivenUp, Over) => count(Request, Shown) == 0"
+
+variant "replaces" expect="nothing-dropped one-is-shown" description="a second request takes the place of the one on screen" {
+    add "Request.askedBeside" {
+        effect instance="first" from="Shown" to="Dropped"
+        effect instance="second" from="Shown" to="Dropped"
+        effect instance="question" from="Shown" to="Dropped"
+    }
+}
+
+variant "kept" expect="nothing-stale" description="a request whose call Copilot ended itself stays in the chat" {
+    change "Request.nextEndedByAgent" "move" from="Next" to="Stale"
+}
+
+variant "asked" expect="over-asks-nothing" description="a request of a turn the chat gave up on is shown" {
+    change "Request.askedLate" "move" from="NotAsked" to="Shown"
+}
