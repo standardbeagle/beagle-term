@@ -68,6 +68,9 @@ internal readonly record struct ChatStamp(string Id, DateTimeOffset? At)
         catch (FormatException) { return false; }
     }
 
+    /// <summary>Whether a chunk of <c>/claude</c>'s stream is a stamp (<see cref="Line"/>).</summary>
+    internal static bool IsStamp(ReadOnlySpan<byte> chunk) => chunk.StartsWith("{\"type\":\"beagleterm_stamp\""u8);
+
     /// <summary>Whether a stored line begins an entry the daemon stamped, in either chat's record.</summary>
     internal static bool BeginsEntry(string stored) =>
         stored.StartsWith(StoredLineStart, StringComparison.Ordinal)

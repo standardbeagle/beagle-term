@@ -339,6 +339,9 @@ internal static partial class DeviceGate
             return payload.ValueKind == JsonValueKind.Object && payload.EnumerateObject().All(f => BacklogReadyFields.Contains(f.Name)) ? null : "agents";
         if (type == "acp:setPermission" && IsUserOnly(payload) && !scopes.Contains(Terminal)) return "scope";
         if (FileEdit.Contains(type) && !scopes.Contains(Terminal)) return "scope";
+        // The scope is for /acp chats. A /claude chat runs in a terminal's place, and no list a device is given names one.
+        if (type == "chat:history" && !(payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("chat", out var chat)
+            && chat.ValueKind == JsonValueKind.String && chat.GetString() == "acp")) return "scope";
         if (type is "chat:start" or "chat:resume") return RefuseChatStart(scopes, type, payload);
         return null;
     }

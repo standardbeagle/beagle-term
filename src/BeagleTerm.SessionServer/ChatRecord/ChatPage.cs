@@ -13,6 +13,12 @@ internal sealed record ChatPage(IReadOnlyList<string> Lines, string? Before)
     /// <summary>How much a window is given at once. A page begins with what the user said, so it is this much or a little more.</summary>
     internal const int Chars = 256 * 1024;
 
+    /// <summary>
+    /// What is in front of a page goes with it when it is no more than this: what the CLI says before the first prompt would be a page
+    /// with nothing to show.
+    /// </summary>
+    internal const int Rest = 16 * 1024;
+
     /// <summary>A turn longer than this is cut, at a line.</summary>
     internal const int MaxChars = 4 * 1024 * 1024;
 
@@ -29,8 +35,18 @@ internal sealed record ChatPage(IReadOnlyList<string> Lines, string? Before)
         stored.StartsWith(StoredPromptStart, StringComparison.Ordinal)
         || stored.StartsWith('{') && stored.AsSpan(0, Math.Min(stored.Length, 400)).IndexOf("\"kind\":\"user_message_chunk\"", StringComparison.Ordinal) >= 0;
 
-    /// <summary>Names a line of the record, so that what is in front of it can be asked for: by its place when that is known, else by what it says.</summary>
-    internal static string CursorOf(string stored) => ChatStamp.PlaceOf(stored) is { } place ? CursorOf(place) : "h" + Digest(stored);
+    /// <summary>How many lines a cursor names (<see cref="CursorOf(IEnumerable{string})"/>).</summary>
+    private const int NamedLines = 8;
+
+    /// <summary>
+    /// Names where <paramref name="lines"/> begin in the record, so that what is in front can be asked for: by the place when that is
+    /// known, else by what the first few of them say. One could be a line the disk refused, which the record does not have.
+    /// </summary>
+    internal static string CursorOf(IEnumerable<string> lines)
+    {
+        var first = lines.Take(NamedLines).ToList();
+        return ChatStamp.PlaceOf(first[0]) is { } place ? CursorOf(place) : "h" + string.Concat(first.Select(Digest));
+    }
 
     internal static string CursorOf(long place) => "p" + place.ToString(CultureInfo.InvariantCulture);
 
@@ -42,6 +58,7 @@ internal sealed record ChatPage(IReadOnlyList<string> Lines, string? Before)
     {
         place = null;
         isIt = null;
+        if (cursor.Length == 0) return false;
         if (cursor.StartsWith('e'))
         {
             var id = cursor[1..];
@@ -56,10 +73,16 @@ internal sealed record ChatPage(IReadOnlyList<string> Lines, string? Before)
             place = at;
             return true;
         }
-        if (cursor.Length != 33 || cursor[0] != 'h') return false;
-        isIt = line => string.Equals(Digest(line), cursor[1..], StringComparison.Ordinal);
+        if (cursor[0] != 'h' || cursor.Length == 1 || (cursor.Length - 1) % DigestChars != 0 || cursor.Length > MaxCursorChars) return false;
+        var named = cursor[1..].Chunk(DigestChars).Select(c => new string(c)).ToHashSet(StringComparer.Ordinal);
+        isIt = line => named.Contains(Digest(line));
         return true;
     }
 
-    private static string Digest(string line) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(line)).AsSpan(0, 16));
+    private const int DigestChars = 16;
+
+    /// <summary>No cursor is longer.</summary>
+    internal const int MaxCursorChars = 1 + NamedLines * DigestChars;
+
+    private static string Digest(string line) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(line)).AsSpan(0, DigestChars / 2));
 }

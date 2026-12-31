@@ -85,13 +85,13 @@ public sealed class ChatRecordTests : IAsyncLifetime
         record.Begin(new TranscriptHeader());
         await WriteTurnsAsync(record, 20);
 
-        var page = await record.ReadPageAsync(ChatPage.CursorOf(Convert.ToBase64String(Prompt(7))), CancellationToken.None);
+        var page = await record.ReadPageAsync(ChatPage.CursorOf([Convert.ToBase64String(Prompt(7))]), CancellationToken.None);
 
         var text = string.Concat(page!.Lines.Select(Text));
         Assert.Null(page.Before);
         Assert.Contains("\"prompt 6\"", text);
         Assert.DoesNotContain("\"prompt 7\"", text);
-        Assert.Null(await record.ReadPageAsync(ChatPage.CursorOf("bm90IHRoZXJl"), CancellationToken.None));
+        Assert.Null(await record.ReadPageAsync(ChatPage.CursorOf(["bm90IHRoZXJl"]), CancellationToken.None));
         Assert.Null(await record.ReadPageAsync("nonsense", CancellationToken.None));
     }
 
@@ -217,7 +217,7 @@ public sealed class ChatRecordTests : IAsyncLifetime
         Assert.Equal(3, page.Lines.Distinct().Count());
         var recovered = await record.ReadAsync(CancellationToken.None);
         Assert.Equal(page.Lines, recovered!.Placed().Select(l => ChatStamp.OfPlace(l.Place).Into(l.Line)));
-        var middle = await record.ReadPageAsync(ChatPage.CursorOf(page.Lines[1]), CancellationToken.None);
+        var middle = await record.ReadPageAsync(ChatPage.CursorOf(page.Lines.Skip(1)), CancellationToken.None);
         Assert.Equal([page.Lines[0]], middle!.Lines);
     }
 
@@ -240,6 +240,141 @@ public sealed class ChatRecordTests : IAsyncLifetime
         Assert.Contains("\"method\":\"acp.gap\"", lines[1]);
         Assert.Contains("\"lost\":1", lines[1]);
         Assert.Contains("\"n\":3", lines[2]);
+    }
+
+    /// <summary>The record could not be begun: nobody is told that a line is saved, and it is begun once the disk has room.</summary>
+    [Fact]
+    public async Task ARecordTheDiskDidNotLetBegin_IsBegunWithTheNextLine()
+    {
+        var full = true;
+        _store.WritingWholeForTests = _ => { if (full) throw new IOException("full"); };
+        var record = new ChatRecord(_store, ChatRecord.AcpKind, "s");
+        record.Begin(new TranscriptHeader { Command = "agent" });
+        await Assert.ThrowsAsync<IOException>(() => record.Append("{\"jsonrpc\":\"2.0\",\"method\":\"acp.delta\",\"params\":{\"n\":1}}"));
+        _store.UpdateHeader(ChatRecord.AcpKind, "s", h => h with { Cwd = "/w" });
+        full = false;
+        await record.Append("{\"jsonrpc\":\"2.0\",\"method\":\"acp.delta\",\"params\":{\"n\":2}}");
+
+        var kept = (await record.ReadAsync(CancellationToken.None))!;
+        Assert.Equal(("agent", "/w"), (kept.Header.Command, kept.Header.Cwd));
+        Assert.Equal(2, kept.Lines.Count);
+        Assert.Contains("\"method\":\"acp.gap\"", kept.Lines[0]);
+    }
+
+    [Fact]
+    public async Task ALineForARecordTheUserDeleted_IsNotSaidToBeSaved()
+    {
+        var record = new ChatRecord(_store, ChatRecord.AcpKind, "s");
+        record.Begin(new TranscriptHeader());
+        await record.DeleteAsync(CancellationToken.None);
+        await Assert.ThrowsAsync<IOException>(() => record.Append("{}"));
+        Assert.False(record.Exists);
+    }
+
+    /// <summary>A disk that hangs: the sender is told that it is not saved, and nothing waits for ever.</summary>
+    [Fact]
+    public async Task ASaveThatNeverEnds_IsNotWaitedForForEver()
+    {
+        Assert.False(await ChatRecord.IsSavedAsync("s", new TaskCompletionSource().Task, TimeSpan.FromMilliseconds(1)));
+        Assert.False(await ChatRecord.IsSavedAsync("s", Task.FromException(new IOException("full"))));
+        Assert.True(await ChatRecord.IsSavedAsync("s", Task.CompletedTask));
+    }
+
+    /// <summary>A turn too long for a page is cut at a line, and never between a stamp and what it is the stamp of.</summary>
+    [Fact]
+    public async Task APageOfOneLongTurn_BeginsWithAStamp()
+    {
+        await _store.DisposeAsync();
+        _store = Open(64 * 1024 * 1024);
+        var record = ChatRecord.OfClaude(_store, "c");
+        record.Begin(new TranscriptHeader());
+        record.AppendOutput(Prompt(0), null);
+        for (var n = 0; n < 120; n++)
+        {
+            record.AppendOutput(ChatStamp.New(TimeProvider.System).Line(), null);
+            record.AppendOutput(Answer(n, 100_000), null);
+        }
+
+        var page = await record.ReadPageAsync(null, CancellationToken.None);
+        Assert.NotNull(page!.Before);
+        while (page.Before is { } before)
+        {
+            Assert.True(ChatStamp.BeginsEntry(page.Lines[0]));
+            page = (await record.ReadPageAsync(before, CancellationToken.None))!;
+        }
+        Assert.Equal(Encoding.UTF8.GetString(Prompt(0)), Text(page.Lines[0]));
+    }
+
+    [Fact]
+    public void TheNewestPageOfWhatIsInMemory_BeginsWithAStamp_WhenNoTurnBeginsInIt()
+    {
+        var ring = new DetachOutputRing(1_000, 64, lineProtocol: true);
+        ring.Append(Prompt(0));
+        for (var n = 0; n < 20; n++)
+        {
+            ring.Append(ChatStamp.New(TimeProvider.System).Line());
+            ring.Append(Answer(n, 50));
+        }
+        var (through, _) = ring.NewestPage(100_000);
+        var first = ring.ExportForHandover().Chunks.First(c => c.Seq > through);
+        Assert.True(ChatStamp.IsStamp(Convert.FromBase64String(first.Data)));
+    }
+
+    /// <summary>What the CLI says before the first prompt is no page of its own, which would have nothing to show.</summary>
+    [Fact]
+    public async Task WhatStandsBeforeTheFirstPrompt_GoesWithItsPage()
+    {
+        var record = ChatRecord.OfClaude(_store, "c");
+        var ring = new DetachOutputRing(8 * 1024 * 1024, 64, lineProtocol: true);
+        record.Begin(new TranscriptHeader());
+        byte[][] said = [ChatStamp.New(TimeProvider.System).Line(), "{\"type\":\"system\"}\n"u8.ToArray(), Prompt(0), Answer(0, 2 * ChatPage.Chars)];
+        foreach (var chunk in said)
+        {
+            record.AppendOutput(chunk, null);
+            ring.Append(chunk);
+        }
+
+        var page = await record.ReadPageAsync(null, CancellationToken.None);
+        Assert.Null(page!.Before);
+        Assert.Equal(4, page.Lines.Count);
+        Assert.Equal(ring.ExportForHandover().Chunks[0].Seq - 1, ring.NewestPage(ChatPage.Chars).DeliveredThrough);
+    }
+
+    /// <summary>The disk refused the very line a window's page begins with: what is in front of it is found all the same.</summary>
+    [Fact]
+    public async Task ACursorWhoseFirstLineIsNotOnFile_GivesWhatIsInFrontOfTheNextOne()
+    {
+        var record = ChatRecord.OfClaude(_store, "c");
+        record.Begin(new TranscriptHeader());
+        await WriteTurnsAsync(record, 5);
+        string[] page = [Convert.ToBase64String(Answer(99)), Convert.ToBase64String(Prompt(3)), Convert.ToBase64String(ChatStamp.New(TimeProvider.System).Line())];
+
+        var older = await record.ReadPageAsync(ChatPage.CursorOf(page), CancellationToken.None);
+
+        Assert.EndsWith(Encoding.UTF8.GetString(Answer(2)), string.Concat(older!.Lines.Select(Text)));
+        Assert.True(ChatPage.CursorOf(Enumerable.Range(0, 50).Select(n => $"{n}")).Length <= ChatPage.MaxCursorChars);
+    }
+
+    /// <summary>A read leaves the files as they are: another server may be moving lines in them.</summary>
+    [Fact]
+    public async Task ARead_ChangesNoArchive()
+    {
+        var record = ChatRecord.OfClaude(_store, "c");
+        record.Begin(new TranscriptHeader());
+        await WriteTurnsAsync(record, 300);
+        var whole = (await ReadAllPagesAsync(record)).Stream;
+        var live = _store.PathFor("pipes", "c");
+        var archive = Path.ChangeExtension(live, ".archive");
+        await File.AppendAllLinesAsync(archive, (await File.ReadAllLinesAsync(live)).Skip(1).Take(5));
+        var length = new FileInfo(archive).Length;
+
+        Assert.Equal(whole, (await ReadAllPagesAsync(record)).Stream);
+        Assert.Equal(whole, string.Concat((await record.ReadAsync(CancellationToken.None, includeArchive: true))!.Lines.Where(l => !PipeStreamMark.Is(l)).Select(Text)));
+        Assert.Equal(length, new FileInfo(archive).Length);
+        var next = ChatRecord.OfClaude(_store, "next");
+        next.Begin(new TranscriptHeader());
+        await next.CarryAsync("c");
+        Assert.Equal(whole, (await ReadAllPagesAsync(next)).Stream);
     }
 
     /// <summary>Whoever reads the chat's agent waits while the disk is slow, and no line is lost.</summary>

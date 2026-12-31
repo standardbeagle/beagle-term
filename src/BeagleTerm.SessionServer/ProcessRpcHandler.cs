@@ -1966,6 +1966,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
     /// <c>chat</c> is <c>claude</c> (lines are base64 chunks of its stream) or <c>acp</c> (notifications). <c>before</c>: the cursor
     /// an attach, a transcript or the page after it gave; without one the newest page. <c>totals: true</c> with a cursor: what the chat
     /// had done in front of it, for the counts in its header, in the place of the lines.
+    /// A <c>/claude</c> chat that runs is read by who may attach to it, as its stream is; an <c>/acp</c> one by who may watch it.
     /// </summary>
     private async Task HandleChatHistory(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
     {
@@ -1975,6 +1976,17 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Missing required 'id' and/or 'chat' parameter", cancellationToken);
             return;
+        }
+        if (kind == ChatRecord.ClaudeKind && _processIndex.TryGetValue(id, out var running))
+        {
+            if (!IsClaudeChat(running))
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "The process is not a chat", cancellationToken);
+                return;
+            }
+            client.TryDeclareWindow(request);
+            if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync(client, request, running.GuardedBy, cancellationToken, SubjectOf(running)))
+                return;
         }
         ChatPage? page = null;
         var before = request.GetStringParam("before");

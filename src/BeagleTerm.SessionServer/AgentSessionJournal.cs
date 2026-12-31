@@ -837,7 +837,7 @@ internal sealed class AgentSessionEntry
     /// <summary>Mirrors each recorded notification to durable storage. Null keeps it memory-only.</summary>
     public Func<string, Task>? Persist { get; set; }
 
-    /// <summary>Completes when what was recorded last is on file; faults when it could not be written.</summary>
+    /// <summary>Completes when what the user said last is on file; faults when it could not be written.</summary>
     internal Task Saved => Volatile.Read(ref _saved);
     private Task _saved = Task.CompletedTask;
 
@@ -968,7 +968,10 @@ internal sealed class AgentSessionEntry
             persist = Persist;
         }
         // Outside the lock: the sink only enqueues, and nothing here should wait on it.
-        try { if (persist is not null) Volatile.Write(ref _saved, persist(notification)); }
+        try
+        {
+            if (persist?.Invoke(notification) is { } saved && ChatPage.StartsTurn(notification)) Volatile.Write(ref _saved, saved);
+        }
         catch (Exception ex) { ServerLog.Log($"Agent transcript persist failed for {SessionId}: {ex.GetType().Name}: {ex.Message}"); }
         return owner;
     }
@@ -1101,9 +1104,10 @@ internal sealed class AgentSessionEntry
             foreach (var (seq, json, _) in _transcript.Reverse())
             {
                 chars += json.Length;
-                if (chars >= ChatPage.Chars && ChatPage.StartsTurn(json)) return (seq, ChatPage.CursorOf(json));
+                if (chars >= ChatPage.Chars && ChatPage.StartsTurn(json)) return (seq, CursorFrom(seq));
             }
-            return _transcript.TryPeek(out var oldest) ? (oldest.Seq, ChatPage.CursorOf(oldest.Json)) : (0, null);
+            string CursorFrom(long from) => ChatPage.CursorOf(_transcript.Where(l => l.Seq >= from).Select(l => l.Json));
+            return _transcript.TryPeek(out var oldest) ? (oldest.Seq, CursorFrom(oldest.Seq)) : (0, null);
         }
     }
 

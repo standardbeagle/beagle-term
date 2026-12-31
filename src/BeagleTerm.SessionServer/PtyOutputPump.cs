@@ -1249,7 +1249,12 @@ internal sealed class PtyOutputPump
     internal (RingHandover Ring, DateTime? LastOutputAt) RingForHandover()
     {
         ReleaseHeld();
-        lock (_lock) return (_ring.ExportForHandover(), LastOutputAt);
+        lock (_lock)
+        {
+            // They stay here as well: the upgrade may be called off.
+            var own = _ownLines.Count == 0 ? null : _ownLines.Select(o => Convert.ToBase64String(Secrets.SecretRedactor.Redact(o.Line))).ToList();
+            return (_ring.ExportForHandover() with { OwnLines = own }, LastOutputAt);
+        }
     }
 
     /// <summary>
@@ -1262,6 +1267,9 @@ internal sealed class PtyOutputPump
         {
             _ring.RestoreFromHandover(ring);
             if (!_ring.EndsLine) _passingLines.ContinuesLine();
+            // Nobody waits here for them to be on file: who said them was answered by the server before this one.
+            foreach (var line in ring.OwnLines ?? [])
+                _ownLines.Add((Convert.FromBase64String(line), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)));
         }
         RestoreLastOutputAt(lastOutputAt);
     }

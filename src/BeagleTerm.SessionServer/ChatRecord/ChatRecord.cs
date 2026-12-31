@@ -32,6 +32,27 @@ internal sealed class ChatRecord(TranscriptStore store, string kind, string chat
     /// </summary>
     internal async Task<string?> CarryAsync(string from) => await store.CarryAsync(kind, from, chatId).ConfigureAwait(false) is { } place ? ChatPage.CursorOf(place) : null;
 
+    /// <summary>How long a sender's answer waits for what they said to be on file. A disk that hangs must not hold up the chat's Stop too.</summary>
+    internal static readonly TimeSpan SaveLimit = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Whether what <paramref name="saved"/> stands for is on file; false when it could not be written, or the disk has not said so in
+    /// time. The agent has it either way, so the sender is told that it was sent and not saved.
+    /// </summary>
+    internal static async Task<bool> IsSavedAsync(string chatId, Task saved, TimeSpan? limit = null)
+    {
+        try
+        {
+            await saved.WaitAsync(limit ?? SaveLimit).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"Chat {chatId}: what the user said is not in its record: {ex.GetType().Name}");
+            return false;
+        }
+    }
+
     internal Task Append(string line) => store.AppendAsync(kind, chatId, line, lost => GapLine(chatId, lost));
 
     /// <summary>What stands in an <c>/acp</c> chat's record where <paramref name="lost"/> lines could not be written.</summary>
@@ -88,6 +109,7 @@ internal sealed class ChatRecord(TranscriptStore store, string kind, string chat
     {
         long? place = null;
         Func<string, bool>? isIt = null;
+        var met = false;
         if (before is not null && !ChatPage.TryRead(before, out place, out isIt)) return null;
 
         var lines = new List<string>();
@@ -98,13 +120,18 @@ internal sealed class ChatRecord(TranscriptStore store, string kind, string chat
         {
             if (isIt is not null)
             {
-                if (isIt(line)) isIt = null;
-                return true;
+                // Every line the cursor names stands behind the page.
+                if (PipeStreamMark.Is(line)) return true;
+                var named = isIt(line);
+                met |= named;
+                if (named || !met) return true;
+                isIt = null;
             }
             if (PipeStreamMark.Is(line)) return true;
-            // This line ends where the page may begin: at a turn, or in one that is too long at any line's start.
-            if (chars >= ChatPage.Chars && (ChatPage.StartsTurn(lines[^1])
-                || chars >= ChatPage.MaxChars && (kind != ClaudeKind || LineChunks.EndsWithNewline(line))))
+            // This line ends where the page may begin: at a turn, or in one that is too long at any line's start. Not between a
+            // stamp and what it is the stamp of.
+            if (chars >= ChatPage.Chars && at + line.Length > ChatPage.Rest && (ChatPage.StartsTurn(lines[^1])
+                || chars >= ChatPage.MaxChars && (kind != ClaudeKind || LineChunks.EndsWithNewline(line) && !ChatStamp.BeginsEntry(line))))
             {
                 more = true;
                 return false;
@@ -115,7 +142,7 @@ internal sealed class ChatRecord(TranscriptStore store, string kind, string chat
             first = at;
             return true;
         }, ct).ConfigureAwait(false);
-        if (!found || isIt is not null) return null;
+        if (!found || isIt is not null && !met) return null;
         lines.Reverse();
         places.Reverse();
         return new ChatPage(kind == ClaudeKind ? Stamped(lines, places) : lines, more ? ChatPage.CursorOf(first) : null);

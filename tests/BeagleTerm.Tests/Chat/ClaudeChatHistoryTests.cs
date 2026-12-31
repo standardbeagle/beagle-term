@@ -152,6 +152,31 @@ public sealed class ClaudeChatHistoryTests : IAsyncLifetime
         Assert.True(page.IndexOf("prompt 0", StringComparison.Ordinal) < page.IndexOf(answer, StringComparison.Ordinal));
     }
 
+    /// <summary>An answer Claude never got is not in the record as one.</summary>
+    [Fact]
+    public async Task AnAnswerThatWasNotWritten_IsNotInTheRecord()
+    {
+        var (chat, cli, _) = await SpawnAsync();
+        await TurnAsync(chat, cli, 0);
+        var process = _sm.GetProcess(chat)!;
+        var refused = process.WriteInputUnless(() => InputOutcome.Refused("test"), Convert.ToBase64String(Encoding.UTF8.GetBytes(
+            "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"r1\",\"response\":{\"behavior\":\"allow\"}}}\n")));
+        Assert.NotNull(refused);
+        Assert.DoesNotContain("beagleterm_answer", Text(await CallAsync("chat.history", new { chat = "claude", id = chat }), "lines"));
+    }
+
+    /// <summary>A chat another client holds is read by who may attach to it.</summary>
+    [Fact]
+    public async Task AChatAnotherClientHolds_IsNotReadByAProgram()
+    {
+        var (chat, cli, _) = await SpawnAsync();
+        await TurnAsync(chat, cli, 0);
+        var (other, wire) = WireCapture.NewClient();
+        await _handler.HandleAsync("chat.history", other,
+            JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(900, "chat.history", new { chat = "claude", id = chat }))!, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        Assert.True((await wire.ReplyAsync(900, TestTimeouts.Hang)).TryGetProperty("error", out _));
+    }
+
     [Fact]
     public async Task APromptThatCouldNotBeSaved_IsSaidToBe()
     {

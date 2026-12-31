@@ -2820,7 +2820,6 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         if (answers is not { } name)
         {
-            if (_pump.StampedBy is not null) RecordAnswer(DecodeInput(base64Data));
             if (meant is null || typist is null) return WriteInputUnless(null, base64Data, fromUser, typist, fromDevice: fromDevice);
             long? began = null;
             while (true)
@@ -3098,6 +3097,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             if (refuse is not null
                 && (Volatile.Read(ref _inputsUnderWay) > 1 ? InputOutcome.Refused(InputOutcome.DraftPresent) : refuse()) is { } refused) return refused;
+            // Behind the last thing that can refuse it, and ahead of what Claude says to it.
+            if (_pump.StampedBy is not null) RecordAnswer(bytes);
             WriteLocked(bytes, typist);
             return null;
         }

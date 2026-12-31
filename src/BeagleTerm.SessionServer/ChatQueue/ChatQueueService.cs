@@ -696,8 +696,7 @@ internal sealed partial class ChatQueueService : IDisposable
             _log?.Invoke($"[queue] after dispatch for {st.ChatId}: {ex.GetType().Name}");
         }
         // The queue's file has the message until the chat's record does: a crash in between loses it from neither.
-        try { await _agent.SavedAsync(st.ChatId); }
-        catch (Exception ex) { _log?.Invoke($"[queue] a sent message of {st.ChatId} is not in the chat's record: {ex.GetType().Name}"); }
+        await ChatRecord.IsSavedAsync(st.ChatId, _agent.SavedAsync(st.ChatId));
         await PersistAsync(st);
         if (told.Count > 0) await PersistThreadsAsync(st);
     }

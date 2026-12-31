@@ -29,7 +29,7 @@ public sealed class AgentChatGateTests
     [InlineData("chat:terminalStop")]
     public void TakingPartInAChat_IsTheChatsScopes(string type)
     {
-        var payload = P(new { chatId = "c1", watchId = "w1", content = "hi", requestId = "r1", optionId = "allow", value = "x", sessionManagerId = "host:me@box:22" });
+        var payload = P(new { chat = "acp", chatId = "c1", watchId = "w1", content = "hi", requestId = "r1", optionId = "allow", value = "x", sessionManagerId = "host:me@box:22" });
         Assert.Equal("scope", DeviceGate.Refuse(Phone, type, payload));
         // Full terminal, Start agents and Approve are not Agent chats: each is granted on its own.
         Assert.Equal("scope", DeviceGate.Refuse([.. Phone, DeviceGate.Terminal, DeviceGate.Agents, DeviceGate.Approve, DeviceGate.Files], type, payload));
@@ -37,6 +37,13 @@ public sealed class AgentChatGateTests
         Assert.True(WebHost.Gate.Allows(type));
         Assert.True(DeviceGate.MaySend(type + ":result"));
         Assert.True(DeviceGate.MaySend(type + ":error"));
+    }
+
+    [Fact]
+    public void TheHistoryOfAClaudeChat_IsNoDevices()
+    {
+        Assert.Equal("scope", DeviceGate.Refuse(Chatter, "chat:history", P(new { chat = "claude", chatId = "c1" })));
+        Assert.Equal("scope", DeviceGate.Refuse(Chatter, "chat:history", P(new { chatId = "c1" })));
     }
 
     [Fact]

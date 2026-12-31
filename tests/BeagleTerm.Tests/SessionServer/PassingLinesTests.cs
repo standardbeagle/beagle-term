@@ -221,6 +221,24 @@ public class PassingLinesTests
         Assert.Equal(Record("one") + Piece("lo") + Record("Hello!"), await after.SeenAsync());
     }
 
+    /// <summary>What the user said while the program was in the middle of a line goes with the upgrade, behind that line's end.</summary>
+    [Fact]
+    public async Task WhatWaitsForTheEndOfALine_IsHandedOver()
+    {
+        await using var before = new Pipe();
+        before.Read(Record("one") + Record("two")[..5]);
+        var saved = before.Pump.AppendOwnLine(Encoding.UTF8.GetBytes("said\n"));
+        var (ring, at) = before.Pump.RingForHandover();
+        Assert.False(saved.IsCompleted);
+
+        await using var after = new Pipe();
+        after.Pump.RestoreRingFromHandover(
+            System.Text.Json.JsonSerializer.Deserialize<RingHandover>(System.Text.Json.JsonSerializer.Serialize(ring))!, at);
+        after.Read(Record("two")[5..]);
+
+        Assert.Equal(Record("one") + Record("two") + "said\n", before.Transcript + after.Transcript);
+    }
+
     [Fact]
     public async Task TheEnd_ReleasesAnUnfinishedLine()
     {

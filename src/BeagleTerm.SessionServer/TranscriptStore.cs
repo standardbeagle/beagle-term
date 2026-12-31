@@ -231,6 +231,12 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// </summary>
     private Exception? _controlFailure;
 
+    /// <summary>
+    /// Live path → the beginning (<see cref="Begin"/>, <see cref="Continue"/>) the disk refused and nobody waits for. It is written
+    /// ahead of the next line, so that a transcript is not missing for good because the disk was full for a moment. Writer task only.
+    /// </summary>
+    private readonly Dictionary<string, ResetOp> _notBegun = new(StringComparer.Ordinal);
+
     /// <summary>Queued payload bytes the op holds; released when the writer has finished with it.</summary>
     private abstract record Op
     {
@@ -873,8 +879,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
             if (header is null || header.BeagleTranscript != 1) return null;
 
             var truncated = false;
-            var archiveLength = SettleArchive(path, header);
-            var lines = includeArchive ? ReadArchive(ArchivePathOf(path), out truncated) : new List<string>();
+            var archiveLength = ArchiveLengthOf(path, header);
+            var lines = includeArchive ? ReadArchive(ArchivePathOf(path), archiveLength, out truncated) : new List<string>();
             var archived = lines.Count;
             string? line;
             while ((line = reader.ReadLine()) is not null)
@@ -899,7 +905,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// Streamed, never read whole: only the newest lines within <see cref="_maxArchiveReadBytes"/>
     /// are held, and <paramref name="truncated"/> says older ones were left on disk.
     /// </summary>
-    private List<string> ReadArchive(string archivePath, out bool truncated)
+    /// <param name="length">How much of the file is the archive's (<see cref="ArchiveLengthOf"/>).</param>
+    private List<string> ReadArchive(string archivePath, long length, out bool truncated)
     {
         truncated = false;
         Stream stream;
@@ -908,16 +915,20 @@ internal sealed class TranscriptStore : IAsyncDisposable
         catch (DirectoryNotFoundException) { return []; }
         var kept = new Queue<string>();
         long keptChars = 0;
-        using (var reader = new StreamReader(stream, Encoding.UTF8))
+        using (stream)
         {
-            var buffer = new char[16 * 1024];
+            var bytes = new byte[16 * 1024];
+            var decoder = Encoding.UTF8.GetDecoder();
+            var buffer = new char[Encoding.UTF8.GetMaxCharCount(bytes.Length)];
             var line = new StringBuilder();
             var tooLong = false;   // a line past the budget alone can never be kept: skip it whole
             var headerSkipped = false;
             int n;
-            while ((n = reader.Read(buffer, 0, buffer.Length)) > 0)
+            while ((n = stream.Read(bytes, 0, (int)Math.Min(bytes.Length, length))) > 0)
             {
-                for (var i = 0; i < n; i++)
+                length -= n;
+                var chars = decoder.GetChars(bytes, 0, n, buffer, 0);
+                for (var i = 0; i < chars; i++)
                 {
                     var c = buffer[i];
                     if (c != '\n')
@@ -951,14 +962,21 @@ internal sealed class TranscriptStore : IAsyncDisposable
     }
 
     /// <summary>
-    /// Cuts off what a move that a crash interrupted left in the archive: the live file, which was not replaced, still has those
-    /// lines. Returns how long the archive is now, 0 when there is none. Writer task only.
+    /// How much of the archive file is archive, 0 when there is none: what a move that is not done, or that a crash interrupted, put
+    /// behind that is in the live file still. A read only leaves it out. The file may be another server's, which is moving lines now.
     /// </summary>
+    private static long ArchiveLengthOf(string path, TranscriptHeader? header)
+    {
+        var archive = new FileInfo(ArchivePathOf(path));
+        return !archive.Exists ? 0 : Math.Min(header?.ArchiveLength ?? long.MaxValue, archive.Length);
+    }
+
+    /// <summary>Cuts off what <see cref="ArchiveLengthOf"/> leaves out, before more is written behind it. Returns how long the archive is now.</summary>
     private static long SettleArchive(string path, TranscriptHeader? header)
     {
         var archive = new FileInfo(ArchivePathOf(path));
-        if (!archive.Exists) return 0;
-        if (header?.ArchiveLength is not { } length || length >= archive.Length) return archive.Length;
+        var length = ArchiveLengthOf(path, header);
+        if (length == 0 || length == archive.Length) return length;
         using var fs = SharedFile.Retry(() => new FileStream(archive.FullName, FileMode.Open, FileAccess.Write, FileShare.Read | FileShare.Delete));
         fs.SetLength(length);
         fs.Flush(flushToDisk: true);
@@ -1004,9 +1022,10 @@ internal sealed class TranscriptStore : IAsyncDisposable
         {
             if (FirstLine(live) is not { } first || ParseHeader(first.Line) is not { } header) return false;
             long archived = 0;
-            using var archive = SettleArchive(read.Path, header) > 0 ? _openRead(ArchivePathOf(read.Path)) : null;
-            var archiveBody = archive is null ? 0 : FirstLine(archive)?.End ?? archive.Length;
-            if (archive is not null) archived = archive.Length - archiveBody;
+            var archiveLength = ArchiveLengthOf(read.Path, header);
+            using var archive = archiveLength > 0 ? _openRead(ArchivePathOf(read.Path)) : null;
+            var archiveBody = archive is null ? 0 : FirstLine(archive)?.End ?? archiveLength;
+            if (archive is not null) archived = archiveLength - archiveBody;
             var end = Math.Min(read.Before ?? long.MaxValue, archived + live.Length - first.End);
             if (end > archived && !LinesBack(live, first.End, first.End + end - archived, at => at - first.End + archived, read.Take)) return true;
             if (archive is not null) LinesBack(archive, archiveBody, archiveBody + Math.Min(end, archived), at => at - archiveBody, read.Take);
@@ -1020,7 +1039,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
         var archivePath = ArchivePathOf(carry.Path);
         if (File.Exists(archivePath)) throw new InvalidOperationException("The transcript has an older part already");
         if (LiveHeader(carry.From) is not { } header) return null;
-        var parts = SettleArchive(carry.From, header) > 0 ? new[] { ArchivePathOf(carry.From), carry.From } : [carry.From];
+        var older = ArchiveLengthOf(carry.From, header);
+        var parts = older > 0 ? new[] { (Path: ArchivePathOf(carry.From), Length: older), (carry.From, long.MaxValue) } : [(carry.From, long.MaxValue)];
         // Whole or not there: a crash leaves the temporary file, which is swept, and the other transcript.
         var temp = carry.Path + ".tmp";
         long length;
@@ -1028,13 +1048,14 @@ internal sealed class TranscriptStore : IAsyncDisposable
         {
             to.Write(Encoding.UTF8.GetBytes(WithArchiveLength(SerializeHeader(own.Header), null) + "\n"));
             var body = to.Length;
-            foreach (var path in parts)
+            foreach (var (path, partLength) in parts)
             {
                 using var from = _openRead(path);
                 if (FirstLine(from) is not { } first) continue;
                 from.Seek(first.End, SeekOrigin.Begin);
                 var before = to.Length;
                 from.CopyTo(to);
+                if (partLength < from.Length) to.SetLength(before + partLength - first.End);
                 to.SetLength(Math.Max(before, LastCompleteLineEnd(to))); // less a torn end
                 to.Seek(0, SeekOrigin.End);
             }
@@ -1130,7 +1151,10 @@ internal sealed class TranscriptStore : IAsyncDisposable
                         case CarryOp carry: carry.Done.TrySetException(ex); break;
                         case ReadAllOp readAll: readAll.Done.TrySetException(ex); break;
                         case FlushOp flush: flush.Done.TrySetException(ex); break;
-                        case ResetOp or DeleteOp or UpdateHeaderOp or RemoveLinesOp when !op.CallerTriesAgain: _controlFailure ??= ex; break;
+                        case ResetOp or DeleteOp or UpdateHeaderOp or RemoveLinesOp when !op.CallerTriesAgain:
+                            if (op is ResetOp { Ack: null } begin) _notBegun[begin.Path] = begin;
+                            _controlFailure ??= ex;
+                            break;
                         case AppendOp append: Add(_missing, append.Path, append.Raw); break;
                     }
                     op.Ack?.TrySetException(ex);
@@ -1143,6 +1167,40 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
     /// <summary>Test seam: called on the writer task before an append to a path is written; throwing is a disk that refuses it.</summary>
     internal Action<string>? AppendingForTests { get; set; }
+
+    /// <summary>Test seam: called on the writer task before a transcript is written whole; throwing is a disk that refuses it.</summary>
+    internal Action<string>? WritingWholeForTests { get; set; }
+
+    /// <summary>Writes the beginning the disk refused before (<see cref="_notBegun"/>). Throws while it still does.</summary>
+    private void BeginAgain(string path)
+    {
+        if (!_notBegun.TryGetValue(path, out var begin)) return;
+        ApplyReset(begin);
+        _notBegun.Remove(path);
+    }
+
+    private void ApplyReset(ResetOp reset)
+    {
+        if (!reset.Continue)
+        {
+            WriteWhole(reset.Path, reset.Header, reset.Lines, minKeepFrom: reset.ArchiveHead);
+            return;
+        }
+        // A read failure throws (and faults the next flush) rather than rewriting the file
+        // over lines it could not read.
+        CutTornEnd(reset.Path);
+        var current = ReadFile(reset.Path);
+        if (current is null)
+        {
+            WriteWhole(reset.Path, reset.Header, reset.Lines);
+            return;
+        }
+        var header = JsonSerializer.Deserialize<TranscriptHeader>(reset.Header, HeaderJson)!;
+        var lines = new List<string>(current.Lines.Count + reset.Lines.Count);
+        lines.AddRange(current.Lines);
+        lines.AddRange(reset.Lines);
+        WriteWhole(reset.Path, SerializeHeader(header with { Created = current.Header.Created }), lines);
+    }
 
     private void Apply(Op op)
     {
@@ -1157,6 +1215,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
                 break;
 
             case CarryOp carry:
+                BeginAgain(carry.Path);
                 carry.Done.TrySetResult(Carry(carry));
                 break;
 
@@ -1174,6 +1233,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
             }
 
             case DeleteOp del:
+                _notBegun.Remove(del.Path);
                 _sizes.Remove(del.Path);
                 _archiveRetryAt.Remove(del.Path);
                 _missing.TryRemove(del.Path, out _);
@@ -1187,6 +1247,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
                 break;
 
             case RemoveLinesOp remove:
+                SettleArchive(remove.Path, LiveHeader(remove.Path));
                 // The archive first: it is the older part, and a failure leaves the live file, which a retry reads again.
                 RemoveLines(ArchivePathOf(remove.Path), remove.Keep, deleteWhenEmpty: true);
                 RemoveLines(remove.Path, remove.Keep, deleteWhenEmpty: false, header =>
@@ -1197,31 +1258,19 @@ internal sealed class TranscriptStore : IAsyncDisposable
                 _sizes.Remove(remove.Path);
                 break;
 
-            case ResetOp { Continue: true } carry:
-            {
-                // A read failure throws (and faults the next flush) rather than rewriting the file
-                // over lines it could not read.
-                CutTornEnd(carry.Path);
-                var current = ReadFile(carry.Path);
-                if (current is null)
-                {
-                    WriteWhole(carry.Path, carry.Header, carry.Lines);
-                    break;
-                }
-                var header = JsonSerializer.Deserialize<TranscriptHeader>(carry.Header, HeaderJson)!;
-                var lines = new List<string>(current.Lines.Count + carry.Lines.Count);
-                lines.AddRange(current.Lines);
-                lines.AddRange(carry.Lines);
-                WriteWhole(carry.Path, SerializeHeader(header with { Created = current.Header.Created }), lines);
-                break;
-            }
-
             case ResetOp reset:
-                WriteWhole(reset.Path, reset.Header, reset.Lines, minKeepFrom: reset.ArchiveHead);
+                if (reset.Continue) BeginAgain(reset.Path);
+                ApplyReset(reset);
+                _notBegun.Remove(reset.Path);
                 break;
 
             case UpdateHeaderOp update:
             {
+                if (_notBegun.TryGetValue(update.Path, out var begin) && ParseHeader(begin.Header) is { } waiting)
+                {
+                    _notBegun[update.Path] = begin with { Header = SerializeHeader(update.Mutate(waiting)) };
+                    return;
+                }
                 var current = ReadFile(update.Path);
                 if (current is null) return; // deleted, or never begun: nothing to amend
                 WriteWhole(update.Path, SerializeHeader(update.Mutate(current.Header)), current.Lines);
@@ -1230,13 +1279,16 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
             case AppendOp append:
             {
+                BeginAgain(append.Path);
                 if (!_sizes.ContainsKey(append.Path)) CutTornEnd(append.Path);
                 var size = SizeOf(append.Path);
                 if (size < 0)
                 {
                     // Appending to a transcript nobody began: it was deleted (the user ended it)
                     // or never created. Silently dropping is right — a headerless file would be
-                    // unreadable anyway, and resurrecting a deleted transcript is the bug.
+                    // unreadable anyway, and resurrecting a deleted transcript is the bug. Who waits for a line of its own
+                    // to be on file is not told that it is.
+                    if (append.Raw > 0 || append.Gap is null) append.Ack?.TrySetException(new IOException("There is no transcript to write to"));
                     return;
                 }
                 Add(_missing, append.Path, append.MissingBefore);
@@ -1335,6 +1387,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
     private void WriteWhole(string path, string header, IReadOnlyList<string> lines, long reserve = 0,
         bool lineChunks = false, int minKeepFrom = 0, bool abandonOnArchiveFailure = false)
     {
+        WritingWholeForTests?.Invoke(path);
         var dir = Path.GetDirectoryName(path)!;
         EnsureDirectory(dir);
 

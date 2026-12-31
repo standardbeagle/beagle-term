@@ -53,7 +53,8 @@ is named by its place in the record and shows no time. A window opens with the n
 `process.transcript`), about 256 KB that begins with a prompt, and asks for the one in front of it with the cursor it was given
 (`chat.history`), archive included; `totals: true` counts what is in front, for the header. The `/acp` replay ring no longer
 limits what can be read back. A prompt's sender is answered when it is on file; one the disk refused was still sent, and the
-answer says `unsaved`. "On file" is what the end of the daemon leaves there. Lines are not fsynced one by one, so the end of the machine may
+answer says `unsaved`; so it does when the disk has not answered in 5 s (`ChatRecord.SaveLimit`), because a hung disk must not hold up
+the chat's Stop. "On file" is what the end of the daemon leaves there. Lines are not fsynced one by one, so the end of the machine may
 take the last seconds. Model: `docs/states/chat-record.md`, and `chat-record-window.md` for the panels.
 
 Writes go through one bounded channel and one writer task. **A chat's agent is not read while the queue is full** (`RoomAsync`), so a

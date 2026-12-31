@@ -185,12 +185,25 @@ internal sealed class SecretRedactor
     internal static System.Text.Json.JsonElement? Redact(System.Text.Json.JsonElement? value)
     {
         if (value is not { } json) return null;
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(Redact(Encoding.UTF8.GetBytes(json.GetRawText())));
+            return document.RootElement.Clone();
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            // The value stood where JSON has no quotes (a number): none of it is shown.
+            return null;
+        }
+    }
+
+    /// <summary>The same of bytes that are whole.</summary>
+    internal static byte[] Redact(byte[] whole)
+    {
         var redaction = SecretLeaseCache.Process.Redaction;
         var redactor = new SecretRedactor();
-        byte[] shown = [.. redactor.Process(redaction, Encoding.UTF8.GetBytes(json.GetRawText()))];
-        if (redactor.HasHeld) shown = [.. shown, .. redactor.Flush(redaction)];
-        using var document = System.Text.Json.JsonDocument.Parse(shown);
-        return document.RootElement.Clone();
+        byte[] shown = [.. redactor.Process(redaction, whole)];
+        return redactor.HasHeld ? [.. shown, .. redactor.Flush(redaction)] : shown;
     }
 
     /// <summary>

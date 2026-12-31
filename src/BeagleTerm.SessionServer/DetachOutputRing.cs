@@ -411,9 +411,15 @@ internal sealed class DetachOutputRing
             if (held >= bytes && ChatPage.StartsTurn(At(i))) start = i;
         }
         for (var i = 1; i < _count && start < 0 && _droppedBytes > 0; i++)
-            if (LineChunks.EndsWithNewline(At(i - 1))) start = i;
+            if (LineChunks.EndsWithNewline(At(i - 1)) && !ChatStamp.IsStamp(At(i - 1))) start = i;
+        if (_droppedBytes == 0 && _bufferedBytes - held <= ChatPage.Rest) start = 0;
         start = Math.Max(0, start);
-        return (_slots[(_head + start) % _slots.Length].Seq - 1, ChatPage.CursorOf(Convert.ToBase64String(At(start))));
+        return (_slots[(_head + start) % _slots.Length].Seq - 1, ChatPage.CursorOf(From(start)));
+
+        IEnumerable<string> From(int at)
+        {
+            for (; at < _count; at++) yield return Convert.ToBase64String(_slots[(_head + at) % _slots.Length].Span);
+        }
     }
 
     /// <summary>Whether the newest chunk is known to end a line, so what is read next starts one.</summary>
@@ -660,4 +666,11 @@ internal static class LineChunks
 internal sealed record RingChunk(long Seq, string Data);
 
 /// <summary>A <see cref="DetachOutputRing"/> as a live upgrade carries it (<see cref="DetachOutputRing.ExportForHandover"/>).</summary>
-internal sealed record RingHandover(long NextSeq, long DroppedBytes, long AnnouncedDroppedBytes, bool HeadTorn, List<RingChunk> Chunks);
+internal sealed record RingHandover(long NextSeq, long DroppedBytes, long AnnouncedDroppedBytes, bool HeadTorn, List<RingChunk> Chunks)
+{
+    /// <summary>
+    /// What the user said while the program was in the middle of a line (<see cref="PtyOutputPump.AppendOwnLine"/>), base64: it goes
+    /// into the record behind that line, whose end the next server reads.
+    /// </summary>
+    public List<string>? OwnLines { get; init; }
+}

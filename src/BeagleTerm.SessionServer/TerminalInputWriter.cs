@@ -354,9 +354,8 @@ internal sealed class TerminalInputWriter
         async Task<bool> SavedAsync()
         {
             var saved = target.Saved;
-            if (ReferenceEquals(saved, savedBefore)) return true; // nothing the user said
-            try { await saved.ConfigureAwait(false); return true; }
-            catch (Exception ex) { ServerLog.Log($"Chat {target.Id}: what the user said is not in its record: {ex.GetType().Name}"); return false; }
+            return ReferenceEquals(saved, savedBefore) // nothing the user said
+                || await ChatRecord.IsSavedAsync(target.Id, saved).ConfigureAwait(false);
         }
 
         InputOutcome Failed(string reason, Exception ex) =>

@@ -105,6 +105,9 @@ internal sealed class AgentChatHandler : IMessageHandler, IDisposable
     /// </summary>
     private static string? ChatId(JsonElement payload) => Str(payload, "chatId", MaxIdChars);
 
+    /// <summary>No cursor of a chat's record is longer.</summary>
+    private const int MaxCursorChars = 160;
+
     private static string? Str(JsonElement el, string name, int max = MaxIdChars) =>
         el.ValueKind == JsonValueKind.Object && el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
         && v.GetString() is { Length: > 0 } s && s.Length <= max && !s.Contains('\0') ? s : null;
@@ -361,7 +364,7 @@ internal sealed class AgentChatHandler : IMessageHandler, IDisposable
             return;
         }
         var reply = await _pipeline.SendAsync(sessionManagerId, "chat.history",
-            new Dictionary<string, object?> { ["chat"] = chat, ["id"] = chatId, ["before"] = Str(payload, "before", 80), ["totals"] = True(payload, "totals") }, scope);
+            new Dictionary<string, object?> { ["chat"] = chat, ["id"] = chatId, ["before"] = Str(payload, "before", MaxCursorChars), ["totals"] = True(payload, "totals") }, scope);
         if (Refused(reply, scope, "chat.history")) return;
         if (!reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
         {
