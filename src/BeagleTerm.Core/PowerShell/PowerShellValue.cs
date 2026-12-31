@@ -1,5 +1,4 @@
 using System.Management.Automation.Language;
-using System.Text.RegularExpressions;
 
 namespace BeagleTerm.PowerShell;
 
@@ -17,32 +16,50 @@ internal static class PowerShellValue
     /// <summary>The variable that holds the rows ticked in a grid. Nothing in bash sets it.</summary>
     internal const string Selection = "sel";
 
-    /// <summary>
-    /// <c>$rows | Stop-Process</c> pipes objects; <c>$CMD | grep x</c> runs what <c>$CMD</c> names and stays bash.
-    /// </summary>
-    private static readonly Regex Cmdlet = new(@"^(?:[a-z.]+\\)?[a-z]+-[a-z]+$",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-
     internal static bool In(string line)
     {
         if (!line.Contains('$') && !line.Contains('[')) return false;
-        var ast = Parser.ParseInput(line, out _, out var errors);
+        // Bash joins a line that ends in a backslash to the next: `curl \⏎ $URL | …` starts from no value.
+        var joined = line.Replace("\\\r\n", "  ").Replace("\\\n", " ");
+        var ast = Parser.ParseInput(joined, out _, out var errors);
         // What PowerShell cannot read (a here-document with such a line in its text) is not handed to it.
         if (errors.Length > 0 || ast.EndBlock is null) return false;
-        return ast.EndBlock.Statements.OfType<PipelineAst>().Any(StartsFromValue);
+        return ast.EndBlock.Statements.SelectMany(Pipelines).Any(StartsFromValue);
     }
+
+    /// <summary>A statement's pipelines: <c>a &amp;&amp; b</c> has two.</summary>
+    private static IEnumerable<PipelineAst> Pipelines(StatementAst statement) => statement switch
+    {
+        PipelineAst pipeline => [pipeline],
+        PipelineChainAst chain => Pipelines(chain.LhsPipelineChain).Append(chain.RhsPipeline),
+        _ => [],
+    };
 
     private static bool StartsFromValue(PipelineAst pipeline) =>
         pipeline.PipelineElements[0] is CommandExpressionAst first && first.Expression switch
         {
-            VariableExpressionAst variable => IsPiped(variable, pipeline),
-            // `[type]@{ … }`; to bash `[` is a command only with a space after it.
+            // `[type]@{ … }`, alone or as a list; to bash `[` is a command only with a space after it.
             ConvertExpressionAst => true,
-            _ => false,
+            ArrayLiteralAst list => list.Elements[0] is ConvertExpressionAst,
+            var expression => VariableOf(expression) is { } variable && IsPiped(variable, pipeline),
         };
 
+    /// <summary>The variable an expression reads from: <c>$sel</c>, <c>$sel[0]</c>, <c>$sel.Name</c>.</summary>
+    private static VariableExpressionAst? VariableOf(ExpressionAst expression) => expression switch
+    {
+        VariableExpressionAst variable => variable,
+        IndexExpressionAst index => VariableOf(index.Target),
+        MemberExpressionAst member => VariableOf(member.Expression),
+        _ => null,
+    };
+
+    /// <summary>
+    /// <c>$rows | Stop-Process</c> pipes objects; <c>$CMD | grep x</c> and <c>$CMD | clang-format</c> run what
+    /// <c>$CMD</c> names and stay bash.
+    /// </summary>
     private static bool IsPiped(VariableExpressionAst variable, PipelineAst pipeline) =>
         pipeline.PipelineElements.Count > 1
         && (string.Equals(variable.VariablePath.UserPath, Selection, StringComparison.OrdinalIgnoreCase)
-            || pipeline.PipelineElements[1] is CommandAst next && next.GetCommandName() is { } name && Cmdlet.IsMatch(name));
+            || pipeline.PipelineElements[1] is CommandAst next && next.GetCommandName() is { } name
+               && CommandAliasResolver.IsPowerShellCmdletName(name[(name.LastIndexOf('\\') + 1)..]));
 }

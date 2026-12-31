@@ -91,6 +91,10 @@ public class BashTranspileStaticTests
     [InlineData("$rows | Stop-Process")]
     [InlineData("$rows | Microsoft.PowerShell.Management\\Stop-Process")]
     [InlineData("cd src; $sel | Remove-Item")]
+    [InlineData("cd src && $sel | Remove-Item")]
+    [InlineData("$sel[0] | Stop-Process")]
+    [InlineData("$sel.Name | Set-Clipboard")]
+    [InlineData("[pscustomobject]@{ A = 1 }, [pscustomobject]@{ A = 2 } | Format-List")]
     [InlineData("[pscustomobject]@{ Name = 'a'; Count = 1 }")]
     [InlineData("[pscustomobject]@{PSTypeName='Deploy';Service='a'}")]
     public void ALineThatStartsFromAValue_IsPowerShell(string command) =>
@@ -98,6 +102,9 @@ public class BashTranspileStaticTests
 
     [Theory]
     [InlineData("$CMD | grep x")]
+    [InlineData("$CMD | clang-format | cat")]
+    [InlineData("$GEN | docker-compose -f - up | cat")]
+    [InlineData("curl -s \\\n  $URL | Select-Object -First 3")]
     [InlineData("echo $sel | grep x")]
     [InlineData("echo '$sel | Stop-Process' | cat")]
     [InlineData("cat <<EOF | cat\n$sel | Stop-Process\nEOF")]

@@ -523,20 +523,15 @@ internal sealed class PowerShellExecutionEngine : IDisposable
             var output = ps.Invoke();
 
             // A file's Mode is a script property: it can be read only on a thread that has the runspace.
-            var previous = Runspace.DefaultRunspace;
-            Runspace.DefaultRunspace = _runspace;
-            try
+            using var _ = new DefaultRunspaceScope(_runspace);
+            foreach (var item in output)
             {
-                foreach (var item in output)
+                var objectData = TryConvertToObjectData(item);
+                if (objectData != null)
                 {
-                    var objectData = TryConvertToObjectData(item);
-                    if (objectData != null)
-                    {
-                        results.Add(objectData);
-                    }
+                    results.Add(objectData);
                 }
             }
-            finally { Runspace.DefaultRunspace = previous; }
         }
         catch (Exception ex)
         {

@@ -65,6 +65,18 @@ public class PowerShellHostTests : IClassFixture<SharedPowerShellHostFixture>
         Assert.False(string.IsNullOrEmpty(file.Properties["Mode"]?.ToString()));
     }
 
+    /// <summary>Setting a remote runspace as a thread's default throws: a remote folder then listed nothing.</summary>
+    [Fact]
+    public void ARemoteRunspace_IsNeverMadeTheThreadsDefault()
+    {
+        using var remote = System.Management.Automation.Runspaces.RunspaceFactory.CreateRunspace(
+            new System.Management.Automation.Runspaces.SSHConnectionInfo("dev", "build-server", null));
+        var before = System.Management.Automation.Runspaces.Runspace.DefaultRunspace;
+        using (new DefaultRunspaceScope(remote))
+            Assert.Same(before, System.Management.Automation.Runspaces.Runspace.DefaultRunspace);
+        Assert.Same(before, System.Management.Automation.Runspaces.Runspace.DefaultRunspace);
+    }
+
     [Fact]
     public async Task ExecuteAsync_ErrorCommand_ReturnsError()
     {
