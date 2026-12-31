@@ -13,6 +13,7 @@ import {
   isDirectoryObject,
   isFileKind,
   kindLabel,
+  listingFolder,
   lsDate,
   measureColumns,
   permOctal,
@@ -131,6 +132,28 @@ describe('toFileEntry', () => {
   it('marks dotfiles hidden', () => {
     expect(toFileEntry(pwshFile('.bashrc'), NOW).isHidden).toBe(true);
     expect(toFileEntry(pwshFile('bashrc'), NOW).isHidden).toBe(false);
+  });
+});
+
+describe('listingFolder', () => {
+  const at = (name: string, path: string) => ({ id: name, displayName: name, path, properties: { Name: name } }) as unknown as ObjectData;
+
+  it('is the folder of the rows, whatever . and .. come first', () => {
+    const rows = [at('.', '/home/me/shop'), at('..', '/home/me'), at('a.txt', '/home/me/shop/a.txt')];
+    expect(listingFolder(rows)).toBe('/home/me/shop');
+    expect(listingFolder([at('./', '/home/me/shop'), at('../', '/home/me'), rows[2]])).toBe('/home/me/shop');
+    expect(listingFolder([rows[2]])).toBe('/home/me/shop');
+    expect(listingFolder([at('.', 'C:\\shop'), at('.env', 'C:\\shop\\.env')])).toBe('C:\\shop');
+  });
+
+  it('is the folder itself when it is empty', () => {
+    expect(listingFolder([at('.', '/home/me/new'), at('..', '/home/me')])).toBe('/home/me/new');
+    expect(listingFolder([at('./', '/home/me/new/.')])).toBe('/home/me/new');
+  });
+
+  it('says nothing for rows without a full path', () => {
+    expect(listingFolder([])).toBe('');
+    expect(listingFolder([at('.', '.')])).toBe('');
   });
 });
 

@@ -240,6 +240,13 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// pending until-idle plan driven by a fake host instead of real working terminals. The shutdown RPCs keep the real one.
     /// </summary>
     internal void UseDrainPlannerForTests(Shutdown.ShutdownPlanner planner) => _shutdown = planner;
+
+    /// <summary>
+    /// Test seam, before the first request: a test daemon opens no vault, so a test that needs one gives it the handler over
+    /// its own, made with this daemon's clients.
+    /// </summary>
+    internal void UseSecretsForTests(Func<ConcurrentDictionary<string, ServerClient>, Secrets.SecretRpcHandler> make) =>
+        _secretHandler = make(_clients);
     /// <summary><c>check.*</c>: the build/test/lint runs this host's terminals ran (docs/features/checks.md).</summary>
     private Checks.CheckRpcHandler _checkHandler = null!;
     private Checks.CheckStore? _checkStore;
@@ -314,7 +321,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly SmRuntimeRpcHandler _smRuntimeHandler;
     internal SmRuntimeRpcHandler SmRuntime => _smRuntimeHandler;
     private readonly NetRpcHandler _netHandler;
-    private readonly Secrets.SecretRpcHandler _secretHandler;
+    private Secrets.SecretRpcHandler _secretHandler;
     private readonly WebDeviceRpcHandler _webDeviceHandler;
     private readonly Capabilities.CapabilityComposition _capabilities;
     /// <summary>
