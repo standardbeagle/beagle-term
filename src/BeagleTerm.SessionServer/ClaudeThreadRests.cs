@@ -107,7 +107,7 @@ internal sealed class ClaudeThreadRests
     /// <summary>
     /// What the chat's queue says while it is held here, or null when it is not. A chat that waits for room says so while it asks for
     /// some again, too: that it still has none is no news (<see cref="TryWaitForRoom"/>), so nobody would say it afterwards.
-    /// tests/Statewalk/models/checked/thread-says-why.kdl.
+    /// tests/Statewalk/models/thread-says-why.kdl.
     /// </summary>
     public string? HoldText(string chatId)
     {

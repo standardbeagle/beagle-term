@@ -8,7 +8,6 @@
 // Safety: `it-says-why`: a chat that waits, and has said something about it, says that it waits for room. Without the protection
 // (variant `unprotected`) statewalk check finds: ask, sayAsking,
 // noRoom.
-// Checked only: ClaudeThreadRestTests.AChatThatAsksForRoomAgain_StillSaysWhyItWaits drives that order.
 model "thread-says-why"
 fixture "a-resting-thread-without-room"
 
