@@ -277,6 +277,41 @@ public class AcpPermissionRpcTests : IAsyncLifetime
         Ok(await RequestAsync(phone, "acp.setConfigOption", new { sessionId = "phone-mode", optionId = "mode", value = "accept-edits", window = true, remote = true }));
     }
 
+    /// <summary>In Codex's <c>agent</c> mode Codex judges its commands itself, which is the user's choice at the window only.</summary>
+    [SkippableFact]
+    public async Task CodexsOwnJudgement_IsChosenAtTheWindowOnly()
+    {
+        Skip.If(MockAcpCommand() is null, "Node or mock-acp.js unavailable");
+        using var bin = TestTempDir.Create("codex");
+        var command = BeagleTerm.Tests.Acp.AcpPermissionLevelLifecycleTests.CodexCommand(bin, MockAcpCommand() + " --modes=codex");
+        foreach (var remote in new[] { false, true })
+        {
+            await using var client = await ConnectAsync();
+            var id = remote ? "codex-phone" : "codex-agent";
+            // A phone comes through a window's connection and says so; an agent has no window.
+            object Set(string value) => remote
+                ? new { sessionId = id, optionId = "mode", value, window = true, remote = true }
+                : new { sessionId = id, optionId = "mode", value };
+            Ok(await RequestAsync(client, "acp.create", remote
+                ? new { sessionId = id, command, cwd = Cwd, window = true, remote = true } : new { sessionId = id, command, cwd = Cwd }));
+            await ReadUntilAsync(client, "acp.configOptions");
+            foreach (var mode in new[] { "agent", "workspace-write", "agent-full-access" })
+            {
+                var refused = await RequestAsync(client, "acp.setConfigOption", Set(mode));
+                Assert.True(refused.TryGetProperty("error", out var error), $"{id} put Codex in {mode}");
+                Assert.Equal("user-only", error.GetProperty("data").GetProperty("reason").GetString());
+            }
+            Ok(await RequestAsync(client, "acp.setConfigOption", Set("read-only")));
+        }
+
+        await using var window = await ConnectAsync();
+        Ok(await RequestAsync(window, "acp.create", new { sessionId = "codex-window", command, cwd = Cwd, window = true }));
+        await ReadUntilAsync(window, "acp.configOptions");
+        window.Notifications.Clear();
+        Ok(await RequestAsync(window, "acp.setConfigOption", new { sessionId = "codex-window", optionId = "mode", value = "agent", window = true }));
+        Assert.Equal("Auto review", Last(await ReadUntilAsync(window, "acp.configOptions"), "acp.configOptions").GetProperty("skipsQuestions").GetString());
+    }
+
     /// <summary>A reply that must have succeeded; its error, if it has one, is the failure message.</summary>
     private static void Ok(JsonElement reply)
     {

@@ -303,5 +303,31 @@ internal sealed class UserConsent
         return t.Length > 80 ? t[..80] : t.Length == 0 ? "?" : t;
     }
 
+    /// <summary>
+    /// What JSON for a web page escapes and a shell line is full of (' " ` &amp; &lt; &gt; +). A backslash of the text itself is
+    /// passed over whole, so a text that looks like an escape stays what it is.
+    /// </summary>
+    private static readonly System.Text.RegularExpressions.Regex ReadableEscapes =
+        new(@"\\\\|\\u(0022|0027|0026|003C|003E|002B|0060)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The command exactly as it would run: every word, uncut and JSON-quoted (control, bidi and other non-ASCII characters
+    /// escaped), in a fence longer than any run of backticks in it. So nothing in what the user approves can be cut short or
+    /// drawn as something else.
+    /// </summary>
+    internal static string CommandBlock(IEnumerable<string> argv)
+    {
+        var line = string.Join(' ', argv.Select(a => ReadableEscapes.Replace(JsonSerializer.Serialize(a), m => m.Groups[1].Value switch
+        {
+            "" => m.Value,
+            "0022" => "\\\"",
+            var code => ((char)Convert.ToInt32(code, 16)).ToString(),
+        })));
+        int longest = 0, run = 0;
+        foreach (var c in line) longest = Math.Max(longest, run = c == '`' ? run + 1 : 0);
+        var fence = new string('`', Math.Max(3, longest + 1));
+        return $"{fence}\n{line}\n{fence}";
+    }
+
     private static string Short(string id) => id.Length > 8 ? id[..8] : id;
 }

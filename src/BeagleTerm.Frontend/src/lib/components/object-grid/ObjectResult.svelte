@@ -9,6 +9,7 @@
   import ObjectTable from '../ObjectTable.svelte';
   import StyledResult from './StyledResult.svelte';
   import { defaultObjectView, objectTypeViews, type ObjectView } from '$lib/stores/object-preferences.svelte';
+  import { tableColumns } from './grid-view';
   import { OBJECT_VIEWS, initialView, parseTypeViews, pickedView, plainTextTable, rememberView } from './styled-view';
 
   interface Props {
@@ -21,7 +22,7 @@
 
   let { objects, sessionManagerId, viewKey, gridRequest = 0 }: Props = $props();
 
-  const columns = $derived(objects[0]?.columns ?? []);
+  const columns = $derived(tableColumns(objects));
   const switchable = $derived(objects.length > 0 && columns.length > 0);
   let picked = $state<ObjectView | undefined>(pickedView(viewKey));
   const view = $derived<ObjectView>(
