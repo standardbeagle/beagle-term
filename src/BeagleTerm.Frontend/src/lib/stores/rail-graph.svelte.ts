@@ -90,6 +90,8 @@ export interface ActivityLike {
   since: number;
   /** Working but gone quiet, as the daemon decided it; absent otherwise. */
   quiet?: Quiet | null;
+  /** The agent CLI the daemon found in the terminal; absent for any other program. */
+  agent?: string;
 }
 
 export interface FailureLike {

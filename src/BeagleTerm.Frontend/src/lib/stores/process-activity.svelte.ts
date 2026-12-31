@@ -283,6 +283,8 @@ export interface StatusCell {
    * (a desktop's `N quiet`) read it from the state relay. Changes once per stall, so it costs the relay nothing.
    */
   quiet?: Quiet;
+  /** The agent CLI in it, carried here for the same readers: an agent the daemon has no state for is not `running`. */
+  agent?: string;
 }
 
 /** The leaf telemetry: what one row shows and nothing derives from. The state and its time are the state cell's. */
@@ -366,8 +368,8 @@ export function createProcessActivityStore() {
   /** Sets each cell only when it changed — a `set` notifies even with an equal value. */
   function writeCells(id: string, next: ProcessActivity, since: number) {
     const status = statusCells.get(id);
-    if (!status || status.state !== next.state || status.since !== since || status.quiet?.since !== next.quiet?.since) {
-      statusCells.set(id, { state: next.state, since, ...(next.quiet ? { quiet: next.quiet } : {}) });
+    if (!status || status.state !== next.state || status.since !== since || status.quiet?.since !== next.quiet?.since || status.agent !== next.agent) {
+      statusCells.set(id, { state: next.state, since, ...(next.quiet ? { quiet: next.quiet } : {}), ...(next.agent ? { agent: next.agent } : {}) });
     }
     const { state: _state, stateSince: _stateSince, ...telemetry } = next;
     const held = telemetryCells.get(id);

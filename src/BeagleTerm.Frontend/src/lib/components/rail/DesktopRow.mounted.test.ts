@@ -64,7 +64,7 @@ async function rowFor(props: Record<string, unknown>): Promise<HTMLElement> {
 
 /** What the tile's corner draws: the orb's shape, or null when quiet. */
 const orb = (row: HTMLElement) => row.querySelector('.state-indicator .orb')?.getAttribute('data-s') ?? null;
-const agg = (over: Record<string, number>) => ({ total: 0, needs: 0, working: 0, quiet: 0, failed: 0, lost: 0, disconnected: 0, unverified: 0, ...over });
+const agg = (over: Record<string, number>) => ({ total: 0, needs: 0, working: 0, quiet: 0, running: 0, failed: 0, lost: 0, disconnected: 0, unverified: 0, ...over });
 const classes = (row: HTMLElement) => [...row.querySelector('.state-indicator')!.classList];
 
 describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', () => {
