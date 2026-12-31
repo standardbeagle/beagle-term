@@ -12,7 +12,9 @@ export async function shell(page, {dir = '~/beagle-demo'} = {}) {
 
 /** Types one line into the shell and presses Enter. */
 export async function line(page, text, {delay = 45, after = 500} = {}) {
-  await focusPty(page);
+  // No click while the terminal has the keyboard: zoomed in, the place to click can be outside the window.
+  const focused = await page.locator(sel.activePty).last().evaluate((e) => e.contains(document.activeElement)).catch(() => false);
+  if (!focused) await focusPty(page);
   await typeSlow(page, text, {delay});
   await page.waitForTimeout(delay ? 350 : 0);
   await page.keyboard.press('Enter');
@@ -98,7 +100,7 @@ export async function closeUpRow(page, index, {scale = 2, ms = 900, ring = 3000}
  * moving in on an empty dark terminal is no movement to the pacing check, nor to a viewer.
  */
 export async function lived(page) {
-  await stackSh(`for i in $(seq 26); do printf "[%2d/26] compiled  src/parts/part%02d.ts  ->  dist/parts/part%02d.js   %3d ms   %2d.4 kB\\n" $i $i $i $((i * 37 % 90 + 11)) $((i * 7 % 19 + 1)); done > ~/last-build.log; echo "build done" >> ~/last-build.log`);
+  await stackSh(`for i in $(seq 40); do printf "[%2d/40] compiled  src/parts/part%02d.ts  ->  dist/parts/part%02d.js   %3d ms   %2d.4 kB\\n" $i $i $i $((i * 37 % 90 + 11)) $((i * 7 % 19 + 1)); done > ~/last-build.log; echo "build done" >> ~/last-build.log`);
   await line(page, 'clear; cat ~/last-build.log', {delay: 0});
   await waitShown(page, /build done/);
   const box = await page.locator(sel.activePty).last().boundingBox();
