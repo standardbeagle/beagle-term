@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BeagleTerm.Acp;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
@@ -215,6 +216,20 @@ public class AcpPermissionLevelLifecycleTests
         }
     }
 
+    /// <summary>Text cut in the middle of a character cannot be shown. Cursor still gets an answer, and never consent.</summary>
+    [SkippableTheory]
+    [InlineData("""{"method":"cursor/create_plan","params":{"name":"Tidy","plan":"Sort \ud83d"}}""")]
+    [InlineData("""{"method":"cursor/ask_question","params":{"title":"\ud83d","questions":[{"id":"a","prompt":"Which?","options":[{"id":"b","label":"Blue"}]}]}}""")]
+    public async Task WhatCursorSendsBroken_IsAnsweredCancelled(string request)
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, Cwd, command, "broken", sendInitialPrompt: false, permission: AcpPermissionLevel.AllowAll).WaitAsync(Timeout);
+        Assert.EndsWith("""REPLY {"outcome":{"outcome":"cancelled"}}""", await watch.TurnAsync(svc, "broken", "/request " + request));
+    }
+
     private const string CursorQuestions = """{"toolCallId":"tc-ask","title":"About the colours","questions":[{"id":"colour","prompt":"Which colour?","options":[{"id":"b","label":"Blue"},{"id":"g","label":"Green"}],"allowMultiple":false},{"id":"rooms","prompt":"Which rooms?","options":[{"id":"k","label":"Kitchen"},{"id":"h","label":"Hall"},{"id":"a","label":"Attic"}],"allowMultiple":true}]}""";
 
     /// <summary>Cursor's questions come as one form, one that takes several answers included; no level answers them.</summary>
@@ -297,7 +312,11 @@ public class AcpPermissionLevelLifecycleTests
         var watch = new Watch(svc);
         await svc.CreateSessionAsync(null, Cwd, program, "oc", sendInitialPrompt: false).WaitAsync(Timeout);
         var env = await watch.TurnAsync(svc, "oc", "/variable " + OpencodeRules.ContentVariable);
-        if (readable) Assert.Contains(""""bash*":{"*":"ask","rm *":"deny"}""", env);
+        if (readable)
+        {
+            var rules = JsonNode.Parse(env[(env.IndexOf("ENV: ", StringComparison.Ordinal) + 5)..])!["agent"]!["build"]!["permission"]!;
+            Assert.Equal("""{"rm *":"deny"}""", rules["bash"]!.ToJsonString());
+        }
         Assert.Equal(readable ? null : OpencodeRules.Unread, svc.SkipsQuestionsOf("oc", []));
         await svc.SetPermissionAsync("oc", AcpPermissionLevel.AllowAll).WaitAsync(Timeout);
         Assert.Null(svc.SkipsQuestionsOf("oc", []));

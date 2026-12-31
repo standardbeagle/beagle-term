@@ -394,6 +394,7 @@ public sealed class AcpService : IAsyncDisposable
             if (await OpencodeRules.ReadAsync(cmd, workdir, environment, (mcpServers ?? []).Select(m => m.Name), _logger, ct).ConfigureAwait(false) is { } rules)
                 overlay[OpencodeRules.ContentVariable] = rules;
             else actsUnasked = OpencodeRules.Unread;
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);   // it may have been while opencode was read
         }
         try
         {
@@ -796,6 +797,7 @@ public sealed class AcpService : IAsyncDisposable
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
 
         var (method, parameters) = AcpSessionSettings.SetRequest(s.ConfigOptions, s.AcpSessionId, optionId, value);
+        var sent = Interlocked.Increment(ref s.SettingsSent);
         JsonElement result;
         try
         {
@@ -812,12 +814,16 @@ public sealed class AcpService : IAsyncDisposable
 
         // set_config_option answers with the full list; set_mode / set_model answer with nothing,
         // and their acceptance is the confirmation.
-        if ((AcpSessionSettings.AfterConfigUpdate(s.ConfigOptions, result)
-             ?? AcpSessionSettings.AfterAccepted(s.ConfigOptions, optionId, value)) is { } updated)
+        lock (s.SettingsGate)
         {
+            // Two settings can be on their way at once. The list that answers the later one holds both.
+            var all = AcpSessionSettings.AfterConfigUpdate(s.ConfigOptions, result);
+            if (all is not null && sent < s.SettingsTold) return;
+            if ((all ?? AcpSessionSettings.AfterAccepted(s.ConfigOptions, optionId, value)) is not { } updated) return;
+            if (all is not null) s.SettingsTold = sent;
             s.ConfigOptions = updated;
-            ConfigOptionsReceived?.Invoke(sessionId, updated);
         }
+        ConfigOptionsReceived?.Invoke(sessionId, s.ConfigOptions);
     }
 
     /// <summary>The agent's settings as last reported, or null when there is no such session.</summary>
@@ -1244,17 +1250,8 @@ public sealed class AcpService : IAsyncDisposable
             case "elicitation/create":
                 return await HandleQuestionAsync(session, prm).ConfigureAwait(false);
 
-            case AcpCursorRequests.AskQuestion:
-                return AcpCursorRequests.Questions(Guid.NewGuid().ToString(), prm) is { } questions
-                    ? await HoldAsync(session, questions).ConfigureAwait(false) : AcpCursorRequests.Skipped;
-
-            case AcpCursorRequests.CreatePlan:
-            {
-                if (AcpCursorRequests.Plan(Guid.NewGuid().ToString(), prm) is not { } plan) return AcpCursorRequests.NotShown;
-                // The plan itself, ahead of the question about it. It is the agent's text like any other: in the record, and on the phone.
-                DeltaReceived?.Invoke(session.Id, $"\n\n{plan.Text}\n\n");
-                return await HoldAsync(session, plan.Ask).ConfigureAwait(false);
-            }
+            case AcpCursorRequests.AskQuestion or AcpCursorRequests.CreatePlan:
+                return await HandleCursorRequestAsync(session, method, prm).ConfigureAwait(false);
 
             case "fs/read_text_file":
                 await GateFileAsync(session, ResolvePath(session.Cwd, GetString(prm, "path")), write: false).ConfigureAwait(false);
@@ -1543,6 +1540,27 @@ public sealed class AcpService : IAsyncDisposable
         return HoldAsync(session, new AcpAsk(payload, (_, cancelled, answer) => AcpQuestions.Reply(answer, cancelled)));
     }
 
+    /// <summary>Cursor's plan or questions. Whatever goes wrong here is no answer: Cursor takes an error as consent to its plan.</summary>
+    private async Task<object?> HandleCursorRequestAsync(AcpSession session, string method, JsonElement? prm)
+    {
+        try
+        {
+            var requestId = Guid.NewGuid().ToString();
+            if (method == AcpCursorRequests.AskQuestion)
+                return AcpCursorRequests.Questions(requestId, prm) is { } questions
+                    ? await HoldAsync(session, questions).ConfigureAwait(false) : AcpCursorRequests.Skipped;
+            if (AcpCursorRequests.Plan(requestId, prm) is not { } plan) return AcpCursorRequests.NotShown;
+            // The plan itself, ahead of the question about it. It is the agent's text like any other: in the record, and on the phone.
+            DeltaReceived?.Invoke(session.Id, $"\n\n{plan.Text}\n\n");
+            return await HoldAsync(session, plan.Ask).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger?.Invoke($"[ACP] {session.Id}: {method} could not be shown: {ex.GetType().Name}");
+            return AcpCursorRequests.NotShown;
+        }
+    }
+
     /// <summary>Shows what only the user answers, and waits. No permission level looks at it: it is not in <c>PendingRequests</c>.</summary>
     private Task<object?> HoldAsync(AcpSession session, AcpAsk ask)
     {
@@ -1660,6 +1678,10 @@ public sealed class AcpService : IAsyncDisposable
         public string? Command { get; init; }
         /// <summary>What the chat names as acting unasked whatever the agent's mode; null when nothing does (<see cref="OpencodeRules"/>).</summary>
         public string? ActsUnasked { get; init; }
+        public readonly Lock SettingsGate = new();
+        /// <summary>How many settings were sent, and which of them the last full list answered.</summary>
+        public int SettingsSent;
+        public int SettingsTold;
         /// <summary>Set while the agent is signed out (D9). A signed-out session takes no prompts.</summary>
         public AcpSignInRequired? SignIn { get; set; }
         public ConcurrentDictionary<string, TaskCompletionSource<object?>> PendingPermissions { get; } = new();
