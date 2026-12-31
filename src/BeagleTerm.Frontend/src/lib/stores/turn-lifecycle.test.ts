@@ -178,7 +178,7 @@ describe('a command\'s turn', () => {
     const backgroundedAt = block('x-bg')?.endTime;
     expect(block('x-bg')).toMatchObject({ backgrounded: true });
     expect(backgroundedAt).toBeInstanceOf(Date);
-    // Not an ending: the work still runs, and its route went with the foreground.
+    // Not an ending: the work still runs.
     expect(turnIndex.byWorkKey('cmd:d1-p0:x-bg')).toMatchObject({ backgrounded: true });
     expect(ended).toHaveLength(0);
 
@@ -237,6 +237,31 @@ describe('the shell a command out of the way still holds', () => {
     emit('sm:complete', { sessionId: 'sm-1', executionId: 'x-bg', exitCode: 0 });
     expect(holding()).toBeNull();
     expect(desktopStore.activeExecutionIds).toEqual(['x-next']);
+  });
+
+  it('Background: what the command prints afterwards still reaches its block', async () => {
+    await restoreOneDesktop();
+    // Output is drawn on a frame, and this suite has no DOM.
+    vi.stubGlobal('requestAnimationFrame', (cb: () => void) => setTimeout(cb, 0));
+    vi.stubGlobal('cancelAnimationFrame', (id: ReturnType<typeof setTimeout>) => clearTimeout(id));
+    const line = (text: string) => ({ sessionId: 'sm-1', executionId: 'x-bg', output: { stream: 'stdout', text } });
+    const shown = () => JSON.stringify(block('x-bg')?.outputs ?? []);
+    start('./build.sh', 'x-bg');
+    emit('sm:output', line('before'));
+    await vi.waitFor(() => expect(shown()).toContain('before'), { timeout: 2_000 });
+
+    desktopStore.markBackgrounded('x-bg');
+    emit('sm:output', line('while in the background'));
+    await vi.waitFor(() => expect(shown()).toContain('while in the background'), { timeout: 2_000 });
+    expect(block('x-bg')).toMatchObject({ backgrounded: true });
+
+    // The last line arrives right before the ending.
+    emit('sm:output', line('the last line'));
+    emit('sm:complete', { sessionId: 'sm-1', executionId: 'x-bg', exitCode: 0 });
+    expect(shown()).toContain('the last line');
+    expect(block('x-bg')).toMatchObject({ backgrounded: false, exitCode: 0 });
+    // The frame the last line asked for, while the stubs are still there.
+    await new Promise((done) => setTimeout(done, 0));
   });
 
   it('Background, then the block is cleared: still held, and free at the end', async () => {
