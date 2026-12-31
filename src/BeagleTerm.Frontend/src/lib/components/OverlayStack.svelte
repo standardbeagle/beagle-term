@@ -41,7 +41,8 @@
   import { dockStore } from '$lib/stores/dock.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { provideDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
-  import { databaseSessionResolver, getOverlayManager } from '$lib/stores/overlay-manager.svelte';
+  import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
+  import { databaseSessionResolver, getOverlayManager, sessionToRestartOn } from '$lib/stores/overlay-manager.svelte';
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
   import { on } from '$lib/stores/messages';
   import { remoteConnectionKey, connectionStore, formatFailureReason } from '$lib/stores/connection.svelte';
@@ -497,6 +498,21 @@
     return d?.processes.find((p) => p.id === slot.ownerProcessId)?.sessionManagerId ?? null;
   }
 
+  /** Chats whose restart waits for their session: a second press meanwhile is the same restart. */
+  const restarts = new Set<string>();
+
+  async function restart(kind: 'claude' | 'acp', slot: AgentChatSlot, init: AiChatInit, how?: { quiet?: boolean; sessionManagerId?: string }) {
+    if (restarts.has(slot.id)) return;
+    restarts.add(slot.id);
+    try {
+      const sessionManagerId = how?.sessionManagerId
+        ?? await sessionToRestartOn({ init: slot.session.init, ownerProcessId: slot.ownerProcessId });
+      await overlay.restartChat(kind, slot.id, { ...init, sessionManagerId }, how);
+    } finally {
+      restarts.delete(slot.id);
+    }
+  }
+
   /** Opens a chat on a /claude process its host runs already, beside the one that asked. */
   function attachClaudeChat(asker: AgentChatSlot, chatProcessId: string, at: { sessionManagerId?: string; cwd?: string } = {}): void {
     overlayManager.handlePtyRequest(overlay, {
@@ -902,10 +918,7 @@
             attachProcessId={slot.session.init?.attachProcessId as string | undefined}
             recovered={slot.session.init?.recovered as boolean | undefined}
             resumeArgv={slot.session.init?.resumeArgv as string[] | undefined}
-            onRestart={(init, how) => void overlay.restartChat('claude', slot.id, {
-              ...init,
-              sessionManagerId: how?.sessionManagerId ?? slot.session.init?.sessionManagerId
-            }, how)}
+            onRestart={(init, how) => void restart('claude', slot, init, how)}
             onClose={() => closeChatView('claude', slot)}
             onEnd={() => overlay.closeChat('claude', slot.id)}
             onBackground={() => controlsFor(slot).dock()}
@@ -993,10 +1006,7 @@
             cwd={slot.session.init?.cwd as string | undefined}
             permission={slot.session.init?.permission as string | undefined}
             openedByCaller={slot.session.init?.openedByCaller as boolean | undefined}
-            onRestart={(init) => void overlay.restartChat('acp', slot.id, {
-              ...init,
-              sessionManagerId: slot.session.init?.sessionManagerId
-            })}
+            onRestart={(init) => void restart('acp', slot, init)}
             onContinueInClaude={(init) => overlayManager.handlePtyRequest(overlay, {
               type: 'claude',
               args: [],

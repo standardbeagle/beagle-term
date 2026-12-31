@@ -1,7 +1,7 @@
 // node --test tests/playwright/scripts/specs-for-change.test.mjs     (Fast Checks; no install needed)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SMOKE, choose, nameOfFile, namesIn, reasons } from './specs-for-change.mjs';
+import { GROUP_SECONDS, SETUP_SECONDS, SMOKE, UNMEASURED_SECONDS, choose, measuredSeconds, nameOfFile, namesIn, reasons, secondsFor } from './specs-for-change.mjs';
 
 const change = (path, text, lines = '') => ({ path, text, lines });
 const names = (r) => r.chosen.map((c) => c.spec);
@@ -53,15 +53,83 @@ test('a spec that allows itself longer than the job has is not chosen, also when
     'plain.spec.ts': "page.waitForTimeout(3_000_000); 'sm:connect'"
   };
   const changes = [change('tests/playwright/tests/long.spec.ts', ''), change('src/F/x.ts', '', "+'sm:connect'")];
-  const r = choose(changes, specs, 2, 10);
+  const r = choose(changes, specs, 2, { maxMinutes: 10 });
   assert.deepEqual(names(r), ['fits.spec.ts', 'plain.spec.ts']);
   assert.deepEqual(r.leftOut, []);
   assert.deepEqual(r.tooLong.map((c) => c.spec), ['long.spec.ts']);
   assert.deepEqual(names(choose(changes, specs, 1)), ['long.spec.ts']);
 });
 
+const edited = (...specs) => specs.map((s) => change(`tests/playwright/tests/${s}`, ''));
+const inRun = (r) => r.run.map((s) => s.spec);
+const minutesFor = (specs, seconds) => (SETUP_SECONDS + GROUP_SECONDS * Math.ceil(specs / 4) + seconds) / 60;
+
+test('changed specs take the time first, then the smoke specs, then the others; a shorter one still fits after one that does not', () => {
+  const specs = { 'a.spec.ts': '', 'long.spec.ts': "'sm:connect' 'sm:exec'", 'short.spec.ts': "'sm:connect'", [SMOKE[0]]: '' };
+  const measured = { 'a.spec.ts': 100, 'long.spec.ts': 90, 'short.spec.ts': 20, [SMOKE[0]]: 5 };
+  const changes = [...edited('a.spec.ts'), change('src/F/x.ts', '', "+'sm:connect' 'sm:exec'")];
+  const r = choose(changes, specs, 12, { maxMinutes: minutesFor(3, 125), measured });
+  assert.deepEqual(inRun(r), ['a.spec.ts', SMOKE[0], 'short.spec.ts']);
+  assert.deepEqual(r.noTime.map((s) => s.spec), ['long.spec.ts']);
+  assert.deepEqual(r.changedNotRun, []);
+  assert.deepEqual(inRun(choose(changes, specs, 12, { maxMinutes: minutesFor(2, 105), measured })), ['a.spec.ts', SMOKE[0]]);
+});
+
+test('of the changed specs the shortest come first, and what has no time is named with it', () => {
+  const specs = { 'a.spec.ts': '', 'b.spec.ts': '', 'c.spec.ts': '' };
+  const r = choose(edited(...Object.keys(specs)), specs, 12, { maxMinutes: minutesFor(2, 60), measured: { 'a.spec.ts': 200, 'b.spec.ts': 50, 'c.spec.ts': 10 } });
+  assert.deepEqual(inRun(r), ['c.spec.ts', 'b.spec.ts']);
+  assert.deepEqual(r.changedNotRun.map((s) => s.spec), ['a.spec.ts']);
+  assert.ok(reasons(r, 12).includes('not run, no time left for: a.spec.ts (200 s)'));
+});
+
+test('each group of specs costs time beside its tests', () => {
+  const specs = Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map((n) => [`${n}.spec.ts`, '']));
+  const measured = Object.fromEntries(Object.keys(specs).map((s) => [s, 0]));
+  const maxMinutes = minutesFor(4, 0);
+  assert.equal(choose(edited(...Object.keys(specs)), specs, 12, { maxMinutes, measured }).run.length, 4);
+  assert.equal(choose(edited(...Object.keys(specs)), specs, 12, { maxMinutes, measured, group: 5 }).run.length, 5);
+});
+
+test('changed specs that do not fit are named, whatever kept them out', () => {
+  const specs = { 'a.spec.ts': '', 'b.spec.ts': '', 'c.spec.ts': '', 'd.spec.ts': 'test.setTimeout(3_000_000)' };
+  const r = choose(edited(...Object.keys(specs)), specs, 1, { maxMinutes: minutesFor(1, 50), measured: { 'a.spec.ts': 200, 'b.spec.ts': 50, 'c.spec.ts': 1, 'd.spec.ts': 1 } });
+  assert.deepEqual(inRun(r), ['c.spec.ts']);
+  assert.deepEqual(r.changedNotRun.map((s) => s.spec), ['d.spec.ts', 'b.spec.ts', 'a.spec.ts']);
+  const said = reasons(r, 1);
+  assert.ok(said.includes('CHANGED BUT NOT RUN: d.spec.ts b.spec.ts a.spec.ts'));
+  assert.ok(said.includes('not run, over the limit of 1: b.spec.ts a.spec.ts'));
+});
+
+test('a changed smoke spec runs once, among the changed ones', () => {
+  const r = choose(edited(SMOKE[1]), { [SMOKE[0]]: '', [SMOKE[1]]: '' }, 5);
+  assert.deepEqual(inRun(r), [SMOKE[1], SMOKE[0]]);
+  assert.deepEqual(names(r), [SMOKE[1]]);
+});
+
+test('a spec nothing measured gets the stated assumption, and the reasons say so', () => {
+  const r = choose(edited('a.spec.ts', 'b.spec.ts'), { 'a.spec.ts': '', 'b.spec.ts': '' }, 5, { measured: { 'b.spec.ts': 0 } });
+  assert.deepEqual(r.run.map((s) => s.seconds), [0, UNMEASURED_SECONDS]);
+  assert.equal(secondsFor(r.run, 4), SETUP_SECONDS + GROUP_SECONDS + UNMEASURED_SECONDS);
+  assert.match(reasons(r, 5)[1], /a\.spec\.ts .* 60 s assumed/);
+  assert.match(reasons(r, 5)[0], /b\.spec\.ts .* 0 s  changed itself/);
+});
+
+test('takes the latest time of a group that passed, in whatever order the runs come', () => {
+  const group = (endedAt, exitCode, seconds) => JSON.stringify({ endedAt, exitCode, seconds });
+  assert.deepEqual(measuredSeconds([
+    group('2026-12-30T10:00:00-06:00', 0, { 'a.spec.ts': 30, 'b.spec.ts': 7 }),
+    group('2026-12-29T10:00:00-06:00', 0, { 'a.spec.ts': 20 }),
+    group('2026-12-31T10:00:00-06:00', 1, { 'a.spec.ts': 3 }),
+    group('2026-12-31T10:00:00-06:00', 0, null),
+    'null', '{"cut o', ''
+  ].join('\n')), { 'a.spec.ts': 30, 'b.spec.ts': 7 });
+  assert.deepEqual(measuredSeconds(''), {});
+});
+
 test('names what is too long for the job among its reasons', () => {
-  assert.equal(reasons({ chosen: [], leftOut: [], tooLong: [{ spec: 'long.spec.ts' }] }, 12).at(-1),
+  const none = { chosen: [], leftOut: [], noTime: [], tooLong: [], changedNotRun: [] };
+  assert.equal(reasons({ ...none, tooLong: [{ spec: 'long.spec.ts' }] }, 12).at(-1),
     'not run, too long for this job: long.spec.ts');
-  assert.deepEqual(reasons({ chosen: [], leftOut: [], tooLong: [] }, 12), []);
+  assert.deepEqual(reasons(none, 12), []);
 });

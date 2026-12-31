@@ -274,7 +274,32 @@ function askHost(kind, toolName, input) {
     display_name: toolName, input, description: toolName === 'Write' ? 'mock-file.txt' : undefined, tool_use_id: toolUseId } });
 }
 
+/** The requests a led agent has open, by request id: it may ask for a second before the first is answered, as the real CLI does. */
+const ledAsks = new Map();
+
+function ledAsk({ id, path }) {
+  const toolUseId = 'toolu_' + id;
+  const input = { file_path: path, content: 'x' };
+  emit({ type: 'assistant', message: { model, id: 'msg_' + id, type: 'message', role: 'assistant',
+    content: [{ type: 'tool_use', id: toolUseId, name: 'Write', input }], stop_reason: null }, session_id: sessionId });
+  ledAsks.set(id, toolUseId);
+  emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: 'Write',
+    display_name: 'Write', input, tool_use_id: toolUseId } });
+}
+
+function ledResult(id, ok) {
+  emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: ledAsks.get(id),
+    content: ok ? 'ok' : 'denied', is_error: !ok }] }, session_id: sessionId });
+  ledAsks.delete(id);
+}
+
 function onControlResponse(response) {
+  if (response && ledAsks.has(response.request_id)) {
+    const behavior = (response.response || {}).behavior;
+    ledResult(response.request_id, behavior === 'allow');
+    lead('answer', { id: response.request_id, behavior });
+    return;
+  }
   if (!pending || !response || response.request_id !== pending.requestId) return;
   const answer = response.response || {};
   const { kind, toolUseId } = pending;
@@ -313,7 +338,10 @@ function onControlRequest(msg) {
     emit({ type: 'control_cancel_request', request_id: pending.requestId });
     pending = null;
   }
+  const withdrawn = [...ledAsks.keys()];
+  for (const id of withdrawn) emit({ type: 'control_cancel_request', request_id: id });
   emit({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { still_queued: [] } } });
+  for (const id of withdrawn) { ledResult(id, false); lead('withdrawn', { id }); }
   if (writing) {
     block(writing.id, { type: 'text', text: writing.text }, { aborted: true });
     writing = null;
@@ -332,6 +360,7 @@ const lines = (text) => Array.from({ length: 60 }, (_, i) => `${text} ${i + 1}`)
 const lead = hasStreamInput ? require('./agent-lead.js').led({
   say: ({ text }) => emitText(text, null),
   finish: ({ text }) => { emitText(text); emitResult(text); },
+  ask: ledAsk,
   fail: ({ text }) => {
     turnOpen = false;
     emit({ type: 'result', subtype: 'error_during_execution', is_error: true, duration_ms: 5, num_turns: 1, errors: [text],
