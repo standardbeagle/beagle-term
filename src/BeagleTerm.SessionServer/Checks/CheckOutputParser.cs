@@ -113,9 +113,12 @@ internal sealed class CheckOutputParser(CheckParserFamilies families, IReadOnlyD
     private static readonly Pattern GoTestOutcome = R(@"^--- (?<what>FAIL|PASS|SKIP): (?<name>\S+)");
 
     // --- python
-    private static readonly Pattern PytestSummary = R(@"^=+\s+(?<body>\d+ [\w ,]+?)\s+in\s+[\d.]+s");
+    private static readonly Pattern PytestSummary = R(@"^(?:=+\s+)?(?<body>\d+ (?:failed|passed|skipped|deselected|xfailed|xpassed|warnings?|errors?)\b[\w ,]*?)\s+in\s+[\d.]+s");
     private static readonly Pattern PytestFailed = R(@"^(?:FAILED|ERROR)\s+(?<loc>\S+?)(?:\s+-\s+(?<msg>.*))?\s*$");
     private static readonly Pattern PytestLocation = R(@"^(?<file>[^\s:]+\.py):(?<line>\d+):\s+(?<msg>\w*(?:Error|Exception|Failed)\b.*)$");
+    // --tb=short names the place on a line of its own, and what went wrong on the "E" line after the last one.
+    private static readonly Pattern PytestFrame = R(@"^(?<file>[^\s:]+\.py):(?<line>\d+):\s+in\s+\S");
+    private static readonly Pattern PytestError = R(@"^E\s+(?<msg>\S.*)$");
     private static readonly Pattern Ruff = R(@"^(?<file>(?:[A-Za-z]:)?[^:\s][^:]*?):(?<line>\d+):(?<col>\d+):\s+(?<code>[A-Z]{1,4}\d{2,4})\s+(?:\[\*\]\s+)?(?<msg>.+)$");
 
     // --- generic: gcc/clang/mypy
@@ -137,6 +140,7 @@ internal sealed class CheckOutputParser(CheckParserFamilies families, IReadOnlyD
     private string? _eslintFile;
     private (string File, int Line, int Col)? _location;
     private (string Sev, string? Code, string Msg)? _cargoPending;
+    private (string File, int? Line)? _pytestFrame;
 
     /// <summary>Bumped whenever something a reader would show changed: the trigger for a throttled update.</summary>
     public int Version { get; private set; }
@@ -290,6 +294,13 @@ internal sealed class CheckOutputParser(CheckParserFamilies families, IReadOnlyD
                 return;
             }
             if ((m = PytestLocation.Match(line)).Success) { AddDiag(m.Groups["file"].Value, Int(m, "line"), null, CheckSeverities.Error, null, m.Groups["msg"].Value); return; }
+            if ((m = PytestFrame.Match(line)).Success) { _pytestFrame = (m.Groups["file"].Value, Int(m, "line")); return; }
+            if (_pytestFrame is { } frame && (m = PytestError.Match(line)).Success)
+            {
+                _pytestFrame = null;
+                AddDiag(frame.File, frame.Line, null, CheckSeverities.Error, null, m.Groups["msg"].Value);
+                return;
+            }
             if ((m = Ruff.Match(line)).Success) { AddDiag(m.Groups["file"].Value, Int(m, "line"), Int(m, "col"), CheckSeverities.Error, m.Groups["code"].Value, m.Groups["msg"].Value); return; }
         }
 
