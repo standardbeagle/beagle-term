@@ -1,6 +1,7 @@
 # Secrets — enter a key once, use it on every host you connect to
 
-Status: **draft spec**, 2026-11-25. Nothing here is implemented.
+Status: a design from 2026-11-25, built in phases. §10 says what is built; the sections above it describe
+the whole design, unbuilt parts included.
 
 ## 1. The problem
 

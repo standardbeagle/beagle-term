@@ -1,7 +1,8 @@
 # HTTP client
 
 A Postman-style panel for one request at a time: an editable request beside its last response,
-with history, collections, environments and stored secrets. It is a widget panel
+with history, collections, environments and stored secrets. The panel picks an environment but
+does not edit one: `environments.json` is written by hand (below). It is a widget panel
 (`httpRequest`) bound to a session, and every request it makes goes out from that session's host.
 
 **It never takes over curl or wget.** A `curl` or `wget` typed in the input bar, sent with
@@ -19,10 +20,12 @@ purpose.
     bctl http --send https://api.example/x                        # send, then open with the response
     bctl http --send --json https://api.example/x                 # send, print JSON, open nothing
 
+Without `--send`, bctl prints the daemon's reply as JSON.
+
 Run from any terminal - local, WSL or SSH - it opens the panel on the desktop holding that terminal
 (else the active one; `--desktop` chooses), bound to that terminal's session, filled in and **not
 sent**. `--send` sends it from that host first. `--send --json` prints `{request, response,
-exitCode}` and opens nothing (`--open` opens it as well). With `--send` the exit status is curl's
+exitCode, panel}` and opens nothing (`--open` opens it as well). With `--send` the exit status is curl's
 exit code for the same outcome. `--env NAME` substitutes a saved environment of that host.
 
 bctl parses nothing. Its own flags come first (and `--send`/`--json`/`--pretty`/`--open` may
@@ -47,10 +50,12 @@ curl: the URL (also `--url`), `-X`, `-H`, `-d`, `--data-raw`, `--data-binary`, `
 `--create-dirs`) are accepted and ignored: the panel shows the response. A URL is taken literally;
 the panel never globs.
 
-wget: the URL, `--method`, `--header`, `--body-data`/`--post-data`, `--user`/`--password`,
-`--no-check-certificate`, `-T`, `-U`, `-O`.
+wget: the URL, `--method`, `--header`, `--body-data`/`--post-data`, `--user`/`--password` (also
+`--http-user`/`--http-password`), `--user-agent` (`-U`), `--referer`, `--timeout` (`-T`), `--max-redirect`,
+`--no-check-certificate`; `-q`, `-S`, `--no-verbose` and `-O` are accepted and ignored. As with wget itself, redirects are
+followed unless `--max-redirect=0`.
 
-Refused, with the reason: an unknown option, `@file` data or headers, file form fields, upload
+Refused, with the reason: an unknown option, `@file` data or headers, file form fields, curl's upload
 (`-T`), more than one URL, shell syntax in a pasted line, a recursive wget.
 
 ## The panel
