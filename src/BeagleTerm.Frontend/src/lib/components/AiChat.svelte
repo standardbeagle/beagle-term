@@ -124,6 +124,8 @@
     emptyExtra?: Snippet;
     /** A command the provider answers itself, wherever the chat stands: true, and it goes no further. */
     onLocalCommand?: (content: string) => boolean;
+    /** The agent's folder on its host, as far as the window knows it: whose files `@` offers. */
+    folder?: string | null;
     /** What the agent asks the user, in words, where the session itself does not hold it. */
     asks?: string | null;
     /** The agent would refuse a message now: its status is a warning. */
@@ -174,7 +176,7 @@
     onQueueMessage, onNewThread, queuedCount = 0,
     desktopId,
     onClose, onEnd, onBackground, onInsertCommand,
-    headerExtra, headerRightExtra, messagesExtra, belowMessages, foldRowDetail, emptyExtra, onLocalCommand, asks = null, refuses = false, overlays,
+    headerExtra, headerRightExtra, messagesExtra, belowMessages, foldRowDetail, emptyExtra, onLocalCommand, asks = null, refuses = false, folder = null, overlays,
     slashCommands = [], reattachFailure = null, recoveredNotice = null
   }: Props = $props();
 
@@ -529,7 +531,7 @@
   <ChatComposer bind:this={composer} {session} title={provider.title} chatRoot={rootRef}
     onStop={turnStop.stop} onUserHere={noteSeen} {canCompact} promptCacheId={promptCacheId ?? surfaceOwner}
     {onSendMessage} {onAbortRequest} {onQueueMessage} {onNewThread}
-    {onClose} {onEnd} {onBackground} {onLocalCommand} {slashCommands} />
+    {onClose} {onEnd} {onBackground} {onLocalCommand} {slashCommands} {sessionManagerId} {folder} />
 
   {#if intake.dropping}
     <div class="drop-files" data-testid="chat-drop">Drop to attach to your message</div>

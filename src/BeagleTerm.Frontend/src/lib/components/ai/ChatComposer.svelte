@@ -12,8 +12,12 @@
   import ChatAttachmentList from './ChatAttachmentList.svelte';
   import ComposerSuggestions, { type Suggestion } from './ComposerSuggestions.svelte';
   import { attachToChat, messageWithFiles } from '$lib/stores/chat-attachments.svelte';
+  import { completeFiles, fileMention, nameFile } from '$lib/stores/chat-file-complete';
   import AgentCacheNote from '../AgentCacheNote.svelte';
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
+
+  /** A word typed fast is one question. */
+  const FILES_AFTER_MS = 80;
 
   interface Props {
     session: AiChatSession;
@@ -38,13 +42,16 @@
     onEnd?: () => void;
     onBackground?: () => void;
     onLocalCommand?: (content: string) => boolean;
+    sessionManagerId?: string;
+    /** The agent's folder: `@` offers its files. Null while it is not known. */
+    folder: string | null;
     slashCommands: { name: string; description?: string; input?: { hint?: string } | null }[];
   }
 
   let {
     session, title, chatRoot, onStop, onUserHere, canCompact, promptCacheId,
     onSendMessage, onAbortRequest, onQueueMessage, onNewThread,
-    onClose, onEnd, onBackground, onLocalCommand, slashCommands
+    onClose, onEnd, onBackground, onLocalCommand, slashCommands, sessionManagerId, folder
   }: Props = $props();
 
   // Set when the chat is a desktop process's pane (ChatPaneSlot); absent in any other host.
@@ -249,6 +256,8 @@
   });
 
   function handleInput() {
+    noteCaret();
+    if (plainAt !== null && session.inputValue[plainAt] !== '@') plainAt = null;
     if (inputRef) {
       inputRef.style.height = 'auto';
       inputRef.style.height = Math.min(inputRef.scrollHeight, 200) + 'px';
@@ -316,16 +325,63 @@
     label: '/' + c.name, hint: c.input?.hint, description: c.description, text: '/' + c.name + (c.input ? ' ' : '')
   })));
 
-  let suggestions: ComposerSuggestions;
+  let suggestions = $state<ComposerSuggestions>();
 
-  function takeSuggestion(item: Suggestion) {
+  // --- @file ------------------------------------------------------------------------------------
+  let caret = $state(0);
+  const noteCaret = () => { caret = inputRef?.selectionEnd ?? 0; };
+  /** Where the user said Escape to the files: that `@` stays a plain one. */
+  let plainAt = $state<number | null>(null);
+  const mention = $derived.by(() => {
+    const found = folder ? fileMention(session.inputValue, caret) : null;
+    return found && found.at !== plainAt ? found : null;
+  });
+  const query = $derived(mention?.query ?? null);
+  let found = $state.raw<{ query: string; files: string[]; note: string | null } | null>(null);
+  $effect(() => {
+    const [name, cwd] = [query, folder];
+    if (name === null || !cwd) { found = null; return; }
+    const asking = new AbortController();
+    const timer = setTimeout(async () => {
+      const answer = await completeFiles({ sessionManagerId, cwd }, name, asking.signal);
+      if (asking.signal.aborted) return;
+      found = answer.ok
+        ? { query: name, files: answer.value.files ?? [], note: answer.value.truncated ? 'This folder has more files than are looked at here' : null }
+        : { query: name, files: [], note: `The files cannot be listed: ${answer.error.message}` };
+      flushSync();
+    }, FILES_AFTER_MS);
+    return () => { clearTimeout(timer); asking.abort(); };
+  });
+  // While the answer to the next letter is on its way, what it cannot mean any more is not offered: Enter would take it.
+  const files = $derived.by((): Suggestion[] => {
+    if (!mention || !found) return [];
+    const typed = mention.query.toLowerCase();
+    return found.files.filter((f) => found!.query === mention!.query || f.toLowerCase().includes(typed))
+      .map((file) => ({ label: file, text: nameFile(session.inputValue, caret, mention!, file).text }));
+  });
+
+  async function takeFile(item: Suggestion) {
+    const named = nameFile(session.inputValue, caret, mention!, item.label);
+    session.inputValue = named.text;
+    inputRef?.focus();
+    await tick();
+    inputRef?.setSelectionRange(named.caret, named.caret);
+    noteCaret();
+  }
+
+  function takeCommand(item: Suggestion) {
     session.inputValue = item.text;
     inputRef?.focus();
   }
 </script>
 
-<ComposerSuggestions bind:this={suggestions} name="Agent commands" items={slashSuggestions} typed={session.inputValue}
-  onTake={takeSuggestion} onDismiss={() => { session.inputValue = ''; }} />
+{#if mention}
+  <ComposerSuggestions bind:this={suggestions} name="Files" items={files} note={found?.note} typed={session.inputValue}
+    onTake={takeFile} onDismiss={() => { plainAt = mention.at; }} />
+{:else}
+  <ComposerSuggestions bind:this={suggestions} name="Agent commands" items={slashSuggestions} typed={session.inputValue}
+    onTake={takeCommand} onDismiss={() => { session.inputValue = ''; }} />
+{/if}
 
 {#if asked}
   <div class="again-hint" data-testid={asked === 'Escape' ? 'chat-escape-hint' : 'chat-ctrl-c-hint'} role="status">
@@ -356,9 +412,12 @@
     bind:this={inputRef}
     bind:value={session.inputValue}
     oninput={handleInput}
+    onselect={noteCaret}
+    onkeyup={noteCaret}
+    onclick={noteCaret}
     onfocus={() => { keyboard?.focused(); onUserHere(); }}
     onblur={(e) => keyboard?.blurred(e.relatedTarget)}
-    onkeydown={(e) => { if (!suggestions.handleKey(e)) handleKeyDownInner(e); }}
+    onkeydown={(e) => { if (!suggestions?.handleKey(e)) handleKeyDownInner(e); }}
     placeholder={placeholder}
     aria-label="Message {title}"
     disabled={inputDisabled}

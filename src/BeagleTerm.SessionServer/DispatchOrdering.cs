@@ -484,7 +484,7 @@ internal static class DispatchOrdering
 
         // Files.
         Add(FileWrite, "file.write", "file.place", "file.placeTree");
-        Add(Unordered, "file.stat", "file.read", "file.serve");
+        Add(Unordered, "file.stat", "file.read", "file.serve", "file.complete");
         Add(FileTreeWatch, "filetree.watch", "filetree.unwatch");
         Add(Unordered, "filetree.list", "filetree.stat");
 

@@ -196,7 +196,7 @@ internal static class HandoverPolicy
         "provenance.of", "provenance.describe", "provenance.bySocket", "smartcd.lookup",
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",
-        "file.stat", "file.read", "file.serve", "filetree.list", "filetree.stat", "net.listeners",
+        "file.stat", "file.read", "file.serve", "file.complete", "filetree.list", "filetree.stat", "net.listeners",
         "addon.list", "service.list", "addon.hooked", "addon.offers", PromptCache.PromptCacheRpcHandler.ListMethod, Leftovers.LeftoverRpcHandler.ListMethod, Containers.ContainerRpcHandler.ListMethod, Shutdown.SavedScreensRpcHandler.GetMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
         HubGuard.HubStepGuard.Method,
         HttpCapabilityMethods.History, HttpCapabilityMethods.Parse, HttpCapabilityMethods.Format,

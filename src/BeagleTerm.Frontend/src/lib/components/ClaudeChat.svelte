@@ -325,6 +325,7 @@
 
 <AiChat
   {session}
+  folder={recovery.claudeCwd ?? folder ?? cwd ?? null}
   brief={link.brief}
   surfaceOwner={link.surfaceOwner}
   reattachFailure={link.reattachFailure}

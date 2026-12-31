@@ -44,6 +44,8 @@
      * Setting this derives a side session rather than moving the parent.
      */
     cwd?: string;
+    /** The agent's folder, as far as the window knows it: whose files `@` offers. */
+    folder?: string | null;
     sessionManagerId?: string;
     /**
      * Desktop this chat belongs to. Recorded with the session so a reload knows which desktop
@@ -88,7 +90,7 @@
     onInsertCommand?: (command: string) => void;
   }
 
-  let { session, command, initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId,
+  let { session, command, initialPrompt, cwd, folder = null, sessionManagerId, desktopId, ownerProcessId,
         attachSessionId, resumeAgentSessionId, permission, openedByCaller,
         onRestart, onContinueInClaude, onClose, onEnd, onBackground, onInsertCommand }: Props = $props();
 
@@ -239,6 +241,7 @@
   provider={providerConfig}
   onSetup={link.setup}
   {asks}
+  folder={session.agentCwd ?? folder}
   onLoadOlder={() => addOlderPage(session, { chat: 'acp', id: session.sessionId ?? '', sessionManagerId }, showOlderAcp)}
   onSendMessage={handleSendMessage}
   {sessionManagerId}

@@ -18,10 +18,11 @@ vi.mock('$lib/stores/messages', () => ({
   discardQueued: () => {}
 }));
 
-const host = vi.hoisted(() => ({ calls: [] as { method: string; payload: Record<string, unknown> }[], hold: null as Promise<void> | null }));
+const host = vi.hoisted(() => ({ calls: [] as { method: string; payload: Record<string, unknown> }[], hold: null as Promise<void> | null, files: null as (() => unknown) | null }));
 vi.mock('$lib/stores/rpc', () => ({
   tryRequest: async (method: string, payload: Record<string, unknown>) => {
     host.calls.push({ method, payload });
+    if (method === 'files:complete') return host.files!();
     if (method === 'files:uploadBegin') return { ok: true, value: { uploadId: 'u1' } };
     if (method === 'files:uploadChunk') await host.hold;
     if (method === 'files:uploadEnd') return { ok: true, value: { path: '/remote/pasted-files/x/shot.png', insert: '', name: 'shot.png', bytes: 2 } };
@@ -173,5 +174,77 @@ describe('files attached to a chat message', () => {
     await tick();
     expect(chips()).toHaveLength(0);
     expect(el.querySelector('[data-testid="chat-attachment-note"]')?.textContent).toMatch(/only while the chat is connected/);
+  });
+});
+
+describe('files named with @', () => {
+  const files = { value: ['src/app.ts', 'src/map.ts'] };
+  const box = () => root!.querySelector<HTMLTextAreaElement>('.input-area textarea')!;
+  const options = () => [...root!.querySelectorAll('[role="option"]')].map((o) => o.textContent!.trim());
+  const asked = () => host.calls.filter((c) => c.method === 'files:complete').map((c) => c.payload);
+  async function type(text: string) {
+    box().value = text;
+    box().setSelectionRange(text.length, text.length);
+    fire(box(), 'input', {});
+    await tick();
+    await vi.advanceTimersByTimeAsync(100);
+    await tick();
+  }
+  async function open(extra: Record<string, unknown> = {}) {
+    vi.useFakeTimers();
+    host.files = () => ({ ok: true, value: { files: files.value, truncated: false } });
+    const session = live();
+    show(session, { folder: '/work/app', ...extra });
+    await tick();
+    return session;
+  }
+  afterEach(() => vi.useRealTimers());
+
+  it('come from the agent’s host and folder, once for a word typed fast, and Enter takes one instead of sending', async () => {
+    const session = await open();
+    box().value = 'fix @a'; box().setSelectionRange(6, 6); fire(box(), 'input', {});
+    await tick();
+    await type('fix @ap');
+    expect(asked()).toEqual([{ sessionManagerId: 'sm-remote', cwd: '/work/app', query: 'ap' }]);
+    expect(options()).toEqual(files.value);
+    fire(box(), 'keydown', { key: 'ArrowDown' });
+    await tick();
+    enter(box());
+    await tick();
+    expect(session.inputValue).toBe('fix @src/map.ts ');
+    expect(session.messages).toEqual([]);
+    await tick();
+    expect(options()).toEqual([]);
+  });
+
+  it('are gone after Escape, which leaves the text and the chat alone', async () => {
+    const session = await open();
+    await type('ask @ap');
+    fire(box(), 'keydown', { key: 'Escape' });
+    await type('ask @app');
+    expect(options()).toEqual([]);
+    expect(session.inputValue).toBe('ask @app');
+    await type('ask');
+    await type('ask @ap');
+    expect(options()).toEqual(files.value);
+  });
+
+  it('are not offered while the next answer is on its way and they no longer fit', async () => {
+    await open();
+    await type('@ap');
+    host.files = () => new Promise(() => {});
+    await type('@app');
+    expect(options()).toEqual(['src/app.ts']);
+  });
+
+  it('are not asked for where the folder is not known, and a failure is said', async () => {
+    await open({ folder: null });
+    await type('@ap');
+    expect(asked()).toEqual([]);
+    await close();
+    await open();
+    host.files = () => ({ ok: false, error: { message: 'Git could not list the files' } });
+    await type('@ap');
+    expect(root!.textContent).toContain('The files cannot be listed: Git could not list the files');
   });
 });

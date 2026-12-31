@@ -1030,6 +1030,7 @@
           <ChatPaneSlot controls={controlsFor(slot)}>
           <AcpChat
             session={slot.session}
+            folder={chatCwd(slot)}
             command={slot.session.init?.command as string | undefined}
             initialPrompt={slot.session.init?.initialPrompt}
             sessionManagerId={slot.session.init?.sessionManagerId as string | undefined}

@@ -18,20 +18,25 @@
     /** The list's name for a screen reader. */
     name: string;
     items: Suggestion[];
+    /** Said in place of the items, or below them: why there are none, or not all. */
+    note?: string | null;
     /** The text the items complete. */
     typed: string;
     onTake: (item: Suggestion) => void;
     onDismiss: () => void;
   }
 
-  let { name, items, typed, onTake, onDismiss }: Props = $props();
+  let { name, items, note = null, typed, onTake, onDismiss }: Props = $props();
 
   let index = $state(0);
   $effect(() => { void typed; index = 0; });
 
   /** Returns true when the list consumed the key. */
   export function handleKey(e: KeyboardEvent): boolean {
-    if (items.length === 0) return false;
+    if (items.length === 0) {
+      if (!note || e.key !== 'Escape') return false;
+      e.preventDefault(); e.stopPropagation(); onDismiss(); return true;
+    }
     switch (e.key) {
       case 'ArrowDown':
         e.preventDefault(); index = (index + 1) % items.length; return true;
@@ -69,6 +74,7 @@
     {/each}
   </div>
 {/if}
+{#if note}<div class="note" role="status">{note}</div>{/if}
 
 <style>
   .slash-popover {
@@ -80,6 +86,7 @@
     border-radius: 6px;
     padding: 0.2rem;
   }
+  .note { margin: 0.2rem 0.7rem; color: var(--text-muted); font-size: 0.75rem; }
   .slash-item {
     display: grid;
     grid-template-columns: auto auto 1fr;
