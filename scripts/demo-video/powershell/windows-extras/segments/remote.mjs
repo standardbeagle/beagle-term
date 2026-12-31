@@ -25,7 +25,7 @@ export default async (d) => {
   const {page} = d;
   guardSay(d);
   const home = (await stackSh('printf %s "$HOME"')).trim();
-  // The fixture key as the stack account's default identity (see upstream.mjs for why not IdentityFile).
+  // The fixture key as the stack account's default identity (see lib/ssh-host.mjs for why not IdentityFile).
   await stackSh('mkdir -p ~/.ssh && chmod 700 ~/.ssh && k=$(find / -path "*/ssh/id_demo" 2>/dev/null | head -1)'
     + ' && [ -n "$k" ] && cp "$k" ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519');
   const frames = [];
@@ -56,6 +56,8 @@ export default async (d) => {
   await d.sleep(900);
   await clickOn(page, picker.locator('.picker-item', {hasText: 'build-server'}).first());
   await d.mark('connecting');
+  // The first connect to a host asks before it installs the session server there.
+  await clickOn(page, page.getByTestId('first-install-send'));
   try {
     // The button wears .other while another machine is the target ("Runs on build-server, …"), and
     // data-status="ready" once that machine's shell is up (the first connect deploys its server).

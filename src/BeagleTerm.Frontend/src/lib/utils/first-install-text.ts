@@ -19,6 +19,7 @@ export const TEXT = {
   plain: 'Use plain SSH',
   plainGives: 'Sends nothing. Your login shell ends when the connection closes.',
   phrase: 'helper not installed',
+  connected: (host: string) => `Connected. The helper is installed on ${host}.`,
   switchToPlain: 'Switch to plain SSH',
   notDone: 'Could not start the connection',
   sendNotDone: (host: string) =>

@@ -117,7 +117,7 @@
                 :{entry.remotePort}
               {/if}
             </span>
-            <span class="port-svc">{portLabel(entry)}{entry.processName ? ` · ${entry.processName}` : ''}</span>
+            <span class="port-svc">{portLabel(entry)}{entry.serviceName && entry.processName ? ` · ${entry.processName}` : ''}</span>
           </div>
           <div class="port-actions">
             {#if entry.active}
