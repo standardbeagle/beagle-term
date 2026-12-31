@@ -311,7 +311,7 @@ internal sealed partial class ProcessRpcHandler
 
             var seed = await ChatTranscriptAsync(chatId, CancellationToken.None).ConfigureAwait(false);
             // Told to end since it took its slot: the CLI would be killed at its start, perhaps with the message in it. The
-            // message stays in the queue, and the next server offers the chat with its Resume (tests/Statewalk/models/checked/thread-wake.kdl).
+            // message stays in the queue, and the next server offers the chat with its Resume (tests/Statewalk/models/thread-wake.kdl).
             if (ThreadSlots?.NothingStarts is { } ends)
             {
                 grant?.Release("the session server is stopping");
