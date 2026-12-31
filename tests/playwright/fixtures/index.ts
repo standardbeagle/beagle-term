@@ -694,7 +694,7 @@ export async function reestablishSessionIfClosed(page: Page): Promise<boolean> {
 }
 
 /**
- * Close all backend sessions to prevent resource accumulation across tests.
+ * Close all backend sessions to prevent resource accumulation across tests, and take what was posted off this computer's lists.
  *
  * Every page still open with a session is invalidated by this; `resetAppState` re-establishes
  * one it is given (see `reestablishSessionIfClosed`).

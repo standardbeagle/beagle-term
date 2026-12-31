@@ -270,6 +270,22 @@ async function grip(row: Locator): Promise<{ x: number; y: number }> {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
 
+// The daemon keeps posts when their terminals end, and the next spec's window opened its panel with them.
+test('closeAllSessions leaves nothing posted for the next window', async ({ page }) => {
+  test.setTimeout(120_000);
+  const token = randomUUID().slice(0, 6);
+  const listed = () => page.evaluate(async (token) => {
+    const { request } = (await import('/src/lib/stores/rpc.ts' as string)) as { request(type: string, payload: unknown): Promise<{ posts: { title?: string; dismissedAt?: string | null }[] }> };
+    return (await request('post:list', {})).posts.filter((p) => !p.dismissedAt && p.title?.includes(token)).length;
+  }, token);
+  await openWindow(page);
+  await post(page, token, ['Q1', 'update']);
+  await expect.poll(listed).toBe(2);
+  await openWindow(page);
+  expect(await listed()).toBe(0);
+  await expect(queue(page)).toBeHidden();
+});
+
 // The panel closes by itself after its last question. Here it does so while its × is being pressed.
 test('dismissQuestions copes with a panel that closes by itself', async ({ page }) => {
   test.setTimeout(30_000);
