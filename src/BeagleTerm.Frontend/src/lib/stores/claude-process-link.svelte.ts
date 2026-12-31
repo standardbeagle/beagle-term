@@ -135,6 +135,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     if (!wasReplaying) return;
     const turn = fromQuiet && processId ? agentTurns.stateOf(processId) : undefined;
     if (turn && !session.turnAbandoned) {
+      if (turn.running) session.stats.turnGoesOn();
       session.isProcessing = turn.running;
       if (!turn.running) {
         session.messages = endTurn(session.messages);
@@ -794,6 +795,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       if (replaysIntoTurn()) {
         // flushSync: from a message handler — paint now.
         flushSync(() => {
+          session.stats.turnGoesOn();
           session.isProcessing = true;
           showPhase(session, { phase: 'working' });
         });

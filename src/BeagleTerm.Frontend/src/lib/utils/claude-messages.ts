@@ -721,13 +721,13 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
       }));
       const at = toEpochMs(raw.timestamp);
       const when = at !== undefined ? { at } : {};
-      if (raw.beagleterm_seed === true && toolResults.length === 0) {
+      const interrupted = content.some((c) => isRecord(c) && c.type === 'text' && str(c.text)?.startsWith('[Request interrupted by user'));
+      if (raw.beagleterm_seed === true && toolResults.length === 0 && !interrupted) {
         const text = typeof body?.content === 'string' ? body.content
           : content.filter((c): c is Record<string, unknown> => isRecord(c) && c.type === 'text' && typeof c.text === 'string')
             .map((c) => c.text as string).join('\n');
         if (text.trim()) return { type: 'user', toolResults, seededText: text, ...when };
       }
-      const interrupted = content.some((c) => isRecord(c) && c.type === 'text' && str(c.text)?.startsWith('[Request interrupted by user'));
       return { type: 'user', toolResults, ...(interrupted ? { interrupted: true } : {}), ...when };
     }
     case 'result': {
