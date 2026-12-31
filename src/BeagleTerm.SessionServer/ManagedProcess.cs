@@ -4411,7 +4411,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         lock (_chunkLock)
         {
             if (_placeLost) LosePlaceInStream();
-            foreach (var chunk in _toReaders ?? []) ReadToReaders(Convert.FromBase64String(chunk.Data), chunk.Seq);
+            foreach (var chunk in _toReaders ?? [])
+            {
+                var said = Convert.FromBase64String(chunk.Data);
+                // Output the file could not take: what ended there is not known.
+                if (PtyHost.PipeStreamMark.IsGap(said)) LosePlaceInStream();
+                else ReadToReaders(said, chunk.Seq);
+            }
             _toReaders = null;
         }
     }

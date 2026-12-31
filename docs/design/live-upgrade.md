@@ -923,7 +923,8 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
     and the chat says that some is missing. After 20 s with a window attached an Inbox notice says why it stands still.
   - **A live upgrade before the file has caught up** hands on how far the readers are (`HandedPipeState.ReadThrough`).
   - **Output the file could not take** (full queue, full disk) is said in the file where it is missing, so a mark never
-    vouches for what is not there.
+    vouches for what is not there. Where the note is older than that, the next server's readers are told of it too: a turn that may have
+    ended there is in doubt, not running.
   - **After three servers in a row went down** the readers' state is left out, and so is what the file lacks, which is
     said in the chat. The conversation stays.
   - A chat the host does not answer for at first is reported as still running, never offered read-only with Resume: that

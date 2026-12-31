@@ -567,6 +567,55 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// The turn ended in output the file could not take, and the server crashed before a note told of it. The file says that
+    /// output is missing, so the next server is in doubt about the turn, and does not show it as running for good.
+    /// </summary>
+    [SkippableFact]
+    public async Task ATurnThatEndedInOutputTheFileLacks_IsInDoubtOnTheNextServer()
+    {
+        Skip.IfNot(CanRunChat, SkipChat);
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            string smId, chatId;
+            int pid;
+            await using (var client = await DaemonWireClient.ConnectAsync(first))
+            {
+                (smId, chatId, pid) = await StartChatAsync(client, LiveUpgradeHostTests.PipesAgent);
+                first.StopCrashNotesForTests();
+                await NoteChatAsync(first, chatId);
+                await first.FlushTranscriptsForTestsAsync();
+                first.TranscriptsForTests!.AppendingForTests = _ => throw new IOException("There is not enough space on the disk");
+                await TellAsync(client, chatId, "stop");
+                await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => s.Contains("\"result\"", StringComparison.Ordinal), "the turn's end");
+                await first.FlushTranscriptsForTestsAsync();
+                first.TranscriptsForTests.AppendingForTests = null;
+                await TellAsync(client, chatId, "more");
+                await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => LiveUpgradeHostTests.LineNumbers(s[(s.IndexOf("\"result\"", StringComparison.Ordinal) + 1)..]).Count > 2, "output after the turn");
+                await first.FlushTranscriptsForTestsAsync();
+                var stored = StreamOf(first.ReadAllTranscriptsForTests());
+                Assert.Contains("could not be written here", stored);
+                Assert.DoesNotContain("\"result\"", stored);
+            }
+
+            await CrashAsync(first);
+            next = await StartAsync(Daemon.CreateSuccessorForTests(first));
+            await using var window = await DaemonWireClient.ConnectAsync(next);
+            var turn = await LiveUpgradeHostTests.TurnStateAsync(window, smId, chatId);
+            Assert.True(turn.GetProperty("uncertain").GetBoolean(), turn.ToString());
+            await window.RequestAsync("process.kill", new { processId = chatId });
+            await AssertEndsAsync(pid, "process.kill reaches the chat");
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// A chat servers keep going down with is taken over without what their readers held, for that may be the cause. Its
     /// conversation is not: every line said so far is there, and it goes on.
     /// </summary>
