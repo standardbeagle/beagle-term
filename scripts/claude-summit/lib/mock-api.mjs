@@ -1,23 +1,15 @@
-// A loopback stand-in for the Claude API's refusals: an expired sign-in (401) or a used-up limit (429).
-// Only a made-up token ever reaches it (claude-wrapper.sh), and it never forwards anything.
+// A loopback server that refuses in an agent's place of work. Only a made-up token ever reaches it (the wrappers), and it
+// never forwards anything. `answer(mode, url)` gives {status, body, headers}.
 import http from 'node:http';
 
-export async function startMock() {
+export async function startServer(answer) {
   let mode = '401';
   const server = http.createServer((req, res) => {
     req.resume();
     req.on('end', () => {
-      if (!req.url.startsWith('/v1/messages')) { res.writeHead(404, {'content-type': 'application/json'}); return res.end('{}'); }
-      const reset = Math.floor(Date.now() / 1000) + 2 * 3600;
-      const [status, type, message, headers] = mode === '401'
-        ? [401, 'authentication_error', 'OAuth token has expired. Please obtain a new token or refresh your existing token.', {}]
-        : [429, 'rate_limit_error', "This request would exceed your account's rate limit. Please try again later.", {
-            'anthropic-ratelimit-unified-status': 'rejected', 'anthropic-ratelimit-unified-reset': String(reset),
-            'anthropic-ratelimit-unified-representative-claim': 'five_hour', 'anthropic-ratelimit-unified-5h-status': 'rejected',
-            'anthropic-ratelimit-unified-5h-reset': String(reset), 'anthropic-ratelimit-unified-5h-utilization': '1',
-            'retry-after': '7200', 'x-should-retry': 'false'}];
-      res.writeHead(status, {'content-type': 'application/json', 'request-id': 'req_mock', ...headers});
-      res.end(JSON.stringify({type: 'error', error: {type, message}}));
+      const {status, body, headers} = answer(mode, req.url);
+      res.writeHead(status, {'content-type': 'application/json', ...headers});
+      res.end(JSON.stringify(body));
     });
   });
   server.maxConnections = 32;
