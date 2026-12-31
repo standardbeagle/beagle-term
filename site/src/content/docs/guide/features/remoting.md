@@ -15,7 +15,7 @@ To connect to an SSH host, run this in the command bar:
 /workspace demo@build-server
 ```
 
-BeagleTerm connects in the background, so anything you type queues until it's ready. The **target button**—the control that picks which machine and shell run your next command—switches to **demo@build-server · ps-bash ▾** with a turning arc.
+BeagleTerm connects in the background, so anything you type queues until it's ready. The **target button**—the control that picks which machine and shell run your next command—switches to **demo@bu…server · ps-bash ▾** with a turning arc; long machine names are shortened in the middle, and the tooltip shows the full name.
 
 Before it installs anything, BeagleTerm opens **Choose how to connect to demo@build-server**:
 
