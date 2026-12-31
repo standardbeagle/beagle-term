@@ -17,11 +17,13 @@ marked **NEEDS SOURCE**. No title or meta description carries a version number o
 those come from `site/src/data/release.mjs` (§3).
 
 **Positioning line (launch plan, Decisions §3):** *The terminal where your shells and coding agents
-keep running after you close it.* Persistence leads; the agent Inbox (questions as cards, one Inbox,
-answers from a phone) is the second beat; PowerShell object grids are a separate channel, never the
-headline. The launch plan's Positioning section also carries a 14-word variant ("The terminal where
-coding agents keep running, and ask you when they need you"); this plan uses the Decisions line,
-which the fact pack confirms, until the product owner picks (§10, decision 1).
+keep running after you close it.* Persistence leads, followed by several desktops and background
+work whose output stays visible; the Inbox is beta and leads nothing, and PowerShell object grids
+stay a separate channel, never the headline. The launch plan's Positioning section also carries a
+14-word variant ("The terminal where coding agents keep running, and ask you when they need you");
+this plan uses the Decisions line, which the fact pack confirms, until the product owner picks (§10,
+decision 1). `docs/content/docs-voice.md` is the rule for voice and for what leads a page, and wins
+where this plan disagrees.
 
 ---
 
@@ -364,14 +366,14 @@ lists obey the §2 link rule: "(from P1)" marks a link added when its target shi
 
 **`/` landing** · REWRITE · P0 · audiences 1-3 · KW: terminal for AI agents (commercial); sec: keep
 claude code running, persistent terminal WSL SSH.
-- File: copy in `site/src/data/landing.mjs`; structure in `site/src/pages/index.astro` (add the Inbox
-  section and `SoftwareApplication` JSON-LD per LP Schema.org: DeveloperApplication, "Windows 11,
-  Linux", version from `release.mjs`, license, price 0, no ratings).
+- File: copy in `site/src/data/landing.mjs`; structure in `site/src/pages/index.astro` (add
+  `SoftwareApplication` JSON-LD per LP Schema.org: DeveloperApplication, "Windows 11, Linux",
+  version from `release.mjs`, license, price 0, no ratings).
 - T: `Terminal for AI agents that keeps running | BeagleTerm` · secondary KW: terminal for claude code
-- M: `Close the window and your shells, builds and coding agents keep running on Windows, in WSL and over SSH. Agents ask you in one Inbox. Free and open source.`
+- M: `Close the window and your shells and coding agents keep running on Windows, WSL, and SSH. Keep desktops and background output in view. Free and open source.`
 - H2: (hero: pitch line, Download, How it compares, platform line "Windows 11 x64 · Linux x64 · macOS
   preview · Apache-2.0"; the CTA label and channel note come from `release.mjs`) · See it survive ·
-  Close the window, keep the work · Agents ask, you answer · Your remote hosts, no setup for BeagleTerm
+  Close the window, keep the work · Several desktops and background output that stays visible · Your remote hosts, no setup for BeagleTerm
   (footnote → `/guide/features/remoting/`: the agent CLI must be on the host, and the framework-dependent
   payload needs .NET 10 there) · PowerShell objects as grids · Where it stands (channel from `release.mjs`, platforms,
   dated link to limitations) · Choose something else if… (links to `/compare/`) · Read more (the
@@ -379,9 +381,9 @@ claude code running, persistent terminal WSL SSH.
 - Media: hero = the README survival take, 15-18 s, silent, captioned, cut from the `survival/` segments
   of the demo-video harness (LP Top 10, item 4); clip 2 = the `talk` agent clip; clip 3 = the
   unscripted "remote in one command" take (`/workspace user@host`, close, reopen, still running; LP
-  item 5). Still: Inbox with one question card. Wire through `site/src/components/landing/DemoVideo.astro`
+  item 5). Still: desktops in the sidebar and background work in the dock. Wire through `site/src/components/landing/DemoVideo.astro`
   (`demo.src` is `undefined` today).
-- Out: `/download/`, `/use/keep-claude-code-running/`, `/use/tmux-for-windows/`, `/guide/inbox/`,
+- Out: `/download/`, `/use/keep-claude-code-running/`, `/use/tmux-for-windows/`, `/guide/features/background-and-dock/`,
   `/guide/features/remoting/`, `/guide/features/live-output/`, `/guide/reference/limitations/`,
   `/compare/`; (from P1) `/use/claude-code-over-ssh/`, `/use/powershell-objects/`, `/blog/`.
 - CTA: Download (label from `release.mjs`: "Download the beta" while the channel is beta).
