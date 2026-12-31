@@ -1,0 +1,194 @@
+// One prompt to Codex, from the moment it is sent to the end of its turn, with all that codex-acp streams in between: a thought, a
+// tool call, text, a compaction, and every ending. What it may send, and when: docs/design/codex-channel/spec.md.
+//
+// Codex departs from the protocol in three ways that show here. It ends its own turn as `cancelled` when the user refuses a
+// command, though nobody cancelled. Stopped in a call, it says nothing more about that call. And an error of the model comes as text of the
+// answer, before the turn ends as if it had succeeded.
+//
+// Safety: an answer that was cut off says so (`cut-off-says-so`); a turn that is over leaves nothing that seems to go on
+// (`nothing-goes-on`); and a turn that the chat called stopped stays stopped, whatever Codex still sends (`stays-stopped`). Each
+// protection has a variant without it, and statewalk check finds the fault in each:
+//   variant `unprotected`  a cancelled turn only ends the text
+//   variant `running`      the call that Codex says no more about is left as it is
+//   variant `late`         text that comes after the stop counts as work
+//
+// Driven against the window's own code by the window driver; the scenario plays the daemon, with codex-acp's messages. The same moves
+// are found in recordings of the real codex-acp (codex-channel-recordings.test.ts).
+//
+// Not modelled: what Codex asks while it works (codex-requests); a second call or text before a call, which go the same way; a turn that is
+// given up while Codex shortens its context, whose line stays as it is until Codex ends it; the
+// checklist and the figures, which no ending changes; a subagent, whose work comes as calls like any other; the daemon's own part, which folds
+// the calls of a turn (ChatTurnFoldTests).
+model "codex-turn"
+fixture "a-prompt-codex-works-on"
+
+actor "daemon" role="daemon"
+
+machine "Turn" {
+    state "Running" initial=#true observe="the chat says that Codex works"
+    state "Stopping" observe="the user pressed Stop, and Codex was asked to cancel"
+    state "Answered" terminal=#true observe="the chat takes the next prompt"
+    state "Cancelled" terminal=#true observe="the turn says it was stopped, and the chat takes the next prompt"
+    state "Failed" terminal=#true observe="the chat says why the turn failed, and takes the next prompt"
+    state "LetGo" terminal=#true observe="the chat says that it stopped without Codex's word, and takes the next prompt"
+    state "Revived" terminal=#true observe="the chat works again on a turn it called stopped"
+    instance "turn"
+
+    action "ends" environment=#true description="session/prompt is answered with end_turn" {
+        move from="Running" to="Answered"
+        move from="Stopping" to="Answered"
+        roles "daemon"
+        requires "not (call is Running) and not (compaction is Running)" bound=#true
+        effect instance="answer" from="Part" to="Whole"
+        effect instance="thought" from="Shown" to="Gone"
+    }
+    action "endsWithErrorAsText" environment=#true description="the model failed: its error comes as text, and then end_turn" {
+        move from="Running" to="Answered"
+        roles "daemon"
+        requires "answer is Nothing and not (call is Running) and not (compaction is Running)" bound=#true
+        effect instance="answer" from="Nothing" to="AnError"
+        effect instance="thought" from="Shown" to="Gone"
+    }
+    action "fails" environment=#true description="session/prompt is answered with an error: a usage limit, or Codex died" {
+        move from="Running" to="Failed"
+        roles "daemon"
+        effect instance="answer" from="Part" to="Whole"
+        effect instance="call" from="Running" to="Stopped"
+        effect instance="compaction" from="Running" to="Failed"
+        effect instance="thought" from="Shown" to="Gone"
+    }
+    action "stop" environment=#true description="the user presses Stop" {
+        move from="Running" to="Stopping"
+        roles "daemon"
+    }
+    action "cancelled" environment=#true description="session/prompt is answered with cancelled" {
+        move from="Stopping" to="Cancelled"
+        roles "daemon"
+        effect instance="answer" from="Part" to="CutOff"
+        effect instance="call" from="Running" to="Stopped"
+        effect instance="compaction" from="Running" to="Cancelled"
+        effect instance="thought" from="Shown" to="Gone"
+    }
+    action "cancelsItself" environment=#true description="the user refused what Codex asked: it answers cancelled, and nobody pressed Stop" {
+        move from="Running" to="Cancelled"
+        roles "daemon"
+        requires "not (call is Running) and not (compaction is Running)" bound=#true
+        effect instance="answer" from="Part" to="CutOff"
+        effect instance="thought" from="Shown" to="Gone"
+    }
+    action "letGo" environment=#true description="Codex does not end the turn within the time the chat gives it" {
+        move from="Stopping" to="LetGo"
+        roles "daemon"
+        requires "not (compaction is Running)" bound=#true
+        effect instance="answer" from="Part" to="CutOff"
+        effect instance="call" from="Running" to="Stopped"
+        effect instance="thought" from="Shown" to="Gone"
+    }
+}
+
+machine "Answer" {
+    state "Nothing" initial=#true terminal=#true observe="no text has come"
+    state "Part" observe="text has come, and more may follow"
+    state "Whole" terminal=#true observe="the text stands as it is"
+    state "CutOff" terminal=#true observe="the text says that it was interrupted"
+    state "AnError" terminal=#true observe="the error is in the chat, in the place of an answer"
+    state "LooksFinished" terminal=#true observe="the text was cut off and does not say so"
+    instance "answer"
+
+    action "writes" environment=#true description="a piece of the answer" {
+        move from="Nothing" to="Part"
+        roles "daemon"
+        requires "turn in (Running, Stopping) and not (call is Running) and not (compaction is Running)" bound=#true
+    }
+}
+
+machine "Call" {
+    state "None" initial=#true terminal=#true observe="Codex has called no tool"
+    state "Running" observe="the call is shown as running"
+    state "Done" terminal=#true observe="the call is shown as done"
+    state "Failed" terminal=#true observe="the call is shown as failed"
+    state "Stopped" terminal=#true observe="the call is not shown as running any more, and has no result"
+    instance "call"
+
+    action "calls" environment=#true description="Codex calls a tool" {
+        move from="None" to="Running"
+        roles "daemon"
+        requires "turn in (Running, Stopping) and answer is Nothing and not (compaction is Running)" bound=#true
+    }
+    action "callEnds" environment=#true description="the tool gave its result" {
+        move from="Running" to="Done"
+        roles "daemon"
+        requires "turn in (Running, Stopping)" bound=#true
+    }
+    action "callFails" environment=#true description="the tool failed, or the user refused it" {
+        move from="Running" to="Failed"
+        roles "daemon"
+        requires "turn in (Running, Stopping)" bound=#true
+    }
+}
+
+machine "Thought" {
+    state "None" initial=#true terminal=#true observe="no reasoning has come"
+    state "Shown" observe="the reasoning is shown"
+    state "Gone" terminal=#true observe="it was shown, and went with the turn"
+    instance "thought"
+
+    action "thinks" environment=#true description="a piece of the reasoning" {
+        move from="None" to="Shown"
+        roles "daemon"
+        requires "turn is Running and answer is Nothing and call is None and compaction is None" bound=#true
+    }
+}
+
+machine "Compaction" {
+    state "None" initial=#true terminal=#true observe="the conversation was not shortened"
+    state "Running" observe="a line says that the conversation is being shortened"
+    state "Done" terminal=#true observe="the line says that it was"
+    state "Cancelled" terminal=#true observe="the line says that it was cancelled"
+    state "Failed" terminal=#true observe="the line says that it failed"
+    instance "compaction"
+
+    action "compacts" environment=#true description="Codex shortens its context, before anything else in the turn" {
+        move from="None" to="Running"
+        roles "daemon"
+        requires "turn is Running and answer is Nothing and call is None and thought is None" bound=#true
+    }
+    action "compacted" environment=#true description="and is done" {
+        move from="Running" to="Done"
+        roles "daemon"
+        requires "turn in (Running, Stopping)" bound=#true
+    }
+}
+
+machine "Late" {
+    state "Nothing" initial=#true terminal=#true observe="nothing has come after the chat gave the turn up"
+    state "Dropped" terminal=#true observe="text has come for it, and is not shown"
+    state "Over" terminal=#true observe="Codex has ended it after all"
+    instance "late"
+
+    action "writesLate" environment=#true description="Codex still writes for the turn that was given up" {
+        move from="Nothing" to="Dropped"
+        roles "daemon"
+        requires "turn is LetGo" bound=#true
+    }
+    action "endsLate" environment=#true description="and answers session/prompt in the end" {
+        move from="Nothing" to="Over"
+        move from="Dropped" to="Over"
+        roles "daemon"
+        requires "turn is LetGo" bound=#true
+    }
+}
+
+invariant "cut-off-says-so" "count(Answer, LooksFinished) == 0"
+invariant "nothing-goes-on" "turn in (Answered, Cancelled, Failed, LetGo) => (not (answer is Part) and not (call is Running) and not (compaction is Running))"
+invariant "stays-stopped" "count(Turn, Revived) == 0"
+
+variant "unprotected" expect="cut-off-says-so" description="a cancelled turn only ends the text" {
+    change "Turn.cancelled" "effect" instance="answer" from="Part" to="LooksFinished"
+}
+variant "running" expect="nothing-goes-on" description="the call that Codex says no more about is left as it is" {
+    remove "Turn.cancelled" "effect" instance="call"
+}
+variant "late" expect="stays-stopped" description="text that comes after the stop counts as work" {
+    add "Late.writesLate" { effect instance="turn" from="LetGo" to="Revived" }
+}
