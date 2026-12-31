@@ -18,6 +18,7 @@ type RichRender = (content: string, limits?: import('./markdown').RichBlockLimit
 let render = $state.raw<Render | null>(null);
 let renderSurface = $state.raw<Render | null>(null);
 let renderRich = $state.raw<RichRender | null>(null);
+let renderPlan = $state.raw<((content: string) => string | null) | null>(null);
 let error = $state<string | null>(null);
 
 const load = lazyModule(() => import('./markdown'));
@@ -31,6 +32,10 @@ export const markdownRenderer = {
   /** The surfaces' stricter renderer (`renderSurfaceMarkdown`); null until loaded. */
   get renderSurface(): Render | null {
     return renderSurface;
+  },
+  /** The renderer that leaves nothing out, or says null where it would (`renderPlan`); null until loaded. */
+  get renderPlan(): ((content: string) => string | null) | null {
+    return renderPlan;
   },
   /**
    * The rich renderer (`renderNoticeMarkdown`: surface rules, https/data images, drawn trees, and
@@ -74,6 +79,7 @@ export const markdownRenderer = {
         render = module.renderMarkdown;
         renderSurface = module.renderSurfaceMarkdown;
         renderRich = module.renderNoticeMarkdown;
+        renderPlan = module.renderPlan;
         error = null;
       },
       (cause: unknown) => {

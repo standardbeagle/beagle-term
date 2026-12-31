@@ -36,6 +36,27 @@ describe('PlanCard', () => {
     expect(document.querySelector('[data-testid="plan-change"]')).toBeNull();
   });
 
+  it.each([
+    ['shell variables', '- run `x`\n- export PATH=$HOME/bin:$PATH', 'export PATH=$HOME/bin:$PATH'],
+    ['a formula that draws nothing', '- $\\phantom{drop the database}$', 'drop the database'],
+    ['where a link goes', '- see [the docs](https://example.org/x "t")', '[the docs](https://example.org/x "t")'],
+    ['a definition nobody uses', '- one\n\n[x]: # "drop it"', '[x]: # "drop it"'],
+    ['a character written as its number', '- a&#x202e;b', 'a&#x202e;b']
+  ])('leaves out nothing: %s', async (_what, plan, text) => {
+    render({ plan });
+    await vi.waitFor(() => { flushSync(); expect(document.querySelector('li')).not.toBeNull(); });
+    expect(document.querySelector('.text')!.textContent).toContain(text);
+  });
+
+  it('shows a plan as it was written when its formatted form would lose some of it', async () => {
+    const plan = '| a |\n|---|\n| one | dropped cell |';
+    render({ plan: '- first' });
+    await vi.waitFor(() => { flushSync(); expect(document.querySelector('li')).not.toBeNull(); });
+    void unmount(mounted!);
+    render({ plan });
+    expect(document.querySelector('[data-testid="plan-as-written"]')!.textContent).toBe(plan);
+  });
+
   it('says when there is no text, and when a new version is the old one', () => {
     render({ plan: '', before: '' });
     expect(document.querySelector('[data-testid="plan-missing"]')).not.toBeNull();
