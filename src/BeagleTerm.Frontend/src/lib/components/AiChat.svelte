@@ -9,7 +9,7 @@
   import { demandsAttention } from '$lib/utils/activity-state';
   import { highlightsQuestion } from '$lib/utils/question-placement';
   import { attentionReason } from '$lib/utils/attention-message';
-  import { chatActivityState, chatNeedsClock, chatStatusText, type AiChatSession } from '$lib/stores/ai-chat.svelte';
+  import { chatActivityState, chatNeedsClock, chatStatusText, SIGNED_OUT, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { focusIsLost, focusMovedSince } from '$lib/utils/center-focus';
   import type { Snippet } from 'svelte';
@@ -120,6 +120,8 @@
     emptyExtra?: Snippet;
     /** A command the provider answers itself, wherever the chat stands: true, and it goes no further. */
     onLocalCommand?: (content: string) => boolean;
+    /** The agent would refuse a message now: its status is a warning. */
+    refuses?: boolean;
     /** Extra overlays (permission/question dialogs). */
     overlays?: Snippet;
     /**
@@ -166,7 +168,7 @@
     onQueueMessage, onNewThread, queuedCount = 0,
     desktopId,
     onClose, onEnd, onBackground, onInsertCommand,
-    headerExtra, headerRightExtra, messagesExtra, belowMessages, foldRowDetail, emptyExtra, onLocalCommand, overlays,
+    headerExtra, headerRightExtra, messagesExtra, belowMessages, foldRowDetail, emptyExtra, onLocalCommand, refuses = false, overlays,
     slashCommands = [], reattachFailure = null, recoveredNotice = null
   }: Props = $props();
 
@@ -403,7 +405,7 @@
       {#if headerExtra}
         {@render headerExtra()}
       {/if}
-      <span class="status" class:connected={session.isConnected} title={chatStatusText(session)}>{chatStatusText(session)}</span>
+      <span class="status" class:connected={session.isConnected} class:refuses={refuses || session.status === SIGNED_OUT} title={chatStatusText(session)}>{chatStatusText(session)}</span>
     </div>
     <div class="header-right">
       {#if headerRightExtra}
@@ -585,6 +587,11 @@
   .status.connected {
     color: var(--accent-green);
     background: color-mix(in srgb, var(--accent-green) 15%, var(--bg-secondary));
+  }
+
+  .status.refuses {
+    color: var(--intent-warning);
+    background: color-mix(in srgb, var(--intent-warning) 15%, var(--bg-secondary));
   }
 
   .header-right {

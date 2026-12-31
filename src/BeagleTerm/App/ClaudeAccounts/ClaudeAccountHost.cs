@@ -93,7 +93,7 @@ internal sealed class ProfileBrowsers : IProfileBrowsers
     public IReadOnlyList<BrowserProfile> Profiles(ProfileBrowser browser) => ChromiumProfiles.Profiles(browser);
     public string NewProfileDir(ProfileBrowser browser) => ChromiumProfiles.NewProfileDir(browser);
     public void Open(ProfileBrowser browser, string profileDir, string url) => ChromiumProfiles.Open(browser, profileDir, url);
-    public void OpenDefault(string url) => Browser.SystemBrowser.Open(url);
+    public void OpenDefault(string url) => ChromiumProfiles.OpenDefault(url);
 
     public TimeSpan? Idle()
     {

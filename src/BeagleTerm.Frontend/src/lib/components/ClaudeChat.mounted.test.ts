@@ -2161,6 +2161,23 @@ describe('ClaudeChat whose message was refused', () => {
     expect(session.status).toBe('Ready');
   });
 
+  it('takes /login for the button, and leaves it to Claude otherwise', async () => {
+    const session = await liveChat();
+    const type = async (text: string) => {
+      session.inputValue = text;
+      host!.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await settle();
+    };
+    await tell({ why: 'signed-out', until: null, goesOn: false });
+    await type('/login');
+    expect(sent('claude-accounts:signIn')).toHaveLength(1);
+    expect(inputs('proc-1').filter((r) => r.type === 'user')).toHaveLength(0);
+    await tell(null, []);
+    await type('/login');
+    expect(sent('claude-accounts:signIn')).toHaveLength(1);
+    expect(inputs('proc-1').filter((r) => r.type === 'user')).toHaveLength(1);
+  });
+
   it('keeps saying so when something else is written there while nothing runs', async () => {
     const session = await liveChat();
     await tell({ why: 'signed-out', until: null, goesOn: false });

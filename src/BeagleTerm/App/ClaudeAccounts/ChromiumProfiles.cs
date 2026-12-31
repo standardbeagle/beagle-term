@@ -23,11 +23,20 @@ internal static partial class ChromiumProfiles
 
     public static IReadOnlyList<ProfileBrowser> Installed()
     {
-        if (!Utilities.BeagleTermPaths.IsDefaultInstance
-            && Environment.GetEnvironmentVariable(TestBrowserVariable)?.Split('|') is [var exe, var data])
-            return [new("chrome", "Chrome", exe, data)];
+        if (TestBrowser() is { } fake) return [fake];
         return [.. Known().Where(b => File.Exists(b.Executable) && Directory.Exists(b.UserData))
             .GroupBy(b => b.Id).Select(g => g.First())];
+    }
+
+    private static ProfileBrowser? TestBrowser() =>
+        !Utilities.BeagleTermPaths.IsDefaultInstance && Environment.GetEnvironmentVariable(TestBrowserVariable)?.Split('|') is [var exe, var data]
+            ? new("chrome", "Chrome", exe, data) : null;
+
+    /// <summary>In the browser the user opens links with, whichever profile that is.</summary>
+    public static void OpenDefault(string url)
+    {
+        if (TestBrowser() is { } fake) Open(fake, "the default browser", url);
+        else Browser.SystemBrowser.Open(url);
     }
 
     private static IEnumerable<ProfileBrowser> Known()

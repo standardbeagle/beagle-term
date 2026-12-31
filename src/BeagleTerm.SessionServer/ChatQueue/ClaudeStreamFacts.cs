@@ -26,7 +26,8 @@ internal enum ClaudeFactKind
     /// <summary>Host → CLI <c>{"type":"user"}</c>: a message of the user's; its text blocks. Read from input only: the CLI's
     /// own <c>user</c> lines are tool results.</summary>
     Prompt,
-    /// <summary>CLI → host <c>{"type":"assistant"}</c> of the conversation itself (no subagent's): its text blocks.</summary>
+    /// <summary>CLI → host <c>{"type":"assistant"}</c> of the conversation itself (no subagent's): its text blocks. The detail is
+    /// <see cref="ClaudeStreamFacts.FromTheCli"/> where the CLI answered by itself, a command it does not have say.</summary>
     Said,
     /// <summary>The same line without text, but with a call: Claude does something.</summary>
     Acted,
@@ -50,6 +51,8 @@ internal static class ClaudeStreamFacts
 {
     /// <summary>The detail of a <see cref="ClaudeFactKind.Prompt"/> that has more than text, a picture say.</summary>
     internal const string MoreThanText = "more";
+    /// <summary>The detail of a <see cref="ClaudeFactKind.Said"/> that no model said, and the name the CLI gives as its model.</summary>
+    internal const string FromTheCli = "<synthetic>";
 
     /// <summary>The fact <paramref name="line"/> (no newline) states, or null.</summary>
     /// <param name="input">The line goes to the CLI, not from it.</param>
@@ -68,7 +71,7 @@ internal static class ClaudeStreamFacts
             var reader = new Utf8JsonReader(line, isFinalBlock: true, state: default);
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return null;
             string? type = null, subtype = null, sessionId = null, requestId = null, innerSubtype = null, innerRequestId = null, result = null, mode = null, inner = null, text = null, error = null, limit = null, limitEnd = null;
-            bool subagent = false, more = false;
+            bool subagent = false, more = false, cli = false;
             while (reader.Read())
             {
                 if (reader.TokenType == JsonTokenType.EndObject) break;
@@ -83,7 +86,7 @@ internal static class ClaudeStreamFacts
                     case "request_id": requestId = StringOrNull(ref reader); break;
                     case "result": result = StringOrNull(ref reader); break;
                     case "parent_tool_use_id": subagent = StringOrNull(ref reader) is not null; break;
-                    case "message" when reader.TokenType == JsonTokenType.StartObject: text = ReadText(ref reader, out more); break;
+                    case "message" when reader.TokenType == JsonTokenType.StartObject: text = ReadText(ref reader, out more, out cli); break;
                     case "error": error = StringOrNull(ref reader); break;
                     case "rate_limit_info" when reader.TokenType == JsonTokenType.StartObject: ReadLimit(ref reader, out limit, out limitEnd); break;
                     case "permissionMode": mode = StringOrNull(ref reader); break;
@@ -113,7 +116,7 @@ internal static class ClaudeStreamFacts
                 "rate_limit_event" when !input && limit is not null => new ClaudeFact(ClaudeFactKind.Limit, limit, limitEnd),
                 "user" when input && (more || !string.IsNullOrWhiteSpace(text)) => new ClaudeFact(ClaudeFactKind.Prompt, text ?? "", more ? MoreThanText : null),
                 "assistant" when !input && !subagent && !string.IsNullOrEmpty(error) => new ClaudeFact(ClaudeFactKind.Refused, text ?? "", error),
-                "assistant" when !input && !subagent && !string.IsNullOrWhiteSpace(text) => new ClaudeFact(ClaudeFactKind.Said, text),
+                "assistant" when !input && !subagent && !string.IsNullOrWhiteSpace(text) => new ClaudeFact(ClaudeFactKind.Said, text, cli ? FromTheCli : null),
                 "assistant" when !input && !subagent && more => new ClaudeFact(ClaudeFactKind.Acted, null),
                 _ => null,
             };
@@ -133,14 +136,17 @@ internal static class ClaudeStreamFacts
 
     /// <summary>The text of the message object the reader is on: its <c>content</c> string, or its text blocks. Leaves it on its end.</summary>
     /// <param name="more">It has blocks that say something else: a call, a picture. Thinking is none.</param>
-    private static string? ReadText(ref Utf8JsonReader reader, out bool more)
+    /// <param name="cli">The CLI itself wrote it.</param>
+    private static string? ReadText(ref Utf8JsonReader reader, out bool more, out bool cli)
     {
-        more = false;
+        more = cli = false;
         string? text = null;
         while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
         {
             var content = reader.ValueTextEquals("content"u8);
+            var model = reader.ValueTextEquals("model"u8);
             if (!reader.Read()) throw new JsonException();
+            if (model) { cli = StringOrNull(ref reader) == FromTheCli; continue; }
             if (!content || reader.TokenType is not (JsonTokenType.String or JsonTokenType.StartArray)) { reader.Skip(); continue; }
             if (reader.TokenType == JsonTokenType.String) { text = reader.GetString(); continue; }
             while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)

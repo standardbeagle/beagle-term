@@ -264,6 +264,28 @@ function emitResult(text) {
     result: text, session_id: sessionId, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });
 }
 
+/**
+ * `/account <text>` is answered as the account of the config folder allows, which the spec writes into BEAGLE_FAKE_CLAUDE_DIR:
+ * `signed-in.json`, as claude.mjs beside it has it, and `limit.json` {until: epoch ms}. The refusals are as the real CLI's
+ * (2.1.358): its own message in place of an answer, and a failed turn. The process stays.
+ */
+function emitOnAccount(text) {
+  const read = (name) => { try { return JSON.parse(require('fs').readFileSync(require('path').join(process.env.BEAGLE_FAKE_CLAUDE_DIR, name), 'utf8')); } catch { return {}; } };
+  const refuse = (words, error) => {
+    turnOpen = false;
+    emit({ type: 'assistant', message: { model: '<synthetic>', id: 'msg_mock_' + (++seq), type: 'message', role: 'assistant',
+      content: [{ type: 'text', text: words }], stop_reason: 'stop_sequence' }, session_id: sessionId, error });
+    emit({ type: 'result', subtype: 'success', is_error: true, terminal_reason: 'api_error', duration_ms: 5, num_turns: 1,
+      result: words, session_id: sessionId, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } });
+  };
+  const { until = 0 } = read('limit.json');
+  if (!read('signed-in.json')[process.env.CLAUDE_CONFIG_DIR ?? 'default']) refuse('Not logged in \u00b7 Please run /login', 'authentication_failed');
+  else if (until > Date.now()) {
+    emit({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: Math.floor(until / 1000), rateLimitType: 'five_hour' }, session_id: sessionId });
+    refuse("You've hit your session limit", 'rate_limit');
+  } else { emitText('Answered: ' + text); emitResult('Answered: ' + text); }
+}
+
 function askHost(kind, toolName, input) {
   const toolUseId = 'toolu_mock_' + (++seq);
   const requestId = 'req_mock_' + seq;
@@ -466,6 +488,8 @@ function onUserMessage(content) {
       session_id: sessionId });
     block('msg_mock_' + (++seq), { type: 'text', text: 'After the tool.' });
     emitResult('After the tool.');
+  } else if (content.startsWith('/account ')) {
+    emitOnAccount(content.slice('/account '.length));
   } else if (content === '/fail') {
     emitText('Failing...', null);
     turnOpen = false;

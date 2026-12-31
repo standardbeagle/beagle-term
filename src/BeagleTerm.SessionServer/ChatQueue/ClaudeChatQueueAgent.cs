@@ -210,7 +210,7 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
                 else if (fact.Id != "rejected") _limitUntil.TryRemove(chatId, out _);
                 break;
             case ClaudeFactKind.Said:
-                TurnOf(chatId).Worked = true;
+                if (fact.Detail != ClaudeStreamFacts.FromTheCli) TurnOf(chatId).Worked = true;
                 _recent.AddOrUpdate(chatId, _ => ChatRecent.None.WithAnswer(fact.Id!), (_, r) => r.WithAnswer(fact.Id!));
                 break;
             case ClaudeFactKind.Result:

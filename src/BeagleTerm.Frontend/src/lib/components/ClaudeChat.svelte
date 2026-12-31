@@ -251,7 +251,17 @@
     if (unused()) onEnd?.();
   }
 
+  function signIn(): void {
+    const at = queueTarget();
+    if (at) void signInToClaude(queueState, at);
+  }
+
   function handleLocalCommand(content: string): boolean {
+    // Claude Code has no /login in a chat; where it is wanted, it is the button.
+    if (content.trim() === '/login' && queueState.queue.refusal?.why === 'signed-out') {
+      signIn();
+      return true;
+    }
     const asked = canResume ? parseResumeCommand(content) : null;
     if (!asked) return false;
     openResumeList(asked);
@@ -328,6 +338,7 @@
   queuedCount={waitingCount(queueState.queue)}
   onAbortRequest={link.interruptTurn}
   onLocalCommand={handleLocalCommand}
+  refuses={refuses !== null}
   {onClose}
   {onEnd}
   {onBackground}
@@ -355,7 +366,7 @@
     {/if}
     {#if queueState.queue.refusal}
       <ChatRefusalNote refusal={queueState.queue.refusal} signIn={queueState.signIn}
-        onSignIn={() => { const at = queueTarget(); if (at) void signInToClaude(queueState, at); }}
+        onSignIn={signIn}
         onCancelSignIn={() => { const at = queueTarget(); if (at) void cancelSignIn(queueState, at); }}
         onOp={(op) => { void queueOp(op); }} />
     {/if}

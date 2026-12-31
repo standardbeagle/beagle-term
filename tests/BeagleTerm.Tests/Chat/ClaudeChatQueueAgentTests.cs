@@ -160,6 +160,26 @@ public sealed class ClaudeChatQueueAgentTests : IDisposable
         Assert.Empty(Q.Items);
     }
 
+    /// <summary>Claude Code answers a command it does not have by itself, signed out or not.</summary>
+    [Theory]
+    [InlineData("<synthetic>", false)]
+    [InlineData("claude-haiku-5-5", true)]
+    public async Task OnlyAnAnswerOfTheModel_ShowsThatClaudeTakesMessagesAgain(string model, bool goes)
+    {
+        _agent.OnClientInput(Chat, Line("""{"type":"user","message":{"role":"user","content":"refused"}}"""));
+        _pipe.Begin();
+        FromClaude("""{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Not logged in · Please run /login"}]},"error":"authentication_failed"}""");
+        _pipe.Result(AgentTurnOutcomes.Failed);
+        await Until(() => Q.Refusal is not null, "the refusal");
+        _agent.OnClientInput(Chat, Line("""{"type":"user","message":{"role":"user","content":"/login"}}"""));
+        _pipe.Begin();
+        FromClaude("""{"type":"assistant","message":{"model":"MODEL","role":"assistant","content":[{"type":"text","text":"/login isn't available in this environment."}]}}""".Replace("MODEL", model));
+        _pipe.Result(AgentTurnOutcomes.Done);
+        await _queue.ApplyAsync(Chat, "add", "typed later", null); // behind what the turn's end does
+        Assert.Equal(goes, Q.Refusal is null);
+        Assert.Equal(goes ? ["refused"] : [], _pipe.Prompts());
+    }
+
     [Fact]
     public async Task AUsedUpLimit_SaysWhenItEnds()
     {
