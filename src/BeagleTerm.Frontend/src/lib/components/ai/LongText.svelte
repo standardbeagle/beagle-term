@@ -19,17 +19,17 @@
   const cut = $derived(capLines(lines, MAX_LINES, MAX_CHARS));
   const find = getChatFind();
   /** What the user looks for stands in the part that is cut. */
-  const finds = (text: string[]) => text.join('\n').toLowerCase().includes(find().toLowerCase());
-  const sought = $derived(cut !== null && find().trim() !== '' && finds(lines) && !finds(cut.shown));
+  const places = (text: string[]) => text.join('\n').toLowerCase().split(find().toLowerCase()).length;
+  const sought = $derived(cut !== null && find().trim() !== '' && places(lines) > places(cut.shown));
   const shown = $derived(cut && !whole && !sought ? cut.shown : lines);
 </script>
 
 <div class="long-text">
   <pre aria-label={label}>{#if diff}{#each shown as line, i (i)}<span class={getDiffLineClass(line)}>{line}
 </span>{/each}{:else}{shown.join('\n')}{/if}</pre>
-  {#if cut}
+  {#if cut && !sought}
     <button type="button" onclick={() => (whole = !whole)}>
-      {whole || sought ? 'Show less' : cut.total > 1 ? `Show all ${cut.total} lines` : 'Show all'}
+      {whole ? 'Show less' : cut.total > 1 ? `Show all ${cut.total} lines` : 'Show all'}
     </button>
   {/if}
 </div>

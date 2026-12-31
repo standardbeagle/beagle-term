@@ -23,13 +23,13 @@ test.afterEach(async () => {
 const view = (page: Page) => claudeChat(page).locator('.messages');
 const scrollTop = (page: Page) => view(page).evaluate((e) => Math.round(e.scrollTop));
 
-/** The marked place, when it is inside the visible part of the transcript. */
+/** The marked place, when it is inside the visible part of the transcript, and of the output it stands in. */
 const markedInView = (page: Page) => view(page).evaluate((e) => {
   const range = [...(CSS.highlights.get('chat-find-current') ?? [])][0] as Range | undefined;
   if (!range) return null;
   const at = range.getBoundingClientRect();
-  const frame = e.getBoundingClientRect();
-  return at.top >= frame.top && at.bottom <= frame.bottom ? range.toString() : 'out of view';
+  const frames = [e, range.startContainer.parentElement!.closest('pre')].flatMap((f) => (f ? [f.getBoundingClientRect()] : []));
+  return frames.every((f) => at.top >= f.top && at.bottom <= f.bottom) ? range.toString() : 'out of view';
 });
 
 test('Ctrl+F, the page keys and Escape in a long chat', async ({ page }) => {
@@ -75,6 +75,17 @@ test('Ctrl+F, the page keys and Escape in a long chat', async ({ page }) => {
   await expect.poll(() => markedInView(page)).toBe('end-otter');
   expect(await scrollTop(page)).toBeGreaterThan(first);
   await page.screenshot({ path: test.info().outputPath('find.png') });
+
+  // Far down in a long output, which scrolls by itself.
+  await field.press('Escape');
+  await input.fill('/output 500');
+  await input.press('Enter');
+  await expect(chat.getByTestId('chat-stop')).toHaveCount(0, { timeout: 20_000 });
+  await input.press('Control+f');
+  await field.fill('output line 400');
+  await expect(chat.getByTestId('chat-find-count')).toHaveText('1 of 1');
+  await expect.poll(() => markedInView(page)).toBe('output line 400');
+  await page.screenshot({ path: test.info().outputPath('find-long.png') });
   await field.press('Escape');
   await expect(chat.getByTestId('chat-find')).toHaveCount(0);
   await expect(input).toBeFocused();
