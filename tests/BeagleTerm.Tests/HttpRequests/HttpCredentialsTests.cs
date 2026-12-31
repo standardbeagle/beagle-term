@@ -130,6 +130,16 @@ public sealed class HttpCredentialsTests
     [InlineData("https://me@x.test/a", "https://me@x.test/a", false)]
     [InlineData("https://me:{{secret:PW}}@x.test/a", "https://me:{{secret:PW}}@x.test/a", false)]
     [InlineData("https://x.test/a@b:c", "https://x.test/a@b:c", false)]
+    [InlineData("https://x.test:8443/a@b", "https://x.test:8443/a@b", false)]
+    [InlineData("https://[::1]:8443/a@b", "https://[::1]:8443/a@b", false)]
+    [InlineData("https://{{host}}:{{port}}/a@b", "https://{{host}}:{{port}}/a@b", false)]
+    [InlineData("https://{{secret:USER}}@x.test/a", "https://{{secret:USER}}@x.test/a", false)]
+    [InlineData("https://me:p/w@x.test/a", "https://me@x.test/a", true)]
+    [InlineData("https://me:p?w@x.test/a", "https://me@x.test/a", true)]
+    [InlineData("https://me:p#w@x.test/a", "https://me@x.test/a", true)]
+    [InlineData("me:pw@x.test/a?next=https://y.test", "me@x.test/a?next=https://y.test", true)]
+    [InlineData("", "", false)]
+    [InlineData("https://", "https://", false)]
     public void UrlUserinfoPassword_IsBlanked(string url, string expected, bool redacted)
     {
         var safe = HttpCredentials.ForPersistence(new HttpRequestSpec { Url = url });

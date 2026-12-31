@@ -120,6 +120,47 @@ public sealed class HttpClientRpcHandlerTests : IDisposable
         Assert.True(deleted.GetProperty("result").GetProperty("deleted").GetBoolean());
     }
 
+    // ---- http.history: the same caller rule as secret.credential ----------------------------
+
+    [Theory]
+    [InlineData("window", true)]
+    [InlineData("terminal", false)]
+    [InlineData("ended terminal", false)]
+    public async Task HistoryEntry_TypedCredentials_AreForTheWindow_NotForATerminal(string caller, bool given)
+    {
+        var terminal = "terminal-" + Guid.NewGuid().ToString("N");
+        var parameters = new Dictionary<string, object> { ["includeCredentials"] = true };
+        if (caller != "window") parameters[ProcessTokens.Param] = ProcessTokens.Issue(terminal);
+        try
+        {
+            if (caller == "ended terminal") ProcessTokens.Revoke(terminal);
+            await Dispatch(HttpCapabilityMethods.Send, new
+            {
+                request = new
+                {
+                    url = "https://user:typed-url-pw@echo.test/a",
+                    headers = new[] { new { name = "Authorization", value = "Bearer typed-token", enabled = true } },
+                },
+            });
+            parameters["id"] = _handler.Runner.History(1)[0].Id;
+
+            var reply = await Dispatch(HttpCapabilityMethods.History, parameters);
+
+            // A terminal gets the entry, not an error.
+            var request = reply.GetProperty("result").GetProperty("entry").GetProperty("request");
+            Assert.Equal(given ? "https://user:typed-url-pw@echo.test/a" : "https://user@echo.test/a", request.GetProperty("url").GetString());
+            Assert.Equal(given ? "Bearer typed-token" : CurlFormatter.Redacted, request.GetProperty("headers")[0].GetProperty("value").GetString());
+            if (!given) Assert.DoesNotContain("typed-", reply.GetRawText());
+
+            parameters.Remove("id");
+            Assert.DoesNotContain("typed-", (await Dispatch(HttpCapabilityMethods.History, parameters)).GetRawText());
+        }
+        finally
+        {
+            ProcessTokens.Revoke(terminal);
+        }
+    }
+
     // ---- http.request: bctl http / MCP http_request ----------------------------------------
 
     [Fact]

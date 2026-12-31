@@ -97,6 +97,30 @@ describe('bridge client', () => {
       await expect(p).resolves.toBe('there');
     });
 
+    it('a wait goes on in the new page, for the time it has left', async () => {
+      vi.useFakeTimers();
+      const { client, start, posted } = setup();
+      const p = client.call('wait_for', { text: 'Saved', timeoutMs: 20_000 }, 22_000);
+      client.handleMessage(says({ got: 1, doc: 'old' }));
+      await vi.advanceTimersByTimeAsync(5_000);
+      client.handleMessage(says({ got: start('new'), doc: 'new' }));
+      expect(posted.at(-1)).toMatchObject({ cmd: 'wait_for', args: { text: 'Saved', timeoutMs: 15_000 } });
+      // and in the one after that
+      client.handleMessage(says({ got: start('third'), doc: 'third' }));
+      expect(posted.filter((m) => m.cmd === 'wait_for')).toHaveLength(3);
+      client.handleMessage(says({ id: posted.at(-1)!.id, ok: true, result: 'there' }));
+      await expect(p).resolves.toBe('there');
+    });
+
+    it('a wait that no page answers still ends with its own time', async () => {
+      vi.useFakeTimers();
+      const { client, start } = setup();
+      const caught = client.call('wait_for', { text: 'Saved', timeoutMs: 3_000 }, 5_000).catch((e: Error) => e.message);
+      client.handleMessage(says({ got: start('new'), doc: 'new' }));
+      await vi.advanceTimersByTimeAsync(5_001);
+      expect(await caught).toContain('did not answer "wait_for"');
+    });
+
     it('a command sent after the hello is not judged by it', async () => {
       const { client, start } = setup();
       const hello = start('new');
