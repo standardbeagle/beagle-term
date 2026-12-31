@@ -34,6 +34,15 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
   /** The last `acp:update` was a `user_message_chunk`: the next one continues that message. */
   let lastUpdateWasUserChunk = false;
 
+  /** The message being written between turns: more of the same goes on in it. */
+  let aside: string | null = null;
+
+  /**
+   * The host says that no turn runs. What the agent says now (Copilot's warnings right after its start, a loaded
+   * conversation) is no work, and no idle need follow it. A host that does not say counts as at work.
+   */
+  const betweenTurns = () => !lifecycle.replaying && !!sess.sessionId && agentTurns.stateOf(sess.sessionId)?.running === false;
+
   const unsubDelta = lifecycle.on<{ sessionId: string; content: string; segKey?: string | null }>('acp:delta', (payload) => {
     if (payload.sessionId !== sess.sessionId) return;
     lastUpdateWasUserChunk = false;
@@ -44,25 +53,32 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
     flushSync(() => {
       // Output means a turn is running, whatever this chat believed: after a reattach to an
       // agent mid-answer nothing had set this, so the composer accepted a second prompt.
-      sess.isProcessing = true;
-      sess.updateStatus('Responding...', sess.lastResponse);
+      const idle = betweenTurns();
+      if (!idle) {
+        sess.isProcessing = true;
+        sess.updateStatus('Responding...', sess.lastResponse);
+      }
       // The daemon names the turn's text segment the prose belongs to (`segKey`): a new segment —
       // prose after a tool call — is a new message, which the turn's fold can fold or leave in front.
       const segKey = typeof payload.segKey === 'string' ? payload.segKey : undefined;
-      const at = sess.messages.findLastIndex((m) => m.role === 'assistant' && m.isStreaming);
+      const last = sess.messages.length - 1;
+      const at = !idle ? sess.messages.findLastIndex((m) => m.role === 'assistant' && m.isStreaming)
+        : aside !== null && sess.messages[last]?.id === aside ? last : -1;
       const existing = sess.messages[at];
       if (existing?.role === 'assistant' && existing.segKey === segKey) {
         // Replaced, not written to: the transcript is painted at the user's refresh rate.
         sess.messages = sess.messages.with(at, { ...existing, content: existing.content + payload.content });
       } else {
+        const id = crypto.randomUUID();
+        aside = idle ? id : null;
         sess.messages = [
           ...endStreaming(sess.messages),
           {
-            id: crypto.randomUUID(),
+            id,
             role: 'assistant',
             content: payload.content,
             timestamp: new Date(),
-            isStreaming: true,
+            isStreaming: !idle,
             ...(segKey ? { segKey } : {})
           }
         ];
@@ -229,7 +245,7 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
         // no turn running and therefore no idle to follow — treating those as "processing"
         // left a freshly opened chat on "Waiting for response..." with a stalled ring, for
         // good. The mock sends nothing at startup, which is why only real agents showed it.
-        if (TURN_UPDATE_KINDS.has(payload.kind)) sess.isProcessing = true;
+        if (TURN_UPDATE_KINDS.has(payload.kind) && !betweenTurns()) sess.isProcessing = true;
         activity.apply(payload.kind, payload.update ?? {});
       });
     }
