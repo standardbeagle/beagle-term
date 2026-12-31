@@ -29,10 +29,10 @@ engine=$("$here/fetch-engine.sh")
 claim_demo_port
 run_dir=$(node "$here/lib/run-spec.mjs" "$demo" "$BEAGLE_DEMO_FRONTEND_PORT")
 
-# The narration, spoken beforehand where the key is (lib/voice.mjs): .voice/ is what fleet.sh shipped,
+# The narration, spoken beforehand where the key is (lib/voice.mjs): BEAGLE_DEMO_VOICE is the folder fleet.sh shipped,
 # out/voice/ what was spoken on this machine. Without a key the engine reads the cache only, and a line
 # that is not in it stops the recording instead of leaving a gap.
-voice="$here/.voice/${demo_arg%/}"; [ -d "$voice" ] || voice="$here/out/voice/${demo_arg%/}/cache"
+voice="$here/${BEAGLE_DEMO_VOICE:-.voice}/${demo_arg%/}"; [ -d "$voice" ] || voice="$here/out/voice/${demo_arg%/}/cache"
 [ -d "$voice" ] || { echo "[record] no voice for $demo_arg: run lib/voice.mjs $demo_arg first" >&2; exit 1; }
 mkdir -p "$run_dir/out/.work/cache"
 cp -n "$voice"/* "$run_dir/out/.work/cache/"

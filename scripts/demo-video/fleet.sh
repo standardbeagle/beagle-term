@@ -18,9 +18,10 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 name="${FLEET_NAME:-bt-demo-videos}"
 log=$(mktemp)
-# The voice is spoken here, where the key is, and travels as sound: a copy in .voice/, which git does not
-# ignore, so that fleet-run ships it. It is gone when this script ends.
-ship="$here/.voice"
+# The voice is spoken here, where the key is, and travels as sound: a copy in .voice-<FLEET_NAME>/, which git
+# does not ignore, so that fleet-run ships it. It is gone when this script ends. Each run has its own: a run that
+# ends must not take the voice of one that still waits to be shipped.
+ship="$here/.voice-$name"
 trap 'rm -rf "$log" "$ship"' EXIT
 speak() {
   if [ -n "${MINIMAX_API_KEY:-${MINIMAX_AUTH_TOKEN:-}}" ]; then node "$here/lib/voice.mjs" "$1"
@@ -53,7 +54,7 @@ if [ "${1:-}" = --rehearse ]; then
 fi
 
 pull_to="${BEAGLE_DEMO_PULL_TO:-$here/out/deliver}"
-rec="BEAGLE_DEMO_DELIVER=\$HOME/bt-demos-out KEEP_TAKES=${KEEP_TAKES:-} POSTER_AT=${POSTER_AT:-} scripts/demo-video/record.sh"
+rec="BEAGLE_DEMO_VOICE=$(basename "$ship") BEAGLE_DEMO_DELIVER=\$HOME/bt-demos-out KEEP_TAKES=${KEEP_TAKES:-} POSTER_AT=${POSTER_AT:-} scripts/demo-video/record.sh"
 if [ "${1:-}" = --each ]; then
   # Several demos, one after another in ONE fleet run (one booking, one build): a shared runner is
   # not asked for a slot per video. A demo that fails does not stop the ones after it.
