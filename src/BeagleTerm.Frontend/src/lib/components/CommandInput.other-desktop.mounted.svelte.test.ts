@@ -42,6 +42,7 @@ import CommandInput from './CommandInput.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { connectionStore } from '$lib/stores/connection.svelte';
 import { consoleStore } from '$lib/stores/console.svelte';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { requestSmartCdJump, SMART_CD_JUMP_TYPE } from '$lib/stores/smart-cd-jumps';
 import type { ObjectData } from '$lib/types/terminal';
 
@@ -181,6 +182,25 @@ describe('Ctrl+Enter, while its host is asked for the enhanced view', () => {
   it('the line runs on the machine it was sent to after the console is pointed at another', async () => {
     await askThenAnswer(() => { target1 = home; });
     ranOnBox();
+  });
+});
+
+describe('Ctrl+Enter on a line without an enhanced view', () => {
+  it.each([
+    ['the console\'s own machine', () => home, '/home/dev/shop'],
+    ['another machine', () => box, '/srv/shop']
+  ])('opens its pane in the folder of %s', async (_, machine, folder) => {
+    target1 = machine();
+    vi.spyOn(sessionManagerStore, 'getCwd').mockImplementation((id) => (id === 'sm-1' ? '/home/dev/shop' : id === 'sm-box' ? '/srv/shop' : undefined));
+    const open = vi.spyOn(desktopStore, 'createPtyProcess').mockReturnValue('new');
+    line = 'vim notes.md';
+    const entry = host.querySelector<HTMLTextAreaElement>('textarea.input')!;
+    entry.value = line;
+    entry.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+    await flush();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open.mock.calls[0].slice(0, 3)).toEqual(['d1', 'vim', ['notes.md']]);
+    expect(open.mock.calls[0][4]).toMatchObject({ cwd: folder, beside: 'p1' });
   });
 });
 
