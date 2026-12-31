@@ -38,12 +38,24 @@ public class AgentNotificationTests
     [Theory]
     [InlineData("bash", Bell)]
     [InlineData("bash", "\u001b]9;Build finished\u001b\\")]
+    [InlineData("pi 1000", Bell)] // another program of an agent's name
     [InlineData("gemini", "\u001b]0;a title that ends in BEL\u0007")]
     public async Task WhatIsNoAgentsNotification_MakesNoRecord(string command, string printed)
     {
         using var term = new FedTerminal(command);
         await term.FeedAsync(printed);
         Assert.Empty(term.Process.ProgramStatus);
+    }
+
+    [Fact]
+    public async Task AProgramThatOnlySharesAnAgentsName_IsReadLikeAnyOther()
+    {
+        using var term = new FedTerminal("pi");
+        await term.FeedAsync("3.14159\r\n");
+        Assert.Null(term.Process.DetectedAgent);
+        Assert.Equal(ActivityClassifier.Unknown, State(term));
+        await term.FeedAsync("Overwrite pi.txt? [y/N] ");
+        Assert.Equal(ActivityClassifier.NeedsInput, State(term));
     }
 
     [Fact]

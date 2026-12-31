@@ -745,6 +745,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private string? SpawnedAgent => AgentCatalog.Named(ActivityClassifier.ProgramName(Model.Command))?.Program;
 
     /// <summary>
+    /// What the classifier reads this terminal as while no agent is found in it: its command, or nothing it knows when that
+    /// command has an agent's name and is not shown to be the agent (<see cref="AgentCatalog.Agent.SharesName"/>).
+    /// </summary>
+    private string UnprovenProgram =>
+        AgentCatalog.Find(ActivityClassifier.ProgramName(Model.Command)) is { SharesName: true } ? "another-program" : Model.Command;
+
+    /// <summary>
     /// Whether <see cref="DetectedAgent"/> says something when it is null: that no agent runs here. Until the first lookup, as
     /// right after a live upgrade, it only means that nobody has looked.
     /// </summary>
@@ -784,12 +791,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         if (SpawnedAgent is not null) return Model.Command;
         var pid = _connection.Pid;
-        if (pid <= 0) return Model.Command;
+        if (pid <= 0) return UnprovenProgram;
         var outputAt = _pump.LastOutputAt;
         lock (_activityLock)
         {
             var interval = _agentLookedUpAt != DateTime.MinValue && outputAt == _agentLookupOutputAt ? SilentAgentLookupInterval : AgentLookupInterval;
-            if (utcNow - _agentLookedUpAt < interval) return _foundAgent ?? Model.Command;
+            if (utcNow - _agentLookedUpAt < interval) return _foundAgent ?? UnprovenProgram;
             _agentLookedUpAt = utcNow; // claimed: a concurrent poll uses the previous answer
             _agentLookupOutputAt = outputAt;
         }
@@ -840,7 +847,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 _foundAgentPid = agentProcess?.Pid ?? 0;
                 if (gone) CountStatementLocked(utcNow);
             }
-            return _foundAgent ?? Model.Command;
+            return _foundAgent ?? UnprovenProgram;
         }
     }
 
