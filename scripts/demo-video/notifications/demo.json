@@ -1,0 +1,73 @@
+{
+  "name": "notifications",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "notify",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/notify.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "Your build tells you when it's done"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "This build's counting its steps. Rather than watch or forget it, <#0.2#> I'll have it tell me when it's done."
+      },
+      {
+        "id": "n2",
+        "text": "Passing builds stay quiet, so I stop it. Tell is a little shell function I wrote. It runs whatever I give it and reports when that's done."
+      },
+      {
+        "id": "n3",
+        "text": "Now I run the build through tell and switch tabs to read my log. BeagleTerm is a desktop terminal, and it watches for that report."
+      },
+      {
+        "id": "n4",
+        "text": "While I'm reading, <#0.2#> a small blue dot appears on the build tab in the list at the left. It's done, and I didn't look once."
+      },
+      {
+        "id": "n5",
+        "text": "I click that tab, and sure enough, my finished build is right on screen. That little blue dot is already gone.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      },
+      {
+        "id": "n6",
+        "text": "BeagleTerm watches tests typed in the command bar by itself, without tell. I leave npm test running; these fail, and the dot is back."
+      },
+      {
+        "id": "n7",
+        "text": "That dot's for when BeagleTerm is in front. In the background, your system shows a notification instead, though I can't show that here.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n8",
+        "text": "If you want to hear it too, Settings, General has Sound when something needs you. It stays off until I switch it on."
+      },
+      {
+        "id": "n9",
+        "text": "So I didn't sit watching or forget it. <#0.2#> I read my log, and the build told me when it was done.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
