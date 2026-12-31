@@ -22,7 +22,7 @@
   import type { CommandHelpAtCursor } from '$lib/types/command-help';
   import CommandHelpPopup from './CommandHelpPopup.svelte';
   import { commandForm } from '$lib/stores/command-form.svelte';
-  import { assistOn, assistParameterHints, assistTips } from '$lib/stores/assist-preferences.svelte';
+  import { assistOn, assistParameterHints } from '$lib/stores/assist-preferences.svelte';
   import { parameterHints, withParameter } from './assist/assist-model';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
@@ -1816,7 +1816,6 @@
         onclick={() => window.dispatchEvent(new CustomEvent('beagle:open-help'))}>
         <kbd>Alt+↑</kbd><span class="focus-hint-label">history</span>
         <kbd>F1</kbd><span class="focus-hint-label">help</span>
-        {#if assistOn(assistTips)}<kbd>Ctrl+Shift+F</kbd><span class="focus-hint-label">form</span>{/if}
       </button>
     {/if}
     {#if enhancedHint && !linkNoteShown}

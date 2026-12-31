@@ -75,7 +75,7 @@
   import IsolatedRegion from '$lib/components/IsolatedRegion.svelte';
   import { recordDiagnostic } from '$lib/utils/client-diagnostics';
   import StoreDebug from '$lib/components/StoreDebug.svelte';
-  import { commandInputTakesF1 } from '$lib/utils/command-help-key';
+  import { commandInputTakes } from '$lib/utils/command-help-key';
   import KeybindingsHelp from '$lib/components/KeybindingsHelp.svelte';
   import CredentialPromptHost from '$lib/components/CredentialPromptHost.svelte';
   import ConfirmReplaceServerDialog from '$lib/components/ConfirmReplaceServerDialog.svelte';
@@ -1029,8 +1029,9 @@
       // Ctrl+/ and Ctrl+1..9 are bound here and every one of them means something to a terminal.
       // TERMINAL_ESCAPE_CHORD is the deliberate exception so focus is never a keyboard trap.
       if (shouldYieldToTerminal(event)) return;
-      // F1 in a typed command line brings back that command's help (CommandInput), not the keyboard help.
-      if (commandInputTakesF1(event)) return;
+      // In a typed command line F1 brings back that command's help and Ctrl+Shift+F opens its form (CommandInput),
+      // not the keyboard help and the dock.
+      if (commandInputTakes(event)) return;
       // The eject: from inside a terminal the chord releases the keyboard to this desktop's command
       // input. Only from there does it mean its binding (previous desktop) — so the way out of a
       // terminal never also throws the user onto another desktop.

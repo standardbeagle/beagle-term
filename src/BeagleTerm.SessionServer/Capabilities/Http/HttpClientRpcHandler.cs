@@ -248,11 +248,17 @@ internal sealed class HttpClientRpcHandler : CapabilityHandler, IDisposable
         }, ct);
     }
 
+    /// <summary>
+    /// <c>http.history {limit?}</c>, or <c>{id, includeCredentials?}</c> for one entry with its request.
+    /// Typed credentials are for the user's window: a terminal (<see cref="CallerIdentity.IsTerminal"/>,
+    /// the caller rule of <c>secret.credential</c>) gets the entry with them redacted, whatever it asks.
+    /// </summary>
     private async Task HandleHistory(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.GetParam("id") is { ValueKind: JsonValueKind.Number } idEl && idEl.TryGetInt32(out var id))
         {
-            var include = request.GetParam("includeCredentials") is { ValueKind: JsonValueKind.True };
+            var include = request.GetParam("includeCredentials") is { ValueKind: JsonValueKind.True }
+                && !CallerIdentity.IsTerminal(client, request);
             var entry = Runner.HistoryEntry(id, include);
             if (entry is null)
             {

@@ -39,6 +39,9 @@ public static partial class HttpCredentials
     [GeneratedRegex(@"^\s*(Bearer|Basic|Token|Digest|Negotiate)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex Scheme();
 
+    [GeneratedRegex(@"^\s*([A-Za-z][A-Za-z0-9+.\-]*://)?", RegexOptions.CultureInvariant)]
+    private static partial Regex LeadingScheme();
+
     [GeneratedRegex(@"(^|;)\s*[^=;\s]+\s*=", RegexOptions.CultureInvariant)]
     private static partial Regex CookieName();
 
@@ -115,23 +118,31 @@ public static partial class HttpCredentials
         if (!fields.Contains(field)) fields.Add(field);
     }
 
-    /// <summary><c>https://user:pass@host/…</c> → <c>https://user@host/…</c>, unless the password is only references.</summary>
-    internal static string WithoutUserinfoPassword(string url, out bool redacted)
+    /// <summary>
+    /// <c>https://user:pass@host/…</c> → <c>https://user@host/…</c>, unless the password is only references.
+    /// A password with an unencoded <c>/</c>, <c>?</c> or <c>#</c> makes the URL invalid; it is left out all the same.
+    /// </summary>
+    public static string WithoutUserinfoPassword(string url, out bool redacted)
     {
         redacted = false;
-        var scheme = url.IndexOf("://", StringComparison.Ordinal);
-        var start = scheme < 0 ? 0 : scheme + 3;
-        var end = url.IndexOfAny(['/', '?', '#'], start);
-        var authority = end < 0 ? url[start..] : url[start..end];
-        var at = authority.LastIndexOf('@');
-        if (at < 0) return url;
-        var userinfo = authority[..at];
-        var colon = userinfo.IndexOf(':');
-        if (colon < 0) return url;
-        var password = userinfo[(colon + 1)..];
-        if (HoldsNoTypedCredential(password)) return url;
+        // A reference holds a ':' of its own, so positions are found with references blotted out.
+        var text = Reference().Replace(url, m => new string('_', m.Length));
+        var start = LeadingScheme().Match(text).Length;
+        var end = text.IndexOfAny(['/', '?', '#'], start);
+        if (end < 0) end = text.Length;
+        var colon = text.IndexOf(':', start, end - start);
+        if (colon < 0 || text[start] == '[') return url; // no userinfo password, or an IPv6 host
+        var at = text.LastIndexOf('@', end - 1, end - start);
+        if (at < 0)
+        {
+            // host:port, unless what follows the colon can't be a port: then the authority was cut inside a password.
+            var port = url[(colon + 1)..end];
+            if (port.All(char.IsAsciiDigit) || HoldsNoTypedCredential(port)) return url;
+            at = text.LastIndexOf('@');
+        }
+        if (at < colon || HoldsNoTypedCredential(url[(colon + 1)..at])) return url;
         redacted = true;
-        return url[..start] + userinfo[..colon] + authority[at..] + (end < 0 ? "" : url[end..]);
+        return url[..colon] + url[at..];
     }
 
     /// <summary>
