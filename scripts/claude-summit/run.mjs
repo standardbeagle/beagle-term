@@ -1,16 +1,16 @@
 #!/usr/bin/env node
-// Runs the nine tasks of docs/design/claude-panel-summit/scoring-sheet.md in the /claude panel and in Claude Code in a
-// terminal. Started by run.sh, inside its sandbox. Evidence: out/task<N>-<side>/{log.md,*.png,recording.webm}.
+// Runs the nine tasks of docs/design/claude-panel-summit/scoring-sheet.md in the agent's panel and in the agent's own
+// interface in a terminal. Started by run.sh, inside its sandbox. Evidence: out/task<N>-<side>/{log.md,*.png,recording.webm}.
 import {execFileSync, spawn} from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import {pathToFileURL, fileURLToPath} from 'node:url';
+import {claude as agent} from './lib/claude.mjs';
 import {openEvidence} from './lib/evidence.mjs';
-import {startMock} from './lib/mock-api.mjs';
 import {panelDriver, readPanel} from './lib/panel.mjs';
-import {seedProject, backdate, uuid} from './lib/seed.mjs';
+import {seedProject} from './lib/seed.mjs';
 import {startTerminal, terminalDriver} from './lib/terminal.mjs';
 import {tasks} from './tasks.mjs';
 
@@ -34,17 +34,17 @@ const base = `http://127.0.0.1:${frontPort}/`;
 const rootFile = path.join(out, '.root');
 fs.rmSync(rootFile, {force: true});
 
-// Real Claude Code for both sides. The mock file is empty unless task 9 fills it.
+// The real program for both sides. The mock file is empty unless task 9 fills it.
 const side = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'claude-summit-'));
 const bin = path.join(side, 'bin');
 fs.mkdirSync(bin);
 const mockFile = path.join(side, 'mock-url');
 const mockConfig = path.join(side, 'mock-config');
 fs.mkdirSync(mockConfig);
-fs.writeFileSync(path.join(mockConfig, '.claude.json'), JSON.stringify({hasCompletedOnboarding: true, theme: 'dark', numStartups: 5}));
-const vars = {SUMMIT_CLAUDE: process.env.SUMMIT_CLAUDE, SUMMIT_MODEL: model, SUMMIT_MOCK_FILE: mockFile, SUMMIT_MOCK_CONFIG: mockConfig, SUMMIT_MODE_FILE: path.join(side, 'mode')};
-const wrapper = path.join(bin, 'claude');
-fs.writeFileSync(wrapper, fs.readFileSync(path.join(here, 'claude-wrapper.sh'), 'utf8')
+agent.refusals.configure(mockConfig);
+const vars = {...agent.env(), SUMMIT_MODEL: model, SUMMIT_MOCK_FILE: mockFile, SUMMIT_MOCK_CONFIG: mockConfig, SUMMIT_MODE_FILE: path.join(side, 'mode')};
+const wrapper = path.join(bin, agent.command);
+fs.writeFileSync(wrapper, fs.readFileSync(path.join(here, agent.wrapper), 'utf8')
   .replace('\n', '\n' + Object.entries(vars).map(([k, v]) => `export ${k}='${v}'`).join('\n') + '\n'), {mode: 0o755});
 
 const stack = withPanel && spawn('node', [path.join(repo, 'scripts/demo-video/start-demo-stack.mjs')], {
@@ -61,18 +61,18 @@ try {
   }
   const root = withPanel ? fs.readFileSync(rootFile, 'utf8').trim() : path.join(side, 'terminal');
   // The demo stack installs a scripted stand-in as `claude`; this comparison needs the real one.
-  if (withPanel) fs.copyFileSync(wrapper, path.join(root, 'bin', 'claude'));
+  if (withPanel) fs.copyFileSync(wrapper, path.join(root, 'bin', agent.command));
   const env = {PATH: process.env.PATH, HOME: '/home/demo', USER: 'demo', LOGNAME: 'demo', SHELL: '/bin/bash', LANG: 'C.UTF-8',
     TERM: 'xterm-256color', COLORTERM: 'truecolor', TMPDIR: side, SUMMIT_TTYD: process.env.SUMMIT_TTYD, ...vars};
   term = startTerminal({root: side, bin, env, port: termPort});
   await term.up();
-  mock = await startMock();
+  mock = await agent.refusals.start();
 
   const {chromium} = await import(pathToFileURL(path.join(process.env.SUMMIT_ENGINE, 'node_modules/playwright/index.mjs')).href);
   browser = await chromium.launch({args: ['--disable-gpu']});
-  const claude = (cwd, args, input) => execFileSync(wrapper, args, {cwd, env, input, encoding: 'utf8', timeout: 180_000});
+  const runAgent = (cwd, args, input) => execFileSync(wrapper, args, {cwd, env, input, encoding: 'utf8', timeout: 180_000});
   fs.writeFileSync(path.join(out, 'versions.txt'), [`BeagleTerm ${process.env.SUMMIT_COMMIT || 'see the report'}`,
-    `Claude Code ${claude(side, ['--version']).trim()}`, `model ${model}`, `viewport 1440x900`].join('\n') + '\n');
+    `${agent.product} ${runAgent(side, ['--version']).trim()}`, `model ${model}`, `viewport 1440x900`].join('\n') + '\n');
 
   // Warm the page once, so no task pays for Vite's first load.
   if (withPanel) { const warm = await browser.newPage(); await warm.goto(base, {timeout: 180_000}); await warm.waitForTimeout(8000); await warm.close(); }
@@ -80,9 +80,9 @@ try {
   for (const n of wanted) for (const s of sides) {
     const cwd = seedProject(path.join(root, 'home', 'work', `task${n}-${s}`, 'paper-planes'));
     const ev = await openEvidence(browser, {out, side: s, task: n, url: s === 'panel' ? base : term.url,
-      readText: s === 'panel' ? readPanel : async () => term.screen(), permissions: ['clipboard-read', 'clipboard-write']});
-    const ui = s === 'panel' ? panelDriver(ev, {url: base}) : terminalDriver(ev, term);
-    const ctx = {ev, ui, cwd, side: s, claude: (args, input) => claude(cwd, args, input), backdate, uuid, base, env,
+      readText: s === 'panel' ? readPanel(agent) : async () => term.screen(), permissions: ['clipboard-read', 'clipboard-write']});
+    const ui = s === 'panel' ? panelDriver(ev, {url: base, agent}) : terminalDriver(ev, term, agent);
+    const ctx = {ev, ui, cwd, side: s, agent, run: (args, input) => runAgent(cwd, args, input), base, env,
       pictures: path.join(root, 'home', 'pictures'),
       mock: {on: (mode) => { mock.set(mode); fs.writeFileSync(mockFile, mock.url); }, off: () => fs.rmSync(mockFile, {force: true})}};
     try {

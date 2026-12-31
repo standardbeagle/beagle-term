@@ -10,12 +10,12 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
+import { freePort } from '../fixtures/phone-network';
 
 const repo = path.resolve(__dirname, '../../..');
 const webDll = ['Debug', 'Release'].map((c) => path.join(repo, 'src/BeagleTerm.Web/bin', c, 'net10.0/beagle-web.dll')).find((p) => existsSync(p));
 const wwwroot = path.join(repo, 'src/BeagleTerm/wwwroot');
-const port = 5800 + Math.floor(Math.random() * 180);
-const phoneHost = `http://127.0.0.1:${port}`;
+let phoneHost = ''; // on a free port, taken in beforeAll
 
 let web: ChildProcess | null = null;
 let other: Server;
@@ -37,6 +37,8 @@ test.beforeAll(async () => {
   await new Promise<void>((done) => other.listen(0, '127.0.0.1', done));
   otherAt = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
   if (!webDll || !existsSync(path.join(wwwroot, 'frame.html'))) return;
+  const port = await freePort();
+  phoneHost = `http://127.0.0.1:${port}`;
   web = spawn('dotnet', [webDll, '--port', String(port), '--wwwroot', wwwroot], {
     env: { ...process.env, BEAGLETERM_INSTANCE: process.env.BEAGLE_E2E_INSTANCE ?? process.env.BEAGLETERM_INSTANCE ?? 'e2e', UID: process.env.BEAGLE_E2E_UID ?? 'beagle-e2e' },
     stdio: 'ignore'
