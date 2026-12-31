@@ -275,6 +275,12 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
 
     // --- The lease cache ------------------------------------------------------------------------
 
+    /// <summary>
+    /// Another host lent this one secrets: done after a pass over the crash notes, which name them, so the next session server
+    /// waits for them before it reads what a chat printed. A chat whose output does not pause for its note gets it with a later pass. This host's own (<see cref="LendToSelf"/>) the next one has from the vault.
+    /// </summary>
+    internal Func<Task>? Lent { get; set; }
+
     private async Task HandleLease(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.GetParam("leases") is not { ValueKind: JsonValueKind.Array } array)
@@ -296,6 +302,8 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         }
         var replace = request.GetParam("replace") is { ValueKind: JsonValueKind.True };
         _cache.Lease(leases, replace);
+        // Before the answer: what runs with the secret from then on may print it at once.
+        if (Lent?.Invoke() is { } written) await Task.WhenAny(written, Task.Delay(ProcessRpcHandler.WriteDownWait, ct));
         ServerLog.Log($"[secrets] holding {leases.Count} leased secret(s){(replace ? " (replaced)" : "")}");
         await client.ReplyAsync(request, new { held = _cache.Snapshot().Count }, ct);
     }

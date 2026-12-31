@@ -3830,6 +3830,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
         try
         {
+#if STATEWALK_SEAMS
+            await Task.Yield(); // a park holds a thread of the loop's own, not the one that starts it and has yet to keep _readTask
+#endif
             if (_unreadBefore is { Count: > 0 } secrets)
             {
                 wanted = await WaitForSecretsAsync(secrets, cancellationToken).ConfigureAwait(false);
@@ -3837,6 +3840,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             }
             while (wanted && !cancellationToken.IsCancellationRequested)
             {
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("process.output.read");
+                if (IsFrozen) break; // stopped while it was held there: a read that has not begun takes nothing
+#endif
                 int bytesRead;
                 try
                 {
@@ -3950,9 +3957,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _claudeInit?.LosePlace();
         StreamWatcher?.LosePlace();
         _atLineStart = false;
-        if (_assembler is null) return;
-        _assembler = new ResultLineAssembler(startMidStream: true);
-        if (_turns is { } turns && _turnSink is { } sink) turns.MarkUncertain(sink);
+        if (_assembler is not null) _assembler = new ResultLineAssembler(startMidStream: true);
+        // Also with no output judged yet: the turn may have begun and ended in what is missing.
+        if (Volatile.Read(ref _turnTrackingRequested) == 1 && _turns is { } turns && _turnSink is { } sink) turns.MarkUncertain(sink);
     }
 
     /// <summary>The stream up to here is known to the readers, though the transcript has less of it (<see cref="RestorePipeState"/>).</summary>
@@ -4411,7 +4418,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         lock (_chunkLock)
         {
             if (_placeLost) LosePlaceInStream();
-            foreach (var chunk in _toReaders ?? []) ReadToReaders(Convert.FromBase64String(chunk.Data), chunk.Seq);
+            foreach (var chunk in _toReaders ?? [])
+            {
+                var said = Convert.FromBase64String(chunk.Data);
+                // Output the file could not take: what ended there is not known. The line that says so ends the one cut there,
+                // so what follows it is read from its start.
+                if (PtyHost.PipeStreamMark.IsGap(said)) LosePlaceInStream();
+                ReadToReaders(said, chunk.Seq);
+            }
             _toReaders = null;
         }
     }
