@@ -12,7 +12,7 @@ vi.mock('./rpc', async (original) => ({ ...(await original<typeof import('./rpc'
 import { listenToAcpStream, showOlderAcp } from './acp-stream';
 import type { AgentChatLifecycle } from './agent-chat-lifecycle';
 import { createAiChatSession, MAX_CHAT_MESSAGES, type AiChatSession, type ChatMessage } from './ai-chat.svelte';
-import { addOlderPage } from './chat-history';
+import { addOlderPage, pageOpened } from './chat-history';
 import { createClaudeStream } from './claude-stream';
 import type { ClaudeChatContext, ClaudeChatParts } from './claude-process-link.svelte';
 import { createClaudeOutputParser } from '$lib/utils/claude-pty';
@@ -199,5 +199,42 @@ describe('a long chat', () => {
     });
     expect(await addOlderPage(session, { chat: 'acp', id: 'x' }, showOlderAcp)).toBeNull();
     expect(session.olderBefore).toBe('er11');
+  });
+});
+
+describe('the counts of a chat that opens with its newest page', () => {
+  const host = { chat: 'claude' as const, id: 'p1' };
+
+  it('are of the whole chat, and are taken once', async () => {
+    const session = createAiChatSession();
+    session.sessionId = 'p1';
+    session.stats.recordPast({ turns: 2, toolCalls: 1, inputTokens: 5, outputTokens: 6, workingMs: 1000, costUsd: 3 });
+    tryRequest.mockResolvedValue({ ok: true, value: { page: { found: true, totals: { turns: 40, toolCalls: 7, inputTokens: 10, outputTokens: 20, workingMs: 5000, costUsd: 2 } } } });
+    pageOpened(session, host, { before: 'p9' });
+    await vi.waitFor(() => expect(session.stats.turns).toBe(42));
+    expect(tryRequest).toHaveBeenCalledExactlyOnceWith('chat:history', { chatId: 'p1', chat: 'claude', before: 'p9', totals: true });
+    expect([session.stats.toolCalls, session.stats.inputTokens, session.stats.outputTokens]).toEqual([8, 15, 26]);
+    expect(session.stats.costUsd, 'a running total: the newer one').toBe(3);
+    expect(session.olderBefore).toBe('p9');
+  });
+
+  it('are not asked for when the page is the whole chat', () => {
+    const session = createAiChatSession();
+    pageOpened(session, host, {});
+    expect(session.olderBefore).toBeNull();
+    expect(tryRequest).not.toHaveBeenCalled();
+  });
+
+  it('are left out when the session shows another chat by then', async () => {
+    const session = createAiChatSession();
+    session.sessionId = 'p1';
+    let answer = (_: unknown) => {};
+    tryRequest.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    pageOpened(session, host, { before: 'p9' });
+    session.sessionId = 'p2';
+    answer({ ok: true, value: { page: { found: true, totals: { turns: 40 } } } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(session.stats.turns).toBe(0);
   });
 });

@@ -13,8 +13,7 @@
 model "chat-record-window"
 fixture "a-chat-read-back"
 
-actor "person" role="person"
-actor "host" role="host"
+actor "daemon" role="daemon"
 
 machine "First" {
     state "Unsaid" initial=#true terminal=#true observe="not said yet"
@@ -26,9 +25,9 @@ machine "First" {
     state "Redated" terminal=#true observe="on screen with the time it was read at"
     instance "m1"
 
-    action "say" description="the user sends it" {
+    action "say" environment=#true description="the user sends it" {
         move from="Unsaid" to="Shown"
-        roles "person"
+        roles "daemon"
     }
 }
 
@@ -37,10 +36,10 @@ machine "Second" {
     state "Shown" terminal=#true observe="on screen once, with its own time"
     instance "m2"
 
-    action "sayNext" description="the user sends the next one" {
+    action "sayNext" environment=#true description="the user sends the next one" {
         move from="Unsaid" to="Shown"
-        roles "person"
-        requires "not (m1 is Unsaid)"
+        roles "daemon"
+        requires "not (m1 is Unsaid)" bound=#true
     }
 }
 
@@ -50,20 +49,20 @@ machine "Page" {
     state "Failed" terminal=#true observe="the chat says that it could not be read, and offers to try again"
     instance "p"
 
-    action "scrollUp" description="the user comes near the top" {
+    action "scrollUp" environment=#true description="the user comes near the top" {
         move from="None" to="Asked"
         move from="Failed" to="Asked"
-        roles "person"
-        requires "m1 is Older"
+        roles "daemon"
+        requires "m1 is Older" bound=#true
     }
-    action "arrives" description="the host sends the page" {
+    action "arrives" environment=#true description="the host sends the page" {
         move from="Asked" to="None"
-        roles "host"
+        roles "daemon"
         effect machine="First" from="Older" to="Shown"
     }
     action "fails" environment=#true description="the host cannot read it" {
         move from="Asked" to="Failed"
-        roles "host"
+        roles "daemon"
     }
 }
 
@@ -71,15 +70,15 @@ machine "Window" {
     state "Open" initial=#true terminal=#true observe="it shows the chat"
     instance "w"
 
-    action "reloadShort" description="it is opened anew, and the page holds the whole chat" {
+    action "reloadShort" environment=#true description="it is opened anew, and the page holds the whole chat" {
         move from="Open" to="Open"
-        roles "person"
-        requires "m1 is Shown and m2 is Unsaid"
+        roles "daemon"
+        requires "m1 is Shown and m2 is Unsaid" bound=#true
     }
-    action "reloadLong" description="it is opened anew, and the page holds the end of the chat; an older one on its way comes too late" {
+    action "reloadLong" environment=#true description="it is opened anew, and the page holds the end of the chat; an older one on its way comes too late" {
         move from="Open" to="Open"
-        roles "person"
-        requires "m2 is Shown"
+        roles "daemon"
+        requires "m2 is Shown" bound=#true
         effect machine="First" from="Shown" to="Older"
         effect machine="Page" from="Asked" to="None"
         effect machine="Page" from="Failed" to="None"
@@ -105,9 +104,9 @@ variant "doubled" expect="nothing-is-doubled" description="the next message is p
 
 variant "misplaced" expect="the-order-stays" description="the page is put behind what is on screen" {
     add "Page" {
-        action "arrivesBehind" description="the host sends the page, and it is added at the end" {
+        action "arrivesBehind" environment=#true description="the host sends the page, and it is added at the end" {
             move from="Asked" to="None"
-            roles "host"
+            roles "daemon"
             effect machine="First" from="Older" to="Misplaced"
         }
     }

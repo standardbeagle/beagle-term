@@ -42,6 +42,16 @@ describe('chat-model: the conversation', () => {
     expect(chat.busy).toBe(false);
   });
 
+  it('says where the host could not save a part, and that a message of the user’s is one', () => {
+    const chat = live();
+    applyEvent(chat, ev('acp.gap', { lost: 3 }));
+    applyEvent(chat, ev('acp.gap', { lost: 1, prompt: true }));
+    expect(chat.items).toMatchObject([
+      { type: 'system', text: expect.stringContaining('missing here') },
+      { type: 'system', text: expect.stringContaining('Your message was sent') }
+    ]);
+  });
+
   it('collects one turn’s tool calls into one row, merged by id, and a new prompt starts a new row', () => {
     const chat = live();
     applyEvent(chat, ev('acp.update', { kind: 'tool_call', update: { toolCallId: 't1', title: 'Read a.ts', kind: 'read' } }));

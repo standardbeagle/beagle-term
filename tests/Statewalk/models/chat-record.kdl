@@ -19,8 +19,7 @@
 model "chat-record"
 fixture "a-chat-record"
 
-actor "person" role="person"
-actor "server" role="server"
+actor "daemon" role="daemon"
 
 machine "Message" {
     state "Unsaid" initial=#true terminal=#true observe="nobody has said it"
@@ -36,21 +35,21 @@ machine "Message" {
     instance "m1"
     instance "m2"
 
-    action "say" description="it is recorded, and its sender told; what was refused before is said to be missing" {
+    action "say" environment=#true description="it is recorded, and its sender told; what was refused before is said to be missing" {
         move from="Unsaid" to="Kept"
-        roles "person"
-        requires "s is Up and d is Quick"
+        roles "daemon"
+        requires "s is Up and d is Quick" bound=#true
         effect machine="Message" from="Refused" to="Missing"
     }
-    action "sayWhileSlow" description="it waits for the disk" {
+    action "sayWhileSlow" environment=#true description="it waits for the disk" {
         move from="Unsaid" to="Waiting"
-        roles "person"
-        requires "s is Up and d is Slow and q is Room"
+        roles "daemon"
+        requires "s is Up and d is Slow and q is Room" bound=#true
     }
-    action "sayWhileFull" description="the disk has no room for it" {
+    action "sayWhileFull" environment=#true description="the disk has no room for it" {
         move from="Unsaid" to="Refused"
-        roles "person"
-        requires "s is Up and d is Refusing"
+        roles "daemon"
+        requires "s is Up and d is Refusing" bound=#true
     }
 }
 
@@ -62,24 +61,24 @@ machine "Disk" {
 
     action "slow" environment=#true description="a write hangs" {
         move from="Quick" to="Slow"
-        roles "server"
-        requires "s is Up"
+        roles "daemon"
+        requires "s is Up" bound=#true
     }
     action "goOn" environment=#true description="it takes writes again, and all that waited is written, in order" {
         move from="Slow" to="Quick"
-        roles "server"
+        roles "daemon"
         effect machine="Message" from="Waiting" to="Kept"
         effect machine="Message" from="Refused" to="Missing"
         effect machine="Queue" from="Full" to="Room"
     }
     action "refuse" environment=#true description="it is full" {
         move from="Quick" to="Refusing"
-        roles "server"
-        requires "s is Up and count(Message, Missing) == 0"
+        roles "daemon"
+        requires "s is Up and count(Message, Missing) == 0" bound=#true
     }
     action "takeAgain" environment=#true description="there is room on it again" {
         move from="Refusing" to="Quick"
-        roles "server"
+        roles "daemon"
     }
 }
 
@@ -90,8 +89,8 @@ machine "Queue" {
 
     action "fill" environment=#true description="the agent says more than the queue holds" {
         move from="Room" to="Full"
-        roles "server"
-        requires "s is Up and d is Slow"
+        roles "daemon"
+        requires "s is Up and d is Slow" bound=#true
     }
 }
 
@@ -102,8 +101,8 @@ machine "Archive" {
 
     action "move" environment=#true description="the file grows past its size, and its older part is moved" {
         move from="None" to="Moved"
-        roles "server"
-        requires "s is Up and d is Quick"
+        roles "daemon"
+        requires "s is Up and d is Quick" bound=#true
         effect machine="Message" from="Refused" to="Missing"
     }
 }
@@ -115,7 +114,7 @@ machine "Server" {
 
     action "crash" environment=#true description="it is killed, with what is in the queue" {
         move from="Up" to="Down"
-        roles "server"
+        roles "daemon"
         effect machine="Message" from="Waiting" to="Gone"
         effect machine="Message" from="Refused" to="Gone"
         effect machine="Queue" from="Full" to="Room"
@@ -124,14 +123,14 @@ machine "Server" {
     }
     action "crashInTheMove" environment=#true description="it is killed when the moved lines are in the archive and still in the file" {
         move from="Up" to="Down"
-        roles "server"
-        requires "d is Quick and a is None"
+        roles "daemon"
+        requires "d is Quick and a is None" bound=#true
         effect machine="Message" from="Refused" to="Gone"
         effect machine="Archive" from="None" to="Moved"
     }
-    action "start" description="the next one goes on with the same record" {
+    action "start" environment=#true description="the next one goes on with the same record" {
         move from="Down" to="Up"
-        roles "server"
+        roles "daemon"
     }
 }
 
