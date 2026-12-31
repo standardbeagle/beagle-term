@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { WebSocket } from "ws";
@@ -11,8 +12,53 @@ import { appRuntimeRoot } from "./temp.ts";
 
 const isWindows = process.platform === "win32";
 
+/** How long the reset may spend on posts. They are no reason to fail a spec that has nothing to do with them. */
+const CLEAR_POSTS_MS = 5_000;
+
 /**
- * Asks the GUI backend (BACKEND_PORT) to close every session, over a WebSocket of its own, and waits for the answer.
+ * Takes every post off this computer's daemon, over a session of its own that the reset then closes with the rest. The daemon
+ * keeps posts when the terminals that posted them end, and it posts by itself (a plan is ready, a message waits for an agent that
+ * ended). The next spec's page listed those too, and opened its panel with them: over the terminals, which were then narrower.
+ *
+ * @param {WebSocket} ws an open connection to the GUI backend
+ * @returns {Promise<void>}
+ */
+async function clearPosts(ws) {
+  const signal = AbortSignal.timeout(CLEAR_POSTS_MS);
+  /** @returns {Promise<any>} the answer's payload */
+  const ask = (type, payload, answer = `${type}:result`) => new Promise((resolve, reject) => {
+    const correlationId = randomUUID();
+    const settle = (/** @type {() => void} */ how) => {
+      ws.off("message", heard);
+      signal.removeEventListener("abort", late);
+      how();
+    };
+    const late = () => settle(() => reject(new Error(`${type} was not answered`)));
+    const heard = (/** @type {any} */ data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.payload?.correlationId !== correlationId) return;
+      if (msg.type === answer) settle(() => resolve(msg.payload));
+      else if (msg.type.endsWith(":error")) settle(() => reject(new Error(`${type}: ${msg.payload.error ?? msg.type}`)));
+    };
+    if (signal.aborted) return late();
+    signal.addEventListener("abort", late);
+    ws.on("message", heard);
+    ws.send(JSON.stringify({ type, payload: { ...payload, correlationId } }));
+  });
+
+  const sessionManagerId = randomUUID();
+  await ask("createSession", { name: "reset", sessionManagerId }, "session:created");
+  const open = async () => (await ask("post:list", { sessionManagerId })).posts.filter((/** @type {any} */ p) => !p.dismissedAt);
+  const ids = (await open()).map((/** @type {any} */ p) => p.id);
+  // The daemon takes at most 500 at a time (ProjectMessageHandler.MaxNoticeIds).
+  for (let i = 0; i < ids.length; i += 500) await ask("post:dismiss", { sessionManagerId, ids: ids.slice(i, i + 500) });
+  // The window remembers what its panel showed (notice-column.svelte.ts), and would open with that post, dismissed or not.
+  ws.send(JSON.stringify({ type: "ui:pref:set", payload: { key: "noticeColumn.shown", value: "closed" } }));
+}
+
+/**
+ * Asks the GUI backend (BACKEND_PORT) to close every session, over a WebSocket of its own, and waits for the answer. What the
+ * specs before posted goes first (`clearPosts`).
  *
  * @param {() => void} [onSent] called when the request is on its way: from then on the sessions may be gone
  * @returns {Promise<void>}
@@ -30,8 +76,10 @@ export function requestCloseAllSessions(onSent) {
     const timer = setTimeout(() => {
       ws.close();
       resolve();
-    }, 15_000);
-    ws.on("open", () => {
+    }, 15_000 + CLEAR_POSTS_MS);
+    ws.on("open", async () => {
+      await clearPosts(ws).catch((err) => console.log(`[closeAllSessions] posts stay: ${err.message}`));
+      if (ws.readyState !== WebSocket.OPEN) return;
       onSent?.();
       ws.send(JSON.stringify({ type: "closeAllSessions", payload: {} }));
     });

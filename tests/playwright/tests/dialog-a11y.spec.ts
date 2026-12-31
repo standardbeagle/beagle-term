@@ -2,7 +2,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { AxeBuilder } from '@axe-core/playwright';
-import { resetAppState, checkSshFixture, closeAllSessions, statusMenu, waitForSession } from '../fixtures';
+import { resetAppState, checkSshFixture, dropPasswordHostConnection, statusMenu, waitForSession } from '../fixtures';
 
 /**
  * The modal dialogs are plain <div role="dialog"> with a shared focusTrap action — these prove
@@ -83,14 +83,29 @@ test.describe('dialog accessibility', () => {
   test('auth prompt: named, axe-clean, Tab stays inside', async ({ browser, localPage }) => {
     const fixtureUp = (await checkSshFixture()) && (await checkSshPort(2223));
     test.skip(!fixtureUp, 'SSH password fixture not running (tman fixtures)');
+    test.setTimeout(90_000);
 
+    // A connection an earlier spec left open would be used again, and nothing would be asked.
+    await dropPasswordHostConnection(localPage);
     const context = await browser.newContext();
     const page = await context.newPage();
     try {
-      // The dialog appears before the connect completes — we never answer it.
-      await page.goto(
-        '/?auto-session=' + encodeURIComponent('workspace://testuser@beagle-test-ssh-password')
-      );
+      await waitForSession(page, '/?auto-session');
+      // Opened as the user's own act, which a host just disconnected needs, and for no desktop: one left on this host
+      // would be restored by every page that loads after it, asking for the password again.
+      await page.evaluate(async () => {
+        const sm = (await import('/src/lib/stores/session-manager.svelte.ts' as string)) as {
+          sessionManagerStore: {
+            createSessionManager(kind: string, uri: string, cwd: undefined, key: unknown, opts: { byUser: boolean }): Promise<unknown>;
+          };
+          EPHEMERAL_SESSION: symbol;
+        };
+        // Cancelled below, so it ends as a failure.
+        sm.sessionManagerStore
+          .createSessionManager('ssh', 'workspace://testuser@beagle-test-ssh-password', undefined, sm.EPHEMERAL_SESSION, { byUser: true })
+          .catch(() => {});
+      });
+      // The dialog appears before the connect completes: we never answer it.
       const dialog = page.getByRole('dialog', { name: 'Authentication required' });
       await expect(dialog).toBeVisible({ timeout: 30_000 });
 
@@ -101,16 +116,6 @@ test.describe('dialog accessibility', () => {
       await expect(dialog).toBeHidden();
     } finally {
       await context.close();
-      // The auto-session left a desktop on the password host in this instance's layout, and a
-      // desktop is restored, and reconnected, by every page that loads after it: so the next
-      // reload anywhere in the worker asked for this password again, and that overlay sat over
-      // dock.spec's clicks until both of its later tests timed out (two full runs, same two
-      // tests, each green alone). Cancelling a connect rightly keeps the user's desktop; it is
-      // this test's to remove. closeAllSessions clears the whole layout, the worker page's rows
-      // included, so that page is brought back up the way its fixture first did it; left alone,
-      // its next reload restored nothing (dock.spec's "the rail survives a reload").
-      await closeAllSessions();
-      await waitForSession(localPage, '/?auto-session');
     }
   });
 

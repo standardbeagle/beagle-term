@@ -17,7 +17,7 @@ import { test, expect, devices, type Page, type Browser } from '@playwright/test
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, runCommand, waitForSession } from '../fixtures';
+import { closeAllSessions, runCommand, settled, waitForSession } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const ACTIVE = '.desktop-content:not(.hidden)';
@@ -68,7 +68,7 @@ test.describe('mobile terminal: wrapped lines and links', () => {
     await waitForSession(page, '/?auto-session');
     await runCommand(page, `node '${script}'`);
     await expect(page.locator(`${ACTIVE} .xterm`).filter({ hasText: `ok-${token}` }).first()).toBeVisible({ timeout: 30_000 });
-    const before = (await desktopGeometry(page, `ok-${token}`))!;
+    const before = await settled(async () => (await desktopGeometry(page, `ok-${token}`))!);
     expect(before.cols, 'the line must be wider than the desktop terminal, so the desktop wrapped it').toBeLessThan(long.length);
 
     const phone = await openPhone(browser, baseURL);
