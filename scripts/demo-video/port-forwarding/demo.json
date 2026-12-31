@@ -33,11 +33,11 @@
       },
       {
         "id": "n2",
-        "text": "When I run curl http://localhost:5173 on my own computer, nothing answers. Normally I'd open a second terminal and try to remember the right ssh -L flags."
+        "text": "Here in BeagleTerm, a desktop terminal, curl http://localhost:5173 on my own computer finds nothing. Normally I'd open another terminal and write an ssh -L line from memory."
       },
       {
         "id": "n3",
-        "text": "BeagleTerm is a desktop terminal that watches for listening ports on your SSH host. Down at the bottom, it's already saying port 5173 wants forwarding."
+        "text": "Instead, BeagleTerm already spotted that listening port on build-server. Down at the bottom, it's saying port 5173 wants forwarding."
       },
       {
         "id": "n4",
@@ -45,7 +45,7 @@
       },
       {
         "id": "n5",
-        "text": "Now the row says localhost:5173. I press Open, and <#0.2#> there's the shop in a browser panel beside the terminal, or in my system browser if I change a setting."
+        "text": "The row says localhost:5173. I press Open, and <#0.2#> there's the shop. By default it opens the system browser; I set BeagleTerm to open pages in a panel beside the terminal."
       },
       {
         "id": "n6",
@@ -53,7 +53,7 @@
       },
       {
         "id": "n7",
-        "text": "One thing to know is that the window itself carries the tunnel, so closing it ends the forward, and it comes back when the window reopens."
+        "text": "The window itself carries the tunnel, so closing it ends the forward, though it comes right back when the window reopens."
       },
       {
         "id": "n8",

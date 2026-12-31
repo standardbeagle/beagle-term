@@ -1,0 +1,65 @@
+{
+  "name": "phone-terminals",
+  "poster": 40,
+  "remotePayloads": true,
+  "segments": [
+    {
+      "id": "lunch",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/lunch.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ],
+      "args": {
+        "labels": {}
+      }
+    },
+    {
+      "id": "card-outro",
+      "title": "Your terminals on your phone"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "At my desk, a build is counting in one terminal and a coding assistant works in another. I'm leaving for lunch, <#0.2#> and I'll check on both from my phone."
+      },
+      {
+        "id": "n2",
+        "text": "BeagleTerm is a desktop terminal whose sessions stay reachable on my phone. When I open the Terminals list, both the build and my coding assistant are right there."
+      },
+      {
+        "id": "n3",
+        "text": "I open the build, and it's the same live terminal, matching the step count at my desk. It wraps to fit the phone, while the desk window keeps its size."
+      },
+      {
+        "id": "n4",
+        "text": "The assistant, scripted for this video, asks a question, so I tap Yes. Because my desk has it open, the phone asks once whether to type here anyway; I confirm."
+      },
+      {
+        "id": "n5",
+        "text": "The assistant picks right back up, <#0.2#> and side by side you can see that exact same answer land in the window at my desk."
+      },
+      {
+        "id": "n6",
+        "text": "I decide what a phone is allowed to do. A new one can type to coding assistants, while plain shells stay read-only until I turn Full terminal on."
+      },
+      {
+        "id": "n7",
+        "text": "A small web host comes with BeagleTerm, reachable only over my own Tailscale network. I scan a pairing code once and allow the phone on my computer."
+      },
+      {
+        "id": "n8",
+        "text": "I still get my lunch break, <#0.2#> and both the build and my coding assistant keep moving while I'm away from my desk.",
+        "emotion": "happy"
+      }
+    ]
+  }
+}

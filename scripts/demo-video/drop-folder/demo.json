@@ -29,11 +29,11 @@
     "segments": [
       {
         "id": "n1",
-        "text": "This site-assets folder on my desktop belongs on a server. Normally I'd be digging through command history for the right scp line, <#0.2#> but there's an easier way."
+        "text": "This site-assets folder on my desktop belongs on a server. Usually I'd search my history for an scp line, <#0.2#> not land it there by letting go of the mouse."
       },
       {
         "id": "n2",
-        "text": "I've connected BeagleTerm, a desktop terminal, to build-server. Its command bar runs on that server, so ls lists that folder as a table."
+        "text": "I've connected BeagleTerm, a desktop terminal, to build-server. Its command bar runs on that server, so ls lists the shop folder there as a table."
       },
       {
         "id": "n3",
@@ -45,19 +45,19 @@
       },
       {
         "id": "n5",
-        "text": "Just to prove it actually landed on build-server, I list inside site-assets, <#0.2#> and there are the nested files with their sizes."
+        "text": "To check that the whole tree made it to build-server, I list inside site-assets, <#0.2#> and there are the nested files with their sizes."
       },
       {
         "id": "n6",
-        "text": "One thing to keep in mind is that dropping a folder merges folders and replaces files with the same name, without asking."
+        "text": "Dropping a folder merges folders and replaces files with the same name, without asking."
       },
       {
         "id": "n7",
-        "text": "Going the other way, I press Download on a folder's row, and it lands in my Downloads folder. An existing folder there is never overwritten; it gets a (2)."
+        "text": "Going the other way, I press Download on the public row. My own public folder in Downloads stays as it is, <#0.2#> and the incoming one lands as public (2)."
       },
       {
         "id": "n8",
-        "text": "My site-assets folder went up to build-server, a folder came back to Downloads, <#0.2#> and I never had to search history for scp.",
+        "text": "My site-assets folder went up to build-server, public came back to Downloads, <#0.2#> and I never searched my history for scp.",
         "emotion": "happy"
       }
     ]

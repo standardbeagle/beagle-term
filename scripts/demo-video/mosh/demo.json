@@ -25,7 +25,6 @@
       ],
       "args": {
         "labels": {
-          "cut": "Network: off",
           "old_address": "Old address",
           "new_address": "New address"
         }
@@ -33,46 +32,46 @@
     },
     {
       "id": "card-outro",
-      "title": "Sleep, train, new network"
+      "title": "Dropped network, new address, same terminal"
     }
   ],
   "narration": {
     "segments": [
       {
         "id": "n1",
-        "text": "This build is counting away on build-server. If I'm watching it from a train and we hit a tunnel, <#0.2#> a normal SSH session freezes and dies."
+        "text": "I just started npm run build on build-server, counting through 225 steps. If I'm on a train that hits a tunnel, <#0.2#> a normal SSH session freezes and usually dies."
       },
       {
         "id": "n2",
-        "text": "This tab is a Mosh connection in BeagleTerm, a desktop terminal. Mosh keeps your session going when the network drops; the server needs its mosh-server package, and my computer needs nothing."
+        "text": "This is a Mosh tab in BeagleTerm, a desktop terminal. Mosh handles dropped networks; the server needs its mosh-server package and open UDP ports, and I install nothing on my computer."
       },
       {
         "id": "n3",
-        "text": "To test it properly, I cut the network for real, so the link between my computer and build-server is actually gone."
+        "text": "Here comes the tunnel: I cut the network between my computer and build-server."
       },
       {
         "id": "n4",
-        "text": "After ten seconds of silence, the terminal doesn't crash; it puts up a quiet line saying when it last heard from build-server."
+        "text": "After ten seconds of silence, the terminal puts up a quiet line saying when it last heard from build-server and waits."
       },
       {
         "id": "n5",
-        "text": "I type my next command while the network is out, and BeagleTerm keeps it until the server is back."
+        "text": "While the network's out, I still type ls dist piped into wc -l to count the output files, and BeagleTerm keeps it until build-server answers."
       },
       {
         "id": "n6",
-        "text": "Now the network comes back with a different address, the same thing that happens when you switch from train Wi-Fi to a phone."
+        "text": "Now the network comes back on a different address, just like switching from train Wi-Fi to my phone."
       },
       {
         "id": "n7",
-        "text": "The notice clears on its own. <#0.2#> The build is already done, the command I typed in the tunnel ran right after it, and I didn't sign in again."
+        "text": "The notice clears on its own. The build finished over there during the tunnel, and my command's answer, <#0.2#> 225, stands below it. I didn't sign in again."
       },
       {
         "id": "n8",
-        "text": "There's a trade-off: Mosh only sends the current screen, so long output leaves scrollback gaps, and for file tables or panels on the server, use a normal SSH connection."
+        "text": "Long output can leave gaps in your scrollback, and for file tables or panels on the server, use the normal SSH connection."
       },
       {
         "id": "n9",
-        "text": "We went through the tunnel and came back on a new address, <#0.2#> and the build finished without the session dying.",
+        "text": "I went through the tunnel and came back on a new address, <#0.2#> and the build finished without the session dying.",
         "emotion": "happy"
       }
     ]

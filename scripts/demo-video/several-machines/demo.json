@@ -29,7 +29,7 @@
     "segments": [
       {
         "id": "n1",
-        "text": "Here on my computer, npm test in the shop repo passes right away. <#0.2#> On the server, the same tests fail, which is the classic problem."
+        "text": "Here on my computer, npm test in the shop project passes right away. <#0.2#> So why have these same tests been failing over on build-server?"
       },
       {
         "id": "n2",
@@ -49,19 +49,19 @@
       },
       {
         "id": "n6",
-        "text": "There's the reason: the test uses something Node 12 simply doesn't have."
+        "text": "There's the reason: findLast came to Node long after version 12."
       },
       {
         "id": "n7",
-        "text": "While I'm at it, I'll ask our second server with @staging node --version. Sure enough, staging is running the old one too."
+        "text": "While I'm at it, I'll check a second server with @staging node --version. Sure enough, staging is running the old one too."
       },
       {
         "id": "n8",
-        "text": "I switch back home with Ctrl+Alt+1. Nothing closed while I was jumping around, because every machine keeps its own shell and its own folder."
+        "text": "I switch back home with Ctrl+Alt+1, and pwd shows I'm still in my shop folder. Nothing closed, because every machine keeps its own shell and its own folder."
       },
       {
         "id": "n9",
-        "text": "I found the reason behind \"works on my machine\" in three commands, <#0.2#> all from one command bar.",
+        "text": "I didn't have to guess why \"works on my machine\" happened, <#0.2#> because both answers stood right together in one command bar.",
         "emotion": "happy"
       }
     ]

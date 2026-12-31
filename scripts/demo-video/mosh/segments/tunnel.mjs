@@ -41,7 +41,7 @@ export default async (d, {labels}) => {
   const before = await myAddress();
   const one = await signIns();
   await cutNetwork();
-  const off = await note(page, labels.cut);
+  const off = await note(page, labels.network_cut);
   d.mark('cut');
   await n3;
   await off();
@@ -54,7 +54,7 @@ export default async (d, {labels}) => {
 
   const n5 = say(d, 'n5', {wait: false});
   await terminal.click();
-  await typeSlow(page, 'ls dist | wc -l');
+  await typeSlow(page, 'du -sh dist');
   await page.keyboard.press('Enter');
   d.mark('typed');
   await n5;
@@ -71,7 +71,7 @@ export default async (d, {labels}) => {
   await n6;
   const n7 = say(d, 'n7', {wait: false});
   await strip.waitFor({state: 'detached', timeout: 60_000});
-  await waitScreen(page, /build done[\s\S]*wc -l\s+225/, 30_000);
+  await waitScreen(page, /build done[\s\S]*du -sh dist\s+[\d.]+K\s+dist/, 30_000);
   if (await signIns() !== one) throw new Error('another mosh-server was started: this is not the same connection');
   d.mark('ran');
   await n7;

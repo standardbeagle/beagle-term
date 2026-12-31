@@ -2,13 +2,14 @@
 // the phone. The take stops if the two show different builds or if the assistant's question is not answered by the phone's tap.
 import {frontConsole, openTile, runCommand, say} from '../../lib/beagle.mjs';
 import {openDesk} from '../../lib/desk.mjs';
+import {note} from '../../lib/slate.mjs';
 import {DESK_ID, openPhone, phoneScreen, tap} from '../../lib/phone.mjs';
 import {bctl, findTerminal} from '../../lib/stack.mjs';
 
 const PROJECT = '/home/demo/beagle-demo';
 const stepIn = (text) => Math.max(0, ...[...text.matchAll(/\[ *(\d+)\/\d+\]/g)].map((m) => Number(m[1])));
 
-export default async (d) => {
+export default async (d, {labels}) => {
   const {page} = d;
   const setup = await openDesk(d);
   await runCommand(setup, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
@@ -32,8 +33,10 @@ export default async (d) => {
   d.mark('go');
   await say(d, 'n1');
   await phoneScreen(page, true);
+  const drawn = await note(page, labels.phone_note);
   d.mark('phone-on');
   await say(d, 'n2');
+  await drawn();
 
   const n3 = say(d, 'n3', {wait: false});
   await tap(page, cards.filter({hasText: /build/}).first());
