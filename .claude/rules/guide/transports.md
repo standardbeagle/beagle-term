@@ -30,8 +30,8 @@ purpose.
 needed them, and each set of copies had drifted:
 
 - *What a config is* — `TransportConfig.Kind` / `ConnectionKey` / `Uri` / `HostLabel`. These were
-  `config switch` blocks in both connection managers, the PTY transport, `BridgeSessionContext`
-  and `SessionTransportRegistry`; one keyed local as `"local"` and another as null, and the WSL
+  `config switch` blocks in both connection managers, the since-removed window terminals,
+  `BridgeSessionContext` and `SessionTransportRegistry`; one keyed local as `"local"` and another as null, and the WSL
   default distro was `"default"`, `"wsl"` or `"WSL"` by file. `ConnectionKey` is null for a
   transport with no session server (raw `ssh://`, `docker://`).
 
@@ -112,7 +112,7 @@ needed them, and each set of copies had drifted:
   second mapping spelled a user-less SSH profile `workspace://@host:22`, an empty user that
   nothing downstream filled in.
 
-- *The port an SSH connect uses* — `SshDestinationBuilder` (connect, raw PTY, doctor). A port the
+- *The port an SSH connect uses* — `SshDestinationBuilder` (connect, doctor). A port the
   URI or the alias's `Host` block named is pinned; one nothing named (`PortIsDefaulted`) is left
   out of the destination so Tmds.Ssh takes it from its own reading of `~/.ssh/config` (`Match`,
   `Include`), else 22 — OpenSSH's order. The destination always carried the parse-time port, so a
@@ -123,7 +123,7 @@ needed them, and each set of copies had drifted:
   such as `CheckHostIP`, are left out by `SshConfigPreprocessor`; `ForwardAgent` / `ForwardX11` are
   switched off in `SshSettingsBuilder`.)
 
-- *Which address of a host is dialled* — `SshAddressDial`, for the connect, the raw PTY, Mosh's sign-in and
+- *Which address of a host is dialled* — `SshAddressDial`, for the connect, Mosh's sign-in and
   the doctor's checks: all of them in resolve order, 250 ms apart, first to answer wins, within the 5 s TCP
   limit. Tmds.Ssh is always given the NAME, because it checks and records the host key under what it is
   given; never hand it an address that answered. The dial replaces the library's private
