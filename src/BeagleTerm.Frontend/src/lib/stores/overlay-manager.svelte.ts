@@ -100,7 +100,7 @@ const nullAiChatSession: AiChatSession = {
   providerState: null, scrollTop: 0, agentCwd: null, totalCost: 0, stats: new AgentStats(),
   pendingPermission: null, pendingQuestion: null, settleAsk: () => {}, pendingInputRequest: null,
   providerNeedsInput: false, providerAskId: null, blockedOnUser: false, askKey: null, asksUser: false, focusRequest: 0, requestFocus: () => {}, takeFocusRequest: () => null,
-  recheckRequest: 0, recheckManager: undefined, recheckPending: false, requestRecheck: () => {}, takeRecheck: () => false,
+  recheckRequest: 0, recheckManager: undefined, recheckPending: false, requestRecheck: () => {}, moveTo: () => {}, takeRecheck: () => false,
   bridgeFailure: null,
   turnFolds: {}, applyTurnFold: () => {}, openFolds: {}, toggleFold: () => {}, isFoldOpen: () => false, toggleAllFolds: () => {},
   open: () => {}, close: () => {}, background: () => {}, foreground: () => {},
@@ -376,6 +376,22 @@ export function recheckAcp(overlays: Iterable<DesktopOverlayState>, sessionId: s
   for (const overlay of overlays) overlay.findChat('acp', sessionId)?.session.requestRecheck();
 }
 
+/**
+ * A process has its session again after its link was lost. What its agents did meanwhile reached no window, and nothing
+ * they do now does before a chat attaches again, over that session: the old one may be gone. A /claude CLI that outlived
+ * a crashed server is among them: the server that took it over at its start tells no window.
+ */
+export function recheckOwned(overlays: Iterable<DesktopOverlayState>, processId: string, sessionManagerId: string) {
+  for (const overlay of overlays) {
+    for (const { kind, ownerProcessId, session } of overlay.allChats()) {
+      if (ownerProcessId !== processId || !session.isConnected) continue;
+      if (kind === 'acp') session.moveTo(sessionManagerId);
+      // A /claude chat moves by itself, to the session its request names.
+      if (kind === 'acp' || kind === 'claude') session.requestRecheck(kind === 'claude' ? sessionManagerId : undefined);
+    }
+  }
+}
+
 /** The one App made: component context can only be read while a component is being created. */
 let windowManager: OverlayManager | undefined;
 
@@ -487,7 +503,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    * A host's daemon was replaced while this page stayed up (a crash, a restart, a live upgrade). Its agents went with it
    * (an upgrade hands over terminals, never an ACP agent), and an open chat has no other way to hear of it: it kept
    * showing "Ready" over nothing. Each chat on that host asks the new daemon; one whose agent is there after all only
-   * re-attaches. /claude chats are processes and get their verdict from the process store's reconcile.
+   * re-attaches. A /claude chat whose CLI went gets its verdict from the process store's reconcile; one whose CLI runs on
+   * attaches again with its owner (recheckOwned).
    */
   $effect(() => {
     const unsubs = ['connection:daemonRestarted', 'connection:daemonUpgraded'].map((event) =>
@@ -527,6 +544,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     const did = desktopStore.activeDesktopId;
 
     for (const id of desktopStore.takeEndedAgents()) recheckAcp(overlayStates.values(), id);
+    for (const back of desktopStore.takeOwnersBack()) recheckOwned(overlayStates.values(), back.processId, back.sessionManagerId);
     for (const desktop of currentDesktops) {
       if (!overlayStates.has(desktop.id)) {
         addOverlay(desktop.id);

@@ -263,6 +263,8 @@ export interface AiChatSession {
    */
   readonly recheckRequest: number;
   requestRecheck(sessionManagerId?: string): void;
+  /** The session the chat was started on was replaced by this one on the same host: what the chat asks goes there. */
+  moveTo(sessionManagerId: string): void;
   /** The manager the last {@link requestRecheck} named. */
   readonly recheckManager: string | undefined;
   /** A request {@link requestRecheck} made that nobody has acted on. A plain field. */
@@ -737,6 +739,9 @@ export function createAiChatSession(
     get recheckRequest() { return _recheckRequest; },
     get recheckManager() { return _recheckManager; },
     get recheckPending() { return _recheckPending; },
+    moveTo(sessionManagerId) {
+      if (_init) _init = { ..._init, sessionManagerId };
+    },
     requestRecheck(sessionManagerId) {
       _recheckPending = true;
       _recheckManager = sessionManagerId;

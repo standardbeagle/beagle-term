@@ -75,7 +75,7 @@ function emit(type: string, payload: unknown) {
 import { tick } from 'svelte';
 import { editedFile } from '$lib/utils/editor-file';
 import { editRounds } from './edit-rounds.svelte';
-import { overlaysToClose, overlaysToRelease, createOverlayManager, applyAgentRestore, chatsToRecheck, recheckAcp, recheckTakenOver } from './overlay-manager.svelte';
+import { overlaysToClose, overlaysToRelease, createOverlayManager, applyAgentRestore, chatsToRecheck, recheckAcp, recheckOwned, recheckTakenOver } from './overlay-manager.svelte';
 import { createDesktopOverlayState, agentChatLabel } from './desktop-overlay.svelte';
 import { chatActivityState, chatNeedsClock } from './ai-chat.svelte';
 import { STALL_AFTER_MS } from '$lib/utils/activity-state';
@@ -1232,6 +1232,39 @@ describe('reaching and reading every chat of a desktop', () => {
     expect(agentChatLabel(a, 0)).toBe('1 · opencode');
     expect(agentChatLabel(b, 1)).toBe('2 · refactor the parser modu…');
     expect(agentChatLabel(c, 0)).toBe('1 · Claude');
+  });
+});
+
+describe('the chats of a process whose link came back', () => {
+  let overlay: ReturnType<typeof createDesktopOverlayState>;
+  beforeEach(() => { overlay = createDesktopOverlayState(); });
+  const open = (kind: 'acp' | 'claude', ownerProcessId: string, isConnected = true) => {
+    const { session } = overlay.openChat(kind, { command: 'agent', sessionManagerId: 'sm-1' }, { ownerProcessId });
+    session.isConnected = isConnected;
+    return session;
+  };
+
+  it('attach again, over the session the process has now', () => {
+    const chat = open('acp', 'p1');
+    const others = [open('acp', 'p2'), open('acp', 'p1', false), open('claude', 'p2'), open('claude', 'p1', false)];
+
+    recheckOwned([overlay], 'p1', 'sm-2');
+
+    expect(chat.init).toEqual({ command: 'agent', sessionManagerId: 'sm-2' });
+    expect(chat.takeRecheck()).toBe(true);
+    for (const other of others) {
+      expect(other.init?.sessionManagerId).toBe('sm-1');
+      expect(other.takeRecheck()).toBe(false);
+    }
+  });
+
+  it('attaches a /claude chat again over its new session: a server that took its CLI over at start tells nobody', () => {
+    const chat = open('claude', 'p1');
+
+    recheckOwned([overlay], 'p1', 'sm-2');
+
+    expect(chat.recheckManager).toBe('sm-2');
+    expect(chat.takeRecheck()).toBe(true);
   });
 });
 
