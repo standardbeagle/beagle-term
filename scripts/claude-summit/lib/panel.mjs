@@ -1,9 +1,9 @@
-// The /claude panel, driven the way a user drives it. `settle` answers prompts through a callback.
+// The agent's panel, driven the way a user drives it. `settle` answers prompts through a callback.
 import {ACTIVE, newDesktop, openApp} from '../../demo-video/lib/beagle.mjs';
 
-const chatSel = `${ACTIVE}.claude-layer .ai-chat`;
+const chatOf = (agent) => `${ACTIVE}${agent.panel.layer} .ai-chat`;
 
-export const readPanel = (page) => page.evaluate((s) => {
+export const readPanel = (agent) => (page) => page.evaluate((s) => {
   const el = [...document.querySelectorAll(s)].find((e) => e.checkVisibility()) ?? document.querySelector('.desktop-content:not(.hidden)') ?? document.body;
   const a = document.activeElement;
   const focus = a ? `${a.tagName.toLowerCase()} "${a.getAttribute('aria-label') || a.getAttribute('data-testid') || a.textContent?.trim().slice(0, 40) || ''}"` : 'nothing';
@@ -16,15 +16,15 @@ export const readPanel = (page) => page.evaluate((s) => {
   text = text.replace(/\n{2,}/g, '\n');
   if (text.length > 7000) text = `${text.slice(0, 1200)}\n[... ${text.length - 6200} characters left out here ...]\n${text.slice(-5000)}`;
   return `${text}\n[message box: "${box?.value ?? ''}"${box?.disabled ? ', disabled' : ''}; placeholder "${box?.placeholder ?? ''}"]\n[keyboard focus: ${focus}]${place}`;
-}, chatSel);
+}, chatOf(agent));
 
-export function panelDriver(ev, {url}) {
-  const {page} = ev;
+export function panelDriver(ev, {url, agent}) {
+  const {page} = ev, chatSel = chatOf(agent), its = agent.panel;
   const chat = page.locator(chatSel).filter({visible: true});
   const box = chat.locator('.input-area textarea');
   const bar = page.locator(`${ACTIVE}.command-input textarea`);
-  const permission = chat.locator('.permission-overlay');
-  const question = chat.locator('.question-overlay');
+  const permission = chat.locator(its.permission);
+  const question = chat.locator(its.question);
   const stop = chat.getByTestId('chat-stop');
   const d = {
     page, chat, box, bar, permission, question, stop,
@@ -33,7 +33,7 @@ export function panelDriver(ev, {url}) {
       await openApp(page, url, {ready: 'app'});
       await newDesktop(page);
       ev.note('a new desktop with a session is ready (not counted as work of the task)');
-      await d.command(`/claude --cwd ${cwd}${rest ? ' ' + rest : ''}`);
+      await d.command(its.open(cwd, rest));
       await d.ready();
     },
     async command(line) {
@@ -75,12 +75,14 @@ export function panelDriver(ev, {url}) {
       ev.note(`the turn was not over after ${timeout / 1000}s`);
       return n;
     },
-    async approve() { await d.click(permission.locator('.approve-btn'), 'Approve'); },
+    async approve() { await d.click(permission.locator(its.approve), 'Approve'); },
+    async deny(label) { await d.click(permission.locator(its.deny).first(), label); },
+    async planMode() { await its.planMode(chat); ev.did('clicks', 'chose Plan in the Permissions list', 2); },
     /** Reach the approval from the message box with the keyboard alone; how many keys that takes. */
     async approveByKeyboard() {
       for (let i = 1; i <= 25; i++) {
         await page.keyboard.press('Tab'); ev.counts.keys++;
-        if (await permission.locator('.approve-btn').evaluate((b) => b === document.activeElement)) {
+        if (await permission.locator(its.approve).evaluate((b) => b === document.activeElement)) {
           ev.note(`USER pressed Tab ${i} times to reach Approve`);
           return d.press('Enter');
         }
