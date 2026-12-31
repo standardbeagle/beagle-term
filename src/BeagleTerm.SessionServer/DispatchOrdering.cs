@@ -544,6 +544,7 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.ClaudeSessionCwd,
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Host,
             BeagleTerm.Capabilities.ClaudeConversationMethods.List,
+            BeagleTerm.Capabilities.ClaudeConversationMethods.Preview,
             BeagleTerm.Capabilities.AgentCommandCapabilityMethods.List,
             // A few named config reads in one folder, and a bounded wait on a terminal's ports: no stream.
             BeagleTerm.Capabilities.ServeCapabilityMethods.Detect,
@@ -552,6 +553,9 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.StartCapabilityMethods.Found,
             // One fact that only ever becomes true.
             FirstTask.FirstTaskRpcHandler.Get, FirstTask.FirstTaskRpcHandler.NoteMethod);
+
+        // Two names for one conversation: the later one stays.
+        Add((r, _) => Scoped("claude-name", r.GetStringParam("id")), BeagleTerm.Capabilities.ClaudeConversationMethods.Rename);
 
         // Claude accounts: one login per folder is ClaudeLogins' own rule, under its lock; a wait lasts as long as the user
         // takes, so nothing may queue behind it.

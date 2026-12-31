@@ -34,7 +34,12 @@ internal sealed class ClaudeConversationList : CapabilityHandler
 
     public override string CapabilityId => CapabilityIds.ClaudeConversations;
 
-    public ClaudeConversationList() => Register(ClaudeConversationMethods.List, RpcWork.Plumbing, HandleList);
+    public ClaudeConversationList()
+    {
+        Register(ClaudeConversationMethods.List, RpcWork.Plumbing, HandleList);
+        Register(ClaudeConversationMethods.Preview, RpcWork.Plumbing, HandlePreview);
+        Register(ClaudeConversationMethods.Rename, RpcWork.Plumbing, HandleRename);
+    }
 
     /// <summary>Where the projects directory is; a test seam (never an env var in a test).</summary>
     internal Func<string> ProjectsRoot { get; init; } = ClaudeSessionDirectory.DefaultProjectsRoot;
@@ -73,6 +78,66 @@ internal sealed class ClaudeConversationList : CapabilityHandler
         {
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, ClaudeConversationMethods.List, ex, ct);
         }
+    }
+
+    private const string NoSuchConversation = "This computer has no such Claude conversation.";
+
+    private async Task HandlePreview(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        if (request.GetStringParam("id") is not { } id || !ClaudeTurnTail.IsUuid(id))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Missing or invalid 'id' parameter", ct);
+            return;
+        }
+        try
+        {
+            var preview = await Task.Run(() => Find(id) is { } found ? ClaudeConversationFile.Preview(found.File) : null, ct);
+            if (preview is null) await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, NoSuchConversation, ct);
+            else await client.WriteResponseAsync(request.Id, preview, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, ClaudeConversationMethods.Preview, ex, ct);
+        }
+    }
+
+    private async Task HandleRename(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        var name = request.GetStringParam("name");
+        if (request.GetStringParam("id") is not { } id || !ClaudeTurnTail.IsUuid(id)
+            || request.GetStringParam("cwd") is not { } cwd || !Path.IsPathFullyQualified(cwd) || name?.Length > ClaudeConversationFile.MaxTitleChars)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Missing or invalid parameter", ct);
+            return;
+        }
+        try
+        {
+            if (await RenameAsync(new(cwd, id.ToLowerInvariant(), name), ct) is { } renamed) await client.WriteResponseAsync(request.Id, renamed, ct);
+            else await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, NoSuchConversation, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, ClaudeConversationMethods.Rename, ex, ct);
+        }
+    }
+
+    /// <summary>Null: this host has no such conversation in that project.</summary>
+    internal async Task<ClaudeConversationRenamed?> RenameAsync(ClaudeConversationRenameRequest asked, CancellationToken ct)
+    {
+        if (await Task.Run(() => Find(asked.Id), ct).ConfigureAwait(false) is not { } found) return null;
+        var link = Links.Get(asked.Id);
+        if (link is null)
+        {
+            // The name is kept with the project it is listed in, also for when its own folder is gone.
+            var project = await ProjectAsync(asked.Cwd, ct).ConfigureAwait(false);
+            if (!project.Holds(found.Facts.Cwd)) return null;
+            link = new ClaudeConversationLink(asked.Id, found.Cwd, project.Main);
+        }
+        link = link with { Name = ClaudeConversationFile.OneLine(asked.Name) };
+        await Links.SaveAsync(link).ConfigureAwait(false);
+        return new(link.Name ?? found.Facts.Title, link.Name is not null);
     }
 
     internal async Task<ClaudeConversationPage> PageAsync(ClaudeConversationListRequest asked, CancellationToken ct)
@@ -142,6 +207,7 @@ internal sealed class ClaudeConversationList : CapabilityHandler
         var words = (asked.Query ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         var after = asked.Cursor is { } cursor ? Position.Parse(cursor) : null;
         var files = Files(project, ct);
+        var here = asked.Here ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(asked.Cwd)) : null;
         var items = new List<ClaudeConversation>();
         var reads = 0;
         Position? last = null;
@@ -156,12 +222,13 @@ internal sealed class ClaudeConversationList : CapabilityHandler
             var link = Links.Get(at.Id);
             if (!project.Holds(facts.Cwd) && !(link is not null && string.Equals(link.Checkout, project.Main, ClaudeSessionDirectory.PathComparison))) continue;
             var cwd = link?.Cwd ?? facts.Cwd;
+            if (here is not null && !string.Equals(Path.TrimEndingDirectorySeparator(cwd), here, ClaudeSessionDirectory.PathComparison)) continue;
             var branch = facts.Branch ?? link?.Branch;
-            if (!words.All(w => facts.Title.Contains(w, StringComparison.OrdinalIgnoreCase) || cwd.Contains(w, StringComparison.OrdinalIgnoreCase)
+            if (!words.All(w => facts.Title.Contains(w, StringComparison.OrdinalIgnoreCase) || link?.Name?.Contains(w, StringComparison.OrdinalIgnoreCase) == true || cwd.Contains(w, StringComparison.OrdinalIgnoreCase)
                 || branch?.Contains(w, StringComparison.OrdinalIgnoreCase) == true)) continue;
             var holder = HolderOf(at.Id);
-            items.Add(new ClaudeConversation(at.Id, facts.Title, new DateTime(at.Ticks, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture),
-                cwd, Directory.Exists(cwd), branch, holder?.State ?? ClaudeConversationStates.Closed, holder?.ProcessId, link?.Parent));
+            items.Add(new ClaudeConversation(at.Id, link?.Name ?? facts.Title, new DateTime(at.Ticks, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture),
+                cwd, Directory.Exists(cwd), branch, holder?.State ?? ClaudeConversationStates.Closed, holder?.ProcessId, link?.Parent, file.Length, link?.Name is not null));
         }
         return new(project.Main, items, null);
     }

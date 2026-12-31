@@ -6,7 +6,8 @@ using BeagleTerm.Agents;
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// What BeagleTerm knows of a Claude conversation that its own file does not say: the one it came from, and the folder it goes on in.
+/// What BeagleTerm knows of a Claude conversation that its own file does not say: the one it came from, the folder it goes on in,
+/// and the name the user gave it.
 /// Outlives its chat, and its folder.
 /// </summary>
 /// <param name="Id">The conversation.</param>
@@ -23,6 +24,8 @@ internal sealed record ClaudeConversationLink(
     [JsonPropertyName("root")] public string? Root { get; init; }
     [JsonPropertyName("branch")] public string? Branch { get; init; }
     [JsonPropertyName("baseSha")] public string? BaseSha { get; init; }
+    /// <summary>What the user calls it; null: its own title.</summary>
+    [JsonPropertyName("name")] public string? Name { get; init; }
 }
 
 /// <summary>The links of this host's conversations, each a small file of its own (kind <c>claude-links</c>). Without a store: in memory.</summary>

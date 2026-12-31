@@ -64,7 +64,7 @@ internal sealed partial class ProcessRpcHandler
     /// <c>process.claudeResume {sessionManagerId, sessionId, command, args, cwd, folder?}</c>. <c>command</c> and <c>args</c> are those
     /// the window would start a new chat with, <c>cwd</c> is the asking chat's folder. <c>folder</c>: absent, the conversation's own;
     /// <c>project</c>, the project's main folder; <c>recreate</c>, its worktree made again from its branch; <c>copy</c>, a copy of the
-    /// conversation in a new worktree. Answers <c>{status}</c>: <c>resumed</c> with <c>chatProcessId</c>; <c>elsewhere</c> with who
+    /// conversation in a new worktree; <c>fork</c>, a copy in the same folder. Answers <c>{status}</c>: <c>resumed</c> with <c>chatProcessId</c>; <c>elsewhere</c> with who
     /// has it; <c>folder-gone</c> with what can be chosen. A refusal carries a reason, and leaves no CLI behind.
     /// </summary>
     private async Task HandleClaudeResume(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -73,7 +73,7 @@ internal sealed partial class ProcessRpcHandler
         var folder = request.GetStringParam("folder");
         string?[] args = request.GetParam("args") is { ValueKind: JsonValueKind.Array } given
             ? [.. given.EnumerateArray().Select(a => a.ValueKind == JsonValueKind.String ? a.GetString() : null)] : [];
-        if (!ClaudeTurnTail.IsUuid(sessionId) || folder is not (null or "project" or "recreate" or "copy")
+        if (!ClaudeTurnTail.IsUuid(sessionId) || folder is not (null or "project" or "recreate" or "copy" or "fork")
             || request.GetStringParam("sessionManagerId") is not { } smId || !_sessionManagers.TryGetValue(smId, out var sm)
             || request.GetStringParam("cwd") is not { } asker || !Path.IsPathFullyQualified(asker) || args.Contains(null)
             || ClaudeTerminalToChat.ChatArgv([request.GetStringParam("command") ?? "", .. args.OfType<string>()], sessionId!) is not { } argv)
@@ -85,7 +85,7 @@ internal sealed partial class ProcessRpcHandler
         {
             var found = await Task.Run(() => Conversations.Find(sessionId!), ct);
             // An open one that was never written to has no file yet; it is still somewhere.
-            if (folder != "copy" && WhereItIs(sessionId!) is { } holder)
+            if (folder is not ("copy" or "fork") && WhereItIs(sessionId!) is { } holder)
             {
                 await client.ReplyAsync(request, new { status = "elsewhere", state = holder.State, processId = holder.ProcessId,
                     sessionManagerId = holder.ProcessId is { } id && _processIndex.TryGetValue(id, out var at) ? at.Model.SessionManagerId : null }, ct);
@@ -93,9 +93,12 @@ internal sealed partial class ProcessRpcHandler
             }
             if (found is not { } conversation)
                 throw new ResumeRefusedException(ResumeRefusals.NotFound, "This computer has no such Claude conversation.");
-            await (folder == "copy"
-                ? CopyConversationAsync(client, request, sm, sessionId!, conversation, argv, asker, ct)
-                : ResumeConversationAsync(client, request, sm, sessionId!, conversation, argv, asker, folder, ct));
+            await (folder switch
+            {
+                "copy" => CopyConversationAsync(client, request, sm, sessionId!, conversation, argv, asker, ct),
+                "fork" => ForkConversationAsync(client, request, sm, sessionId!, conversation, argv, ct),
+                _ => ResumeConversationAsync(client, request, sm, sessionId!, conversation, argv, asker, folder, ct),
+            });
         }
         catch (ResumeRefusedException refused)
         {
@@ -129,7 +132,7 @@ internal sealed partial class ProcessRpcHandler
             if (folder == "project")
             {
                 cwd = gone.Project ?? throw new ResumeRefusedException(ResumeRefusals.FolderGone, "The project's folder is gone too.");
-                chosen = new ClaudeConversationLink(sessionId, cwd, cwd) { Parent = known?.Parent };
+                chosen = new ClaudeConversationLink(sessionId, cwd, cwd) { Parent = known?.Parent, Name = known?.Name };
             }
             else
             {
@@ -138,7 +141,7 @@ internal sealed partial class ProcessRpcHandler
                 if (!Directory.Exists(cwd))
                 {
                     cwd = made.Path;
-                    chosen = new ClaudeConversationLink(sessionId, cwd, gone.Project!) { Parent = known?.Parent, Root = made.Path, Branch = made.Branch, BaseSha = made.BaseSha };
+                    chosen = new ClaudeConversationLink(sessionId, cwd, gone.Project!) { Parent = known?.Parent, Name = known?.Name, Root = made.Path, Branch = made.Branch, BaseSha = made.BaseSha };
                 }
             }
         }
@@ -221,6 +224,39 @@ internal sealed partial class ProcessRpcHandler
                     try { await _threadHost.DiscardAsync(place); }
                     catch (Exception ex) { RpcErrorScrub.LogFault("process.claudeResume discard", ex); }
                 }
+            }
+        }
+    }
+
+    /// <summary>
+    /// The conversation goes on twice in one folder, as Claude's own <c>--fork-session</c> does it: the original as it is, and a copy.
+    /// The user starts it by hand and shares the folder knowingly, so it takes none of the threads' places.
+    /// </summary>
+    private async Task ForkConversationAsync(ServerClient client, JsonRpcRequest request, SessionManagerInstance sm, string sessionId,
+        (string File, string Cwd, ClaudeConversationFacts Facts) conversation, IReadOnlyList<string> argv, CancellationToken ct)
+    {
+        var cwd = conversation.Cwd;
+        if (!Directory.Exists(cwd)) throw new ResumeRefusedException(ResumeRefusals.FolderGone, "Its folder is gone. Resume it to choose where it goes on.");
+        var forkId = Guid.NewGuid().ToString("D");
+        var known = _links.Get(sessionId);
+        // The project the original is listed in: its folder alone does not name it when that is a worktree of a removed checkout.
+        var checkout = known?.Checkout ?? (await Conversations.ProjectAsync(cwd, ct)).Main;
+        // Before there is a fork: where it came from is known however this daemon ends.
+        await _links.SaveAsync(new ClaudeConversationLink(forkId, cwd, checkout) { Parent = sessionId, Root = known?.Root, Branch = known?.Branch, BaseSha = known?.BaseSha });
+        var kept = false;
+        var mayRun = false;
+        try
+        {
+            var chat = await StartProvenAsync(sm, [.. argv, "--fork-session", "--session-id", forkId], cwd, conversation.File, forkId, ct, mayRun: () => mayRun = true);
+            kept = true;
+            await ReplyResumedAsync(client, request, sm, chat, forkId, cwd, ct);
+        }
+        finally
+        {
+            if (!kept && !mayRun)
+            {
+                try { await _links.ForgetAsync(forkId); }
+                catch (Exception ex) { RpcErrorScrub.LogFault("process.claudeResume forget", ex); }
             }
         }
     }

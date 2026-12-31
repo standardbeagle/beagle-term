@@ -296,6 +296,48 @@ public sealed class ClaudeResumeFromListTests : IDisposable
     }
 
     [SkippableFact]
+    public async Task AFork_GoesOnInTheSameFolder_BesideAnOriginalThatIsOpen()
+    {
+        await using var w = await OpenAsync();
+        var (pid, id) = await w.TalkAsync(Repo, "the original");
+        var file = Directory.GetFiles(Projects, id + ".jsonl", SearchOption.AllDirectories).Single();
+        var before = await File.ReadAllTextAsync(file);
+
+        var reply = Ok(await w.ResumeAsync(id, "fork"), "fork");
+        var fork = await w.AttachAsync(reply);
+        var forkId = reply.GetProperty("sessionId").GetString()!;
+        Assert.NotEqual(id, forkId);
+        Assert.Equal(Repo, reply.GetProperty("cwd").GetString());
+        Assert.False(Directory.Exists(Path.Combine(_temp.Path, ".worktrees")));
+        await UntilAsync(() => Output(w.Client, fork).Contains("the original"), "what the fork knows of the original");
+        await w.SayAsync(fork, "another way");
+        Assert.Equal(before, await File.ReadAllTextAsync(file));
+
+        var page = await w.ListAsync();
+        Assert.Equal(id, Row(page, forkId).GetProperty("parentId").GetString());
+        Assert.Equal(pid, Row(page, id).GetProperty("processId").GetString());
+    }
+
+    [SkippableFact]
+    public async Task ANameAndAPreview_ComeFromTheHost()
+    {
+        await using var w = await OpenAsync();
+        var (pid, id) = await w.TalkAsync(Repo, "what is this");
+        await w.CloseAsync(pid);
+        var said = Ok(await w.Client.RequestAsync("claudeconv.preview", new { id }), "preview").GetProperty("items").EnumerateArray()
+            .Select(i => i.GetProperty("text").GetString()).ToList();
+        Assert.Equal("what is this", said[0]);
+        var renamed = Ok(await w.Client.RequestAsync("claudeconv.rename", new { id, cwd = Repo, name = "Parser" }), "rename");
+        Assert.Equal("Parser", renamed.GetProperty("title").GetString());
+        Assert.Equal("Parser", Row(await w.ListAsync(), id).GetProperty("title").GetString());
+        // Resumed, it keeps its name.
+        await w.AttachAsync(Ok(await w.ResumeAsync(id), "resume"));
+        Assert.Equal("Parser", Row(await w.ListAsync(), id).GetProperty("title").GetString());
+        Assert.True((await w.Client.RequestAsync("claudeconv.rename", new { id, cwd = Repo, name = new string('x', 5000) })).TryGetProperty("error", out _));
+        Assert.True((await w.Client.RequestAsync("claudeconv.preview", new { id = "../../etc/passwd" })).TryGetProperty("error", out _));
+    }
+
+    [SkippableFact]
     public async Task ACopy_WorksInItsOwnWorktree_AndLeavesTheOriginalAlone()
     {
         await using var w = await OpenAsync();
