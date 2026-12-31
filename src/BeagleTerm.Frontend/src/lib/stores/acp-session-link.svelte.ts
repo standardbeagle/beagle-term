@@ -76,13 +76,20 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
    */
   let recoveredNotice = $state<{ message: string; onRestart?: () => void; restartLabel?: string } | null>(null);
 
+  /** A replay of the record follows, which rebuilds the chat: what it holds is cleared rather than doubled. */
+  function clearForReplay() {
+    kept.pendingPermission = null;
+    kept.answeredPermissions = [];
+    kept.replayedPermissions = [];
+    session.isProcessing = false;
+    session.messages = [];
+  }
+
   /*
-   * A reconnect's re-verify found this chat's agent only as a recovered transcript (overlay-manager
-   * applyAgentRestore): the daemon that ran it was replaced or restarted while this chat was open, and
-   * nothing else tells an open chat so. A chat that still claims a live agent re-attaches; the daemon
-   * answers `acp:attached {recovered}`, which marks it exited, takes down any permission prompt (an
-   * answer to it reaches no agent) and offers Resume. The replay rebuilds the transcript, so what the
-   * chat held is cleared first rather than doubled.
+   * A reconnect's re-verify came to this chat (overlay-manager applyAgentRestore). Nothing its agent did while the link was
+   * down reached this window, and nothing it does from now on would before the window attaches again: a chat that claims a
+   * live agent does so. The daemon's `acp:attached` then says how it stands. Running: with the question it waits on. Exited, or
+   * ended with a daemon that was replaced: over, without a question whose answer would reach no agent, and with Resume.
    */
   $effect(() => {
     void session.recheckRequest;
@@ -94,10 +101,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       lifecycle.unbind();
       session.renewCorrelationId();
       flushSync(() => {
-        kept.pendingPermission = null;
-        kept.answeredPermissions = [];
-        session.isProcessing = false;
-        session.messages = [];
+        clearForReplay();
         session.updateStatus('Reattaching...', session.lastResponse);
       });
       lifecycle.attach(id);
@@ -273,7 +277,13 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       // the attachment and re-run the initial prompt. The recovered transcript this chat replaced
       // is closed in the same step this chat's own record is written below, so a reload never
       // restores both — unless the agent refused to resume it, when it is the only copy and stays.
-      if (!lifecycle.bind(payload.correlationId, payload.sessionId, contextRestored(payload) === false)) return;
+      if (!lifecycle.bind(payload.correlationId, payload.sessionId, contextRestored(payload) === false)) {
+        // Another window of this app attached to the same chat (or an attach of this one was answered twice). The record is
+        // replayed over the one bridge they share, so this window is rebuilt from it too, up to its `acp:attached`. Taken for
+        // news, the replay doubled every message, and its closing statement took down the question on screen here.
+        if (payload.sessionId === sess.sessionId && lifecycle.followReplay(payload.sessionId)) flushSync(clearForReplay);
+        return;
+      }
       kept.permission = parseAcpPermission(payload.permission);
       if (payload.queues === true) kept.queueSupported = true;
       bindCreated(payload.sessionId);
@@ -511,8 +521,9 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       flushSync(() => {
         if (failedAnswer) prompts.askAgain(failedAnswer, payload.error);
         // A failed permission answer leaves the agent blocked on the question the chat just
-        // dismissed; the message says so, and the turn is still running.
-        sess.isProcessing = !!payload.requestId;
+        // dismissed; the message says so, and the turn is still running. So is one the host says
+        // is running (a setting the agent refused meanwhile); a turn that failed ends with its idle.
+        sess.isProcessing = !!payload.requestId || (!unbound && agentTurns.stateOf(sess.sessionId!)?.running === true);
         if (unbound) {
           // The create or attach itself failed: there is no agent behind this panel.
           sess.isConnected = false;

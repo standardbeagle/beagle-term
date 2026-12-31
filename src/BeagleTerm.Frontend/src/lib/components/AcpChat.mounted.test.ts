@@ -271,7 +271,9 @@ describe('AcpChat permission prompt', () => {
 
 describe('AcpChat Stop', () => {
   async function working() {
+    agentTurns.reset();
     const chat = await liveChat('acp-1');
+    deliver('acp:turnBegan', { sessionId: 'acp-1', turnState: { stateVersion: 1, turnOrdinal: 1, completedOrdinal: 0, uncertain: false, errorReported: false } });
     deliver('acp:delta', { sessionId: 'acp-1', content: 'thinking hard' });
     await settle();
     expect(chat.session.isProcessing).toBe(true);
@@ -457,6 +459,26 @@ describe('AcpChat turn work fold', () => {
     expect(foldEl.classList.contains('failed')).toBe(true);
     const rows = [...el.querySelectorAll('[data-testid="turn-fold-row"]')];
     expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining('npm test')]);
+  });
+
+  it('is rebuilt from the record that another window has replayed, with its question still up', async () => {
+    const { session, el } = await liveChat('acp-1');
+    const said = () => session.messages.filter((m) => m.role === 'assistant').map((m) => m.content);
+    const update = (text: string) => deliver('acp:delta', { sessionId: 'acp-1', content: text });
+    const ask = () => deliver('acp:permissionRequest', { sessionId: 'acp-1',
+      request: JSON.stringify({ requestId: 'r1', options: [], toolCall: { title: 'Write a.txt', kind: 'edit' } }) });
+    update('Hello');
+    ask();
+    await settle();
+    expect(said()).toEqual(['Hello']);
+
+    deliver('acp:created', { sessionId: 'acp-1', correlationId: 'the-other-window' });
+    update('Hello');
+    ask();
+    deliver('acp:attached', { sessionId: 'acp-1', correlationId: 'the-other-window', busy: true, pendingPermissionIds: ['r1'] });
+    await settle();
+    expect(said()).toEqual(['Hello']);
+    expect(el.textContent).toContain('Write a.txt');
   });
 
   it('a running fold replayed before acp:attached is history; the attach states the current one', async () => {
@@ -894,6 +916,33 @@ describe('AcpChat turn state', () => {
     expect(agentTurns.stateOf('acp-t1')?.running).toBe(true);
     deliver('acp:idle', { sessionId: 'acp-t1', turnState: turn(2, 1, 1) });
     expect(agentTurns.stateOf('acp-t1')).toMatchObject({ completedOrdinal: 1, running: false });
+  });
+
+  it('what the agent says with no turn running is shown and is no work, and a turn after it has its own message', async () => {
+    agentTurns.reset();
+    const { session } = await liveChat('acp-t3');
+    for (const content of ['Warning: some skills ', 'were left out.']) {
+      deliver('acp:update', { sessionId: 'acp-t3', kind: 'agent_message_chunk', update: {} });
+      deliver('acp:delta', { sessionId: 'acp-t3', content });
+    }
+    expect(session.isProcessing).toBe(false);
+    expect(session.messages).toMatchObject([{ content: 'Warning: some skills were left out.', isStreaming: false }]);
+
+    deliver('acp:turnBegan', { sessionId: 'acp-t3', turnState: turn(1, 1, 0) });
+    deliver('acp:delta', { sessionId: 'acp-t3', content: 'Hello' });
+    expect(session.isProcessing).toBe(true);
+    expect(session.messages.map((m) => m.content)).toEqual(['Warning: some skills were left out.', 'Hello']);
+  });
+
+  it('an error while a turn runs does not make the chat look ready', async () => {
+    agentTurns.reset();
+    const { session } = await liveChat('acp-t4');
+    deliver('acp:turnBegan', { sessionId: 'acp-t4', turnState: turn(1, 1, 0) });
+    deliver('acp:error', { sessionId: 'acp-t4', error: "Invalid modelId 'nope'" });
+    expect(session.isProcessing).toBe(true);
+    deliver('acp:idle', { sessionId: 'acp-t4', turnState: turn(2, 1, 1) });
+    deliver('acp:error', { sessionId: 'acp-t4', error: "Invalid modelId 'nope'" });
+    expect(session.isProcessing).toBe(false);
   });
 
   it('an attach replays history before its snapshot: the replay waits and drops as older', async () => {

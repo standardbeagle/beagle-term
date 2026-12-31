@@ -89,7 +89,7 @@ test.describe('agent chats across a session daemon restart', () => {
       await expect(chatMessages(page)).toContainText(`Echo: ${marker}`, { timeout: 20_000 });
       await waitForLayoutSave(page, 'claude');
 
-      const killed = await restartSessionDaemon();
+      const killed = await restartSessionDaemon(undefined, { endTerminals: true });
       expect(killed.length, 'no E2E session daemon was recorded — nothing to restart').toBeGreaterThan(0);
 
       await page.goto('/');
@@ -141,7 +141,7 @@ test.describe('agent chats across a session daemon restart', () => {
       await expect(acpChatMessages(page)).toContainText(`Echo: ${marker}`, { timeout: 30_000 });
       await waitForLayoutSave(page, 'acp');
 
-      const killed = await restartSessionDaemon();
+      const killed = await restartSessionDaemon(undefined, { endTerminals: true });
       expect(killed.length).toBeGreaterThan(0);
 
       await page.goto('/');
@@ -203,7 +203,7 @@ test.describe('agent chats across a session daemon restart', () => {
       await acpChatInput(page).press('Enter');
       await expect(acpChatMessages(page)).toContainText(`Echo: ${marker}`, { timeout: 30_000 });
 
-      const killed = await restartSessionDaemon();
+      const killed = await restartSessionDaemon(undefined, { endTerminals: true });
       expect(killed.length, 'no E2E session daemon was recorded: nothing to restart').toBeGreaterThan(0);
 
       // The /acp chat is in front, and says so by itself.

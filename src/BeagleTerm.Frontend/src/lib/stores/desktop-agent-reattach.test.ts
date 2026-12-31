@@ -621,6 +621,20 @@ describe('agent chat reattach on restore', () => {
       ]));
     });
 
+    it('says of an ACP chat with nothing kept that its agent ended, for a window that has it open', async () => {
+      mockGetSessionManager.mockReturnValue({ id: 'sm-local', daemonInstanceId: 'daemon-B' });
+      restoreDesktopWithAgents([{ sessionId: 'a-empty', kind: 'acp', daemonInstanceId: 'daemon-B' }]);
+      await settle();
+      emit('acp:sessions', {
+        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B',
+        sessions: [{ sessionId: 'a-empty', exited: true }], verdicts: { 'a-empty': { verdict: 'exited' } }
+      });
+      expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'a-empty' }]);
+      expect(desktopStore.takePendingAgentRestores('d1')).toEqual([]);
+      expect(desktopStore.takeEndedAgents()).toEqual(['a-empty']);
+      expect(desktopStore.takeEndedAgents()).toEqual([]);
+    });
+
     it('never opens a /claude chat read-only that may still run, and opens it live once it is found', async () => {
       // A server that crashed left it running, and the new one has not reached it: Resume would start a second CLI.
       mockGetSessionManager.mockReturnValue({ id: 'sm-local', daemonInstanceId: 'daemon-B' });
