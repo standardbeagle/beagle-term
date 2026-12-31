@@ -20,7 +20,7 @@
 // `stranger` is another terminal's token sending a hook for it (not-you); `user` is the window with no token
 // (no-identity). Not modelled: a root record (its app is what children inherit; here they carry their own),
 // two tasks vouched for at once, the end of a notification's record by the agent's next output and the bell that only
-// answers a key (both timed by output and input, ProgramStatusTests), a vouched task that changes its record before the next Stop, a blocked
+// answers a key (both timed by output and input, AgentNotificationTests), a vouched task that changes its record before the next Stop, a blocked
 // record while the turn is in the background (needs-input outranks it), the aliases (OSC 9;4, BeagleState),
 // capacity eviction, a full reset and the shell's prompt mark, and an agent that comes back after quitting.
 //
