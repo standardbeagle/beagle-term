@@ -35,14 +35,14 @@ async function runInBackground(page: Page, command: string) {
 }
 
 test('a backgrounded command that succeeds shows a tick when it ends', async ({ localPage: page }) => {
-  const block = await runInBackground(page, 'Start-Sleep -Seconds 4');
+  const block = await runInBackground(page, "Start-Sleep -Seconds 4; 'printed later'");
 
   await expect(block.locator('.badge.success')).toHaveText('✓', { timeout: 20_000 });
   await expect(block.locator('.badge.backgrounded')).toHaveCount(0);
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 5_000 });
-  // Not asserted: the output it wrote after backgrounding. Backgrounding drops the block's route
-  // (as it always has), so later output is not shown; only the ending reaches the block, through
-  // its turn. Showing that output is a later phase's.
+  // What it printed after it went to the background is in its block.
+  await expect(block).toContainText(/(?:printed later[\s\S]*){2}/, { timeout: 5_000 });
+  await expect(block).not.toContainText('no output');
 });
 
 test('a backgrounded command that fails shows its exit code as a finding, on a desktop the user left and came back to', async ({ localPage: page }) => {

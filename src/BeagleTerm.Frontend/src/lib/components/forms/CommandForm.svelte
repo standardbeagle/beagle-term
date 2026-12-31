@@ -4,7 +4,7 @@
    * exact command line the form means, written by the daemon as values change. Run puts that line through the
    * session like anything typed (so it is in history); Insert puts it on the command line to edit first.
    */
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import type { CommandFormParameter, CommandFormSchema, FormBuild, FormValue } from '$lib/types/command-form';
   import {
     ARGUMENTS_KEY, buildLine, initialSet, orderedParameters, placeholderFor, positionalValues, readForm, splitList,
@@ -59,7 +59,15 @@
     }
   }
 
-  void load(line ? { line } : { command }, false);
+  // The form has the keyboard from the start, or what is typed next goes to the command line behind it and Escape
+  // closes nothing. Its first field gets it once there is one, unless the user has moved on by then.
+  let root = $state<HTMLElement>();
+  onMount(async () => {
+    root?.focus();
+    await load(line ? { line } : { command }, false);
+    await tick();
+    if (document.activeElement === root) root?.querySelector<HTMLElement>('.cf-field [id]')?.focus();
+  });
 
   const set = $derived(form?.parameterSets.find(s => s.name === setName) ?? form?.parameterSets[0]);
   const fields = $derived(orderedParameters(set));
@@ -186,7 +194,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<div class="command-form" data-testid="command-form" role="form" aria-label={`Form for ${commandName}`} onkeydown={onKey}>
+<div class="command-form" data-testid="command-form" role="form" aria-label={`Form for ${commandName}`} tabindex="-1" bind:this={root} onkeydown={onKey}>
   <header class="cf-head">
     <div class="cf-title">
       <span class="cf-name">{commandName}</span>
@@ -214,8 +222,7 @@
           <label for="cf-args" class="cf-label">Arguments</label>
           <span class="cf-type">{form.arguments === 'native' ? 'passed to the program as typed' : 'passed as $args, as typed'}</span>
         </div>
-        <!-- svelte-ignore a11y_autofocus -->
-        <input id="cf-args" class="cf-input mono" spellcheck="false" autofocus
+        <input id="cf-args" class="cf-input mono" spellcheck="false"
           placeholder={form.arguments === 'native' ? `e.g. --help` : 'the words to pass'}
           value={argumentsText} oninput={(e) => set_(ARGUMENTS_KEY, (e.currentTarget as HTMLInputElement).value)} />
         <div class="cf-help" data-testid="form-arguments-note">
@@ -349,6 +356,7 @@
 </div>
 
 <style>
+  .command-form:focus { outline: none; }
   .command-form { display: flex; flex-direction: column; gap: 8px; min-width: min(420px, 92vw); max-width: min(720px, 92vw); max-height: 80vh; overflow: auto;
     background: var(--surface-overlay, #1e1e1e); color: var(--text-primary, #ddd); border: 1px solid var(--border-color, #444); border-radius: 6px; padding: 12px; font-size: 13px; }
   /* The form scrolls as a whole (max-height + overflow above), so no part of it may shrink to make

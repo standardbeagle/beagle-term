@@ -21,6 +21,19 @@ import { panelKinds } from './widget-panel-kinds.svelte';
 beforeEach(() => tryRequest.mockReset());
 
 describe('http-client store', () => {
+  it('a panel is named by its request, never by its id, and shows no credentials', () => {
+    const target = { sessionManagerId: 'sm', repoPath: 'http:7797622b-66f1-4bc6-a65f-d0d8ba83635a' };
+    const named = (method: string, url: string) =>
+      panelKinds.subjectOf('httpRequest', target, restoreArgs({ request: { method, url } }));
+    expect(named('GET', 'http://localhost:3000/api/items')).toBe('GET localhost:3000/api/items');
+    expect(named('POST', 'https://me:pw@api.example/v1?token=abc#x')).toBe('POST api.example/v1');
+    expect(named('GET', '{{base}}/items?key=abc')).toBe('GET {{base}}/items');
+    expect(named('GET', 'me:pw@api.example/v1')).toBe('GET api.example/v1');
+    expect(panelKinds.subjectOf('httpRequest', target, null)).toBe('request');
+    expect(panelKinds.boundTo('httpRequest', target, null)).toBe('request');
+    expect(panelKinds.subjectOf('gitStatus', { sessionManagerId: 'sm', repoPath: '/srv/api/' }, null)).toBe('api');
+  });
+
   it('every call is bound to the panel session, and params cannot re-point it', async () => {
     tryRequest.mockResolvedValue({ ok: true, value: { response: { status: 204 } } });
     const client = createHttpPanelClient({ sessionManagerId: 'sm-wsl', repoPath: 'http:1' });
