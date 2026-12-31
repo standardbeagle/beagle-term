@@ -648,6 +648,17 @@ export async function runCommand(page: Page, command: string): Promise<void> {
 }
 
 /**
+ * {@link runCommand} for a program that gets a terminal of its own (`git`, and what else the window starts that way),
+ * until that program has ended. The console takes the next command while the program still runs, so what it makes is
+ * not there yet when runCommand returns: a `Set-Location` after `git init` stood in half a repository.
+ */
+export async function runProgram(page: Page, command: string): Promise<void> {
+  await runCommand(page, command);
+  await expect(page.locator(`${active}.execution-block.running-terminal[data-command=${JSON.stringify(command)}]`),
+    `"${command}" did not end`).toHaveCount(0, { timeout: 30_000 });
+}
+
+/**
  * Locator for any output content within executions (text, objects, errors, info).
  */
 export const executionOutput = (page: Page): Locator =>
