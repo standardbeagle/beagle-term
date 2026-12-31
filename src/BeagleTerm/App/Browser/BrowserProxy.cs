@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Reflection;
 using System.Text;
@@ -64,7 +63,7 @@ internal sealed class BrowserProxy : IDisposable
         return reader.ReadToEnd();
     });
 
-    private HttpListener _listener = new();
+    private readonly HttpListener _listener;
     private readonly HttpClient _client;
     private readonly CancellationTokenSource _cts = new();
     private readonly string _targetOrigin;
@@ -76,13 +75,16 @@ internal sealed class BrowserProxy : IDisposable
     /// <summary>The origin this proxy serves, e.g. <c>http://localhost:5173</c>.</summary>
     public Uri Target { get; }
 
-    public int Port { get; private set; }
+    public int Port { get; }
 
     /// <summary>Where the iframe points, e.g. <c>http://127.0.0.1:53412</c>.</summary>
     public string BaseUrl => $"http://127.0.0.1:{Port}";
 
-    private BrowserProxy(Uri target, HttpMessageHandler? handler, Func<IPEndPoint, IPEndPoint, LoopbackPeer.Owner>? ownerOf)
+    private BrowserProxy(HttpListener listener, int port, Uri target, HttpMessageHandler? handler,
+        Func<IPEndPoint, IPEndPoint, LoopbackPeer.Owner>? ownerOf)
     {
+        _listener = listener;
+        Port = port;
         OwnerOf = ownerOf ?? SystemsOwnerOf;
         Target = target;
         _targetOrigin = target.GetLeftPart(UriPartial.Authority);
@@ -99,7 +101,7 @@ internal sealed class BrowserProxy : IDisposable
     public static bool IsProxyable(Uri uri) => uri.IsAbsoluteUri && (uri.Scheme is "http" or "https");
 
     /// <summary>Starts a proxy for <paramref name="target"/>'s origin on a free loopback port.</summary>
-    public static BrowserProxy Start(Uri target, HttpMessageHandler? handler = null) => Start(target, handler, FreePort);
+    public static BrowserProxy Start(Uri target, HttpMessageHandler? handler = null) => Start(target, handler, LoopbackListener.FreePort);
 
     /// <summary><paramref name="choosePort"/> is asked again whenever the port it gave turns out to be taken.</summary>
     /// <param name="ownerOf">Whose process a client is; the kernel's word when omitted.</param>
@@ -107,24 +109,8 @@ internal sealed class BrowserProxy : IDisposable
         Func<IPEndPoint, IPEndPoint, LoopbackPeer.Owner>? ownerOf = null)
     {
         if (!IsProxyable(target)) throw new ArgumentException("only http and https pages can be shown", nameof(target));
-        var proxy = new BrowserProxy(target, handler, ownerOf);
-        for (var attempt = 0; ; attempt++)
-        {
-            proxy.Port = choosePort();
-            proxy._listener.Prefixes.Add($"http://127.0.0.1:{proxy.Port}/");
-            try
-            {
-                proxy._listener.Start();
-                break;
-            }
-            catch (HttpListenerException) when (attempt < 8)
-            {
-                // The port was taken between choosing it and binding it: choose again. With a new listener: a Start
-                // that fails can leave the old one disposed (it does off Windows), and every later use of it throws.
-                proxy._listener.Close();
-                proxy._listener = new HttpListener();
-            }
-        }
+        var (listener, port) = LoopbackListener.StartOnFreePort(choosePort, "127.0.0.1");
+        var proxy = new BrowserProxy(listener, port, target, handler, ownerOf);
         _ = Task.Run(() => proxy.AcceptLoopAsync(proxy._cts.Token));
         return proxy;
     }
@@ -144,14 +130,6 @@ internal sealed class BrowserProxy : IDisposable
         if (target.IsLoopback)
             handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
         return handler;
-    }
-
-    internal static int FreePort()
-    {
-        var l = new TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        try { return ((IPEndPoint)l.LocalEndpoint).Port; }
-        finally { l.Stop(); }
     }
 
     private async Task AcceptLoopAsync(CancellationToken ct)
