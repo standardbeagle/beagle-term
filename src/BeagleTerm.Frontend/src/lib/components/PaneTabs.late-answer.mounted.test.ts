@@ -23,8 +23,7 @@ vi.mock('$lib/stores/desktop.svelte', () => ({
 }));
 vi.mock('$lib/stores/panel-views.svelte', () => ({ panelsOfPane: () => h.panels, closePanelView: vi.fn() }));
 vi.mock('$lib/stores/widget-panels.svelte', () => ({
-  widgetPanelStore: { applyData: h.applyData },
-  repoLabel: (path: string) => path
+  widgetPanelStore: { applyData: h.applyData }
 }));
 // The props as the widget gets them: read when used, as a component's are.
 vi.mock('./widgets/WidgetRenderer.svelte', () => ({ default: (_: unknown, props: unknown) => { h.widgets.push(props); } }));

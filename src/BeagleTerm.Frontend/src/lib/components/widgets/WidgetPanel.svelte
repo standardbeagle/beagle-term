@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import WidgetRenderer from './WidgetRenderer.svelte';
-  import { repoLabel, type WidgetPanel } from '$lib/stores/widget-panels.svelte';
+  import type { WidgetPanel } from '$lib/stores/widget-panels.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { panelKinds, type PanelArgs } from '$lib/stores/widget-panel-kinds.svelte';
   import { managerConnectionKey } from '$lib/utils/connection';
@@ -38,7 +38,7 @@
 
   const kindLabel = $derived(panelKinds.titleOf(panel.kind));
 
-  const repo = $derived(repoLabel(panel.target.repoPath));
+  const subject = $derived(panelKinds.subjectOf(panel.kind, panel.target, panel.args));
 
   // Host label, so two panels on same-named repos on different machines are distinguishable. By THE host-name rule
   // (Decision 3), never the connection's URI. Local sessions get no prefix — naming this computer adds noise to the
@@ -62,7 +62,7 @@
   // The full binding, spelled out. The title is deliberately short, so the tooltip is the place
   // that answers "which repo on which host is this actually talking to".
   const boundTo = $derived(
-    `${panel.kind} · ${panel.target.repoPath}${host ? ` on ${host}` : ''}`
+    `${panel.kind} · ${panelKinds.boundTo(panel.kind, panel.target, panel.args)}${host ? ` on ${host}` : ''}`
   );
 </script>
 
@@ -74,7 +74,7 @@
   <header class="panel-header">
     <div class="panel-identity" title={boundTo}>
       <span class="panel-kind">{kindLabel}</span>
-      <span class="panel-repo">{repo}</span>
+      <span class="panel-repo">{subject}</span>
       {#if host && hostKey}<span class="panel-host" title={hostTitleOf(hostKey)}>{host}</span>{/if}
     </div>
 

@@ -17,7 +17,7 @@ import { loadWithRetry } from '$lib/utils/load-retry';
 import type { OnPanelData } from '$lib/utils/read-order';
 import { createGitClient, type GitTarget } from '$lib/stores/git';
 import { createCodeIntelClient } from '$lib/stores/code-intel.svelte';
-import { createHttpPanelClient, HTTP_RESTORE_METHOD, HTTP_WIDGET_KIND, restoreArgs } from '$lib/stores/http-client';
+import { createHttpPanelClient, HTTP_RESTORE_METHOD, HTTP_WIDGET_KIND, requestSubject, restoreArgs } from '$lib/stores/http-client';
 import {
   isRefillableKind, normalizeRefill, panelArgs as gitPanelArgs, pointHistory, refillRequest as gitRefillRequest,
   type PanelArgs, type RefillRequest
@@ -64,6 +64,13 @@ export interface PanelWidgetProps {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type PanelWidgetComponent = Component<any>;
 
+/** Short repo label for a panel title: the last path segment, or the whole path if there is none. */
+export function repoLabel(repoPath: string): string {
+  const trimmed = repoPath.replace(/[/\\]+$/, '');
+  const idx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  return idx >= 0 ? trimmed.slice(idx + 1) || trimmed : trimmed;
+}
+
 export interface PanelKindDef {
   kind: string;
   /** Short header label ("git status", "code summary"). */
@@ -82,6 +89,8 @@ export interface PanelKindDef {
   args?(data: Record<string, unknown>): PanelArgs | null;
   /** What its data says while the contents for new arguments are on their way. Default: nothing. */
   pointing?(args: PanelArgs | null): Record<string, unknown>;
+  /** What a panel is about, for its title. Default: the repository's folder name. */
+  subject?(args: PanelArgs | null): string;
 }
 
 const GIT_TITLES: Record<string, string> = {
@@ -140,7 +149,8 @@ const BUILTINS: PanelKindDef[] = [
     createClient: (target) => createHttpPanelClient(target),
     load: () => import('$lib/components/widgets/HttpRequestWidget.svelte'),
     refill: (args) => (typeof args?.request === 'string' ? { method: HTTP_RESTORE_METHOD, params: { request: args.request } } : null),
-    args: (data) => restoreArgs(data)
+    args: (data) => restoreArgs(data),
+    subject: requestSubject
   },
   {
     kind: 'codeModules',
@@ -234,6 +244,16 @@ function createPanelKindRegistry() {
     return promise;
   }
 
+  /** What a panel is about: the second half of its title. */
+  function subjectOf(kind: string, target: PanelTarget, args: PanelArgs | null): string {
+    return defs.get(kind)?.subject?.(args) ?? repoLabel(target.repoPath);
+  }
+
+  /** The same in full, for the tooltip: a repository's whole path. */
+  function boundTo(kind: string, target: PanelTarget, args: PanelArgs | null): string {
+    return defs.get(kind)?.subject?.(args) ?? target.repoPath;
+  }
+
   function titleOf(kind: string): string {
     return defs.get(kind)?.title ?? kind;
   }
@@ -250,6 +270,8 @@ function createPanelKindRegistry() {
     argsOf,
     pointing,
     loadComponent,
+    subjectOf,
+    boundTo,
     titleOf
   };
 }
