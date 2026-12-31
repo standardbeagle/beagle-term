@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Network;
 
 namespace BeagleTerm.App;
 
@@ -17,15 +18,14 @@ public sealed class DevServer : IDisposable, IAsyncDisposable
     private readonly DevServerToken _token;
     private bool _disposed;
 
+    /// <param name="port">The port to listen on, or 0 to choose a free one: the "listening on" line says which.</param>
     public DevServer(int port = 5280)
     {
         _sessionManager = new SessionManager();
         _transport = new WebSocketTransport(port);
-        _token = DevServerToken.New(DevServerToken.FileFor(port, Environment.GetEnvironmentVariable, BeagleTerm.Utilities.PathSettings.Current),
+        _token = DevServerToken.New(p => DevServerToken.FileFor(p, Environment.GetEnvironmentVariable, BeagleTerm.Utilities.PathSettings.Current),
             chosen: Environment.GetEnvironmentVariable(DevServerToken.FileVariable) is { Length: > 0 });
         _transport.RequiredToken = _token;
-        // The path, never the token.
-        Console.WriteLine($"[DevServer] clients need {DevServerToken.HeaderName}: the token is in {_token.FilePath}");
         _router = new MessageRouter(_transport, _sessionManager);
 
         _transport.HttpRequestHandler = HandleHttpRequestAsync;
@@ -167,12 +167,47 @@ public sealed class DevServer : IDisposable, IAsyncDisposable
     internal static async Task ListenAsync(WebSocketTransport transport, DevServerToken token, CancellationToken cancellationToken)
     {
         await transport.StartAsync(cancellationToken);
-        token.Publish();
+        token.Publish(transport.Port);
     }
+
+    /// <summary>One sentence for the person who named a port that could not be bound: the port and, where it is known, who has it.</summary>
+    internal static async Task<string> CannotListenAsync(int port, HttpListenerException failure)
+    {
+        // Linux, macOS, and Windows' three: a socket has it, another HttpListener serves it, a program holds it alone.
+        if (failure.ErrorCode is not (98 or 48 or 10048 or 183 or 32))
+            return $"The dev server could not listen on port {port}: {failure.Message}";
+        return await HolderOfAsync(port) is { } holder
+            ? $"Port {port} is already in use by {holder}, so the dev server did not start."
+            : $"Port {port} is already in use, so the dev server did not start.";
+    }
+
+    /// <summary>The program listening on <paramref name="port"/>; null where the list of listeners can't be read or doesn't name it.</summary>
+    private static async Task<string?> HolderOfAsync(int port)
+    {
+        try
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            var listeners = await new NetworkService().GetTcpListenersAsync(limit.Token);
+            return listeners.FirstOrDefault(l => l.Port == port && l.ProcessId is not null && CoversLoopback(l.Address)) is { } holder
+                ? $"{holder.ProcessName ?? "a program"} (process {holder.ProcessId})"
+                : null;
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[DevServer] who holds port {port} could not be read: {ex.Message}"); // Windows has no ss
+            return null;
+        }
+    }
+
+    private static bool CoversLoopback(string address) =>
+        address == "*" || (IPAddress.TryParse(address, out var ip)
+            && (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any)));
 
     public async Task RunAsync(CancellationToken cancellationToken = default)
     {
         await ListenAsync(_transport, _token, cancellationToken);
+        // The path, never the token.
+        Console.WriteLine($"[DevServer] clients need {DevServerToken.HeaderName}: the token is in {_token.FilePath}");
 
         Console.WriteLine();
         Console.WriteLine("Dev server running. Usage:");

@@ -1,3 +1,4 @@
+using System.Net;
 using BeagleTerm.App;
 using BeagleTerm.App.Crash;
 
@@ -235,7 +236,16 @@ public static class Program
         // A dev server has no window to wait for: from here it is serving, and a failure is
         // "stopped", not "could not start".
         CrashPhase.MarkRunning();
-        await server.RunAsync(ct);
+        try
+        {
+            await server.RunAsync(ct);
+        }
+        catch (HttpListenerException ex) when (port != 0)
+        {
+            // Not a crash: the port was asked for by name, and something else has it.
+            Console.Error.WriteLine(await DevServer.CannotListenAsync(port, ex));
+            Environment.ExitCode = 1;
+        }
     }
 
     private static Exception CrashTest(string kind)
