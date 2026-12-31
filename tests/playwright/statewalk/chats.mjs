@@ -176,6 +176,11 @@ export class Chat {
     return true;
   }
 
+  /** Until a press is taken: right after the page says that another question took this place, one is meant for the one before. */
+  async pressesCount() {
+    if (await this.page.locator('[data-testid="question-changed"].said').count() > 0) await this.page.waitForTimeout(HOLD_MS);
+  }
+
   /**
    * Answers what the agent asks: the button for yes or no, or on a question its first choice and Send, or Cancel. False when
    * the card is not on screen. @param {string} name @param {boolean} yes
@@ -183,8 +188,7 @@ export class Chat {
   async answer(name, yes) {
     const card = this.panel.locator(kinds[this.kind].asks).filter({ hasText: `${name}.txt` });
     if (await card.count() === 0) return false;
-    // The page says that another question took this place: a press right then is meant for the one before, and is not taken.
-    if (await this.page.locator('[data-testid="question-changed"].said').count() > 0) await this.page.waitForTimeout(HOLD_MS);
+    await this.pressesCount();
     const choice = card.getByRole('radio').first();
     if (await choice.count() === 0) await card.getByRole('button', { name: kinds[this.kind][yes ? 'yes' : 'no'], exact: true }).click();
     else if (!yes) await card.getByRole('button', { name: 'Cancel', exact: true }).click();
