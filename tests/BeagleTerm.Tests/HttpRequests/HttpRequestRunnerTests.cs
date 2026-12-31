@@ -1,9 +1,12 @@
+using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.PowerShell.Api;
 using BeagleTerm.SessionServer.Capabilities.Http;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.HttpRequests;
@@ -187,6 +190,42 @@ public sealed class HttpRequestRunnerTests : IDisposable
         Assert.EndsWith("/" + (HttpRequestRunner.MaxHistory + 4), _runner.History(1)[0].Url);
     }
 
+    // ---- cookies: one runner serves every caller, so each test uses the real handler ----------
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACookieSetForOneRequest_IsNotSentWithTheNext(bool insecure)
+    {
+        using var site = new CookieSite();
+        using var runner = new HttpRequestRunner(new ApiService(), _ => null, text => text);
+
+        var first = await runner.SendAsync(new HttpRequestSpec { Url = site.Url("/set"), Insecure = insecure }, null, CancellationToken.None);
+        var second = await runner.SendAsync(new HttpRequestSpec { Url = site.Url("/page"), Insecure = insecure }, null, CancellationToken.None);
+
+        Assert.Equal((200, 200), (first.Response.Status, second.Response.Status));
+        Assert.Contains(first.Response.Headers, h => h.Name == "Set-Cookie" && h.Value.StartsWith("sid=made-up", StringComparison.Ordinal));
+        Assert.Equal([("/set", ""), ("/page", "")], site.Requests);
+    }
+
+    [Fact]
+    public async Task ACookieSetOnARedirect_ReachesTheNextHop_BesideATypedOne_AndEndsWithTheRequest()
+    {
+        using var site = new CookieSite();
+        using var runner = new HttpRequestRunner(new ApiService(), _ => null, text => text);
+        HttpRequestSpec To(string path) => new()
+        {
+            Url = site.Url(path),
+            FollowRedirects = true,
+            Headers = [new HttpKeyValue { Name = "Cookie", Value = "typed=1" }],
+        };
+
+        await runner.SendAsync(To("/redirect"), null, CancellationToken.None);
+        await runner.SendAsync(To("/page"), null, CancellationToken.None);
+
+        Assert.Equal([("/redirect", "typed=1"), ("/page", "typed=1; sid=made-up"), ("/page", "typed=1")], site.Requests);
+    }
+
     [Fact]
     public async Task TransportFailure_IsAnAllowlistedMessage()
     {
@@ -232,6 +271,57 @@ public sealed class HttpRequestRunnerTests : IDisposable
     {
         var result = await _runner.SendAsync(new HttpRequestSpec { Url = "https://x.test", Insecure = true }, null, default);
         Assert.True(result.Response.Insecure);
+    }
+
+    /// <summary>
+    /// A loopback site that records each request's path and Cookie header. <c>/set</c> and <c>/redirect</c>
+    /// answer with a cookie, the latter on a redirect to <c>/page</c>.
+    /// </summary>
+    private sealed class CookieSite : IDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _stop = TestTimeouts.HangToken();
+
+        public ConcurrentQueue<(string Path, string Cookie)> Requests { get; } = new();
+
+        public CookieSite()
+        {
+            _listener.Start();
+            _ = Task.Run(ServeAsync);
+        }
+
+        public string Url(string path) => $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}{path}";
+
+        private async Task ServeAsync()
+        {
+            try
+            {
+                while (true)
+                {
+                    using var socket = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    await using var stream = socket.GetStream();
+                    using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+                    var path = (await reader.ReadLineAsync(_stop.Token))!.Split(' ')[1];
+                    var cookies = new List<string>();
+                    while (await reader.ReadLineAsync(_stop.Token) is { Length: > 0 } line)
+                        if (line.StartsWith("Cookie:", StringComparison.OrdinalIgnoreCase)) cookies.Add(line["Cookie:".Length..].Trim());
+                    Requests.Enqueue((path, string.Join(" | ", cookies)));
+
+                    var status = path == "/redirect" ? "302 Found\r\nLocation: /page" : "200 OK";
+                    var set = path is "/set" or "/redirect" ? "Set-Cookie: sid=made-up; Path=/; HttpOnly\r\n" : "";
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 {status}\r\n{set}Content-Length: 0\r\nConnection: close\r\n\r\n"), _stop.Token);
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException) { }
+        }
+
+        public void Dispose()
+        {
+            _stop.Cancel();
+            _listener.Dispose();
+            _stop.Dispose();
+        }
     }
 
     private sealed class RecordingHandler : HttpMessageHandler

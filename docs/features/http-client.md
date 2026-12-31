@@ -66,6 +66,14 @@ redacts `Authorization`, `Cookie` and API-key values unless *include credentials
 The panel's binding persists the request **definition** only. A reload restores it and never
 re-sends it: the refill is a local `http:restore` that never reaches the wire.
 
+## Cookies
+
+A request carries only the cookies its caller gave it (a `Cookie` header, `-b`). Nothing is kept from
+one request to the next, whoever sends it: a cookie a response sets is shown in its headers, and to use
+it you add it to the next request. While one request follows redirects, a cookie set on the way goes
+with the later hops it is meant for, beside the typed ones, and is dropped when the request ends. The
+PowerShell API functions send through the same service and behave the same.
+
 ## Typed credentials are not persisted
 
 When a panel is recorded with its desktop (`desktop.recordAttachment`, in the daemon's
