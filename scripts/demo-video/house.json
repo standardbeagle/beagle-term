@@ -4,13 +4,14 @@
   "output": {"width": 1920, "height": 1080},
   "fps": 30,
   "captionBand": 66,
-  "lint": {"strict": true, "maxOutro": 5},
+  "lint": {"strict": true, "maxOutro": 4},
   "brand": {"image": "./assets/sb-logo-light.png", "position": "band"},
   "cardBrand": {"name": "BeagleTerm", "sub": "standard beagle"},
   "endCard": {
     "id": "card-outro",
     "type": "card",
-    "dur": 5,
+    "dur": 3,
+    "drift": true,
     "kicker": "Open source · Windows and Linux",
     "cta": {"url": "dev.standardbeagle.com/beagle-term"}
   },

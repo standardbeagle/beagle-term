@@ -8,15 +8,24 @@ export async function slate(page, title, sub = '') {
     <div style="font-size:24px;color:#9aa1b2;line-height:1.5">${sub}</div></div></body></html>`);
 }
 
-/** A line of text over the window's top edge for `ms`, to hold a number beside the live one ("Window gone at step 83"). */
-export async function note(page, text, ms = 4000) {
-  await page.evaluate(({text, ms}) => {
+/**
+ * A line of text over the window's top edge, to hold a number beside a live one: with `live` (a selector whose text
+ * counts "[ n/total]") it goes on with "· now n", read from the screen. Resolves to a function that takes it away.
+ */
+export async function note(page, text, {live} = {}) {
+  await page.evaluate(({text, live}) => {
     const n = document.createElement('div');
-    n.textContent = text;
+    n.id = '__demo_note';
     Object.assign(n.style, {position: 'fixed', top: '64px', left: '50%', transform: 'translateX(-50%)', zIndex: 2147483645,
-      padding: '10px 22px', borderRadius: '8px', background: '#ffcc33', color: '#14161c', pointerEvents: 'none',
-      font: "700 24px Inter,'Noto Sans',system-ui,sans-serif", boxShadow: '0 6px 24px rgba(0,0,0,.5)'});
+      padding: '10px 22px', borderRadius: '8px', background: '#ffcc33', color: '#14161c', pointerEvents: 'none', whiteSpace: 'nowrap',
+      font: "700 26px Inter,'Noto Sans',system-ui,sans-serif", fontVariantNumeric: 'tabular-nums', boxShadow: '0 6px 24px rgba(0,0,0,.5)'});
+    const write = () => {
+      const seen = live ? [...document.querySelectorAll(live)].flatMap((e) => [...e.textContent.matchAll(/\[\s*(\d+)\/\d+\]/g)].map((m) => +m[1])) : [];
+      n.textContent = seen.length ? `${text} · now ${Math.max(...seen)}` : text;
+      if (n.isConnected) setTimeout(write, 200);
+    };
     document.body.appendChild(n);
-    setTimeout(() => n.remove(), ms);
-  }, {text, ms});
+    write();
+  }, {text, live});
+  return () => page.evaluate(() => document.getElementById('__demo_note')?.remove());
 }

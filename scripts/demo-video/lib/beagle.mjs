@@ -140,9 +140,9 @@ export async function reload(page, {timeout = 90_000, ready = true} = {}) {
  *         'started' — until the daemon has started it (a PTY program you will drive next)
  *         false     — return right after Enter
  */
-export async function runCommand(page, command, {delay = 55, wait = 'done', timeout = 60_000, jitter = 25} = {}) {
+export async function runCommand(page, command, {delay = 55, wait = 'done', timeout = 60_000, jitter = 25, focus = true} = {}) {
   const ta = page.locator(sel.textarea);
-  await ta.click();
+  if (focus) await ta.click();     // false: it has the focus, and a click would wait for a moving picture to stand still
   const blocksBefore = await page.locator(sel.block).count();
   const pendingBefore = await page.locator(sel.pendingBlock).count();
   for (const ch of command) {
@@ -243,7 +243,7 @@ async function pickLocalTarget(page, {timeout = 5000} = {}) {
  * "+ New" a local desktop (naming it `name`, else keeping the default name the prompt offers), switch
  * the view to it, check the store says it is active, and wait for its session. Resolves to its id.
  */
-export async function newDesktop(page, {timeout = 60_000, name} = {}) {
+export async function newDesktop(page, {timeout = 60_000, name, settle = 1500} = {}) {     // settle: less is enough when the window has been up a while
   // After a load the + is up before the restore has filled the store: a snapshot taken then misses
   // the restored desktops, and the first of them was taken for the new one (exited ran on Desktop 1
   // while the desktop it made sat empty). Wait until the store's desktops have stopped changing.
@@ -253,7 +253,7 @@ export async function newDesktop(page, {timeout = 60_000, name} = {}) {
     const {ids} = await desktopState(page);
     const key = ids.join(',');
     if (key !== last || ids.length === 0) { last = key; since = Date.now(); }
-    else if (Date.now() - since >= 1500) break;
+    else if (Date.now() - since >= settle) break;
     if (Date.now() - s0 > 30_000) break;
     await page.waitForTimeout(150);
   }
@@ -422,6 +422,25 @@ export async function frontConsole(page, {timeout = 15_000} = {}) {
     });
   }
   await ready.waitFor({timeout});
+}
+
+/**
+ * Move the picture in on a point of the window, so a film opens moving and small text can be read. Resolves
+ * once it moves, to a function that moves it back out. Keep the pointer still meanwhile: it is drawn unscaled.
+ */
+export async function moveIn(page, {x, y}, {scale = 1.7, ms = 2400, ease = 'cubic-bezier(.3,0,.2,1)'} = {}) {
+  const move = (to, dur) => page.evaluate(({to, dur, x, y, ease}) => {
+    const s = document.body.style;
+    s.transformOrigin = `${x}px ${y}px`;
+    s.transition = `transform ${dur}ms ${ease}`;
+    s.transform = to === 1 ? 'none' : `scale(${to})`;
+  }, {to, dur, x, y, ease});
+  await move(scale, ms);
+  return async (back = 700) => {
+    await move(1, back);
+    await sleep(page, back + 60);
+    await page.evaluate(() => { for (const k of ['transform', 'transition', 'transformOrigin']) document.body.style[k] = ''; });
+  };
 }
 
 /**

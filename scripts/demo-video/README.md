@@ -72,7 +72,8 @@ Shared settings: `house.json` holds them once, and a `demo.json` says only what 
 are relative to the file they stand in.
 
 Branding: the house `brand` puts the logo in the `captionBand` for every demo but `tour` (the
-first), so it sits in the caption strip for the whole video and never over the app. Without a band the engine shows it on cards only, which is not enough for a delivered video.
+first), so it sits in the caption strip for the whole video and never over the app. Without a band the
+engine shows it on cards only, which is not enough for a delivered video.
 Say "BeagleTerm" in at least one narration line: the band's wordmark lights up when the name is
 spoken, and with no line saying it the engine's final mux hangs at full CPU instead of finishing
 (`record.sh` refuses such a spec, and bounds every take at `BEAGLE_DEMO_TAKE_TIMEOUT`, 35m).
@@ -93,7 +94,9 @@ measures its cells wrongly. `capture.slow` stays unset: it would show a build fa
 
 `house.json`'s `endCard` closes every film with the site's address; a `card-outro` in `demo.json` adds
 its own `title` and `sub`. The pacing lint is strict: a silence over 2.5 s, a still opening, two lines
-over each other or an end card over 5 s fails the recording. Read `<name>.timing.txt` and fix the
+over each other or more than 4 s of picture after the last word fails the recording. A scrolling
+terminal counts as still, because so few pixels change: `moveIn()` (lib/beagle.mjs) moves the picture
+in on it, which also makes it readable. Read `<name>.timing.txt` and fix the
 script, not the lint.
 
 Pace a take on its narration: leave `at` off a line and call `say(d, 'n3')` (lib/beagle.mjs) where
