@@ -765,6 +765,38 @@ describe('an inline terminal\'s screen across a remount', () => {
     expect(FakeTerminal.instances).toHaveLength(0);
     expect(sent('process:spawn')).toHaveLength(0);
   });
+
+  // `bctl branches list` was over before its block was drawn: the block stood there with a tick and nothing in it.
+  it('a block whose program ended before it was drawn shows the last screen the daemon kept', async () => {
+    const onSessionCreated = vi.fn();
+    const onSessionExited = vi.fn();
+    mountBlock({ executionId: 'exec-quick', attachSessionId: 'proc-quick', completed: true, onSessionCreated, onSessionExited });
+    await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
+
+    deliver('process:attached', { processId: 'proc-quick', state: 'Exited' });
+    deliver('process:output', { processId: 'proc-quick', data: btoa('feat/search') });
+    deliver('process:exited', { processId: 'proc-quick', exitCode: 0 });
+    await pastFirstLayout();
+
+    expect(FakeTerminal.instances[0].written.join('')).toBe('feat/search');
+    expect(sent('process:spawn')).toHaveLength(0);
+    // It ended long ago, and was told so then.
+    expect(onSessionCreated).not.toHaveBeenCalled();
+    expect(onSessionExited).not.toHaveBeenCalled();
+  });
+
+  it('such a block stays an empty record when the daemon has no last screen for it', async () => {
+    const onSessionExited = vi.fn();
+    mountBlock({ executionId: 'exec-forgotten', attachSessionId: 'proc-forgotten', completed: true, onSessionExited });
+    await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
+    const { correlationId } = sent('process:attach')[0];
+
+    deliver('process:error', { processId: 'proc-forgotten', correlationId, code: 'not-found', error: 'Process not found' });
+    await pastFirstLayout();
+
+    expect(FakeTerminal.instances[0].written.join('')).toBe('');
+    expect(onSessionExited).not.toHaveBeenCalled();
+  });
 });
 
 describe('an inline terminal with no box on screen', () => {

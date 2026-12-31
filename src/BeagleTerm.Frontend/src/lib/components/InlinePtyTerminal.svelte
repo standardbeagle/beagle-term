@@ -182,7 +182,7 @@
   /**
    * Note the size of a cell if none is known and xterm has measured one. That takes no box, so a program started unseen
    * has it too. Never over a known one: xterm's DOM renderer rounds the width to the whole row, so the same font measures
-   * a hair different after a fit, and the daemon leaves out a picture that was placed with another size.
+   * a hair different after a fit, and a picture that then covers another cell is left out when the terminal is painted again.
    */
   function noteMeasuredCells() {
     if (!pty || cellSizeKnown()) return;
@@ -1238,8 +1238,12 @@
           (cause: unknown) => { console.warn('[pty] terminal emulator failed to load', cause); }
         );
       }
-      return teardown;
+      // Its program ended before the block was drawn (a quick one, a busy window): nothing was ever kept here, and the
+      // daemon still has the last screen (EndedScreens). It is asked for below, by the attach any block makes.
+      if (screen || renderState?.shrunkHeight || !attachSessionId) return teardown;
     }
+    /** The block had ended when it was mounted: it asks for its last screen, and has nothing to report. */
+    const record = completed;
 
     if (!sessionManagerId && !attachSessionId) {
       throw new Error('InlinePtyTerminal requires sessionManagerId or attachSessionId');
@@ -1443,7 +1447,7 @@
         }
         shrinkTimeoutId = setTimeout(waitAndShrink, 50);
         const sid = processId ?? '';
-        onSessionExited?.(sid, exitCode);
+        if (!record) onSessionExited?.(sid, exitCode);
       }
 
       /**
@@ -1607,7 +1611,7 @@
           awaitModes();
           attachCorrelationId = processStore.attachProcess(attachSessionId, routeManager(attachSessionId), lastCols, lastRows);
           listenForReattach(attachSessionId);
-          onSessionCreated?.(attachSessionId);
+          if (!record) onSessionCreated?.(attachSessionId);
           handleSessionReady();
         } else {
           startProgram();
@@ -1789,6 +1793,11 @@
         }
         if (attachTarget && !exited) {
           const verdict = classifyAttachError(payload, { processId: attachTarget, correlationId: attachCorrelationId });
+          if (record) {
+            // Its last screen is not kept any more, or cannot be had: the block stays the empty record it was.
+            if (verdict !== 'ignore') handleExit(null);
+            return;
+          }
           if (verdict === 'restarted') {
             // Its daemon was replaced (the backend retired the manager it ran under): a casualty,
             // not an exit — a tombstone with Restart, and the record kept.
