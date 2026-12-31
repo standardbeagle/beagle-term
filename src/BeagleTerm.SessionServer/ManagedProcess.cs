@@ -3957,9 +3957,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _claudeInit?.LosePlace();
         StreamWatcher?.LosePlace();
         _atLineStart = false;
-        if (_assembler is null) return;
-        _assembler = new ResultLineAssembler(startMidStream: true);
-        if (_turns is { } turns && _turnSink is { } sink) turns.MarkUncertain(sink);
+        if (_assembler is not null) _assembler = new ResultLineAssembler(startMidStream: true);
+        // Also with no output judged yet: the turn may have begun and ended in what is missing.
+        if (Volatile.Read(ref _turnTrackingRequested) == 1 && _turns is { } turns && _turnSink is { } sink) turns.MarkUncertain(sink);
     }
 
     /// <summary>The stream up to here is known to the readers, though the transcript has less of it (<see cref="RestorePipeState"/>).</summary>
@@ -4421,9 +4421,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             foreach (var chunk in _toReaders ?? [])
             {
                 var said = Convert.FromBase64String(chunk.Data);
-                // Output the file could not take: what ended there is not known.
+                // Output the file could not take: what ended there is not known. The line that says so ends the one cut there,
+                // so what follows it is read from its start.
                 if (PtyHost.PipeStreamMark.IsGap(said)) LosePlaceInStream();
-                else ReadToReaders(said, chunk.Seq);
+                ReadToReaders(said, chunk.Seq);
             }
             _toReaders = null;
         }

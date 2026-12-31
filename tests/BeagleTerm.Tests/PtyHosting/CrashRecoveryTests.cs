@@ -365,7 +365,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         .Select(l => System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(l))));
 
     /// <summary>A /claude-like chat whose first turn is streaming numbered lines.</summary>
-    private async Task<(string ManagerId, string ChatId, int Pid)> StartChatAsync(DaemonWireClient client, string agent)
+    private async Task<(string ManagerId, string ChatId, int Pid)> StartChatAsync(DaemonWireClient client, string agent, bool silent = false)
     {
         var smId = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect")
             .GetProperty("sessionManagerId").GetString()!;
@@ -377,7 +377,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         var pid = spawned.GetProperty("pid").GetInt32();
         lock (_started) _started.AddRange(StartedProcess.InSession(pid));
         await TellAsync(client, chatId, "go", turnStart: true);
-        await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Count >= 5, "the chat's turn to stream");
+        if (!silent) await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Count >= 5, "the chat's turn to stream");
         return (smId, chatId, pid);
     }
 
@@ -649,6 +649,73 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         {
             await first.DisposeAsync();
             if (next is not null) await next.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// The note is from before the turn's first line, and the file lacks one of its two. Without the last, its end, the turn is
+    /// in doubt. Without the first it has ended: the line behind the missing one is whole, and is read.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("result")]
+    [InlineData("say")]
+    public async Task ATurnNotedBeforeItsFirstLine_IsJudgedByWhatTheFileHasOfIt(string missing)
+    {
+        Skip.IfNot(CanRunChat, SkipChat);
+        const string agent = """
+            while IFS= read -r line; do
+              case "$line" in
+                say) echo '{"type":"assistant","said":"say"}';;
+                result) echo '{"type":"result","subtype":"success","is_error":false,"said":"result"}';;
+              esac
+            done
+
+            """;
+        var stored = missing == "say" ? "result" : "say";
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            string smId, chatId;
+            int pid;
+            await using (var client = await DaemonWireClient.ConnectAsync(first))
+            {
+                first.StopCrashNotesForTests();
+                (smId, chatId, pid) = await StartChatAsync(client, agent.ReplaceLineEndings("\n"), silent: true);
+                await first.FlushTranscriptsForTestsAsync();
+                await NoteChatAsync(first, chatId);
+                first.TranscriptsForTests!.AppendingForTests = _ => throw new IOException("There is not enough space on the disk");
+                await SayAsync(client, chatId, missing);
+                await first.FlushTranscriptsForTestsAsync();
+                first.TranscriptsForTests.AppendingForTests = null;
+                await SayAsync(client, chatId, stored);
+                await first.FlushTranscriptsForTestsAsync();
+                var kept = StreamOf(first.ReadAllTranscriptsForTests());
+                Assert.Contains("could not be written here", kept);
+                Assert.DoesNotContain($"\"said\":\"{missing}\"", kept);
+            }
+
+            await CrashAsync(first);
+            next = await StartAsync(Daemon.CreateSuccessorForTests(first));
+            await using var window = await DaemonWireClient.ConnectAsync(next);
+            var turn = await LiveUpgradeHostTests.TurnStateAsync(window, smId, chatId);
+            Assert.Equal(1, turn.GetProperty("turnOrdinal").GetInt32());
+            if (missing == "result") Assert.True(turn.GetProperty("uncertain").GetBoolean(), turn.ToString());
+            else Assert.True(turn.GetProperty("completedOrdinal").GetInt32() == 1, turn.ToString());
+            await window.RequestAsync("process.kill", new { processId = chatId });
+            await AssertEndsAsync(pid, "process.kill reaches the chat");
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+
+        static async Task SayAsync(DaemonWireClient client, string chatId, string line)
+        {
+            await TellAsync(client, chatId, line);
+            await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => s.Contains($"\"said\":\"{line}\"", StringComparison.Ordinal), line);
         }
     }
 
