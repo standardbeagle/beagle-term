@@ -511,8 +511,9 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       flushSync(() => {
         if (failedAnswer) prompts.askAgain(failedAnswer, payload.error);
         // A failed permission answer leaves the agent blocked on the question the chat just
-        // dismissed; the message says so, and the turn is still running.
-        sess.isProcessing = !!payload.requestId;
+        // dismissed; the message says so, and the turn is still running. So is one the host says
+        // is running (a setting the agent refused meanwhile); a turn that failed ends with its idle.
+        sess.isProcessing = !!payload.requestId || (!unbound && agentTurns.stateOf(sess.sessionId!)?.running === true);
         if (unbound) {
           // The create or attach itself failed: there is no agent behind this panel.
           sess.isConnected = false;
