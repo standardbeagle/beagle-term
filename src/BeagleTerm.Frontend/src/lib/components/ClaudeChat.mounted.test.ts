@@ -2603,6 +2603,32 @@ describe('ClaudeChat /resume', () => {
     expect(session.sessionId).toBe('proc-1');
   });
 
+  async function resumeAnother(session: AiChatSession, p: { onResumed: ReturnType<typeof vi.fn> }) {
+    type(session, `/resume ${ID}`);
+    await settle();
+    const asked = sent('process:claude-resume').at(-1)!;
+    deliver('process:claude-resume:result', { correlationId: asked.correlationId, status: 'resumed', chatProcessId: 'proc-2', conversationId: ID, cwd: '/home/dev/app' });
+    await settle();
+    expect(p.onResumed).toHaveBeenCalledOnce();
+  }
+
+  it('gives its place to the resumed chat when nothing was said in it', async () => {
+    const p = { ...props(), onEnd: vi.fn() };
+    await resumeAnother(await liveChat('proc-1', p), p);
+    expect(p.onEnd).toHaveBeenCalledOnce();
+  });
+
+  it('stays beside the resumed chat when something was said in it', async () => {
+    const p = { ...props(), onEnd: vi.fn() };
+    const session = await liveChat('proc-1', p);
+    type(session, 'hello');
+    await settle();
+    output('proc-1', { type: 'result', subtype: 'success', is_error: false, result: 'hi' });
+    await settle();
+    await resumeAnother(session, p);
+    expect(p.onEnd).not.toHaveBeenCalled();
+  });
+
   it('is offered on a chat nobody has written in', async () => {
     await liveChat('proc-1', props());
     (host!.querySelector('[data-testid="claude-resume-entry"]') as HTMLButtonElement).click();

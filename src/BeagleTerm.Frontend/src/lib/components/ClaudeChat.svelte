@@ -13,6 +13,7 @@
   import ThreadModePicker from '$lib/components/ai/ThreadModePicker.svelte';
   import ChatThreadDiff from '$lib/components/ai/ChatThreadDiff.svelte';
   import { chipLabel, waitingCount, type ChatQueueOp, type ChatQueueTarget, type ChatThreadRow } from '$lib/stores/chat-queue';
+  import type { ResumeWanted } from '$lib/utils/claude-command';
   import ClaudeResumeList from '$lib/components/ai/ClaudeResumeList.svelte';
   import { flagsToPassOn, parseResumeCommand, type AskingChat, type ConversationState } from '$lib/stores/claude-conversations';
   import ClaudeSettingControls from './ClaudeSettingControls.svelte';
@@ -203,11 +204,11 @@
     });
   });
 
-  // --- /resume: another conversation of this project, in a chat of its own. This one stays as it is. ---
+  // --- /resume: another conversation of this project, in a chat of its own. This one stays as it is, unless nothing was ever said in it. ---
   /** The open resume list: from whom it asks, and what the command named. */
-  let resuming = $state.raw<{ from: AskingChat; query?: string; pick?: string } | null>(null);
+  let resuming = $state.raw<({ from: AskingChat } & ResumeWanted) | null>(null);
 
-  function openResumeList(what: { query?: string; pick?: string } = {}): void {
+  function openResumeList(what: ResumeWanted = {}): void {
     const here = recovery.claudeCwd ?? folder ?? cwd;
     if (!sessionManagerId) return;
     if (!here) {
@@ -218,10 +219,25 @@
     resuming = { from: { sessionManagerId, cwd: here, argv }, ...what };
   }
 
+  /**
+   * Started here, and nobody wrote in it: the resumed chat takes its place. One that was attached to is left alone, for its
+   * messages may only not have been read.
+   */
+  function unused(): boolean {
+    return !attachProcessId && !resumeArgv && !initialPrompt && !recovery.ended && !session.isProcessing
+      && !session.inputValue.trim() && !session.messages.some((m) => m.role !== 'system') 
+      && session.attachments.items.length === 0 && queueState.queue.items.length === 0;
+  }
+
+  function opened(chat: { chatProcessId: string; sessionManagerId?: string; cwd?: string }): void {
+    onResumed?.(chat);
+    if (unused()) onEnd?.();
+  }
+
   function handleLocalCommand(content: string): boolean {
     const asked = canResume ? parseResumeCommand(content) : null;
     if (!asked) return false;
-    openResumeList('id' in asked ? { pick: asked.id } : { query: asked.query });
+    openResumeList(asked);
     return true;
   }
 
@@ -338,7 +354,7 @@
 
   {#snippet overlays()}
     {#if resuming && onResumed && onShowConversation}
-      <ClaudeResumeList {...resuming} onClose={() => { resuming = null; }} {onResumed} onShow={onShowConversation} />
+      <ClaudeResumeList {...resuming} onClose={() => { resuming = null; }} onResumed={opened} onShow={onShowConversation} />
     {/if}
     {#if reviewing && queueTarget()}
       <ChatThreadDiff target={queueTarget()!} thread={reviewing} onClose={() => { reviewing = null; }} />
