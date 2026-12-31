@@ -1,3 +1,5 @@
+using BeagleTerm.Utilities;
+
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
@@ -109,7 +111,7 @@ internal sealed partial class ChatQueueService
     {
         if (st.Refused is not { Until: { } until } || st.LimitTimer is not null || Volatile.Read(ref _disposed) == 1) return;
         var left = until + LimitMargin - _time.GetUtcNow();
-        st.LimitTimer = _time.CreateTimer(_ => Fire(() => LookAtLimitAsync(st)), null,
+        st.LimitTimer = _time.CreateTimer(CallbackGuard.ForTimer("the end of a limit", m => _log?.Invoke(m), () => Fire(() => LookAtLimitAsync(st))), null,
             left > LimitLook ? LimitLook : left > TimeSpan.Zero ? left : TimeSpan.Zero, Timeout.InfiniteTimeSpan);
     }
 
