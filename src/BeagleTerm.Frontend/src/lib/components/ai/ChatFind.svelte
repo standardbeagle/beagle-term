@@ -128,7 +128,7 @@
     title="Messages, thoughts and tool calls that hold it">{query.trim() ? (found.length ? `${at + 1} of ${found.length}` : 'Not found') : ''}</span>
   <button type="button" onclick={() => step(true)} disabled={!found.length} aria-label="Previous" title="Previous (Shift+Enter)">↑</button>
   <button type="button" onclick={() => step(false)} disabled={!found.length} aria-label="Next" title="Next (Enter)">↓</button>
-  <button type="button" onclick={onClose} aria-label="Close find" title="Close (Escape)">✕</button>
+  <button type="button" data-panel-close onclick={onClose} aria-label="Close find" title="Close (Escape)">✕</button>
 </div>
 
 <style>
