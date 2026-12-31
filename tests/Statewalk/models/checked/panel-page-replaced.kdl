@@ -4,7 +4,7 @@
 //
 // Each page says which commands it has. When a new page starts, the window sends it `hello`. Messages arrive in order,
 // so once the page has `hello` a command it does not have will not come: that call fails (browser-bridge-client.ts). It
-// is not sent again, for the old page may have done it. A page without the panel's script (a PDF, the proxy's own error
+// is not sent again, for the old page may have done it. A wait only looks, so the window asks the new page for it. A page without the panel's script (a PDF, the proxy's own error
 // page) never starts in this sense; there the command still waits its time. That is not in this model.
 //
 // Check and TLC only: this is the window's own state, which the daemon's driver does not host. The cases, several quick
@@ -89,6 +89,11 @@ machine "Command" {
         roles "user"
         requires "p is Judging" bound=#true
     }
+    action "askedAgain" environment=#true description="the lost command is a wait, which only looks: the window asks the new page" {
+        move from="Lost" to="Travelling"
+        roles "user"
+        requires "p is Judging" bound=#true
+    }
 }
 
 invariant "a-lost-command-is-told" "not (p is Settled and c is Lost)"
@@ -96,4 +101,5 @@ invariant "a-lost-command-is-told" "not (p is Settled and c is Lost)"
 variant "unprotected" expect="deadlock a-lost-command-is-told" description="nobody asks what the new page has" {
     remove "Page.judged" "requires" from="not (c is Lost)"
     remove "Command.fails"
+    remove "Command.askedAgain"
 }
