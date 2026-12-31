@@ -1966,7 +1966,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             throw;
         }
 
-        if (!recorded && ClaudeTerminalToChat.PromptIn(bytes) is { } prompt) RecordPrompt(prompt);
+        if (!recorded)
+        {
+            PromptTaken?.Invoke(bytes, overlapped);
+            if (ClaudeTerminalToChat.PromptIn(bytes) is { } prompt) RecordPrompt(prompt);
+        }
         var said = ReportedNow();
         try
         {
@@ -2062,6 +2066,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// whether or not a client holds it (<see cref="ClaudeChatQueueAgent"/>). Must not block.
     /// </summary>
     internal Action<ManagedProcess, AgentTurnAnnouncement>? TurnObserved { get; set; }
+    /// <summary>A client's prompt that every guard let through, just before its bytes go in, and whether a turn was running then.</summary>
+    internal Action<byte[], bool>? PromptTaken { get; set; }
 
     /// <summary>
     /// Fed every chunk a pipes process writes, from the read loop, outside the ring's lock (a /claude chat's stream

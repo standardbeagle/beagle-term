@@ -176,7 +176,10 @@ export async function signInToClaude(state: ChatQueueHolder, target: ChatQueueTa
 
 export async function cancelSignIn(state: ChatQueueHolder, target: ChatQueueTarget): Promise<void> {
   const outcome = await cancelSignInForChat(target);
-  if (!outcome.ok && state.signIn.waiting) state.signIn = { waiting: true, problem: outcome.error.message };
+  if (!state.signIn.waiting) return;
+  if (!outcome.ok) state.signIn = { waiting: true, problem: outcome.error.message };
+  // The app knows of none (it was restarted meanwhile): there is nothing left to wait for.
+  else if (outcome.value?.cancelled === false) state.signIn = { waiting: false, problem: null };
 }
 
 /**

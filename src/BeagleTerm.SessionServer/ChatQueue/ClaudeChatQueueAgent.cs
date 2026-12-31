@@ -164,6 +164,7 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
         ClearPending(chatId);
         _lastMessages.TryRemove(chatId, out var message);
         var turn = _turnSoFar.TryRemove(chatId, out var sofar) ? sofar : null;
+        if (turn?.Next is { } next) _turnSoFar.TryAdd(chatId, next);
         var refusal = outcome is AgentTurnOutcomes.Cancelled or AgentTurnOutcomes.Exited ? null
             : turn?.Refusal(_limitUntil.TryGetValue(chatId, out var until) ? until : null, _time.GetUtcNow());
         if (refusal is not null) Queue.Post(q => q.OnRefusedAsync(chatId, state.CompletedOrdinal, refusal));
@@ -200,7 +201,7 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
                 Settle(chatId, fact.Id!);
                 break;
             case ClaudeFactKind.Acted:
-                TurnOf(chatId).Worked = true;
+                TurnOf(chatId).Works();
                 break;
             case ClaudeFactKind.Refused:
                 TurnOf(chatId).Refused = (fact.Detail!, fact.Id!);
@@ -210,7 +211,7 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
                 else if (fact.Id != "rejected") _limitUntil.TryRemove(chatId, out _);
                 break;
             case ClaudeFactKind.Said:
-                if (fact.Detail != ClaudeStreamFacts.FromTheCli) TurnOf(chatId).Worked = true;
+                if (fact.Detail != ClaudeStreamFacts.FromTheCli) TurnOf(chatId).Works();
                 _recent.AddOrUpdate(chatId, _ => ChatRecent.None.WithAnswer(fact.Id!), (_, r) => r.WithAnswer(fact.Id!));
                 break;
             case ClaudeFactKind.Result:
@@ -247,10 +248,6 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
                     if (_processes.TurnsOf(chatId) is { Running: true } turns) _interrupted[chatId] = turns.TurnOrdinal;
                     Queue.Post(q => q.OnUserStopAsync(chatId));
                     break;
-                case ClaudeFactKind.Prompt:
-                    _turnSoFar[chatId] = new ClaudeTurnSoFar { Message = fact.Detail is null ? fact.Id : null };
-                    if (fact.Id is { Length: > 0 }) Said(chatId, fact.Id);
-                    break;
                 case ClaudeFactKind.SettingAsked:
                     SettingsOf(chatId)?.Asked(fact.Id!, fact.Detail!);
                     break;
@@ -258,6 +255,22 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
                     Settle(chatId, fact.Id!);
                     break;
             }
+        }
+    }
+
+    /// <summary>
+    /// A client's prompt goes to the CLI: called once the write is let through, so one that is refused leaves no trace here.
+    /// </summary>
+    /// <param name="duringTurn">A turn runs: this one is the next turn's, and what is known of the running one stays.</param>
+    public void OnClientPrompt(string chatId, ReadOnlySpan<byte> bytes, bool duringTurn)
+    {
+        foreach (var fact in ClaudeStreamFacts.ReadInput(bytes))
+        {
+            if (fact.Kind != ClaudeFactKind.Prompt) continue;
+            var turn = new ClaudeTurnSoFar { Message = fact.Detail is null ? fact.Id : null };
+            if (duringTurn) TurnOf(chatId).Then(turn);
+            else _turnSoFar[chatId] = turn;
+            if (fact.Id is { Length: > 0 }) Said(chatId, fact.Id);
         }
     }
 

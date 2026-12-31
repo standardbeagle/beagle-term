@@ -180,6 +180,59 @@ public sealed class ChatRefusalTests : IAsyncLifetime
         Assert.Equal(stopped, queue.Snapshot(Chat).Paused);
     }
 
+    /// <summary>What the user stopped stays stopped; what was refused still goes, all of it, when the chat can take it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AQueueTheUserHadStopped_SendsAllThatWasRefused_AlsoAfterAnUpgradeHeldIt(bool upgrade)
+    {
+        using var queue = New();
+        _agent.Running = true;
+        await queue.ApplyAsync(Chat, "add", "held", null);
+        await queue.OnUserStopAsync(Chat);
+        await Refuse(queue, "first", ChatQueuePauses.SignedOut);
+        await Refuse(queue, "second", ChatQueuePauses.SignedOut);
+        var held = upgrade;
+        queue.UpgradeHolds = () => held;
+        await queue.OnSignedInAsync(_ => true);
+        if (upgrade)
+        {
+            Assert.Empty(_agent.Sent);
+            held = false;
+            _time.Advance(queue.UpgradeRecheck);
+            await Until(() => _agent.Sent.Count > 0);
+        }
+        _agent.Running = false;
+        await queue.OnTurnEndedAsync(Chat, ++_turn, AgentTurnOutcomes.Done);
+        _agent.Running = false;
+        await queue.OnTurnEndedAsync(Chat, ++_turn, AgentTurnOutcomes.Done);
+        Assert.Equal(["first", "second"], _agent.Sent);
+        Assert.Equal(["held"], Texts(queue));
+    }
+
+    [Fact]
+    public async Task TheOrderOfWhatWasRefused_SurvivesTheDaemon()
+    {
+        using (var before = New())
+        {
+            _agent.Running = true;
+            await before.ApplyAsync(Chat, "add", "typed later", null);
+            await Refuse(before, "first", ChatQueuePauses.SignedOut);
+        }
+        using var after = New();
+        after.LoadRecovered();
+        await Refuse(after, "second", ChatQueuePauses.SignedOut);
+        Assert.Equal(["first", "second", "typed later"], Texts(after));
+    }
+
+    [Fact]
+    public void AnErrorClaudeGotOver_IsNoRefusal()
+    {
+        var turn = new ClaudeTurnSoFar { Message = "hello", Refused = ("authentication_failed", "") };
+        turn.Works();
+        Assert.Null(turn.Refusal(null, _time.GetUtcNow()));
+    }
+
     // ---- what the stream says ---------------------------------------------------------------------------------------------------
 
     private static ClaudeFact? Read(string line, bool input = false) => ClaudeStreamFacts.Read(Encoding.UTF8.GetBytes(line), input);
@@ -212,8 +265,13 @@ public sealed class ChatRefusalTests : IAsyncLifetime
     [Fact]
     public void ATurnThatHadWorked_IsGoneOnWith_NotStartedAgain()
     {
-        ChatRefusal? Of(string? message, bool worked) => new ClaudeTurnSoFar { Message = message, Worked = worked, Refused = ("authentication_failed", "") }
-            .Refusal(null, _time.GetUtcNow());
+        ChatRefusal? Of(string? message, bool worked)
+        {
+            var turn = new ClaudeTurnSoFar { Message = message };
+            if (worked) turn.Works();
+            turn.Refused = ("authentication_failed", "");
+            return turn.Refusal(null, _time.GetUtcNow());
+        }
         Assert.Equal("hello", Of("hello", false)!.Text);
         Assert.Equal(ClaudeTurnSoFar.GoOn, Of("hello", true)!.Text);
         Assert.Equal(ClaudeTurnSoFar.GoOn, Of(null, false)!.Text); // it had a picture

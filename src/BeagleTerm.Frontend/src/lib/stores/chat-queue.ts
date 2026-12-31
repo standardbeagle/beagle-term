@@ -292,7 +292,7 @@ export function signInForChat(target: ChatQueueTarget): Promise<RpcOutcome<{ out
   return tryRequest('claude-accounts:signIn', { processId: target.processId, ...(target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {}) });
 }
 
-export function cancelSignInForChat(target: ChatQueueTarget): Promise<RpcOutcome<unknown>> {
+export function cancelSignInForChat(target: ChatQueueTarget): Promise<RpcOutcome<{ cancelled?: boolean }>> {
   if (target.kind !== 'process') throw new Error('Only a /claude chat signs in here.');
   return tryRequest('claude-accounts:signInCancel', { processId: target.processId });
 }

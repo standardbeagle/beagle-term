@@ -6,7 +6,7 @@ namespace BeagleTerm.SessionServer;
 /// A message Claude refused because it is signed out or its limit is reached (<see cref="ChatRefusal"/>; models:
 /// tests/Statewalk/models/chat-signed-out.kdl and chat-limit-wait.kdl). The message is at the front of the queue again, and the queue waits:
 /// for a sign-in on the chat's host, which sends it, or for the end of the limit. At that end it is sent only when the user chose that; else
-/// the queue says that the limit is over and waits for Continue. A queue the user had stopped before sends that one message and stays stopped.
+/// the queue says that the limit is over and waits for Continue. A queue the user had stopped before sends what was refused and stays stopped.
 /// </summary>
 internal sealed partial class ChatQueueService
 {
@@ -34,6 +34,7 @@ internal sealed partial class ChatQueueService
                     Id = Guid.NewGuid().ToString("N"), Text = refusal.Text, CreatedAt = _time.GetUtcNow(), Judged = true, Refused = true,
                 });
             }
+            st.RefusedGoes = false;
             st.Paused = null;
             PauseIfAny(st, refusal.Reason);
             if (st.Stopped == refusal.Reason) st.Refused = new(refusal.Until, Before: before);
@@ -89,9 +90,8 @@ internal sealed partial class ChatQueueService
         var shown = st.Paused == st.Stopped;
         st.Stopped = before;
         if (shown) st.Paused = before ?? (_agent.IsReady(st.ChatId) ? null : ChatQueuePauses.Restored);
-        if (before is null) await TryDrainAsync(st);
-        else if (_agent.IsReady(st.ChatId) && !_agent.IsTurnRunning(st.ChatId) && FirstRefused(st) is { } item)
-            await TryDispatchAsync(st, item, explicitByUser: true);
+        st.RefusedGoes = before is not null;
+        await TryDrainAsync(st);
     }
 
     private static ChatQueueItem? FirstRefused(ChatState st)

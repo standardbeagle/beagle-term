@@ -25,8 +25,9 @@ internal static partial class ClaudeAccountRules
     /// <param name="asked">Null: whoever the user signs in as. The folder may have named an account before, whose sign-in had expired.</param>
     internal static ClaudeLoginResult Decide(string? asked, ClaudeWho before, ClaudeWho after, bool finished, bool cancelled, bool timedOut)
     {
-        if (SameAccount(after.Email, asked)) return new(ClaudeLoginOutcomes.Verified, after.Email);
         var changed = before.Read && after.Email is not null && !SameAccount(after.Email, before.Email);
+        // Named by the folder all along, it proves nothing by itself: its sign-in may have expired.
+        if (SameAccount(after.Email, asked) && (finished || changed || !before.Read)) return new(ClaudeLoginOutcomes.Verified, after.Email);
         if (after.Email is not null && (finished || changed)) return new(asked is null ? ClaudeLoginOutcomes.Verified : ClaudeLoginOutcomes.WrongAccount, after.Email);
         return new(cancelled ? ClaudeLoginOutcomes.Abandoned : timedOut ? ClaudeLoginOutcomes.TimedOut : ClaudeLoginOutcomes.Failed, after.Email);
     }

@@ -43,7 +43,15 @@ public sealed class ClaudeAccountSwitcherTests : IDisposable
             Logins[dir] = new(TaskCreationOptions.RunContinuationsAsynchronously);
             return Task.FromResult(new ClaudeLoginResponse(dir, Link ?? ClaudeAccountRulesTests.Link(back: "http%3A%2F%2Flocalhost%3A4000%2Fcallback", more: "&for=" + Uri.EscapeDataString(key + dir)), 4000, Joined));
         }
-        public async Task<ClaudeLoginResponse> ChatLoginAsync(string processId, CancellationToken ct) => await LoginAsync(processId, "", ct) with { Email = ChatEmail };
+        public async Task<ClaudeLoginResponse> ChatLoginAsync(string processId, CancellationToken ct)
+        {
+            LinkAsked.TrySetResult();
+            await LinkReady.WaitAsync(ct);
+            return await LoginAsync(processId, "", ct) with { Email = ChatEmail };
+        }
+        /// <summary>The CLI takes a while to say its page.</summary>
+        public Task LinkReady { get; set; } = Task.CompletedTask;
+        public TaskCompletionSource LinkAsked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         /// <summary>Who the chat's folder still names, though its sign-in no longer holds.</summary>
         public string? ChatEmail { get; set; }
         public Task<ClaudeLoginResult> LoginWaitAsync(string id, CancellationToken ct) => Logins[id].Task.WaitAsync(ct);
@@ -208,6 +216,34 @@ public sealed class ClaudeAccountSwitcherTests : IDisposable
         await Until(() => !_browser.Opened.IsEmpty);
         await _on["claude-accounts:signInCancel"](JsonSerializer.SerializeToElement(new { processId = "chat" })).WaitAsync(Bound);
         Assert.Equal(ClaudeLoginOutcomes.Abandoned, Outcome(await asked));
+        Assert.Equal(0, _box.Held);
+    }
+
+    [Fact]
+    public async Task GivenUpBeforeItsPageIsThere_NothingOpens_AndTheHostsLoginEnds()
+    {
+        var link = new TaskCompletionSource();
+        _box.LinkReady = link.Task;
+        var asked = SignIn();
+        await _box.LinkAsked.Task.WaitAsync(Bound);
+        Assert.True((await Ask("signInCancel", new { processId = "chat" })).GetProperty("payload").GetProperty("cancelled").GetBoolean());
+        Assert.Equal(ClaudeLoginOutcomes.Abandoned, Outcome(await asked));
+        link.SetResult();
+        await Until(() => _box.Logins.ContainsKey("chat"));
+        Assert.Equal(ClaudeLoginOutcomes.Abandoned, (await _box.LoginWaitAsync("chat", CancellationToken.None).WaitAsync(Bound)).Outcome);
+        Assert.Empty(_browser.Opened);
+        Assert.Equal(0, _box.Held);
+    }
+
+    [Fact]
+    public async Task ASignInAnotherWindowStarted_GoesOnThere_WhenThisOneGivesUp()
+    {
+        _box.Joined = true;
+        var asked = SignIn();
+        await Until(() => !_browser.Opened.IsEmpty);
+        await Ask("signInCancel", new { processId = "chat" });
+        Assert.Equal(ClaudeLoginOutcomes.Abandoned, Outcome(await asked));
+        Assert.False(_box.Logins["chat"].Task.IsCompleted);
         Assert.Equal(0, _box.Held);
     }
 

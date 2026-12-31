@@ -25,6 +25,9 @@ public sealed class ClaudeAccountRulesTests
     [InlineData(A, A, false, false, true, ClaudeLoginOutcomes.TimedOut)]
     [InlineData(A, A, false, false, false, ClaudeLoginOutcomes.Failed)]
     [InlineData(null, null, false, true, false, ClaudeLoginOutcomes.Abandoned)]
+    // The folder named B all along, whose sign-in had expired: that alone is no sign-in.
+    [InlineData(B, B, false, true, false, ClaudeLoginOutcomes.Abandoned)]
+    [InlineData(B, B, true, false, false, ClaudeLoginOutcomes.Verified)]
     public void AskedForB_IsDecidedByWhatTheFolderSays(string? before, string? after, bool finished, bool cancelled, bool late, string outcome)
     {
         var result = ClaudeAccountRules.Decide(B, Who(before), Who(after), finished, cancelled, late);

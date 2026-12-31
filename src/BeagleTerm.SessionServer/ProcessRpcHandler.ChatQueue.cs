@@ -150,6 +150,7 @@ internal sealed partial class ProcessRpcHandler
             ForgetThreadRest(id); // of an earlier CLI under this id, whose end nobody saw
         }
         managed.TurnObserved = (_, announcement) => _claudeQueue.OnTurnAnnounced(id, announcement);
+        managed.PromptTaken = (bytes, duringTurn) => _claudeQueue.OnClientPrompt(id, bytes, duringTurn);
         managed.StreamWatcher = new ClaudeStreamWatcher(fact =>
         {
             _claudeQueue.OnOutputFact(id, fact);

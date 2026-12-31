@@ -2166,6 +2166,16 @@ describe('ClaudeChat whose message was refused', () => {
     expect(at('chat-sign-in-problem')!.textContent).toContain('in time');
     expect(at('chat-sign-in')).not.toBeNull();
 
+    // An app that was restarted meanwhile knows of no sign-in: nothing is waited for.
+    at('chat-sign-in')!.click();
+    await settle();
+    at('chat-sign-in-cancel')!.click();
+    await settle();
+    const cancel = sent('claude-accounts:signInCancel')[1];
+    deliver('claude-accounts:signInCancel:result', { correlationId: cancel.correlationId, cancelled: false });
+    await settle();
+    expect(at('chat-sign-in')).not.toBeNull();
+
     await tell(null, []);
     expect(at('chat-refusal')).toBeNull();
     expect(session.status).toBe('Ready');

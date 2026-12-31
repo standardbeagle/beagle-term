@@ -64,7 +64,7 @@ internal sealed class ChatQueueItem
     /// <summary>Added by Interrupt &amp; send (or Send now while a turn ran): it goes before the rest.</summary>
     public bool Interrupt { get; set; }
 
-    /// <summary>Claude did not take it (<see cref="ChatRefusal"/>): it goes before the rest. Not kept on disk, where its place says it.</summary>
+    /// <summary>Claude did not take it (<see cref="ChatRefusal"/>): it goes before the rest, behind those refused earlier.</summary>
     public bool Refused { get; init; }
 
     /// <summary>Which request for a thread this is: a folder made for one the user undid is not the next one's.</summary>
@@ -115,10 +115,11 @@ internal sealed class ChatQueueItem
         [property: JsonPropertyName("text")] string Text,
         [property: JsonPropertyName("state")] string State,
         [property: JsonPropertyName("createdAt")] long CreatedAt,
-        [property: JsonPropertyName("interrupt")] bool Interrupt);
+        [property: JsonPropertyName("interrupt")] bool Interrupt,
+        [property: JsonPropertyName("refused"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Refused = false);
 
     /// <summary>The item as one line of its queue file.</summary>
-    public string ToLine() => JsonSerializer.Serialize(new Line(Id, Text, State, CreatedAt.ToUnixTimeMilliseconds(), Interrupt));
+    public string ToLine() => JsonSerializer.Serialize(new Line(Id, Text, State, CreatedAt.ToUnixTimeMilliseconds(), Interrupt, Refused));
 
     /// <summary>An item read back from its queue file, or null for a line that is not one.</summary>
     public static ChatQueueItem? FromLine(string line)
@@ -135,6 +136,7 @@ internal sealed class ChatQueueItem
                     ? l.State : ChatQueueStates.Queued,
                 CreatedAt = DateTimeOffset.FromUnixTimeMilliseconds(l.CreatedAt),
                 Interrupt = l.Interrupt,
+                Refused = l.Refused,
             };
         }
         catch (JsonException) { return null; }

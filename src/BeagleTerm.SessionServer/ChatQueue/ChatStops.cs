@@ -29,9 +29,21 @@ internal sealed class ClaudeTurnSoFar
     /// <summary>The user's message, word for word; null when it cannot be given again as text.</summary>
     public string? Message { get; init; }
     /// <summary>Claude answered or used a tool.</summary>
-    public bool Worked { get; set; }
+    public bool Worked { get; private set; }
     /// <summary>The error and the words of the CLI's own message in place of an answer.</summary>
     public (string Error, string Words)? Refused { get; set; }
+    /// <summary>The turn of a message that went in while this one ran.</summary>
+    public ClaudeTurnSoFar? Next { get; private set; }
+
+    /// <summary>Claude answers or uses a tool. An error before it was one the CLI got over by itself.</summary>
+    public void Works() => (Worked, Refused) = (true, null);
+
+    public void Then(ClaudeTurnSoFar turn)
+    {
+        var last = this;
+        while (last.Next is { } next) last = next;
+        last.Next = turn;
+    }
 
     /// <summary>
     /// Why this turn was refused, or null for any other end. <paramref name="limitUntil"/>: the end of a used-up limit as the stream reported it.

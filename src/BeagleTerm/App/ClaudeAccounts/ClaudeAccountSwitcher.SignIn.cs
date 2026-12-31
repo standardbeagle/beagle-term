@@ -17,7 +17,16 @@ internal sealed partial class ClaudeAccountSwitcher
     /// <summary>The host a session manager is on, when it is connected.</summary>
     public Func<string, IClaudeAccountHost?> HostOf { get; init; } = _ => null;
 
-    private readonly ConcurrentDictionary<string, (IClaudeAccountHost Host, string LoginId)> _chatLogins = new(StringComparer.Ordinal);
+    /// <summary>One press of the button, from before the host is asked: it can be given up at any moment.</summary>
+    private sealed class ChatSignIn(string processId)
+    {
+        public string ProcessId { get; } = processId;
+        public TaskCompletionSource GivenUp { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        /// <summary>The login on the host this press started; null before that, and for one it joined, which is not its to end.</summary>
+        public volatile Func<Task>? EndLogin;
+    }
+
+    private readonly ConcurrentDictionary<ChatSignIn, byte> _chatSignIns = new();
 
     private void RegisterSignIn(Action<string, Func<JsonElement, Task>> register)
     {
@@ -28,9 +37,12 @@ internal sealed partial class ClaudeAccountSwitcher
         });
         On("claude-accounts:signInCancel", async p =>
         {
-            var known = _chatLogins.TryGetValue(Needed(p, "processId"), out var login);
-            if (known) await login.Host.LoginCancelAsync(login.LoginId, _stop.Token).ConfigureAwait(false);
-            return new() { ["cancelled"] = known };
+            var processId = Needed(p, "processId");
+            var mine = _chatSignIns.Keys.Where(s => s.ProcessId == processId).ToList();
+            foreach (var signIn in mine) signIn.GivenUp.TrySetResult();
+            foreach (var signIn in mine)
+                if (signIn.EndLogin is { } end) await end().ConfigureAwait(false);
+            return new() { ["cancelled"] = mine.Count > 0 };
         });
 
         static string Needed(JsonElement p, string name) => Text(p, name) is { Length: > 0 } s ? s : throw new ClaudeAccountsException("The request is not valid");
@@ -51,7 +63,25 @@ internal sealed partial class ClaudeAccountSwitcher
     private async Task<ClaudeLoginResult> SignInAsync(string sessionManagerId, string processId)
     {
         var host = HostOf(sessionManagerId) ?? throw new ClaudeAccountsException("The chat's host is not connected");
-        var login = await host.ChatLoginAsync(processId, _stop.Token).ConfigureAwait(false);
+        var signIn = new ChatSignIn(processId);
+        _chatSignIns[signIn] = 0;
+        try { return await SignInAsync(signIn, host, sessionManagerId).ConfigureAwait(false); }
+        finally { _chatSignIns.TryRemove(signIn, out _); }
+    }
+
+    private static readonly ClaudeLoginResult GivenUp = new(ClaudeLoginOutcomes.Abandoned, null);
+
+    private async Task<ClaudeLoginResult> SignInAsync(ChatSignIn signIn, IClaudeAccountHost host, string sessionManagerId)
+    {
+        var asking = host.ChatLoginAsync(signIn.ProcessId, _stop.Token);
+        if (await Task.WhenAny(asking, signIn.GivenUp.Task).ConfigureAwait(false) != asking)
+        {
+            // Its page is on the way still: the login ends as soon as it has a name, and nothing is opened.
+            _ = Quietly(async () => await LeaveAsync(await asking.ConfigureAwait(false)).ConfigureAwait(false));
+            return GivenUp;
+        }
+        var login = await asking.ConfigureAwait(false);
+        Task LeaveAsync(ClaudeLoginResponse l) => l.Joined ? Task.CompletedTask : host.LoginCancelAsync(l.LoginId, _stop.Token);
         var holder = new object();
         var held = false;
         try
@@ -63,20 +93,26 @@ internal sealed partial class ClaudeAccountSwitcher
             held = why is null;
             // One that another window started has its port there, on this computer or that window's.
             if (!held && !login.Joined) throw new ClaudeAccountsException(why + ". Try again: it will be another port.");
-            _chatLogins[processId] = (host, login.LoginId);
+            if (!login.Joined) signIn.EndLogin = () => LeaveAsync(login);
+            if (signIn.GivenUp.Task.IsCompleted) throw new OperationCanceledException();
             OpenSignIn(login);
         }
-        catch
+        catch (Exception ex)
         {
             if (held) host.ReleasePort(login.Port, holder);
-            _chatLogins.TryRemove(processId, out _);
-            if (!login.Joined) await Quietly(() => host.LoginCancelAsync(login.LoginId, _stop.Token)).ConfigureAwait(false);
+            await Quietly(() => LeaveAsync(login)).ConfigureAwait(false);
+            if (ex is OperationCanceledException && signIn.GivenUp.Task.IsCompleted) return GivenUp;
             throw;
         }
-        try { return await ChatLoginEndAsync(host, sessionManagerId, login.LoginId).ConfigureAwait(false); }
+        try
+        {
+            var ending = ChatLoginEndAsync(host, sessionManagerId, login.LoginId);
+            // One it joined goes on for the window that started it.
+            if (login.Joined && await Task.WhenAny(ending, signIn.GivenUp.Task).ConfigureAwait(false) != ending) return GivenUp;
+            return await ending.ConfigureAwait(false);
+        }
         finally
         {
-            _chatLogins.TryRemove(processId, out _);
             if (held) host.ReleasePort(login.Port, holder);
         }
     }

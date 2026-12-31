@@ -18,6 +18,7 @@ namespace BeagleTerm.Statewalk;
 ///   stopped-before    a chat of its own: the queue is stopped, and the message refused after that
 ///   restart           the server is left alone, as after a crash; AdoptAsync at the next
 ///   turn-ends         OnTurnEndedAsync(done)
+///   plan, call-off    what ChatQueueService.UpgradeHolds answers; the clock then runs until the queue has looked at it again
 /// </summary>
 sealed class ChatSignedOutDriver : IScenarioDriver
 {
@@ -33,6 +34,8 @@ sealed class ChatSignedOutDriver : IScenarioDriver
     private string _chat = "chat-1", _login = "SignedOut";
     private string? _open;
     private bool _stopped;
+    private volatile bool _upgrade;
+    private bool _calledOff;
 
     public ChatSignedOutDriver(string root)
     {
@@ -75,9 +78,18 @@ sealed class ChatSignedOutDriver : IScenarioDriver
                 await EndAsync(_open!);
                 _login = "SignedOut";
                 return Reply.Done();
-            case "finish":
+            case "finish" or "finish-held":
                 await FinishAsync(_folder, _open!);
                 _login = "SignedIn";
+                return Reply.Done();
+            case "plan":
+                Server.Queue.UpgradeHolds = () => _upgrade;
+                _upgrade = true;
+                return Reply.Done();
+            case "call-off" or "call-off-first":
+                _upgrade = false;
+                _calledOff = true;
+                if (r.Action == "call-off") await Server.LaterAsync(() => Given(Refused) > 0);
                 return Reply.Done();
             case "finish-again":
                 await FinishAsync(_folder, await StartLoginAsync(_folder));
@@ -135,6 +147,7 @@ sealed class ChatSignedOutDriver : IScenarioDriver
     {
         "Login" => Reply.Ok(LoginState()),
         "OtherFolder" => Reply.Ok(_claude.IsSignedIn(_other) ? "SignedIn" : "SignedOut"),
+        "Upgrade" => Reply.Ok(_upgrade ? "Planned" : _calledOff ? "CalledOff" : "None"),
         "Server" => Reply.Ok(_servers.Count == 1 ? "First" : "Next"),
         "Queue" => Reply.Ok(QueueState()),
         "Message" => Reply.Ok(MessageState()),
@@ -148,7 +161,7 @@ sealed class ChatSignedOutDriver : IScenarioDriver
     {
         // While the message waits for it, the chat says so.
         var why = Server.Queue.Snapshot(_chat).Refusal?["why"] as string;
-        if (Given(Refused) == 0 && why != "signed-out") return $"the chat says '{why}'";
+        if (Given(Refused) == 0 && why != (_upgrade && _login == "SignedIn" ? null : "signed-out")) return $"the chat says '{why}'";
         if ((_accounts.Logins.ActiveIn(_folder) is not null) != (_login == "Open")) return "the sign-in is not what was asked for";
         return _claude.IsSignedIn(_folder) == _login is "SignedIn" or "SignedInAgain" or "Elsewhere" ? _login : "the folder is not signed in as it should be";
     }

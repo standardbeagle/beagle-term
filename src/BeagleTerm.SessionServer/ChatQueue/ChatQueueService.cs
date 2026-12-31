@@ -109,6 +109,8 @@ internal sealed partial class ChatQueueService : IDisposable
         /// <summary>What a queue stopped by a refusal waits for (<c>ChatQueueService.Refusals</c>); null for every other one.</summary>
         public ChatRefusalWait? Refused { get; set; }
         public ITimer? LimitTimer { get; set; }
+        /// <summary>A queue the user stopped sends what was refused all the same, as soon as the chat can take it, and nothing else.</summary>
+        public bool RefusedGoes { get; set; }
         /// <summary><see cref="Lasting"/> as it is on disk.</summary>
         public string? StoppedOnDisk { get; set; }
         /// <summary>A prompt that is only waiting for its save goes by itself; one that failed to be saved for another reason does not.</summary>
@@ -271,6 +273,7 @@ internal sealed partial class ChatQueueService : IDisposable
         => WithChat(chatId, create: false, st =>
         {
             var changed = ClearInterrupt(st);
+            st.RefusedGoes = false;
             changed |= PauseIfAny(st, ChatQueuePauses.Stopped);
             if (changed) Publish(st);
             return Task.CompletedTask;
@@ -626,9 +629,12 @@ internal sealed partial class ChatQueueService : IDisposable
     /// <summary>Sends the first queued item when nothing stands in the way.</summary>
     private async Task TryDrainAsync(ChatState st)
     {
-        if (st.Paused is not null || st.InterruptItemId is not null) return;
-        ChatQueueItem? next;
-        lock (st.Items) next = st.Items.FirstOrDefault(i => i.State == ChatQueueStates.Queued);
+        if (st.InterruptItemId is not null) return;
+        var refused = st.RefusedGoes ? FirstRefused(st) : null;
+        st.RefusedGoes = refused is not null;
+        if (refused is not null ? !_agent.IsReady(st.ChatId) : st.Paused is not null) return;
+        var next = refused;
+        if (next is null) lock (st.Items) next = st.Items.FirstOrDefault(i => i.State == ChatQueueStates.Queued);
         if (next is null) return;
         if (_agent.IsTurnRunning(st.ChatId)) return;
         if (_agent.HasPendingQuestion(st.ChatId))
@@ -636,7 +642,7 @@ internal sealed partial class ChatQueueService : IDisposable
             PauseIfAny(st, ChatQueuePauses.Permission);
             return;
         }
-        await TryDispatchAsync(st, next, explicitByUser: false);
+        await TryDispatchAsync(st, next, explicitByUser: refused is not null);
     }
 
     /// <summary>
