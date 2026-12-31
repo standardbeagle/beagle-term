@@ -2033,7 +2033,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
             // entries the non-interactive daemon never inherited) — see SpawnCommandResolver.
             // `env` carries this session's own PATH (SessionEnvironment overlay), which is
             // searched first, so a directory the user added with $env:PATH is honoured.
-            var executable = SpawnCommandResolver.Resolve(resolvedCommand, env, Log);
+            var executable = SpawnCommandResolver.Resolve(resolvedCommand, env, Log, cwd);
             // The person's own PowerShell prompt gets the tbl command (PromptTable); an operation and a Windows shell started
             // from WSL do not. The recorded command and args stay as asked, so a restart decides again.
             if (usePty && jobControl && windows is null) resolvedArgs = PromptTable.Apply(executable, resolvedArgs);
