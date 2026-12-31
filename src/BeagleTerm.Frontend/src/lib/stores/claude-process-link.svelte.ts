@@ -58,6 +58,9 @@ export interface ClaudeChatParts {
 
 const REPLAY_QUIET_MS = 1_500;
 
+/** How long a prompt sent from the queue waits for the end of the turn before it. That end is normally milliseconds behind. */
+const SENT_HOLD_MS = 2_000;
+
 /** Silence budget for a reattach — see the same constant in AcpChat. */
 const ATTACH_SILENCE_MS = 20_000;
 
@@ -478,6 +481,34 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     spawn(chat.resumeArgv);
   }
 
+  /**
+   * A prompt of the queue whose turn follows one that is still open here. The daemon sends it only after that turn ended, so
+   * the end is on its way: the output and the queue's news travel apart. Shown before it, the late end was
+   * taken for the new turn's, and the chat read as ready while Claude worked.
+   */
+  let heldSent: { text: string; timer: ReturnType<typeof setTimeout> } | null = null;
+
+  function holdSent(text: string) {
+    releaseSent();
+    heldSent = { text, timer: setTimeout(() => { releaseSent(); flushSync(); }, SENT_HOLD_MS) };
+  }
+
+  /** The turn before it has ended here, or its end did not come: the held prompt is shown. */
+  function releaseSent() {
+    if (!heldSent) return;
+    const { text, timer } = heldSent;
+    clearTimeout(timer);
+    heldSent = null;
+    showSent(text);
+  }
+
+  function showSent(text: string) {
+    session.beginTurn();
+    session.messages = [...session.messages, { id: crypto.randomUUID(), role: 'user', content: text, timestamp: new Date() }];
+    session.isProcessing = true;
+    session.updateStatus('Thinking...', session.lastResponse);
+  }
+
   // The daemon's prompt queue changed (design §6.1). `sent` is the prompt it just wrote to the CLI from the
   // queue: shown here as the user's message, the moment a typed one would be.
   // It can come before `process:spawned` names the process: what the host's judge does is told as the chat starts, and a
@@ -492,10 +523,8 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     const sent = applyQueueNotification(queueState, payload);
     if (sent) {
       endReplay();
-      session.beginTurn();
-      session.messages = [...session.messages, { id: crypto.randomUUID(), role: 'user', content: sent.text, timestamp: new Date() }];
-      session.isProcessing = true;
-      session.updateStatus('Thinking...', session.lastResponse);
+      if (session.isProcessing || session.turnAbandoned) holdSent(sent.text);
+      else showSent(sent.text);
     }
     // Mutated from a WS handler: paint now (rule flush-sync — mutate first, then an empty flushSync).
     flushSync();
@@ -525,6 +554,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
   function onExit(pid: string, exitCode: number | null) {
     // The exit of a CLI its host stopped is not this chat's end (process:rest says what is).
     if (claudeRests.of(pid)) return;
+    releaseSent(); // before the end is shown: a held prompt must not make an ended chat look busy
     // An exit ends the wait for its init; the exit itself is what gets reported.
     awaitingReady = false;
     settleReady();
@@ -611,6 +641,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
 
   /** The process is gone with nothing to report as its exit: no more output, and no init to wait for. */
   function stopReading() {
+    releaseSent();
     awaitingReady = false;
     settleReady();
     unsubProcessOutput?.();
@@ -871,6 +902,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       // The replay window's timer only; whether the stream is history stays as it was, since a
       // remount re-binds the same stream.
       if (replayQuietTimer !== null) clearTimeout(replayQuietTimer);
+      releaseSent(); // the session outlives this panel, and its next one is not told again
       replayQuietTimer = null;
       unsubAttached();
       unsubQueue();
@@ -922,6 +954,8 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     sendPrompt: input.sendPrompt,
     interruptTurn,
     cliReady,
-    initialized
+    initialized,
+    /** The stream showed the end of a turn. */
+    turnEnded: releaseSent
   };
 }
