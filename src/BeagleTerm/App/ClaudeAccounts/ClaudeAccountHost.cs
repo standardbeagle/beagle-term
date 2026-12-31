@@ -13,6 +13,8 @@ internal interface IClaudeAccountHost
     Task<ClaudeAccountStateResponse> StateAsync(bool fresh, CancellationToken ct);
     Task<ClaudeUsageResponse> UsageAsync(CancellationToken ct);
     Task<ClaudeLoginResponse> LoginAsync(string dir, string email, CancellationToken ct);
+    /// <summary>A sign-in, as whoever the user is, in the folder the <c>/claude</c> chat of <paramref name="processId"/> runs on.</summary>
+    Task<ClaudeLoginResponse> ChatLoginAsync(string processId, CancellationToken ct);
     Task<ClaudeLoginResult> LoginWaitAsync(string loginId, CancellationToken ct);
     Task LoginCancelAsync(string loginId, CancellationToken ct);
     Task ResumeAsync(IReadOnlyList<string> processIds, CancellationToken ct);
@@ -34,6 +36,7 @@ internal sealed class ClaudeAccountHost(string key, string label,
     public Task<ClaudeAccountStateResponse> StateAsync(bool fresh, CancellationToken ct) => AskAsync(p => p.StateAsync(fresh, ct), ct);
     public Task<ClaudeUsageResponse> UsageAsync(CancellationToken ct) => AskAsync(p => p.UsageAsync(ct), ct);
     public Task<ClaudeLoginResponse> LoginAsync(string dir, string email, CancellationToken ct) => AskAsync(p => p.LoginAsync(dir, email, ct), ct);
+    public Task<ClaudeLoginResponse> ChatLoginAsync(string processId, CancellationToken ct) => AskAsync(p => p.ChatLoginAsync(processId, ct), ct);
     public Task<ClaudeLoginResult> LoginWaitAsync(string loginId, CancellationToken ct) => AskAsync(p => p.LoginWaitAsync(loginId, ct), ct);
     public Task LoginCancelAsync(string loginId, CancellationToken ct) => AskAsync(p => p.LoginCancelAsync(loginId, ct), ct);
     public Task ResumeAsync(IReadOnlyList<string> processIds, CancellationToken ct) => AskAsync(p => p.ResumeAsync(processIds, ct), ct);
@@ -60,6 +63,15 @@ internal sealed class ClaudeAccountHost(string key, string label,
         }
         return hosts;
     }
+
+    /// <summary>The one of <paramref name="hosts"/> the session manager <paramref name="id"/> is on.</summary>
+    public static IClaudeAccountHost? Of(IReadOnlyList<IClaudeAccountHost> hosts, SessionManagerBridgeResolver routes, string id)
+    {
+        var route = routes.RouteFor(id);
+        if (!route.IsKnown) return null;
+        var key = route.Config.ServedByLocalDaemon ? TransportConfig.LocalConnectionKey : route.Config.ConnectionKey;
+        return hosts.FirstOrDefault(h => h.Key == key);
+    }
 }
 
 /// <summary>The browsers of this computer; tests fake it.</summary>
@@ -69,6 +81,8 @@ internal interface IProfileBrowsers
     IReadOnlyList<BrowserProfile> Profiles(ProfileBrowser browser);
     string NewProfileDir(ProfileBrowser browser);
     void Open(ProfileBrowser browser, string profileDir, string url);
+    /// <summary>In the browser the user opens links with.</summary>
+    void OpenDefault(string url);
     /// <summary>How long since the user last touched the keyboard or mouse, in any program; null where that cannot be known.</summary>
     TimeSpan? Idle();
 }
@@ -79,6 +93,7 @@ internal sealed class ProfileBrowsers : IProfileBrowsers
     public IReadOnlyList<BrowserProfile> Profiles(ProfileBrowser browser) => ChromiumProfiles.Profiles(browser);
     public string NewProfileDir(ProfileBrowser browser) => ChromiumProfiles.NewProfileDir(browser);
     public void Open(ProfileBrowser browser, string profileDir, string url) => ChromiumProfiles.Open(browser, profileDir, url);
+    public void OpenDefault(string url) => ChromiumProfiles.OpenDefault(url);
 
     public TimeSpan? Idle()
     {

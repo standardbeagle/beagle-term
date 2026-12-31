@@ -1,7 +1,9 @@
 /**
  * What a `/claude` chat's header says: the phase the chat is in, and the one place that puts it in words.
  */
-import type { AiChatSession } from './ai-chat.svelte';
+import { SIGNED_OUT, type AiChatSession } from './ai-chat.svelte';
+import type { ChatRefusal } from './chat-queue';
+import { dayTime } from '$lib/utils/formats.svelte';
 
 export type ClaudePhase =
   /** Not usable yet, and something is on its way. `doing`: what, when it is not a new CLI. */
@@ -11,6 +13,8 @@ export type ClaudePhase =
   | { phase: 'ready'; after: 'rest'; error?: string | null }
   /** A turn runs. `doing`: the tool it uses, or that it answers. */
   | { phase: 'working'; doing?: 'answer' | { tool: string } }
+  /** It would refuse a prompt: signed out, or its usage limit is reached. */
+  | { phase: 'refuses'; refusal: ChatRefusal }
   /** Takes no prompt, though its CLI may run or be started again. */
   | { phase: 'not-ready'; why: 'silent' | 'start-failed' | 'attach-silent' | 'attach-failed' | 'held-elsewhere' | 'disconnected' }
   /** Nothing runs behind it here. */
@@ -49,6 +53,9 @@ export function claudePhaseText(now: ClaudePhase): string {
     case 'working':
       if (!now.doing) return 'Thinking...';
       return now.doing === 'answer' ? 'Responding...' : `Using ${now.doing.tool}...`;
+    case 'refuses':
+      if (now.refusal.why === 'signed-out') return SIGNED_OUT;
+      return now.refusal.until === null ? 'Limit reached' : `Limit reached until ${dayTime(now.refusal.until, Date.now())}`;
     case 'not-ready': return NOT_READY[now.why];
     case 'ended':
       if ('why' in now) return ENDED[now.why];

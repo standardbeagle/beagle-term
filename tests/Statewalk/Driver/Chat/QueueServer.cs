@@ -13,8 +13,9 @@ namespace BeagleTerm.Statewalk;
 /// </summary>
 sealed class QueueServer : IDisposable
 {
-    public QueueServer(string root, string? heldChat = null)
+    public QueueServer(string root, string? heldChat = null, DateTimeOffset? now = null)
     {
+        Clock = new(now ?? DateTimeOffset.UtcNow);
         Directory.CreateDirectory(root);
         Files = new TranscriptStore(root, openRead: Open);
         _held = heldChat is null ? null : Files.PathFor(ChatQueueStore.Kind, heldChat);
@@ -22,7 +23,7 @@ sealed class QueueServer : IDisposable
         Queue.LoadRecovered();
     }
 
-    public FakeTimeProvider Clock { get; } = new(DateTimeOffset.UtcNow);
+    public FakeTimeProvider Clock { get; }
     public QueueAgents Agent { get; } = new();
     public TranscriptStore Files { get; }
     public ChatQueueService Queue { get; }
@@ -58,6 +59,13 @@ sealed class QueueServer : IDisposable
         Agent.Idle[chat] = 0;
         await Queue.OnTurnEndedAsync(chat, Interlocked.Increment(ref _turns), AgentTurnOutcomes.Done);
         if (!staysIdle) Agent.Idle.TryRemove(chat, out _);
+    }
+
+    /// <summary>The agent of <paramref name="chat"/> did not take <paramref name="message"/>, which ends its turn.</summary>
+    public async Task RefusesAsync(string chat, string message, string reason, DateTimeOffset? until = null)
+    {
+        Agent.Idle[chat] = 0;
+        await Queue.OnRefusedAsync(chat, Interlocked.Increment(ref _turns), new ChatRefusal(reason, message, until));
     }
 
     /// <summary>The chat's agent exits. Its turn ends with that, which is told first.</summary>

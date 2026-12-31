@@ -54,6 +54,12 @@ answered in your normal Claude (`~/.claude.json`): that the first run is done, a
 there, keeps the file readable by you alone, and does not open the file with the sign-in. What you have not answered yourself is not
 answered for you: a backlog item then fails with the reason, and "Try again" starts it once you have. A worktree BeagleTerm made is trusted, as before.
 
+## From a chat that is signed out
+
+A `/claude` chat whose sign-in has expired has its own **Sign in** button ([AI integration](ai-integration.md)). It signs in the config folder
+that chat runs on, with whichever account you authorize. The page opens in the account's browser profile when the account is known and
+has one, else in your default browser. Every chat of that host and folder that waits for a sign-in then goes on.
+
 ## From a phone
 
 The card is also a notice, in the Inbox and on a paired phone. Its button opens the sign-in page **on your computer**. Authorize has

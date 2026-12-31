@@ -607,7 +607,10 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
                 () => ClaudeAccounts.ClaudeAccountHost.Connected(VaultBridgeAsync, runtimeResolver, () => _portLeases),
                 new ClaudeAccounts.ProfileBrowsers(),
                 () => _services.SessionStore.GetUiPreference(ClaudeAccounts.ClaudeAccountSwitcher.PreferenceKey),
-                json => _services.SessionStore.SetUiPreference(ClaudeAccounts.ClaudeAccountSwitcher.PreferenceKey, json)),
+                json => _services.SessionStore.SetUiPreference(ClaudeAccounts.ClaudeAccountSwitcher.PreferenceKey, json))
+            {
+                HostOf = id => ClaudeAccounts.ClaudeAccountHost.Of(ClaudeAccounts.ClaudeAccountHost.Connected(VaultBridgeAsync, runtimeResolver, () => _portLeases), runtimeResolver, id),
+            },
 
             _terminalHandler,
 

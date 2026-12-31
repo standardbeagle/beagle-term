@@ -50,6 +50,17 @@ that host, not on the Windows GUI machine.
 `--cwd <dir>` or a folder comes before these. `/claude` refuses any other option with a message. To start with
 words that look like an option, write `/claude -- --like this`.
 
+**Signed out.** When Claude refuses a message because its sign-in has expired, the header says "Signed out" and the
+message stays in the chat's queue. **Sign in** starts Claude Code's own sign-in on the chat's host and opens its page in
+your browser; `/login` does the same. Once you have authorized it there, the message is sent again by itself. BeagleTerm never reads or shows the
+sign-in it makes. The page opens from the BeagleTerm app only, not from a browser window or a phone. If you signed in
+somewhere else, with `claude` in a terminal say, press **Continue**.
+
+**Limit reached.** When the account's usage limit is used up, the header says until when, in your time, and the message
+stays in the queue. **Send it by itself then** sends it when the limit ends, also after a reload or a restart of the
+session server; **Cancel** takes that back. You choose it each time: without it, the chat says that the limit is over and
+waits for **Continue**. When Claude does not say when the limit ends, only Continue is offered.
+
 **Permission requests.** When Claude asks to use a tool, the card shows what you need to judge it:
 
 - For a file change, the changed lines with their line numbers and the lines around them, compared with

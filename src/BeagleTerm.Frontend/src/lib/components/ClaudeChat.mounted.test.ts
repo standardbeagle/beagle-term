@@ -2140,6 +2140,96 @@ describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
 });
 
 /** The recovered chat a restart replaced is deleted once the CLI continues it, and never when the CLI refused it. */
+describe('ClaudeChat whose message was refused', () => {
+  const kept = { id: 'a', text: 'hello', state: 'queued', createdAt: 1, interrupt: false };
+  const at = (id: string) => host!.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+  const tell = async (refusal: object | null, items: object[] = [kept]) => {
+    deliver('process:queue', { processId: 'proc-1', queue: { items, paused: items.length ? 'Waits.' : null, heldForUpgrade: false, interrupting: null, refusal } });
+    await settle();
+  };
+
+  it('says it is signed out, signs in on its own host, and is ready when the host says so', async () => {
+    const session = await liveChat();
+    await tell({ why: 'signed-out', until: null, goesOn: false });
+    expect(session.status).toBe('Signed out');
+    at('chat-sign-in')!.click();
+    await settle();
+    const asked = sent('claude-accounts:signIn')[0];
+    expect(asked).toMatchObject({ processId: 'proc-1', sessionManagerId: 'sm-1' });
+    expect(at('chat-sign-in')).toBeNull();
+
+    at('chat-sign-in-cancel')!.click();
+    await settle();
+    expect(sent('claude-accounts:signInCancel')[0]).toMatchObject({ processId: 'proc-1' });
+    deliver('claude-accounts:signIn:result', { correlationId: asked.correlationId, outcome: 'timed-out' });
+    await settle();
+    expect(at('chat-sign-in-problem')!.textContent).toContain('in time');
+    expect(at('chat-sign-in')).not.toBeNull();
+
+    // An app that was restarted meanwhile knows of no sign-in: nothing is waited for.
+    at('chat-sign-in')!.click();
+    await settle();
+    at('chat-sign-in-cancel')!.click();
+    await settle();
+    const cancel = sent('claude-accounts:signInCancel')[1];
+    deliver('claude-accounts:signInCancel:result', { correlationId: cancel.correlationId, cancelled: false });
+    await settle();
+    expect(at('chat-sign-in')).not.toBeNull();
+
+    await tell(null, []);
+    expect(at('chat-refusal')).toBeNull();
+    expect(session.status).toBe('Ready');
+  });
+
+  it('takes /login for the button, and leaves it to Claude otherwise', async () => {
+    const session = await liveChat();
+    const type = async (text: string) => {
+      session.inputValue = text;
+      host!.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await settle();
+    };
+    await tell({ why: 'signed-out', until: null, goesOn: false });
+    await type('/login');
+    expect(sent('claude-accounts:signIn')).toHaveLength(1);
+    expect(inputs('proc-1').filter((r) => r.type === 'user')).toHaveLength(0);
+    await tell(null, []);
+    await type('/login');
+    expect(sent('claude-accounts:signIn')).toHaveLength(1);
+    expect(inputs('proc-1').filter((r) => r.type === 'user')).toHaveLength(1);
+  });
+
+  it('keeps saying so when something else is written there while nothing runs', async () => {
+    const session = await liveChat();
+    await tell({ why: 'signed-out', until: null, goesOn: false });
+    session.updateStatus('Ready', '');
+    await settle();
+    expect(session.status).toBe('Signed out');
+  });
+
+  it('says until when the limit lasts, and goes on by itself only when that is chosen, until it is taken back', async () => {
+    const session = await liveChat();
+    const until = Date.now() + 3_600_000;
+    await tell({ why: 'limit', until, goesOn: false });
+    expect(session.status).toMatch(/^Limit reached until .*\d/);
+    expect(sent('process:queue')).toHaveLength(0);
+    at('chat-limit-go-on')!.click();
+    await settle();
+    expect(sent('process:queue')[0]).toMatchObject({ processId: 'proc-1', op: 'limitWait', text: 'on' });
+    await tell({ why: 'limit', until, goesOn: true });
+    at('chat-limit-cancel')!.click();
+    await settle();
+    expect(sent('process:queue')[1]).toMatchObject({ op: 'limitWait', text: 'off' });
+  });
+
+  it('offers no wait for a limit whose end is not known', async () => {
+    const session = await liveChat();
+    await tell({ why: 'limit', until: null, goesOn: false });
+    expect(session.status).toBe('Limit reached');
+    expect(at('chat-limit-go-on')).toBeNull();
+    expect(at('chat-queue-resume')).not.toBeNull();
+  });
+});
+
 describe('ClaudeChat that replaced a recovered chat', () => {
   const RESUME = ['claude', '--resume', 'cli-old'];
   const forgotten = () => sent('process:transcript').filter((p) => p.forget).map((p) => p.processId);

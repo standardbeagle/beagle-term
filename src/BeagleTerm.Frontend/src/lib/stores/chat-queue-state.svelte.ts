@@ -7,9 +7,17 @@
  * survive that (`.claude/rules/no-dom-state`).
  */
 import {
-  EMPTY_QUEUE, parseChatQueue, parseSentItem, sameQueueTarget, sendQueueOp,
+  cancelSignInForChat, EMPTY_QUEUE, parseChatQueue, parseSentItem, sameQueueTarget, sendQueueOp, signInForChat,
   type ChatQueueItem, type ChatQueueOp, type ChatQueueState, type ChatQueueTarget
 } from './chat-queue';
+
+/** The sign-in this window started for a chat whose Claude is signed out. */
+export interface ChatSignIn {
+  /** Its page is open in the browser. */
+  waiting: boolean;
+  /** Why the last one came to nothing. */
+  problem: string | null;
+}
 
 export interface ChatQueueHolder {
   /** The daemon's prompt queue for this chat, as last sent. */
@@ -18,6 +26,9 @@ export interface ChatQueueHolder {
   queueError: string | null;
   /** The host keeps a prompt queue for this chat: the composer queues while a turn runs. */
   queueSupported: boolean;
+  signIn: ChatSignIn;
+  /** The chat's header says what Claude refuses prompts for. Kept here: the chat can be remounted before that is over. */
+  saidRefusal: boolean;
   /**
    * The messages THIS window asked to start a thread for: it opens the thread's chat once the daemon has made the
    * folder. Another window showing the same chat only sees the message move.
@@ -55,6 +66,7 @@ export function createChatQueueState(): ChatQueueHolder {
   let queue = $state<ChatQueueState>(EMPTY_QUEUE);
   let queueError = $state<string | null>(null);
   let queueSupported = $state(false);
+  let signIn = $state.raw<ChatSignIn>({ waiting: false, problem: null });
   const threadsAsked = new Set<string>();
   const threadsOpened = new Set<string>();
   return {
@@ -64,8 +76,11 @@ export function createChatQueueState(): ChatQueueHolder {
     set queueError(v) { queueError = v; },
     get queueSupported() { return queueSupported; },
     set queueSupported(v) { queueSupported = v; },
+    get signIn() { return signIn; },
+    set signIn(v) { signIn = v; },
     threadsAsked,
     threadsOpened,
+    saidRefusal: false,
     early: []
   };
 }
@@ -137,6 +152,34 @@ export function takeReadyThreads(state: ChatQueueHolder, holds = false): ChatQue
     state.threadsOpened.add(item.id);
   }
   return ready;
+}
+
+const SIGN_IN_PROBLEMS: Record<string, string> = {
+  'timed-out': 'Nobody finished the sign-in in time. Try again.',
+  failed: "Claude Code's sign-in did not finish. Try again."
+};
+
+/** A browser window has no part that signs in: only the app on the user's computer can open the page there and pass the answer on. */
+function whyNoSignIn(error: { message: string; payload?: unknown }): string {
+  return (error.payload as { code?: unknown } | null | undefined)?.code === 'unknown_type'
+    ? 'Signing in works from the BeagleTerm app on your computer, not from a browser. The message is sent once you have signed in there.'
+    : error.message;
+}
+
+/** The Sign in button. What the chat does after it is the host's: here is only shown how the sign-in went. */
+export async function signInToClaude(state: ChatQueueHolder, target: ChatQueueTarget): Promise<void> {
+  if (state.signIn.waiting) return;
+  state.signIn = { waiting: true, problem: null };
+  const outcome = await signInForChat(target);
+  state.signIn = { waiting: false, problem: outcome.ok ? SIGN_IN_PROBLEMS[outcome.value?.outcome ?? ''] ?? null : whyNoSignIn(outcome.error) };
+}
+
+export async function cancelSignIn(state: ChatQueueHolder, target: ChatQueueTarget): Promise<void> {
+  const outcome = await cancelSignInForChat(target);
+  if (!state.signIn.waiting) return;
+  if (!outcome.ok) state.signIn = { waiting: true, problem: outcome.error.message };
+  // The app knows of none (it was restarted meanwhile): there is nothing left to wait for.
+  else if (outcome.value?.cancelled === false) state.signIn = { waiting: false, problem: null };
 }
 
 /**
