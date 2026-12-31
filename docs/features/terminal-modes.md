@@ -59,6 +59,8 @@ You normally do not need `/x`. The session server decides per command
 - A command that resolves (through aliases and thin wrapper functions) to a native
   application or external script runs in a PTY, unless it is a non-interactive shell
   invocation.
+- A program named by a relative path (`./build.sh`, `..\tools\run.cmd`) runs in a PTY too. A `.ps1`
+  stays in the runspace, and so does a path the host cannot start, so the session says what is wrong.
 - A command `Get-Command` cannot find is sent to a PTY, where the host shell resolves it
   from its own PATH.
 - Cmdlets and functions stay in the runspace.

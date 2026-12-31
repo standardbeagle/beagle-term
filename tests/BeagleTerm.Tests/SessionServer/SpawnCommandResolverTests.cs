@@ -54,7 +54,7 @@ public sealed class SpawnCommandResolverTests : IDisposable
     [InlineData("", false)]
     public void InFolder_TakesARelativePathFromTheFolderTheProgramStartsIn(string command, bool fromFolder)
     {
-        var folder = Path.Combine(Path.GetTempPath(), "bt-in-folder");
+        string folder = _dir;
         Assert.Equal(fromFolder ? Path.GetFullPath(command, folder) : command, SpawnCommandResolver.InFolder(command, folder));
         Assert.Equal(command, SpawnCommandResolver.InFolder(command, null));
     }
