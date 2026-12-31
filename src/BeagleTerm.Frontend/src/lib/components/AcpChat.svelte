@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import AcpSettingControls from './AcpSettingControls.svelte';
   import AskGuard from './AskGuard.svelte';
+  import AcpPermissionCard from './AcpPermissionCard.svelte';
   import AcpPermissionControl from './AcpPermissionControl.svelte';
   import AcpActivity from './AcpActivity.svelte';
   import AcpSignInCard from './AcpSignInCard.svelte';
@@ -21,7 +22,6 @@
   import type { AiChatInit, AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { runQueueOp } from '$lib/stores/chat-queue-state.svelte';
   import type { ChatTurnFoldRow } from '$lib/stores/chat-turn-fold';
-  import { notDeliveredWord } from '$lib/stores/given-list.svelte';
   import { send } from '$lib/stores/messages';
 
   interface Props {
@@ -322,44 +322,7 @@
         </div>
       {:else if kept.pendingPermission}
         <div class="acp-permission">
-          <div class="acp-permission-card">
-            <div class="acp-permission-title">{kept.pendingPermission.review?.subject ?? kept.pendingPermission.title}</div>
-            {#if kept.pendingPermission.review}
-              <div class="acp-review-reason" class:risky={kept.pendingPermission.review.risky} data-testid="acp-review-reason">
-                BeagleTerm asks because: <strong>{kept.pendingPermission.review.reason}</strong>
-              </div>
-            {/if}
-            {#if kept.pendingPermission.failure}
-              <!-- The last answer did not land. Answer again, or Dismiss to drop the card locally. -->
-              <div class="acp-permission-failure" role="alert" data-testid="acp-permission-failure">
-                {notDeliveredWord(kept.pendingPermission.failure)}
-              </div>
-            {/if}
-            <div class="acp-permission-options">
-              {#each kept.pendingPermission.options as opt (opt.optionId)}
-                <button type="button" class="acp-option-btn" onclick={() => prompts.respondPermission(opt.optionId)}>
-                  {opt.name ?? opt.optionId}
-                </button>
-              {/each}
-              {#if kept.pendingPermission.review?.canRemember}
-                <button type="button" class="acp-option-btn" data-testid="acp-review-always" disabled={prompts.remembering}
-                  title="Allow exactly this, in this project, without asking again"
-                  onclick={() => void prompts.remember(kept.pendingPermission!.requestId, 'allow')}>Always allow in this project</button>
-              {/if}
-              <button type="button" class="acp-option-btn cancel" onclick={() => prompts.respondPermission(null)}>
-                Cancel
-              </button>
-              {#if kept.pendingPermission.failure}
-                <button
-                  type="button"
-                  class="acp-option-btn dismiss"
-                  data-testid="acp-permission-dismiss"
-                  title="Close this prompt without answering"
-                  onclick={prompts.dismissPermission}
-                >Dismiss</button>
-              {/if}
-            </div>
-          </div>
+          <AcpPermissionCard asked={kept.pendingPermission} {prompts} />
         </div>
       {/if}
     </AskGuard>
@@ -414,27 +377,7 @@
     background: color-mix(in srgb, var(--intent-warning) 12%, var(--bg-secondary));
     border-top: 1px solid var(--intent-warning);
   }
-  .acp-permission-card { display: flex; flex-direction: column; gap: var(--spacing-sm); width: 100%; }
-  /* A terminal's question names its folder and variables on lines of their own, and all of it is readable. */
-  .acp-permission-title { font-size: 0.85em; color: var(--fg-secondary); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto; }
-  .acp-permission-options { display: flex; flex-wrap: wrap; gap: var(--spacing-sm); }
-  .acp-option-btn {
-    padding: 6px 14px;
-    background-color: var(--intent-success, var(--accent-green));
-    border: none;
-    border-radius: 4px;
-    color: var(--bg-primary);
-    font-size: 0.85em;
-    font-weight: 500;
-    cursor: pointer;
-  }
-  .acp-option-btn.cancel,
-  .acp-option-btn.dismiss { background-color: var(--bg-tertiary); color: var(--fg-secondary); }
-  .acp-review-reason { font-size: 0.85em; padding: 0.35rem 0.5rem; border-left: 3px solid var(--border-color); background: var(--bg-tertiary); }
-  .acp-review-reason.risky { border-left-color: var(--intent-warning); }
   .acp-last-allowed { display: flex; align-items: center; gap: var(--spacing-sm); font-size: 0.8em; color: var(--fg-secondary); padding: 0 var(--spacing-sm); }
   .acp-last-allowed span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .acp-permission-failure { font-size: 0.8em; color: var(--intent-error); }
-  .acp-option-btn:hover { filter: brightness(1.1); }
 
 </style>
