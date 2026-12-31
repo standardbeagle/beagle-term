@@ -185,11 +185,6 @@ export class Chat {
     return true;
   }
 
-  /** The page says that another question took the place of one: a press right then is meant for the one before, and is not taken. */
-  async pressesCount() {
-    if (await this.page.locator('[data-testid="question-changed"].said').count() > 0) await this.page.waitForTimeout(HOLD_MS);
-  }
-
   /** Makes the running turn's calls visible: /claude lists them in the conversation, /acp in a fold that is opened. */
   async openWork() {
     if (this.kind === 'claude') return;
