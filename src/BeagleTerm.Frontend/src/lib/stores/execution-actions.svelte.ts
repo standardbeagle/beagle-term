@@ -893,6 +893,17 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     if (desktopId) addSystemMessage(command, message, 'error', 'app', { desktopId, processId: cliId }, failed);
   }
 
+  /** The helper the user agreed to is there: the entry that asked says so, in place of "Not connected" (console-add.ts). */
+  function settleInstallAsked(cliId: string, hostKey: string, message: string) {
+    ctx.updateProcessState(cliId, (state) => {
+      for (const e of state.executions) {
+        if (e.outputs.some((o) => o.type === 'error' && o.connectFailed?.setup && o.connectFailed.hostKey === hostKey)) {
+          e.outputs = [{ type: 'info', message }];
+        }
+      }
+    });
+  }
+
   function updateExecutionRenderState(
     executionId: string,
     update: Partial<ExecutionRenderState>,
@@ -1965,6 +1976,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     addCommandInfo,
     addCommandError,
     addConnectFailed,
+    settleInstallAsked,
     updateExecutionRenderState,
     getExecutionRenderState,
     createPtyExecution,

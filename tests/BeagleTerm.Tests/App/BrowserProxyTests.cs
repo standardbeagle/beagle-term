@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Text;
+using BeagleTerm.App;
 using BeagleTerm.App.Browser;
 using BeagleTerm.PowerShell.Network;
 using BeagleTerm.Utilities;
@@ -387,7 +388,7 @@ public sealed class BrowserProxyTests : IAsyncLifetime
     public async Task ARequestNotShownToBeThisUsers_IsRefused_AndNeverReachesTheTarget(string method, string path, string owner)
     {
         var target = new CountingHandler();
-        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), target, BrowserProxy.FreePort,
+        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), target, LoopbackListener.FreePort,
             (_, _) => Enum.Parse<LoopbackPeer.Owner>(owner));
         using var res = await _http.SendAsync(new HttpRequestMessage(new HttpMethod(method), proxy.BaseUrl + path));
         Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
@@ -399,7 +400,7 @@ public sealed class BrowserProxyTests : IAsyncLifetime
     {
         var target = new CountingHandler();
         var clients = new List<int>();
-        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), target, BrowserProxy.FreePort, (client, _) =>
+        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), target, LoopbackListener.FreePort, (client, _) =>
         {
             lock (clients) { clients.Add(client.Port); return clients.Count == 1 ? LoopbackPeer.Owner.Ours : LoopbackPeer.Owner.AnotherUsers; }
         });
@@ -414,7 +415,7 @@ public sealed class BrowserProxyTests : IAsyncLifetime
     [Fact]
     public async Task ARefusedWebSocket_IsNotOpened()
     {
-        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), new CountingHandler(), BrowserProxy.FreePort,
+        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), new CountingHandler(), LoopbackListener.FreePort,
             (_, _) => LoopbackPeer.Owner.AnotherUsers);
         using var ws = new ClientWebSocket();
         ws.Options.CollectHttpResponseDetails = true;
@@ -426,7 +427,7 @@ public sealed class BrowserProxyTests : IAsyncLifetime
     [Fact]
     public async Task ARefusedRequestWhoseBodyNeverComes_IsAnsweredAndItsConnectionEnded()
     {
-        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), new CountingHandler(), BrowserProxy.FreePort,
+        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), new CountingHandler(), LoopbackListener.FreePort,
             (_, _) => LoopbackPeer.Owner.AnotherUsers);
         using var tcp = new TcpClient();
         await tcp.ConnectAsync(IPAddress.Loopback, proxy.Port).WaitAsync(Bound);
@@ -442,7 +443,7 @@ public sealed class BrowserProxyTests : IAsyncLifetime
     public async Task WhereItIsNotChecked_ThePageIsStillShown()
     {
         var target = new CountingHandler();
-        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), target, BrowserProxy.FreePort,
+        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), target, LoopbackListener.FreePort,
             (_, _) => LoopbackPeer.Owner.NotChecked);
         using var res = await _http.GetAsync(proxy.BaseUrl + "/");
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
@@ -453,7 +454,7 @@ public sealed class BrowserProxyTests : IAsyncLifetime
     public async Task TheOwnerIsAskedAboutTheClientsEndOfTheConnection()
     {
         (IPEndPoint Client, IPEndPoint Server)? asked = null;
-        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), new CountingHandler(), BrowserProxy.FreePort,
+        using var proxy = BrowserProxy.Start(new Uri("http://127.0.0.1:1/"), new CountingHandler(), LoopbackListener.FreePort,
             (client, server) => { asked = (client, server); return BrowserProxy.SystemsOwnerOf(client, server); });
         using var res = await _http.GetAsync(proxy.BaseUrl + "/");
         Assert.Equal(HttpStatusCode.OK, res.StatusCode); // this very process, by the system's own word

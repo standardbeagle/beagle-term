@@ -23,7 +23,6 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
     // 50 MiB of base64 is 66.67 MiB; leave space for the JSON envelope.
     internal const int MaxIncomingMessageBytes = 72 * 1024 * 1024;
     internal static readonly TimeSpan IncomingSilenceTimeout = TimeSpan.FromSeconds(30);
-    private readonly int _port;
     // Created by StartAsync, never by the constructor: on Linux the managed HttpListener's
     // Close() walks its prefixes through HttpEndPointManager, which BINDS each endpoint in order
     // to remove the prefix from it — even for a listener that was never started. A transport
@@ -53,42 +52,33 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
     private bool Authorized(HttpListenerRequest request) =>
         RequiredToken is not { } token || token.Matches(request.Headers[DevServerToken.HeaderName]);
 
+    /// <summary>The port it listens on. Asked for as 0, the one <see cref="StartAsync"/> chose; 0 until then.</summary>
+    public int Port { get; private set; }
+
+    /// <summary>Picks the port to try next when none was asked for. A test hands back one that is taken.</summary>
+    internal Func<int> ChoosePort { get; init; } = LoopbackListener.FreePort;
+
+    /// <param name="port">The port to listen on, or 0 to choose a free one.</param>
     public WebSocketTransport(int port = 5280)
     {
-        _port = port;
+        Port = port;
     }
 
-    private HttpListener CreateListener()
-    {
-        var listener = new HttpListener();
-        listener.Prefixes.Add($"http://localhost:{_port}/");
-        // Also bind to the explicit IPv4 loopback so that Node.js WebSocket clients
-        // (which resolve "localhost" to ::1 on systems where IPv6 is preferred) can
-        // connect via ws://127.0.0.1:{port}.  HttpListener only accepts requests
-        // whose Host header matches a registered prefix, so both are needed.
-        listener.Prefixes.Add($"http://127.0.0.1:{_port}/");
-        return listener;
-    }
+    // Also the explicit IPv4 loopback, so that Node.js WebSocket clients (which resolve "localhost" to ::1 on systems
+    // where IPv6 is preferred) can connect via ws://127.0.0.1:{port}. HttpListener only accepts requests whose Host
+    // header matches a registered prefix, so both are needed.
+    private static readonly string[] Hosts = ["localhost", "127.0.0.1"];
 
+    /// <exception cref="HttpListenerException">The port asked for could not be bound.</exception>
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        _listener ??= CreateListener();
-        try
-        {
-            _listener.Start();
-        }
-        catch
-        {
-            // A Start that lost its port has unregistered its prefixes; closing that listener
-            // would bind them again (see _listener) and throw the same error from Dispose.
-            _listener = null;
-            throw;
-        }
+        if (Port == 0) (_listener, Port) = LoopbackListener.StartOnFreePort(ChoosePort, Hosts);
+        else _listener = LoopbackListener.Start(Port, Hosts);
         _started = true;
 
-        Console.WriteLine($"WebSocket dev server listening on ws://localhost:{_port}");
+        Console.WriteLine($"WebSocket dev server listening on ws://localhost:{Port}");
         Console.WriteLine("Connect your frontend dev server to this endpoint.");
 
         _ = AcceptClientsAsync(_cts.Token);
@@ -189,7 +179,7 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
             // pid: which backend answered. A restart (scripts/run-e2e.ps1 Restart-Backend) waits for
             // a DIFFERENT pid, because "/health went down, then came up" cannot tell the replacement
             // from the old process still answering, and the old one is what a 200 alone proves.
-            var body = Encoding.UTF8.GetBytes("{\"status\":\"ok\",\"ws\":\"ws://localhost:" + _port + "\",\"pid\":" + Environment.ProcessId + "}");
+            var body = Encoding.UTF8.GetBytes("{\"status\":\"ok\",\"ws\":\"ws://localhost:" + Port + "\",\"pid\":" + Environment.ProcessId + "}");
             context.Response.ContentType = "application/json";
             context.Response.ContentLength64 = body.Length;
             await context.Response.OutputStream.WriteAsync(body, cancellationToken);

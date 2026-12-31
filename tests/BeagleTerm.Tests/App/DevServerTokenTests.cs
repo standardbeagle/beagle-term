@@ -27,8 +27,8 @@ public sealed class DevServerTokenTests : IDisposable
     public void TheToken_IsWrittenOwnerOnly_AndMatchedExactly()
     {
         var file = Path.Combine(_dir, "dev", "devserver-1.token");
-        using var token = DevServerToken.New(file);
-        token.Publish();
+        using var token = DevServerToken.New(_ => file);
+        token.Publish(1);
 
         Assert.Equal(token.Value, File.ReadAllText(file));
         Assert.True(token.Value.Length >= 40);
@@ -48,8 +48,8 @@ public sealed class DevServerTokenTests : IDisposable
     public void Dispose_LeavesANewerBackendsToken()
     {
         var file = Path.Combine(_dir, "devserver-2.token");
-        var token = DevServerToken.New(file);
-        token.Publish();
+        var token = DevServerToken.New(_ => file);
+        token.Publish(1);
         File.WriteAllText(file, "a newer backend's");
         token.Dispose();
         Assert.True(File.Exists(file));
@@ -64,12 +64,12 @@ public sealed class DevServerTokenTests : IDisposable
     public async Task ABackendThatCannotListen_LeavesTheServingOnesToken()
     {
         var file = Path.Combine(_dir, "devserver-4.token");
-        using var serving = DevServerToken.New(file);
+        using var serving = DevServerToken.New(_ => file);
         var (transport, port) = await StartOnFreePortAsync(serving);
         using var _ = transport;
-        serving.Publish();
+        serving.Publish(1);
 
-        using (var second = DevServerToken.New(file))
+        using (var second = DevServerToken.New(_ => file))
         using (var late = new WebSocketTransport(port) { RequiredToken = second })
             await Assert.ThrowsAnyAsync<HttpListenerException>(() => DevServer.ListenAsync(late, second, CancellationToken.None));
 
@@ -84,16 +84,16 @@ public sealed class DevServerTokenTests : IDisposable
         var shared = Directory.CreateDirectory(Path.Combine(_dir, "shared")).FullName;
         const UnixFileMode Readable = (UnixFileMode)0x1ED; // 0755
         File.SetUnixFileMode(shared, Readable);
-        using (var token = DevServerToken.New(Path.Combine(shared, "t.token"), chosen: true))
+        using (var token = DevServerToken.New(_ => Path.Combine(shared, "t.token"), chosen: true))
         {
-            token.Publish();
+            token.Publish(1);
             Assert.Equal(Readable, File.GetUnixFileMode(shared));
-            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(token.FilePath));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(token.FilePath!));
         }
 
         File.SetUnixFileMode(shared, (UnixFileMode)0x1FF); // 0777: anyone could put their own file there
-        using var refused = DevServerToken.New(Path.Combine(shared, "t.token"), chosen: true);
-        Assert.Throws<UnauthorizedAccessException>(refused.Publish);
+        using var refused = DevServerToken.New(_ => Path.Combine(shared, "t.token"), chosen: true);
+        Assert.Throws<UnauthorizedAccessException>(() => refused.Publish(1));
     }
 
     [Fact]
@@ -129,7 +129,7 @@ public sealed class DevServerTokenTests : IDisposable
     [Fact]
     public async Task AClientWithoutTheToken_IsRefused_AtTheUpgradeAndOnTheFileServer()
     {
-        using var token = DevServerToken.New(Path.Combine(_dir, "devserver-3.token"));
+        using var token = DevServerToken.New(_ => Path.Combine(_dir, "devserver-3.token"));
         var (transport, port) = await StartOnFreePortAsync(token);
         using var _ = transport;
 

@@ -28,7 +28,7 @@ vi.mock('../utils/first-install', () => ({
 const showToast = vi.hoisted(() => vi.fn());
 vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast } }));
 vi.mock('../utils/host-name', () => ({ hostLabelOf: (key: string) => (key === 'local' ? 'This PC' : key) }));
-const desk = vi.hoisted(() => ({ cli: null as unknown, input: '', failed: [] as unknown[][], fronted: [] as unknown[][], made: [] as unknown[][],
+const desk = vi.hoisted(() => ({ cli: null as unknown, input: '', failed: [] as unknown[][], settled: [] as unknown[][], fronted: [] as unknown[][], made: [] as unknown[][],
   desktops: null as null | { id: string; processes: unknown[] }[], active: [] as string[], rebound: [] as string[], shut: [] as string[] }));
 vi.mock('./desktop.svelte', () => ({
   desktopStore: {
@@ -40,6 +40,7 @@ vi.mock('./desktop.svelte', () => ({
     inputOf: () => desk.input,
     setInputOf: (_id: string, value: string) => { desk.input = value; },
     addConnectFailed: (...args: unknown[]) => { desk.failed.push(args); },
+    settleInstallAsked: (...args: unknown[]) => { desk.settled.push(args); },
     foregroundProcess: (...args: unknown[]) => { desk.fronted.push(args); },
     createDesktop: () => 'new',
     createPowerShellProcess: (...args: unknown[]) => { desk.made.push(args); },
@@ -68,6 +69,7 @@ beforeEach(() => {
   desk.cli = cli;
   desk.input = '';
   desk.failed = [];
+  desk.settled = [];
   desk.fronted = [];
   desk.made = [];
   Object.assign(desk, { desktops: null, active: [], rebound: [], shut: [] });
@@ -162,6 +164,18 @@ describe('a machine without the session server', () => {
     expect(install.answers).toEqual([['send', 'me@dead:22', 'me@dead']]);
     expect(consoleStore.machinesOf(cli).map((m) => m.hostKey)).toEqual(['local', 'me@dead']);
     expect(firstInstallNow(failure())).toEqual({ sending: 'Uploading', canSwitch: true });
+  });
+
+  it('says it is connected in the entry that asked, once the helper is there', async () => {
+    createSessionManager.mockRejectedValueOnce(refused());
+    await addMachineTo(cli, DEAD);
+    await settled();
+    await sendHelperTo(failure());
+    expect(desk.settled).toEqual([]);
+    createSessionManager.mockResolvedValueOnce({ id: 'sm2', connectionKey: 'me@dead' });
+    install.retry();
+    await settled();
+    expect(desk.settled).toEqual([['cli', 'me@dead', 'Connected. The helper is installed on me@dead.']]);
   });
 
   it('leaves a connect that broke off after the yes to its own entry', async () => {

@@ -22,12 +22,14 @@ internal sealed class DevServerToken : IDisposable
     public const string HeaderName = "X-Beagle-Dev-Token";
 
     public string Value { get; }
-    public string FilePath { get; }
+    /// <summary>The file it was written to; null until <see cref="Publish"/>.</summary>
+    public string? FilePath { get; private set; }
 
-    private DevServerToken(string value, string filePath)
+    private DevServerToken(string value, Func<int, string> fileFor, bool chosen)
     {
         Value = value;
-        FilePath = filePath;
+        _fileFor = fileFor;
+        _chosen = chosen;
     }
 
     /// <summary>
@@ -54,23 +56,26 @@ internal sealed class DevServerToken : IDisposable
         return null;
     }
 
-    /// <summary>A fresh token for <paramref name="filePath"/>, not written yet (<see cref="Publish"/>).</summary>
+    /// <summary>A fresh token, not written yet (<see cref="Publish"/>).</summary>
+    /// <param name="fileFor">The file it goes in, by the port: a backend that chooses its port knows it only once it listens.</param>
     /// <param name="chosen">The user named the file (<see cref="FileVariable"/>): its directory is theirs, checked and never changed.</param>
-    internal static DevServerToken New(string filePath, bool chosen = false)
+    internal static DevServerToken New(Func<int, string> fileFor, bool chosen = false)
     {
         var value = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-        return new DevServerToken(value, filePath) { _chosen = chosen };
+        return new DevServerToken(value, fileFor, chosen);
     }
 
-    private bool _chosen;
+    private readonly Func<int, string> _fileFor;
+    private readonly bool _chosen;
 
     /// <summary>
-    /// Writes the token, owner-only, for the clients to read. Only by a backend that is listening: the file names the token
+    /// Writes the token, owner-only, for the clients of <paramref name="port"/> to read. Only by a backend that is listening: the file names the token
     /// of whoever serves the port. Its directory is made 0700; one the user chose and made is used when nobody else can
     /// write in it.
     /// </summary>
-    internal void Publish()
+    internal void Publish(int port)
     {
+        FilePath = _fileFor(port);
         var directory = Path.GetDirectoryName(FilePath)!;
         if (_chosen) PrivateDirectory.EnsureUserChosen(directory);
         else PrivateDirectory.Ensure(directory);
@@ -97,7 +102,7 @@ internal sealed class DevServerToken : IDisposable
     {
         try
         {
-            if (new FileInfo(FilePath) is { Exists: true } file && file.Length == Value.Length && File.ReadAllText(FilePath) == Value) file.Delete();
+            if (FilePath is not null && new FileInfo(FilePath) is { Exists: true } file && file.Length == Value.Length && File.ReadAllText(FilePath) == Value) file.Delete();
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
