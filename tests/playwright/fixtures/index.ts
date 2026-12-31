@@ -2177,3 +2177,16 @@ export async function addTerminalBeside(page: Page, front: 'console' | 'terminal
   if (front === 'console') await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
   return { console, terminal };
 }
+
+/**
+ * Ends the SSH connection to the password fixture, so the next connect logs in afresh rather than
+ * reusing the one an earlier test (or an earlier step of the same one) left open.
+ * The backend holds it as the user's own disconnect: only opening the host from the page connects it again.
+ */
+export async function dropPasswordHostConnection(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const msgs = (await import('/src/lib/stores/messages.ts' as string)) as { send: (t: string, p: unknown) => void };
+    msgs.send('connection:detach', { connectionKey: 'testuser@beagle-test-ssh-password:2223' });
+  });
+  await page.waitForTimeout(1_000);
+}

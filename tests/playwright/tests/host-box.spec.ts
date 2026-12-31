@@ -19,6 +19,7 @@ import {
   tabs,
   statusMenu,
   removeConsoleMachines,
+  dropPasswordHostConnection,
 } from '../fixtures';
 
 // The Connection picker's Host box: one field for a host someone knows only by name or address.
@@ -149,6 +150,7 @@ test.describe('Host box connects to a password-only host (beagle-test-ssh-passwo
     test.skip(!ready, skipWhy ?? '');
     test.setTimeout(240_000);
     await closeAllSessions();
+    await dropPasswordHostConnection(localPage);
     const context = await browser.newContext();
     const page = await context.newPage();
     try {
@@ -304,19 +306,6 @@ async function rpc(page: Page, method: string, payload: Record<string, unknown> 
     const r = await m.tryRequest(method, payload, { timeoutMs: 30_000 });
     return r.ok ? { ok: true, value: r.value } : { ok: false, error: r.error.message };
   }, { method, payload });
-}
-
-/**
- * Ends the SSH connection to the password fixture, so the next connect logs in afresh rather than
- * reusing the one an earlier test (or the first half of this one) left open.
- * The backend holds it as the user's own disconnect: only opening the host from the page connects it again.
- */
-async function dropPasswordHostConnection(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    const msgs = (await import('/src/lib/stores/messages.ts' as string)) as { send: (t: string, p: unknown) => void };
-    msgs.send('connection:detach', { connectionKey: 'testuser@beagle-test-ssh-password:2223' });
-  });
-  await page.waitForTimeout(1_000);
 }
 
 /** The remembered-password secrets for the password fixture's login (SshLoginPasswords.SecretName). */
