@@ -1,3 +1,16 @@
+<script lang="ts" module>
+  /** What each open find bar found. The browser has one list of coloured places for the page, and two chats can be on screen. */
+  const marked = new Map<object, { all: Range[]; current?: Range }>();
+
+  /** Colours what was found. Without the browser's support for it, being scrolled there has to do. */
+  function paint() {
+    if (typeof Highlight === 'undefined' || !CSS.highlights) return;
+    const bars = [...marked.values()];
+    CSS.highlights.set('chat-find', new Highlight(...bars.flatMap((b) => b.all)));
+    CSS.highlights.set('chat-find-current', new Highlight(...bars.flatMap((b) => b.current ?? [])));
+  }
+</script>
+
 <script lang="ts">
   /**
    * The find bar of a chat (Ctrl+F). It searches the whole transcript, folded work too: going to a place opens the folds
@@ -5,6 +18,7 @@
    */
   import { onMount, tick, untrack } from 'svelte';
   import { findInChat, rangesIn, type FindEntry } from '$lib/utils/chat-find';
+  import { scrollersAround } from '$lib/utils/scrollers';
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
   import type { TranscriptItem } from '$lib/stores/chat-turn-fold';
 
@@ -33,11 +47,11 @@
 
   const elementOf = (id: string) => view.querySelector<HTMLElement>(`[data-entry="${CSS.escape(id)}"]`);
 
-  /** Colours what was found. Without the browser's support for it, being scrolled there has to do. */
+  const me = {};
   function mark(all: Range[], current?: Range) {
-    if (typeof Highlight === 'undefined' || !CSS.highlights) return;
-    CSS.highlights.set('chat-find', new Highlight(...all));
-    CSS.highlights.set('chat-find-current', current ? new Highlight(current) : new Highlight());
+    if (all.length > 0) marked.set(me, { all, current });
+    else marked.delete(me);
+    paint();
   }
 
   let shows = 0;
@@ -69,6 +83,11 @@
   function goTo(ranges: Range[]) {
     const range = ranges[place];
     mark(ranges, range);
+    // A long output scrolls by itself: there first, or the transcript goes to where the place would be.
+    for (const inner of scrollersAround(range.startContainer.parentElement, view)) {
+      const place = range.getBoundingClientRect(), box = inner.getBoundingClientRect();
+      if (place.top < box.top || place.bottom > box.bottom) inner.scrollTop += place.top - box.top - inner.clientHeight / 3;
+    }
     const box = range.getBoundingClientRect();
     const frame = view.getBoundingClientRect();
     if (box.top < frame.top + 8 || box.bottom > frame.bottom - 8) scrollTo(view.scrollTop + box.top - frame.top - view.clientHeight / 3);

@@ -9,6 +9,7 @@
   import { demandsAttention } from '$lib/utils/activity-state';
   import { highlightsQuestion } from '$lib/utils/question-placement';
   import { attentionReason } from '$lib/utils/attention-message';
+  import { scrollersAround } from '$lib/utils/scrollers';
   import { chatActivityState, chatNeedsClock, chatStatusText, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { focusIsLost, focusMovedSince } from '$lib/utils/center-focus';
@@ -200,10 +201,13 @@
 
   /** The keys that move through the transcript, wherever in the chat the keyboard is. True when it was one. */
   function transcriptKey(event: KeyboardEvent): boolean {
-    if (event.defaultPrevented || event.shiftKey || (event.target as Element).closest('[role="dialog"]')) return false;
+    const from = event.target as Element;
+    if (event.defaultPrevented || event.shiftKey || from.closest('[role="dialog"], [role="alertdialog"]')) return false;
     const paging = event.key === 'PageUp' || event.key === 'PageDown';
     if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') transcript?.find();
     else if (paging && !event.ctrlKey && !event.metaKey) {
+      // What scrolls by itself keeps its keys: the command of an approval, a long output. The message box gives them up.
+      if (!event.altKey && rootRef && !(from instanceof HTMLTextAreaElement) && scrollersAround(from, rootRef).some((el) => !transcript?.isView(el))) return false;
       if (event.altKey) transcript?.toPrompt(event.key === 'PageUp');
       else transcript?.page(event.key === 'PageUp');
     } else return false;
@@ -371,7 +375,7 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div class="ai-chat" data-low-power={chatRefresh.current.lowPower || undefined} style="--provider-accent: {accent.ink}; --provider-fill: {accent.fill}; --provider-fill-hover: {accent.fillHover}; --provider-on-fill: {accent.onFill}" bind:this={rootRef} tabindex="-1" role="group" aria-label="{provider.title} chat"
-  onkeydown={(e) => { if (!transcriptKey(e)) composer?.handleChatKeydown(e); }}
+  onkeydown={(e) => { if (transcriptKey(e)) composer?.disarm(); else composer?.handleChatKeydown(e); }}
   {...intake.on}
   onfocusin={() => (userInChat = true)}
   onfocusout={(e) => { if (!(e.relatedTarget instanceof Node && rootRef?.contains(e.relatedTarget))) userInChat = false; }}
