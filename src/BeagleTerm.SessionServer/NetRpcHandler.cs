@@ -172,10 +172,10 @@ internal sealed class NetRpcHandler : RpcHandlerBase
 
     private static bool IsForwardableAddress(string addr)
     {
-        // Loopback or wildcard binds are reachable through an SSH local forward to
-        // "localhost:<port>" on the remote. Binds to a specific external NIC are not.
-        return addr is "127.0.0.1" or "::1" or "0.0.0.0" or "::" or "*" or ""
-            || addr.StartsWith("127.", StringComparison.Ordinal);
+        // Loopback or wildcard binds are reachable through an SSH local forward to "localhost:<port>" on the remote.
+        // Binds to a specific external NIC are not, nor is another address of 127.0.0.0/8, where a host's own DNS
+        // listens (systemd-resolved on 127.0.0.53, docker on 127.0.0.11).
+        return addr is "127.0.0.1" or "::1" or "0.0.0.0" or "::" or "*" or "";
     }
 
     internal sealed record ForwardablePort
