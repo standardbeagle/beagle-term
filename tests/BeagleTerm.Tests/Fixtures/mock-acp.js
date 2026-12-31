@@ -305,6 +305,8 @@ function ledAsk(name) {
 const lead = process.argv.some((a) => a.startsWith('--lead=')) ? require('../../playwright/fixtures/agent-lead.js').led({
   say: ({ text }) => ledSay(text),
   tool: () => ledTool({ sessionUpdate: 'tool_call', toolCallId: `tc-led-${++ledTools}`, title: 'echo hi', kind: 'execute', status: 'in_progress' }),
+  // The tool call it asked leave for ends without having run.
+  callFails: ({ name }) => ledTool({ sessionUpdate: 'tool_call_update', toolCallId: `tc-${name}-${ledTimes[name]}`, status: 'failed' }),
   toolDone: () => ledTool({ sessionUpdate: 'tool_call_update', toolCallId: `tc-led-${ledTools}`, status: 'completed' }),
   ask: ({ name }) => ledAsk(name),
   finish: ({ text, stopReason = 'end_turn' }) => {

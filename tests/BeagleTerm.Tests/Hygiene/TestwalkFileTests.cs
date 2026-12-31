@@ -20,6 +20,7 @@ public partial class TestwalkFileTests
     private const string Run = "tests/Statewalk/models";
     private const string Window = "tests/Statewalk/models/window";
     private const string Browser = "tests/Statewalk/models/browser";
+    private const string BrowserAcp = "tests/Statewalk/models/browser/acp";
     private const string Checked = "tests/Statewalk/models/checked";
 
     [GeneratedRegex(@"^// (Checked only|Check and TLC only):", RegexOptions.Multiline)]
@@ -41,15 +42,17 @@ public partial class TestwalkFileTests
     {
         var tiers = Tiers(Read(s_file));
         var nodes = tiers.Values.SelectMany(n => n).Where(n => n.Name == "statewalk").ToList();
-        Assert.All(nodes, n => Assert.True(n.Args.Count > 1 && (string)n.Args[1]! is $"{Run}/*.kdl" or $"{Window}/*.kdl" or $"{Browser}/*.kdl" or $"{Checked}/*.kdl",
-            $"testwalk.kdl line {n.Line} names {string.Join(' ', n.Args)}: a statewalk node is a glob over {Run}, {Window}, {Browser} or {Checked}, so adding a model edits nothing here."));
+        Assert.All(nodes, n => Assert.True(n.Args.Count > 1 && (string)n.Args[1]! is $"{Run}/*.kdl" or $"{Window}/*.kdl" or $"{Browser}/*.kdl" or $"{BrowserAcp}/*.kdl" or $"{Checked}/*.kdl",
+            $"testwalk.kdl line {n.Line} names {string.Join(' ', n.Args)}: a statewalk node is a glob over {Run}, {Window}, {Browser}, {BrowserAcp} or {Checked}, so adding a model edits nothing here."));
         Assert.Equal([$"check {Run}/*.kdl", $"check {Checked}/*.kdl", $"check {Window}/*.kdl", $"gen {Run}/*.kdl", $"gen {Window}/*.kdl",
             $"run {Run}/*.kdl", $"run {Window}/*.kdl"], Kinds(tiers["models"]));
-        // Twice: once for each chat, which the adapter names.
-        Assert.Equal([$"check {Browser}/*.kdl", $"gen {Browser}/*.kdl", $"run {Browser}/*.kdl", $"run {Browser}/*.kdl"], Kinds(tiers["models-browser"]));
-        Assert.Equal(["acp", "claude"], tiers["models-browser"].Where(n => n.Name == "statewalk" && (string)n.Args[0]! == "run")
-            .Select(n => (string)n.Args[n.Args.IndexOf("--adapter") + 1]!).Order(StringComparer.Ordinal));
-        Assert.Equal([$"tlc {Run}/*.kdl", $"tlc {Browser}/*.kdl", $"tlc {Checked}/*.kdl", $"tlc {Window}/*.kdl"], Kinds(tiers["models-tlc"]));
+        // Twice: once for each chat, which the adapter names. A model of one tool that only /acp runs, once.
+        Assert.Equal([$"check {Browser}/*.kdl", $"check {BrowserAcp}/*.kdl", $"gen {Browser}/*.kdl", $"gen {BrowserAcp}/*.kdl",
+            $"run {Browser}/*.kdl", $"run {Browser}/*.kdl", $"run {BrowserAcp}/*.kdl"], Kinds(tiers["models-browser"]));
+        Assert.Equal([$"{Browser}/*.kdl acp", $"{Browser}/*.kdl claude", $"{BrowserAcp}/*.kdl acp"],
+            tiers["models-browser"].Where(n => n.Name == "statewalk" && (string)n.Args[0]! == "run")
+                .Select(n => $"{n.Args[1]} {n.Args[n.Args.IndexOf("--adapter") + 1]}").Order(StringComparer.Ordinal));
+        Assert.Equal([$"tlc {Run}/*.kdl", $"tlc {Browser}/*.kdl", $"tlc {BrowserAcp}/*.kdl", $"tlc {Checked}/*.kdl", $"tlc {Window}/*.kdl"], Kinds(tiers["models-tlc"]));
         foreach (var n in nodes.Where(n => (string)n.Args[0]! is "gen" or "run"))
             Assert.Contains(n.Args.Skip(2).OfType<string>(), a => a == "{reports}/features/{model}");
     }
@@ -59,7 +62,7 @@ public partial class TestwalkFileTests
     {
         var list = new KdlTreeReader(Read(s_file)).ReadDocument().Where(n => n.Name == "known-undriven").SelectMany(n => n.Args.OfType<string>()).ToArray();
         Assert.Equal(list.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal), list);
-        var concepts = new[] { Run, Window, Browser, Checked }.SelectMany(dir => Models(dir).Select(m => $"{dir}/{m}.kdl"))
+        var concepts = new[] { Run, Window, Browser, BrowserAcp, Checked }.SelectMany(dir => Models(dir).Select(m => $"{dir}/{m}.kdl"))
             .Where(m => Concept().IsMatch(Read(Path.Combine(s_root, m)))).ToHashSet(StringComparer.Ordinal);
         var undriven = Models(Checked).Select(m => $"{Checked}/{m}.kdl").ToHashSet(StringComparer.Ordinal);
         Assert.All(undriven, m => Assert.True(list.Contains(m) != concepts.Contains(m), concepts.Contains(m)
@@ -75,7 +78,7 @@ public partial class TestwalkFileTests
         Assert.NotEmpty(Models(Run));
         Assert.NotEmpty(Models(Window));
         Assert.NotEmpty(Models(Browser));
-        foreach (var (dir, says) in new[] { (Run, false), (Window, false), (Browser, false), (Checked, true) })
+        foreach (var (dir, says) in new[] { (Run, false), (Window, false), (Browser, false), (BrowserAcp, false), (Checked, true) })
             Assert.All(Models(dir), m =>
             {
                 var header = string.Join('\n', Read(Path.Combine(s_root, dir, m + ".kdl")).Split('\n').TakeWhile(l => l.StartsWith("//", StringComparison.Ordinal)));
@@ -88,7 +91,7 @@ public partial class TestwalkFileTests
     [Fact]
     public void NoModelName_IsInTwoDirectories()
     {
-        var names = new[] { Run, Window, Browser, Checked }.SelectMany(Models).ToArray();
+        var names = new[] { Run, Window, Browser, BrowserAcp, Checked }.SelectMany(Models).ToArray();
         Assert.Equal(names.Distinct(StringComparer.Ordinal).Count(), names.Length);
     }
 
