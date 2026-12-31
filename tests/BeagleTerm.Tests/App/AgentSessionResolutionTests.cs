@@ -114,6 +114,24 @@ public sealed class AgentSessionResolutionTests : IDisposable
         Assert.Equal(AcpMessageHandler.UnknownSessionManagerError, payload.GetProperty("error").GetString());
     }
 
+    /// <summary>
+    /// The host's word that it kept an ended chat's conversation reaches the page. Lost on the way, restore took the chat for
+    /// one with nothing left and forgot it at the next reload.
+    /// </summary>
+    [Fact]
+    public async Task AcpList_SaysWhichEndedChatsKeptTheirConversation()
+    {
+        AnswerNextRpc("""
+            {"sessions":[{"sessionId":"kept","exited":true,"transcriptKept":true},{"sessionId":"nothing","exited":true,"transcriptKept":false}]}
+            """);
+
+        var (type, payload) = await SingleReplyFor("acp:list", """{ "sessionManagerId": "wsl-1", "correlationId": "c1" }""");
+
+        Assert.Equal("acp:sessions", type);
+        Assert.Equal([("kept", true), ("nothing", false)], payload.GetProperty("sessions").EnumerateArray()
+            .Select(x => (x.GetProperty("sessionId").GetString()!, x.GetProperty("transcriptKept").GetBoolean())));
+    }
+
     // -- A failed list is not an empty list ------------------------------------
     //
     // The caller is a restore path. An empty successful answer says "these chats are gone", and
