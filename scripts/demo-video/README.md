@@ -25,9 +25,10 @@ scripts/demo-video/
   lib/demo-tman.mjs      a stand-in tman + lib/demo-fleet.kdl: the Fleet views' one machine (off until enableFleet())
   lib/fetch-loopback.py  bridgeLoopback(page): loads the stack's loopback servers (viewer files, browser panels)
   assets/                logo for the brand overlay
-  tour/                  the first video: demo.json + segments/*.mjs
+  close-the-window/      film: reopen the app, and the build is further along (persistence page)
+  more-than-one-prompt/  film: more than one prompt in one window (README, landing page, guide)
   latest/                what's new: dock columns, rail lenses, status bar, project chips, exited tiles
-  <name>/                one directory per video (see "The videos" below)
+  <name>/                one directory per video: demo.json + segments/*.mjs
   powershell/            PowerShell / Windows feature videos (a separate body of work)
 ```
 
@@ -45,14 +46,14 @@ public video must not show.
 
 ```bash
 # from any checkout, on a fleet runner chosen by fleet-run; the result lands in out/deliver/<name>/
-beaglectl secret run MINIMAX_AUTH_TOKEN -- scripts/demo-video/fleet.sh survival
-scripts/demo-video/fleet.sh survival                          # again, with the lines already spoken
-scripts/demo-video/fleet.sh survival --only=detach            # re-record one segment (needs KEEP_TAKES=1 before)
-scripts/demo-video/fleet.sh --rehearse survival/segments/detach.mjs   # screenshots at each d.mark(), no video
+beaglectl secret run MINIMAX_AUTH_TOKEN -- scripts/demo-video/fleet.sh close-the-window
+scripts/demo-video/fleet.sh close-the-window                  # again, with the lines already spoken
+scripts/demo-video/fleet.sh close-the-window --only=window    # re-record one segment (needs KEEP_TAKES=1 before)
+scripts/demo-video/fleet.sh --rehearse close-the-window/segments/window.mjs   # screenshots at each d.mark(), no video
 
 # or on a machine that has the requirements
-beaglectl secret run MINIMAX_AUTH_TOKEN -- node scripts/demo-video/lib/voice.mjs survival
-scripts/demo-video/record.sh survival
+beaglectl secret run MINIMAX_AUTH_TOKEN -- node scripts/demo-video/lib/voice.mjs close-the-window
+scripts/demo-video/record.sh close-the-window
 ```
 
 `record.sh` runs `start-demo-stack.mjs --prepare` (incremental .NET build, frontend deps, a static
@@ -71,8 +72,8 @@ Shared settings: `house.json` holds them once, and a `demo.json` says only what 
 {"pageLoadMs": 180000}` keeps the house's stack), and `null` takes a house setting away. File paths
 are relative to the file they stand in.
 
-Branding: the house `brand` puts the logo in the `captionBand` for every demo but `tour` (the
-first), so it sits in the caption strip for the whole video and never over the app. Without a band the
+Branding: the house `brand` puts the logo in the `captionBand` of every demo,
+so it sits in the caption strip for the whole video and never over the app. Without a band the
 engine shows it on cards only, which is not enough for a delivered video.
 Say "BeagleTerm" in at least one narration line: the band's wordmark lights up when the name is
 spoken, and with no line saying it the engine's final mux hangs at full CPU instead of finishing
@@ -121,7 +122,7 @@ has git, htop, vim, less, man, tmux and python3-pil for the terminals to use. In
 - `env.sh` in the root exports exactly this environment; `lib/stack.mjs` sources it, so a segment
   can run `bctl` against the demo daemon (`await bctl('notice', 'post', ...)`);
 - `BEAGLETERM_INSTANCE=demo` and a run-unique `UID` give it its own socket namespace;
-- the SSH config and known_hosts it is given are empty files in that root, and the tour connects
+- the SSH config and known_hosts it is given are empty files in that root, and the demos connect
   to no remote host;
 - the terminals' PATH starts with the root's `bin/`: the `bctl` built from this tree,
   `show-images` (prints the two image cards) and `write-notes` (fills an editor overlay a line at a
@@ -143,7 +144,7 @@ streamed command repeats a few lines across a reload).
 
 ## Write another video
 
-1. `mkdir scripts/demo-video/<name>/segments` and copy `survival/demo.json` as a start. Change
+1. `mkdir scripts/demo-video/<name>/segments` and copy `close-the-window/demo.json` as a start. Change
    `name`, the cards and the segments; the rest comes from `house.json`.
 2. A browser segment is `export default async (d) => { ... }`. `d.page` is already on the app
    (`"url"` in the segment, `http://127.0.0.1:5373/`); `d.mark(name)` stamps

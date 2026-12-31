@@ -378,8 +378,7 @@ claude code running, persistent terminal WSL SSH.
   payload needs .NET 10 there) · PowerShell objects as grids · Where it stands (channel from `release.mjs`, platforms,
   dated link to limitations) · Choose something else if… (links to `/compare/`) · Read more (the
   published `/use/` articles).
-- Media: hero = the README survival take, 15-18 s, silent, captioned, cut from the `survival/` segments
-  of the demo-video harness (LP Top 10, item 4); clip 2 = the `talk` agent clip; clip 3 = the
+- Media: hero = the film "More than one prompt in one window" (`scripts/demo-video/more-than-one-prompt`); clip 2 = the `talk` agent clip; clip 3 = the
   unscripted "remote in one command" take (`/workspace user@host`, close, reopen, still running; LP
   item 5). Still: desktops in the sidebar and background work in the dock. Wire through `site/src/components/landing/DemoVideo.astro`
   (`demo.src` is `undefined` today).
@@ -477,7 +476,7 @@ terminal. Publishes `docs/marketing/drafts/article-keep-claude-code-running.md` 
 frontmatter already names this URL as canonical (dev.to cross-post with `canonical_url`).
 - T: `Keep Claude Code running after closing the terminal`
 - M: `Keep Claude Code alive when the terminal window closes: tmux on the host, or a terminal whose sessions live in a server. Steps for WSL and SSH, with limits.`
-- Media: the survival take from `/`; still of the Detached list. Out: `/guide/features/remoting/`,
+- Media: the film `scripts/demo-video/close-the-window`; still of the Detached list. Out: `/guide/features/remoting/`,
   `/use/tmux-for-windows/`, `/guide/first-agent/`, `/download/`; (from P1) `/use/claude-code-wsl/`,
   `/use/claude-code-over-ssh/` replace the remoting link in the WSL and SSH steps.
 - Src: the draft; `README.md`.

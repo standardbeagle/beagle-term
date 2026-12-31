@@ -4,9 +4,9 @@
 # takes. Normally run on a fleet runner through fleet.sh; works on any host with the requirements
 # in README.md.
 #
-#   scripts/demo-video/record.sh survival                    # record + assemble + deliver
-#   scripts/demo-video/record.sh survival --only=detach      # re-record one segment, re-assemble
-#   scripts/demo-video/record.sh survival --assemble-only    # re-cut from kept takes (KEEP_TAKES=1 earlier)
+#   scripts/demo-video/record.sh close-the-window                    # record + assemble + deliver
+#   scripts/demo-video/record.sh close-the-window --only=window      # re-record one segment, re-assemble
+#   scripts/demo-video/record.sh close-the-window --assemble-only    # re-cut from kept takes (KEEP_TAKES=1 earlier)
 #   scripts/demo-video/record.sh powershell/objects          # a demo in a subdirectory
 #
 # Env: BEAGLE_DEMO_DELIVER (default scripts/demo-video/out/deliver) — <name>/ under it gets

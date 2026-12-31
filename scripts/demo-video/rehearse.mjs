@@ -3,7 +3,7 @@
 // against it in a real (headless) Chromium, and save a screenshot at every `d.mark(name)`.
 // Iterate here until a segment reads well, then record it with the engine.
 //
-//   node scripts/demo-video/rehearse.mjs tour/segments/terminals.mjs [more.mjs ...] [--out <dir>]
+//   node scripts/demo-video/rehearse.mjs more-than-one-prompt/segments/tour.mjs [more.mjs ...] [--out <dir>]
 //
 // Needs `--prepare` to have run, and playwright resolvable from the engine checkout
 // (PLAYWRIGHT_MODULE=/path/to/node_modules/playwright/index.mjs, else the agnt docs-site copy).

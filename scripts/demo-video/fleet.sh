@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Record a video on a fleet runner and copy the finished files back here.
 #
-#   scripts/demo-video/fleet.sh survival [engine flags]
-#   scripts/demo-video/fleet.sh --rehearse survival/segments/detach.mjs [more.mjs]   # screenshots, no video
+#   scripts/demo-video/fleet.sh close-the-window [engine flags]
+#   scripts/demo-video/fleet.sh --rehearse close-the-window/segments/window.mjs [more.mjs]   # screenshots, no video
 #
 # fleet-run ships this checkout (uncommitted work included) to whichever runner has room, runs
 # record.sh there under a booking, and this script then copies <name>/ from the runner into

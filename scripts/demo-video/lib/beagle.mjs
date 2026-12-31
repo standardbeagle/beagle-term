@@ -25,7 +25,7 @@ const sleep = (page, ms) => page.waitForTimeout(ms);
 
 // --- the visible pointer -------------------------------------------------------------------
 // A dot that follows real mouse events and pulses on click. Installed as an init script so it
-// survives the reloads the tour does on purpose.
+// survives the reloads a take does on purpose.
 const CURSOR_SCRIPT = `(() => {
   if (window.__demoCursor) return; window.__demoCursor = true;
   const mount = () => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Poster still + animated webp (for a README) from an assembled demo.
-#   scripts/demo-video/finish.sh tour      # reads tour/out/<name>.webm, writes beside it
-#   POSTER_AT=12 scripts/demo-video/finish.sh tour   # take the poster at 12s instead of 6s
+#   scripts/demo-video/finish.sh close-the-window   # reads close-the-window/out/<name>.webm, writes beside it
+#   POSTER_AT=12 scripts/demo-video/finish.sh close-the-window   # take the poster at 12s instead of 6s
 set -euo pipefail
 dir="$(cd "$(dirname "$0")" && pwd)/${1:?usage: finish.sh <demo-dir>}"
 name=$(node -e "console.log(require(process.argv[1]).name)" "$dir/demo.json")
