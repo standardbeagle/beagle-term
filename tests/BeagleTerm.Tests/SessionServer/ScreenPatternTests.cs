@@ -36,6 +36,8 @@ public class ScreenPatternTests
         "❯ Looks good — save it\n  Discard and exit", "Discard and exit\n ↑ 7 more lines\n enter to confirm · esc to cancel\n",
         "Proceed? [Y/n] ", "password for me: ", "Enter the verification code (6 digits): ", "Press any key to continue . . .",
         "Password: ●●●●", "ANTHROPIC_API_KEY", "Your PIN", "Welcome to Claude Code", "1.2k tokens used", "see ~/code/app", "in /usr/key/x",
+        "⬝⬝■■ esc interrupt", "△ Permission required", "Allow once  Allow always  Reject  enter confirm", "┃ tea or coffee?",
+        "↑↓ select  enter submit  esc dismiss",
     ];
 
     /// <summary>What the screens below are made of: every word and mark a pattern looks for, and what may stand between them.</summary>
@@ -48,6 +50,7 @@ public class ScreenPatternTests
         "Enter to select", "Enter to confirm", "Looks good — save it\n", "Discard and exit\n", "to navigate", "Esc to cancel", "general-purpose", " (+3)",
         "[Y/n]", "(yes/no/[fingerprint])", "y/n", "password", " for me", "Passphrase", "verification code", "token", "Press any key", " to continue", " . . .",
         "api-key", "Claude Code", "7k tokens", " ~/", "C:\\", "/", "*", "•",
+        "┃", "△ ", "esc interrupt", "enter confirm", "enter submit", "esc dismiss",
     ];
 
     private static IReadOnlyList<(string Name, Regex Pattern)> Patterns { get; } =

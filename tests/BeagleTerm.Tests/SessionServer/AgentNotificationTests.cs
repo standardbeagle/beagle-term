@@ -23,7 +23,7 @@ public class AgentNotificationTests
     [Theory]
     [InlineData("\u001b]9;Approve the command?\u001b\\", P.SourceNotification, null, "Approve the command?")]
     [InlineData("\u001b]777;notify;Gemini;Action required\u0007", P.SourceNotification, "Gemini", "Action required")]
-    [InlineData("\u001b]99;;Session complete\u001b\\", P.SourceNotification, null, "Session complete")]
+    [InlineData("\u001b]99;;Session complete\u001b\\", P.SourceNotification, "Session complete", null)] // text with no part named is the title
     [InlineData("\u001b]9;All tasks are done\u001b\\", P.SourceNotification, null, "All tasks are done")]
     [InlineData(Bell, P.SourceBell, null, null)]
     public async Task ASilentAgentsNotification_NeedsYou_AndIsNeverDone(string printed, string source, string? title, string? words)
