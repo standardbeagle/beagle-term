@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
@@ -42,6 +43,9 @@ internal sealed class SecretBroker : IDisposable
 {
     /// <summary>Renewal well inside the daemon's default 12h lease.</summary>
     internal static readonly TimeSpan RenewEvery = TimeSpan.FromHours(4);
+
+    /// <summary>This computer's own session server.</summary>
+    private static readonly string LocalKey = new LocalTransportConfig().ConnectionKey!;
 
     private readonly Func<CancellationToken, Task<ISessionBridge>> _vault;
     private readonly ISecretConsentAsker? _asker;
@@ -99,7 +103,7 @@ internal sealed class SecretBroker : IDisposable
         var key = config.ConnectionKey;
         // A config the local daemon serves (psremote://) rides the local bridge, which is not a host to lend to.
         if (string.IsNullOrEmpty(key)) return;
-        if (config.ServedByLocalDaemon || string.Equals(key, "local", StringComparison.OrdinalIgnoreCase))
+        if (config.ServedByLocalDaemon || string.Equals(key, LocalKey, StringComparison.OrdinalIgnoreCase))
         {
             // What changed while this bridge was not there was announced to nobody.
             if (WatchVault(bridge)) _ = RefreshAllAsync();
@@ -125,13 +129,22 @@ internal sealed class SecretBroker : IDisposable
         LastLend = LendAsync(bridge, key, CancellationToken.None);
     }
 
+    /// <summary>
+    /// This window is connected to a host (<see cref="HostLinks"/>), with or without a tab on it. For this computer's
+    /// session server that is enough to hear it: a terminal there may ask while every tab here is on another host.
+    /// </summary>
+    public void OnHostLinked(ISessionBridge bridge, string? hostId)
+    {
+        if (hostId == SessionTransportRegistry.HostLinkPrefix + LocalKey) OnBridgeConnected(bridge, new LocalTransportConfig());
+    }
+
     /// <summary>The vault changed: every connected host gets its new answer.</summary>
     public Task RefreshAllAsync(CancellationToken ct = default) =>
         LastLend = Task.WhenAll(_hosts.ToArray().Select(h => LendAsync(h.Key, h.Value, ct)));
 
     /// <summary>
     /// Hears that the vault changed by another way than this window (<c>bctl secret</c> on this computer), so that the
-    /// hosts follow at once and not at the next renewal.
+    /// hosts follow at once and not at the next renewal, and what a terminal on this computer asks the user.
     /// </summary>
     private bool WatchVault(ISessionBridge vault)
     {
@@ -139,6 +152,8 @@ internal sealed class SecretBroker : IDisposable
         EventHandler<WorkspaceNotificationEventArgs> onNotification = (_, e) =>
         {
             if (e.Method == "secret.vaultChanged") _ = RefreshAllAsync();
+            // A terminal on this computer asked for a change: the user is asked here, as for a host's.
+            else _relay?.OnNotification(vault, LocalKey, e.Method, e.Params, ownVault: true);
         };
         _tracker.Track(() => vault.NotificationReceived += onNotification, () => vault.NotificationReceived -= onNotification);
         return true;

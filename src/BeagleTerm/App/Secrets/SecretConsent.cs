@@ -17,9 +17,23 @@ internal enum SecretConsentAnswer
     NotNow,
     /// <summary>"Store in BeagleTerm" — the answer to a host's request to add secrets to the vault.</summary>
     Store,
-    /// <summary>"Change" — the answer to a host's request to change how secrets are handed to new terminals.</summary>
+    /// <summary>"Change" — the answer to a request to change how secrets are handed to new terminals, or the backup command.</summary>
     Change,
 }
+
+/// <summary>A secret a terminal wants stored, as it would be in the vault. Never its value.</summary>
+/// <param name="Delivery">Null: the usual one, or for a replaced secret the one it has.</param>
+internal sealed record SecretToStore(string Name, IReadOnlyList<string> Aliases, IReadOnlyList<string> Scopes, string? Delivery);
+
+/// <summary>
+/// What a terminal on this computer wants to change in the vault. <paramref name="Kind"/> is "store" (with
+/// <paramref name="Stores"/>), "delivery" (with <paramref name="Delivery"/>) or "hook" (with <paramref name="Command"/>, run
+/// after each backup with the secrets <paramref name="Names"/>).
+/// </summary>
+/// <param name="ProcessId">The terminal, when it is still there.</param>
+internal sealed record SecretTerminalQuestion(string Kind, string? ProcessId, IReadOnlyList<string> Names,
+    IReadOnlyList<string>? Replacing = null, IReadOnlyList<SecretToStore>? Stores = null, string? Delivery = null,
+    string? Command = null, int? TimeoutSeconds = null);
 
 /// <summary>Asks the user whether secrets that reach a host only through <c>hosts:*</c> may go there.</summary>
 internal interface ISecretConsentAsker
@@ -39,6 +53,12 @@ internal interface ISecretConsentAsker
     /// </summary>
     Task<SecretConsentAnswer> AskDeliveryAsync(string connectionKey, IReadOnlyList<string> names, string delivery,
         CancellationToken ct) => Task.FromResult(SecretConsentAnswer.NotNow);
+
+    /// <summary>
+    /// A terminal on this computer asked for a change to the vault. Store (a store), Change (the others), Deny or NotNow.
+    /// </summary>
+    Task<SecretConsentAnswer> AskTerminalAsync(SecretTerminalQuestion question, CancellationToken ct) =>
+        Task.FromResult(SecretConsentAnswer.NotNow);
 }
 
 /// <summary>
@@ -55,10 +75,11 @@ internal sealed class SecretConsentService : ISecretConsentAsker
 {
     internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(3);
 
-    /// <summary><c>Kind</c> is "lend" (may this host have them?), "store" (may this host add them?) or "delivery" (may it change how they are handed out?).</summary>
+    /// <summary><c>Kind</c> is "lend" (may this host have them?), "store" (may this host add them?) or "delivery" (may it change how they are handed out?).
+    /// <c>Terminal</c>: a terminal on this computer asks, and not a host.</summary>
     private sealed record Pending(TaskCompletionSource<SecretConsentAnswer> Answer, string ConnectionKey,
         IReadOnlyList<string> Names, DateTimeOffset Deadline, string Kind = "lend", IReadOnlyList<string>? Replacing = null,
-        string? Delivery = null);
+        string? Delivery = null, SecretTerminalQuestion? Terminal = null);
 
     private readonly Action<string, object> _send;
     private readonly TimeSpan _timeout;
@@ -89,12 +110,15 @@ internal sealed class SecretConsentService : ISecretConsentAsker
     public Task<SecretConsentAnswer> AskDeliveryAsync(string connectionKey, IReadOnlyList<string> names, string delivery,
         CancellationToken ct) => AskAsync(connectionKey, names, "delivery", null, ct, delivery);
 
+    public Task<SecretConsentAnswer> AskTerminalAsync(SecretTerminalQuestion question, CancellationToken ct) =>
+        AskAsync("local", question.Names, question.Kind, question.Replacing, ct, question.Delivery, question);
+
     private async Task<SecretConsentAnswer> AskAsync(string connectionKey, IReadOnlyList<string> names, string kind,
-        IReadOnlyList<string>? replacing, CancellationToken ct, string? delivery = null)
+        IReadOnlyList<string>? replacing, CancellationToken ct, string? delivery = null, SecretTerminalQuestion? terminal = null)
     {
         var id = "secret-consent-" + Guid.NewGuid().ToString("N");
         var pending = new Pending(new TaskCompletionSource<SecretConsentAnswer>(TaskCreationOptions.RunContinuationsAsynchronously),
-            connectionKey, names, _time.GetUtcNow() + _timeout, kind, replacing, delivery);
+            connectionKey, names, _time.GetUtcNow() + _timeout, kind, replacing, delivery, terminal);
         _pending[id] = pending;
         try
         {
@@ -128,7 +152,7 @@ internal sealed class SecretConsentService : ISecretConsentAsker
         {
             SecretConsentAnswer.AllowHost or SecretConsentAnswer.AllowOnce => pending.Kind == "lend",
             SecretConsentAnswer.Store => pending.Kind == "store",
-            SecretConsentAnswer.Change => pending.Kind == "delivery",
+            SecretConsentAnswer.Change => pending.Kind is "delivery" or "hook",
             _ => true,
         };
         if (!belongs) answer = SecretConsentAnswer.NotNow;
@@ -159,6 +183,13 @@ internal sealed class SecretConsentService : ISecretConsentAsker
         kind = pending.Kind,
         replacing = pending.Replacing ?? [],
         delivery = pending.Delivery,
+        terminal = pending.Terminal is { } t ? new
+        {
+            processId = t.ProcessId,
+            stores = (t.Stores ?? []).Select(s => new { name = s.Name, aliases = s.Aliases, scopes = s.Scopes, delivery = s.Delivery }),
+            command = t.Command,
+            timeoutSeconds = t.TimeoutSeconds,
+        } : null,
         timeoutMs = (long)Math.Max(0, (pending.Deadline - _time.GetUtcNow()).TotalMilliseconds),
     });
 }
