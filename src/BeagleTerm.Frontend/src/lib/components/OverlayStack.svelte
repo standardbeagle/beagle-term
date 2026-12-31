@@ -15,6 +15,10 @@
   import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import DatabaseBrowser from '$lib/components/database/DatabaseBrowser.svelte';
   import ClaudeChat from '$lib/components/ClaudeChat.svelte';
+  import ClaudeResumeList from '$lib/components/ai/ClaudeResumeList.svelte';
+  import type { AskingChat } from '$lib/stores/claude-conversations';
+  import type { ResumeWanted } from '$lib/utils/claude-command';
+  import { buildClaudeSpawnArgs } from '$lib/utils/claude-pty';
   import { goToTerminal } from '$lib/utils/post-owner';
   import { openNode } from '$lib/utils/rail-open';
   import LegacyCopilotChat from '$lib/components/LegacyCopilotChat.svelte';
@@ -42,7 +46,7 @@
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { provideDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
-  import { databaseSessionResolver, getOverlayManager, sessionToRestartOn } from '$lib/stores/overlay-manager.svelte';
+  import { databaseSessionResolver, getOverlayManager, sessionToRestartOn, type PtyRequestEvent } from '$lib/stores/overlay-manager.svelte';
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
   import { on } from '$lib/stores/messages';
   import { remoteConnectionKey, connectionStore, formatFailureReason } from '$lib/stores/connection.svelte';
@@ -513,8 +517,31 @@
     }
   }
 
+  /** Who asked for another chat: a chat, or a line at the prompt. */
+  interface Asker { sessionManagerId?: string; ownerProcessId?: string | null }
+  const askerOf = (slot: AgentChatSlot): Asker =>
+    ({ sessionManagerId: slot.session.init?.sessionManagerId as string | undefined, ownerProcessId: slot.ownerProcessId });
+
+  /** The resume list `/claude --resume` or `--continue` opened, and the line's terminal, which gets the keyboard back. */
+  let resuming = $state.raw<{ from: AskingChat; what: ResumeWanted; asker: Asker; went?: boolean } | null>(null);
+
+  function openRequested(event: PtyRequestEvent): void {
+    if (!event.resume) overlayManager.handlePtyRequest(overlay, event);
+    else if (event.sessionManagerId && event.cwd) {
+      resuming = {
+        from: { sessionManagerId: event.sessionManagerId, cwd: event.cwd, argv: ['claude', ...buildClaudeSpawnArgs(event.args)] },
+        what: event.resume, asker: event
+      };
+    }
+  }
+
+  function closeResumeList(): void {
+    if (!resuming?.went) focusTerminalSoon();
+    resuming = null;
+  }
+
   /** Opens a chat on a /claude process its host runs already, beside the one that asked. */
-  function attachClaudeChat(asker: AgentChatSlot, chatProcessId: string, at: { sessionManagerId?: string; cwd?: string } = {}): void {
+  function attachClaudeChat(asker: Asker, chatProcessId: string, at: { sessionManagerId?: string; cwd?: string } = {}): void {
     overlayManager.handlePtyRequest(overlay, {
       type: 'claude',
       args: [],
@@ -522,14 +549,14 @@
       // Finished and stopped by its host: there is no process to attach to, only its conversation to read back.
       ...(claudeRests.of(chatProcessId) ? { recovered: true } : {}),
       ...(at.cwd ? { cwd: at.cwd } : {}),
-      sessionManagerId: at.sessionManagerId ?? (asker.session.init?.sessionManagerId as string | undefined),
+      sessionManagerId: at.sessionManagerId ?? asker.sessionManagerId,
       ownerProcessId: asker.ownerProcessId
     });
   }
 
   /** Goes to the chat or terminal that has a conversation, on whatever desktop; a chat no desktop shows is opened here. */
   async function showConversation(
-    asker: AgentChatSlot, holder: { processId: string; sessionManagerId?: string; state: string; title: string }
+    asker: Asker, holder: { processId: string; sessionManagerId?: string; state: string; title: string }
   ): Promise<string | null> {
     const here = overlay.findChat('claude', holder.processId);
     if (here) { overlay.selectChat('claude', here.id); return null; }
@@ -710,7 +737,7 @@
       {desktopId}
       {overlay}
       layerHidden={hasOverlay}
-      onPtyRequest={(event) => overlayManager.handlePtyRequest(overlay, event)}
+      onPtyRequest={openRequested}
       onViewRequest={(filePath, ownerProcessId) => overlayManager.openViewer(overlay, filePath, { ownerProcessId })}
       onDatabaseRequest={(path, sessionManagerId, ownerProcessId) =>
         overlayManager.openDatabase(overlay, path, { sessionManagerId, ownerProcessId })}
@@ -878,6 +905,13 @@
   </div>
 {/if}
 
+{#if resuming}
+  {@const at = resuming}
+  <ClaudeResumeList from={at.from} {...at.what} onClose={closeResumeList}
+    onResumed={(chat) => { at.went = true; attachClaudeChat(at.asker, chat.chatProcessId, chat); }}
+    onShow={async (holder) => { const why = await showConversation(at.asker, holder); at.went = why === null; return why; }} />
+{/if}
+
 <!-- Database browser overlay (for /db, or a listing's "Database" action) -->
 {#if overlay.database}
   <div class="overlay-layer database-layer" tabindex="-1">
@@ -950,11 +984,11 @@
               const open = overlay.findChat('claude', chatProcessId);
               if (open) { overlay.selectChat('claude', open.id); return; }
               // Its chat is not open here (closed, or on another desktop): attach to it, as restore does.
-              attachClaudeChat(slot, chatProcessId);
+              attachClaudeChat(askerOf(slot), chatProcessId);
             }}
             folder={chatCwd(slot)}
-            onResumed={(chat) => attachClaudeChat(slot, chat.chatProcessId, chat)}
-            onShowConversation={(holder) => showConversation(slot, holder)}
+            onResumed={(chat) => attachClaudeChat(askerOf(slot), chat.chatProcessId, chat)}
+            onShowConversation={(holder) => showConversation(askerOf(slot), holder)}
           />
           </ChatPaneSlot>
         {/if}

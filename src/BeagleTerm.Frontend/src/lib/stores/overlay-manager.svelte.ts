@@ -5,6 +5,7 @@
  * OverlayStack and its children read overlay state from context instead of props.
  */
 
+import type { ResumeWanted } from '$lib/utils/claude-command';
 import { ChatAttachments } from './chat-attachments.svelte';
 import { telemetryStore } from './telemetry.svelte';
 import { userOpened } from './user-open';
@@ -90,6 +91,8 @@ export interface PtyRequestEvent {
    * `--resume <id>`), run as given. A recovered Claude-through-ACP chat's "Continue in /claude".
    */
   resumeArgv?: string[];
+  /** `/claude --resume` and `--continue`: opens the resume list on the project of `cwd`, not a chat. */
+  resume?: ResumeWanted;
 }
 
 /** Null session used when no desktop is active (brief initialization window). */

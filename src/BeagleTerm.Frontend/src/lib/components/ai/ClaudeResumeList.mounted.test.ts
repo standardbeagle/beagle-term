@@ -155,6 +155,92 @@ describe('ClaudeResumeList', () => {
     expect(asked()[0]).toMatchObject({ conversationId: A, folder: 'copy' });
   });
 
+  it('shows how large each is, and nothing when the host does not say', async () => {
+    page = { project: '/', items: [row(A, { size: 1536 }), row(T)], nextCursor: null };
+    await render();
+    expect(rowOf(A).textContent).toMatch(/1[.,]5 KB/);
+    expect(rowOf(T).textContent).not.toMatch(/KB| B/);
+  });
+
+  it('shows the last messages of one, and closes them again', async () => {
+    answer = (type) => (type === 'claudeconv:list' ? page
+      : { items: [{ role: 'user', text: 'fix the parser' }, { role: 'assistant', text: 'Done.', at: '2026-12-20T10:00:00Z' }], earlier: true });
+    await render();
+    const open = () => rowOf(A).querySelector('[data-testid="resume-details"]');
+    await press(open());
+    expect(calls.at(-1)).toEqual({ type: 'claudeconv:preview', payload: { sessionManagerId: 'sm-1', id: A } });
+    expect(rowOf(A).querySelector('[data-testid="resume-preview"]')?.textContent).toMatch(/You[\s\S]*fix the parser[\s\S]*Claude[\s\S]*Done\./);
+    expect(asked()).toEqual([]);
+    await press(open());
+    expect(host.querySelector('[data-testid="resume-detail"]')).toBeNull();
+  });
+
+  it('renames one, and Escape while typing leaves only the name', async () => {
+    answer = (type, payload) => {
+      if (type === 'claudeconv:list') return page;
+      if (type === 'claudeconv:rename') return { title: payload.name || 'Title 1', renamed: !!payload.name };
+      return { items: [], earlier: false };
+    };
+    await render();
+    await press(rowOf(A).querySelector('[data-testid="resume-details"]'));
+    const input = () => host.querySelector<HTMLInputElement>('[data-testid="resume-name"]');
+    const key = async (key: string) => { input()!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); await settle(); };
+    await press(host.querySelector('[data-testid="resume-rename"]'));
+    await key('Escape');
+    expect(input()).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await press(host.querySelector('[data-testid="resume-rename"]'));
+    input()!.value = 'Parser';
+    input()!.dispatchEvent(new Event('input', { bubbles: true }));
+    await key('Enter');
+    expect(calls.at(-1)).toEqual({ type: 'claudeconv:rename', payload: { sessionManagerId: 'sm-1', cwd: '/home/dev/app', id: A, name: 'Parser' } });
+    expect(rowOf(A).querySelector('.title')?.textContent).toBe('Parser');
+  });
+
+  it('keeps the name being typed when it could not be saved', async () => {
+    answer = (type) => {
+      if (type === 'claudeconv:rename') throw new Error('The conversation could not be renamed.');
+      return type === 'claudeconv:list' ? page : { items: [], earlier: false };
+    };
+    await render();
+    await press(rowOf(A).querySelector('[data-testid="resume-details"]'));
+    await press(host.querySelector('[data-testid="resume-rename"]'));
+    await press(button(/Save name/));
+    expect(host.querySelector('[data-testid="resume-name"]')).not.toBeNull();
+    expect(rowOf(A).textContent).toContain('could not be renamed');
+  });
+
+  it('asks for a copy in the same folder, unless that folder is gone', async () => {
+    page = { project: '/', items: [row(A), row(T, { folderExists: false })], nextCursor: null };
+    answer = (type) => (type === 'claudeconv:list' ? page : type === 'claudeconv:preview' ? { items: [], earlier: false }
+      : { status: 'resumed', chatProcessId: 'chat-5', conversationId: 'new', cwd: '/home/dev/app' });
+    await render();
+    const fork = () => host.querySelector<HTMLButtonElement>('[data-testid="resume-fork"]')!;
+    await press(rowOf(T).querySelector('[data-testid="resume-details"]'));
+    expect(fork().disabled).toBe(true);
+    await press(rowOf(A).querySelector('[data-testid="resume-details"]'));
+    await press(fork());
+    expect(asked()[0]).toMatchObject({ conversationId: A, folder: 'fork' });
+    expect(onResumed).toHaveBeenCalledOnce();
+  });
+
+  it('goes on with the newest of the folder by itself, and says when there is none', async () => {
+    resume = () => ({ status: 'resumed', chatProcessId: 'chat-6', conversationId: A, cwd: '/home/dev/app' });
+    answer = (type, payload) => (type !== 'claudeconv:list' ? resume() : payload.here ? { project: '/', items: [row(A)], nextCursor: 'x' } : page);
+    await render({ latest: true });
+    expect(asked().map((a) => a.conversationId)).toEqual([A]);
+    expect(onClose).toHaveBeenCalledOnce();
+    await unmount(mounted!);
+
+    calls.length = 0;
+    answer = (_type, payload) => (payload.here ? { project: '/', items: [], nextCursor: payload.cursor ? null : 'more' } : page);
+    await render({ latest: true });
+    expect(asked()).toEqual([]);
+    expect(host.querySelector('[data-testid="resume-no-latest"]')?.textContent).toContain('/home/dev/app');
+    expect(host.querySelectorAll('[data-testid="resume-row"]').length).toBe(2);
+  });
+
   it('opens the one named by /resume at once, and says so when the host does not have it', async () => {
     resume = () => { throw new Error('This computer has no such Claude conversation.'); };
     const unknown = '99999999-2222-4333-8444-555555555555';

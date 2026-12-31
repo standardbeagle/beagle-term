@@ -5,6 +5,7 @@
  * window shows the list, sends which one the user picked, and opens the chat the host started.
  */
 import { tryRequest, type RpcOutcome } from '$lib/stores/rpc';
+import { resumeWanted } from '$lib/utils/claude-command';
 
 export type ConversationState = 'closed' | 'open' | 'terminal' | 'resting' | 'starting';
 
@@ -20,6 +21,17 @@ export interface ClaudeConversation {
   processId?: string | null;
   /** The conversation this one was started from: a thread, or a copy. */
   parentId?: string | null;
+  /** Bytes of its file, with what the tools answered. Absent from an older host. */
+  size?: number;
+  /** The title is a name the user gave it. */
+  renamed?: boolean;
+}
+
+export interface ConversationPreview {
+  /** Oldest first; `at` is ISO 8601 UTC. */
+  items: { role: 'user' | 'assistant'; text: string; at?: string | null }[];
+  /** More was said before these. */
+  earlier: boolean;
 }
 
 export interface ConversationPage {
@@ -29,8 +41,9 @@ export interface ConversationPage {
   nextCursor?: string | null;
 }
 
-/** Where to go on: the conversation's own folder (absent), the project's, its worktree made again, or a copy in a new one. */
-export type ResumeFolder = 'project' | 'recreate' | 'copy';
+/** Where to go on: the conversation's own folder (absent), the project's, its worktree made again; or a copy, in a new
+ * worktree (`copy`) or in the same folder (`fork`). */
+export type ResumeFolder = 'project' | 'recreate' | 'copy' | 'fork';
 
 export type ResumeAnswer =
   | { status: 'resumed'; chatProcessId: string; sessionManagerId?: string; conversationId: string; cwd: string }
@@ -48,13 +61,15 @@ export interface AskingChat {
 const RESUME_SILENCE_MS = 120_000;
 
 export function listConversations(
-  from: Pick<AskingChat, 'sessionManagerId' | 'cwd'>, what: { query?: string; cursor?: string | null }, signal: AbortSignal
+  from: Pick<AskingChat, 'sessionManagerId' | 'cwd'>, what: { query?: string; cursor?: string | null; here?: boolean; limit?: number }, signal: AbortSignal
 ): Promise<RpcOutcome<ConversationPage>> {
   return tryRequest<ConversationPage>('claudeconv:list', {
     sessionManagerId: from.sessionManagerId,
     cwd: from.cwd,
     ...(what.query ? { query: what.query } : {}),
-    ...(what.cursor ? { cursor: what.cursor } : {})
+    ...(what.cursor ? { cursor: what.cursor } : {}),
+    ...(what.here ? { here: true } : {}),
+    ...(what.limit ? { limit: what.limit } : {})
   }, { signal });
 }
 
@@ -69,14 +84,23 @@ export function resumeConversation(from: AskingChat, conversationId: string, fol
   }, { timeoutMs: RESUME_SILENCE_MS });
 }
 
-const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The last messages of a conversation, to tell it from others before it is opened. */
+export function previewConversation(sessionManagerId: string, id: string, signal: AbortSignal): Promise<RpcOutcome<ConversationPreview>> {
+  return tryRequest<ConversationPreview>('claudeconv:preview', { sessionManagerId, id }, { signal });
+}
+
+/** Gives it a name of the user's, or with an empty one its own title back. The host keeps the name; Claude's file is not written. */
+export function renameConversation(
+  from: Pick<AskingChat, 'sessionManagerId' | 'cwd'>, id: string, name: string
+): Promise<RpcOutcome<{ title: string; renamed: boolean }>> {
+  return tryRequest('claudeconv:rename', { sessionManagerId: from.sessionManagerId, cwd: from.cwd, id, name });
+}
 
 /** What a typed `/resume` asks for: one conversation, or the list, searched for the words after it. Null: not that command. */
-export function parseResumeCommand(text: string): { id: string } | { query: string } | null {
+export function parseResumeCommand(text: string): { pick: string } | { query: string } | null {
   const typed = /^\/resume(?:\s+([\s\S]*))?$/i.exec(text.trim());
   if (!typed) return null;
-  const rest = (typed[1] ?? '').trim();
-  return CONVERSATION_ID.test(rest) ? { id: rest.toLowerCase() } : { query: rest };
+  return resumeWanted(typed[1] ?? '');
 }
 
 /** The flags of this chat that a conversation it opens starts with: its model, effort and permission level, as they are now. */

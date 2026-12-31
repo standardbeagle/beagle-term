@@ -7,7 +7,7 @@ describe('parseResumeCommand', () => {
   it('opens the list, searches it, or names one conversation', () => {
     expect(parseResumeCommand('/resume')).toEqual({ query: '' });
     expect(parseResumeCommand('  /resume  the parser ')).toEqual({ query: 'the parser' });
-    expect(parseResumeCommand(`/resume ${ID.toUpperCase()}`)).toEqual({ id: ID });
+    expect(parseResumeCommand(`/resume ${ID.toUpperCase()}`)).toEqual({ pick: ID });
   });
 
   it('leaves everything else to Claude', () => {

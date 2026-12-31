@@ -83,7 +83,7 @@
   import DropZone from './DropZone.svelte';
   import { parseTransferCommand } from '$lib/utils/transfer-commands';
   import { launchAsking, programOf as launchedProgram } from '$lib/stores/launch-confirm.svelte';
-  import { takeCwdOption } from '$lib/utils/agent-cwd-option';
+  import { parseClaudeCommand, type ResumeWanted } from '$lib/utils/claude-command';
   import { resolveAgentStartDir } from '$lib/stores/agent-start-dir';
   import { parsePathArguments, parseSinglePathArgument } from '$lib/utils/path-arguments';
   import { transferStore, type TransferOutcome } from '$lib/stores/transfer.svelte';
@@ -157,6 +157,8 @@ import type { Execution } from '$lib/types';
     host?: string; // Remote host URI for /ssh, /docker, /wsl
     cwd?: string; // `--cwd <path>` for /claude and /acp, as typed (the host resolves it)
     cwdError?: string; // Why a `--cwd` could not be read
+    resume?: ResumeWanted; // `/claude --resume` or `--continue`: the resume list, not a new chat
+    refused?: string; // `/claude` with an option it does not know
   }
 
   /**
@@ -184,18 +186,18 @@ import type { Execution } from '$lib/types';
 
     // /claude command - Claude CLI interactive mode
     // Text after /claude becomes the initial prompt, not CLI args
-    if (trimmed === '/claude' || trimmed.match(/^\/claude\s/)) {
+    const claude = parseClaudeCommand(trimmed);
+    if (claude) {
       // `/claude --cwd <path> [prompt]`, or `/claude <folder> [prompt]`: the agent starts there instead of the session's
       // directory (§6.3); a relative folder is the session's, and one that does not exist is an error.
-      const opt = takeCwdOption(trimmed.startsWith('/claude ') ? trimmed.slice(8) : '', { folderFirst: true });
       return {
         type: 'claude',
         command: 'claude',
         args: [], // No extra CLI args - use standard JSON streaming mode
-        initialPrompt: opt.rest || undefined,
+        initialPrompt: claude.kind === 'chat' ? claude.prompt : undefined,
         label: 'Claude CLI',
-        ...(opt.cwd ? { cwd: opt.cwd } : {}),
-        ...(opt.error ? { cwdError: opt.error } : {})
+        ...(claude.kind === 'error' ? { refused: claude.message } : claude.cwd ? { cwd: claude.cwd } : {}),
+        ...(claude.kind === 'resume' ? { resume: claude.what } : {})
       };
     }
 
@@ -522,6 +524,22 @@ import type { Execution } from '$lib/types';
     }), { confirmed: true });
   }
 
+  /** `/claude --resume` and `--continue`: the resume list on the project of the tab the line was typed in, or of `--cwd`. */
+  async function openEarlier(resume: ResumeWanted, typedCwd: string | undefined, line: string, target: ExecutionTarget | null): Promise<void> {
+    const refuse = (why: string) => { desktopStore.addCommandError(line, why, target ?? undefined); };
+    const notReady = placeNotReady(target);
+    if (notReady) return refuse(notReady);
+    const place = promptPlace(target);
+    let cwd = sessionManagerStore.getCwd(place.sessionManagerId);
+    if (typedCwd) {
+      const dir = await resolveAgentStartDir(place.sessionManagerId, typedCwd);
+      if (!dir.ok) return refuse(dir.error);
+      cwd = dir.cwd;
+    }
+    if (!cwd) return refuse('The folder of this terminal is not known yet, so its conversations cannot be listed. Try again in a moment.');
+    dispatchPtyRequest({ type: 'claude', args: [], resume, cwd, sessionManagerId: place.sessionManagerId, ...ownerOf('claude', place) });
+  }
+
   /** Whose it is: an edited file belongs to the shell whose machine it is on, a chat to the tab it was asked for in. */
   function ownerOf(type: PtyCommandType, place: PromptPlace): { ownerProcessId?: string } {
     const id = type === 'edit' ? place.ownerProcessId : place.process?.id;
@@ -717,6 +735,15 @@ import type { Execution } from '$lib/types';
       return true;
     }
 
+    if (parsed.refused) {
+      desktopStore.addCommandError(command, parsed.refused, target ?? undefined);
+      return true;
+    }
+    if (parsed.resume) {
+      void openEarlier(parsed.resume, parsed.cwd, command, target);
+      return true;
+    }
+
     // Claude, ACP, and editor use the overlay PTY dispatch
     if (parsed.type === 'claude' || parsed.type === 'acp' || parsed.type === 'edit') {
       if (parsed.cwdError) {
@@ -879,6 +906,8 @@ import type { Execution } from '$lib/types';
     ownerProcessId?: string;
     /** A directory on the session's host the agent starts in (`--cwd`, resolved by the host). */
     cwd?: string;
+    /** The resume list instead of a new chat. */
+    resume?: ResumeWanted;
   }
 
   interface Props {
