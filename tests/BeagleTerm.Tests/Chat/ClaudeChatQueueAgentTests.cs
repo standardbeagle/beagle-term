@@ -53,6 +53,11 @@ public sealed class ClaudeChatQueueAgentTests : IDisposable
 
         public AgentTurnSnapshot? TurnsOf(string processId) => Live ? Snap() : null;
 
+        /// <summary>The prompts kept in the chat's record.</summary>
+        public readonly List<string> Recorded = [];
+
+        public void RecordPrompt(string processId, string text) { lock (Lines) Recorded.Add(text); }
+
         public void Write(string processId, byte[] bytes, bool turnStart)
         {
             if (FailWrites) throw new IOException("broken pipe");
@@ -268,11 +273,20 @@ public sealed class ClaudeChatQueueAgentTests : IDisposable
         _pipe.Result(AgentTurnOutcomes.Done);
         await Until(() => _pipe.Prompts().Count == 1, "the first queued prompt");
         Assert.Equal(["next one"], _pipe.Prompts());
+        Assert.Equal(["next one"], _pipe.Recorded);
         Assert.Contains(_published, p => p.Sent?.Text == "next one");
 
         _pipe.Result(AgentTurnOutcomes.Done);
         await Until(() => _pipe.Prompts().Count == 2, "the second queued prompt");
         Assert.Empty(Q.Items);
+    }
+
+    [Fact]
+    public void ATypedPrompt_IsNotRecordedHere_ItsWriteDoesThat()
+    {
+        _agent.OnClientInput(Chat, Line("""{"type":"user","message":{"role":"user","content":"typed"}}"""));
+        Assert.Equal(["typed"], _agent.RecentOf(Chat).Messages);
+        Assert.Empty(_pipe.Recorded);
     }
 
     [Fact]

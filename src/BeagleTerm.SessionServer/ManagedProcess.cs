@@ -1935,7 +1935,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <para>Throws as <see cref="WriteInput"/> does, plus <see cref="InputDeliveryUncertainException"/>
     /// when the write or flush threw: some bytes may have reached the agent, and it is never retried.</para>
     /// </summary>
-    public void WriteTurnStart(string base64Data)
+    /// <param name="recorded">The prompt is in the record already, as the user typed it (<see cref="RecordPrompt"/>).</param>
+    public void WriteTurnStart(string base64Data, bool recorded = false)
     {
         if (_turns is null)
         {
@@ -1965,6 +1966,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             throw;
         }
 
+        if (!recorded && ClaudeTerminalToChat.PromptIn(bytes) is { } prompt) RecordPrompt(prompt);
         var said = ReportedNow();
         try
         {
@@ -1979,6 +1981,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _turns.CommitTurnStart(overlapped, _turnSink);
         // A prompt is an answer to whatever the program had asked.
         SettleReported(said.Reported, said.Records, answered: true, unreadSince: null);
+    }
+
+    /// <summary>
+    /// A prompt of the user's goes into the chat's record, ahead of its answer. Claude's CLI does not repeat what it was told, so a
+    /// window that opened the chat again had its answers and none of the user's words.
+    /// </summary>
+    internal void RecordPrompt(string text)
+    {
+        if (_turns is not null) _pump.AppendOwnLine(ClaudeTerminalToChat.PromptLine(text, DateTimeOffset.UtcNow));
     }
 
     /// <summary>
