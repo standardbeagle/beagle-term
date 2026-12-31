@@ -471,6 +471,12 @@ export interface ClaudeRateLimitMessage {
   utilization?: number;
 }
 
+/** The host's note in the stream that a permission or a question was answered, in whichever window. */
+export interface ClaudeAnswerMessage {
+  type: 'answer';
+  requestId: string;
+}
+
 /** Anything malformed or of an unrecognized `type` — handled, never thrown. */
 export interface ClaudeUnknownMessage {
   type: 'unknown';
@@ -495,6 +501,7 @@ export type ClaudeStreamMessage =
   | ClaudeUserMessage
   | ClaudeResultMessage
   | ClaudeRateLimitMessage
+  | ClaudeAnswerMessage
   | ClaudeUnknownMessage;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -743,6 +750,8 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
         ...(maxContextWindow(raw.modelUsage) !== undefined ? { contextWindow: maxContextWindow(raw.modelUsage) } : {}),
       };
     }
+    case 'beagleterm_answer':
+      return str(raw.request_id) ? { type: 'answer', requestId: raw.request_id as string } : { type: 'unknown', raw };
     case 'rate_limit_event':
       return parseRateLimit(raw);
     default:

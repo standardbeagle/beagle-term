@@ -393,6 +393,35 @@ internal sealed class DetachOutputRing
         }
     }
 
+    /// <summary>
+    /// The newest page of a chat (<see cref="ChatPage"/>): the sequence in front of the chunk it begins with, and the cursor for
+    /// what is older. All that is held when no turn begins in it. A head an eviction cut into is not a line of the record, so the
+    /// page then begins behind it.
+    /// </summary>
+    internal (long DeliveredThrough, string? Before) NewestPage(int bytes)
+    {
+        // It has said nothing yet. Its record may hold what it goes on from.
+        if (_count == 0) return (-1, ChatPage.CursorOf(long.MaxValue));
+        ReadOnlySpan<byte> At(int i) => _slots[(_head + i) % _slots.Length].Span;
+        long held = 0;
+        var start = -1;
+        for (var i = _count - 1; i >= 0 && start < 0; i--)
+        {
+            held += At(i).Length;
+            if (held >= bytes && ChatPage.StartsTurn(At(i))) start = i;
+        }
+        for (var i = 1; i < _count && start < 0 && _droppedBytes > 0; i++)
+            if (LineChunks.EndsWithNewline(At(i - 1)) && !ChatStamp.IsStamp(At(i - 1))) start = i;
+        if (_droppedBytes == 0 && _bufferedBytes - held <= ChatPage.Rest) start = 0;
+        start = Math.Max(0, start);
+        return (_slots[(_head + start) % _slots.Length].Seq - 1, ChatPage.CursorOf(From(start)));
+
+        IEnumerable<string> From(int at)
+        {
+            for (; at < _count; at++) yield return Convert.ToBase64String(_slots[(_head + at) % _slots.Length].Span);
+        }
+    }
+
     /// <summary>Whether the newest chunk is known to end a line, so what is read next starts one.</summary>
     internal bool EndsLine => _count > 0 && LineChunks.EndsWithNewline(_slots[(_head + _count - 1) % _slots.Length].Span);
 
@@ -637,4 +666,11 @@ internal static class LineChunks
 internal sealed record RingChunk(long Seq, string Data);
 
 /// <summary>A <see cref="DetachOutputRing"/> as a live upgrade carries it (<see cref="DetachOutputRing.ExportForHandover"/>).</summary>
-internal sealed record RingHandover(long NextSeq, long DroppedBytes, long AnnouncedDroppedBytes, bool HeadTorn, List<RingChunk> Chunks);
+internal sealed record RingHandover(long NextSeq, long DroppedBytes, long AnnouncedDroppedBytes, bool HeadTorn, List<RingChunk> Chunks)
+{
+    /// <summary>
+    /// What the user said while the program was in the middle of a line (<see cref="PtyOutputPump.AppendOwnLine"/>), base64: it goes
+    /// into the record behind that line, whose end the next server reads.
+    /// </summary>
+    public List<string>? OwnLines { get; init; }
+}

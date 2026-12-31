@@ -3,7 +3,9 @@
  * figures. What it asks the user goes to `claude-prompts.svelte.ts`, its settings to `claude-controls.svelte.ts`. Live
  * output, a replayed ring and a stored transcript all come through here.
  */
-import { systemNote } from './ai-chat.svelte';
+import { systemNote, type AiChatSession } from './ai-chat.svelte';
+import { createPageSession } from './chat-history';
+import { createStampReader, withPlace } from './chat-record';
 import { runningCall, subagentOf } from './chat-turns';
 import { createClaudeTranscript, type ClaudeTranscriptRecord } from './claude-transcript';
 import { HANDOVER_MARKER_SUBTYPE } from './claude-handover';
@@ -13,7 +15,8 @@ import { noteCompaction, readClaudeCompactMetadata } from '$lib/utils/chat-compa
 import { buildControlErrorResponse, classifyClaudeMessage, claudeRateLimitLabel } from '$lib/utils/claude-messages';
 import type { ClaudeStreamMessage, ClaudeTurnFailure } from '$lib/utils/claude-messages';
 import { modelName, sameModel } from '$lib/utils/claude-model';
-import { OUTPUT_MISSING_SUBTYPE, CLAUDE_INPUT_EOL, type ClaudeOutputParser } from '$lib/utils/claude-pty';
+import { createClaudeOutputParser, OUTPUT_MISSING_SUBTYPE, CLAUDE_INPUT_EOL, type ClaudeOutputParser } from '$lib/utils/claude-pty';
+import { base64ToBytes } from '$lib/utils/base64';
 
 const MAX_FAILURE_CHARS = 500;
 
@@ -22,9 +25,11 @@ export type ClaudeStream = ReturnType<typeof createClaudeStream>;
 export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeChatParts, 'stream'>) {
   const { session } = chat;
 
-  /** Compactions seen in this chat's stream, and whether the last one is still running. Plain: handlers only. */
-  let claudeCompactions = 0;
-  let claudeCompactionRunning = false;
+  /** The compaction that is running. Plain: handlers only. */
+  let compaction: string | null = null;
+
+  /** Where in the chat's record the lines stand. */
+  const stamps = createStampReader();
   /** After a handover marker in the stream: the conversation the next init must name (else it is a fresh one). */
   let resumedFrom: string | null = null;
 
@@ -35,7 +40,7 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
 
   /** Puts a record in the transcript, and what the chat does now in its status. */
   function show(msg: ClaudeTranscriptRecord) {
-    session.messages = transcript.apply(session.messages, msg);
+    session.messages = transcript.apply(session.messages, msg, session.point);
   }
 
   /** The model that answered last though another is chosen: said once, until it changes. */
@@ -87,15 +92,13 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
         // Compaction is reported as a status (`compacting`) and then a boundary. One line in the
         // transcript, written at the start and rewritten at the end (chat-compaction.ts).
         if (msg.subtype === 'status' && msg.status === 'compacting') {
-          if (!claudeCompactionRunning) claudeCompactions++;
-          claudeCompactionRunning = true;
-          noteCompaction(session, { id: `claude-${claudeCompactions}`, phase: 'running' });
+          compaction ??= `claude-${session.point.mark().id}`;
+          noteCompaction(session, { id: compaction, phase: 'running' });
         } else if (msg.subtype === 'compact_boundary') {
-          if (!claudeCompactionRunning) claudeCompactions++;
-          claudeCompactionRunning = false;
           noteCompaction(session, {
-            id: `claude-${claudeCompactions}`, phase: 'completed', ...readClaudeCompactMetadata(msg.compactMetadata)
+            id: compaction ?? `claude-${session.point.mark().id}`, phase: 'completed', ...readClaudeCompactMetadata(msg.compactMetadata)
           });
+          compaction = null;
         }
         if (msg.subtype === 'init') {
           if (resumedFrom !== null) {
@@ -161,13 +164,14 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
         }
         break;
 
+      case 'answer':
       case 'control_cancel':
         parts.prompts.withdraw(msg.requestId);
         break;
 
       case 'user':
         // The host keeps each prompt in the chat's record. One that arrives live is on screen already: this window sent it, or the queue said so.
-        if (msg.seededText && !parts.link.replaying) break;
+        if (msg.seededText && !parts.link.replaying) { session.messages = withPlace(session.messages, msg.seededText, session.point); break; }
         show(msg);
         if (msg.seededText) session.stats.recordPastTurns(1);
         // An earlier conversation has no turn ends: a stop in it says nothing of the next one here.
@@ -238,9 +242,38 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
    */
   function parseOutputLines(parser: ClaudeOutputParser, data: Uint8Array | null) {
     for (const raw of data ? parser.push(data) : parser.flush()) {
-      processClaudeJson(classifyClaudeMessage(raw));
+      const point = stamps.read(raw, parts.link.replaying);
+      if (point) session.reading(point, () => processClaudeJson(classifyClaudeMessage(raw)));
     }
+    if (!data) stamps.end();
   }
 
-  return { parseOutputLines };
+  /** Shows a page of the chat's record that stands in front of what is there. */
+  function showOlder(chunks: string[]): AiChatSession {
+    const page = createPageSession();
+    const older = createClaudeStream({ ...chat, session: page }, pastOnly());
+    const parser = createClaudeOutputParser();
+    for (const chunk of chunks) older.parseOutputLines(parser, base64ToBytes(chunk));
+    older.parseOutputLines(parser, null);
+    page.messages = transcript.settleOlder(page.messages);
+    return page;
+  }
+
+  return { parseOutputLines, showOlder };
+}
+
+/** The other parts of a chat, for a stream that is the past: nothing in it asks, sets or starts anything. */
+function pastOnly(): Omit<ClaudeChatParts, 'stream'> {
+  const nothing = () => {};
+  let runningModel: string | null = null;
+  return {
+    link: { replaying: true, replaysIntoTurn: () => false, send: () => null, cliReady: nothing, turnEnded: nothing },
+    prompts: { permissionRequested: nothing, questionRequested: nothing, withdraw: nothing, callsEnded: nothing, turnEnded: nothing },
+    controls: {
+      get runningModel() { return runningModel; },
+      cliPermissionMode: 'default', applyCliPermissionMode: nothing, answered: nothing,
+      noteModel: (model: string) => { runningModel = model; }
+    },
+    recovery: { noteConversation: nothing }
+  } as unknown as Omit<ClaudeChatParts, 'stream'>;
 }

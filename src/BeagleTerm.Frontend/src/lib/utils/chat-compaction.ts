@@ -15,6 +15,7 @@
  *     trigger and the token count before.
  */
 import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
+import { HERE } from '$lib/stores/chat-record';
 import { formatTokens } from '$lib/stores/agent-stats.svelte';
 
 export type CompactionPhase = 'running' | 'completed' | 'failed' | 'cancelled';
@@ -51,7 +52,7 @@ export function compactionText(r: CompactionReport): string {
 }
 
 /** Writes (or rewrites) the compaction's line in the transcript. */
-export function noteCompaction(sess: Pick<AiChatSession, 'messages'>, r: CompactionReport): void {
+export function noteCompaction(sess: Pick<AiChatSession, 'messages'> & Partial<Pick<AiChatSession, 'point'>>, r: CompactionReport): void {
   const id = messageId(r.id);
   const content = compactionText(r);
   const at = sess.messages.findIndex((m) => m.id === id);
@@ -60,7 +61,7 @@ export function noteCompaction(sess: Pick<AiChatSession, 'messages'>, r: Compact
     sess.messages = sess.messages.map((m, i) => (i === at ? { ...m, content } : m));
     return;
   }
-  sess.messages = [...sess.messages, { id, role: 'system', content, timestamp: new Date() }];
+  sess.messages = [...sess.messages, { ...(sess.point ?? HERE).mark(), id, role: 'system', content }];
 }
 
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);

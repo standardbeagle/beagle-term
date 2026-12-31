@@ -302,9 +302,10 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         SendGated("A2");
         entry.Persist = line =>
         {
-            if (!line.Contains("A1", StringComparison.Ordinal)) return;
+            if (!line.Contains("A1", StringComparison.Ordinal)) return Task.CompletedTask;
             SendGated("B");
             _handler.SimulateAgentExitedForTest("s");
+            return Task.CompletedTask;
         };
         Task? tail = null;
         try
@@ -469,11 +470,12 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         Task? producer = null;
         entry.Persist = line =>
         {
-            if (!line.Contains("A1", StringComparison.Ordinal)) return;
+            if (!line.Contains("A1", StringComparison.Ordinal)) return Task.CompletedTask;
             // A producer on another thread must finish without waiting for the drain's lock.
             producer = Task.Run(() => SendGated("B"));
             producerFinished = producer.Wait(TestTimeouts.Hang);
             SendGated("C");
+            return Task.CompletedTask;
         };
 
         _handler.MarkCreatedForTest("s");

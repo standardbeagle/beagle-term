@@ -86,6 +86,7 @@ internal sealed class AgentChatHandler : IMessageHandler, IDisposable
         register("chat:answer", HandleAnswerAsync);
         register("chat:setOption", HandleSetOptionAsync);
         register("chat:terminalRead", HandleTerminalReadAsync);
+        register("chat:history", HandleHistoryAsync);
         register("chat:terminalStop", HandleTerminalStopAsync);
         register("chat:start", HandleStartAsync);
         register("chat:resume", HandleResumeAsync);
@@ -103,6 +104,9 @@ internal sealed class AgentChatHandler : IMessageHandler, IDisposable
     /// request routes to: a chat is <c>chatId</c> on this surface.
     /// </summary>
     private static string? ChatId(JsonElement payload) => Str(payload, "chatId", MaxIdChars);
+
+    /// <summary>No cursor of a chat's record is longer.</summary>
+    private const int MaxCursorChars = 160;
 
     private static string? Str(JsonElement el, string name, int max = MaxIdChars) =>
         el.ValueKind == JsonValueKind.Object && el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
@@ -345,6 +349,29 @@ internal sealed class AgentChatHandler : IMessageHandler, IDisposable
         }
         await RelayAsync(scope, sessionManagerId, "acp.setConfigOption",
             Window.Into(new Dictionary<string, object?> { ["sessionId"] = chatId, ["optionId"] = optionId, ["value"] = value }), chatId);
+    }
+
+    /// <summary>
+    /// A page of a chat's record in front of <c>before</c> (<c>chat.history</c>). <c>chat</c>: <c>claude</c> or <c>acp</c>.
+    /// </summary>
+    private async Task HandleHistoryAsync(JsonElement payload)
+    {
+        var (sessionManagerId, scope) = Begin("chat:history", payload);
+        var chat = Str(payload, "chat", 16);
+        if (ChatId(payload) is not { } chatId || chat is not ("claude" or "acp"))
+        {
+            scope.Error("Missing 'chatId' or 'chat'", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "chat.history",
+            new Dictionary<string, object?> { ["chat"] = chat, ["id"] = chatId, ["before"] = Str(payload, "before", MaxCursorChars), ["totals"] = True(payload, "totals") }, scope);
+        if (Refused(reply, scope, "chat.history")) return;
+        if (!reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(BridgeRefusals.NoResult("chat.history"));
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["chatId"] = chatId, ["page"] = result.Clone() });
     }
 
     /// <summary>The end of the screen of one of the chat's own terminals, as text (<c>acp.terminalRead</c>).</summary>

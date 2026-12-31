@@ -144,15 +144,43 @@ internal sealed class ChatThreadStore(TranscriptStore store)
 {
     public const string Kind = "threads";
 
+    private readonly SmallFilesRead _files = new(store, Kind);
+
+    /// <inheritdoc cref="SmallFilesRead.IsUnread"/>
+    public bool IsUnread(string chatId) => _files.IsUnread(chatId);
+
+    /// <inheritdoc cref="SmallFilesRead.Unread"/>
+    public List<string> Unread() => _files.Unread();
+
+    /// <inheritdoc cref="SmallFilesRead.MarkRead"/>
+    public void MarkRead(string chatId) => _files.MarkRead(chatId);
+
+    /// <summary>Reads one of <see cref="Unread"/>, which stays unread until <see cref="MarkRead"/>. Null, and settled, when it holds no list.</summary>
+    public async Task<(string ChatId, List<ChatThread> Threads)?> ReadLateAsync(string path)
+    {
+        if (await store.LoadFileAsync(path).ConfigureAwait(false) is { Header.Key: { Length: > 0 } chatId } t && store.PathFor(Kind, chatId) == path)
+            return (chatId, ThreadsOf(t));
+        _files.Settle(path);
+        return null;
+    }
+
     public Task SaveAsync(string chatId, IReadOnlyList<ChatThread> threads)
-        => threads.Count == 0
-            ? DeleteAsync(chatId)
-            : store.ResetAsync(Kind, chatId, new TranscriptHeader { DaemonInstanceId = SessionServer.InstanceId },
+    {
+        if (threads.Count == 0) return DeleteAsync(chatId);
+        MarkRead(chatId);
+        return store.ResetAsync(Kind, chatId, new TranscriptHeader { DaemonInstanceId = SessionServer.InstanceId },
                 threads.Select(t => t.ToLine()).ToList(), callerTriesAgain: true);
+    }
 
     public Task DeleteAsync(string chatId, CancellationToken ct = default) => store.DeleteAsync(Kind, chatId, ct, callerTriesAgain: true);
 
-    public IEnumerable<(string ChatId, List<ChatThread> Threads)> LoadAll()
-        => store.LoadAll(Kind).Where(t => !string.IsNullOrEmpty(t.Header.Key))
-            .Select(t => (t.Header.Key!, t.Lines.Select(ChatThread.FromLine).OfType<ChatThread>().ToList()));
+    public IReadOnlyList<(string ChatId, List<ChatThread> Threads)> LoadAll()
+    {
+        List<(string, List<ChatThread>)> lists = [.. store.LoadAll(Kind).Where(t => !string.IsNullOrEmpty(t.Header.Key)).Select(t => (t.Header.Key!, ThreadsOf(t)))];
+        foreach (var (chatId, _) in lists) MarkRead(chatId);
+        _files.Loaded();
+        return lists;
+    }
+
+    private static List<ChatThread> ThreadsOf(RecoveredTranscript t) => [.. t.Lines.Select(ChatThread.FromLine).OfType<ChatThread>()];
 }

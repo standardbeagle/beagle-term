@@ -22,6 +22,9 @@ internal interface IClaudeChatProcesses
 
     /// <summary>Puts a prompt into the chat's record as the user typed it, before it is written.</summary>
     void RecordPrompt(string processId, string text);
+
+    /// <summary>Completes when that is on file (<see cref="ManagedProcess.Saved"/>).</summary>
+    Task SavedAsync(string processId) => Task.CompletedTask;
 }
 
 /// <summary>
@@ -128,6 +131,8 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
     {
         if (!text.TrimStart().StartsWith('/')) _recent.AddOrUpdate(chatId, _ => ChatRecent.None.WithMessage(text), (_, r) => r.WithMessage(text));
     }
+
+    public Task SavedAsync(string chatId) => _processes.SavedAsync(chatId);
 
     public void Interrupt(string chatId)
     {

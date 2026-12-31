@@ -220,6 +220,9 @@ internal static class BridgeRefusals
     /// <summary>The <c>code</c> of an input refused because its write failed part-way (B11).</summary>
     public const string DeliveryUncertainCode = "delivery-uncertain";
 
+    /// <summary>The program has the input, and the chat's record could not take it.</summary>
+    public const string NotRecordedCode = "not-recorded";
+
     /// <summary>The <c>code</c> of an input refused because the program had exited.</summary>
     public const string ProcessExitedCode = "process-exited";
 

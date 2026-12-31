@@ -15,14 +15,16 @@ function turnRange(messages: ChatMessage[]): { from: number; to: number } {
   return { from, to };
 }
 
-/** Its state is settled: nothing more is heard of this call. */
-const settled = <T extends { state: WorkState; endedAt?: Date }>(entry: T, state: WorkState): T =>
-  ({ ...entry, state, endedAt: entry.endedAt ?? new Date() });
+/** Its state is settled: nothing more is heard of this call. `at`: when, if that is known. */
+function settled<T extends { state: WorkState; endedAt?: Date }>(entry: T, state: WorkState, at: Date | undefined): T {
+  const endedAt = entry.endedAt ?? at;
+  return { ...entry, state, ...(endedAt ? { endedAt } : {}) };
+}
 
 /** A call or a thought that was still going stops as `interrupted`; a subagent in the background goes on. */
-function cutOff(m: ChatMessage, andBackground = false): ChatMessage {
-  if (m.role === 'thinking' && m.state === 'running') return { ...settled(m, 'interrupted'), isStreaming: false };
-  if (m.role === 'tool' && m.state === 'running' && (andBackground || !m.subagent?.background)) return settled(m, 'interrupted');
+function cutOff(m: ChatMessage, at: Date | undefined, andBackground = false): ChatMessage {
+  if (m.role === 'thinking' && m.state === 'running') return { ...settled(m, 'interrupted', at), isStreaming: false };
+  if (m.role === 'tool' && m.state === 'running' && (andBackground || !m.subagent?.background)) return settled(m, 'interrupted', at);
   return m;
 }
 
@@ -38,7 +40,7 @@ function inBackground(messages: ChatMessage[]): (m: ChatMessage) => boolean {
 }
 
 /** The user stopped the running turn, or sent something that overtook it: its last entry says so. */
-export function interruptTurn(messages: ChatMessage[]): ChatMessage[] {
+export function interruptTurn(messages: ChatMessage[], at?: Date): ChatMessage[] {
   const { from, to } = turnRange(messages);
   if (from >= to) return messages;
   let last = to - 1;
@@ -46,36 +48,36 @@ export function interruptTurn(messages: ChatMessage[]): ChatMessage[] {
   const goesOn = inBackground(messages);
   return messages.map((m, i) => {
     if (i < from || i >= to) return m;
-    const cut = goesOn(m) ? m : cutOff(m);
+    const cut = goesOn(m) ? m : cutOff(m, at);
     const quiet = cut.isStreaming ? { ...cut, isStreaming: false } : cut;
     return i === last ? { ...quiet, interrupted: true } : quiet;
   });
 }
 
 /** The subagent `id` is over: a call of its own that has no result gets none any more. */
-export function subagentOver(messages: ChatMessage[], id: string): ChatMessage[] {
+export function subagentOver(messages: ChatMessage[], id: string, at?: Date): ChatMessage[] {
   return messages.map((m) => {
     if (m.role !== 'tool' || m.parentId !== id || m.state !== 'running') return m;
-    return settled(m, 'interrupted');
+    return settled(m, 'interrupted', at);
   });
 }
 
 /** The agent ended its turn: nothing of it is still being written, and what comes next is another one's. */
-export function endTurn(messages: ChatMessage[]): ChatMessage[] {
+export function endTurn(messages: ChatMessage[], at?: Date): ChatMessage[] {
   const { from, to } = turnRange(messages);
   if (from >= to) return endStreaming(messages);
   const goesOn = inBackground(messages);
   return endStreaming(messages.map((m, i) => {
     if (i < from || i >= to) return m;
-    const cut = goesOn(m) ? m : cutOff(m);
+    const cut = goesOn(m) ? m : cutOff(m, at);
     return i === to - 1 ? { ...cut, endsTurn: true } : cut;
   }));
 }
 
 /** The agent is gone: what was still going never finishes. */
-export function agentGone(messages: ChatMessage[]): ChatMessage[] {
+export function agentGone(messages: ChatMessage[], at?: Date): ChatMessage[] {
   const working = messages.some((m) => m.isStreaming || ((m.role === 'tool' || m.role === 'thinking') && m.state === 'running'));
-  return (working ? interruptTurn(messages) : messages).map((m) => cutOff(m, true));
+  return (working ? interruptTurn(messages, at) : messages).map((m) => cutOff(m, at, true));
 }
 
 /** The last thing the agent said in the running turn, or -1. */

@@ -44,9 +44,11 @@
     foldRowDetail?: FoldRowDetail;
     /** More to do in a chat nobody has written in yet. */
     emptyExtra?: Snippet;
+    /** Puts the page of the chat's record in front of the first message there. Answers why it could not, or null. */
+    onLoadOlder?: () => Promise<string | null>;
   }
 
-  let { session, provider, chatRoot, hostId, agentDir, onInsertCommand, messagesExtra, onFindClosed, foldRowDetail, emptyExtra }: Props = $props();
+  let { session, provider, chatRoot, hostId, agentDir, onInsertCommand, messagesExtra, onFindClosed, foldRowDetail, emptyExtra, onLoadOlder }: Props = $props();
 
   // Set when the chat is a desktop process's pane (ChatPaneSlot); absent in any other host.
   const pane = getChatPaneControls();
@@ -165,6 +167,50 @@
     session.updateStatus(session.status, lastResponse);
   });
 
+  let loadingOlder = $state(false);
+  let olderFailed = $state<string | null>(null);
+
+  /** How far from the top the next older page is asked for, in heights of the view: it is there before the reader is. */
+  const OLDER_AHEAD = 1.5;
+
+  function olderIfNear() {
+    if (!messagesRef || olderFailed || messagesRef.scrollTop > messagesRef.clientHeight * OLDER_AHEAD) return;
+    void loadOlder();
+  }
+
+  /** The first message in view, and where it stood before the page came in above it. */
+  let kept: { element: Element; top: number } | null = null;
+  $effect.pre(() => {
+    void shownMessages;
+    if (!untrack(() => loadingOlder) || !messagesRef) return;
+    const top = messagesRef.getBoundingClientRect().top;
+    const element = Array.from(messagesRef.children).find((c) =>
+      c instanceof HTMLElement && !c.dataset.older && c.getBoundingClientRect().bottom > top);
+    kept = element ? { element, top: element.getBoundingClientRect().top } : null;
+  });
+
+  /** What is on screen stays where it is while a page comes in above it. */
+  async function loadOlder() {
+    if (!onLoadOlder || loadingOlder || session.olderBefore === null || !messagesRef?.clientHeight) return;
+    loadingOlder = true;
+    olderFailed = null;
+    try {
+      olderFailed = await onLoadOlder();
+      await tick();
+      if (kept?.element.isConnected && !stick?.following) messagesRef.scrollTop += kept.element.getBoundingClientRect().top - kept.top;
+    } finally {
+      loadingOlder = false;
+      kept = null;
+    }
+    // The page may be shorter than the view.
+    requestAnimationFrame(olderIfNear);
+  }
+
+  // A chat read back shows its newest page. Where that does not fill the view there is nothing to scroll, so more is read at once.
+  $effect(() => {
+    if (session.olderBefore !== null && shownMessages.length >= 0 && onScreen) requestAnimationFrame(olderIfNear);
+  });
+
   /** The file a path link names on the agent's host: relative to the folder the host says the agent works in. */
   function fileOf(link: { path: string; cwd?: string }): string {
     return resolveAgentPath(link.path, link.cwd ?? agentDir);
@@ -207,7 +253,12 @@
       stick = attachStickToBottom(messagesRef, (s) => {
         followingEnd = s.following;
         unseenOutput = s.unseen;
+        // At the end again: what was read of the older part may go, and is read again when it is wanted.
+        const wasReading = session.readingOlder;
+        session.readingOlder = !s.following;
+        if (wasReading && s.following) session.messages = session.messages;
       });
+      messagesRef.addEventListener('scroll', olderIfNear, { passive: true });
     }
 
     tick().then(() => {
@@ -222,6 +273,7 @@
         // 0 means "follow the end"; a reader scrolled up keeps their place (at least 1).
         session.scrollTop = stick?.following ? 0 : Math.max(1, messagesRef.scrollTop);
       }
+      messagesRef?.removeEventListener('scroll', olderIfNear);
       stick?.dispose();
       stick = null;
     };
@@ -236,6 +288,16 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="messages" bind:this={messagesRef} data-session-manager-id={hostId}
   onclick={onPathClick} onauxclick={onPathClick} oncontextmenu={onPathMenu}>
+  {#if session.olderBefore !== null && onLoadOlder}
+    <div class="older" data-older="true" data-testid="chat-older" role="status">
+      {#if olderFailed}
+        Earlier messages could not be read: {olderFailed}
+        <button type="button" onclick={() => void loadOlder()}>Try again</button>
+      {:else}
+        Reading earlier messages…
+      {/if}
+    </div>
+  {/if}
   <!-- Laid out around each turn's work fold (design §4.6, D17: your message, the work, the answer).
        The daemon reduced the turns; layoutTranscript only places what it sent. -->
   {#each transcript as item (keyOf(item))}
@@ -317,6 +379,12 @@
       opacity: 1;
       transform: translateY(0);
     }
+  }
+
+  .older {
+    align-self: center;
+    font-size: 0.8em;
+    color: var(--fg-muted);
   }
 
   /* The agent's work between its words: lines of the flow, close together, as wide as the chat. */

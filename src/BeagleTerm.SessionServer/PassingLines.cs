@@ -30,6 +30,9 @@ internal sealed class PassingLines
     /// <summary>Whether the bytes seen so far end inside a line, so that nothing else may be put after them.</summary>
     public bool InsideLine => _inLastingLine || HasHeld;
 
+    /// <summary>Whether the next byte goes on in a line that lasts, whose beginning is on its way already.</summary>
+    public bool InLastingLine => _inLastingLine;
+
     /// <summary>The next byte continues a line whose beginning is not known here, or has gone on as lasting.</summary>
     public void ContinuesLine() => _inLastingLine = true;
 

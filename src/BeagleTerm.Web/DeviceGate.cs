@@ -222,7 +222,7 @@ internal static partial class DeviceGate
         "chat:list", "chat:watch", "chat:unwatch",
         "chat:prompt", "chat:cancel", "chat:answer", "chat:setOption",
         // A command the chat's agent runs: its output, and Stop. Both name the chat, so they reach no other terminal.
-        "chat:terminalRead", "chat:terminalStop",
+        "chat:history", "chat:terminalRead", "chat:terminalStop",
         "chat:start", "chat:resume",
         // The chat's permission level. Allow all and reviews need Terminal as well (Refuse): they let the agent run
         // commands without asking, which is what Full terminal grants a device.
@@ -339,6 +339,9 @@ internal static partial class DeviceGate
             return payload.ValueKind == JsonValueKind.Object && payload.EnumerateObject().All(f => BacklogReadyFields.Contains(f.Name)) ? null : "agents";
         if (type == "acp:setPermission" && IsUserOnly(payload) && !scopes.Contains(Terminal)) return "scope";
         if (FileEdit.Contains(type) && !scopes.Contains(Terminal)) return "scope";
+        // The scope is for /acp chats. A /claude chat runs in a terminal's place, and no list a device is given names one.
+        if (type == "chat:history" && !(payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("chat", out var chat)
+            && chat.ValueKind == JsonValueKind.String && chat.GetString() == "acp")) return "scope";
         if (type is "chat:start" or "chat:resume") return RefuseChatStart(scopes, type, payload);
         return null;
     }

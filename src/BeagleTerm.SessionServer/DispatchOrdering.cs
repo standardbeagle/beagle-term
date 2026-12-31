@@ -300,6 +300,8 @@ internal static class DispatchOrdering
         Add(Unordered, "pane.split", "pane.list", "pane.newWindow", "pane.windows");
         // "New terminal here" (a phone): creates a terminal no client holds, like a split; owns no stream.
         Add(Unordered, "process.spawnInProject");
+        // A page of a chat's record, read from its file: the chat goes on while somebody scrolls.
+        Add(Unordered, "chat.history");
         // Agent templates: reads files on this host; no stream, no per-client state.
         Add(Unordered, "template.list");
         // The host's Windows shells: a probe of the host, no stream, no per-client state.
