@@ -9,6 +9,7 @@ import { createStampReader, withPlace } from './chat-record';
 import { runningCall, subagentOf } from './chat-turns';
 import { createClaudeTranscript, type ClaudeTranscriptRecord } from './claude-transcript';
 import { HANDOVER_MARKER_SUBTYPE } from './claude-handover';
+import { showIdle, showPhase } from './claude-phase';
 import type { ClaudeChatContext, ClaudeChatParts } from './claude-process-link.svelte';
 import { noteCompaction, readClaudeCompactMetadata } from '$lib/utils/chat-compaction';
 import { buildControlErrorResponse, classifyClaudeMessage, claudeRateLimitLabel } from '$lib/utils/claude-messages';
@@ -59,8 +60,9 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
   function showStatus() {
     const call = runningCall(session.messages);
     const last = session.messages.findLast((m) => m.role !== 'user');
-    session.updateStatus(
-      call ? `Using ${call.name}...` : last?.role === 'assistant' ? 'Responding...' : 'Thinking...', session.lastResponse);
+    showPhase(session, {
+      phase: 'working', doing: call ? { tool: call.name } : last?.role === 'assistant' ? 'answer' : undefined
+    });
   }
 
   /** Says in the transcript that a turn failed, and why. */
@@ -208,7 +210,7 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
         // ring on needs-input for a CLI that was merely idle, and an answer would go nowhere.
         session.pendingPermission = null;
         session.pendingQuestion = null;
-        if (!session.isProcessing) session.updateStatus(session.isConnected ? 'Ready' : 'Disconnected', session.lastResponse);
+        if (!session.isProcessing) showIdle(session);
         show(msg);
 
         if (msg.total_cost_usd) {

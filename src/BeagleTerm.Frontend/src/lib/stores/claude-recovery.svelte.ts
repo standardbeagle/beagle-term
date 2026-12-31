@@ -12,6 +12,7 @@ import { applyAttachedQueue, chatQueueStateOf } from './chat-queue-state.svelte'
 import {
   parseHandover, handoverNotice, openInTerminalBlocked, requestHandover, handoverRefusalCode, type ClaudeHandover
 } from './claude-handover';
+import { showPhase } from './claude-phase';
 import type { ClaudeChatContext, ClaudeChatParts } from './claude-process-link.svelte';
 import { claudeRests, type RestPayload } from './claude-rests.svelte';
 import { on } from './messages';
@@ -80,7 +81,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     session.pendingPermission = null;
     session.pendingQuestion = null;
     recoveredNotice = null;
-    session.updateStatus(rest.state === 'waking' ? 'Starting again...' : rest.error ?? 'Finished, stopped to save memory', session.lastResponse);
+    showPhase(session, rest.state === 'waking' ? { phase: 'starting', doing: 'wake' } : { phase: 'ready', after: 'rest', error: rest.error });
   }
 
   /** Opens this chat anew on its own process id: attached to the CLI that was started again, or on what was kept. */
@@ -127,7 +128,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     if (handover) {
       session.isConnected = false;
       session.isProcessing = false;
-      session.updateStatus(handover.state === 'terminal-exited' ? 'Terminal exited' : 'In a terminal', session.lastResponse);
+      showPhase(session, { phase: 'ended', why: handover.state === 'terminal-exited' ? 'terminal-exited' : 'in-terminal' });
     }
   }
 
@@ -258,7 +259,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     // Nothing can answer a prompt now; leaving it up invited a click into a dead pipe.
     session.pendingPermission = null;
     session.pendingQuestion = null;
-    session.updateStatus('Session daemon restarted', session.lastResponse);
+    showPhase(session, { phase: 'ended', why: 'daemon-restarted' });
     recoveredNotice = {
       message: (lostWithTerminalHost
         ? 'This Claude session ended because the background process that ran it stopped. '
@@ -361,7 +362,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     if (!resting && (!outcome.ok || !result?.found)) {
       flushSync(() => {
         session.isConnected = false;
-        session.updateStatus('Transcript unavailable', session.lastResponse);
+        showPhase(session, { phase: 'ended', why: 'record-unavailable' });
         recoveredNotice = {
           message: outcome.ok
             ? 'This Claude session has ended, and its transcript was not kept. '
@@ -388,7 +389,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
       session.isProcessing = false;
       session.pendingPermission = null;
       session.pendingQuestion = null;
-      session.updateStatus('Saved record (read-only)', session.lastResponse);
+      showPhase(session, { phase: 'ended', why: 'record' });
       recoveredNotice = {
         message: 'Saved record — this Claude session has ended (it exited, or the background service restarted). '
           + resumeSentence(),
@@ -423,14 +424,14 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
         parts.link.rebind(pid);
         showRest();
       } else if (payload.state === 'awake') {
-        if (!session.isProcessing) session.updateStatus('Ready', session.lastResponse);
+        if (!session.isProcessing) showPhase(session, { phase: 'ready' });
         parts.controls.requestControls();
       } else if (payload.state === 'gone') {
         // Its conversation went on elsewhere, or its session is gone: an ended chat, with its own way back.
         parts.link.noteExited();
         session.isConnected = false;
         session.isProcessing = false;
-        session.updateStatus('Ended', session.lastResponse);
+        showPhase(session, { phase: 'ended', exitCode: null });
         recoveredNotice = { message: 'This thread was stopped when it finished, and does not start again here. ' + resumeSentence(), ...restartOffer() };
       } else {
         showRest();

@@ -194,6 +194,11 @@ A coding program that works from prompts, such as Claude Code or Copilot CLI, in
 A conversation with an **agent** in its own **pane**, owned by the **session server**.
 - Avoid: session (the agent's own conversation id is one), overlay.
 
+**Chat phase**
+What a **chat** can do now, said in its header: starting, ready, working, not ready or ended. The code's type for a Claude chat is
+`ClaudePhase`.
+- Avoid: status (the header's words for it), state (working, stalled or needs you, which every terminal has too).
+
 **Thread**
 A message of a **chat** that runs as separate work, in a chat and folder of its own.
 - Avoid: task, subagent (made by the agent itself).
@@ -217,6 +222,20 @@ writes there itself: Claude does not repeat it.
 The kept record of a **chat** or **session**, which outlives a restart and is never deleted for age or size. The code's entry to a **chat**'s is
 `ChatRecord`.
 - Avoid: log, history (the list of commands).
+
+**Stamp**
+The id and the time the **session server** gives each entry of a **chat** as it writes it to the **transcript**. The window shows the
+entry under both, live and read back alike. The code's type is `ChatStamp`; the window's is `RecordPoint`.
+- Avoid: message id (the agent's own), arrival time.
+
+**Page**
+A stretch of a **chat**'s **transcript** that a window is given at once: the newest when it opens, the one in front of it as the user
+scrolls up. Its **cursor** says where in the transcript the next older one ends.
+- Avoid: chunk (a piece of the CLI's output), batch.
+
+**Gap**
+The entry that stands in a **chat** where the **session server** could not write a part down.
+- Avoid: truncation, dropped output.
 
 **Resume**
 To go on with work that a restart of the **session server** ended, from what it recorded.

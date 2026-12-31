@@ -16,6 +16,7 @@ import { pageOpened } from './chat-history';
 import { agentGone, endTurn } from './chat-turns';
 import type { ClaudeControls } from './claude-controls.svelte';
 import { createClaudeInput } from './claude-input';
+import { showIdle, showPhase } from './claude-phase';
 import type { ClaudePrompts } from './claude-prompts.svelte';
 import type { ClaudeRecovery } from './claude-recovery.svelte';
 import { claudeRests } from './claude-rests.svelte';
@@ -138,7 +139,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       session.isProcessing = turn.running;
       if (!turn.running) {
         session.messages = endTurn(session.messages, session.point.at);
-        session.updateStatus(session.isConnected ? 'Ready' : 'Disconnected', session.lastResponse);
+        showIdle(session);
       }
       flushSync();
     }
@@ -257,7 +258,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
         return;
       }
       session.isConnected = false;
-      session.updateStatus('Could not reattach', session.lastResponse);
+      showPhase(session, { phase: 'not-ready', why: 'attach-silent' });
       reattachFailure = {
         message: 'Reattach could not be confirmed — no output arrived from the CLI.',
         // No desktop:forgetAttachment: unconfirmed is not dead, and the CLI is probably still
@@ -280,7 +281,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     if (processId) return;
     session.isConnected = false;
     session.isProcessing = false;
-    session.updateStatus('Failed to start', session.lastResponse);
+    showPhase(session, { phase: 'not-ready', why: 'start-failed' });
     session.messages = [...session.messages, {
       id: crypto.randomUUID(),
       role: 'system',
@@ -312,7 +313,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     flushSync(() => {
       reattachFailure = null;
       session.isConnected = true;
-      session.updateStatus('Reattached', session.lastResponse);
+      showPhase(session, { phase: 'ready', after: 'attach' });
     });
   }
 
@@ -333,14 +334,14 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
   function cliReady(model?: string) {
     onLiveInit?.();
     session.isConnected = true;
-    session.updateStatus(model ? `Connected (${model})` : 'Connected', session.lastResponse);
+    showPhase(session, { phase: 'ready', after: 'start', model });
 
     // Not on a reattach: a replayed init must not re-send a prompt the CLI already
     // answered — its reply is in the replayed transcript.
     if (chat.initialPrompt && firstPromptWaits()) {
       session.initialPromptSent = true;
       session.isProcessing = true;
-      session.updateStatus('Thinking...', session.lastResponse);
+      showPhase(session, { phase: 'working' });
       const promptMessageId = crypto.randomUUID();
       session.messages = [...session.messages, {
         id: promptMessageId,
@@ -474,7 +475,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     session.isConnected = false;
     session.agentMayRun = true;
     session.isProcessing = false;
-    session.updateStatus('Not ready', session.lastResponse);
+    showPhase(session, { phase: 'not-ready', why: 'silent' });
     reattachFailure = { message, onRetry: () => respawn(stuck) };
     flushSync();
   }
@@ -492,7 +493,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     }
     session.sessionId = null;
     session.isConnected = false;
-    session.updateStatus('Starting...', session.lastResponse);
+    showPhase(session, { phase: 'starting' });
     flushSync();
     spawn(chat.resumeArgv);
   }
@@ -522,7 +523,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     session.beginTurn();
     session.messages = [...session.messages, { id: crypto.randomUUID(), role: 'user', content: text, timestamp: new Date() }];
     session.isProcessing = true;
-    session.updateStatus('Thinking...', session.lastResponse);
+    showPhase(session, { phase: 'working' });
   }
 
   // The daemon's prompt queue changed (design §6.1). `sent` is the prompt it just wrote to the CLI from the
@@ -551,7 +552,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     flushSync(() => {
       session.messages = [...session.messages, { id, role: 'user', content: text, timestamp: new Date() }];
       session.isProcessing = true;
-      session.updateStatus('Thinking...', session.lastResponse);
+      showPhase(session, { phase: 'working' });
     });
     input.sendPrompt(text, id);
   }
@@ -608,7 +609,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
         session.sessionId = null;
         session.isConnected = false;
         session.isProcessing = false;
-        session.updateStatus('Starting...', session.lastResponse);
+        showPhase(session, { phase: 'starting' });
         session.messages = [...session.messages, {
           id: crypto.randomUUID(),
           role: 'system',
@@ -636,7 +637,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       session.pendingQuestion = null;
       session.messages = agentGone(session.messages, session.point.at);
       // Ended for a handover (D8): the conversation goes on in a terminal, which is not an exit to report.
-      session.updateStatus(parts.recovery.inTerminal ? 'In a terminal' : exitCode === null ? 'Ended' : `Exited (${exitCode})`, session.lastResponse);
+      showPhase(session, parts.recovery.inTerminal ? { phase: 'ended', why: 'in-terminal' } : { phase: 'ended', exitCode });
       if (over) parts.recovery.showEnded(exitCode);
     });
   }
@@ -718,7 +719,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
         flushSync(() => {
           session.sessionId = chat.attachProcessId ?? null;
           session.isConnected = false;
-          session.updateStatus('Reading the saved record...', session.lastResponse);
+          showPhase(session, { phase: 'starting', doing: 'read-record' });
         });
         void parts.recovery.loadRecoveredTranscript(chat.attachProcessId);
       } else if (claudeRests.of(chat.attachProcessId)) {
@@ -772,7 +773,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       flushSync(() => {
         session.sessionId = chat.attachProcessId ?? null;
         session.isConnected = false;
-        session.updateStatus('Reattaching...', session.lastResponse);
+        showPhase(session, { phase: 'starting', doing: 'attach' });
       });
       lifecycle.attach(chat.attachProcessId);
     } else {
@@ -801,7 +802,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
         // flushSync: from a message handler — paint now.
         flushSync(() => {
           session.isProcessing = true;
-          session.updateStatus('Thinking...', session.lastResponse);
+          showPhase(session, { phase: 'working' });
         });
       }
     });
@@ -871,7 +872,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
           session.isConnected = false;
           session.agentMayRun = true;
           session.isProcessing = false;
-          session.updateStatus('Held by another window', session.lastResponse);
+          showPhase(session, { phase: 'not-ready', why: 'held-elsewhere' });
           session.messages = [...session.messages, {
             id: crypto.randomUUID(),
             role: 'system',
@@ -897,7 +898,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
         session.isConnected = false;
         session.agentMayRun = !lifecycle.gone;
         session.isProcessing = false;
-        session.updateStatus('Reattach failed', session.lastResponse);
+        showPhase(session, { phase: 'not-ready', why: 'attach-failed' });
         session.messages = [...session.messages, {
           id: crypto.randomUUID(),
           role: 'system',
@@ -919,7 +920,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       flushSync(() => {
         session.isConnected = false;
         session.isProcessing = false;
-        session.updateStatus('Failed to start', session.lastResponse);
+        showPhase(session, { phase: 'not-ready', why: 'start-failed' });
         session.messages = [...session.messages, {
           id: crypto.randomUUID(),
           role: 'system',
