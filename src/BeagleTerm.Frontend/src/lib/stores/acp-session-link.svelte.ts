@@ -411,9 +411,9 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       const live = kept.replayedPermissions.filter((p) => payload.pendingPermissionIds?.includes(p.requestId));
       kept.replayedPermissions = [];
       flushSync(() => {
-        if (payload.recovered) {
-          // The transcript above was read back from a previous daemon's store; the agent died
-          // with that daemon. Read-only from here: say so once, where the input would be, and
+        if (payload.recovered || payload.exited) {
+          // The transcript above was read back from a previous daemon's store, the agent having died
+          // with that daemon, or the agent ended on this one. Read-only from here: say so once, where the input would be, and
           // offer the restart from the chat's resume record (kind `acp`: the agent's own session id,
           // which `session/load` resumes where the agent supports it — the daemon starts fresh
           // otherwise). No record (the agent had exited on its own) is Start over.
@@ -440,7 +440,9 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
             ...((payload.cwd ?? chat.cwd) ? { cwd: payload.cwd ?? chat.cwd } : {})
           });
           recoveredNotice = {
-            message: 'Saved record from before restart — this agent ended when the background service restarted. '
+            message: (payload.recovered
+              ? 'Saved record from before restart — this agent ended when the background service restarted. '
+              : 'This agent ended. ')
               + (restart.resumes
                 ? 'Resume asks the agent to continue this conversation.'
                 : 'Close this chat to discard it, or Start over for a new conversation.'),
@@ -453,10 +455,6 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
             } : {})
           };
           autoResumeIfCutOff(payload.continuable, restart.resumes);
-          markExited(sess, false);
-          return;
-        }
-        if (payload.exited) {
           markExited(sess, false);
           return;
         }
