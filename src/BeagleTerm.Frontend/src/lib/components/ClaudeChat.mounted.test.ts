@@ -50,6 +50,7 @@ vi.mock('$lib/stores/notifications.svelte', () => ({
 
 import ClaudeChat from './ClaudeChat.svelte';
 import { createAiChatSession, type AiChatSession } from '$lib/stores/ai-chat.svelte';
+import { chatPlaces } from '$lib/stores/chat-places.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { agentTurns } from '$lib/stores/agent-turns.svelte';
 import { claudeRests } from '$lib/stores/claude-rests.svelte';
@@ -2802,13 +2803,35 @@ describe('ClaudeChat /resume', () => {
     expect(list()).not.toBeNull();
   });
 
+  it('works in the folder its host names, not in the one the terminal has gone to', async () => {
+    chatPlaces.stop();
+    chatPlaces.start();
+    try {
+      const onRestart = vi.fn();
+      const session = await liveChat('proc-1', { ...props(), args: ['--add-dir', '/a'], cwd: undefined, folder: '/work/other', onRestart });
+      deliver('process:placeChanged', { processId: 'proc-1', place: { cwd: '/work/app', isLinkedWorktree: false, detached: false } });
+      await settle();
+      const box = host!.querySelector<HTMLTextAreaElement>('.input-area textarea')!;
+      box.value = '@ap';
+      box.setSelectionRange(3, 3);
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      await vi.waitFor(() => expect(sent('files:complete')[0]).toMatchObject({ cwd: '/work/app', query: 'ap' }));
+      session.inputValue = '';
+      host!.querySelector<HTMLButtonElement>('[aria-label="Remove /a"]')!.click();
+      expect(onRestart.mock.calls[0][0]).toMatchObject({ cwd: '/work/app' });
+    } finally {
+      chatPlaces.stop();
+      chatPlaces.reset();
+    }
+  });
+
   it('can be given extra folders until something is said, and Claude starts again as it is set now', async () => {
     const onRestart = vi.fn();
     const session = await liveChat('proc-1', { ...props(), args: ['--effort', 'high', '--add-dir', '/a'], onRestart });
     const form = () => host!.querySelector<HTMLFormElement>('[data-testid="claude-extra-folders"]');
     expect(form()!.textContent).toContain('/a');
     form()!.querySelector<HTMLButtonElement>('[aria-label="Remove /a"]')!.click();
-    expect(onRestart).toHaveBeenCalledWith({ args: ['--effort', 'high', '--model', 'm'], cwd: '/home/dev/app' });
+    expect(onRestart).toHaveBeenCalledWith({ args: ['--effort', 'high', '--model', 'm'], cwd: '/home/dev/app' }, expect.anything());
     type(session, 'hello');
     await settle();
     expect(form()).toBeNull();

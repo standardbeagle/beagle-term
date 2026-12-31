@@ -22,6 +22,7 @@
   import type { AiChatProviderConfig } from '$lib/components/AiChat.svelte';
   import { systemNote, type AiChatInit, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { askForThread, cancelSignIn, chatQueueStateOf, runQueueOp, signInToClaude, takeReadyThreads } from '$lib/stores/chat-queue-state.svelte';
+  import { chatPlaces } from '$lib/stores/chat-places.svelte';
   import { subagentOf } from '$lib/stores/chat-turns';
   import { createClaudeControls } from '$lib/stores/claude-controls.svelte';
   import { claudePhaseText, showIdle, showPhase, type ClaudePhase } from '$lib/stores/claude-phase';
@@ -80,7 +81,7 @@
      * fresh start when there is none. `quiet`: the same chat, read again from its host (under
      * `sessionManagerId`, when that changed) with nobody having asked for a restart.
      */
-    onRestart?: (init: AiChatInit, how?: { quiet?: boolean; sessionManagerId?: string }) => void;
+    onRestart?: (init: AiChatInit, how?: { quiet?: boolean; sessionManagerId?: string; from?: Element | null }) => void;
     onClose?: () => void;
     /** Ends the agent (Ctrl+C twice); the ✕ (onClose) only closes the view. */
     onEnd?: () => void;
@@ -198,7 +199,7 @@
       const chat = link.processId;
       if (!chat || !onOpenThread) return;
       for (const item of takeReadyThreads(queueState, !recovery.ended)) {
-        onOpenThread({ threadOf: chat, threadItem: item.id, title: item.auto ?? chipLabel(item.text, 40) }, controls.argsNow());
+        onOpenThread({ threadOf: chat, threadItem: item.id, title: item.auto ?? chipLabel(item.text, 40) }, controls.argsForThread());
       }
     });
   });
@@ -221,11 +222,14 @@
   });
 
   // --- /resume: another conversation of this project, in a chat of its own. This one stays as it is, unless nothing was ever said in it. ---
+  /** Where Claude works: the host says it. `folder` is only a guess before that, for it follows the terminal the chat was opened from. */
+  const agentFolder = () => chatPlaces.get(session.sessionId)?.cwd ?? recovery.claudeCwd ?? cwd ?? folder;
+
   /** The open resume list: from whom it asks, and what the command named. */
   let resuming = $state.raw<({ from: AskingChat } & ResumeWanted) | null>(null);
 
   function openResumeList(what: ResumeWanted = {}): void {
-    const here = recovery.claudeCwd ?? folder ?? cwd;
+    const here = agentFolder();
     if (!sessionManagerId) return;
     if (!here) {
       systemNote(session, 'The folder of this chat is not known yet, so its conversations cannot be listed. Try again in a moment.');
@@ -252,11 +256,11 @@
   /** Extra folders are the one start option Claude Code cannot change while it runs: it is started again with them. */
   const extraFolders = $derived(controls.argsNow().flatMap((a, i, all) => (all[i - 1] === '--add-dir' ? [a] : [])));
   const canStartAnew = $derived(!!onRestart && session.isConnected && !session.init?.thread && nothingSaid());
-  function startWith(folders: string[]): void {
+  function startWith(folders: string[], from?: Element | null): void {
     if (!canStartAnew) return;
-    const at = recovery.claudeCwd ?? cwd ?? folder;
+    const at = agentFolder();
     const kept = controls.argsNow().filter((a, i, all) => a !== '--add-dir' && all[i - 1] !== '--add-dir');
-    onRestart?.({ args: [...kept, ...folders.flatMap((f) => ['--add-dir', f])], ...(at ? { cwd: at } : {}) });
+    onRestart?.({ args: [...kept, ...folders.flatMap((f) => ['--add-dir', f])], ...(at ? { cwd: at } : {}) }, { from });
   }
 
   function opened(chat: { chatProcessId: string; sessionManagerId?: string; cwd?: string }): void {
@@ -337,7 +341,7 @@
 
 <AiChat
   {session}
-  folder={recovery.claudeCwd ?? folder ?? cwd ?? null}
+  folder={agentFolder()}
   brief={link.brief}
   surfaceOwner={link.surfaceOwner}
   reattachFailure={link.reattachFailure}
@@ -399,7 +403,7 @@
       <button type="button" class="claude-resume-entry" data-testid="claude-resume-entry" onclick={() => openResumeList()}>Resume an earlier conversation</button>
     {/if}
     {#if canStartAnew}
-      <ClaudeExtraFolders folders={extraFolders} {sessionManagerId} from={recovery.claudeCwd ?? cwd ?? folder} onChange={startWith} />
+      <ClaudeExtraFolders folders={extraFolders} {sessionManagerId} from={agentFolder()} onChange={startWith} />
     {/if}
   {/snippet}
 

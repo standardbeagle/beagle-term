@@ -7,7 +7,8 @@
     sessionManagerId?: string;
     /** What a relative path is relative to: the chat's folder. */
     from: string | null | undefined;
-    onChange: (folders: string[]) => void;
+    /** @param from Where the keyboard was when the user asked. */
+    onChange: (folders: string[], from: Element | null) => void;
   }
   let { folders, sessionManagerId, from, onChange }: Props = $props();
 
@@ -20,12 +21,13 @@
     const path = typed.trim();
     if (!path || asking) return;
     asking = true;
+    const at = document.activeElement;
     const dir = await resolveAgentStartDir(sessionManagerId, path, from);
     asking = false;
     if (!dir.ok) { error = dir.error; return; }
     error = null;
     typed = '';
-    if (!folders.includes(dir.cwd)) onChange([...folders, dir.cwd]);
+    if (!folders.includes(dir.cwd)) onChange([...folders, dir.cwd], at);
   }
 </script>
 
@@ -33,7 +35,7 @@
   {#each folders as folder (folder)}
     <span class="folder">{folder}
       <button type="button" aria-label={`Remove ${folder}`} title="Remove. Claude starts again without it."
-        onclick={() => onChange(folders.filter((f) => f !== folder))}>✕</button>
+        onclick={() => onChange(folders.filter((f) => f !== folder), document.activeElement)}>✕</button>
     </span>
   {/each}
   <input type="text" bind:value={typed} oninput={() => { error = null; }} aria-label="Another folder for Claude to work in"

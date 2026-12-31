@@ -915,6 +915,26 @@ describe('multiple agent chats of one kind per desktop', () => {
     expect(a.session.attachments.items).toHaveLength(0);
   });
 
+  it('a restart leaves the keyboard where the user has gone since they asked for it', async () => {
+    const at = (inChat: boolean) => ({ isConnected: true, closest: () => ({ contains: () => inChat }) }) as unknown as Element;
+    const page = { body: {}, documentElement: {}, activeElement: null as Element | null };
+    vi.stubGlobal('document', page);
+    try {
+      const overlay = createDesktopOverlayState();
+      const a = overlay.openChat('claude', {});
+      const button = at(false);
+      a.session.takeFocusRequest();
+      page.activeElement = at(false);
+      await overlay.restartChat('claude', a.id, {}, { from: button });
+      expect(a.session.takeFocusRequest(), 'gone to a terminal').toBeNull();
+      page.activeElement = button;
+      await overlay.restartChat('claude', a.id, {}, { from: button });
+      expect(a.session.takeFocusRequest(), 'still there').not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('a quiet restart keeps what the chat is and which folds are open, not how it was once started', async () => {
     const overlay = createDesktopOverlayState();
     const a = overlay.openChat('claude', { command: 'claude', initialPrompt: 'fix it', resumeSessionId: 'cli-1', recovered: true });

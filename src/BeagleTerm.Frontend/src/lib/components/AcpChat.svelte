@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { chatPlaces } from '$lib/stores/chat-places.svelte';
   import { untrack } from 'svelte';
   import { keyboardBack } from '$lib/actions/keyboard-back';
   import AcpSettingControls from './AcpSettingControls.svelte';
@@ -241,7 +242,7 @@
   provider={providerConfig}
   onSetup={link.setup}
   {asks}
-  folder={session.agentCwd ?? folder}
+  folder={chatPlaces.get(session.sessionId)?.cwd ?? session.agentCwd ?? folder}
   onLoadOlder={() => addOlderPage(session, { chat: 'acp', id: session.sessionId ?? '', sessionManagerId }, showOlderAcp)}
   onSendMessage={handleSendMessage}
   {sessionManagerId}
