@@ -515,6 +515,8 @@ export interface DesktopContext {
   takePendingAgentRestores(desktopId: string): PendingAgentRestore[];
   /** Restore found the agent of this /acp chat ended, with nothing kept to reopen: a chat of it that is open has to hear so. */
   noteAgentEnded(sessionId: string): void;
+  /** This process has a session again, the one named: the open chats it owns heard nothing since the old one was lost. */
+  noteOwnerBack(processId: string, sessionManagerId: string): void;
 
   // Renders a `desktop:reattached` reply — this window's, matched by correlation id in
   // core.reattachDesktop — through the restore pipeline, scoped to that one desktop.
