@@ -1,0 +1,80 @@
+{
+  "name": "more-than-one-prompt",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "tour",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/tour.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ],
+      "args": {
+        "labels": {
+          "reload": "Reloaded at step"
+        }
+      }
+    },
+    {
+      "id": "card-outro",
+      "title": "One window, backed by a session server"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "Normally, starting a build costs me my prompt. <#0.2#> Watch me type npm run build."
+      },
+      {
+        "id": "n2",
+        "text": "BeagleTerm is a desktop terminal: the build got its own terminal, and the command bar underneath is still free."
+      },
+      {
+        "id": "n3",
+        "text": "I'll list the last five entries with their sizes. I pipe ls -la into Select-Object -Last 5, a bash command into a PowerShell one."
+      },
+      {
+        "id": "n4",
+        "text": "I get a file table. One click on size, and logo.png is the biggest, at 64k."
+      },
+      {
+        "id": "n5",
+        "text": "The Dock icon moves the build aside into the dock on the right, where a small live picture goes on counting."
+      },
+      {
+        "id": "n6",
+        "text": "On a new desktop, a tab with its own command bar, my assistant adds retries to a payments client. It's scripted here, not a real model."
+      },
+      {
+        "id": "n7",
+        "text": "Back on my first desktop, I click the build's picture; it's back at full size, and the count's further along."
+      },
+      {
+        "id": "n8",
+        "text": "What if the window disappears? I'll reload it. Both desktops return and the build never stopped, because a background program called the session server runs them."
+      },
+      {
+        "id": "n9",
+        "text": "The assistant has a question, and its tab says so. One click, and I see it wants to run the tests."
+      },
+      {
+        "id": "n10",
+        "text": "I press 1 for yes, and it gets on with them."
+      },
+      {
+        "id": "n11",
+        "text": "It's still one window. <#0.2#> The build's still counting, and it never took my prompt.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
