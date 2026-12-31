@@ -1,6 +1,18 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { chatActivityState, createAiChatSession } from './ai-chat.svelte';
+import { chatActivityState, chatStatusText, createAiChatSession, SIGNED_OUT } from './ai-chat.svelte';
 import { clearedAsks } from './cleared-asks.svelte';
+
+describe('the status in the header', () => {
+  it('says that the agent waits for the user, and for a signed-out one what it waits for', () => {
+    const chat = createAiChatSession();
+    chat.updateStatus('Responding...', '');
+    expect(chatStatusText(chat)).toBe('Responding...');
+    chat.providerNeedsInput = true;
+    expect(chatStatusText(chat)).toBe('Waiting for you');
+    chat.updateStatus(SIGNED_OUT, '');
+    expect(chatStatusText(chat)).toBe('Signed out');
+  });
+});
 
 describe('clearing what a chat asks', () => {
   beforeEach(() => clearedAsks.reset());

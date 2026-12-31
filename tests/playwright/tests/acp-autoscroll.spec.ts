@@ -28,6 +28,13 @@ test.beforeEach(async ({ localPage }) => {
 const gapToEnd = (messages: Locator) =>
   messages.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
 
+/**
+ * The view follows the reply. It moves down when a frame is drawn, so lines that came since the last one can be below it
+ * for a moment; a view that does not follow falls further behind with each line.
+ */
+const expectFollowing = (messages: Locator, message: string) =>
+  expect.poll(() => gapToEnd(messages), { message, timeout: 2_000 }).toBeLessThanOrEqual(40);
+
 async function openAcp(p: Page) {
   await textarea(p).fill('/acp');
   await textarea(p).press('Enter');
@@ -50,7 +57,7 @@ test.describe('/acp stick-to-bottom', () => {
     // Mid-stream: overflowing, and still at the end.
     await expect(messages).toContainText('stream-line-40', { timeout: 30_000 });
     expect(await messages.evaluate((el) => el.scrollHeight > el.clientHeight), 'the reply should overflow').toBe(true);
-    expect(await gapToEnd(messages), 'mid-stream the view should be at the end').toBeLessThanOrEqual(40);
+    await expectFollowing(messages, 'mid-stream the view should be at the end');
 
     await expect(messages).toContainText('stream-line-120', { timeout: 30_000 });
     await expect.poll(() => gapToEnd(messages), { message: 'the finished reply should end in view' })
@@ -88,7 +95,7 @@ test.describe('/acp stick-to-bottom', () => {
     await expect(jump).toHaveCount(0);
     const resumed = await lineNow();
     await expect.poll(lineNow, { timeout: 15_000 }).toBeGreaterThan(resumed + 10);
-    expect(await gapToEnd(messages), 'after the jump the view follows again').toBeLessThanOrEqual(40);
+    await expectFollowing(messages, 'after the jump the view follows again');
   });
 
   test('sending a prompt jumps to the end', async ({ localPage: page }) => {
