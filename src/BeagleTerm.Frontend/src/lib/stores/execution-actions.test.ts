@@ -153,6 +153,7 @@ function createMockContext(): DesktopContext & {
     findProcessBySessionManagerId: () => undefined,
     setPendingAgentRestore: () => {},
     takePendingAgentRestores: () => [],
+    noteAgentEnded: () => {},
     getDetachedDesktops: () => [],
     setDetachedDesktops: () => {},
     renderReattachedDesktop: () => {}

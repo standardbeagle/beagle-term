@@ -310,12 +310,12 @@ export function applyAgentRestore(
   if (!AGENT_CHAT_KINDS.includes(kind)) return null;
   const open = overlay.findChat(kind, restore.sessionId);
   if (open) {
-    // Already open — but a reconnect's re-verify can find its agent only as a RECOVERED transcript: the daemon was
-    // replaced (a live upgrade hands over terminals, never an ACP agent) or restarted while this page held the chat.
-    // Nothing else tells the open chat, so it kept showing a live agent — with a permission prompt still up that every
-    // click answered into nothing (the hub, 2026-12-13). Ask it to recheck: a chat that still claims a live agent
-    // re-attaches and the daemon's `acp:attached {recovered}` turns it read-only, with Resume.
-    if (restore.recovered && kind === 'acp') open.session.requestRecheck();
+    // Already open, and nothing else tells it how its agent stands after a reconnect. An /acp chat that still claims a
+    // live agent attaches again. Its agent may run on: what it said while the link was down, and until something is asked
+    // of it, reached no window. It may have ended meanwhile, or with the daemon that had it (a live upgrade hands over
+    // terminals, never an ACP agent): the chat kept a dead agent's permission prompt up, and every click answered into
+    // nothing (the hub, 2026-12-13).
+    if (kind === 'acp') open.session.requestRecheck();
     // A /claude chat whose CLI runs on: the connection that carried its output is gone (a live upgrade, a server that
     // crashed, a dropped link), and a pipe delivers nothing until it is attached again. The chat stood still over a
     // working CLI, looking ready.
@@ -369,6 +369,11 @@ export function recheckTakenOver(overlays: Iterable<DesktopOverlayState>, proces
     if (interruptions.entryFor(id)?.retry) continue;
     for (const overlay of all) overlay.findChat('claude', id)?.session.requestRecheck();
   }
+}
+
+/** Attaches the open chat of an /acp agent again: the daemon says how the agent stands, and the chat with it. */
+export function recheckAcp(overlays: Iterable<DesktopOverlayState>, sessionId: string) {
+  for (const overlay of overlays) overlay.findChat('acp', sessionId)?.session.requestRecheck();
 }
 
 /** The one App made: component context can only be read while a component is being created. */
@@ -521,6 +526,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     const currentDesktops = desktopStore.desktops;
     const did = desktopStore.activeDesktopId;
 
+    for (const id of desktopStore.takeEndedAgents()) recheckAcp(overlayStates.values(), id);
     for (const desktop of currentDesktops) {
       if (!overlayStates.has(desktop.id)) {
         addOverlay(desktop.id);
