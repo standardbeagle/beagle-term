@@ -14,7 +14,7 @@ import { DISPLACED_MESSAGE } from './agent-attempt';
 import { createAgentChatLifecycle, watchCreateOn, type StartFailure } from './agent-chat-lifecycle';
 import { closeAgentSession } from './agent-close';
 import { agentTurns, readTurnState } from './agent-turns.svelte';
-import { endStreaming, noteHeldDropped, type AiChatInit, type AiChatSession } from './ai-chat.svelte';
+import { endStreaming, noteHeldDropped, SIGNED_OUT, type AiChatInit, type AiChatSession } from './ai-chat.svelte';
 import { autoContinueFields } from './auto-continue.svelte';
 import { applyAttachedQueue } from './chat-queue-state.svelte';
 import { parseTurnFold } from './chat-turn-fold';
@@ -459,7 +459,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
         } else {
           kept.pendingPermission = null;
           activity.noteUserResponded();
-          sess.updateStatus(kept.signedOut ? 'Signed out' : payload.busy ? 'Responding...' : 'Ready', sess.lastResponse);
+          sess.updateStatus(kept.signedOut ? SIGNED_OUT : payload.busy ? 'Responding...' : 'Ready', sess.lastResponse);
         }
       });
     });

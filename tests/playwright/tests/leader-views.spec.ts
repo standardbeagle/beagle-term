@@ -56,6 +56,9 @@ test.describe('the views, from the leader', () => {
     await closeAllSessions();
     await page.setViewportSize({ width: 1280, height: 800 });
     await waitForSession(page, '/?auto-session');
+    // The planning pages load with the first one opened, and a view gives up on that after 5 s (view-nav.ts). The dev
+    // server compiles them then, which took longer on a busy machine; the app has them built.
+    await page.evaluate(() => import('/src/lib/components/plan/PlanHost.svelte' as string).then(() => {}));
     await textarea(page).focus();
   });
   test.afterEach(async () => { await closeAllSessions().catch(() => {}); });
