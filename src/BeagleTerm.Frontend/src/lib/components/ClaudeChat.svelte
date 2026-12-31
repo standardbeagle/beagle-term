@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { addOlderPage } from '$lib/stores/chat-history';
   import { untrack } from 'svelte';
   import AiChat from '$lib/components/AiChat.svelte';
   import { putBackUnsent } from '$lib/utils/put-back-unsent';
@@ -286,6 +287,7 @@
   {desktopId}
   provider={providerConfig}
   onSetup={link.setup}
+  onLoadOlder={() => addOlderPage(session, { chat: 'claude', id: session.sessionId ?? attachProcessId ?? '', sessionManagerId }, stream.showOlder)}
   onSendMessage={handleSendMessage}
   {sessionManagerId}
   onQueueMessage={queueState.queueSupported && !recovery.ended ? handleQueueMessage : undefined}

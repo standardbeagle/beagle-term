@@ -95,7 +95,7 @@ describe('the work', () => {
       filePath: '/w/a.js', structuredPatch: [{ oldStart: 1, newStart: 1, lines: [' zero', '-one', '+two'] }] } }));
     const done = c.call('t1');
     expect(done).toMatchObject({ state: 'done', change: { path: '/w/a.js', hunks: [{ lines: [' zero', '-one', '+two'] }] } });
-    expect(done.endedAt!.getTime() - done.timestamp.getTime()).toBe(4000);
+    expect(done.endedAt!.getTime() - done.timestamp!.getTime()).toBe(4000);
     expect(runningCall(c.messages)).toBeUndefined();
   });
 
@@ -119,7 +119,7 @@ describe('the work', () => {
     const thought = c.messages[0] as ThinkingEntry;
     expect(c.messages).toHaveLength(1);
     expect(thought).toMatchObject({ state: 'done', content: 'Hmm.' });
-    expect(thought.endedAt!.getTime() - thought.timestamp.getTime()).toBe(5000);
+    expect(thought.endedAt!.getTime() - thought.timestamp!.getTime()).toBe(5000);
   });
 });
 

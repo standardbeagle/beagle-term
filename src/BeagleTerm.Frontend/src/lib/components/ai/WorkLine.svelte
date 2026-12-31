@@ -9,7 +9,7 @@
   import type { AiChatSession, WorkState } from '$lib/stores/ai-chat.svelte';
 
   interface Props {
-    entry: { id: string; state: WorkState; timestamp: Date; endedAt?: Date };
+    entry: { id: string; state: WorkState; timestamp?: Date; endedAt?: Date };
     session: AiChatSession;
     icon: string;
     title: string;
@@ -35,7 +35,10 @@
 
   const time = $derived.by(() => {
     if (waiting) return waiting === 'user' ? 'waiting for you' : 'not started';
-    const took = formatTurnDuration((entry.endedAt?.getTime() ?? now) - entry.timestamp.getTime());
+    const end = entry.endedAt?.getTime() ?? (running ? now : undefined);
+    const took = end !== undefined && entry.timestamp ? formatTurnDuration(end - entry.timestamp.getTime()) : null;
+    // From before its host kept times.
+    if (took === null) return entry.state === 'done' || entry.state === 'denied' ? '' : entry.state;
     switch (entry.state) {
       case 'running': return `running · ${took}`;
       case 'interrupted': return `interrupted after ${took}`;

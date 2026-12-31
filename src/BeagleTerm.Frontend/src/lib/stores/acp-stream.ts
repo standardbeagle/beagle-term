@@ -7,10 +7,14 @@ import { flushSync } from 'svelte';
 import { acpChatStateOf, type AcpConfigOption } from './acp-chat-state.svelte';
 import type { AgentChatLifecycle } from './agent-chat-lifecycle';
 import { agentTurns, readTurnState } from './agent-turns.svelte';
-import { endStreaming, SIGNED_OUT, type AiChatSession } from './ai-chat.svelte';
+import { parseAcpPermission, ACP_PERMISSION_WORDS } from './acp-permission.svelte';
+import { endStreaming, SIGNED_OUT, systemNote, type AiChatSession } from './ai-chat.svelte';
+import { createPageSession } from './chat-history';
+import { pointOfNotification, withPlace } from './chat-record';
 import { applyQueueNotification } from './chat-queue-state.svelte';
 import { endTurn, interruptTurn } from './chat-turns';
 import { parseTurnFold } from './chat-turn-fold';
+import { count } from '$lib/utils/formats.svelte';
 import { readSignIn } from '$lib/utils/acp-sign-in';
 import { recordAcpUsage, recordAcpTurnUsage } from '$lib/utils/acp-usage';
 import { userChunkText, withUserChunk } from '$lib/utils/acp-user-chunk';
@@ -27,7 +31,8 @@ const TURN_UPDATE_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 /** Shows the agent's stream in the chat until the returned function is called. */
-export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifecycle): () => void {
+export function listenToAcpStream(sess: AiChatSession, host: Pick<AgentChatLifecycle, 'on' | 'replaying'>): () => void {
+  const lifecycle = onRecord(sess, host);
   const kept = acpChatStateOf(sess);
   const { activity, terminals } = kept;
 
@@ -69,15 +74,14 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
         // Replaced, not written to: the transcript is painted at the user's refresh rate.
         sess.messages = sess.messages.with(at, { ...existing, content: existing.content + payload.content });
       } else {
-        const id = crypto.randomUUID();
-        aside = idle ? id : null;
+        const mark = sess.point.mark();
+        aside = idle ? mark.id : null;
         sess.messages = [
           ...endStreaming(sess.messages),
           {
-            id,
+            ...mark,
             role: 'assistant',
             content: payload.content,
-            timestamp: new Date(),
             isStreaming: !idle,
             ...(segKey ? { segKey } : {})
           }
@@ -121,7 +125,7 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
       activity.noteUserResponded();
       kept.reasoningContent = '';
       sess.updateStatus(sess.isConnected ? 'Ready' : 'Disconnected', sess.lastResponse);
-      sess.messages = endTurn(sess.messages);
+      sess.messages = endTurn(sess.messages, sess.point.at);
     });
   });
   
@@ -133,7 +137,7 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
     const sent = lifecycle.replaying ? null : announced;
     if (sent) {
       sess.beginTurn();
-      sess.messages = [...sess.messages, { id: sent.id, role: 'user', content: sent.text, timestamp: new Date() }];
+      sess.messages = [...sess.messages, { ...sess.point.mark(), id: sent.id, role: 'user', content: sent.text }];
       sess.isProcessing = true;
       sess.updateStatus('Thinking...', sess.lastResponse);
     }
@@ -149,7 +153,7 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
     if (!fold || (fold.state === 'running' && (lifecycle.replaying || sess.turnAbandoned))) return;
     sess.applyTurnFold(fold);
     // The turn's last snapshot, sent before its idle: the answer it cut off says so too.
-    if (fold.state === 'stopped') sess.messages = interruptTurn(sess.messages);
+    if (fold.state === 'stopped') sess.messages = interruptTurn(sess.messages, sess.point.at);
     // Mutated from a WS handler: paint now (rule flush-sync — mutate first, then an empty flushSync).
     flushSync();
   });
@@ -205,7 +209,7 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
         activity.noteActivity();
         // flushSync: transcript mutated from a WS handler — paint now.
         flushSync(() => {
-          sess.messages = withUserChunk(sess.messages, text, continuesUserMessage);
+          sess.messages = withUserChunk(sess.messages, text, continuesUserMessage, sess.point);
         });
         return;
       }
@@ -261,13 +265,17 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
     sessionId: string; content?: string; promptId?: string | null; queuedId?: string | null
   }>('acp:prompted', (payload) => {
     const id = payload.promptId || payload.queuedId;
-    if (payload.sessionId !== sess.sessionId || !id || typeof payload.content !== 'string') return;
-    if (sess.messages.some((m) => m.id === id)) return;
+    if (payload.sessionId !== sess.sessionId || typeof payload.content !== 'string') return;
+    if (!id || sess.messages.some((m) => m.id === id)) {
+      const placed = withPlace(sess.messages, payload.content, sess.point);
+      if (placed !== sess.messages) flushSync(() => { sess.messages = placed; });
+      return;
+    }
     flushSync(() => {
       sess.isProcessing = true;
       sess.updateStatus('Thinking...', sess.lastResponse);
       sess.messages = [...sess.messages, {
-        id, role: 'user' as const, content: payload.content!, timestamp: new Date()
+        ...sess.point.mark(), id, role: 'user' as const, content: payload.content!
       }];
     });
   });
@@ -293,7 +301,18 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
     });
   });
 
+  // The host could not write part of the chat to its record: said where it is missing.
+  const unsubGap = lifecycle.on<{ sessionId: string; lost?: unknown }>('acp:gap', (payload) => {
+    if (payload.sessionId !== sess.sessionId) return;
+    const lost = typeof payload.lost === 'number' && payload.lost > 0 ? ` (${count(payload.lost)} ${payload.lost === 1 ? 'update' : 'updates'})` : '';
+    // A message that goes on behind the gap is not the one before it.
+    sess.messages = endStreaming(sess.messages);
+    systemNote(sess, `Part of this chat is missing here: its host could not save it${lost}.`);
+    flushSync();
+  });
+
   return () => {
+    unsubGap();
     unsubDelta();
     unsubReasoning();
     unsubTurnBegan();
@@ -308,4 +327,52 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
     unsubToolStart();
     unsubToolComplete();
   };
+}
+
+/** The chat's events, each handled with the place its host stamped on it. */
+export function onRecord(sess: AiChatSession, host: Pick<AgentChatLifecycle, 'on' | 'replaying'>): Pick<AgentChatLifecycle, 'on' | 'replaying'> {
+  return {
+    get replaying() { return host.replaying; },
+    on: <T>(type: string, handler: (payload: T) => void) => host.on<T>(type, (payload) => sess.reading(pointOfNotification(payload, host.replaying), () => handler(payload)))
+  };
+}
+
+/** What the transcript says of a request the host approved at the chat's level. */
+export function autoApprovedNote(payload: { title?: string | null; optionName?: string | null; level?: string; reason?: string | null; subject?: string | null }): string {
+  const level = parseAcpPermission(payload.level);
+  const what = payload.title?.trim() || 'a tool call';
+  return level === 'review' && payload.reason
+    ? `Allowed by BeagleTerm: ${payload.reason} — ${payload.subject?.trim() || what}`
+    : `Approved automatically (${level ? ACP_PERMISSION_WORDS[level].label : 'permission level'}): ${what}` + (payload.optionName ? ` — “${payload.optionName}”` : '');
+}
+
+/** The id a page is shown under: what the turn store holds of the chat itself is not touched by its past. */
+const PAST = 'older-page';
+
+/** Shows a page of the chat's record, one notification a line, that stands in front of what is there. */
+export function showOlderAcp(lines: string[]): AiChatSession {
+  const page = createPageSession();
+  page.sessionId = PAST;
+  const handlers = new Map<string, (payload: never) => void>();
+  const past: Pick<AgentChatLifecycle, 'on' | 'replaying'> = {
+    replaying: true,
+    on: (type, handler) => { handlers.set(type, handler as (payload: never) => void); return () => handlers.delete(type); }
+  };
+  const unlisten = listenToAcpStream(page, past);
+  const recorded = onRecord(page, past);
+  recorded.on<Parameters<typeof autoApprovedNote>[0]>('acp:permissionAutoApproved', (p) => systemNote(page, autoApprovedNote(p)));
+  recorded.on<{ error?: unknown }>('acp:error', (p) => { if (typeof p.error === 'string') systemNote(page, p.error); });
+  try {
+    for (const line of lines) {
+      let said: { method?: unknown; params?: Record<string, unknown> };
+      try { said = JSON.parse(line); } catch { continue; /* one bad line does not cost the page */ }
+      if (typeof said?.method !== 'string' || !said.params) continue;
+      handlers.get(said.method.replace('.', ':'))?.({ ...said.params, sessionId: PAST } as never);
+    }
+    page.messages = endTurn(page.messages);
+  } finally {
+    unlisten();
+    agentTurns.forget(PAST);
+  }
+  return page;
 }

@@ -34,11 +34,22 @@ internal sealed record ChatPage(IReadOnlyList<string> Lines, string? Before)
 
     internal static string CursorOf(long place) => "p" + place.ToString(CultureInfo.InvariantCulture);
 
-    /// <summary>Reads a cursor back: a place, or the test for the line it names. False for anything else.</summary>
+    /// <summary>
+    /// Reads a cursor back: a place, or the test for the line it names. False for anything else. A window that lets go of the
+    /// older part of a chat names the entry it kept (<c>e</c> and the entry's id).
+    /// </summary>
     internal static bool TryRead(string cursor, out long? place, out Func<string, bool>? isIt)
     {
         place = null;
         isIt = null;
+        if (cursor.StartsWith('e'))
+        {
+            var id = cursor[1..];
+            if (id.StartsWith('p')) return TryRead(id, out place, out isIt);
+            if (id.Length is 0 or > 64 || !id.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')) return false;
+            isIt = line => ChatStamp.Names(line, id);
+            return true;
+        }
         if (cursor.Length > 1 && cursor[0] == 'p'
             && long.TryParse(cursor.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var at))
         {

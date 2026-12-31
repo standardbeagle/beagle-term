@@ -1,4 +1,5 @@
 import type { ChatMessage } from '$lib/stores/ai-chat.svelte';
+import { HERE, type RecordPoint } from '$lib/stores/chat-record';
 
 /**
  * ACP `user_message_chunk`: the user's own side of the conversation, sent by the agent when a
@@ -27,11 +28,11 @@ export function userChunkText(update: Record<string, unknown> | undefined): stri
  * Without this the replayed agent chunks all ran into one assistant message, every turn's reply
  * glued together, and the user's turns were gone.
  */
-export function withUserChunk(messages: ChatMessage[], text: string, continues: boolean): ChatMessage[] {
+export function withUserChunk(messages: ChatMessage[], text: string, continues: boolean, point: RecordPoint = HERE): ChatMessage[] {
   const ended = messages.map((m) => (m.role === 'assistant' && m.isStreaming ? { ...m, isStreaming: false } : m));
   const last = ended[ended.length - 1];
   if (continues && last?.role === 'user') {
     return [...ended.slice(0, -1), { ...last, content: last.content + text }];
   }
-  return [...ended, { id: crypto.randomUUID(), role: 'user', content: text, timestamp: new Date() }];
+  return [...ended, { ...point.mark(), role: 'user', content: text }];
 }

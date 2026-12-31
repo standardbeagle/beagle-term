@@ -91,6 +91,7 @@ internal sealed class ChatRecord(TranscriptStore store, string kind, string chat
         if (before is not null && !ChatPage.TryRead(before, out place, out isIt)) return null;
 
         var lines = new List<string>();
+        var places = new List<long>();
         long chars = 0, first = 0;
         var more = false;
         var found = await store.ReadBackAsync(kind, chatId, place, (at, line) =>
@@ -109,13 +110,32 @@ internal sealed class ChatRecord(TranscriptStore store, string kind, string chat
                 return false;
             }
             lines.Add(kind != ClaudeKind && !ChatStamp.BeginsEntry(line) ? ChatStamp.OfPlace(at).Into(line) : line);
+            places.Add(at);
             chars += line.Length;
             first = at;
             return true;
         }, ct).ConfigureAwait(false);
         if (!found || isIt is not null) return null;
         lines.Reverse();
-        return new ChatPage(lines, more ? ChatPage.CursorOf(first) : null);
+        places.Reverse();
+        return new ChatPage(kind == ClaudeKind ? Stamped(lines, places) : lines, more ? ChatPage.CursorOf(first) : null);
+    }
+
+    /// <summary>A page of <c>/claude</c>'s stream with a stamp, by its place, in front of what was recorded before there were stamps.</summary>
+    private static List<string> Stamped(List<string> lines, List<long> places)
+    {
+        var stamped = new List<string>(lines.Count);
+        var (lineStart, old) = (true, true);
+        for (var i = 0; i < lines.Count; i++)
+        {
+            // From the first stamp on, everything has one.
+            old = old && !ChatStamp.BeginsEntry(lines[i]);
+            if (old && lineStart && !ChatPage.StartsTurn(lines[i]))
+                stamped.Add(Convert.ToBase64String(ChatStamp.OfPlace(places[i]).Line()));
+            stamped.Add(lines[i]);
+            lineStart = LineChunks.EndsWithNewline(lines[i]);
+        }
+        return stamped;
     }
 
     /// <summary>

@@ -53,6 +53,21 @@ internal readonly record struct ChatStamp(string Id, DateTimeOffset? At)
         return end > 0 && long.TryParse(digits[..end], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var place) ? place : null;
     }
 
+    /// <summary>Whether a stored line begins the entry <paramref name="id"/>: by its stamp, or, for what the user said to Claude, by the line's own id.</summary>
+    internal static bool Names(string stored, string id)
+    {
+        if (stored.StartsWith('{')) return stored.AsSpan(0, Math.Min(stored.Length, 256)).IndexOf($"{Params}{Entry}\"{id}\"", StringComparison.Ordinal) >= 0;
+        var prompt = ChatPage.StartsTurn(stored);
+        if (!prompt && !stored.StartsWith(StoredLineStart, StringComparison.Ordinal)) return false;
+        try
+        {
+            var text = Convert.FromBase64String(stored).AsSpan();
+            if (text.IndexOf((byte)'\n') is >= 0 and var end) text = text[..end];
+            return text.IndexOf(Encoding.ASCII.GetBytes($"\"{(prompt ? "uuid" : "id")}\":\"{id}\"")) >= 0;
+        }
+        catch (FormatException) { return false; }
+    }
+
     /// <summary>Whether a stored line begins an entry the daemon stamped, in either chat's record.</summary>
     internal static bool BeginsEntry(string stored) =>
         stored.StartsWith(StoredLineStart, StringComparison.Ordinal)

@@ -95,6 +95,43 @@ public sealed class ChatRecordTests : IAsyncLifetime
         Assert.Null(await record.ReadPageAsync("nonsense", CancellationToken.None));
     }
 
+    /// <summary>A window that let go of the older part names the entry it kept: a prompt by its line's id, anything else by its stamp.</summary>
+    [Fact]
+    public async Task ACursorOfAnEntry_GivesWhatIsInFrontOfIt()
+    {
+        var record = ChatRecord.OfClaude(_store, "c");
+        record.Begin(new TranscriptHeader());
+        await WriteTurnsAsync(record, 5);
+        var stamp = ChatStamp.New(TimeProvider.System);
+        record.AppendOutput(stamp.Line(), null);
+        record.AppendOutput(Answer(5), null);
+
+        var byPrompt = await record.ReadPageAsync("eu3", CancellationToken.None);
+        Assert.EndsWith(Encoding.UTF8.GetString(Answer(2)), string.Concat(byPrompt!.Lines.Select(Text)));
+        var byStamp = await record.ReadPageAsync("e" + stamp.Id, CancellationToken.None);
+        Assert.EndsWith(Encoding.UTF8.GetString(Answer(4)), string.Concat(byStamp!.Lines.Select(Text)));
+        Assert.Null(await record.ReadPageAsync("e\"u3", CancellationToken.None));
+    }
+
+    /// <summary>What Claude said before there were stamps gets one by its place, without a time; what has one keeps it.</summary>
+    [Fact]
+    public async Task AnOldClaudeChunk_IsNamedByItsPlace()
+    {
+        var record = ChatRecord.OfClaude(_store, "c");
+        record.Begin(new TranscriptHeader());
+        record.AppendOutput(Answer(1, 10), null);
+        record.AppendOutput(ChatStamp.New(TimeProvider.System).Line(), null);
+        record.AppendOutput(Answer(2, 10), null);
+
+        var lines = string.Concat((await record.ReadPageAsync(null, CancellationToken.None))!.Lines.Select(Text)).Split('\n');
+
+        Assert.StartsWith("{\"type\":\"beagleterm_stamp\",\"id\":\"p", lines[0]);
+        Assert.DoesNotContain("\"at\"", lines[0]);
+        Assert.Contains("\"at\"", lines[2]);
+        Assert.Contains("\"n\":2", lines[3]);
+        Assert.Equal(5, lines.Length); // the last one is empty
+    }
+
     [Fact]
     public async Task AChatThatGoesOnFromAnother_HasItsWholeRecordInFront_AndTheOtherIsLeftAsItIs()
     {

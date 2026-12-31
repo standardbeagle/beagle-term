@@ -6,6 +6,7 @@
 import { flushSync, untrack } from 'svelte';
 import { closeClaudeProcess } from './agent-close';
 import { systemNote, type AiChatInit } from './ai-chat.svelte';
+import { cursorIn } from './chat-history';
 import { agentGone } from './chat-turns';
 import { applyAttachedQueue, chatQueueStateOf } from './chat-queue-state.svelte';
 import {
@@ -344,9 +345,9 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     const outcome = await tryRequest<{
       result?: {
         found?: boolean; chunks?: string[]; lastActivity?: string; cwd?: string; resume?: unknown; continuable?: unknown;
-        queue?: unknown; handover?: unknown; rest?: unknown;
+        queue?: unknown; handover?: unknown; rest?: unknown; before?: unknown;
       };
-    }>('process:transcript', { processId: pid, sessionManagerId: chat.sessionManagerId }, { timeoutMs: 20_000 });
+    }>('process:transcript', { processId: pid, sessionManagerId: chat.sessionManagerId, page: true }, { timeoutMs: 20_000 });
 
     const result = outcome.ok ? outcome.value.result : undefined;
     // The prompts it had queued, kept for its restart (which takes them over). Shown, editable, never sent from here.
@@ -375,6 +376,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     // A recovered transcript is all history — and there is no process behind it to answer, so an
     // auto-approve here would write into a pipe that no longer exists.
     flushSync(() => {
+      session.olderBefore = cursorIn(result) ?? null;
       parts.link.renderStored(result?.chunks ?? [], resting);
       if (resting) {
         showRest();

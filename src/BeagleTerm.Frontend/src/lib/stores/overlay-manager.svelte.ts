@@ -5,6 +5,7 @@
  * OverlayStack and its children read overlay state from context instead of props.
  */
 
+import { HERE } from './chat-record';
 import { ChatAttachments } from './chat-attachments.svelte';
 import { telemetryStore } from './telemetry.svelte';
 import { userOpened } from './user-open';
@@ -111,7 +112,8 @@ const nullAiChatSession: AiChatSession = {
   lastActivityAt: 0,
   updateStatus: () => {}, noteActivity: () => {}, sessionCreated: () => {}, isOurReply: () => false,
   renewCorrelationId: () => '', closing: false, keepOnHost: false, agentMayRun: false, isStarting: false,
-  settleTurnLocally: () => {}, turnAbandoned: false, beginTurn: () => {}, endAbandonedTurn: () => {}
+  settleTurnLocally: () => {}, turnAbandoned: false, beginTurn: () => {}, endAbandonedTurn: () => {},
+  point: HERE, reading: (_point, show) => show(), olderBefore: null, readingOlder: false, addOlder: () => {}
 };
 
 export interface OverlayManager {
