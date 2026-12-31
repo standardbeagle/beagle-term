@@ -24,6 +24,20 @@ export function watchAttaches(page) {
   }));
 }
 
+/**
+ * What an agent in a turn says after the page lost and found its chat. A chat that hears nothing any more looks like one whose
+ * agent works on, so only this shows it, and in the same step.
+ */
+export const STILL = 'Still at it.';
+/**
+ * What was said in a conversation, in order and without the cursor of an answer that still comes, and how often its agent said STILL.
+ * @param {{ by: string, text: string }[]} entries
+ */
+export function spoken(entries) {
+  const texts = entries.filter((e) => e.by === 'user' || e.by === 'assistant').map((e) => e.text);
+  return { words: texts.map((t) => t.replaceAll(STILL, '').replace(/▊$/, '').trim()).filter((t) => t !== ''), still: texts.join().split(STILL).length - 1 };
+}
+
 const front = '.desktop-content:not(.hidden) ';
 
 export class Chat {
@@ -123,7 +137,7 @@ export class Chat {
       .send(JSON.stringify({ type: 'connection:reconnect', payload: { connectionKey: 'local' } })));
   }
 
-  /** The Resume button of a chat whose agent is gone. */
+  /** The button of a chat whose agent is gone: Resume, or Start over where there is nothing to resume. */
   resume() { return this.panel.getByTestId('restart-recovered').click(); }
 
   /** Until what the page asked to be kept is kept, or a reload right now is another story than the model's. */
@@ -214,7 +228,7 @@ export class Chat {
 
   /**
    * What a person sees of it, read in one go so that no two parts are of different moments; null when there is no panel.
-   * @returns {Promise<{ status: string, working: boolean, takesMessages: boolean, resumes: boolean, toolRuns: boolean,
+   * @returns {Promise<{ status: string, working: boolean, takesMessages: boolean, offers: string, toolRuns: boolean,
    *   queued: string[], queueWaits: boolean,
    *   asks: { text: string, asker: boolean }[], entries: { by: string, text: string }[] } | null>}
    */
@@ -228,7 +242,7 @@ export class Chat {
         status,
         working: root.querySelector('[data-testid="chat-stop"]') !== null,
         takesMessages: !!box && !box.disabled && !status.includes('Starting'),
-        resumes: root.querySelector('[data-testid="restart-recovered"]:not([disabled])') !== null,
+        offers: text(root.querySelector('[data-testid="restart-recovered"]:not([disabled])')),
         toolRuns: root.querySelector('.messages [data-testid="chat-work"][data-state="running"]') !== null
           || [...root.querySelectorAll('.messages [data-testid="turn-fold-row"] .row-time')].some((e) => text(e) === 'running'),
         queued: [...root.querySelectorAll('[data-testid="chat-queue-item"] .chip-text')].map(text),

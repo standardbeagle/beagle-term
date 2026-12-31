@@ -1,0 +1,98 @@
+// The life of a chat's panel, with a second chat of the same kind beside it: opened, put away and looked at again, while the page
+// reloads, the user is on another desktop, the link to the backend drops, or the agent ends. None of that is the end of a chat: only
+// Ctrl+C twice is.
+//
+// The chats are the real panels in a browser over a real session server, once two of /claude and once two of /acp (the driver's
+// adapters), with a stand-in agent each. What the driver holds against the page besides the state: each conversation has every message
+// once, in order, and none of the other chat's; there is one running agent for each chat that has one, and no other.
+//
+// What a chat shows is only seen while it is in front; of one that is away the rail says whether its agent works or is gone.
+// Left out: what an agent asks (chat-asks), the queue (chat-turn), a session server that ends. So is a reload beside a chat whose agent is
+// gone: one with a conversation comes back with it (chat-server-ends), one in which nothing was said is not kept.
+model "chat-life"
+fixture "a-desktop-with-a-shell"
+actor "ann" role="user"
+
+machine "Chat" {
+    state "None" initial=#true terminal=#true observe="there is no such chat"
+    state "FrontRests" terminal=#true observe="it is on screen and takes a message"
+    state "FrontWorks" observe="it is on screen and says that its agent works"
+    state "FrontGone" terminal=#true observe="it is on screen with its conversation, and says that its agent is gone"
+    state "AwayRests" terminal=#true observe="it is in the rail, at rest"
+    state "AwayWorks" observe="it is in the rail, at work"
+    state "AwayGone" terminal=#true observe="it is in the rail, ended"
+    state "Closed" terminal=#true observe="there is no trace of it, and its agent has ended"
+    field "said" type="int" initial=0 bound=2 observe="how many messages of the user's are in it, while it is in front"
+    field "answered" type="int" initial=0 bound=2 observe="how many answers are in it, while it is in front"
+    field "heard" type="int" initial=0 bound=2 observe="how many messages its agent was given"
+    instance "a"
+    instance "b"
+
+    action "open" environment=#true description="its command at the shell" {
+        move from="None" to="FrontRests"
+        requires "self == a or not (a is None)" bound=#true
+        effect machine="Chat" from="FrontRests" to="AwayRests"
+        effect machine="Chat" from="FrontWorks" to="AwayWorks"
+        effect machine="Chat" from="FrontGone" to="AwayGone"
+    }
+    action "say" environment=#true description="a message, and Enter" {
+        move from="FrontRests" to="FrontWorks"
+        add "said" 1
+        add "heard" 1
+    }
+    action "answer" environment=#true description="its agent answers" {
+        move from="FrontWorks" to="FrontRests"
+        move from="AwayWorks" to="AwayRests"
+        add "answered" 1
+    }
+    action "put-away" environment=#true description="the close button of the panel" {
+        move from="FrontRests" to="AwayRests"
+        move from="FrontWorks" to="AwayWorks"
+    }
+    action "look" environment=#true description="a click on it in the rail" {
+        move from="AwayRests" to="FrontRests"
+        move from="AwayWorks" to="FrontWorks"
+        move from="AwayGone" to="FrontGone"
+        effect machine="Chat" from="FrontRests" to="AwayRests"
+        effect machine="Chat" from="FrontWorks" to="AwayWorks"
+        effect machine="Chat" from="FrontGone" to="AwayGone"
+    }
+    action "reload" environment=#true description="the page is loaded again" {
+        move from="FrontRests" to="FrontRests"
+        move from="FrontWorks" to="FrontWorks"
+        move from="AwayRests" to="AwayRests"
+        move from="AwayWorks" to="AwayWorks"
+        requires "count(Chat, FrontGone, AwayGone) == 0" bound=#true
+    }
+    action "other-desktop" environment=#true description="the user goes to another desktop and comes back" {
+        move from="FrontRests" to="FrontRests"
+        move from="FrontWorks" to="FrontWorks"
+        move from="FrontGone" to="FrontGone"
+    }
+    action "link-drops" environment=#true description="the page's link to the backend drops and comes back" {
+        move from="FrontRests" to="FrontRests"
+        move from="FrontWorks" to="FrontWorks"
+        move from="FrontGone" to="FrontGone"
+        move from="AwayWorks" to="AwayWorks"
+    }
+    action "agent-ends" environment=#true description="its agent ends by itself" {
+        move from="FrontRests" to="FrontGone"
+        move from="FrontWorks" to="FrontGone"
+        move from="AwayRests" to="AwayGone"
+        move from="AwayWorks" to="AwayGone"
+    }
+    action "end" environment=#true description="Ctrl+C twice" {
+        move from="FrontRests" to="Closed"
+        move from="FrontGone" to="Closed"
+    }
+}
+
+invariant "one-in-front" "count(Chat, FrontRests, FrontWorks, FrontGone) <= 1"
+invariant "nothing-lost" "a.said == a.heard and b.said == b.heard"
+
+variant "opened-over" expect="one-in-front" description="a second chat opens and the first stays where it is" {
+    remove "Chat.open" "effect" machine="Chat" from="FrontRests"
+}
+variant "said-to-nobody" expect="nothing-lost" description="a message is in the chat and never reaches the agent" {
+    remove "Chat.say" "add" "heard"
+}
