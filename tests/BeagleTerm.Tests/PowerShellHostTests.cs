@@ -53,6 +53,18 @@ public class PowerShellHostTests : IClassFixture<SharedPowerShellHostFixture>
         Assert.Equal("page.tsx", Assert.Single(_host.GetChildren(brackets)).DisplayName);
     }
 
+    /// <summary>A file's Mode is computed by a script, so it can be read only where the runspace is.</summary>
+    [Fact]
+    public void GetChildren_ReadsEveryPropertyOfAFile()
+    {
+        using var dir = TestTempDir.Create("children");
+        File.WriteAllText(Path.Combine(dir.Path, "server.ts"), "1");
+
+        var file = Assert.Single(_host.GetChildren(dir.Path));
+        Assert.DoesNotContain("<error reading value>", file.Properties.Values);
+        Assert.False(string.IsNullOrEmpty(file.Properties["Mode"]?.ToString()));
+    }
+
     [Fact]
     public async Task ExecuteAsync_ErrorCommand_ReturnsError()
     {
