@@ -22,7 +22,8 @@ cannot be made at will (see [Departures](#departures-from-the-protocol)).
 session. opencode refuses nothing for coming too early: it does not check that `initialize` was first.
 
 The state diagrams are [opencode-session](../../states/opencode-session.md), [opencode-turn](../../states/opencode-turn.md),
-[opencode-requests](../../states/opencode-requests.md) and [opencode-channel-end](../../states/opencode-channel-end.md).
+[opencode-requests](../../states/opencode-requests.md), [opencode-channel-end](../../states/opencode-channel-end.md) and, for the panel itself,
+[opencode-approvals](../../states/opencode-approvals.md).
 
 ## Transport and the program
 
