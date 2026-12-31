@@ -185,6 +185,23 @@ public sealed class ClaudeResumeFromListTests : IDisposable
         Assert.Equal(again, open.GetProperty("processId").GetString());
     }
 
+    /// <summary>It was answered with the chat that was just ending, and the window went to a chat that was not there any more.</summary>
+    [SkippableFact]
+    public async Task OneWhoseChatIsJustEnding_GoesOnOnceThatIsGone()
+    {
+        await using var w = await OpenAsync();
+        var (pid, id) = await w.TalkAsync(Repo, "fix the login page");
+        Assert.True(w.Server.ProcessHandlerForTests.TryGetLiveProcess(pid, out var ending));
+        ending.MarkClosing(); // told to end, and not gone yet
+        var resume = w.ResumeAsync(id);
+        await Task.Delay(300);
+        Assert.False(resume.IsCompleted, "it was answered while the chat was still ending");
+        Assert.Equal(1, w.LiveClaudes);
+        await w.CloseAsync(pid);
+        Assert.NotEqual(pid, await w.AttachAsync(Ok(await resume, "resume")));
+        Assert.Equal(1, w.LiveClaudes);
+    }
+
     [SkippableFact]
     public async Task AnOpenConversation_IsPointedTo_NeverStartedTwice()
     {
@@ -293,6 +310,48 @@ public sealed class ClaudeResumeFromListTests : IDisposable
         Assert.Equal(0, slots.ThreadCount);
         Assert.True(processes.TryGetLiveProcess(copy, out _), "no chat lists it as a thread, so nothing would start it again");
         Assert.Null(processes.ThreadRestsForTest.PhaseOf(copy));
+    }
+
+    [SkippableFact]
+    public async Task AFork_GoesOnInTheSameFolder_BesideAnOriginalThatIsOpen()
+    {
+        await using var w = await OpenAsync();
+        var (pid, id) = await w.TalkAsync(Repo, "the original");
+        var file = Directory.GetFiles(Projects, id + ".jsonl", SearchOption.AllDirectories).Single();
+        var before = await File.ReadAllTextAsync(file);
+
+        var reply = Ok(await w.ResumeAsync(id, "fork"), "fork");
+        var fork = await w.AttachAsync(reply);
+        var forkId = reply.GetProperty("sessionId").GetString()!;
+        Assert.NotEqual(id, forkId);
+        Assert.Equal(Repo, reply.GetProperty("cwd").GetString());
+        Assert.False(Directory.Exists(Path.Combine(_temp.Path, ".worktrees")));
+        await UntilAsync(() => Output(w.Client, fork).Contains("the original"), "what the fork knows of the original");
+        await w.SayAsync(fork, "another way");
+        Assert.Equal(before, await File.ReadAllTextAsync(file));
+
+        var page = await w.ListAsync();
+        Assert.Equal(id, Row(page, forkId).GetProperty("parentId").GetString());
+        Assert.Equal(pid, Row(page, id).GetProperty("processId").GetString());
+    }
+
+    [SkippableFact]
+    public async Task ANameAndAPreview_ComeFromTheHost()
+    {
+        await using var w = await OpenAsync();
+        var (pid, id) = await w.TalkAsync(Repo, "what is this");
+        await w.CloseAsync(pid);
+        var said = Ok(await w.Client.RequestAsync("claudeconv.preview", new { id }), "preview").GetProperty("items").EnumerateArray()
+            .Select(i => i.GetProperty("text").GetString()).ToList();
+        Assert.Equal("what is this", said[0]);
+        var renamed = Ok(await w.Client.RequestAsync("claudeconv.rename", new { id, cwd = Repo, name = "Parser" }), "rename");
+        Assert.Equal("Parser", renamed.GetProperty("title").GetString());
+        Assert.Equal("Parser", Row(await w.ListAsync(), id).GetProperty("title").GetString());
+        // Resumed, it keeps its name.
+        await w.AttachAsync(Ok(await w.ResumeAsync(id), "resume"));
+        Assert.Equal("Parser", Row(await w.ListAsync(), id).GetProperty("title").GetString());
+        Assert.True((await w.Client.RequestAsync("claudeconv.rename", new { id, cwd = Repo, name = new string('x', 5000) })).TryGetProperty("error", out _));
+        Assert.True((await w.Client.RequestAsync("claudeconv.preview", new { id = "../../etc/passwd" })).TryGetProperty("error", out _));
     }
 
     [SkippableFact]

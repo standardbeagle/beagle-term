@@ -187,14 +187,16 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 
 ### 4.6 Resuming an earlier conversation, as built
 
-- **Asking.** `/resume` in a `/claude` chat, or Resume on an empty one, lists the project's conversations, newest first: those of its main folder and of all its worktrees, also removed ones. Words after `/resume` search; an id goes straight to that conversation. A thread is shown under the chat it came from.
-- **Where it runs.** The session server on the conversation's host reads and starts everything, so WSL and SSH work the same (`claudeconv.list`, `process.claudeResume`). It reads only Claude's own projects folder, also a moved one, and only the start and end of each file. An older conversation can therefore be found by its title, first message, folder and branch, not by what was said in it.
-- **Resuming** opens a chat of its own with the earlier messages, in the conversation's own folder. The chat that asked stays as it is.
+- **Asking.** `/resume` in a `/claude` chat, Resume on an empty one, or `/claude --resume` at the prompt lists the project's conversations, newest first: those of its main folder and of all its worktrees, also removed ones. Words after `/resume` search; an id goes straight to that conversation. `/claude --continue` takes the newest one of the folder itself, as Claude's own does. A thread is shown under the chat it came from.
+- **Where it runs.** The session server on the conversation's host reads and starts everything, so WSL and SSH work the same (`claudeconv.list`, `process.claudeResume`). It reads only Claude's own projects folder, also a moved one, and only the start and end of each file (`claudeconv.preview`: the last messages of one). An older conversation can therefore be found by its title, first message, folder and branch, not by what was said in it.
+- **Resuming** opens a chat of its own with the earlier messages, in the conversation's own folder. The chat that asked stays as it is; one in which nothing was ever said is closed.
 - **It counts as resumed only when its CLI answers.** One that ends, stays silent or names another conversation is ended, the list stays open and says so. A fresh conversation is never shown in its place.
 - **Already open.** The window goes to the chat or terminal that has it, also on another or a detached desktop. A thread at rest is gone to as well; its next message starts it (4.3).
 - **The folder is gone.** Nothing starts until the user chose: make the worktree again if its branch still exists and is free, go on in the project's folder, or a copy. The choice is remembered for that conversation.
 - **A copy** (`--resume <id> --fork-session`) goes on in a new worktree and branch, made as a thread's (4.1), and takes one of the shared places. The original stays as it is. A later restart of the copy resumes the copy.
-- **What is remembered.** Claude's files do not say which chat a thread came from, or that a folder was chosen. The daemon keeps that beside its transcripts, one small file per conversation. If it is missing, the thread is listed without its parent.
+- **A copy in the same folder** (`folder: "fork"`) is the same without a worktree and a place: the user shares the folder knowingly.
+- **A name** the user gives (`claudeconv.rename`) stands before Claude's title in the list and is searched with it. Claude's file is never written.
+- **What is remembered.** Claude's files do not say which chat a thread came from, that a folder was chosen, or the user's name for it. The daemon keeps that beside its transcripts, one small file per conversation. If it is missing, the thread is listed without its parent.
 - **States:** [`claude-resume-list`](../states/claude-resume-list.md), driven against the daemon.
 - **Not covered.** A window's own Restart on a conversation that another chat has open is not checked, as before.
 

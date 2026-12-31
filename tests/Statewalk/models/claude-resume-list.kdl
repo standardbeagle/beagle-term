@@ -12,7 +12,7 @@
 //   variant `guessed`    a conversation whose folder is gone starts in the project's folder without a question
 //   variant `unproven`   the request is answered as soon as the CLI runs, before it has said anything
 //
-// Not modelled: what the list shows (ClaudeConversationListTests), a copy into a new worktree (a conversation of its own, which
+// Not modelled: what the list shows (ClaudeConversationListTests), a copy into a new worktree or in the same folder (a conversation of its own, which
 // nobody else can have: ClaudeResumeFromListTests), an ordinary start (process.spawn --resume, a window's Restart) on a conversation
 // that a chat has open already, which the daemon does not look at, a finished thread at rest (thread-wake), and a conversation in a terminal
 // (claude-handover).

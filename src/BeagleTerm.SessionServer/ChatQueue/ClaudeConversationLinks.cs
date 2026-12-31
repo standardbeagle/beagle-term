@@ -6,7 +6,8 @@ using BeagleTerm.Agents;
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// What BeagleTerm knows of a Claude conversation that its own file does not say: the one it came from, and the folder it goes on in.
+/// What BeagleTerm knows of a Claude conversation that its own file does not say: the one it came from, the folder it goes on in,
+/// and the name the user gave it.
 /// Outlives its chat, and its folder.
 /// </summary>
 /// <param name="Id">The conversation.</param>
@@ -23,6 +24,8 @@ internal sealed record ClaudeConversationLink(
     [JsonPropertyName("root")] public string? Root { get; init; }
     [JsonPropertyName("branch")] public string? Branch { get; init; }
     [JsonPropertyName("baseSha")] public string? BaseSha { get; init; }
+    /// <summary>What the user calls it; null: its own title.</summary>
+    [JsonPropertyName("name")] public string? Name { get; init; }
 }
 
 /// <summary>The links of this host's conversations, each a small file of its own (kind <c>claude-links</c>). Without a store: in memory.</summary>
@@ -58,6 +61,9 @@ internal sealed class ClaudeConversationLinks
         return _store is null ? Task.CompletedTask
             : _store.ResetAsync(Kind, link.Id, new TranscriptHeader { DaemonInstanceId = SessionServer.InstanceId }, [JsonSerializer.Serialize(link)]);
     }
+
+    /// <summary>It goes on in the folder <paramref name="link"/> names, under the name it has by now: starting it took a while.</summary>
+    public Task MoveToAsync(ClaudeConversationLink link) => SaveAsync(link with { Name = Get(link.Id)?.Name });
 
     /// <summary>A conversation that never came to be.</summary>
     public Task ForgetAsync(string id)

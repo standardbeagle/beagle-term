@@ -25,4 +25,10 @@ internal static class JsonPayload
            && value.TryGetInt32(out var number)
             ? number
             : null;
+
+    /// <summary>True, or null for anything else: a flag nobody set is not sent on.</summary>
+    public static bool? True(JsonElement payload, string name)
+        => payload.ValueKind == JsonValueKind.Object
+           && payload.TryGetProperty(name, out var value)
+           && value.ValueKind == JsonValueKind.True ? true : null;
 }

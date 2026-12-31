@@ -17,6 +17,8 @@ there is generated from the same registry the commands dispatch from.
 | Command | Opens | Backed by |
 |---------|-------|-----------|
 | `/claude [prompt]` | Claude chat | The `claude` CLI, run on a PTY/pipe process |
+| `/claude --resume [id \| words]` | An earlier conversation, from the list | The same |
+| `/claude --continue` | The newest conversation of this folder | The same |
 | `/acp [agent [args]]` | ACP agent chat | An Agent Client Protocol agent CLI (`copilot`, `agy`, `opencode`, `codex`, `cursor`, or any other) |
 
 Text after `/claude` becomes the first prompt (`/claude Review my script`). There are no
@@ -32,6 +34,21 @@ aliases (`/c`, `/cp`) and no `/pilot` or `/copilot` command: GitHub Copilot is `
 BeagleTerm runs the Claude CLI and renders its JSON stream as a chat. The CLI must be installed
 and on the PATH of the machine the session runs on. In a WSL or SSH workspace the CLI runs on
 that host, not on the Windows GUI machine.
+
+**Earlier conversations.** `/claude --resume` lists this project's conversations, also those made with
+`claude` in a terminal. Words after it search; an id goes straight to that one. The same list opens with
+`/resume` in a chat. `/claude --continue` opens the newest conversation of the folder without asking.
+
+- Each row shows when it was last used, its folder, branch and size, and whether something has it open.
+  An open one is gone to, never opened twice.
+- **Details** shows the last messages. **Rename** gives the conversation a name of your own, kept by BeagleTerm on
+  that machine; Claude's file is not changed, so `claude --resume` in a terminal still shows its title. An empty
+  name brings the title back.
+- **Copy in the same folder** goes on with a copy beside the original. **Copy to new worktree** gives the copy
+  a worktree and branch of its own.
+
+`--cwd <dir>` or a folder comes before these. `/claude` refuses any other option with a message. To start with
+words that look like an option, write `/claude -- --like this`.
 
 **Permission requests.** When Claude asks to use a tool, the card shows what you need to judge it:
 

@@ -2,7 +2,8 @@
  * The journeys of the resume list of a /claude chat, run on this computer (claude-resume-list.spec.ts) and on an SSH host
  * (claude-resume-list-ssh.spec.ts), against a mock CLI that keeps its conversations as the real one does, in a real git project.
  *
- * What they prove through the real window: a closed chat comes back with its messages and goes on, beside the chat that asked;
+ * What they prove through the real window: a closed chat comes back with its messages and goes on, in place of an
+ * empty chat that asked; `/claude --resume` and `--continue` do it from the prompt;
  * a finished thread goes on in its own worktree; when that worktree was removed the user says where to go on, and nothing
  * starts before; a conversation that is open is gone to, also on another desktop, and never opened twice; a copy goes on in a
  * new worktree and leaves the original as it was; and one that cannot be resumed says so and opens nothing.
@@ -100,7 +101,7 @@ export function resumeListJourneys(place: ResumePlace): void {
     return copy;
   }
 
-  test('a closed chat comes back with its messages, beside the one that asked', async () => {
+  test('a closed chat comes back with its messages, in place of the empty one that asked', async () => {
     const { page, dir } = await place.open();
     const repo = project(dir);
     await runCommand(page, `cd '${repo}'`);
@@ -121,11 +122,49 @@ export function resumeListJourneys(place: ResumePlace): void {
     await expect(messages(page), 'it was in no terminal').toContainText('Resumed here.');
     await expect(messages(page)).not.toContainText('in a terminal');
     await talk(page, 'and go on');
-    await expect(agentTabs(page), 'the asking chat is still there').toHaveCount(2);
+    await expect(agentTabs(page), 'nothing was ever said in the asking chat').toHaveCount(1);
     expect(kept(repo), 'it went on in the same conversation').toHaveLength(1);
     expect(kept(repo)[0]).toContain('Echo: and go on');
-    await agentTabs(page).first().click();
-    await expect(messages(page)).not.toContainText('remember the parser');
+  });
+
+  test('the prompt opens them too: found, looked at, renamed, copied and continued', async () => {
+    const { page, dir } = await place.open();
+    const repo = project(dir);
+    await runCommand(page, `cd '${repo}'`);
+    await openClaude(page);
+    await talk(page, 'remember the parser');
+    await endChat(page);
+    const type = async (line: string) => { await textarea(page).fill(line); await textarea(page).press('Enter'); };
+
+    await type('/claude --model opus');
+    await expect(page.getByText(/does not know the option --model/), 'an unknown option is refused').toBeVisible({ timeout: 10_000 });
+    await expect(agentTabs(page), 'and starts nothing').toHaveCount(0);
+
+    await type('/claude --resume parser');
+    await expect(rows(page)).toHaveCount(1, { timeout: 20_000 });
+    await expect(agentTabs(page), 'the list needs no chat').toHaveCount(0);
+    await rows(page).getByTestId('resume-details').click();
+    await expect(page.getByTestId('resume-preview')).toContainText('Echo: remember the parser', { timeout: 20_000 });
+    const before = kept(repo);
+    await page.getByTestId('resume-rename').click();
+    await page.getByTestId('resume-name').fill('My own name');
+    await page.getByTestId('resume-name').press('Enter');
+    await expect(rows(page).locator('.title')).toHaveText('My own name', { timeout: 20_000 });
+    expect(kept(repo), "Claude's file was not written").toEqual(before);
+
+    await page.getByTestId('resume-fork').click();
+    await expect(messages(page)).toContainText('Echo: remember the parser', { timeout: 30_000 });
+    await talk(page, 'only in the copy');
+    expect(copies(repo), 'no worktree was made').toHaveLength(0);
+    expect(kept(repo), 'two conversations in one folder').toHaveLength(2);
+    expect(kept(repo), 'the original was not written to').toContain(before[0]);
+    await endChat(page);
+
+    await type('/claude --continue');
+    await expect(messages(page), 'the newest one goes on').toContainText('Echo: only in the copy', { timeout: 30_000 });
+    await expect(list(page)).toHaveCount(0);
+    await talk(page, 'and on');
+    expect(kept(repo)).toHaveLength(2);
   });
 
   test('a finished thread is under its chat, and goes on in its own worktree', async () => {
