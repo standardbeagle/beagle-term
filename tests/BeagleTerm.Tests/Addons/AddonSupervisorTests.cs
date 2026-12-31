@@ -974,7 +974,7 @@ public sealed class AddonSupervisorTests : IDisposable
             Assert.Contains("runs as you on **other-box**", asked[0]);
             Assert.Contains("another computer", asked[0]);
             await CallAsync(handler, NewClient(), "addon.add", new { name = "a", command = "watcher", callerToken = token });
-            Assert.Contains(s.ProgramOf("watcher")!, asked[1]);
+            Assert.Contains(s.ProgramOf(new AddonEntry("x", "watcher", []))!, asked[1]);
             await CallAsync(handler, NewClient(), "addon.add", new { name = "a", command = "no-such", callerToken = token });
             Assert.Contains("not on this host now", asked[2]);
 
@@ -1182,6 +1182,22 @@ public sealed class AddonRulesTests
         Assert.Equal(Path.Combine("/home/u", ".local/bin/ai-usage"), AddonRules.ExpandHome("~/.local/bin/ai-usage", "/home/u"));
         // Always under home: a second slash does not make it the root's.
         Assert.Equal(Path.Combine("/home/u", "bin/x"), AddonRules.ExpandHome("~//bin/x", "/home/u"));
+    }
+
+    [Fact]
+    public void A_relative_command_is_one_in_the_entrys_folder()
+    {
+        var home = Path.GetFullPath("/home/u");
+        var app = Path.GetFullPath("/srv/app");
+        string In(string command, string? cwd) => AddonRules.InFolder(command, cwd, home, OperatingSystem.IsWindows());
+        Assert.Equal(Path.Combine(app, "feed.sh"), In("./feed.sh", app));
+        Assert.Equal(Path.Combine(app, "bin", "feed"), In("bin/feed", app));
+        Assert.Equal(Path.Combine(home, "app", "feed.sh"), In("./feed.sh", "~/app"));
+        // Not a path in it: a name for PATH, a full path, one under home, and an entry without a folder.
+        Assert.Equal("feed", In("feed", app));
+        Assert.Equal(Path.Combine(home, "feed"), In(Path.Combine(home, "feed"), app));
+        Assert.Equal(Path.Combine(home, "bin/feed"), In("~/bin/feed", app));
+        Assert.Equal("./feed.sh", In("./feed.sh", null));
     }
 
     [Fact]
