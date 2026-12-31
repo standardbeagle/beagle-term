@@ -101,13 +101,14 @@ internal static class SessionManagerRetirement
     /// <summary>
     /// Ties the session contexts to the registry: a connected manager has one as soon as something names it
     /// (<see cref="PowerShell.SessionContextManager.ConnectedManager"/>), and every retirement takes it away, plus whatever
-    /// <paramref name="alsoRetire"/> keys by the id (agent routes). Before this, only the registry
+    /// <paramref name="alsoRetire"/> keys by the id (agent routes); <paramref name="replaced"/> hears first of one
+    /// that another took the place of (<see cref="SessionTransportRegistry.Replaced"/>). Before this, only the registry
     /// entry went: nothing ever disposed the context, so each retired manager left a
     /// <c>BridgeSessionContext</c> and its bridge subscriptions for the life of the window.
     /// Dispose the result to stop following (the registry outlives a GUI reconnect's router).
     /// </summary>
     public static IDisposable FollowRegistry(SessionTransportRegistry registry, BeagleTerm.PowerShell.SessionContextManager contexts,
-        Action<string>? alsoRetire = null)
+        Action<string>? alsoRetire = null, Action<string, string>? replaced = null)
     {
         var tracker = new EventSubscriptionTracker(msg => DiagnosticLog.Log(msg));
         Action<string, TransportConfig> onRetired = (sessionManagerId, _) =>
@@ -125,6 +126,8 @@ internal static class SessionManagerRetirement
         tracker.Track(
             () => registry.Unregistered += onRetired,
             () => registry.Unregistered -= onRetired);
+        if (replaced is not null)
+            tracker.Track(() => registry.Replaced += replaced, () => registry.Replaced -= replaced);
         tracker.Track(
             () => contexts.ConnectedManager = id => registry.TryGet(id, out var config) ? config : null,
             () => contexts.ConnectedManager = null);

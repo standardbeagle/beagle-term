@@ -345,6 +345,27 @@ public sealed class AgentSessionResolutionTests : IDisposable
         Assert.Equal(requestsBefore + 1, _bridgeManager.Bridge.SentRequests.Count);
     }
 
+    /// <summary>
+    /// A replaced session server took the chat's route with it. The chat it cut off could not be closed then: the page said
+    /// that its agent may still run, and the chat came back at the next reload.
+    /// </summary>
+    [Fact]
+    public async Task AcpClose_AfterItsSessionManagerWasReplaced_GoesToTheOneInItsPlace()
+    {
+        var registry = new SessionTransportRegistry();
+        registry.Register("sm-replaced", new WslTransportConfig { Distro = "Ubuntu" });
+        using var retirement = SessionManagerRetirement.FollowRegistry(registry, _contextManager,
+            _acpHandler.OnSessionManagerRetired, _acpHandler.OnSessionManagerReplaced);
+        _acpHandler.RecordSessionHostForTest("cut-off", "sm-replaced");
+
+        registry.RetireWithDaemon("sm-replaced", successor: "wsl-1");
+        var (type, payload) = await SingleReplyFor("acp:close", """{ "sessionId": "cut-off", "correlationId": "corr-r" }""");
+
+        Assert.Equal("acp:close:result", type);
+        Assert.Equal("corr-r", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("acp.close", Assert.Single(_bridgeManager.Bridge.SentRequests).Method);
+    }
+
     /// <summary>A close for a session this window never bound is refused aloud, not ignored.</summary>
     [Fact]
     public async Task AcpClose_UnboundSession_IsAnsweredAsAnError()
