@@ -7,7 +7,7 @@ import { flushSync } from 'svelte';
 import { acpChatStateOf, type AcpConfigOption } from './acp-chat-state.svelte';
 import type { AgentChatLifecycle } from './agent-chat-lifecycle';
 import { agentTurns, readTurnState } from './agent-turns.svelte';
-import { endStreaming, type AiChatSession } from './ai-chat.svelte';
+import { endStreaming, SIGNED_OUT, type AiChatSession } from './ai-chat.svelte';
 import { applyQueueNotification } from './chat-queue-state.svelte';
 import { endTurn, interruptTurn } from './chat-turns';
 import { parseTurnFold } from './chat-turn-fold';
@@ -156,7 +156,7 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
     flushSync(() => {
       kept.signedOut = signIn;
       sess.isProcessing = false;
-      sess.updateStatus('Signed out', sess.lastResponse);
+      sess.updateStatus(SIGNED_OUT, sess.lastResponse);
     });
   });
 

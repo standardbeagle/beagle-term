@@ -455,9 +455,15 @@ export function noteHeldDropped(session: Pick<AiChatSession, 'messages'>, count:
   ];
 }
 
-/** The status as the chat's header says it: while the agent waits for the user it does nothing else, whatever it said last. */
+/** The status of a chat whose agent needs a sign-in before it does anything. */
+export const SIGNED_OUT = 'Signed out';
+
+/**
+ * The status as the chat's header says it: while the agent waits for the user it does nothing else, whatever it said
+ * last. Signed out is such a wait too, and says what for.
+ */
 export function chatStatusText(session: Pick<AiChatSession, 'status' | 'blockedOnUser' | 'pendingPermission'>): string {
-  if (!session.blockedOnUser) return session.status;
+  if (!session.blockedOnUser || session.status === SIGNED_OUT) return session.status;
   return session.pendingPermission ? `Waiting for you: ${session.pendingPermission.tool}` : 'Waiting for you';
 }
 
