@@ -171,13 +171,13 @@ public sealed class FileRpcHandlerTests : IDisposable
 
         var asked = new[] { Ask(), Ask(), Ask() };
         gate.SetResult(null);
-        await Task.WhenAll(asked).WaitAsync(TimeSpan.FromSeconds(30));
+        await Task.WhenAll(asked).WaitAsync(TestTimeouts.Hang);
         Assert.Equal(1, reads);
 
         gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         gate.SetResult(new FileRpcHandler.FileListing(["a"], false));
-        Assert.Equal(["a"], (await Ask().WaitAsync(TimeSpan.FromSeconds(30)))!.Files);
-        await Ask().WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(["a"], (await Ask().WaitAsync(TestTimeouts.Hang))!.Files);
+        await Ask().WaitAsync(TestTimeouts.Hang);
         Assert.Equal(2, reads);
     }
 
