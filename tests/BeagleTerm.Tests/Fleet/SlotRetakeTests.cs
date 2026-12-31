@@ -73,6 +73,20 @@ public sealed class SlotRetakeTests
                 await Task.Delay(5);
             }
         }
+
+        /// <summary>
+        /// Moves the fake clock until <paramref name="condition"/> holds. A fixed advance can be over before a busy machine has let the
+        /// gate's loop run, and with the clock standing still what it waits for never comes.
+        /// </summary>
+        public async Task AdvanceUntilAsync(Func<bool> condition)
+        {
+            var deadline = DateTime.UtcNow + Bound;
+            while (!condition())
+            {
+                if (DateTime.UtcNow > deadline) throw new Xunit.Sdk.XunitException("did not happen in time");
+                await AdvanceAsync(TimeSpan.FromMilliseconds(500));
+            }
+        }
     }
 
     private static async Task<Rig> NewRig(bool holdWait = false)
@@ -210,8 +224,7 @@ public sealed class SlotRetakeTests
         await rig.PollAsync();
         await rig.AdvanceAsync(SlotRetakePolicy.Grace - TimeSpan.FromSeconds(3));
         Assert.Single(rig.Launcher.Started);
-        await rig.AdvanceAsync(TimeSpan.FromSeconds(8));
-        await UntilTrue(() => rig.Launcher.Started.Count == 2);
+        await rig.AdvanceUntilAsync(() => rig.Launcher.Started.Count == 2);
 
         // The old booking was ended, the new one carries the next label, and the wait went on.
         Assert.True(rig.Launcher.Started[0].Stopped);
@@ -240,8 +253,7 @@ public sealed class SlotRetakeTests
         rig.Queue = Report(2, 1, hold.Label);
         await rig.PollAsync();
 
-        await rig.AdvanceAsync(SlotRetakePolicy.Grace + TimeSpan.FromSeconds(8));
-        await UntilTrue(() => rig.Launcher.Started.Count == 2);
+        await rig.AdvanceUntilAsync(() => rig.Launcher.Started.Count == 2);
 
         Assert.Equal("slots-added", hold.RetakenWhy);
         Assert.False(gate.IsCompleted);

@@ -14,10 +14,9 @@
   import type { ObjectData } from '$lib/types';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { getDropZoneLabel } from '$lib/utils/drop-upload';
-  import { parentDirectory } from '$lib/utils/host-path';
   import DropZone from '../DropZone.svelte';
   import { ObjectRowActions } from '../object-row-actions.svelte';
-  import { humanSize, primaryAction, rowPath, summarize, type FileEntry, type SortKey } from './file-entry';
+  import { humanSize, listingFolder, primaryAction, summarize, type FileEntry, type SortKey } from './file-entry';
   import { FileListingState } from './file-listing-state.svelte';
   import { FILE_VIEW_MODES, ListingViewMode, fileViewModeStore } from './file-view-mode.svelte';
   import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
@@ -69,11 +68,10 @@
   const isRemote = $derived(rowActions.isRemote);
   const summary = $derived(summarize(ls.baseEntries));
 
-  /** The directory this listing shows: the parent of its rows, else the session's cwd. */
-  const listedDirectory = $derived.by(() => {
-    const parent = parentDirectory(objects[0] ? rowPath(objects[0]) : '');
-    return parent || (sessionManagerStore.getCwd(rowActions.producingSessionManagerId()) ?? '');
-  });
+  /** The directory this listing shows: where its rows are, else the session's cwd. */
+  const listedDirectory = $derived(
+    listingFolder(objects) || (sessionManagerStore.getCwd(rowActions.producingSessionManagerId()) ?? '')
+  );
   const rootLabel = $derived(listedDirectory.split(/[\\/]/).filter(Boolean).pop() ?? listedDirectory);
   /** Uploads go to the folder being browsed in grid / tiles, else the listed one. */
   const uploadTarget = $derived(

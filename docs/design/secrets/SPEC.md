@@ -85,9 +85,19 @@ lives on what it holds until the lease expires. That is the intended "ownership 
 behaviour, and it means an on-request fetch at minute 40 of a GUI-less job (§5.3) waits for phase 2.
 
 **Same-uid is inside the boundary.** The local daemon's socket is owner-only, which is the whole
-of its authentication — any process running as the user, an agent included, can call
-`secret.leasesFor`. That is no wider than the vault key file (or the DPAPI scope) already is; it is
-stated so nobody mistakes the vault for protection against the user's own processes.
+of its authentication: a program running as the user that shows no process token is not told apart
+from the window's backend. That is no wider than the vault key file (or the DPAPI scope) already is;
+it is stated so nobody mistakes the vault for protection against the user's own processes.
+
+**Who is answered with a value.** Inside that boundary one rule (`CallerIdentity.IsTerminal`) covers the
+methods that reply with one: a request that carries a process token, or comes on a connection that has
+shown a live one, is a terminal's.
+
+- `secret.leasesFor`, `secret.credential`, `secret.recovery.create` (the recovery key): anyone but a
+  terminal, which is refused with `not-you`.
+- `secret.takeStore`: the user's local window, and no terminal.
+- `secret.resolve`: any caller, terminals included. `bctl secret run` asks it, and it gives what the
+  host holds.
 
 New code: `BeagleTerm.SessionServer/Secrets/` — `SecretVault` (storage), `SecretPolicy` (who may
 have what), `SecretRpcHandler` (`secret.*`), plus `SecretLeaseCache` on the remote side (§5.2).
@@ -390,9 +400,10 @@ window and the transcript.
 nothing else. The GUI backend saves one only when the person ticks "Remember this password" on the
 login prompt, and only after that login succeeds. It is stored as `SSH_PASSWORD_<…>`, delivery
 `on-request`, scoped `host:ssh-login:<user@host:port>`. That login identity is never a session
-server's connection key, so `secret.leasesFor` never lends it to a host. `secret.credential` gives a
+server's connection key, and `secret.leasesFor` answers only for keys of that shape, so it is never
+lent to a host. `secret.credential` gives a
 value only under an explicit `host:` scope naming one of `keys`, never `hosts:*`, which is the rule
-the `psremote://` credential already follows. It refuses a request carrying a process token. Deleting
+the `psremote://` credential already follows. It refuses a terminal, as `secret.leasesFor` does (§4.1). Deleting
 the secret in Settings > Secrets forgets the password.
 
 Every send is the host's whole answer (`replace: true`), so a narrowed scope or a delete is
