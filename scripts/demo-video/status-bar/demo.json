@@ -29,7 +29,7 @@
       },
       {
         "id": "n2",
-        "text": "In BeagleTerm, a desktop terminal, I start my tests, a little demo script that watches my files. BeagleTerm's bctl tool adds 142 passed with a green dot."
+        "text": "BeagleTerm's a desktop terminal. My demo script runs tests on file edits; its last line calls BeagleTerm's bctl tool to add 142 passed with a green dot."
       },
       {
         "id": "n3",
