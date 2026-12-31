@@ -36,7 +36,8 @@ Never edit a page. After a change to a model run `tman state-docs` (statewalk on
 compares the whole text, where statewalk is installed.
 
 The models under `models/window/` are the window's own lifecycles, driven against its TypeScript by a driver of their own (see
-"The window driver" below). Those under `models/browser/` are the two agent chats as a person has them ("The browser driver").
+"The window driver" below). Those under `models/browser/` are the two agent chats as a person has them ("The browser driver"); `models/browser/acp/` has
+those of one tool that only `/acp` runs.
 
 ## What a model proves
 
@@ -99,12 +100,17 @@ A recording of a real program is held to a model by an ordinary frontend test: i
 ## The browser driver
 
 `tests/playwright/statewalk/driver.mjs` drives the real `/claude` and `/acp` panels in Chromium, over a backend, a session server and a Vite
-of its own (`stack.mjs`, with the environment the Playwright specs' stack has), in the tier `models-browser`. Every model there runs twice, with `--adapter claude` and
-`--adapter acp`: what the chats share is one model, and a move only one of them has says so with `surface="claude"`. The scenarios are in
+of its own (`stack.mjs`, with the environment the Playwright specs' stack has), in the tier `models-browser`. A model in `models/browser/` runs twice, with
+`--adapter claude` and `--adapter acp`; one in `models/browser/acp/` is of a single tool and runs with `acp` alone. What the chats share is one model, and a move only one of them has says so with `surface="claude"`. The scenarios are in
 `tests/playwright/statewalk/scenarios/`, one file per fixture, found by its `export const fixture`. They act only by keyboard and mouse and
 read only what is on the page; what a chat's panel offers and shows is in `chats.mjs`. The agent is the specs' stand-in, led by the
 scenario over a socket (`agents.mjs`): it makes a move when the model does, and says what it was told, so an answer is held to what
 reached the agent and not to what the page says it sent.
+
+A scenario's `start` gets the chat, the agents and `elsewhere` (a second window on the same app), and opens what its fixture says. The moves
+an agent can make stand beside each other in `mock-claude.js` and `mock-acp.js`: say, use a tool, ask, finish,
+fail, exit; `/claude`'s can take a question back. A Stop ends the turn; `/acp`'s goes on if the scenario said `holdCancel` before. After each step the page has five seconds to show the new state, and
+to show again what the step left as it was. With `BEAGLE_STATEWALK_FRAMES=1` the driver prints what the page and the backend say to each other.
 
 One page and one session server serve all scenarios of a model. Before each one the driver ends the last chat and proves that no
 panel and no agent is left. It prints its scenarios per second at the end.
@@ -125,9 +131,9 @@ code, since one list is what every branch that adds a model would edit.
 
 To add a model, add these files and edit no list:
 
-1. the model in `models/`, `models/window/` or `models/browser/` (a concept goes in `models/checked/`, with its `Checked only:` line);
+1. the model in `models/`, `models/window/` `models/browser/` or `models/browser/acp/` (a concept goes in `models/checked/`, with its `Checked only:` line);
 2. in it, a `variant` without the protection;
-3. for a driven model, its driver (for one in `models/window/`, its scenario in `src/test-setup/statewalk/`; for one in `models/browser/`, in `tests/playwright/statewalk/scenarios/`);
+3. for a driven model, its driver (for one in `models/window/`, its scenario in `src/test-setup/statewalk/`; for one in `models/browser/` or below it, in `tests/playwright/statewalk/scenarios/`);
 4. its page, by `tman state-docs`.
 
 `StatewalkModelsTests` (fast gate) fails when a driven model has no driver, a driver no model, a model no variant, or a folder

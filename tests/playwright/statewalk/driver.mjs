@@ -25,7 +25,8 @@ const scenarios = Object.fromEntries((await Promise.all(files.map((file) => impo
 const SHOWN_WITHIN_MS = 5_000;
 
 /** @typedef {Awaited<ReturnType<typeof startStack>>} Stack */
-/** @typedef {{ actions: Record<string, (instance: string) => Promise<void>>, observe: (instance: string) => Promise<import('./statewalk-io.mjs').Seen> }} Scenario */
+/** An action that answers false found no button to press: the product refuses it.
+ *  @typedef {{ actions: Record<string, (instance: string) => Promise<unknown>>, observe: (instance: string) => Promise<import('./statewalk-io.mjs').Seen> }} Scenario */
 
 /** @type {Stack | undefined} */
 let stack;
@@ -33,6 +34,8 @@ let stack;
 let opening;
 /** @type {Scenario | undefined} */
 let scenario;
+/** What each instance showed when it was last looked at. @type {Map<string, string>} */
+const lastSeen = new Map();
 let kind = chatKinds[0];
 let count = 0;
 let began = 0;
@@ -49,9 +52,16 @@ async function open() {
 }
 
 /** Ends what the last scenario left, and proves it: no chat on the page and no agent running. @param {Stack} stack */
-async function clean({ page, agents }) {
-  for (const each of chatKinds) await new Chat(page, each).end();
+async function clean({ page, agents, closeElsewhere }) {
+  await closeElsewhere();
+  for (const each of chatKinds) await new Chat(page, each).endAll();
   await waitUntil('every agent of the last scenario to end', () => agents.running().length, (n) => n === 0);
+}
+
+/** What a person reads on the page, in one line: why a step did not show what the model says. */
+async function said() {
+  const text = await stack?.page.locator('body').innerText().catch((e) => String(e)) ?? 'none';
+  return text.replace(/\s+/g, ' ').slice(0, 1_500);
 }
 
 process.on('SIGTERM', () => process.stdin.destroy());
@@ -68,30 +78,42 @@ try {
       const wanted = scenarios[fixture ?? ''];
       if (!wanted) throw new Error(`no scenario names the fixture '${fixture}'`);
       scenario = undefined;
-      const { page, agents } = await (opening ??= open());
-      await clean({ page, agents });
+      lastSeen.clear();
+      const app = await (opening ??= open());
+      const { page, agents, elsewhere } = app;
+      await clean(app);
       const chat = new Chat(page, kind);
-      await chat.open();
-      scenario = wanted.start({ chat, agent: await agents.only() });
+      scenario = await wanted.start({ chat, agents, elsewhere: async () => new Chat(await elsewhere(), kind) });
       count++;
     },
     async perform({ action, instance, expect = [] }) {
       const act = scenario?.actions[action];
-      if (!scenario || !act) return false;
-      await act(instance);
-      for (const change of expect) {
+      if (!scenario || !act) return 'unsupported';
+      const made = await act(instance).catch(async (e) => {
+        console.error(`[browser] the page: ${await said()}`);
+        throw e;
+      });
+      if (made === false) return 'refused';
+      // What the step leaves as it was may be drawn anew (a chat read again from its host): it gets the same time to stand there again.
+      const stays = [...lastSeen].filter(([each]) => !expect.some((change) => change.instance === each)).map(([each, state]) => ({ instance: each, to: state }));
+      for (const change of [...expect, ...stays]) {
         const { observe } = scenario;
         // Not shown in time is the product's answer, not the driver's fault: the observe that follows says what is there.
         await waitUntil(`${change.instance} to be ${change.to}`, () => observe(change.instance), (seen) => seen.state === change.to, SHOWN_WITHIN_MS)
-          .catch((e) => console.error(`[browser] ${kind}: after ${action} on ${instance}, ${e.message}`));
+          .catch(async (e) => {
+            console.error(`[browser] ${kind}: after ${action} on ${instance}, ${e.message}`);
+            console.error(`[browser] the page: ${await said()}`);
+          });
       }
       // What the step set off besides is drawn by now, or an extra message would only show in a later step.
       await stack?.page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
-      return true;
+      return 'done';
     },
     async observe(instance) {
       if (!scenario) throw new Error('no reset yet');
-      return scenario.observe(instance);
+      const seen = await scenario.observe(instance);
+      lastSeen.set(instance, seen.state);
+      return seen;
     },
   });
 } finally {

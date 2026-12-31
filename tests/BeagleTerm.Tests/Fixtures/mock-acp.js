@@ -227,6 +227,13 @@ function historyPath(sessionId) {
 function readHistory(sessionId) {
   try { return JSON.parse(fs.readFileSync(historyPath(sessionId), 'utf8')); } catch (_) { return null; }
 }
+/** The answer to the last prompt; a prompt whose turn was cut off stays without one. */
+function answerInHistory(sessionId, reply) {
+  const entries = readHistory(sessionId);
+  if (!entries?.length) return;
+  entries[entries.length - 1].reply = reply;
+  try { fs.writeFileSync(historyPath(sessionId), JSON.stringify(entries)); } catch (_) { /* as appendHistory */ }
+}
 function appendHistory(sessionId, prompt, reply) {
   try {
     fs.mkdirSync(historyDir, { recursive: true });
@@ -273,11 +280,43 @@ function promptText(params) {
 
 // The turn a test leads (--lead): { id, sessionId }.
 let ledTurn = null;
-const ledSay = (text) => notify('session/update', { sessionId: ledTurn.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } });
+let ledTools = 0;
+const ledTool = (update) => notify('session/update', { sessionId: ledTurn.sessionId, update });
+const ledSay = (text) => ledTool({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+const ledEnd = (result) => { reply(ledTurn.id, result); ledTurn = null; };
+let ledHoldsCancel = false;
+const ledTimes = {};
+/** Asks by name: `question` is a question, another name leave to write a file. ACP has no word for who in the agent asks. */
+function ledAsk(name) {
+  const time = ledTimes[name] = (ledTimes[name] || 0) + 1;
+  const { sessionId } = ledTurn;
+  const told = ({ outcome, result }) => {
+    const given = result && (result.outcome ? result.outcome.optionId || result.outcome.outcome : result.action === 'accept' ? result.content.color : result.action);
+    lead('answer', { name, time, said: outcome !== 'ok' ? 'released' : { 'allow-once': 'yes', red: 'yes', 'reject-once': 'no', cancel: 'cancelled', decline: 'no' }[given] || String(given) });
+  };
+  if (name === 'question') {
+    request('elicitation/create', { sessionId, mode: 'form', message: `Which color for ${name}.txt?`, requestedSchema: { type: 'object', required: ['color'],
+      properties: { color: { type: 'string', title: 'Color', oneOf: [{ const: 'red', title: 'red' }, { const: 'blue', title: 'blue' }] } } } }).then(told);
+  } else {
+    request('session/request_permission', { sessionId, toolCall: { toolCallId: `tc-${name}-${time}`, title: `Write ${name}.txt`, kind: 'edit' },
+      options: [{ optionId: 'allow-once', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }] }).then(told);
+  }
+}
 const lead = process.argv.some((a) => a.startsWith('--lead=')) ? require('../../playwright/fixtures/agent-lead.js').led({
   say: ({ text }) => ledSay(text),
-  finish: ({ text }) => { ledSay(text); reply(ledTurn.id, { stopReason: 'end_turn' }); },
-  fail: ({ text }) => send({ jsonrpc: '2.0', id: ledTurn.id, error: { code: -32603, message: text } }),
+  tool: () => ledTool({ sessionUpdate: 'tool_call', toolCallId: `tc-led-${++ledTools}`, title: 'echo hi', kind: 'execute', status: 'in_progress' }),
+  // The tool call it asked leave for ends without having run.
+  callFails: ({ name }) => ledTool({ sessionUpdate: 'tool_call_update', toolCallId: `tc-${name}-${ledTimes[name]}`, status: 'failed' }),
+  toolDone: () => ledTool({ sessionUpdate: 'tool_call_update', toolCallId: `tc-led-${ledTools}`, status: 'completed' }),
+  ask: ({ name }) => ledAsk(name),
+  finish: ({ text, stopReason = 'end_turn' }) => {
+    if (text) { ledSay(text); answerInHistory(ledTurn.sessionId, text); }
+    ledEnd({ stopReason });
+  },
+  /** The next cancel is only heard: the agent goes on until `finish`. */
+  holdCancel: () => { ledHoldsCancel = true; },
+  exit: () => setTimeout(() => process.exit(0), 20),
+  fail: ({ text }) => { send({ jsonrpc: '2.0', id: ledTurn.id, error: { code: -32603, message: text } }); ledTurn = null; },
 }) : null;
 
 function handle(msg) {
@@ -297,6 +336,11 @@ function handle(msg) {
   if (id === undefined || id === null) {
     if (method === 'session/cancel' && dieOnCancel) process.exit(3);
     if (method === 'session/cancel' && slowTurn) slowTurn.cancel();
+    if (method === 'session/cancel' && ledTurn) {
+      lead('cancel', {});
+      if (!ledHoldsCancel) ledEnd({ stopReason: 'cancelled' });
+      ledHoldsCancel = false;
+    }
     return;
   }
 
@@ -335,7 +379,7 @@ function handle(msg) {
           sessionId: wanted,
           update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: e.prompt } },
         });
-        notify('session/update', {
+        if (e.reply !== null) notify('session/update', {
           sessionId: wanted,
           update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: e.reply } },
         });
@@ -376,7 +420,7 @@ function handle(msg) {
       const text = promptText(params);
       const trimmed = text.trim();
       if (process.argv.includes('--hold-turns')) break;
-      if (lead) { ledTurn = { id, sessionId }; lead('prompt', { text }); break; }
+      if (lead) { ledTurn = { id, sessionId, text }; appendHistory(sessionId, text, null); lead('prompt', { text }); break; }
       if (trimmed === '/mcp' || trimmed === '/mcp-tools' || trimmed.startsWith('/mcp-notice')) {
         const say = (body) => {
           notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: body } } });

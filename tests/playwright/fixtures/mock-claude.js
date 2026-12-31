@@ -274,32 +274,36 @@ function askHost(kind, toolName, input) {
     display_name: toolName, input, description: toolName === 'Write' ? 'mock-file.txt' : undefined, tool_use_id: toolUseId } });
 }
 
-/** The requests a led agent has open, by request id: it may ask for a second before the first is answered, as the real CLI does. */
+/** What a led agent asked and has no answer to: request id -> { name, time, toolUseId, parent }. */
 const ledAsks = new Map();
+const ledTimes = {};
 
-function ledAsk({ id, path }) {
-  const toolUseId = 'toolu_' + id;
-  const input = { file_path: path, content: 'x' };
-  emit({ type: 'assistant', message: { model, id: 'msg_' + id, type: 'message', role: 'assistant',
-    content: [{ type: 'tool_use', id: toolUseId, name: 'Write', input }], stop_reason: null }, session_id: sessionId });
-  ledAsks.set(id, toolUseId);
-  emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: 'Write',
-    display_name: 'Write', input, tool_use_id: toolUseId } });
+/** Asks by name: `question` is a question, another name leave to write a file; `helper` asks through a subagent. */
+function ledAsk(name) {
+  const time = ledTimes[name] = (ledTimes[name] || 0) + 1;
+  const n = ++seq;
+  const [toolUseId, requestId, parent] = [`toolu_mock_${n}`, `req_mock_${n}`, name === 'helper' ? `toolu_mock_${n}_agent` : null];
+  const tool = name === 'question' ? 'AskUserQuestion' : 'Write';
+  const input = name === 'question'
+    ? { questions: [{ question: `Which color for ${name}.txt?`, header: 'Color', options: [{ label: 'red', description: '' }, { label: 'blue', description: '' }], multiSelect: false }] }
+    : { file_path: `/tmp/${name}.txt`, content: 'x' };
+  if (parent) block(`msg_mock_${n}`, { type: 'tool_use', id: parent, name: 'Agent', input: { description: 'look at the tests', subagent_type: 'Explore', prompt: 'Look.' } });
+  block(`msg_mock_${n}_call`, { type: 'tool_use', id: toolUseId, name: tool, input }, { parent_tool_use_id: parent });
+  ledAsks.set(requestId, { name, time, toolUseId, parent });
+  emit({ type: 'control_request', request_id: requestId, request: { subtype: 'can_use_tool', tool_name: tool, display_name: tool, input, tool_use_id: toolUseId } });
 }
 
-function ledResult(id, ok) {
-  emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: ledAsks.get(id),
-    content: ok ? 'ok' : 'denied', is_error: !ok }] }, session_id: sessionId });
-  ledAsks.delete(id);
+function ledAnswer(requestId, answer) {
+  const { name, time, toolUseId, parent } = ledAsks.get(requestId) || { name: 'nothing open', time: 0 };
+  ledAsks.delete(requestId);
+  const chosen = Object.values((answer.updatedInput && answer.updatedInput.answers) || {}).join();
+  const said = answer.behavior !== 'allow' ? 'no' : name !== 'question' || chosen === 'red' ? 'yes' : `chose '${chosen}'`;
+  if (toolUseId) toolResult(toolUseId, said, { parent_tool_use_id: parent }, { is_error: said === 'no' });
+  lead('answer', { name, time, said });
 }
 
 function onControlResponse(response) {
-  if (response && ledAsks.has(response.request_id)) {
-    const behavior = (response.response || {}).behavior;
-    ledResult(response.request_id, behavior === 'allow');
-    lead('answer', { id: response.request_id, behavior });
-    return;
-  }
+  if (lead && response) { ledAnswer(response.request_id, response.response || {}); return; }
   if (!pending || !response || response.request_id !== pending.requestId) return;
   const answer = response.response || {};
   const { kind, toolUseId } = pending;
@@ -338,10 +342,14 @@ function onControlRequest(msg) {
     emit({ type: 'control_cancel_request', request_id: pending.requestId });
     pending = null;
   }
-  const withdrawn = [...ledAsks.keys()];
-  for (const id of withdrawn) emit({ type: 'control_cancel_request', request_id: id });
+  const withdrawn = [...ledAsks];
+  for (const [id] of withdrawn) emit({ type: 'control_cancel_request', request_id: id });
+  ledAsks.clear();
   emit({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { still_queued: [] } } });
-  for (const id of withdrawn) { ledResult(id, false); lead('withdrawn', { id }); }
+  for (const [, { name, toolUseId, parent }] of withdrawn) {
+    toolResult(toolUseId, 'no', { parent_tool_use_id: parent }, { is_error: true });
+    lead('withdrawn', { name });
+  }
   if (writing) {
     block(writing.id, { type: 'text', text: writing.text }, { aborted: true });
     writing = null;
@@ -359,8 +367,17 @@ const lines = (text) => Array.from({ length: 60 }, (_, i) => `${text} ${i + 1}`)
 
 const lead = hasStreamInput ? require('./agent-lead.js').led({
   say: ({ text }) => emitText(text, null),
+  tool: () => block('msg_mock_' + (++seq), { type: 'tool_use', id: 'toolu_mock_' + seq, name: 'Bash', input: { command: 'echo hi' } }),
+  toolDone: () => emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_mock_' + seq, content: 'hi' }] },
+    session_id: sessionId }),
+  ask: ({ name }) => ledAsk(name),
+  takeBack: ({ name }) => {
+    const [id] = [...ledAsks].find(([, ask]) => ask.name === name);
+    ledAsks.delete(id);
+    emit({ type: 'control_cancel_request', request_id: id });
+  },
   finish: ({ text }) => { emitText(text); emitResult(text); },
-  ask: ledAsk,
+  exit: () => setTimeout(() => process.exit(0), 20),
   fail: ({ text }) => {
     turnOpen = false;
     emit({ type: 'result', subtype: 'error_during_execution', is_error: true, duration_ms: 5, num_turns: 1, errors: [text],

@@ -1,8 +1,9 @@
 // tests/Statewalk/models/browser/chat-turn.kdl: one open chat, two prompts, and an agent that answers or fails.
 export const fixture = 'an-open-chat';
 
-/** @param {{ chat: import('../chats.mjs').Chat, agent: import('../agents.mjs').Agent }} world */
-export function start({ chat, agent }) {
+/** @param {{ chat: import('../chats.mjs').Chat, agents: import('../agents.mjs').Agents }} world */
+export async function start({ chat, agents }) {
+  const agent = await chat.openWith(agents);
   return {
     actions: {
       send: (/** @type {string} */ prompt) => chat.say(prompt),
@@ -13,10 +14,11 @@ export function start({ chat, agent }) {
     async observe(instance) {
       const shown = await chat.shows();
       if (!shown) return { state: 'Gone' };
-      if (instance === 'chat') return { state: shown.working ? 'Working' : 'Idle', fields: { shown: shown.entries.map((e) => ` ${word(e)}`).join('') } };
-      const at = shown.entries.findIndex((e) => e.by === 'user' && e.text === instance);
+      const said = shown.entries.filter((e) => !e.by.endsWith('-slot'));
+      if (instance === 'chat') return { state: shown.working ? 'Working' : 'Idle', fields: { shown: said.map((e) => ` ${word(e)}`).join('') } };
+      const at = said.findIndex((e) => e.by === 'user' && e.text === instance);
       if (at < 0) return { state: 'Unsent' };
-      const after = shown.entries[at + 1];
+      const after = said[at + 1];
       return { state: !after ? 'Working' : after.by === 'assistant' ? 'Answered' : 'Failed' };
     },
   };
