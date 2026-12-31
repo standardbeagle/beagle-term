@@ -64,6 +64,47 @@ describe('background jobs', () => {
     expect(backgroundJobs.jobs.map((j) => !!j.seen)).toEqual([true, true]);
   });
 
+  describe('reading the output', () => {
+    const reads = () => mockSend.mock.calls.filter(([type]) => type === 'getJobOutput').map(([, p]) => p as { correlationId: string });
+    const answer = async (read: { correlationId: string }, output: string[]) => {
+      deliver('job:output', { correlationId: read.correlationId, instanceId: 'a', output, errors: [], warnings: [], droppedCount: 0 });
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    beforeEach(() => deliver('job:list', { sessionManagerId: 'sm-1', jobs: [job('a', 'sm-1')] }));
+
+    it('one read at a time, however often there is more', () => {
+      const release = backgroundJobs.watch('a');
+      deliver('job:outputAvailable', { id: 1, instanceId: 'a' });
+      expect(reads()).toHaveLength(1);
+      release();
+    });
+
+    it("the user's Refresh takes the place of a read that gets no answer", async () => {
+      const release = backgroundJobs.watch('a');
+      backgroundJobs.refresh('a');
+      expect(reads()).toHaveLength(2);
+      const [lost, pressed] = reads();
+      expect(mockSend).toHaveBeenCalledWith('rpc:cancel', { correlationId: lost.correlationId });
+      await answer(lost, ['late']);
+      expect(backgroundJobs.outputOf('a')).toMatchObject({ output: [], loading: true });
+      await answer(pressed, ['hello']);
+      expect(backgroundJobs.outputOf('a')).toMatchObject({ output: ['hello'], loading: false });
+      release();
+    });
+
+    it('an error goes as soon as it is read again', async () => {
+      const release = backgroundJobs.watch('a');
+      deliver('getJobOutput:error', { correlationId: reads()[0].correlationId, error: 'gone' });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(backgroundJobs.outputOf('a')).toMatchObject({ error: 'gone', loading: false });
+      backgroundJobs.refresh('a');
+      expect(backgroundJobs.outputOf('a')).toMatchObject({ error: undefined, loading: true });
+      release();
+    });
+  });
+
   it('two holders subscribe once, and the first to leave does not silence the other', () => {
     const second = backgroundJobs.start();
     second();

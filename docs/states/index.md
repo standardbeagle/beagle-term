@@ -6,7 +6,7 @@ a test: statewalk searches every state the model can reach, and a model with a d
 handlers, the window's own code or the app in a browser, with each state compared after every step ([how](../../tests/Statewalk/README.md)). The page of such a model says what the product does.
 One whose text has a line that begins "Checked only:" or "Check and TLC only:" has no driver: its page says what the product should do, or, for a concept, what a design would do.
 
-Do not edit a page. Change the model in `tests/Statewalk/models` (or `models/window`, `models/browser`; `models/checked` has the models checked alone), run
+Do not edit a page. Change the model in `tests/Statewalk/models` (or `models/window`, `models/browser`, `models/browser/acp`; `models/checked` has the models checked alone), run
 `tman state-docs`, and commit both. The fast gate
 fails when a page and its model are out of step.
 

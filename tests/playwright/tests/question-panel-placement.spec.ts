@@ -22,7 +22,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
-import { clearQuestions, openFromMarker } from '../fixtures/questions';
+import { clearQuestions, openFromMarker, putAllAway } from '../fixtures/questions';
 
 const active = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
@@ -61,7 +61,9 @@ async function box(of: Locator) {
 
 test.describe('the question panel beside the terminals, or over them', () => {
   test.setTimeout(240_000);
-  test.afterEach(async () => {
+  test.afterEach(async ({ page }) => {
+    // Left open, the panel narrows the next spec's window.
+    await putAllAway(page).catch(() => {});
     await closeAllSessions().catch(() => {});
   });
 
