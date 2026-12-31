@@ -51,6 +51,13 @@ public sealed record AcpAgentDefinition(
     public bool OwnAcceptEditsGoesTooFar { get; init; }
 
     /// <summary>
+    /// Modes of this agent, by id, in which it acts without asking though their name does not say so. A name is no
+    /// evidence: Cursor and Copilot ask in <c>agent</c>, and Codex judges its commands itself there. At every level short of
+    /// Allow all the chat is taken out of them, or says that the agent may not ask.
+    /// </summary>
+    public string[] ModesThatDoNotAsk { get; init; } = [];
+
+    /// <summary>
     /// What a user runs in a terminal to sign this agent in (D9), shown on the chat's signed-out card. Only a
     /// command checked against the vendor's own docs is recorded; null means "not verified", and the card falls
     /// back to the agent's own <c>authMethods</c> descriptions (<see cref="AcpSignIn"/>). The P1 login terminal
@@ -83,6 +90,9 @@ public sealed record AcpAgentLaunch(string Command, string[] Args, AcpAgentDefin
 /// </summary>
 public static class AcpAgentRegistry
 {
+    /// <summary>The id of the one agent that is started with rules of ours (<see cref="OpencodeRules"/>).</summary>
+    internal const string Opencode = "opencode";
+
     /// <summary>Every agent known by name, offered ones first in the order they are presented.</summary>
     public static IReadOnlyList<AcpAgentDefinition> Agents { get; } =
     [
@@ -116,7 +126,7 @@ public static class AcpAgentRegistry
 
         // https://opencode.ai/docs/acp/ — "opencode acp". Matches AcpService.DefaultAgentCommand: this is what bare
         // `/acp` launches. Install: https://opencode.ai/docs/
-        new("opencode", "opencode", "opencode", ["acp"],
+        new(Opencode, "opencode", "opencode", ["acp"],
             "Install it with `curl -fsSL https://opencode.ai/v2/install | bash` (or `npm install -g @opencode/cli`; " +
             "on Windows, the zip from opencode.ai), then sign in with `opencode auth login`.",
             Offered: true)
@@ -134,6 +144,9 @@ public static class AcpAgentRegistry
             Offered: true)
         {
             AllowAllFlags = ["--dangerously-bypass-approvals-and-sandbox", "--yolo"],
+            // codex-acp 2.3.0: `agent` ("Auto review", its default) has a model of Codex's judge what would be asked, and
+            // `workspace-write` edits and runs commands in the folder. `read-only` asks for both.
+            ModesThatDoNotAsk = ["agent", "workspace-write"],
             // UNVERIFIED, so no LoginCommand: the adapter signs in through ACP `authenticate` (ChatGPT in a browser,
             // or an API key) and its README does not say it reads `codex login`'s credentials, nor is `codex` itself
             // necessarily installed beside it. The card shows the adapter's own authMethods instead.

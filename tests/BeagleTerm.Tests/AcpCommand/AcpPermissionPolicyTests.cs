@@ -113,6 +113,32 @@ public class AcpPermissionPolicyTests
     [Fact]
     public void NoRequest_IsAsked() => Assert.Null(AcpPermissionPolicy.AutoAnswer(AcpPermissionLevel.AllowAll, null));
 
+    // --- questions and plans ----------------------------------------------------------------------------------------
+
+    /// <summary>What the user is asked to decide, not to permit: no level answers it.</summary>
+    public static TheoryData<string, string> Decisions => new()
+    {
+        { "Cursor's question, one choice per button", """{"toolCall":{"toolCallId":"ask_1_q0","kind":"other"},"options":[{"optionId":"blue","name":"Blue","kind":"allow_once"},{"optionId":"green","name":"Green","kind":"allow_once"},{"optionId":"__ask_question_skip__","name":"Skip","kind":"reject_once"}]}""" },
+        { "Codex's finished plan", """{"toolCall":{"toolCallId":"plan-review:1","kind":"switch_mode"},"options":[{"optionId":"implement_plan","kind":"allow_once"},{"optionId":"revise_plan","kind":"reject_once"}]}""" },
+        { "an MCP server's message, passed on by Codex", """{"toolCall":{"toolCallId":"elicitation:1","kind":"other"},"options":[{"optionId":"accept","kind":"allow_once"},{"optionId":"decline","kind":"reject_once"}]}""" },
+    };
+
+    [Theory]
+    [MemberData(nameof(Decisions))]
+    public void AQuestionOrAPlan_IsAnsweredByNoLevel(string what, string request)
+    {
+        var asked = JsonDocument.Parse(request).RootElement;
+        foreach (var level in Enum.GetValues<AcpPermissionLevel>())
+            Assert.True(AcpPermissionPolicy.AutoAnswer(level, asked, "/work/x") is null, $"{what}, at {level}");
+        Assert.Null(AcpPermissionPolicy.AllowOnceOption(asked));
+    }
+
+    /// <summary>Codex asks for more rights with two ways to allow it once: still a permission, as it can be given for good.</summary>
+    [Fact]
+    public void TwoWaysToAllowOnce_BesideAnAllowAlways_AreAPermission() =>
+        Assert.Equal("allow_permissions_turn", AcpPermissionPolicy.AutoAnswer(AcpPermissionLevel.AllowAll, Request("other",
+            """[{"optionId":"allow_permissions_turn","kind":"allow_once"},{"optionId":"allow_permissions_turn_strict_auto_review","kind":"allow_once"},{"optionId":"allow_permissions_session","kind":"allow_always"},{"optionId":"reject_permissions","kind":"reject_once"}]"""))!.OptionId);
+
     // --- modes ------------------------------------------------------------------------------------------------------
 
     /// <summary>What real agy 1.5.30 reports at session/new (probed 2026-12-13).</summary>
@@ -228,6 +254,75 @@ public class AcpPermissionPolicyTests
         // What a phone may not choose: a bypass, but accept-edits is its to pick, as that level is.
         Assert.True(AcpPermissionPolicy.IsSkippingMode(claude, "m", "bypassPermissions", bypassOnly: true));
         Assert.False(AcpPermissionPolicy.IsSkippingMode(claude, "m", "acceptEdits", bypassOnly: true));
+    }
+
+    /// <summary>What codex-acp 2.3.0 reports. In `agent` it judges its commands itself; in `workspace-write` it edits and runs in the folder.</summary>
+    private static AcpConfigOption[] CodexModes(string current, params string[] without) =>
+        [new() { Id = "mode", Category = "mode", CurrentValue = current, Options = new[] { ("read-only", "Read-only"), ("workspace-write", "Workspace access"), ("agent", "Auto review"), ("agent-full-access", "Full access") }
+            .Where(m => !without.Contains(m.Item1)).Select(m => new AcpConfigOptionChoice { Value = m.Item1, Name = m.Item2 }).ToList() }];
+
+    [Theory]
+    [InlineData(AcpPermissionLevel.Ask)]
+    [InlineData(AcpPermissionLevel.AcceptEdits)]
+    [InlineData(AcpPermissionLevel.Review)]
+    public void Codex_IsPutInTheModeWhereItAsks(AcpPermissionLevel level)
+    {
+        foreach (var mode in new[] { "agent", "workspace-write", "agent-full-access" })
+        {
+            Assert.Equal(("mode", "read-only"), AcpPermissionPolicy.ModeFor(level, CodexModes(mode), Agent("codex")));
+            Assert.NotNull(AcpPermissionPolicy.SkipsQuestions(level, CodexModes(mode), Agent("codex")));
+        }
+        Assert.Null(AcpPermissionPolicy.ModeFor(level, CodexModes("read-only"), Agent("codex")));
+        Assert.Null(AcpPermissionPolicy.SkipsQuestions(level, CodexModes("read-only"), Agent("codex")));
+        // Without that mode there is nowhere to go, and the chat says so.
+        Assert.Null(AcpPermissionPolicy.ModeFor(level, CodexModes("agent", without: "read-only"), Agent("codex")));
+        Assert.Equal("Auto review", AcpPermissionPolicy.SkipsQuestions(level, CodexModes("agent", without: "read-only"), Agent("codex")));
+    }
+
+    /// <summary>The same word is where Cursor and Copilot do ask.</summary>
+    [Theory]
+    [InlineData("cursor")]
+    [InlineData("copilot")]
+    public void Agent_IsWhereCursorAndCopilotAsk(string agent)
+    {
+        Assert.Null(AcpPermissionPolicy.SkipsQuestions(AcpPermissionLevel.Ask, Modes("agent", "agent", "plan"), Agent(agent)));
+        Assert.Null(AcpPermissionPolicy.ModeFor(AcpPermissionLevel.Ask, Modes("agent", "agent", "plan"), Agent(agent)));
+    }
+
+    /// <summary>Copilot names its modes by address (1.x, `docs/design/copilot-cli-channel/spec.md`).</summary>
+    [Fact]
+    public void AModeNamedByItsAddress_IsKnownByTheWordAtItsEnd()
+    {
+        const string At = "https://agentclientprotocol.com/protocol/session-modes#";
+        Assert.Equal(("m", At + "agent"), AcpPermissionPolicy.ModeFor(AcpPermissionLevel.Ask, Modes(At + "autopilot", At + "agent", At + "plan", At + "autopilot"), Agent("copilot")));
+        Assert.Null(AcpPermissionPolicy.SkipsQuestions(AcpPermissionLevel.Ask, Modes(At + "agent", At + "agent", At + "autopilot"), Agent("copilot")));
+    }
+
+    /// <summary>Copilot's own switch, which Autopilot turns on and leaving Autopilot leaves on: a bypass beside the mode.</summary>
+    [Fact]
+    public void CopilotsOwnAllowAll_IsTurnedOff_AndNamedWhileItIsOn()
+    {
+        AcpConfigOption[] With(string mode, string allowAll) =>
+        [
+            .. Modes(mode, "agent", "plan", "autopilot"),
+            new() { Id = "allow_all", Name = "Allow all", Category = "permissions", CurrentValue = allowAll, Options = [new() { Value = "off" }, new() { Value = "auto" }, new() { Value = "on", Name = "On" }] },
+        ];
+        foreach (var level in Enum.GetValues<AcpPermissionLevel>())
+        {
+            Assert.Equal([("allow_all", "off")], AcpPermissionPolicy.SettingsFor(level, With("agent", "on"), Agent("copilot")));
+            Assert.Equal([("m", "agent"), ("allow_all", "off")], AcpPermissionPolicy.SettingsFor(level, With("autopilot", "auto"), Agent("copilot")));
+            Assert.Empty(AcpPermissionPolicy.SettingsFor(level, With("agent", "off"), Agent("copilot")));
+            Assert.Equal("Allow all: On", AcpPermissionPolicy.SkipsQuestions(level, With("agent", "on"), Agent("copilot")));
+            Assert.Null(AcpPermissionPolicy.SkipsQuestions(level, With("agent", "off"), Agent("copilot")));
+        }
+        foreach (var bypassOnly in new[] { true, false })
+        {
+            Assert.True(AcpPermissionPolicy.IsSkippingMode(With("agent", "off"), "allow_all", "auto", Agent("copilot"), bypassOnly));
+            Assert.False(AcpPermissionPolicy.IsSkippingMode(With("agent", "on"), "allow_all", "off", Agent("copilot"), bypassOnly));
+            // Codex's own-judgement mode is as little a phone's or an agent's to choose as a bypass.
+            Assert.True(AcpPermissionPolicy.IsSkippingMode(CodexModes("read-only"), "mode", "agent", Agent("codex"), bypassOnly));
+            Assert.False(AcpPermissionPolicy.IsSkippingMode(CodexModes("agent"), "mode", "read-only", Agent("codex"), bypassOnly));
+        }
     }
 
     [Fact]

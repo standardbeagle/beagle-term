@@ -1,25 +1,26 @@
 // What Cursor CLI asks of an /acp chat while a turn runs, and what becomes of each request. Cursor CLI 2026.12.29-c9d2c23, `agent acp`;
 // every message is in docs/design/cursor-cli-channel/spec.md. Cursor sends requests side by side, so two are open at once here:
-// `edit` and `fetch` are two permissions (session/request_permission), `question` is one call of its question tool with two questions.
+// `edit` and `fetch` are two permissions (session/request_permission), `question` is one call of its question tool, and `plan` a plan.
 //
-// Cursor asks its questions with a request of its own, cursor/ask_question. BeagleTerm does not know it and answers with an error;
-// Cursor then asks each question as a permission, one after the other, in which every choice is an "allow once". Its plan
-// (cursor/create_plan) goes the same way, except that Cursor takes the error for consent: `plan` is accepted with nobody asked.
-// What it reports afterwards (cursor/update_todos, cursor/task, cursor/generate_image) has an id too, and Cursor reads no answer.
+// Cursor asks its questions and proposes its plans with requests of its own, cursor/ask_question and cursor/create_plan. The daemon holds
+// both like a permission and shows the questions as one form, one that takes several answers included, and the plan as text in the chat with
+// a card under it. The user alone answers them: no permission level does, so the chat may be at any level here. Stop answers both with
+// `cancelled`. What Cursor reports afterwards (cursor/update_todos, cursor/task, cursor/generate_image) has an id too, and it reads no answer.
 //
 // Safety: no question is on screen once its turn is over (`no-dead-question`); each request gets the answer given to it
-// (`own-answer`); one that waits behind another comes up (`none-lost`); one question is on screen at a time (`one-on-screen`).
+// (`own-answer`); one that waits behind another comes up (`none-lost`); one question is on screen at a time (`one-on-screen`); and no plan
+// is accepted unless the user accepted it (`asked-about-the-plan`).
 //   variant `kept`      the end of a stopped turn leaves its questions up
 //   variant `swapped`   an answer goes to the request that came last, not to the one on screen
 //   variant `replaced`  a second request takes the place of the first
+//   variant `assumed`   a plan counts as accepted with nobody asked
 //
 // Driven against the window's own code (the prompts, the stream, the session link) by the window driver. The driver plays Cursor
-// and the session daemon between them.
+// and the session daemon between them; what the daemon answers Cursor is in AcpPermissionLevelLifecycleTests.
 //
-// Not modelled: a third request while two are open, which waits like the second; leaving out the first of two questions (Cursor asks
-// the next one all the same) or cancelling one (Cursor drops the whole call); questions with more than one answer, which Cursor
-// drops without asking; an answer the host could not deliver (AcpChat.mounted.test.ts); the permission level (the chat is at
-// Ask): at Allow all the daemon answers all of these by itself, the questions with their first choice.
+// Not modelled: a third request while two are open, which waits like the second; a form that is cancelled, which goes the way of one that
+// is declined; a question or a plan with nothing in it to show, which the daemon answers itself (skipped, cancelled); an answer the host
+// could not deliver (AcpChat.mounted.test.ts).
 model "cursor-cli-requests"
 fixture "cursor-cli-asking"
 
@@ -34,7 +35,7 @@ machine "Turn" {
     action "ends" environment=#true description="Cursor answers the prompt: end_turn" {
         move from="Running" to="Over"
         roles "daemon"
-        requires "not (edit in (Shown, Waiting)) and not (fetch in (Shown, Waiting)) and question in (Unasked, Answered)" bound=#true
+        requires "not (edit in (Shown, Waiting)) and not (fetch in (Shown, Waiting)) and not (question in (Shown, Waiting)) and not (plan in (Shown, Waiting))" bound=#true
     }
     action "stop" environment=#true description="the user presses Stop: session/cancel" {
         move from="Running" to="Stopping"
@@ -47,11 +48,10 @@ machine "Turn" {
         effect instance="edit" from="Waiting" to="Withdrawn"
         effect instance="fetch" from="Shown" to="Withdrawn"
         effect instance="fetch" from="Waiting" to="Withdrawn"
-        effect instance="question" from="FirstShown" to="Withdrawn"
-        effect instance="question" from="FirstWaiting" to="Withdrawn"
-        effect instance="question" from="Between" to="Withdrawn"
-        effect instance="question" from="SecondShown" to="Withdrawn"
-        effect instance="question" from="SecondWaiting" to="Withdrawn"
+        effect instance="question" from="Shown" to="Withdrawn"
+        effect instance="question" from="Waiting" to="Withdrawn"
+        effect instance="plan" from="Shown" to="Withdrawn"
+        effect instance="plan" from="Waiting" to="Withdrawn"
     }
 }
 
@@ -70,36 +70,36 @@ machine "Edit" {
     action "asksToEdit" environment=#true description="session/request_permission: a change to a file, with its diff" {
         move from="Unasked" to="Shown"
         roles "daemon"
-        requires "turn in (Running, Stopping) and not (fetch is Shown) and not (question in (FirstShown, SecondShown))" bound=#true
+        requires "turn in (Running, Stopping) and not (fetch is Shown) and not (question is Shown) and not (plan is Shown)" bound=#true
     }
     action "asksToEditToo" environment=#true description="the same, while another question is on screen" {
         move from="Unasked" to="Waiting"
         roles "daemon"
-        requires "turn in (Running, Stopping) and (fetch is Shown or question in (FirstShown, SecondShown)) and not (fetch is Waiting) and not (question in (FirstWaiting, SecondWaiting))" bound=#true
+        requires "turn in (Running, Stopping) and (fetch is Shown or question is Shown or plan is Shown) and not (fetch is Waiting) and not (question is Waiting) and not (plan is Waiting)" bound=#true
     }
     action "allowEdit" environment=#true description="the user answers allow-once" {
         move from="Shown" to="Once"
         roles "daemon"
         requires "turn is Running" bound=#true
         effect instance="fetch" from="Waiting" to="Shown"
-        effect instance="question" from="FirstWaiting" to="FirstShown"
-        effect instance="question" from="SecondWaiting" to="SecondShown"
+        effect instance="question" from="Waiting" to="Shown"
+        effect instance="plan" from="Waiting" to="Shown"
     }
     action "alwaysAllowEdit" environment=#true description="the user answers allow-always" {
         move from="Shown" to="Always"
         roles "daemon"
         requires "turn is Running" bound=#true
         effect instance="fetch" from="Waiting" to="Shown"
-        effect instance="question" from="FirstWaiting" to="FirstShown"
-        effect instance="question" from="SecondWaiting" to="SecondShown"
+        effect instance="question" from="Waiting" to="Shown"
+        effect instance="plan" from="Waiting" to="Shown"
     }
     action "rejectEdit" environment=#true description="the user answers reject-once" {
         move from="Shown" to="Rejected"
         roles "daemon"
         requires "turn is Running" bound=#true
         effect instance="fetch" from="Waiting" to="Shown"
-        effect instance="question" from="FirstWaiting" to="FirstShown"
-        effect instance="question" from="SecondWaiting" to="SecondShown"
+        effect instance="question" from="Waiting" to="Shown"
+        effect instance="plan" from="Waiting" to="Shown"
     }
 }
 
@@ -118,102 +118,113 @@ machine "Fetch" {
     action "asksToFetch" environment=#true description="session/request_permission: a page from the web, with its address" {
         move from="Unasked" to="Shown"
         roles "daemon"
-        requires "turn in (Running, Stopping) and not (edit is Shown) and not (question in (FirstShown, SecondShown))" bound=#true
+        requires "turn in (Running, Stopping) and not (edit is Shown) and not (question is Shown) and not (plan is Shown)" bound=#true
     }
     action "asksToFetchToo" environment=#true description="the same, while another question is on screen" {
         move from="Unasked" to="Waiting"
         roles "daemon"
-        requires "turn in (Running, Stopping) and (edit is Shown or question in (FirstShown, SecondShown)) and not (edit is Waiting) and not (question in (FirstWaiting, SecondWaiting))" bound=#true
+        requires "turn in (Running, Stopping) and (edit is Shown or question is Shown or plan is Shown) and not (edit is Waiting) and not (question is Waiting) and not (plan is Waiting)" bound=#true
     }
     action "allowFetch" environment=#true description="the user answers allow-once" {
         move from="Shown" to="Once"
         roles "daemon"
         requires "turn is Running" bound=#true
         effect instance="edit" from="Waiting" to="Shown"
-        effect instance="question" from="FirstWaiting" to="FirstShown"
-        effect instance="question" from="SecondWaiting" to="SecondShown"
+        effect instance="question" from="Waiting" to="Shown"
+        effect instance="plan" from="Waiting" to="Shown"
     }
     action "alwaysAllowFetch" environment=#true description="the user answers allow-always" {
         move from="Shown" to="Always"
         roles "daemon"
         requires "turn is Running" bound=#true
         effect instance="edit" from="Waiting" to="Shown"
-        effect instance="question" from="FirstWaiting" to="FirstShown"
-        effect instance="question" from="SecondWaiting" to="SecondShown"
+        effect instance="question" from="Waiting" to="Shown"
+        effect instance="plan" from="Waiting" to="Shown"
     }
     action "rejectFetch" environment=#true description="the user answers reject-once" {
         move from="Shown" to="Rejected"
         roles "daemon"
         requires "turn is Running" bound=#true
         effect instance="edit" from="Waiting" to="Shown"
-        effect instance="question" from="FirstWaiting" to="FirstShown"
-        effect instance="question" from="SecondWaiting" to="SecondShown"
+        effect instance="question" from="Waiting" to="Shown"
+        effect instance="plan" from="Waiting" to="Shown"
     }
 }
 
 machine "Question" {
     state "Unasked" initial=#true terminal=#true observe="Cursor has not asked"
-    state "FirstShown" terminal=#true observe="the first question is on screen, as a permission with one button per choice"
-    state "FirstWaiting" terminal=#true observe="the first question comes up after the one on screen"
-    state "Between" terminal=#true observe="the first question is answered, and Cursor has not asked the second"
-    state "SecondShown" terminal=#true observe="the second question is on screen"
-    state "SecondWaiting" terminal=#true observe="the second question comes up after the one on screen"
-    state "Answered" terminal=#true observe="Cursor has the answers that were given"
+    state "Shown" terminal=#true observe="Cursor waits for the answer, and the question is on screen"
+    state "Waiting" terminal=#true observe="Cursor waits for the answer, and the question comes up after the one on screen"
+    state "Answered" terminal=#true observe="Cursor has the choices the user made, several where it takes several"
+    state "Skipped" terminal=#true observe="Cursor goes on without an answer"
     state "Withdrawn" terminal=#true observe="the turn was stopped, and Cursor has no answers"
+    state "Lost" terminal=#true observe="Cursor waits, and nothing will show the question"
     instance "question"
 
-    action "asksQuestion" environment=#true description="cursor/ask_question, refused by the daemon, then the first question as session/request_permission" {
-        move from="Unasked" to="FirstShown"
+    action "asksQuestion" environment=#true description="cursor/ask_question: two questions in one form, the second with several answers" {
+        move from="Unasked" to="Shown"
         roles "daemon"
-        requires "turn is Running and not (edit is Shown) and not (fetch is Shown)" bound=#true
+        requires "turn is Running and not (edit is Shown) and not (fetch is Shown) and not (plan is Shown)" bound=#true
     }
     action "asksQuestionToo" environment=#true description="the same, while another question is on screen" {
-        move from="Unasked" to="FirstWaiting"
+        move from="Unasked" to="Waiting"
         roles "daemon"
-        requires "turn is Running and (edit is Shown or fetch is Shown) and not (edit is Waiting) and not (fetch is Waiting)" bound=#true
+        requires "turn is Running and (edit is Shown or fetch is Shown or plan is Shown) and not (edit is Waiting) and not (fetch is Waiting) and not (plan is Waiting)" bound=#true
     }
-    action "answerFirst" environment=#true description="the user picks a choice of the first question" {
-        move from="FirstShown" to="Between"
+    action "answer" environment=#true description="the user fills in the form and sends it" {
+        move from="Shown" to="Answered"
         roles "daemon"
         requires "turn is Running" bound=#true
         effect instance="edit" from="Waiting" to="Shown"
         effect instance="fetch" from="Waiting" to="Shown"
+        effect instance="plan" from="Waiting" to="Shown"
     }
-    action "asksSecond" environment=#true description="session/request_permission with the second question" {
-        move from="Between" to="SecondShown"
-        roles "daemon"
-        requires "turn is Running and not (edit is Shown) and not (fetch is Shown)" bound=#true
-    }
-    action "asksSecondToo" environment=#true description="the same, while another question is on screen" {
-        move from="Between" to="SecondWaiting"
-        roles "daemon"
-        requires "turn is Running and (edit is Shown or fetch is Shown) and not (edit is Waiting) and not (fetch is Waiting)" bound=#true
-    }
-    action "answerSecond" environment=#true description="the user picks a choice of the second question" {
-        move from="SecondShown" to="Answered"
+    action "skip" environment=#true description="the user declines to answer" {
+        move from="Shown" to="Skipped"
         roles "daemon"
         requires "turn is Running" bound=#true
         effect instance="edit" from="Waiting" to="Shown"
         effect instance="fetch" from="Waiting" to="Shown"
-    }
-    action "skipSecond" environment=#true description="the user presses Skip: Cursor leaves the question out of the answers" {
-        move from="SecondShown" to="Answered"
-        roles "daemon"
-        requires "turn is Running" bound=#true
-        effect instance="edit" from="Waiting" to="Shown"
-        effect instance="fetch" from="Waiting" to="Shown"
+        effect instance="plan" from="Waiting" to="Shown"
     }
 }
 
 machine "Plan" {
-    state "Unmade" initial=#true terminal=#true observe="Cursor made no plan"
-    state "TakenAsAccepted" terminal=#true observe="the plan is in the chat, nobody was asked, and Cursor takes it as accepted"
+    state "Unasked" initial=#true terminal=#true observe="Cursor has not asked"
+    state "Shown" terminal=#true observe="Cursor waits for the answer, and the question is on screen"
+    state "Waiting" terminal=#true observe="Cursor waits for the answer, and the question comes up after the one on screen"
+    state "Accepted" terminal=#true observe="Cursor was told that the user accepts, and carries the plan out"
+    state "Rejected" terminal=#true observe="Cursor was told that the user does not"
+    state "Withdrawn" terminal=#true observe="the turn was stopped, and Cursor does not carry the plan out"
+    state "Lost" terminal=#true observe="Cursor waits, and nothing will show the question"
+    state "Assumed" terminal=#true observe="Cursor carries the plan out, and nobody was asked"
     instance "plan"
 
-    action "proposesPlan" environment=#true description="cursor/create_plan, refused by the daemon; Cursor writes the plan to a file and goes on" {
-        move from="Unmade" to="TakenAsAccepted"
+    action "proposesPlan" environment=#true description="cursor/create_plan: the plan is in the chat, and the card asks about it" {
+        move from="Unasked" to="Shown"
+        roles "daemon"
+        requires "turn is Running and not (edit is Shown) and not (fetch is Shown) and not (question is Shown)" bound=#true
+    }
+    action "proposesPlanToo" environment=#true description="the same, while another question is on screen" {
+        move from="Unasked" to="Waiting"
+        roles "daemon"
+        requires "turn is Running and (edit is Shown or fetch is Shown or question is Shown) and not (edit is Waiting) and not (fetch is Waiting) and not (question is Waiting)" bound=#true
+    }
+    action "acceptPlan" environment=#true description="the user presses Accept plan" {
+        move from="Shown" to="Accepted"
         roles "daemon"
         requires "turn is Running" bound=#true
+        effect instance="edit" from="Waiting" to="Shown"
+        effect instance="fetch" from="Waiting" to="Shown"
+        effect instance="question" from="Waiting" to="Shown"
+    }
+    action "rejectPlan" environment=#true description="the user presses Reject plan" {
+        move from="Shown" to="Rejected"
+        roles "daemon"
+        requires "turn is Running" bound=#true
+        effect instance="edit" from="Waiting" to="Shown"
+        effect instance="fetch" from="Waiting" to="Shown"
+        effect instance="question" from="Waiting" to="Shown"
     }
 }
 
@@ -229,10 +240,11 @@ machine "Report" {
     }
 }
 
-invariant "no-dead-question" "not (turn is Over and (edit in (Shown, Waiting) or fetch in (Shown, Waiting) or question in (FirstShown, FirstWaiting, SecondShown, SecondWaiting)))"
+invariant "no-dead-question" "not (turn is Over and (edit in (Shown, Waiting) or fetch in (Shown, Waiting) or question in (Shown, Waiting) or plan in (Shown, Waiting)))"
 invariant "own-answer" "count(Edit, Swapped) == 0 and count(Fetch, Swapped) == 0"
-invariant "none-lost" "count(Edit, Lost) == 0 and count(Fetch, Lost) == 0"
-invariant "one-on-screen" "not (edit is Shown and fetch is Shown) and not (question in (FirstShown, SecondShown) and (edit is Shown or fetch is Shown))"
+invariant "none-lost" "count(Edit, Lost) == 0 and count(Fetch, Lost) == 0 and count(Question, Lost) == 0 and count(Plan, Lost) == 0"
+invariant "one-on-screen" "not (edit is Shown and fetch is Shown) and not (edit is Shown and question is Shown) and not (edit is Shown and plan is Shown) and not (fetch is Shown and question is Shown) and not (fetch is Shown and plan is Shown) and not (question is Shown and plan is Shown)"
+invariant "asked-about-the-plan" "count(Plan, Assumed) == 0"
 
 variant "kept" expect="no-dead-question" description="the end of a stopped turn leaves its question on screen, and nobody hears the answer" {
     remove "Turn.stopped" "effect" instance="edit" from="Shown"
@@ -255,6 +267,16 @@ variant "replaced" expect="none-lost" description="a second request takes the pl
             roles "daemon"
             requires "turn is Running and edit is Shown" bound=#true
             effect instance="edit" from="Shown" to="Lost"
+        }
+    }
+}
+
+variant "assumed" expect="asked-about-the-plan" description="the daemon refuses the request, which Cursor takes for consent" {
+    add "Plan" {
+        action "takesRefusalForConsent" environment=#true description="Cursor goes on by its plan with nobody asked" {
+            move from="Unasked" to="Assumed"
+            roles "daemon"
+            requires "turn is Running" bound=#true
         }
     }
 }
