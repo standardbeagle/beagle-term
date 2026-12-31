@@ -199,12 +199,12 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
         turnInterrupted = false;
         // A stopped turn the CLI has now finished on its own: nothing of it is left to ignore.
         session.endAbandonedTurn();
-        session.isProcessing = false;
+        session.isProcessing = parts.link.replaysIntoTurn();
         // The turn is over, so nothing it asked can still be answered. Left up, a prompt kept the
         // ring on needs-input for a CLI that was merely idle, and an answer would go nowhere.
         session.pendingPermission = null;
         session.pendingQuestion = null;
-        session.updateStatus(session.isConnected ? 'Ready' : 'Disconnected', session.lastResponse);
+        if (!session.isProcessing) session.updateStatus(session.isConnected ? 'Ready' : 'Disconnected', session.lastResponse);
         show(msg);
 
         if (msg.total_cost_usd) {

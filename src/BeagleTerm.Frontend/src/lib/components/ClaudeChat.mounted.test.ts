@@ -1415,21 +1415,27 @@ describe('ClaudeChat turn state', () => {
     expect(session.messages.at(-1)?.content).toBe('Not sent. Claude is no longer running in this chat.');
   });
 
-  it('after a replay goes quiet the spinner says what the attach snapshot said', async () => {
+  it('says during a replay, and after it, that Claude works when the attach snapshot said so', async () => {
     vi.useFakeTimers();
     try {
       const session = openSession();
       mountChat(session, { attachProcessId: 'proc-a' });
       await settle();
       deliver('process:attached', { processId: 'proc-a', turnState: turn(6, 3, 2) });
-      // The replayed transcript ends with a result: on its own the chat would read idle.
+      await settle();
+      expect(session.isProcessing).toBe(true); // the daemon says turn 3 is still open
+      // The replayed transcript ends with the result of turn 2: on its own the chat would read idle.
       output('proc-a', { type: 'system', subtype: 'init', session_id: 'cli-1' }, { type: 'result', subtype: 'success' });
       await settle();
-      expect(session.isProcessing).toBe(false);
+      expect(session.isProcessing).toBe(true);
 
       vi.advanceTimersByTime(2_000);
       await settle();
-      expect(session.isProcessing).toBe(true); // the daemon says turn 3 is still open
+      expect(session.isProcessing).toBe(true);
+      deliver('process:turn', { processId: 'proc-a', kind: 'ended', ...turn(7, 3, 3) });
+      output('proc-a', { type: 'result', subtype: 'success' });
+      await settle();
+      expect(session.isProcessing).toBe(false);
     } finally {
       vi.useRealTimers();
     }
