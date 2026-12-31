@@ -213,6 +213,28 @@ public sealed class ClaudeConversationListTests : IDisposable
         Assert.Equal([mine], page.Items.Select(i => i.Id));
     }
 
+    [SkippableFact]
+    public async Task AFolderOpenedThroughALink_IsTheFolderItLeadsTo()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a link needs a right there");
+        var mine = Write(_work, Said(_work, "in the folder"));
+        var link = Path.Combine(_temp.Path, "link");
+        Directory.CreateDirectory(_work);
+        Directory.CreateSymbolicLink(link, _work);
+        var page = await _list.PageAsync(new ClaudeConversationListRequest(link, Limit: 1, Here: true), default);
+        Assert.Equal([mine], page.Items.Select(i => i.Id));
+    }
+
+    [Fact]
+    public async Task ANameGivenWhileItStarts_StaysWhenItGoesOnInAnotherFolder()
+    {
+        var id = Write(_work, Said(_work, "its title"));
+        var chosen = new ClaudeConversationLink(id, _work, _work) { Name = _links.Get(id)?.Name };
+        await _list.RenameAsync(new(_work, id, "Parser"), default);
+        await _links.MoveToAsync(chosen);
+        Assert.Equal("Parser", _links.Get(id)!.Name);
+    }
+
     private ClaudeConversationPreview PreviewOf(string id) =>
         ClaudeConversationFile.Preview(Path.Combine(_projects, ClaudeSessionDirectory.Encode(_work), id + ".jsonl"));
 

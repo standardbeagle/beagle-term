@@ -241,6 +241,15 @@ describe('ClaudeResumeList', () => {
     expect(host.querySelectorAll('[data-testid="resume-row"]').length).toBe(2);
   });
 
+  it('does not go on with another folder\'s conversation when an older host does not know what "here" is', async () => {
+    resume = () => ({ status: 'resumed', chatProcessId: 'chat-6', conversationId: A, cwd: '/home/dev/app' });
+    answer = (type, payload) => (type !== 'claudeconv:list' ? resume()
+      : payload.limit !== 1 ? page
+      : payload.cursor ? { project: '/', items: [row(A)], nextCursor: null } : { project: '/', items: [row(T, { cwd: '/home/dev/other' })], nextCursor: 'x' });
+    await render({ latest: true });
+    expect(asked().map((a) => a.conversationId)).toEqual([A]);
+  });
+
   it('opens the one named by /resume at once, and says so when the host does not have it', async () => {
     resume = () => { throw new Error('This computer has no such Claude conversation.'); };
     const unknown = '99999999-2222-4333-8444-555555555555';
