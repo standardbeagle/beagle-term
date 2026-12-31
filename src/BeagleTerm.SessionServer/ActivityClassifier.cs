@@ -404,6 +404,22 @@ internal static partial class ActivityClassifier
     [GeneratedRegex(@"\bDiscard and exit[ \t]*\n(?:[ \t]*[↑↓] ?\d+ more lines?[ \t]*\n)?\s*enter to confirm\b[^\n]{0,80}(?>\s*)\z", Exact | RegexOptions.IgnoreCase)]
     private static partial Regex SetupReviewEnd { get; }
 
+    [GeneratedRegex(@"\besc[ \t]{1,3}interrupt\b", Exact)]
+    private static partial Regex EscInterrupt { get; }
+
+    // Its dialogs over a turn: the sign, then the title ("Permission required"), and a footer of their own.
+    [GeneratedRegex(@"△[ \t]{1,3}([^ \t\n][^\n]{0,79})", Exact)]
+    private static partial Regex OpencodeDialog { get; }
+
+    [GeneratedRegex(@"\benter[ \t]{1,3}confirm\b", Exact)]
+    private static partial Regex OpencodeDialogFooter { get; }
+
+    [GeneratedRegex(@"(?m)^[ \t]*┃[ \t]*([^ \t┃\n?][^\n?]{1,239}\?)[ \t┃]*$", Exact)]
+    private static partial Regex OpencodeQuestion { get; }
+
+    [GeneratedRegex(@"\benter[ \t]{1,3}(?:submit|toggle|confirm)\b[^\n]{0,40}\besc[ \t]{1,3}dismiss\b", Exact)]
+    private static partial Regex OpencodeQuestionFooter { get; }
+
     /// <summary>How an agent CLI's screen is read (<see cref="AgentCatalog.Agent.Screen"/>).</summary>
     /// <param name="Rules">The prompts it asks the user with.</param>
     /// <param name="Busy">
@@ -526,6 +542,19 @@ internal static partial class ActivityClassifier
 
     /// <summary>"Allow execution of: 'x'?" / "Apply this change?" with Allow once/always; busy: "⠏ Thinking… (esc to cancel, 12s)".</summary>
     internal static readonly ScreenReading GeminiScreen = new([new(GeminiQuestion, GeminiChoice)], EscToCancelClock);
+
+    /// <summary>
+    /// opencode 1.x, which reports nothing (1.19.6): "△ Permission required" over "Allow once … enter confirm"; its question tool's
+    /// "tea or coffee?" over "↑↓ select  enter submit  esc dismiss"; busy: "⬝⬝■■ esc interrupt".
+    /// </summary>
+    internal static readonly ScreenReading OpencodeScreen = new(
+        [
+            new(OpencodeDialog, OpencodeDialogFooter),
+            // A question need not end in a question mark. The footer is there only while one is open.
+            new(OpencodeQuestionFooter, OpencodeQuestionFooter, Says: "a question"),
+            new(OpencodeQuestion, OpencodeQuestionFooter, Reach: 40),
+        ],
+        EscInterrupt);
 
     /// <summary>The <see cref="Verdict.Source"/> of a verdict the program stated itself over OSC 7501 (or an alias).</summary>
     internal const string OwnWordOsc = "osc";
