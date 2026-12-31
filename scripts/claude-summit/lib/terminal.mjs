@@ -39,6 +39,7 @@ export function terminalDriver(ev, term, agent) {
       for (let i = 0; i < times; i++) { await page.keyboard.press(key); await d.sleep(120); }
       ev.did('keys', `pressed ${key}${times > 1 ? ` ${times} times` : ''}`, times);
     },
+    async approve(screen = term.screen()) { await agent.terminal.approve(d, screen); },
     async busy() { return busy.test(term.screen()); },
     async type(text) { await page.keyboard.type(text, {delay: 8}); ev.did('typed', `typed: ${text}`, text.length); },
     async say(text) { await d.type(text); await d.sleep(400); await d.press('Enter'); },

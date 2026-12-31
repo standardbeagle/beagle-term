@@ -33,8 +33,18 @@ export function tempRoots(): string[] {
  * scripts/start-backend-e2e.ps1 spells the same path. Under a temp root, so the agent guard lets fake CLIs in it be found.
  * Whoever writes it takes it through {@link ensureOwnedPrivateDir}.
  */
-export function startPageFolder(): string {
-  return join(tmpdir(), `beagleterm-${process.env.BEAGLE_E2E_INSTANCE || 'e2e'}-start`);
+export function startPageFolder(instance = process.env.BEAGLE_E2E_INSTANCE || 'e2e'): string {
+  return join(tmpdir(), `beagleterm-${instance}-start`);
+}
+
+/**
+ * The directory the app keeps its instances' runtime directories in (LocalServerDiscovery). Read, never written: a file
+ * left in another one can name a pid that is someone else's by now.
+ */
+export function appRuntimeRoot(): string {
+  return process.platform === 'win32'
+    ? process.env.TEMP ?? process.env.TMP ?? '/tmp'
+    : process.env.XDG_RUNTIME_DIR || process.env.TMPDIR || '/tmp';
 }
 
 /**
