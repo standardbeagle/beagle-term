@@ -123,7 +123,7 @@ export class Chat {
       .send(JSON.stringify({ type: 'connection:reconnect', payload: { connectionKey: 'local' } })));
   }
 
-  /** The Resume button of a chat whose agent is gone. */
+  /** The button of a chat whose agent is gone: Resume, or Start over where there is nothing to resume. */
   resume() { return this.panel.getByTestId('restart-recovered').click(); }
 
   /** Until what the page asked to be kept is kept, or a reload right now is another story than the model's. */
@@ -210,7 +210,7 @@ export class Chat {
 
   /**
    * What a person sees of it, read in one go so that no two parts are of different moments; null when there is no panel.
-   * @returns {Promise<{ status: string, working: boolean, takesMessages: boolean, resumes: boolean, toolRuns: boolean,
+   * @returns {Promise<{ status: string, working: boolean, takesMessages: boolean, offers: string, toolRuns: boolean,
    *   queued: string[], queueWaits: boolean,
    *   asks: { text: string, asker: boolean }[], entries: { by: string, text: string }[] } | null>}
    */
@@ -224,7 +224,7 @@ export class Chat {
         status,
         working: root.querySelector('[data-testid="chat-stop"]') !== null,
         takesMessages: !!box && !box.disabled && !status.includes('Starting'),
-        resumes: root.querySelector('[data-testid="restart-recovered"]:not([disabled])') !== null,
+        offers: text(root.querySelector('[data-testid="restart-recovered"]:not([disabled])')),
         toolRuns: root.querySelector('.messages [data-testid="chat-work"][data-state="running"]') !== null
           || [...root.querySelectorAll('.messages [data-testid="turn-fold-row"] .row-time')].some((e) => text(e) === 'running'),
         queued: [...root.querySelectorAll('[data-testid="chat-queue-item"] .chip-text')].map(text),

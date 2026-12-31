@@ -1,0 +1,77 @@
+// A chat with a conversation loses its agent, or the session server. An /acp agent goes with its server; /claude's CLI outlives it, held
+// by the PTY host, and the next server takes it over. A chat without an agent keeps its conversation, says so and takes no message.
+// One whose server ended offers to resume: one new agent on the same conversation. One whose agent ended by itself has nothing to
+// resume after two seconds, and offers to start over once the page is loaded again: one new agent, and an empty conversation.
+//
+// The chat is the real panel in a browser over a real session server, once /claude and once /acp (the driver's adapters). In each state
+// the driver also holds the page to this: every message once, in order, and one running agent where the chat has one, none otherwise.
+// Left out: a reload within those two seconds; a second chat, and a chat in which nothing was said (chat-life); Retry, which an attach the host leaves without an answer
+// offers (AcpChat and ClaudeChat mounted tests).
+model "chat-server-ends"
+fixture "a-chat-with-a-conversation"
+actor "ann" role="user"
+
+machine "Chat" {
+    state "Rests" initial=#true terminal=#true observe="it takes a message"
+    state "Works" observe="it says that its agent works"
+    state "Ended" terminal=#true observe="it takes no message, and says that its agent is gone"
+    state "CutOff" terminal=#true observe="the same, and it offers to resume"
+    state "Over" terminal=#true observe="the same, and it offers to start over"
+    field "agents" type="int" initial=1 bound=1 observe="how many agents run"
+    instance "chat"
+
+    action "say" environment=#true description="a message, and Enter" {
+        move from="Rests" to="Works"
+    }
+    action "answer" environment=#true description="its agent answers" {
+        move from="Works" to="Rests"
+    }
+    action "agent-ends" environment=#true description="its agent ends by itself" {
+        move from="Rests" to="Ended"
+        move from="Works" to="Ended"
+        set "agents" 0
+    }
+    action "server-crashes" environment=#true description="/claude: the session server is killed, another starts, and the CLI goes on" {
+        move from="Rests" to="Rests"
+        move from="Works" to="Works"
+        move from="Ended" to="Ended"
+        move from="CutOff" to="CutOff"
+        move from="Over" to="Over"
+    }
+    action "server-ends" environment=#true description="/acp: the session server is killed with its agent, and another starts" {
+        move from="Rests" to="CutOff"
+        move from="Works" to="CutOff"
+        move from="Ended" to="Ended"
+        move from="CutOff" to="CutOff"
+        move from="Over" to="Over"
+        set "agents" 0
+    }
+    action "reload" environment=#true description="the page is loaded again" {
+        move from="Rests" to="Rests"
+        move from="Works" to="Works"
+        move from="Ended" to="Over"
+        move from="CutOff" to="CutOff"
+        move from="Over" to="Over"
+    }
+    action "resume" environment=#true description="the Resume button" {
+        move from="CutOff" to="Rests"
+        add "agents" 1
+    }
+    action "start-over" environment=#true description="the Start over button" {
+        move from="Over" to="Rests"
+        add "agents" 1
+    }
+}
+
+invariant "an-agent-where-it-says-so" "chat is Ended or chat is CutOff or chat is Over or chat.agents == 1"
+invariant "none-where-it-is-gone" "not (chat is Ended or chat is CutOff or chat is Over) or chat.agents == 0"
+
+variant "resumed-by-nobody" expect="an-agent-where-it-says-so" description="Resume gives the chat back without an agent" {
+    remove "Chat.resume" "add" "agents"
+}
+variant "started-over-by-nobody" expect="an-agent-where-it-says-so" description="Start over gives an empty chat without an agent" {
+    remove "Chat.start-over" "add" "agents"
+}
+variant "left-running" expect="none-where-it-is-gone" description="a chat is given up while its agent runs on" {
+    remove "Chat.agent-ends" "set" "agents"
+}

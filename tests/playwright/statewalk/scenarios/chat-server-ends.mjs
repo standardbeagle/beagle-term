@@ -1,0 +1,89 @@
+// tests/Statewalk/models/browser/chat-server-ends.kdl: one chat in which a message was answered.
+import { waitUntil } from '../statewalk-io.mjs';
+
+export const fixture = 'a-chat-with-a-conversation';
+
+/** @param {{ chat: import('../chats.mjs').Chat, agents: import('../agents.mjs').Agents }} world */
+export async function start({ chat, agents }) {
+  let agent = await chat.openWith(agents);
+  /** What was said, in order, and whether it was answered. @type {{ text: string, answered: boolean }[]} */
+  const said = [];
+  let count = 0;
+  const say = async () => {
+    const heard = agent.prompts.length;
+    said.push({ text: `m${++count}`, answered: false });
+    await chat.say(said[said.length - 1].text);
+    await agent.hears('prompt', heard + 1);
+  };
+  const answer = async () => {
+    const last = said[said.length - 1];
+    await agent.do('finish', { text: `The answer to ${last.text}` });
+    last.answered = true;
+  };
+  await say();
+  await answer();
+  await waitUntil('the first answer to show', () => chat.shows(), (s) => !!s && !s.working && s.entries.some((e) => e.text.startsWith('The answer to m1')));
+
+  let endedAt = -Infinity;
+  /** An agent that ended by itself can be resumed for two seconds more (ExitGrace), and nothing outside shows when that is over. */
+  const nothingToResume = () => waitUntil('its resume record to be gone', () => performance.now() - endedAt, (ms) => ms > 3_000);
+
+  const reload = async () => {
+    await nothingToResume();
+    await chat.layoutKept();
+    await chat.page.goto('/');
+    await chat.restored();
+  };
+  const serverEnds = async () => {
+    await nothingToResume();
+    await chat.layoutKept();
+    await chat.reconnect();
+    const { restartSessionDaemon } = await import('../../fixtures/session-daemons.mjs');
+    if ((await restartSessionDaemon()).length !== 1) throw new Error('not one session server to end');
+    await chat.restored();
+  };
+  /** The server leaves the note the next one takes a CLI over by once a second (CrashNotes.Interval), and nothing outside shows it. */
+  const serverCrashes = async () => {
+    if (!agent.ended) await waitUntil('the CLI to have run through two notes', () => performance.now() - agent.began, (ms) => ms > 2_500);
+    await chat.linkLost(serverEnds, !agent.ended);
+  };
+  return {
+    actions: {
+      'say': say,
+      'answer': answer,
+      'agent-ends': async () => {
+        await agent.do('exit');
+        endedAt = performance.now();
+      },
+      // Which of the two the product promises is the chat's: the other is unsupported, and its scenarios are not checked.
+      ...(chat.kind === 'claude' ? { 'server-crashes': serverCrashes } : { 'server-ends': serverEnds }),
+      'reload': reload,
+      'resume': async () => {
+        await chat.resume();
+        agent = await agents.only();
+        // A resumed /claude knows the conversation, and its panel starts empty.
+        if (chat.kind === 'claude') said.length = 0;
+      },
+      'start-over': async () => {
+        await chat.resume();
+        agent = await agents.only();
+        said.length = 0;
+      },
+    },
+    async observe() {
+      const shown = await chat.shows();
+      if (!shown) return { state: `NoPanel(${await chat.rows.evaluateAll((all) => all.map((row) => row.getAttribute('data-status')))})` };
+      const fields = { agents: agents.running().length };
+      // The stand-in of /claude says which conversation it goes on with.
+      const words = shown.entries.filter((e) => (e.by === 'user' || e.by === 'assistant') && !e.text.startsWith('Resumed session: ')).map((e) => e.text);
+      const right = said.flatMap((m) => m.answered ? [m.text, `The answer to ${m.text}`] : [m.text]);
+      if (words.join() !== right.join()) return { state: `Mixed(${words})`, fields };
+      if (shown.offers) {
+        const state = { 'Resume': 'CutOff', 'Start over': 'Over' }[shown.offers] ?? `Offers(${shown.offers})`;
+        return { state: shown.takesMessages ? `${state}AndTakesMessages` : state, fields };
+      }
+      if (/^(Exited|Disconnected)/.test(shown.status) && !shown.takesMessages && !shown.working) return { state: 'Ended', fields };
+      return { state: shown.working ? 'Works' : shown.takesMessages ? 'Rests' : `Neither(${shown.status})`, fields };
+    },
+  };
+}
