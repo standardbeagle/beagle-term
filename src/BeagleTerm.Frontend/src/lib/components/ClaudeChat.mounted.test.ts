@@ -1627,6 +1627,44 @@ describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
     expect(host!.querySelectorAll('[data-testid="chat-queue-item"]')).toHaveLength(0);
   });
 
+  /** The daemon writes the next prompt the moment a turn ends, and its news can overtake that turn's last output. */
+  it('a prompt sent from the queue waits for the end of the turn before it, which is not taken for its own', async () => {
+    const session = await queueChat();
+    deliver('process:queue', { processId: 'proc-1', queue: queue(), sent: { ...item('a', 'urgent'), state: 'delivered' } });
+    output('proc-1', { type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+    output('proc-1', { type: 'result', subtype: 'success', is_error: false });
+    await settle();
+    expect(session.messages.at(-1)).toMatchObject({ role: 'user', content: 'urgent' });
+    expect(session.messages.at(-1)?.interrupted, 'the mark belongs to the turn before').toBeUndefined();
+    expect(session.isProcessing, 'the chat reads as ready while Claude works').toBe(true);
+    output('proc-1', { type: 'result', subtype: 'success', is_error: false });
+    await settle();
+    expect(session.isProcessing).toBe(false);
+  });
+
+  it('a prompt sent from the queue shows by itself when the end of the turn before it never comes', async () => {
+    const session = await queueChat();
+    vi.useFakeTimers();
+    try {
+      deliver('process:queue', { processId: 'proc-1', queue: queue(), sent: { ...item('a', 'urgent'), state: 'delivered' } });
+      vi.advanceTimersByTime(2_000);
+      expect(session.messages.at(-1)).toMatchObject({ role: 'user', content: 'urgent' });
+      expect(session.isProcessing).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('Claude exits while a sent prompt still waits: the prompt is shown, and the chat stays ended', async () => {
+    const session = await queueChat();
+    vi.useFakeTimers();
+    try {
+      deliver('process:queue', { processId: 'proc-1', queue: queue(), sent: { ...item('a', 'urgent'), state: 'delivered' } });
+      deliver('process:exited', { processId: 'proc-1', exitCode: 1 });
+      vi.advanceTimersByTime(5_000);
+      expect(session.messages.filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['first', 'urgent']);
+      expect(session.isProcessing).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('a refused op shows the daemon\'s reason, and a refused prompt goes back in the composer', async () => {
     const session = await queueChat();
     press('second', session);
