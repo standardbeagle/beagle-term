@@ -69,15 +69,16 @@ tier "models-browser" {
     statewalk "run" "tests/Statewalk/models/browser/*.kdl" "{reports}/features/{model}/transitions.feature" "--driver" "node tests/playwright/statewalk/driver.mjs {reports}" "--adapter" "acp" "--deadline" "180"
 }
 
-// The same, and every pair of steps after one another: named only, and at night in CI (models.yml). Two drivers, each with an app of its own.
+// The same, and every pair of steps after one another: named only, and at night in CI (models.yml). Both chats go at once, each
+// with an app of its own (5.5 GB together), so no --jobs.
 tier "models-browser-pairs" {
     named-only
     build "node" "tests/playwright/statewalk/build.mjs" "{reports}"
     build "pnpm" "--dir" "src/BeagleTerm.Frontend" "install" "--frozen-lockfile"
     build "pnpm" "--dir" "tests/playwright" "install" "--frozen-lockfile"
     statewalk "gen" "tests/Statewalk/models/browser/*.kdl" "--out" "{reports}/features/{model}"
-    statewalk "run" "tests/Statewalk/models/browser/*.kdl" "{reports}/features/{model}" "--driver" "node tests/playwright/statewalk/driver.mjs {reports}" "--adapter" "claude" "--deadline" "180" "--jobs" "2"
-    statewalk "run" "tests/Statewalk/models/browser/*.kdl" "{reports}/features/{model}" "--driver" "node tests/playwright/statewalk/driver.mjs {reports}" "--adapter" "acp" "--deadline" "180" "--jobs" "2"
+    statewalk "run" "tests/Statewalk/models/browser/*.kdl" "{reports}/features/{model}" "--driver" "node tests/playwright/statewalk/driver.mjs {reports}" "--adapter" "claude" "--deadline" "180"
+    statewalk "run" "tests/Statewalk/models/browser/*.kdl" "{reports}/features/{model}" "--driver" "node tests/playwright/statewalk/driver.mjs {reports}" "--adapter" "acp" "--deadline" "180"
 }
 
 // TLC in a container (statewalk tlc: --rm, --network none, labelled with the tman run testwalk puts it under).
