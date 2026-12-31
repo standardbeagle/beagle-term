@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.ComponentModel;
 using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.Terminal;
@@ -18,7 +17,7 @@ internal sealed partial class FileRpcHandler
     /// <summary>What a walk outside git looks at before it stops and says so.</summary>
     internal const int MaxWalkedEntries = 20_000;
     private static readonly TimeSpan MaxWalkTime = TimeSpan.FromSeconds(2);
-    /// <summary>One word typed is several questions: they read the folder once.</summary>
+    /// <summary>One word typed is several questions: they read the folder once, and wait for the same reading.</summary>
     private static readonly TimeSpan ListingKept = TimeSpan.FromSeconds(10);
     private const int MaxListingsKept = 4;
 
@@ -26,7 +25,29 @@ internal sealed partial class FileRpcHandler
     internal const string GitListMessage = "Git could not list the files";
 
     internal sealed record FileListing(IReadOnlyList<string> Files, bool Truncated);
-    private readonly ConcurrentDictionary<string, (long At, FileListing Listing)> _listings = new(StringComparer.Ordinal);
+    private sealed class FolderReading(Func<Task<FileListing?>> read)
+    {
+        private long _doneAt;
+        public Task<FileListing?> Listing { get; private set; } = Task.FromResult<FileListing?>(null);
+        public long AskedAt { get; } = Environment.TickCount64;
+
+        public FolderReading Start()
+        {
+            Listing = Task.Run(async () =>
+            {
+                try { return await read().ConfigureAwait(false); }
+                finally { Volatile.Write(ref _doneAt, Environment.TickCount64); }
+            });
+            return this;
+        }
+
+        /// <summary>Still being read, or read a moment ago. A reading that failed is tried again.</summary>
+        public bool Serves => !Listing.IsCompleted || (Listing.IsCompletedSuccessfully && Listing.Result is not null
+            && Environment.TickCount64 - Volatile.Read(ref _doneAt) < ListingKept.TotalMilliseconds);
+    }
+
+    /// <summary>Guarded by itself; the readings run outside the lock.</summary>
+    private readonly Dictionary<string, FolderReading> _listings = new(StringComparer.Ordinal);
 
     private async Task HandleFileComplete(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
     {
@@ -46,7 +67,7 @@ internal sealed partial class FileRpcHandler
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, NoSuchFolderMessage, cancellationToken);
                 return;
             }
-            if (await ListingAsync(root, cancellationToken).ConfigureAwait(false) is not { } listing)
+            if (await ListingOf(root, () => ReadListingAsync(root, CancellationToken.None)).WaitAsync(cancellationToken).ConfigureAwait(false) is not { } listing)
             {
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, GitListMessage, cancellationToken);
                 return;
@@ -61,14 +82,20 @@ internal sealed partial class FileRpcHandler
         }
     }
 
-    private async Task<FileListing?> ListingAsync(string root, CancellationToken ct)
+    /// <summary>
+    /// The folder's files, from the reading that runs or has just ended, else from a new one. A caller who gives up leaves the
+    /// reading to the others: it ends by itself, within git's time limit or the walk's.
+    /// </summary>
+    internal Task<FileListing?> ListingOf(string root, Func<Task<FileListing?>> read)
     {
-        var now = Environment.TickCount64;
-        if (_listings.TryGetValue(root, out var kept) && now - kept.At < ListingKept.TotalMilliseconds) return kept.Listing;
-        if (await ReadListingAsync(root, ct).ConfigureAwait(false) is not { } listing) return null;
-        foreach (var old in _listings.OrderByDescending(l => l.Value.At).Skip(MaxListingsKept - 1)) _listings.TryRemove(old.Key, out _);
-        _listings[root] = (Environment.TickCount64, listing);
-        return listing;
+        lock (_listings)
+        {
+            if (_listings.TryGetValue(root, out var reading) && reading.Serves) return reading.Listing;
+            _listings.Remove(root);
+            foreach (var old in _listings.Where(l => l.Value.Listing.IsCompleted).OrderByDescending(l => l.Value.AskedAt)
+                         .Skip(MaxListingsKept - 1).Select(l => l.Key).ToArray()) _listings.Remove(old);
+            return (_listings[root] = new FolderReading(read).Start()).Listing;
+        }
     }
 
     /// <summary>Null when the folder is in a repository and git gives no answer: a walk would name what git ignores.</summary>

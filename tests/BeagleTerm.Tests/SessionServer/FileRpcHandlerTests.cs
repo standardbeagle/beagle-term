@@ -162,6 +162,26 @@ public sealed class FileRpcHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task FileComplete_ReadsAFolderOnce_ForAllWhoAskMeanwhile_AndAgainAfterAFailure()
+    {
+        var gate = new TaskCompletionSource<FileRpcHandler.FileListing?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        var handler = new FileRpcHandler();
+        Task<FileRpcHandler.FileListing?> Ask() => handler.ListingOf(_root, () => { Interlocked.Increment(ref reads); return gate.Task; });
+
+        var asked = new[] { Ask(), Ask(), Ask() };
+        gate.SetResult(null);
+        await Task.WhenAll(asked).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(1, reads);
+
+        gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        gate.SetResult(new FileRpcHandler.FileListing(["a"], false));
+        Assert.Equal(["a"], (await Ask().WaitAsync(TimeSpan.FromSeconds(30)))!.Files);
+        await Ask().WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(2, reads);
+    }
+
+    [Fact]
     public void FileComplete_StopsAWalkAtItsBound_NearestFirst_AndSaysSo()
     {
         Put("a/b/deep.txt", "one.txt", "two.txt");
