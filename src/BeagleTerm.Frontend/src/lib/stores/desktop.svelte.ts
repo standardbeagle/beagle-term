@@ -2446,6 +2446,10 @@ function createDesktopStore() {
     toggleSplit,
     get isExecuting() { return isExecuting; },
     get activeExecutionIds() { return activeExecutionIds; },
+    /** The backgrounded or docked command that holds shell `sessionManagerId` of the console in front, if one does. */
+    commandHoldingShell(sessionManagerId: string | undefined): string | null {
+      return foregroundState?.heldShells?.find((h) => h.sessionManagerId === sessionManagerId)?.command ?? null;
+    },
     get isSessionReady() { return isSessionReady; },
     get currentExecution() { return currentExecution; },
     get history() { return history; },

@@ -919,6 +919,35 @@ describe('inline PTY reattach on restore', () => {
     expect(JSON.stringify(ended.outputs.at(-1))).toContain('may be missing');
   });
 
+  it.each([false, true])('a backgrounded command holds its shell until the history says it ended (block cleared: %s)', async (cleared) => {
+    // An id of its own: a cleared block's id is disowned for the rest of the page, which this file shares.
+    const executionId = `x-held-${cleared}`;
+    const history = { ...RUNNING_HISTORY, entries: RUNNING_HISTORY.entries.map((e) => ({ ...e, executionId })) };
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A' });
+    restoreWslDesktopWithPtys([]);
+    await Promise.resolve();
+    await Promise.resolve();
+    await answerOpen('proc-ps', { sessionId: 'sess-ps', name: 'PowerShell' });
+    emit('sm:history', history);
+    // After a reload it is an active command again: the shell is busy, and the bar says "Running...".
+    expect(desktopStore.activeExecutionIds).toEqual([executionId]);
+    expect(desktopStore.commandHoldingShell('sm-wsl')).toBeNull();
+
+    desktopStore.markBackgrounded(executionId);
+    if (cleared) desktopStore.clear();
+    expect(desktopStore.commandHoldingShell('sm-wsl')).toBe('sleep 999');
+
+    emit('connection:stateChanged', { connectionKey: 'Ubuntu-24.04', state: 'disconnected' });
+    emit('connection:stateChanged', { connectionKey: 'Ubuntu-24.04', state: 'connected' });
+    await vi.waitFor(() => expect(sent('sm:get-history').length).toBeGreaterThan(1));
+    emit('sm:history', {
+      ...history,
+      entries: [...history.entries, { id: 'h9', seq: 9, timestamp: '2026-09-05T00:01:00Z', kind: 'complete', data: 0, executionId }]
+    });
+    expect(desktopStore.commandHoldingShell('sm-wsl')).toBeNull();
+    expect(desktopStore.activeExecutionIds).toEqual([]);
+  });
+
   it('leaves a command running when the link comes back and it still runs', async () => {
     mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A' });
     restoreWslDesktopWithPtys([]);

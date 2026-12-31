@@ -23,14 +23,14 @@ It is one list of items, each a miniature or an icon:
 
 | Item | Source | Component |
 |------|--------|-----------|
-| Docked process | A terminal or agent chat docked or backgrounded on this desktop | `DockCard.svelte` |
+| Docked process | A terminal or agent chat docked on this desktop | `DockCard.svelte` |
 | Background work | A PowerShell job, a terminal no desktop shows | `DockWorkItem.svelte` |
 
 The desktop's `/task` workers have a column of their own
 (`TaskPanel.svelte`), because their order is the user's.
 
-Backgrounding a terminal docks it: it used to be listed under a "Sessions" section of the old
-panel while a docked one was a card here, two names for one idea.
+A terminal gets here with the **Dock** button in its header, or `Ctrl+Shift+D`. The **Background**
+button beside "Running..." docks nothing (see [below](#background-work)).
 
 ### Background work
 
@@ -55,13 +55,15 @@ monitor, job) in the project's colour, and says how long it has run.
   all of it, and hides or shows background work (`dock.backgroundWork`).
 
 While a command is running, a **Background** button ("Move to background") appears beside
-"Running...". A job started in the session (for example
+"Running...". It only puts the command out of the way: a console command keeps the shell until it
+ends, so the command bar says "Still running ..." and the next line waits. A program in its own
+terminal (`/x htop`) leaves the prompt free from the start. A job started in the session (for example
 `Start-Job -Name collector -ScriptBlock { ... }`) is announced by the session. Reading a job's
 output here leaves it in the job: `Receive-Job` still gets it.
 
 ### Docked processes
 
-A backgrounded or docked terminal is a card with its activity ring, its status or progress
+A docked terminal is a card with its activity ring, its status or progress
 when the program reports one, and a live miniature of its last lines. Clicking the card brings
 the process to the front; **↗** undocks it. **×** shuts the process down. The
 **⋯** menu offers **Shut down…**, **Bring to front** and, where available, options to move the
