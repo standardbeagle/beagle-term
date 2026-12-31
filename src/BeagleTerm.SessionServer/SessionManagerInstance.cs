@@ -1053,7 +1053,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
     // ---- grids: selection ($sel) and cell edits -------------------------------------------------
 
     /// <summary>The session variable a grid selection becomes.</summary>
-    public const string SelectionVariable = "sel";
+    public const string SelectionVariable = PowerShellValue.Selection;
 
     private readonly object _selectionLock = new();
     // A selection waiting for the runspace (null: none waiting).
