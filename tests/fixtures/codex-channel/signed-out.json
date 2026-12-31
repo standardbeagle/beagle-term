@@ -1,0 +1,12 @@
+{
+  "tool": "@agentclientprotocol/codex-acp 2.3.0",
+  "recorded": "2026-12-31",
+  "about": "Codex has no sign-in: it says so when a session is asked for, and the process stays.",
+  "channel": [
+    {"from":"client","message":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"session":{"configOptions":{"boolean":{}},"compaction":{}},"elicitation":{"form":{},"url":{}},"terminal":true}}}},
+    {"from":"agent","message":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/codex-acp","title":"Codex","version":"2.3.0"},"agentCapabilities":{"auth":{"logout":{}},"providers":{},"loadSession":true,"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"resume":{},"list":{},"close":{},"delete":{},"fork":{},"additionalDirectories":{},"subagents":{},"systemPrompt":{}},"mcpCapabilities":{"acp":false,"http":true,"sse":false},"_meta":{"authStatus":{}}},"authMethods":[{"id":"api-key","name":"API Key","description":"Use an API key to authenticate","_meta":{"api-key":{"provider":"openai"}}},{"id":"chat-gpt","name":"ChatGPT","description":"Use ChatGPT to authenticate"},{"id":"chat-gpt-device-code","name":"ChatGPT (device code)","description":"Sign in to ChatGPT by opening a verification page and entering a one-time code"}],"_meta":{"steering":{"supported":true}}}}},
+    {"from":"client","message":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/project","mcpServers":[]}}},
+    {"from":"agent","message":{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}},
+    {"event":"exited","code":0,"signal":null}
+  ]
+}
