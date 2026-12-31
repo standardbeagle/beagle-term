@@ -521,8 +521,10 @@
     const sm = smId ? smStore.getSessionManager(smId) : undefined;
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
     const [executable, ...args] = parseCommandLine(command);
+    // Where Enter would run it: the folder the prompt shows, not the host's home.
+    const cwd = sessionManagerStore.getCwd(smId);
     desktopStore.createPtyProcess(desktopId, executable, args, undefined, {
-      name: command, byUser: true, ...(submittedAt !== undefined ? { submittedAt } : {}), ...(source ? { source } : {}), beside: cliRow.id, split: splitOptionsFor('right')
+      ...(cwd ? { cwd } : {}), name: command, byUser: true, ...(submittedAt !== undefined ? { submittedAt } : {}), ...(source ? { source } : {}), beside: cliRow.id, split: splitOptionsFor('right')
     });
   }
 
