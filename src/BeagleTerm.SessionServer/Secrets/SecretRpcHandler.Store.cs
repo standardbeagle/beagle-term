@@ -44,8 +44,8 @@ internal sealed partial class SecretRpcHandler
     private readonly ConcurrentDictionary<string, ServerClient>? _clients;
     private readonly ConcurrentDictionary<string, PendingStore> _pendingStores = new(StringComparer.Ordinal);
 
-    /// <param name="Aliases">Normalised, the legacy <c>envName</c> folded in (<see cref="SecretVariables"/>).</param>
-    private sealed record StoreItem(string Name, string Value, IReadOnlyList<string> Aliases, string? Description, string? Delivery,
+    /// <param name="Aliases">Normalised, the legacy <c>envName</c> folded in (<see cref="SecretVariables"/>); null when the request names none, which keeps those of a replaced secret.</param>
+    private sealed record StoreItem(string Name, string Value, IReadOnlyList<string>? Aliases, string? Description, string? Delivery,
         IReadOnlyList<string>? Scopes);
 
     /// <summary>One request that waits for the user: a store (this file), a delivery change (<c>.Delivery.cs</c>) or a backup hook (<c>.Backup.cs</c>).</summary>
@@ -196,7 +196,7 @@ internal sealed partial class SecretRpcHandler
             replace,
             // `envName` for a GUI from before aliases, which relays only that.
             secrets = items.Select(i => new { name = i.Name, value = i.Value, aliases = i.Aliases,
-                envName = i.Aliases.Count > 0 ? i.Aliases[0] : null, description = i.Description,
+                envName = i.Aliases is { Count: > 0 } a ? a[0] : null, description = i.Description,
                 delivery = i.Delivery, scopes = i.Scopes }),
         }, "stored", client.Id, _vault is not null), "secret.storeRequested", id => new
         {
@@ -429,13 +429,14 @@ internal sealed partial class SecretRpcHandler
                 return null;
             }
             // `aliases`, plus an older bctl's single `envName` (`--env VAR`).
-            IReadOnlyList<string> aliases;
+            IReadOnlyList<string>? aliases;
             try
             {
                 var given = el.TryGetProperty("aliases", out var al) && al.ValueKind == JsonValueKind.Array
                     ? al.EnumerateArray().Select(a => a.ValueKind == JsonValueKind.String ? a.GetString() : null).ToList()
-                    : [];
-                aliases = SecretVariables.Normalize(name!, [.. given, .. SecretVariables.FromLegacyEnvName(name!, envName)]);
+                    : null;
+                aliases = given is null && envName is null ? null
+                    : SecretVariables.Normalize(name!, [.. given ?? [], .. SecretVariables.FromLegacyEnvName(name!, envName)]);
             }
             catch (ArgumentException ex)
             {

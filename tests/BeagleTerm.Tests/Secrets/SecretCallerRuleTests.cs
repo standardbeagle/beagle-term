@@ -349,6 +349,43 @@ public sealed class SecretCallerRuleTests : IAsyncLifetime
         }
     }
 
+    /// <summary>What a live upgrade passes on says that its connection is a terminal's, also when the request shows no token.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARequestPassedOn_IsJudgedAsOnItsOwnConnection(bool terminals)
+    {
+        await StartWithAVaultAsync();
+        await PutAsync("DEV_KEY", "local");
+        var asker = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(new MemoryStream()));
+        if (terminals) asker.MarkProcessCaller();
+        var change = new JsonRpcRequest(1, "secret.update", JsonSerializer.SerializeToElement(ChangeOf("secret.update")));
+
+        var outcome = await HandoverForwarder.SendAsync(_daemon.LocalSocketPath, null, asker, change, TestTimeouts.Hang);
+
+        Assert.True(outcome.Sent);
+        Assert.Equal(terminals, outcome.Reply!.IsError);
+        Assert.Equal(!terminals, await IsChangedAsync("secret.update"));
+    }
+
+    /// <summary>A store that names no aliases keeps those of the secret it replaces.</summary>
+    [Fact]
+    public async Task AStore_KeepsTheAliasesItDoesNotName()
+    {
+        await StartWithAVaultAsync();
+        _vault.Put("DEV_KEY", Canary, ["DEV_ALIAS"], null, null, ["local"]);
+        await StoreAsync(new { name = "DEV_KEY", value = "v2" });
+        Assert.Equal(["DEV_ALIAS"], _vault.Get("DEV_KEY")!.Aliases);
+        await StoreAsync(new { name = "DEV_KEY", value = "v3", aliases = new[] { "OTHER_ALIAS" } });
+        Assert.Equal(["OTHER_ALIAS"], _vault.Get("DEV_KEY")!.Aliases);
+
+        async Task StoreAsync(object secret)
+        {
+            var reply = await AskAsync(Who.NoToken, "secret.store", new() { ["secrets"] = new[] { secret }, ["replace"] = true });
+            Assert.True(reply.TryGetProperty("result", out _), reply.GetRawText());
+        }
+    }
+
     private static string QuestionOf(string method) => method switch
     {
         "secret.store" => "secret.storeRequested",
