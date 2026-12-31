@@ -7,7 +7,7 @@ places it names:
 - a folder's menu, in the file tree and in the file viewer's listings;
 - a project's menu and its project screen (the Projects lens and the project's page);
 - a linked worktree's row on the project screen;
-- a host's menu in the sidebar.
+- a host's menu in the sidebar, on the note a host shows while its connection has a problem.
 
 When the user chooses one, the session server on that host runs the action's command there. The
 command is told where it was started from (the host, the folder, the repository and branch, the
@@ -45,7 +45,7 @@ bctl action result --toast "$n Go files in $(basename "$BEAGLE_ACTION_PATH")"
 |---|---|---|---|
 | `terminal` | `bctl action register` in a terminal (`action.register`) | until that terminal ends (or it removes it) | that terminal |
 | `installed` | `bctl action register --install`, which asks the user first | across daemon restarts: one file each in `<plugins>/actions/<id>.json` on the host | the user: their window, or a terminal they allow |
-| `bundled` | shipped with BeagleTerm, registered by the daemon at start (only when `bctl` is beside it: they run it by its full path) | always | hidden (not deleted) by the user's `remove`; `--install` of the same id is refused |
+| `bundled` | shipped with BeagleTerm, registered by the daemon at start (only when `bctl` is beside it: they run it by its full path) | until hidden or switched off (Settings › Add-ons) | hidden (not deleted) by the user's `remove`; `--install` of the same id is refused |
 
 A live upgrade of the session server moves a `terminal` action with its terminal. If the new server ships or has
 installed an action with the same id, that one stays and the terminal's is dropped.
@@ -84,7 +84,7 @@ own id again replaces it in place.
 | `description` | Up to 300 characters. The tooltip. |
 | `targets` | One or more of `palette`, `folder`, `project`, `worktree`, `host`. |
 | `when` | `any` (default), `repo` (the folder is in a git repository), `worktree` (the folder is a linked worktree's root). The daemon decides it, never the window. |
-| `command` | An argv array, never a shell line: 1-32 words, each up to 1024 characters, no NUL. A shell is spelled out (`["sh","-c","..."]`). |
+| `command` | An argv array, never a shell line: 1-32 words, each up to 1024 characters and 8 KB in all, no NUL. A shell is spelled out (`["sh","-c","..."]`). |
 
 Bounds: a terminal holds 32 actions and a host 128 terminal actions; 64 installed actions. Past
 either, `register` is refused with `too-many`. A host keeps 64 runs; when every one is still running, `run`
@@ -98,7 +98,7 @@ is refused with `too-many-runs` (a running run is never forgotten). A refusal is
 | `action.remove {id}` | the owner terminal; for `installed`/`bundled`, the local window, or a terminal the user allows | removes (a bundled one is hidden) |
 | `action.list {subscribe?, window?, target?, path?}` | anyone | `{daemonInstanceId, actions}`; with `target` only that target's; with `path` each action carries `applicable` (its `when` for that folder) and the reply carries the resolved `context`. `subscribe` sends each change as `action.changed {daemonInstanceId, actions}` (the whole list) |
 | `action.run {id, context: {path?, desktopId?, paneId?, processId?}, window?}` | a window (the user), or a terminal (its token: the caller) | validates the context, runs the command; replies `{runId, processId, context}` |
-| `action.get {runId, waitMs?}` | anyone | the run; with `waitMs` (≤ 600000) it waits for the run to end |
+| `action.get {runId, waitMs?}` | anyone | `{run}`; with `waitMs` (≤ 600000) it waits for the run to end |
 | `action.result {toast?, tone?, open?}` | the run's own process (token) | records the run's result and carries it out (below); replies `{runId, run}` (the run, with `result.opened` when a terminal was opened) |
 
 `action.resulted {daemonInstanceId, run}` goes to the window that started the run (for a run a
@@ -158,15 +158,15 @@ the next thing they expect.
 To tell the terminal that ran the action (an agent), the command mails it itself:
 `bctl msg send "$BEAGLE_ACTION_CALLER" "…"` — messaging is the mailbox's, not a second path here.
 
-A run that ends without a result and exits non-zero is shown as a failed toast naming the action and
-its exit code. A run is kept for 10 minutes after it ends (at most 64), so `action.get` can answer.
+A run that ends without a result and exits non-zero is shown as a failed toast naming the action, with
+`exit N: <the last line on its screen>`. A run is kept for 10 minutes after it ends (at most 64), so `action.get` can answer.
 
 ## Bundled actions
 
 ### Start an agent
 
 BeagleTerm's "Go to" command palette runs `bctl agent-here start` on the focused terminal's
-computer. A computer's sidebar menu offers this action too.
+computer. A computer's sidebar menu offers this action too, while the computer shows a connection note.
 
 1. The session server reports installed agents (`start.found`, as on the start page). Nothing starts
    or installs. Failed checks show errors, never "none".
