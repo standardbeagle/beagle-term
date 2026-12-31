@@ -275,6 +275,23 @@ public class AcpPermissionLevelLifecycleTests
         Assert.Empty(watch.Approved);
     }
 
+    /// <summary>What the host records of an answer comes before what the agent does with it, however fast the agent is.</summary>
+    [SkippableFact]
+    public async Task AnAnswer_IsTaken_BeforeTheAgentHasIt()
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, Cwd, command, "order", sendInitialPrompt: false).WaitAsync(Timeout);
+        var (shown, turn) = await AgentAsksAsync(svc, watch, "order", "cursor/create_plan", CursorPlan);
+        var early = true;
+        Assert.True(svc.RespondPermission("order", shown.GetProperty("requestId").GetString()!, "accept", cancelled: false,
+            taken: () => early = turn.Wait(300)));
+        Assert.False(early);
+        Assert.Contains("accepted", await turn.WaitAsync(Timeout));
+    }
+
     /// <summary>Codex starts where it judges its commands itself; the mode in which it asks is set before the first prompt.</summary>
     [SkippableTheory]
     [InlineData("codex", "read-only", null)]

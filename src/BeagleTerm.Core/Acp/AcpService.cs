@@ -929,23 +929,27 @@ public sealed class AcpService : IAsyncDisposable
     /// <summary>
     /// Answers a permission request. Returns false when there was nothing to answer — an id
     /// already answered, released by an abort, or never issued — so a caller can say so rather
-    /// than report success for a click that changed nothing.
+    /// than report success for a click that changed nothing. <paramref name="taken"/> runs before the agent has the
+    /// answer: what it records stands ahead of all that the agent does with it.
     /// </summary>
     public bool RespondPermission(
-        string sessionId, string requestId, string? optionId, bool cancelled, AcpQuestionAnswer? answer = null)
+        string sessionId, string requestId, string? optionId, bool cancelled, AcpQuestionAnswer? answer = null, Action? taken = null)
     {
         if (!_sessions.TryGetValue(sessionId, out var s)) return false;
         if (!s.PendingPermissions.TryRemove(requestId, out var tcs)) return false;
         s.PendingRequests.TryRemove(requestId, out _);
 
         // An agent's question waits on the same table; its reply has its own shape.
-        if (s.Asks.TryRemove(requestId, out var ask))
-            return tcs.TrySetResult(ask.Reply(optionId, cancelled, answer));
-
-        object outcome = cancelled || optionId is null
-            ? new { outcome = "cancelled" }
-            : new { outcome = "selected", optionId };
-        return tcs.TrySetResult(new { outcome });
+        s.Asks.TryRemove(requestId, out var ask);
+        try { taken?.Invoke(); }
+        finally
+        {
+            object outcome = cancelled || optionId is null
+                ? new { outcome = "cancelled" }
+                : new { outcome = "selected", optionId };
+            tcs.TrySetResult(ask is null ? new { outcome } : ask.Reply(optionId, cancelled, answer));
+        }
+        return true;
     }
 
     /// <summary>
