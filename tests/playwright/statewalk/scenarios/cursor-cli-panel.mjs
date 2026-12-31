@@ -31,15 +31,13 @@ const outcomes = { 'allow-once': 'Once', 'allow-always': 'Always', 'reject-once'
 export async function start({ chat, agents }) {
   const agent = await chat.openWith(agents);
   await agent.do('holdCancel'); // Cursor may go on for ten seconds after a cancel: its turn ends when the scenario says so.
-  const heard = () => agent.heard.filter((h) => h.heard === 'wire').map((h) => h.message);
-  const answerTo = (/** @type {string} */ id) => heard().find((m) => m.method === undefined && m.id === id);
-  const prompt = () => heard().find((m) => m.method === 'session/prompt');
+  const heard = (/** @type {string} */ what) => agent.heard.some((h) => h.heard === what);
+  const answerTo = (/** @type {string} */ key) => agent.heard.find((h) => h.heard === 'answer' && h.key === key);
   const card = chat.panel.locator('.acp-permission-card');
 
-  const send = (/** @type {object} */ message) => agent.do('wire', { message: { jsonrpc: '2.0', ...message } });
-  const update = (/** @type {object} */ what) => send({ method: 'session/update', params: { sessionId: prompt().params.sessionId, update: what } });
+  const update = (/** @type {object} */ what) => agent.do('update', { update: what });
   const say = (/** @type {string} */ text) => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
-  const end = (/** @type {string} */ stopReason) => send({ id: prompt().id, result: { stopReason } });
+  const end = (/** @type {string} */ stopReason) => agent.do('end', { result: { stopReason } });
 
   /** @type {Set<string>} */
   const asked = new Set();
@@ -48,13 +46,13 @@ export async function start({ chat, agents }) {
   async function ask(/** @type {Asked} */ name) {
     const { title, kind, options } = requests[name];
     asked.add(name);
-    await send({ id: name, method: 'session/request_permission',
-      params: { sessionId: prompt().params.sessionId, options, toolCall: { toolCallId: `tool-${name}`, title, kind, status: 'pending' } } });
+    await agent.do('request', { key: name, method: 'session/request_permission',
+      params: { options, toolCall: { toolCallId: `tool-${name}`, title, kind, status: 'pending' } } });
   }
-  /** A request of Cursor's own. The daemon does not know it and says so. @param {string} id @param {string} method @param {object} params */
-  async function refused(id, method, params) {
-    await send({ id, method, params: { toolCallId: `tool-${id}`, ...params } });
-    const { error } = await waitUntil(`the answer to ${method}`, () => answerTo(id), (m) => m !== undefined);
+  /** A request of Cursor's own. The daemon does not know it and says so. @param {string} key @param {string} method @param {object} params */
+  async function refused(key, method, params) {
+    await agent.do('request', { key, method, params: { toolCallId: `tool-${key}`, ...params } });
+    const { error } = await waitUntil(`the answer to ${method}`, () => answerTo(key), (a) => a !== undefined);
     if (!error) throw new Error(`${method} was answered: Cursor now goes on by that answer, and this scenario has to as well`);
   }
   /** The user presses a button of the card, which has to be the one the model names. @param {Asked} name @param {string} button */
@@ -70,7 +68,7 @@ export async function start({ chat, agents }) {
     actions: {
       send: async () => {
         await chat.say(PROMPT);
-        await waitUntil('Cursor to hear the prompt', prompt, (p) => p !== undefined);
+        await agent.hears('prompt', 1);
       },
       ends: async () => { await say(DONE); await end('end_turn'); },
       meetsLimit: async () => { await say(LIMIT); await end('end_turn'); },
@@ -101,7 +99,7 @@ export async function start({ chat, agents }) {
     async observe(instance) {
       const shown = await chat.shows();
       if (!shown) return { state: 'Gone' };
-      const cancelled = heard().some((m) => m.method === 'session/cancel');
+      const cancelled = heard('cancel');
       if (instance === 'turn') {
         const says = (/** @type {string} */ by, /** @type {string} */ text) => shown.entries.some((e) => e.by === by && e.text === text);
         if (!says('user', PROMPT)) return { state: 'Unsent' };

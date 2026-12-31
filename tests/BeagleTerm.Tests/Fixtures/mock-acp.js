@@ -325,14 +325,10 @@ const lead = process.argv.some((a) => a.startsWith('--lead=')) ? require('../../
   holdCancel: () => { ledHoldsCancel = true; },
   exit: () => setTimeout(() => process.exit(0), 20),
   fail: ({ text }) => { send({ jsonrpc: '2.0', id: ledTurn.id, error: { code: -32603, message: text } }); ledTurn = null; },
-  /** For a tool that says more than ACP does: any message, as the test wrote it. */
-  wire: ({ message }) => send(message),
 }) : null;
 
 function handle(msg) {
   const { id, method, params } = msg;
-  // What a led turn may need to hear as it came. Never a session's set-up, which carries a token.
-  if (lead && (method === undefined || method === 'session/prompt' || method === 'session/cancel')) lead('wire', { message: msg });
 
   // A reply to one of OUR requests (has id, no method). Resolve the waiter either way: an error
   // reply is a legitimate answer and must unblock the turn, not strand it.
