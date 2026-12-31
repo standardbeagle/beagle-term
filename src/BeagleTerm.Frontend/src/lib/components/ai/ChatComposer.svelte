@@ -6,6 +6,7 @@
   import { flushSync, tick, untrack } from 'svelte';
   import { getChatPaneControls } from '../chat-pane-context';
   import { expandOneShot, oneShotCommands } from '$lib/utils/chat-one-shots';
+  import { isComposing } from '$lib/utils/approval-keyboard';
   import { resolveChatEscapeAction, resolveChatCtrlC, SECOND_PRESS_MS } from '$lib/utils/chat-escape';
   import { messageBoxKeyboard } from '$lib/utils/message-box-keyboard';
   import { composerSendAction } from '$lib/stores/chat-queue';
@@ -135,6 +136,10 @@
     return () => { reading.abort(); history = null; };
   });
 
+  /** The earlier prompt in the box, as it was: nobody is typing a command or a file name in it, so no list takes the arrows. */
+  let recalled = $state<string | null>(null);
+  const untouched = $derived(recalled !== null && session.inputValue === recalled);
+
   /** The prompts searched while the search is open: the box's text is what they are searched for. */
   let searched = $state.raw<readonly string[] | null>(null);
 
@@ -161,6 +166,7 @@
     const shown = older ? walk.older(session.inputValue) : walk.newer(session.inputValue);
     if (shown === null) return false;
     e.preventDefault();
+    recalled = shown;
     void put(shown);
     return true;
   }
@@ -386,7 +392,7 @@
   // argument the command is chosen, and a popover that keeps interrupting is worse than none.
   const slashQuery = $derived.by(() => {
     const v = session.inputValue ?? '';
-    const m = /^\/([\w:-]*)$/.exec(v);
+    const m = untouched ? null : /^\/([\w:-]*)$/.exec(v);
     return m ? m[1].toLowerCase() : null;
   });
 
@@ -419,7 +425,7 @@
   /** Where the user said Escape to the files: that `@` stays a plain one. */
   let plainAt = $state<number | null>(null);
   const mention = $derived.by(() => {
-    const found = folder ? fileMention(session.inputValue, caret) : null;
+    const found = folder && !untouched ? fileMention(session.inputValue, caret) : null;
     return found && found.at !== plainAt ? found : null;
   });
   const query = $derived(mention?.query ?? null);
@@ -442,8 +448,11 @@
   const files = $derived.by((): Suggestion[] => {
     if (!mention || !found) return [];
     const typed = mention.query.toLowerCase();
-    return found.files.filter((f) => found!.query === mention!.query || f.toLowerCase().includes(typed))
-      .map((file) => ({ label: file, text: nameFile(session.inputValue, caret, mention!, file).text }));
+    // Named in full: nothing is left to offer.
+    if (found.files.includes(mention.query)) return [];
+    return found.files.map((file) => ({ file, guess: !file.toLowerCase().includes(typed.replace(/^\.\//, '')) }))
+      .filter(({ guess }) => !guess || found!.query === mention!.query)
+      .map(({ file, guess }) => ({ label: file, guess, text: nameFile(session.inputValue, caret, mention!, file).text }));
   });
 
   async function takeFile(item: Suggestion) {
@@ -461,10 +470,10 @@
 
 <svelte:window onpagehide={() => draft?.flush()} />
 {#if searched}
-  <ComposerSuggestions bind:this={suggestions} name="Earlier prompts" typed={session.inputValue}
+  <ComposerSuggestions bind:this={suggestions} name="Earlier prompts" search typed={session.inputValue}
     items={earlier.map((prompt) => ({ label: prompt.replace(/\s+/g, ' ').slice(0, 200), text: prompt }))}
     note={earlier.length ? 'Earlier prompts in this folder · type to search · Escape closes' : 'No earlier prompt in this folder has these words'}
-    onTake={(item) => { searched = null; void put(item.text); }} onDismiss={() => { searched = null; }} />
+    onTake={(item) => { searched = null; recalled = item.text; void put(item.text); }} onDismiss={() => { searched = null; }} />
 {:else if mention}
   <ComposerSuggestions bind:this={suggestions} name="Files" items={files} note={found?.note} typed={session.inputValue}
     onTake={takeFile} onDismiss={() => { plainAt = mention.at; }} />
@@ -510,7 +519,7 @@
     onclick={noteCaret}
     onfocus={() => { keyboard?.focused(); onUserHere(); }}
     onblur={(e) => { draft?.flush(); keyboard?.blurred(e.relatedTarget); }}
-    onkeydown={(e) => { if (!suggestions?.handleKey(e) && !historyKey(e)) handleKeyDownInner(e); }}
+    onkeydown={(e) => { if (!isComposing(e) && !suggestions?.handleKey(e) && !historyKey(e)) handleKeyDownInner(e); }}
     placeholder={placeholder}
     aria-label="Message {title}"
     disabled={inputDisabled}

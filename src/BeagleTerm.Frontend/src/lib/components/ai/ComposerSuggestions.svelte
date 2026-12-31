@@ -10,6 +10,8 @@
     description?: string;
     /** What the typed text becomes when it is taken. */
     text: string;
+    /** It has not the typed word in it: Enter takes it only once the user has moved to it. */
+    guess?: boolean;
   }
 </script>
 
@@ -22,18 +24,23 @@
     note?: string | null;
     /** The text the items complete. */
     typed: string;
+    /** The box is the list's search field: Enter never sends what is in it. */
+    search?: boolean;
     onTake: (item: Suggestion) => void;
     onDismiss: () => void;
   }
 
-  let { name, items, note = null, typed, onTake, onDismiss }: Props = $props();
+  let { name, items, note = null, typed, search = false, onTake, onDismiss }: Props = $props();
 
+  /** -1: none is chosen yet. */
   let index = $state(0);
-  $effect(() => { void typed; index = 0; });
+  const first = $derived(items[0]?.guess ? -1 : 0);
+  $effect(() => { void typed; index = first; });
 
   /** Returns true when the list consumed the key. */
   export function handleKey(e: KeyboardEvent): boolean {
     if (items.length === 0) {
+      if (search && e.key === 'Enter') { e.preventDefault(); return true; }
       if (!note || e.key !== 'Escape') return false;
       e.preventDefault(); e.stopPropagation(); onDismiss(); return true;
     }
@@ -41,12 +48,14 @@
       case 'ArrowDown':
         e.preventDefault(); index = (index + 1) % items.length; return true;
       case 'ArrowUp':
-        e.preventDefault(); index = (index - 1 + items.length) % items.length; return true;
+        e.preventDefault(); index = (Math.max(index, 0) - 1 + items.length) % items.length; return true;
       case 'Tab':
       case 'Enter':
-        // Typed in full, with nothing left to add: Enter sends it, as it sends any message.
-        if (e.key === 'Enter' && items[index].text === typed) return false;
-        e.preventDefault(); onTake(items[index]); return true;
+        // Typed in full, with nothing left to add: Enter sends it, as it sends any message. With Shift, Ctrl or Alt it is
+        // the message's own: a new line, an interrupt, a thread.
+        if (e.key === 'Enter' && !search
+          && (index < 0 || items[index].text === typed || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey)) return false;
+        e.preventDefault(); onTake(items[Math.max(index, 0)]); return true;
       case 'Escape':
         e.preventDefault(); e.stopPropagation(); onDismiss(); return true;
       default:

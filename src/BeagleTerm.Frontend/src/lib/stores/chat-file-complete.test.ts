@@ -17,7 +17,10 @@ describe('a file named with @', () => {
     ['me@example.com|', null],
     ['@ap |', null],
     ['no mention|', null],
-    ['@"my file.txt" |', null]
+    ['@"my file.txt" |', null],
+    ['@src/a|.ts', null],
+    ['@"my f|ile.txt"', null],
+    ['(@ap|)', { at: 1, query: 'ap' }]
   ])('%s', (marked, want) => {
     expect(fileMention(...at(marked))).toEqual(want);
   });
@@ -26,7 +29,8 @@ describe('a file named with @', () => {
     ['look at @ap|', 'src/app.ts', 'look at @src/app.ts |'],
     ['look at @ap| now', 'src/app.ts', 'look at @src/app.ts | now'.replace('| ', '|')],
     ['@"my fi|', 'docs/my file.txt', '@"docs/my file.txt" |'],
-    ['@my|', 'docs/my file.txt', '@"docs/my file.txt" |']
+    ['@my|', 'docs/my file.txt', '@"docs/my file.txt" |'],
+    ['(see @ap|)', 'src/app.ts', '(see @src/app.ts|)']
   ])('%s takes %s', (marked, file, want) => {
     const [text, caret] = at(marked);
     const named = nameFile(text, caret, fileMention(text, caret)!, file);

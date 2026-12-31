@@ -50,6 +50,7 @@ async function open(session: AiChatSession = createAiChatSession(), id: string |
     props: {
       session, folder, sessionManagerId: 'sm',
       provider: { title: 'Test', agent: 'acp', assistantLabel: 'Agent', emptyStateText: '' },
+      slashCommands: [{ name: 'compact' }, { name: 'compare' }],
       onSetup: () => () => {},
       onSendMessage: (s: AiChatSession, text: string) => { sent.push(text); s.isProcessing = false; }
     }
@@ -113,6 +114,15 @@ describe('a half-written message', () => {
     expect(box().value).toBe('half');
   });
 
+  it('is not sent by the Enter that ends a character of an input method', async () => {
+    await open();
+    await type('nihon');
+    await press('Enter', { isComposing: true });
+    expect(sent).toEqual([]);
+    await press('Enter');
+    expect(sent).toEqual(['nihon']);
+  });
+
   it('is of its chat: another one does not show it', async () => {
     await open();
     await type('for the first chat');
@@ -162,6 +172,17 @@ describe('earlier prompts of the folder', () => {
     expect(box().value).toBe('');
   });
 
+  it('are walked past a command and a file name: no list takes the arrows until something is typed', async () => {
+    const session = createAiChatSession();
+    await open(session);
+    for (const text of ['fix the test', '/compact', 'look at @src/app']) await say(text);
+    for (const want of ['look at @src/app', '/compact', 'fix the test']) {
+      await press('ArrowUp');
+      expect(box().value).toBe(want);
+      expect(options()).toEqual([]);
+    }
+  });
+
   it('never take the place of what the user wrote', async () => {
     await twoPrompts();
     await type('my own words');
@@ -177,6 +198,10 @@ describe('earlier prompts of the folder', () => {
     expect(options()).toEqual(['fix the cart test']);
     await type('nowhere');
     expect(root!.textContent).toContain('No earlier prompt in this folder has these words');
+    await press('Enter');
+    await press('Enter', { ctrlKey: true });
+    expect(sent, 'the search words are no message').toHaveLength(2);
+    expect(box().value).toBe('nowhere');
     await type('cart');
     await press('Enter');
     expect(box().value).toBe('fix the cart test');

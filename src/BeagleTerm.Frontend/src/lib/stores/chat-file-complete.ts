@@ -7,8 +7,9 @@ import { tryRequest, type RpcOutcome } from './rpc';
 /** A name being typed after `@`: where the `@` stands, and what is behind it up to the caret. */
 export interface FileMention { at: number; query: string }
 
-/** The half-typed name the caret is in, or null. An `@` inside a word (an address) is none, and one in quotes may have spaces. */
+/** The half-typed name the caret is behind, or null: inside a name, the rest of it would stay. An `@` inside a word (an address) is none, and one in quotes may have spaces. */
 export function fileMention(text: string, caret: number): FileMention | null {
+  if (!/^(?:[\s)]|$)/.test(text.slice(caret))) return null;
   const typed = /(?:^|[\s(])@(?:"([^"\n]*)|([^\s"]*))$/.exec(text.slice(0, caret));
   if (!typed) return null;
   const query = typed[1] ?? typed[2];
@@ -19,7 +20,7 @@ export function fileMention(text: string, caret: number): FileMention | null {
 export function nameFile(text: string, caret: number, mention: FileMention, file: string): { text: string; caret: number } {
   const named = `@${/\s/.test(file) ? `"${file}"` : file}`;
   const rest = text.slice(caret);
-  const before = text.slice(0, mention.at) + named + (/^\s/.test(rest) ? '' : ' ');
+  const before = text.slice(0, mention.at) + named + (/^[\s)]/.test(rest) ? '' : ' ');
   return { text: before + rest, caret: before.length + (/^\s/.test(rest) ? 1 : 0) };
 }
 

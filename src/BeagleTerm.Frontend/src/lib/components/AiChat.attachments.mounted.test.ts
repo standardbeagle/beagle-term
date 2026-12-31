@@ -217,6 +217,34 @@ describe('files named with @', () => {
     expect(options()).toEqual([]);
   });
 
+  it('leave Enter to a word that is no file, and to a name typed in full', async () => {
+    const session = await open();
+    await type('why @smts');
+    expect(options()).toEqual(files.value);
+    expect(root!.querySelector('[aria-selected="true"]'), 'a guess is not chosen for the user').toBeNull();
+    fire(box(), 'keydown', { key: 'Tab' });
+    await tick();
+    expect(session.inputValue).toBe('why @src/app.ts ');
+    await type('why @smts');
+    enter(box());
+    await tick();
+    expect(session.messages.map((m) => m.content)).toEqual(['why @smts']);
+    session.isProcessing = false;
+    await tick();
+    await type('see @src/app.ts');
+    expect(options()).toEqual([]);
+  });
+
+  it('leave Shift+Enter to the message', async () => {
+    const session = await open();
+    await type('fix @ap');
+    expect(options()).toEqual(files.value);
+    fire(box(), 'keydown', { key: 'Enter', shiftKey: true });
+    await tick();
+    expect(session.inputValue).toBe('fix @ap');
+    expect(session.messages).toEqual([]);
+  });
+
   it('are gone after Escape, which leaves the text and the chat alone', async () => {
     const session = await open();
     await type('ask @ap');
