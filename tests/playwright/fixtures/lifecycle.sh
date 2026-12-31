@@ -54,11 +54,13 @@ warn_if_unowned() {
 
 # Ids of every live tman run this host can see. Under WSL that is both tman instances: the
 # Linux one, and the Windows one through interop, which is the one that launches the suites.
+# WSL is known by the Windows program itself, never by WSL_DISTRO_NAME: a job over ssh or from a runner has no such
+# variable, and one that did not look took a live Windows run's containers for a dead run's (31 December 2026).
 tman_live_run_ids() {
     {
         command -v tman >/dev/null 2>&1 && tman list --json 2>/dev/null
-        if [ -n "${WSL_DISTRO_NAME:-}" ] && [ -x /mnt/c/Windows/System32/cmd.exe ]; then
-            (cd /mnt/c && /mnt/c/Windows/System32/cmd.exe /d /c "tman list --json" 2>/dev/null)
+        if [ -x /mnt/c/Windows/System32/cmd.exe ]; then
+            (cd /mnt/c && /mnt/c/Windows/System32/cmd.exe /d /c "tman list --json" 2>/dev/null </dev/null)
         fi
     } | grep -o '"id": *"[0-9a-f]*"' | grep -o '[0-9a-f]\{6,\}' || true
 }
