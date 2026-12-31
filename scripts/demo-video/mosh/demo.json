@@ -26,7 +26,8 @@
       "args": {
         "labels": {
           "old_address": "Old address",
-          "new_address": "New address"
+          "new_address": "New address",
+          "network_cut": "The network is gone"
         }
       }
     },
@@ -39,7 +40,7 @@
     "segments": [
       {
         "id": "n1",
-        "text": "I just started npm run build on build-server, counting through 225 steps. If I'm on a train that hits a tunnel, <#0.2#> a normal SSH session freezes and usually dies."
+        "text": "I just started npm run build on build-server, counting through 225 steps. If I'm on a train that hits a tunnel, <#0.2#> a normal SSH session can freeze or drop."
       },
       {
         "id": "n2",
@@ -55,7 +56,7 @@
       },
       {
         "id": "n5",
-        "text": "While the network's out, I still type ls dist piped into wc -l to count the output files, and BeagleTerm keeps it until build-server answers."
+        "text": "While the network's out, I still type du, on the dist folder, to check its size. The build runs on; only this command waits, and BeagleTerm keeps it until build-server answers."
       },
       {
         "id": "n6",
@@ -63,11 +64,11 @@
       },
       {
         "id": "n7",
-        "text": "The notice clears on its own. The build finished over there during the tunnel, and my command's answer, <#0.2#> 225, stands below it. I didn't sign in again."
+        "text": "The notice clears on its own. The build finished during the tunnel, and <#0.2#> right below \"build done\" is my command's answer: the size of dist. I didn't sign in again."
       },
       {
         "id": "n8",
-        "text": "Long output can leave gaps in your scrollback, and for file tables or panels on the server, use the normal SSH connection."
+        "text": "Mosh sends the screen as it is now, so long output can have gaps. There's no file tree or git panel here; for those I use the normal SSH connection."
       },
       {
         "id": "n9",

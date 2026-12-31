@@ -33,7 +33,7 @@
       },
       {
         "id": "n2",
-        "text": "Here in BeagleTerm, a desktop terminal, curl http://localhost:5173 on my own computer finds nothing. Normally I'd open another terminal and write an ssh -L line from memory."
+        "text": "Here in BeagleTerm, a desktop terminal, I try the same address on my computer and curl finds nothing. Normally I'd open another terminal and write an ssh -L line from memory."
       },
       {
         "id": "n3",
@@ -45,7 +45,7 @@
       },
       {
         "id": "n5",
-        "text": "The row says localhost:5173. I press Open, and <#0.2#> there's the shop. By default it opens the system browser; I set BeagleTerm to open pages in a panel beside the terminal."
+        "text": "The row says localhost:5173. I press Open, and <#0.2#> there's the shop, in a panel beside the terminal because I set it that way. Now localhost:5173 works on my own computer."
       },
       {
         "id": "n6",
@@ -53,7 +53,7 @@
       },
       {
         "id": "n7",
-        "text": "The window itself carries the tunnel, so closing it ends the forward, though it comes right back when the window reopens."
+        "text": "The window carries the tunnel: closing it ends the forward, though reopening brings it back."
       },
       {
         "id": "n8",

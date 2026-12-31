@@ -10,8 +10,8 @@ const docker = (...args) => new Promise((resolve, reject) => {
   execFile('docker', args, {timeout: 60_000}, (err, stdout, stderr) => (err ? reject(new Error(`docker ${args[0]}: ${stderr || err.message}`)) : resolve(stdout.trim())));
 });
 
-/** The films' key as the account's own (lib/ssh-host.mjs says why it is not named in the config). */
-export const useDemoKey = () => stackSh('mkdir -p ~/.ssh && chmod 700 ~/.ssh && cp "$(dirname "$BEAGLETERM_SSH_CONFIG")/ssh/id_demo" ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519');
+/** The films' key as the account's own (lib/ssh-host.mjs says why it is not named in the config), and the hosts' keys for a plain `ssh`. */
+export const useDemoKey = () => stackSh('mkdir -p ~/.ssh && chmod 700 ~/.ssh && cp "$(dirname "$BEAGLETERM_SSH_CONFIG")/ssh/id_demo" ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519 && cp "$(dirname "$BEAGLETERM_SSH_CONFIG")/ssh/known_hosts" ~/.ssh/known_hosts');
 
 /** The films' project on this computer too, with the same history. */
 export const seedShop = () => stackSh('cp -r /opt/beagleterm/scripts/demo-video/stack/ssh-host/shop ~/shop && cd ~/shop && sh scripts/history.sh');

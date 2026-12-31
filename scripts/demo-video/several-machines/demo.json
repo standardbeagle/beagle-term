@@ -45,7 +45,7 @@
       },
       {
         "id": "n5",
-        "text": "Without even switching back, I type @devbox node --version, and my computer has a much newer one. Both answers sit one under the other, each with its machine's name."
+        "text": "My computer is devbox, so without switching I type @devbox node --version. That's a much newer one, and both answers sit one under the other, each with its machine's name."
       },
       {
         "id": "n6",
@@ -53,7 +53,7 @@
       },
       {
         "id": "n7",
-        "text": "While I'm at it, I'll check a second server with @staging node --version. Sure enough, staging is running the old one too."
+        "text": "Before I blame just this one server, I ask the other one with @staging node --version. Sure enough, staging is running the old one too."
       },
       {
         "id": "n8",
@@ -61,7 +61,7 @@
       },
       {
         "id": "n9",
-        "text": "I didn't have to guess why \"works on my machine\" happened, <#0.2#> because both answers stood right together in one command bar.",
+        "text": "Those tests passed on my computer and failed over there for a reason: <#0.2#> build-server and staging were both on Node 12, and I found it from one command bar.",
         "emotion": "happy"
       }
     ]

@@ -38,7 +38,9 @@ for (const seg of segs) {
   if (!groups.has(dir)) groups.set(dir, []);
   groups.get(dir).push(seg);
 }
-for (const group of groups.values()) await rehearseGroup(group);
+for (const group of groups.values()) {
+  await rehearseGroup(group).catch((e) => { console.log(`  ${path.basename(path.dirname(path.dirname(group[0])))} FAILED: ${e.stack || e}`); process.exitCode = 1; });
+}
 
 async function rehearseGroup(group) {
 // A demo may bring its own upstream (setup.upstream, e.g. one that adds an SSH host around

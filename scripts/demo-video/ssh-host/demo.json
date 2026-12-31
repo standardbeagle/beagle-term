@@ -43,15 +43,15 @@
     "segments": [
       {
         "id": "n1",
-        "text": "Here's a plain SSH session on build-server: a bare prompt where ls prints names. Most people know a server like this, <#0.2#> not with a build that outlives the window."
+        "text": "Here's a plain SSH session on build-server: a bare prompt where ls prints names. <#0.2#> In a minute I'll close BeagleTerm in the middle of a build, and the build keeps going."
       },
       {
         "id": "n2",
-        "text": "This same window is BeagleTerm, a desktop terminal. To bring that server into my command bar, I type /workspace demo@build-server."
+        "text": "BeagleTerm is a desktop terminal. To bring that server into my command bar in this same window, I type /workspace demo@build-server."
       },
       {
         "id": "n3",
-        "text": "BeagleTerm asks first: Install helper and connect, or Use plain SSH. The helper's a session server that keeps work running, installed in ~/.beagle-term without root, so I choose it."
+        "text": "BeagleTerm asks: Install helper and connect, or Use plain SSH. The helper, a session server in ~/.beagle-term without root, keeps my work running there when my window's gone. I install it."
       },
       {
         "id": "n4",
@@ -63,7 +63,7 @@
       },
       {
         "id": "n6",
-        "text": "My own dotfiles and SSH keys stay at home, though. I type alias logs, and it answers with the one from build-server's own .bashrc."
+        "text": "What I set up on build-server is still here: I type alias logs, and its own .bashrc answers. My own dotfiles and SSH keys stay at home, though."
       },
       {
         "id": "n7",
@@ -71,11 +71,11 @@
       },
       {
         "id": "n8",
-        "text": "I end the app's process, so the window is gone. The build's running on build-server, so my window doesn't matter to it: <#0.2#> that live step count is still climbing."
+        "text": "I end BeagleTerm's process; the window's gone. That build's fine: it belongs to the helper on build-server, not my window. <#0.2#> The number on screen is read from the server itself."
       },
       {
         "id": "n9",
-        "text": "I reopen BeagleTerm, and <#0.2#> it's the same build process on build-server, further along. A server doesn't have to mean a bare prompt that ends with the window.",
+        "text": "I reopen BeagleTerm, and <#0.2#> there's the same build on build-server, at a higher number than when the window went away.",
         "emotion": "happy"
       }
     ]

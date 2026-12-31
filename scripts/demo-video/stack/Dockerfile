@@ -15,7 +15,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      git htop vim less man-db python3 python3-pil tmux procps psmisc ca-certificates bash-completion \
+      git openssh-client htop vim less man-db python3 python3-pil tmux procps psmisc ca-certificates bash-completion \
  && rm -rf /var/lib/apt/lists/*
 
 # The demo user owns what it writes to the mounted checkout under the host's own uid.

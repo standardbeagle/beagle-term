@@ -17,7 +17,9 @@
         ]
       ],
       "args": {
-        "labels": {}
+        "labels": {
+          "phone_note": "Real phone page in a drawn phone"
+        }
       }
     },
     {
@@ -33,7 +35,7 @@
       },
       {
         "id": "n2",
-        "text": "BeagleTerm is a desktop terminal whose sessions stay reachable on my phone. When I open the Terminals list, both the build and my coding assistant are right there."
+        "text": "BeagleTerm is a desktop terminal. With phone access turned on, I open the Terminals list on my phone, and both the build and my coding assistant are right there."
       },
       {
         "id": "n3",
@@ -41,7 +43,7 @@
       },
       {
         "id": "n4",
-        "text": "The assistant, scripted for this video, asks a question, so I tap Yes. Because my desk has it open, the phone asks once whether to type here anyway; I confirm."
+        "text": "The assistant, scripted for this video, asks its question, and I tap Yes. Because my desk has that terminal open, the phone checks once before typing, and I tap Type anyway."
       },
       {
         "id": "n5",
@@ -53,11 +55,11 @@
       },
       {
         "id": "n7",
-        "text": "A small web host comes with BeagleTerm, reachable only over my own Tailscale network. I scan a pairing code once and allow the phone on my computer."
+        "text": "A small web host comes with BeagleTerm, reachable only over my Tailscale network, though my computer must be awake. I scan a pairing code and allow the phone on my computer, once."
       },
       {
         "id": "n8",
-        "text": "I still get my lunch break, <#0.2#> and both the build and my coding assistant keep moving while I'm away from my desk.",
+        "text": "I get to take my lunch break while the build keeps counting, and <#0.2#> the answer I tapped on my phone is already there at my desk.",
         "emotion": "happy"
       }
     ]
