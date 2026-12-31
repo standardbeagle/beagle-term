@@ -441,6 +441,63 @@ public sealed class SecretStoreRelayTests
         Assert.Equal("failed", Assert.Single(vault.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
     }
 
+    /// <summary>What the dialog showed is stored only on the secret it was shown for: a change made in Settings meanwhile stays.</summary>
+    [Theory]
+    [InlineData("auto", "local", "H", "d", true)]
+    [InlineData("on-request", "local", "H", "d", false)]
+    [InlineData("auto", "hosts:*", "H", "d", false)]
+    [InlineData("auto", "local", "OTHER", "d", false)]
+    [InlineData("auto", "local", "H", "other", false)]
+    public async Task ATerminalsStore_OverASecretChangedMeanwhile_StoresNothing(string delivery, string scope, string alias, string description, bool stores)
+    {
+        var asked = 0;
+        var vault = new Recorder
+        {
+            Lists = _ => ++asked == 1
+                ? new { secrets = new[] { new { name = "HELD", delivery = "auto", scopes = new[] { "local" }, aliases = new[] { "H" }, description = "d" } } }
+                : new { secrets = new[] { new { name = "HELD", delivery, scopes = new[] { scope }, aliases = new[] { alias }, description } } },
+        };
+        vault.Replies["secret.takeStore"] = new { replace = true, secrets = new[] { new { name = "HELD", value = "v" } } };
+        var asker = new Asker(SecretConsentAnswer.Store);
+        var relay = Relay(vault, asker);
+
+        relay.OnNotification(vault, "local", "secret.storeRequested",
+            Terminals(new { storeId = "s1", replace = true, secrets = new[] { new { name = "HELD" } } }), ownVault: true);
+        await relay.Last.WaitAsync(Bound);
+
+        Assert.NotNull(asker.Terminal);
+        Assert.Equal(stores, vault.Sent.Any(s => s.Method == "secret.store"));
+        var answer = Assert.Single(vault.Sent, s => s.Method == "secret.answerStore").Params;
+        if (!stores) Assert.Equal("failed", answer.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task ATerminalsStore_WithADeliveryTheDialogHasNoWordsFor_IsNoQuestion()
+    {
+        var vault = new Recorder { Lists = _ => new { secrets = Array.Empty<object>() } };
+        var asker = new Asker(SecretConsentAnswer.Store);
+        var relay = Relay(vault, asker);
+        relay.OnNotification(vault, "local", "secret.storeRequested",
+            Terminals(new { storeId = "s1", secrets = new[] { new { name = "A_KEY", delivery = "some-new-way" } } }), ownVault: true);
+        await relay.Last.WaitAsync(Bound);
+        Assert.Null(asker.Terminal);
+        Assert.Equal("failed", Assert.Single(vault.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
+    }
+
+    /// <summary>An older host sends an empty list for a request that names no alias: the vault is not told to take them away.</summary>
+    [Fact]
+    public async Task AHostsEmptyAliasList_IsNotPassedOn()
+    {
+        var vault = new Recorder();
+        var host = new Recorder();
+        host.Replies["secret.takeStore"] = new { replace = false, secrets = new[] { new { name = "B2_KEY", value = "v", aliases = Array.Empty<string>() } } };
+        var relay = Relay(vault, new Asker(SecretConsentAnswer.Store));
+        relay.OnNotification(host, Key, "secret.storeRequested", Request("s1", false, "B2_KEY"));
+        await relay.Last.WaitAsync(Bound);
+        var item = Assert.Single(vault.Sent, s => s.Method == "secret.store").Params.GetProperty("secrets")[0];
+        Assert.False(item.TryGetProperty("aliases", out var aliases) && aliases.ValueKind != JsonValueKind.Null);
+    }
+
     [Fact]
     public async Task ATerminalsDeliveryChange_IsMadeForTheWholeVault()
     {

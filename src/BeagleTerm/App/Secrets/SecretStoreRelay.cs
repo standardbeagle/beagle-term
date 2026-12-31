@@ -173,7 +173,7 @@ internal sealed class SecretStoreRelay
         var vault = await _vault(cts.Token);
         // Only what the dialog has words for is asked, and only of a vault that could be read: for the
         // secrets this host may use.
-        if (names.Count == 0 || delivery is not ("auto" or "auto-agents" or "on-request") || await HeldAsync(vault, forHost, cts.Token) is not { } held)
+        if (names.Count == 0 || !HasWordsFor(delivery) || await HeldAsync(vault, forHost, cts.Token) is not { } held)
         {
             await AnswerAsync(bridge, new { storeId, reason = "failed" });
             return;
@@ -240,6 +240,11 @@ internal sealed class SecretStoreRelay
 
         // For a terminal on this computer: each secret as it would be, which is what the dialog shows and what is stored.
         var shown = forHost is null ? ToStore(secrets, inVault) : null;
+        if (shown is not null && !shown.All(s => HasWordsFor(s.Delivery)))
+        {
+            await AnswerAsync(bridge, new { storeId, reason = "failed" });
+            return;
+        }
         var answer = shown is not null
             ? await _asker.AskTerminalAsync(new SecretTerminalQuestion("store", asked.ProcessId, names, existing, shown), cts.Token)
             : await _asker.AskStoreAsync(connectionKey, names, existing, cts.Token);
@@ -270,8 +275,9 @@ internal sealed class SecretStoreRelay
         {
             name = Str(v, "name"),
             value = Str(v, "value"),
-            // A host from before aliases sends only envName; the vault folds it in as one alias.
-            aliases = v.TryGetProperty("aliases", out var al) && al.ValueKind == JsonValueKind.Array
+            // A host from before aliases sends only envName; the vault folds it in as one alias. An older host sends an empty
+            // list when the request named none, so an empty one is no request to take the aliases away.
+            aliases = v.TryGetProperty("aliases", out var al) && al.ValueKind == JsonValueKind.Array && al.GetArrayLength() > 0
                 ? al.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToArray()
                 : null,
             envName = Str(v, "envName"),
@@ -299,7 +305,9 @@ internal sealed class SecretStoreRelay
 
         // The user agreed to replace exactly the ones the dialog named, and no other: the vault refuses the store otherwise.
         // An older one doesn't know mayReplace, so the list is read once more here; without a list nothing is stored.
-        if (await HeldAsync(vault, null, CancellationToken.None) is not { } now || names.Any(n => now.ContainsKey(n) && !existing.Contains(n)))
+        if (await HeldAsync(vault, null, CancellationToken.None) is not { } now || names.Any(n => now.ContainsKey(n) && !existing.Contains(n))
+            // A secret changed in Settings meanwhile is no longer what the dialog showed: the newer choice stays.
+            || shown is not null && existing.Any(n => !now.TryGetValue(n, out var held) || !held.SameAs(inVault![n])))
         {
             DiagnosticLog.Log($"[SecretStoreRelay] the vault changed, or didn't answer, while {connectionKey}'s question was open; nothing stored");
             await AnswerAsync(bridge, new { storeId, reason = "failed" });
@@ -337,7 +345,14 @@ internal sealed class SecretStoreRelay
         }).ToList();
 
     /// <summary>What the vault says of a secret it has.</summary>
-    private sealed record Held(string? Delivery, IReadOnlyList<string> Scopes, IReadOnlyList<string> Aliases, string? Description);
+    private sealed record Held(string? Delivery, IReadOnlyList<string> Scopes, IReadOnlyList<string> Aliases, string? Description)
+    {
+        public bool SameAs(Held other) => Delivery == other.Delivery && Description == other.Description
+            && Scopes.SequenceEqual(other.Scopes) && Aliases.SequenceEqual(other.Aliases);
+    }
+
+    /// <summary>Whether the dialog can say what this delivery does.</summary>
+    private static bool HasWordsFor(string? delivery) => delivery is "auto" or "auto-agents" or "on-request";
 
     /// <summary>
     /// The vault's secrets, by name: all, or those <paramref name="forHost"/> may be given. Null when the vault did
