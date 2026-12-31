@@ -101,6 +101,19 @@ export async function waitReady(page, timeout = 90_000) {
 }
 
 /**
+ * Settings → Appearance → Motion → Always animate. On Auto the window stops all motion while its computer is overloaded,
+ * and a build runner often is: the camera then jumped to its target, and every indicator stood still.
+ */
+async function keepMotion(page) {
+  await page.evaluate(async () => {
+    const {settingsStore} = await import('/src/lib/stores/settings.svelte.ts');
+    while (!settingsStore.loaded) await new Promise((r) => setTimeout(r, 50));   // a change before that is refused
+    if (settingsStore.motionPreference !== 'always') settingsStore.setMotionPreference('always');
+  });
+  await page.waitForFunction(() => document.documentElement.dataset.motion === 'full', null, {timeout: 30_000});
+}
+
+/**
  * Open the app (a reload, or the first visit) and wait for a ready session. If the auto-session
  * did not fire (a connection picker instead of a command bar), navigate once more, as the E2E
  * fixture does.
@@ -111,6 +124,7 @@ export async function openApp(page, url, {timeout = 90_000, ready = true, colorS
   // A cold Vite (fresh node_modules) pre-bundles every dependency on the first load: minutes on a
   // busy runner, not the default 30 s.
   await page.goto(url, {waitUntil: 'load', timeout: 180_000});
+  await keepMotion(page);
   if (ready === 'app') {
     // The restored desktop may have a terminal in front, which hides the command bar: the app is up
     // when the desktops list is (its + New), whatever is in front.
