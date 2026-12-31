@@ -371,6 +371,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
                     attached = x.Attached,
                     exited = x.Exited,
                     recovered = x.Recovered,
+                    transcriptKept = x.TranscriptKept,
                     agentSessionId = x.AgentSessionId,
                     turnState = x.TurnState,
                 }).ToList(),

@@ -37,6 +37,14 @@ export class Chat {
     await this.composer.press(key);
   }
 
+  /** Presses Stop in the header. */
+  async stop() { await this.panel.getByTestId('chat-stop').click(); }
+
+  /** Presses a button of the request the chat shows. @param {'Approve' | 'Deny'} button */
+  async answer(button) {
+    await this.panel.locator('.permission-card').getByRole('button', { name: button, exact: true }).click();
+  }
+
   /** Ends the agent and closes the panel, as Ctrl+C twice does. */
   async end() {
     for (let press = 0; press < 6 && await this.panel.count() > 0; press++) await this.panel.press('Control+c');
@@ -45,7 +53,7 @@ export class Chat {
 
   /**
    * What a person sees of it, read in one go so that no two parts are of different moments; null when there is no panel.
-   * @returns {Promise<{ status: string, working: boolean, takesMessages: boolean, entries: { by: string, text: string }[] } | null>}
+   * @returns {Promise<{ status: string, working: boolean, takesMessages: boolean, asks: string[], entries: { by: string, text: string }[] } | null>}
    */
   shows() {
     return this.panel.evaluateAll(([root]) => {
@@ -57,6 +65,8 @@ export class Chat {
         status,
         working: root.querySelector('[data-testid="chat-stop"]') !== null,
         takesMessages: !!box && !box.disabled && !status.includes('Starting'),
+        /** The files of the permission requests on the screen. */
+        asks: [...root.querySelectorAll('.permission-card .tool-path')].map(text),
         entries: [...root.querySelectorAll('.messages .message, .messages [data-testid="chat-interrupted"]')].map((e) => ({
           by: ['user', 'assistant', 'system', 'turn-fold-slot', 'work-slot'].find((c) => e.classList.contains(c)) ?? 'interrupted',
           text: text(e.querySelector('.message-content') ?? e),

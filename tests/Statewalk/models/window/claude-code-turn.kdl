@@ -1,0 +1,244 @@
+// One turn of Claude Code, from the prompt to its result, with what streams in it: thinking, text, a tool call, a subagent or
+// a command in the background, a compaction, the user's Stop, and a failure. The spec is docs/design/claude-code-channel/spec.md;
+// the version is Claude Code 2.1.358.
+//
+// Every turn begins with `system/init`, not only the first. Text and thinking come in pieces and then whole. A prompt sent while
+// the turn runs joins it: there is one result for both. Work in the background outlives the turn, and when it is done Claude
+// begins a turn that the user did not ask for.
+//
+// Safety: a turn that failed says so, also when Claude calls it a success (`failure-is-said`): signed out, the result reads
+// `success` with `is_error`. A turn the user stopped is not reported as a failure (`stop-is-no-failure`). A turn that is over
+// leaves nothing that still seems to go on (`nothing-goes-on`). Each protection has a variant without it:
+//   variant `trusting`   a result that is called a success is taken for one
+//   variant `blaming`    the error that ends a stopped turn is shown as a failure
+//   variant `lingering`  an interruption leaves half a text as if more came
+//
+// Differs from the published types: the interrupt's answer comes before the rest of what it cuts off (the text so far with
+// `aborted`, the tool's failed result, `[Request interrupted by user]`, the result).
+//
+// Driven against the parts of the /claude chat, joined as ClaudeChat.svelte joins them, by the window driver.
+//
+// Not modelled: what Claude asks (claude-code-requests); a Stop that Claude does not answer, which the panel settles by itself;
+// a Stop during a compaction; that the chat does not show Claude's own turn as work, and that a compaction which fails keeps its
+// line (the coverage table, docs/design/claude-code-channel/coverage.md, says so).
+model "claude-code-turn"
+fixture "a-claude-chat-with-a-prompt-sent"
+
+actor "user" role="user"
+actor "claude" role="claude"
+
+machine "Turn" {
+    state "Asked" initial=#true observe="the prompt is sent, and Claude has not begun"
+    state "Running" observe="Claude works on the prompt"
+    state "Stopping" observe="the user pressed Stop"
+    state "Interrupted" observe="Claude said that it was interrupted, and has yet to end the turn"
+    state "Over" terminal=#true observe="Claude ended the turn, and the chat takes a prompt"
+    state "OnItsOwn" observe="Claude works on what came of the work in the background"
+    instance "turn"
+
+    action "begins" environment=#true description="Claude begins the turn (`system/init`)" {
+        move from="Asked" to="Running"
+        roles "claude"
+    }
+    action "addPrompt" environment=#true description="another prompt is sent while the turn runs" {
+        move from="Running" to="Running"
+        roles "user"
+    }
+    action "stop" environment=#true description="the user stops the turn (`interrupt`)" {
+        move from="Running" to="Stopping"
+        roles "user"
+        requires "not (memory is Compacting)" bound=#true
+    }
+    action "confirms" environment=#true description="Claude answers the interrupt" {
+        move from="Stopping" to="Stopping"
+        roles "claude"
+    }
+    action "interrupted" environment=#true description="Claude says that the user interrupted it" {
+        move from="Stopping" to="Interrupted"
+        roles "claude"
+        requires "not (call is Running) and not (helper is Working)" bound=#true
+        effect instance="saying" from="Thinking" to="CutOff"
+        effect instance="saying" from="Writing" to="CutOff"
+    }
+    action "ends" environment=#true description="Claude ends the turn (`result`, success)" {
+        move from="Running" to="Over"
+        roles "claude"
+        requires "not (saying in (Thinking, Writing)) and not (call is Running) and not (helper is Working) and not (memory is Compacting)" bound=#true
+        effect instance="ending" from="None" to="Good"
+    }
+    action "fails" environment=#true description="Claude ends the turn with an error: a limit of turns or money, or an error while it ran" {
+        move from="Running" to="Over"
+        roles "claude"
+        requires "not (saying in (Thinking, Writing)) and not (call is Running) and not (helper is Working) and not (memory is Compacting)" bound=#true
+        effect instance="ending" from="None" to="Failed"
+    }
+    action "failsAsSuccess" environment=#true description="Claude ends the turn as a success with `is_error`: signed out, or the API refused" {
+        move from="Running" to="Over"
+        roles "claude"
+        requires "saying is Said and not (call is Running) and not (helper is Working) and not (memory is Compacting)" bound=#true
+        effect instance="ending" from="None" to="Failed"
+    }
+    action "endsInterrupted" environment=#true description="Claude ends the interrupted turn, with an error" {
+        move from="Interrupted" to="Over"
+        roles "claude"
+        effect instance="ending" from="None" to="Stopped"
+    }
+    action "beginsItself" environment=#true description="Claude begins a turn because its work in the background is done" {
+        move from="Over" to="OnItsOwn"
+        roles "claude"
+        requires "helper is Reported" bound=#true
+        effect instance="helper" from="Reported" to="Done"
+    }
+    action "saysItself" environment=#true description="Claude says something in its own turn" {
+        move from="OnItsOwn" to="OnItsOwn"
+        roles "claude"
+    }
+    action "endsItself" environment=#true description="Claude ends its own turn" {
+        move from="OnItsOwn" to="Over"
+        roles "claude"
+    }
+}
+
+machine "Saying" {
+    state "Nothing" initial=#true terminal=#true observe="Claude has said nothing"
+    state "Thinking" observe="Claude thinks"
+    state "Writing" observe="some of the text is there, and more is coming"
+    state "Said" terminal=#true observe="the last text or thought is there, whole"
+    state "CutOff" terminal=#true observe="the last text or thought is marked as interrupted"
+    state "LooksGoing" terminal=#true observe="the turn was interrupted, and the text looks as if more is coming"
+    instance "saying"
+
+    action "thinks" environment=#true description="a piece of a thought arrives" {
+        move from="Nothing" to="Thinking"
+        move from="Said" to="Thinking"
+        move from="Thinking" to="Thinking"
+        roles "claude"
+        requires "turn in (Running, Stopping) and memory is Full" bound=#true
+    }
+    action "writes" environment=#true description="a piece of a text arrives" {
+        move from="Nothing" to="Writing"
+        move from="Said" to="Writing"
+        move from="Writing" to="Writing"
+        roles "claude"
+        requires "turn in (Running, Stopping) and memory is Full" bound=#true
+    }
+    action "says" environment=#true description="the record with the whole text or thought arrives" {
+        move from="Nothing" to="Said"
+        move from="Thinking" to="Said"
+        move from="Writing" to="Said"
+        move from="Said" to="Said"
+        roles "claude"
+        requires "turn in (Running, Stopping) and memory is Full" bound=#true
+    }
+}
+
+machine "Call" {
+    state "None" initial=#true terminal=#true observe="Claude has used no tool"
+    state "Running" observe="a tool runs"
+    state "Returned" terminal=#true observe="the tool has answered"
+    state "Failed" terminal=#true observe="the tool failed, was denied or was stopped"
+    instance "call"
+
+    action "uses" environment=#true description="Claude uses a tool" {
+        move from="None" to="Running"
+        move from="Returned" to="Running"
+        move from="Failed" to="Running"
+        roles "claude"
+        requires "turn is Running and not (saying in (Thinking, Writing)) and memory is Full" bound=#true
+    }
+    action "returns" environment=#true description="the tool answers" {
+        move from="Running" to="Returned"
+        roles "claude"
+        requires "turn is Running" bound=#true
+    }
+    action "fails" environment=#true description="the tool fails, was denied, or is stopped by the interrupt" {
+        move from="Running" to="Failed"
+        roles "claude"
+        requires "turn in (Running, Stopping)" bound=#true
+    }
+}
+
+machine "Helper" {
+    state "None" initial=#true terminal=#true observe="no subagent, and nothing in the background"
+    state "Working" observe="a subagent works, and Claude waits for it"
+    state "InBackground" terminal=#true observe="a subagent works in the background"
+    state "Reported" terminal=#true observe="the work in the background is done"
+    state "Done" terminal=#true observe="the subagent is done"
+    state "Stopped" terminal=#true observe="the subagent was stopped"
+    instance "helper"
+
+    action "starts" environment=#true description="Claude starts a subagent and waits for it" {
+        move from="None" to="Working"
+        roles "claude"
+        requires "turn is Running and not (saying in (Thinking, Writing)) and memory is Full" bound=#true
+    }
+    action "startsInBackground" environment=#true description="Claude starts a subagent or a command in the background" {
+        move from="None" to="InBackground"
+        roles "claude"
+        requires "turn is Running and not (saying in (Thinking, Writing)) and memory is Full" bound=#true
+    }
+    action "works" environment=#true description="something the subagent did arrives" {
+        move from="Working" to="Working"
+        move from="InBackground" to="InBackground"
+        roles "claude"
+    }
+    action "returns" environment=#true description="the subagent is done, and Claude goes on" {
+        move from="Working" to="Done"
+        roles "claude"
+        requires "turn is Running" bound=#true
+    }
+    action "stops" environment=#true description="the interrupt stops the subagent" {
+        move from="Working" to="Stopped"
+        roles "claude"
+        requires "turn is Stopping" bound=#true
+    }
+    action "reports" environment=#true description="the work in the background is done (`task_notification`)" {
+        move from="InBackground" to="Reported"
+        roles "claude"
+        requires "turn is Over" bound=#true
+    }
+}
+
+machine "Memory" {
+    state "Full" initial=#true terminal=#true observe="Claude has the whole conversation"
+    state "Compacting" observe="Claude summarizes the conversation, and the chat says so"
+    state "Compacted" terminal=#true observe="the chat says from where on Claude has only a summary"
+    instance "memory"
+
+    action "compacts" environment=#true description="Claude begins to compact (`status: compacting`)" {
+        move from="Full" to="Compacting"
+        roles "claude"
+        requires "turn in (Asked, Running) and saying is Nothing and call is None and helper is None" bound=#true
+    }
+    action "compacted" environment=#true description="Claude has compacted (`compact_boundary`)" {
+        move from="Compacting" to="Compacted"
+        roles "claude"
+        requires "turn is Running" bound=#true
+    }
+}
+
+machine "Ending" {
+    state "None" initial=#true terminal=#true observe="the turn has not ended"
+    state "Good" terminal=#true observe="the turn ended, and nothing says that it failed"
+    state "Failed" terminal=#true observe="the chat says that the turn failed"
+    state "Stopped" terminal=#true observe="the turn was interrupted, and nothing calls it a failure"
+    state "FailedUnsaid" terminal=#true observe="the turn failed, and the chat does not say so"
+    state "StoppedAsFailure" terminal=#true observe="the user stopped the turn, and the chat calls it a failure"
+    instance "ending"
+}
+
+invariant "failure-is-said" "count(Ending, FailedUnsaid) == 0"
+invariant "stop-is-no-failure" "count(Ending, StoppedAsFailure) == 0"
+invariant "nothing-goes-on" "turn is Over => (not (saying in (Thinking, Writing, LooksGoing)) and not (call is Running) and not (helper is Working))"
+
+variant "trusting" expect="failure-is-said" description="a result that is called a success is taken for one" {
+    change "Turn.failsAsSuccess" "effect" instance="ending" from="None" to="FailedUnsaid"
+}
+
+variant "blaming" expect="stop-is-no-failure" description="the error that ends a stopped turn is shown as a failure" {
+    change "Turn.endsInterrupted" "effect" instance="ending" from="None" to="StoppedAsFailure"
+}
+
+variant "lingering" expect="nothing-goes-on" description="an interruption leaves half a text as if more came" {
+    change "Turn.interrupted" "effect" instance="saying" from="Writing" to="LooksGoing"
+}
