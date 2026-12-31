@@ -20,6 +20,7 @@
   import { askForThread, chatQueueStateOf, runQueueOp, takeReadyThreads } from '$lib/stores/chat-queue-state.svelte';
   import { subagentOf } from '$lib/stores/chat-turns';
   import { createClaudeControls } from '$lib/stores/claude-controls.svelte';
+  import { showPhase } from '$lib/stores/claude-phase';
   import {
     createClaudeProcessLink, type ClaudeChatContext, type ClaudeChatParts, type ClaudeProcessLink
   } from '$lib/stores/claude-process-link.svelte';
@@ -267,7 +268,7 @@
     if (messageId && queueState.queue.telling && !content.startsWith('/')) {
       _sess.messages = _sess.messages.filter((m) => m.id !== messageId);
       _sess.isProcessing = false;
-      _sess.updateStatus('Ready', _sess.lastResponse);
+      showPhase(_sess, { phase: 'ready' });
       const waits = queueState.queue.items.length > 0 || queueState.queue.paused != null;
       void handleQueueMessage(_sess, content, waits);
       return;
