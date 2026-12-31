@@ -178,8 +178,8 @@ export interface DesktopOverlayState {
    * chat stays the only copy until the user closes it. A replacement that never starts (agent binary missing, bridge
    * down) therefore costs nothing; closing it is what finally discards the old conversation.
    *
-   * `quiet`: nobody pressed Restart. The same chat is only read again from its host, so what the
-   * user has typed stays and the keyboard stays where it is.
+   * What the user has typed stays. `quiet`: nobody pressed Restart. The same chat is only read again from its host, so the
+   * keyboard stays where it is.
    */
   restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit, how?: { quiet?: boolean }): Promise<void>;
   /** Close every chat of every kind (the desktop is gone). */
@@ -399,7 +399,7 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     // instead of the old chat's teardown discarding it up front — the stored transcript is the
     // only copy until the replacement is known to have started.
     const replaced = slot.session.sessionId;
-    const typed = how.quiet ? slot.session.inputValue : '';
+    const typed = slot.session.inputValue;
     const opened = how.quiet ? Object.entries(slot.session.openFolds).filter(([, open]) => open).map(([turn]) => turn) : [];
     const about = how.quiet ? withoutItsStart(slot.session.init) : {};
     const { attachments } = slot.session;

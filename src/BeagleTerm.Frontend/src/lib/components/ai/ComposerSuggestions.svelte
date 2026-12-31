@@ -4,7 +4,7 @@
 -->
 <script lang="ts" module>
   export interface Suggestion {
-    /** Shown first, and unique in the list. */
+    /** Shown first. */
     label: string;
     hint?: string;
     description?: string;
@@ -57,7 +57,7 @@
 
 {#if items.length > 0}
   <div class="slash-popover" role="listbox" aria-label={name}>
-    {#each items as item, i (item.label)}
+    {#each items as item, i (i)}
       <button
         type="button"
         class="slash-item"
@@ -104,7 +104,7 @@
     cursor: pointer;
   }
   .slash-item[data-highlighted='true'] { background: var(--surface-selected, #2a3f5f); }
-  .slash-name { font-weight: 600; }
+  .slash-name { min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
   .slash-hint { color: var(--text-muted); font-style: italic; }
   .slash-desc {
     color: var(--text-muted);

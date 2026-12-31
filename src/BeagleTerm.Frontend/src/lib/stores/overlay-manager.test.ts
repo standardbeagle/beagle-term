@@ -907,7 +907,7 @@ describe('multiple agent chats of one kind per desktop', () => {
     expect(a.session.takeFocusRequest()).toBeNull();
 
     await overlay.restartChat('claude', a.id, { attachProcessId: 'proc-1' });
-    expect(a.session.inputValue).toBe('');
+    expect(a.session.inputValue).toBe('half a question');
     expect(a.session.attachments.items, 'an agent that an upgrade cut off restarts this way too').toHaveLength(1);
     expect(a.session.takeFocusRequest()).not.toBeNull();
 

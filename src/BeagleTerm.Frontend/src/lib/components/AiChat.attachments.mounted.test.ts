@@ -118,7 +118,7 @@ describe('files attached to a chat message', () => {
     expect(onSendMessage).toHaveBeenCalledWith(session, content);
     expect(session.messages.at(-1)?.content).toBe(content);
     expect(chips()).toHaveLength(0);
-    for (const c of host.calls) expect(c.payload.sessionManagerId).toBe('sm-remote');
+    for (const c of host.calls.filter((c) => c.method.startsWith('files:'))) expect(c.payload.sessionManagerId).toBe('sm-remote');
   });
 
   it('a pasted picture is attached and can be sent alone, also into the queue', async () => {
