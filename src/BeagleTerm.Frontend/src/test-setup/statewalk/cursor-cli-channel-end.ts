@@ -47,7 +47,7 @@ export function start(host: ScenarioHost): Scenario {
     perform(action) {
       switch (action) {
         case 'send': prompted = true; chat.prompt('Sort the notes'); return true;
-        case 'ends': answeredPrompt = true; chat.deliver('acp:idle'); return true;
+        case 'ends': answeredPrompt = true; chat.idle(); return true;
         case 'asks':
           asked = true;
           chat.asksPermission(REQUEST, 'Edit notes.md', [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }]);

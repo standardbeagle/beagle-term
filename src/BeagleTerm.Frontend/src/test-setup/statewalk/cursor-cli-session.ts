@@ -81,7 +81,7 @@ export function start(host: ScenarioHost): Scenario {
           chat.deliver('acp:update', { kind: 'agent_message_chunk', update: { content: { type: 'text', text: 'an old answer' } } });
           chat.deliver('acp:delta', { content: 'an old answer' });
           settings();
-          chat.deliver('acp:idle');
+          chat.idle();
           return true;
         case 'created':
           daemon = 'Idle';

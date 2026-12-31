@@ -1106,6 +1106,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
         queueAgentRestores(desktopId, p.id,
           agentsForProcess(desktopId, p.id, ownsUnattributed, recorded?.agents),
           result.sessionManagerId);
+      } else {
+        ctx.noteOwnerBack(p.id, result.sessionManagerId);
       }
       if (!transcriptClaimed.has(result.sessionManagerId)) {
         transcriptClaimed.add(result.sessionManagerId);
@@ -1337,8 +1339,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * daemon hands back the same runspace, and `createPtyExecutionForProcess` is idempotent on
    * `attachSessionId`, so a re-verified terminal is rebound rather than doubled.
    *
-   * Agent chats are deliberately NOT re-queued: their panels are still mounted and own their own
-   * reattach, and queueing a restore for a live panel replays a whole transcript into it.
+   * Agent chats are deliberately NOT re-queued: their panels are still mounted. /claude reattaches by itself; an /acp chat
+   * is told once its owner has its session (`noteOwnerBack`).
    */
   function rebindAfterReconnect(connectionKey: string | null) {
     const transcriptClaimed = new Set<string>();
@@ -1671,6 +1673,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
   function queueAgentsForProcess(desktopId: string, processId: string, sessionManagerId: string) {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     if (!desktop) return;
+    ctx.noteOwnerBack(processId, sessionManagerId);
     queueAgentRestores(desktopId, processId,
       agentsForProcess(desktopId, processId, desktop.foregroundProcessId === processId,
         recordedByDesktop.get(desktopId)?.agents),

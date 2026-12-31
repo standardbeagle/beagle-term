@@ -1,0 +1,20 @@
+{"program":"GitHub Copilot CLI","version":"1.0.129","model":"scripted"}
+{"to":{"id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"session":{"configOptions":{"boolean":{}},"compaction":{}},"elicitation":{"form":{},"url":{}},"terminal":true}}}}
+{"from":{"id":1,"result":{"protocolVersion":1,"agentCapabilities":{"auth":{"logout":{}},"loadSession":true,"mcpCapabilities":{"http":true,"sse":true},"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true},"sessionCapabilities":{"close":{},"list":{}}},"agentInfo":{"name":"Copilot","title":"Copilot","version":"1.0.129"},"authMethods":[{"id":"copilot-login","name":"Log in with Copilot CLI","_meta":{}}],"_meta":{"steering":{"supported":true},"github.com/copilot":{"approveReadOnlyShellCommands":false}}}}}
+{"to":{"id":2,"method":"session/new","params":{"cwd":"/work","mcpServers":[]}}}
+{"from":{"id":2,"result":{"models":{"availableModels":[{"modelId":"auto","name":"Auto"},{"modelId":"scripted","name":"scripted","_meta":{"copilotUsage":"1x","copilotEnablement":"enabled"}}],"currentModelId":"scripted"},"configOptions":[{"id":"mode","category":"mode","currentValue":"https://agentclientprotocol.com/protocol/session-modes#agent","values":["https://agentclientprotocol.com/protocol/session-modes#agent","https://agentclientprotocol.com/protocol/session-modes#plan","https://agentclientprotocol.com/protocol/session-modes#autopilot"]},{"id":"model","category":"model","currentValue":"scripted","values":["auto","scripted"]},{"id":"allow_all","category":"permissions","currentValue":"off","values":["off","auto","on"]}],"modes":{"availableModes":[{"id":"https://agentclientprotocol.com/protocol/session-modes#agent","name":"Agent"},{"id":"https://agentclientprotocol.com/protocol/session-modes#plan","name":"Plan"},{"id":"https://agentclientprotocol.com/protocol/session-modes#autopilot","name":"Autopilot"}],"currentModeId":"https://agentclientprotocol.com/protocol/session-modes#agent"},"sessionId":"id-1"}}}
+{"from":{"method":"session/update","params":{"sessionId":"id-1","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"mode","category":"mode","currentValue":"https://agentclientprotocol.com/protocol/session-modes#agent","values":["https://agentclientprotocol.com/protocol/session-modes#agent","https://agentclientprotocol.com/protocol/session-modes#plan","https://agentclientprotocol.com/protocol/session-modes#autopilot"]},{"id":"model","category":"model","currentValue":"scripted","values":["auto","scripted"]},{"id":"allow_all","category":"permissions","currentValue":"off","values":["off","auto","on"]}]}}}}
+{"from":{"method":"session/update","params":{"sessionId":"id-1","update":{"sessionUpdate":"available_commands_update","availableCommands":[]}}}}
+{"from":{"method":"session/update","params":{"sessionId":"id-1","update":{"sessionUpdate":"available_commands_update","availableCommands":[]}}}}
+{"from":{"method":"session/update","params":{"sessionId":"id-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Warning: some skills exceeded the skill prompt budget."}}}}}
+{"from":{"method":"session/update","params":{"sessionId":"id-1","update":{"sessionUpdate":"available_commands_update","availableCommands":[]}}}}
+{"to":{"id":3,"method":"session/resume","params":{"sessionId":"id-1","cwd":"/work","mcpServers":[]}}}
+{"from":{"id":3,"error":{"code":-32601,"message":"\"Method not found\": session/resume","data":{"method":"session/resume"}}}}
+{"to":{"id":4,"method":"session/fork","params":{"sessionId":"id-1","cwd":"/work","mcpServers":[]}}}
+{"from":{"id":4,"error":{"code":-32601,"message":"\"Method not found\": session/fork","data":{"method":"session/fork"}}}}
+{"to":{"id":5,"method":"session/delete","params":{"sessionId":"id-1","cwd":"/work","mcpServers":[]}}}
+{"from":{"id":5,"error":{"code":-32601,"message":"\"Method not found\": session/delete","data":{"method":"session/delete"}}}}
+{"to":{"id":6,"method":"logout","params":{}}}
+{"from":{"id":6,"result":{}}}
+{"ends":"input closed"}
+{"exit":0,"signal":null}

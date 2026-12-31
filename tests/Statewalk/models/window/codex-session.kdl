@@ -1,0 +1,144 @@
+// A Codex chat from the start of its agent to its prompts: codex-acp answers `initialize`, takes up the old conversation or
+// starts a new one, or says that Codex is signed out. The chat was opened to go on with an old conversation, which has every
+// step a new chat has and one more. What codex-acp may send, and when: docs/design/codex-channel/spec.md.
+//
+// Codex replays the old conversation in the words of a running turn, and describes itself (its commands, its settings) in
+// updates that look like any other. Neither is work.
+//
+// Safety: the chat says that Codex works only while a prompt is open (`works-only-on-a-prompt`), and when Codex does not have the
+// old conversation the chat says so (`says-it-starts-anew`). Each protection has a variant without it, and statewalk check finds the
+// fault in each:
+//   variant `unprotected`  an update about the commands counts as work
+//   variant `replay`       the end of the replay is not told
+//   variant `silent`       the chat does not say that this is a new conversation
+//
+// Driven against the window's own code by the window driver; the scenario plays the daemon, with codex-acp's messages. The same moves
+// are found in recordings of the real codex-acp (codex-channel-recordings.test.ts).
+//
+// Not modelled: a host that does not answer, Retry and closing the chat (agent-chat-start); taking the chat up again after a reload
+// (agent-chat-attach); signing in, which happens outside the chat; the other settings, which go the way of this one.
+model "codex-session"
+fixture "a-codex-chat-going-on-with-an-old-conversation"
+
+actor "daemon" role="daemon"
+
+machine "Session" {
+    state "Starting" initial=#true observe="the chat waits for its agent"
+    state "Open" terminal=#true observe="the chat has its agent and takes a prompt"
+    state "SignedOut" terminal=#true observe="a card says that Codex is signed out"
+    state "Refused" terminal=#true observe="the chat says why it has no agent"
+    state "Exited" terminal=#true observe="the chat says that the agent ended before it had started"
+    instance "session"
+
+    action "loads" environment=#true description="Codex replays the old conversation and answers session/load" {
+        move from="Starting" to="Open"
+        roles "daemon"
+        effect instance="history" from="Unknown" to="Shown"
+        effect instance="mode" from="Unknown" to="Default"
+    }
+    action "startsAnew" environment=#true description="Codex has no such conversation, and answers session/new instead" {
+        move from="Starting" to="Open"
+        roles "daemon"
+        effect instance="history" from="Unknown" to="LeftBehind"
+        effect instance="mode" from="Unknown" to="Default"
+    }
+    action "needsSignIn" environment=#true description="Codex answers -32000: it has no sign-in" {
+        move from="Starting" to="SignedOut"
+        roles "daemon"
+        effect instance="history" from="Unknown" to="LeftBehind"
+    }
+    action "fails" environment=#true description="codex-acp answers the start with another error" {
+        move from="Starting" to="Refused"
+        roles "daemon"
+    }
+    action "exits" environment=#true description="codex-acp ends before it has answered" {
+        move from="Starting" to="Exited"
+        roles "daemon"
+    }
+}
+
+machine "History" {
+    state "Unknown" initial=#true terminal=#true observe="nothing is said about the old conversation"
+    state "Shown" terminal=#true observe="the old conversation is in the chat"
+    state "LeftBehind" terminal=#true observe="the chat says that this is a new conversation"
+    instance "history"
+}
+
+machine "Commands" {
+    state "Unknown" initial=#true terminal=#true observe="the chat knows none of Codex's commands"
+    state "Listed" terminal=#true observe="the chat offers Codex's commands"
+    instance "commands"
+
+    action "describes" environment=#true description="Codex lists its commands, at a moment of its own" {
+        move from="Unknown" to="Listed"
+        roles "daemon"
+        requires "session is Open" bound=#true
+    }
+}
+
+machine "Mode" {
+    state "Unknown" initial=#true terminal=#true observe="the chat has no settings of Codex"
+    state "Default" terminal=#true observe="Codex works as usual"
+    state "Plan" terminal=#true observe="Codex only plans"
+    instance "mode"
+
+    action "changes" environment=#true description="Codex changes its own setting: the prompt was /plan, or the user approved a plan" {
+        move from="Default" to="Plan"
+        move from="Plan" to="Default"
+        roles "daemon"
+        requires "prompt is Open" bound=#true
+    }
+    action "picked" environment=#true description="the user picked the other mode, and Codex has taken it" {
+        move from="Default" to="Plan"
+        move from="Plan" to="Default"
+        roles "daemon"
+        requires "session is Open" bound=#true
+    }
+}
+
+machine "Prompt" {
+    state "None" initial=#true terminal=#true observe="nothing was asked"
+    state "Open" observe="it is in the chat, with no answer yet"
+    state "Answered" terminal=#true observe="its answer is under it"
+    state "Failed" terminal=#true observe="under it the chat says that Codex wants a sign-in"
+    instance "prompt"
+
+    action "send" environment=#true description="the user sends a prompt" {
+        move from="None" to="Open"
+        move from="Answered" to="Open"
+        roles "daemon"
+        requires "session is Open" bound=#true
+        effect instance="work" from="Idle" to="Working"
+    }
+    action "answers" environment=#true description="Codex answers it and ends the turn" {
+        move from="Open" to="Answered"
+        roles "daemon"
+        effect instance="work" from="Working" to="Idle"
+    }
+    action "signInLost" environment=#true description="the sign-in no longer holds: Codex answers the prompt with -32000" {
+        move from="Open" to="Failed"
+        roles "daemon"
+        effect instance="work" from="Working" to="Idle"
+        effect instance="session" from="Open" to="SignedOut"
+    }
+}
+
+machine "Work" {
+    state "Idle" initial=#true terminal=#true observe="the chat does not say that Codex works"
+    state "Working" observe="the chat says that Codex works, and offers Stop"
+    instance "work"
+}
+
+invariant "works-only-on-a-prompt" "work is Working => prompt is Open"
+invariant "says-it-starts-anew" "session is Open => not (history is Unknown)"
+invariant "signed-out-is-not-at-work" "session is SignedOut => work is Idle"
+
+variant "unprotected" expect="works-only-on-a-prompt" description="an update about the commands counts as work" {
+    add "Commands.describes" { effect instance="work" from="Idle" to="Working" }
+}
+variant "replay" expect="works-only-on-a-prompt" description="the replayed answer counts as work, and nothing says that the replay is over" {
+    add "Session.loads" { effect instance="work" from="Idle" to="Working" }
+}
+variant "silent" expect="says-it-starts-anew" description="the chat does not say that this is a new conversation" {
+    remove "Session.startsAnew" "effect" instance="history"
+}

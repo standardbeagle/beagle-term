@@ -280,6 +280,15 @@ describe('AcpChat Stop', () => {
     return chat;
   }
 
+  it('is not at work again when the failed turn is told after the agent exited', async () => {
+    const { session } = await working();
+    deliver('acp:exited', { sessionId: 'acp-1' });
+    await settle();
+    deliver('acp:error', { sessionId: 'acp-1', error: 'The agent process is no longer running.' });
+    await settle();
+    expect(session.isProcessing).toBe(false);
+  });
+
   const stopButton = (el: HTMLElement) => el.querySelector('[data-testid="chat-stop"]') as HTMLButtonElement | null;
   const lastMessage = (s: AiChatSession) => s.messages[s.messages.length - 1];
 
