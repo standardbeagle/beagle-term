@@ -1318,6 +1318,30 @@ describe('ClaudeChat turn state', () => {
       expect(session.pendingPermission).toBeNull();
     });
 
+    it('a prompt raised beside another waits for it, and each answer goes to its own', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', writePrompt('r1'), askPrompt('q2', 'Which one?'), writePrompt('r3'));
+      await settle();
+      expect(session.pendingPermission?.requestId).toBe('r1');
+      expect(session.pendingQuestion).toBeNull();
+      output('proc-1', { type: 'control_cancel_request', request_id: 'q2' });
+      await settle();
+      expect(session.pendingPermission?.requestId).toBe('r1');
+      const approve = () => [...host!.querySelectorAll('button')].find((b) => /approve/i.test(b.textContent ?? ''))!.click();
+      approve();
+      await settle();
+      expect(session.pendingPermission?.requestId).toBe('r3');
+      expect(session.blockedOnUser).toBe(true);
+      approve();
+      await settle();
+      expect(session.pendingPermission).toBeNull();
+      expect(inputs('proc-1').slice(-2).map((r) => r.response?.request_id)).toEqual(['r1', 'r3']);
+      // The first answer did not arrive: it comes back, though another was answered since.
+      refuse(sent('process:input').at(-2)!.correlationId, 'link-down');
+      await settle();
+      expect(session.pendingPermission?.requestId).toBe('r1');
+    });
+
     it('never covers a question asked since', async () => {
       const session = await liveChat('proc-1');
       const id = await answered(session, 'r1');

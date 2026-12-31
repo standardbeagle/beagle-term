@@ -155,6 +155,20 @@ describe('chat-model: questions', () => {
     expect(answered.question).toBeNull();
   });
 
+  it('keeps a second question behind the first until that is settled, live and after a replay', () => {
+    const chat = live();
+    const replayed = createChat('c1', null, 0);
+    for (const c of [chat, replayed]) for (const id of ['r1', 'r2', 'r3']) applyEvent(c, ev('acp.permissionRequest', { request: request(id) }));
+    applyEvent(replayed, attached(true, { pendingPermissionIds: ['r1', 'r2', 'r3'] }));
+    for (const c of [chat, replayed]) {
+      expect(c.question?.requestId).toBe('r1');
+      applyEvent(c, ev('acp.permissionResolved', { requestId: 'r2' }));
+      expect(c.question?.requestId).toBe('r1');
+      applyEvent(c, ev('acp.permissionResolved', { requestId: 'r1' }));
+      expect(c.question?.requestId).toBe('r3');
+    }
+  });
+
   it('reads the agent’s question (elicitation) on the same path', () => {
     const chat = live();
     applyEvent(chat, ev('acp.permissionRequest', {

@@ -148,6 +148,37 @@ describe('AcpChat permission prompt', () => {
     expect(el.querySelector('.acp-permission')).toBeNull();
   });
 
+  it('a question asked beside another waits for it, and each answer goes to its own', async () => {
+    const { el, session } = await prompted();
+    asks('req-2', 'Run the tests');
+    await settle();
+    expect(el.querySelector('.acp-permission')?.textContent).toContain('Run rm');
+    button(el, 'Allow')!.click();
+    await settle();
+    expect(el.querySelector('.acp-permission')?.textContent).toContain('Run the tests');
+    expect(session.blockedOnUser).toBe(true);
+    button(el, 'Allow')!.click();
+    await settle();
+    expect(sent('acp:permissionResponse').map((p) => p.requestId)).toEqual(['req-1', 'req-2']);
+    expect(el.querySelector('.acp-permission')).toBeNull();
+    // The first answer did not arrive: it comes back, though another was answered since.
+    refusesFirst();
+    await settle();
+    expect(el.querySelector('.acp-permission')?.textContent).toContain('Run rm');
+  });
+
+  it('a press on its way when the question went elsewhere does not answer the one behind it', async () => {
+    const { el } = await prompted();
+    asks('req-2', 'Run the tests');
+    await settle();
+    deliver('acp:permissionResolved', { sessionId: 'acp-1', requestId: 'req-1', optionId: 'allow' });
+    await settle();
+    button(el, 'Allow')!.click();
+    await settle();
+    expect(sent('acp:permissionResponse')).toEqual([]);
+    expect(el.querySelector('.acp-permission')?.textContent).toContain('Run the tests');
+  });
+
   it('a refused answer never covers the question asked since', async () => {
     const { el, session } = await prompted();
     button(el, 'Allow')!.click();
