@@ -74,15 +74,15 @@ export const tasks = {
       await ui.settle({onPrompt: async (_k, n) => {
         await ev.shot(`prompt-${n}`);
         if (n === 1 && plan.asked) {
-          await ui.deny('Deny (the plan needs a change; there is no field for a reason)');
+          await ui.denyWithReason('The code must also work in lower case.');
           await ui.sleep(1500); await ev.shot('after-deny');
         } else await ui.approve();
       }});
       await ev.shot('after-first-answer');
       if (!plan.asked) { await ui.openFolds(); await ui.sleep(500); await ev.shot('plan-looked-for-in-the-work'); await plan.look({ui, ev}, 'plan-opened'); }
-      await ui.say('Change the plan: the code must also work in lower case. Show me the plan again for approval.');
-      await ui.settle({onPrompt: async (_k, n) => { await ev.shot(`second-prompt-${n}`); await ui.approve(); }});
       if (!plan.asked) {
+        await ui.say('Change the plan: the code must also work in lower case. Show me the plan again for approval.');
+        await ui.settle({onPrompt: async (_k, n) => { await ev.shot(`second-prompt-${n}`); await ui.approve(); }});
         await ev.shot('changed-plan'); await plan.look({ui, ev}, 'changed-plan-opened'); await ui.say(plan.approveBySaying);
         await ui.settle({onPrompt: async (_k, n) => { await ev.shot(`build-prompt-${n}`); await ui.approve(); }});
       }

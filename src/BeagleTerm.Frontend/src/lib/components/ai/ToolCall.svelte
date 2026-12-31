@@ -4,13 +4,14 @@
    * to-do list or what the tool answered; a subagent's shows its assignment, the calls it made, and its report.
    */
   import LongText from './LongText.svelte';
+  import PlanCard from './PlanCard.svelte';
   import ToolCall from './ToolCall.svelte';
   import WorkLine from './WorkLine.svelte';
   import { KIND_ICON } from '$lib/stores/chat-turn-fold';
   import { callWaits } from '$lib/stores/chat-turns';
   import { linkedText } from '$lib/utils/agent-path-links';
   import { stripAnsi } from '$lib/utils/claude-pty';
-  import { callInput, callOutcome, callTarget, callTitle, linesOf, todosOf, toolKind } from '$lib/utils/tool-call';
+  import { callInput, callOutcome, callTarget, callTitle, linesOf, planBefore, planOf, todosOf, toolKind } from '$lib/utils/tool-call';
   import type { AiChatSession, ToolCallEntry } from '$lib/stores/ai-chat.svelte';
 
   interface Props {
@@ -26,7 +27,10 @@
   const own = $derived(nested.filter((c) => c.parentId === call.id));
   const todos = $derived(todosOf(call));
   const input = $derived(callInput(call));
-  const output = $derived(stripAnsi(call.content));
+  const plan = $derived(planOf(call));
+  const output = $derived(plan === null && !call.answers ? stripAnsi(call.content) : '');
+  /** What was agreed stays in the chat, folded or not: a plan the user approved, and the answers they gave. */
+  const agreed = $derived(call.state === 'done' && (plan !== null || !!call.answers));
 
   const asked = $derived(session.pendingPermission?.toolUseId ?? session.pendingQuestion?.toolUseId);
   const waiting = $derived(asked ? callWaits(session.messages, call, asked) : undefined);
@@ -38,7 +42,22 @@
   const STATES = { completed: 'done', in_progress: 'in progress', pending: 'to do' };
 </script>
 
+{#snippet planText()}
+  <PlanCard plan={plan ?? ''} before={planBefore(session.messages, call.id)} />
+{/snippet}
+
+{#snippet stays()}
+  {#if plan !== null}
+    {@render planText()}
+  {:else}
+    <dl class="answers" data-testid="answers">
+      {#each call.answers ?? [] as { question, answer } (question)}<div><dt>{question}</dt><dd>{answer}</dd></div>{/each}
+    </dl>
+  {/if}
+{/snippet}
+
 {#snippet detail()}
+  {#if plan !== null}{@render planText()}{/if}
   {#if input}<LongText lines={linesOf(input)} label={call.subagent ? 'Assignment' : 'Input'} />{/if}
   {#if todos}
     <ul class="todos">
@@ -59,17 +78,20 @@
   {/each}
   {#if output && !todos && (!call.change || call.state === 'failed')}
     <LongText lines={linesOf(output)} label={call.subagent ? 'Report' : 'Output'} />
-  {:else if call.state === 'running' && !input && !todos && !call.change && own.length === 0}
+  {:else if call.state === 'running' && !input && !todos && !call.change && plan === null && own.length === 0}
     <div class="none">Nothing yet</div>
   {/if}
 {/snippet}
 
 <WorkLine entry={call} {session} icon={call.subagent ? '🤖' : KIND_ICON[toolKind(call.name)]} title={callTitle(call)}
-  target={callTarget(call, root)} {outcome} {waiting} {detail} />
+  target={callTarget(call, root)} {outcome} {waiting} detail={agreed ? undefined : detail} stays={agreed ? stays : undefined} />
 
 <style>
   .path { font-family: var(--font-mono); overflow-wrap: anywhere; }
   .none { opacity: 0.7; }
+  .answers { margin: 0; display: grid; gap: 0.3rem; overflow-wrap: anywhere; }
+  .answers dt { color: var(--text-muted); }
+  .answers dd { margin: 0; font-weight: 600; }
   .todos { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.1rem; }
   .todos .completed { opacity: 0.7; text-decoration: line-through; }
   .todos .in_progress { font-weight: 600; }

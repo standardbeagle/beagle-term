@@ -33,11 +33,36 @@ BeagleTerm runs the Claude CLI and renders its JSON stream as a chat. The CLI mu
 and on the PATH of the machine the session runs on. In a WSL or SSH workspace the CLI runs on
 that host, not on the Windows GUI machine.
 
-**Always allow.** When Claude asks to use a tool and its CLI suggests a rule for it (the rule its
-terminal UI offers as "don't ask again"), the permission prompt shows **Always allow**. It grants
-that rule only until this Claude session ends. BeagleTerm never writes it to
-`.claude/settings.local.json`, which is where the CLI's own suggestion would save it. The CLI's
-suggested mode change is left to the permission-mode picker.
+**Permission requests.** When Claude asks to use a tool, the card shows what you need to judge it:
+
+- For a file change, the changed lines with their line numbers and the lines around them, compared with
+  the file as it is now on Claude's host. A write says whether the file is new or overwritten. If the
+  file cannot be read, or the change no longer fits it, the card says so and shows no lines.
+- For a command, the whole command and what Claude says it is for. A command that would run without
+  Claude's sandbox says so.
+- Everything else Claude gives the tool, by name.
+- For a plan, all of it as formatted text, or as it was written where formatting would leave something
+  out. Links show where they go. An approved plan stays in the chat. After you ask for a
+  change, the next version shows what is different.
+
+Characters that would hide or reorder text are shown as marks.
+
+**What an answer covers.** The card says how far each answer reaches:
+
+- **Approve** is for this once.
+- **Accept edits for this session** changes Claude's own permission mode, so the picker in the header
+  follows. In that mode Claude creates, changes and deletes files in its working folder,
+  and in folders added to it, without asking, also with commands such as `rm`. Changes elsewhere are
+  still asked about.
+- **Always allow** appears when the CLI suggests a rule (the one its terminal UI offers as "don't ask
+  again"). It grants that rule only until this Claude session ends. BeagleTerm never writes it to
+  `.claude/settings.local.json`, which is where the CLI's own suggestion would save it.
+- **Deny** can carry a reason, which Claude gets word for word. On a plan the same button is
+  **Change the plan…**.
+
+**Keys.** The card never takes the keyboard by itself. **Alt+A** in the chat brings it there. Then a
+number chooses the button that shows it and Escape denies. In the field for a reason, Enter sends the
+denial. After the answer the keyboard is back where it was.
 
 ### ACP agents (`/acp`)
 
@@ -137,6 +162,10 @@ A chat that **Plan work** opens (docs/features/project-view.md) can name a model
 before the first message. One the agent does not take is said in the chat, which goes on with the agent's own setting.
 
 ### Questions, compaction and usage
+
+**File changes.** When the agent sends the change with its permission request, the prompt shows the
+changed lines. ACP does not say where in the file they are, so they have no line numbers. If the
+agent sends none, the prompt says so.
 
 **Questions.** An agent can ask you something in the middle of a turn: Codex in plan mode and
 Antigravity's ask-question tool both do. The question appears where a permission prompt does, as a

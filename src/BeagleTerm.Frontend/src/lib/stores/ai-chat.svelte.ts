@@ -16,7 +16,7 @@ import { ChatAttachments } from './chat-attachments.svelte';
 import { tryRequest } from './rpc';
 import { endTurn, interruptTurn } from './chat-turns';
 import { clearedAsks } from './cleared-asks.svelte';
-import type { ClaudePermissionRequest, ClaudeQuestion } from '$lib/utils/claude-messages';
+import { EXIT_PLAN_MODE, type ClaudePermissionRequest, type ClaudeQuestion } from '$lib/utils/claude-messages';
 import { resolveActivityState, type ActivityState } from '$lib/utils/activity-state';
 import type { ChatTurnFold } from './chat-turn-fold';
 
@@ -67,8 +67,11 @@ export interface WorkMarker extends TranscriptEntry {
   turnKey?: string;
 }
 
-/** How far a tool call or a thought is. Waiting for the user is not among them: that is the prompt's to say. */
-export type WorkState = 'running' | 'done' | 'failed' | 'interrupted';
+/**
+ * How far a tool call or a thought is. `denied`: the user said no, so it never ran. Waiting for the user is not among
+ * them: that is the prompt's to say.
+ */
+export type WorkState = 'running' | 'done' | 'failed' | 'interrupted' | 'denied';
 
 /** What a call changes in a file. The lines begin with `+`, `-` or a space. */
 export interface FileChange {
@@ -97,6 +100,8 @@ export interface ToolCallEntry extends TranscriptEntry {
   parentId?: string;
   subagent?: SubagentInfo;
   change?: FileChange;
+  /** Of questions Claude asked: each one that was answered, with the answer. */
+  answers?: { question: string; answer: string }[];
   /** Lines of a file it read. */
   fileLines?: number;
   /** How much text its input holds, for {@link MAX_CHAT_CHARS}. */
@@ -483,7 +488,8 @@ export const SIGNED_OUT = 'Signed out';
  */
 export function chatStatusText(session: Pick<AiChatSession, 'status' | 'blockedOnUser' | 'pendingPermission'>): string {
   if (!session.blockedOnUser || session.status === SIGNED_OUT) return session.status;
-  return session.pendingPermission ? `Waiting for you: ${session.pendingPermission.tool}` : 'Waiting for you';
+  const tool = session.pendingPermission?.tool;
+  return tool ? `Waiting for you: ${tool === EXIT_PLAN_MODE ? 'plan' : tool}` : 'Waiting for you';
 }
 
 /** Says something in the transcript that neither the user nor the agent wrote. */

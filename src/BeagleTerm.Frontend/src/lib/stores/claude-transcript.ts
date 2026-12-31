@@ -9,7 +9,8 @@ import type {
   ClaudeAssistantMessage, ClaudeContentBlock, ClaudePartialMessage, ClaudeResultMessage, ClaudeTaskMessage, ClaudeToolResult,
   ClaudeUserMessage
 } from '$lib/utils/claude-messages';
-import { changeOf, linesRead, sizeOfInput, subagentFrom } from '$lib/utils/tool-call';
+import { denialOf } from '$lib/utils/claude-messages';
+import { answersIn, changeOf, linesRead, sizeOfInput, subagentFrom } from '$lib/utils/tool-call';
 
 export type ClaudeTranscriptRecord =
   ClaudeAssistantMessage | ClaudePartialMessage | ClaudeTaskMessage | ClaudeUserMessage | ClaudeResultMessage;
@@ -169,13 +170,15 @@ function withResult(messages: ChatMessage[], result: ClaudeToolResult, when: num
   }
   const change = changeOf(entry.name, entry.input, result.detail);
   const fileLines = linesRead(result.detail);
+  const answers = answersIn(result.detail);
   const done: ToolCallEntry = {
     ...entry,
-    state: result.failed ? 'failed' : 'done',
+    state: !result.failed ? 'done' : denialOf(result.text) ? 'denied' : 'failed',
     // A subagent's report is given with its end, without what the CLI wraps around it for Claude.
     content: entry.subagent && entry.content ? entry.content : entry.subagent ? reportOf(result) : result.text,
     endedAt: entry.endedAt ?? dateOf(when),
     ...(change && !result.failed ? { change } : {}),
+    ...(answers.length ? { answers } : {}),
     ...(fileLines !== undefined ? { fileLines } : {})
   };
   return messages.with(at, done);

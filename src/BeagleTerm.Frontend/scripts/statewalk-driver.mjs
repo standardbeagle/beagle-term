@@ -41,7 +41,11 @@ Object.defineProperty(page, 'external', {
     receiveMessage: (callback) => { link.deliver = (message) => callback(JSON.stringify(message)); }
   }
 });
-for (const [name, value] of Object.entries({ window: page, document: page.document, localStorage: page.localStorage, sessionStorage: page.sessionStorage })) {
+const { HTMLElement, HTMLInputElement, HTMLTextAreaElement, KeyboardEvent } = page;
+for (const [name, value] of Object.entries({
+  window: page, document: page.document, localStorage: page.localStorage, sessionStorage: page.sessionStorage,
+  HTMLElement, HTMLInputElement, HTMLTextAreaElement, KeyboardEvent
+})) {
   Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
 }
 

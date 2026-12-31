@@ -2,7 +2,8 @@
  * What a tool call was for and what came of it, in the words and lines the chat shows: one line folded, the change, the
  * command or the file when opened. Pure. The tools are Claude Code's; one it does not know shows its input as given.
  */
-import type { ToolCallEntry, FileChange, SubagentInfo } from '$lib/stores/ai-chat.svelte';
+import type { ChatMessage, ToolCallEntry, FileChange, SubagentInfo } from '$lib/stores/ai-chat.svelte';
+import { EXIT_PLAN_MODE, denialOf } from './claude-messages';
 
 type Input = Record<string, unknown>;
 
@@ -18,7 +19,8 @@ const KINDS: Record<string, string> = {
   Bash: 'execute', PowerShell: 'execute', BashOutput: 'execute',
   Grep: 'search', Glob: 'search', ToolSearch: 'search',
   WebFetch: 'fetch', WebSearch: 'fetch',
-  AskUserQuestion: 'question'
+  AskUserQuestion: 'question',
+  [EXIT_PLAN_MODE]: 'plan'
 };
 export const toolKind = (name: string): string => KINDS[name] ?? 'other';
 
@@ -94,6 +96,28 @@ export function todosOf(call: Pick<ToolCallEntry, 'name' | 'input'>): TodoItem[]
   });
 }
 
+/** The plan a call hands over, or null for any other call. */
+export const planOf = (call: Pick<ToolCallEntry, 'name' | 'input'>): string | null =>
+  (call.name === EXIT_PLAN_MODE ? str(call.input.plan) ?? null : null);
+
+/** The version of a plan that the one of `callId` replaces: the plan before it, when the user said no to that. */
+export function planBefore(messages: ChatMessage[], callId: string | undefined): string | undefined {
+  const at = messages.findLastIndex((m) => m.role === 'tool' && m.id === callId);
+  const before = messages.slice(0, at < 0 ? undefined : at).findLast((m): m is ToolCallEntry => m.role === 'tool' && planOf(m) !== null);
+  return before?.state === 'denied' ? planOf(before) ?? undefined : undefined;
+}
+
+/** The questions of an `AskUserQuestion` call with their answers, in their order, as the CLI reports them with its result. */
+export function answersIn(detail: Input | undefined): { question: string; answer: string }[] {
+  const answers = detail?.answers;
+  if (!isRecord(answers)) return [];
+  return records(detail?.questions).flatMap((q) => {
+    const question = str(q.question);
+    const answer = question ? str(answers[question]) : undefined;
+    return question && answer ? [{ question, answer }] : [];
+  });
+}
+
 /** `path` as seen from the folder the agent works in. */
 function from(root: string | null | undefined, path: string): string {
   const base = root?.replace(/[\\/]+$/, '');
@@ -106,7 +130,8 @@ const firstLine = (text: string): string => text.trimStart().split('\n', 1)[0].t
 const firstLineOfMarkdown = (text: string): string => firstLine(text).replace(/^(?:[-*+]|#{1,6}|\d+\.)\s+/, '').replace(/\*\*|`/g, '');
 
 /** The line's name for the call: a subagent goes by its own. */
-export const callTitle = (call: ToolCallEntry): string => call.subagent?.name ?? (call.name === 'TodoWrite' ? 'To-do list' : call.name);
+export const callTitle = (call: ToolCallEntry): string =>
+  call.subagent?.name ?? (call.name === 'TodoWrite' ? 'To-do list' : call.name === EXIT_PLAN_MODE ? 'Plan' : call.name);
 
 /** What the call is about: the file, the command, the search, the assignment. */
 export function callTarget(call: ToolCallEntry, root?: string | null): string {
@@ -117,7 +142,10 @@ export function callTarget(call: ToolCallEntry, root?: string | null): string {
   if (path) return from(root, path);
   if (str(input.command)) return firstLine(input.command as string);
   if (str(input.pattern)) return str(input.path) ? `${input.pattern} in ${from(root, input.path as string)}` : input.pattern as string;
-  if (Array.isArray(input.questions)) return firstLine(str(records(input.questions)[0]?.question) ?? '');
+  if (Array.isArray(input.questions)) {
+    const asked = records(input.questions);
+    return firstLine(str(asked[0]?.question) ?? '') + (asked.length > 1 ? ` (and ${asked.length - 1} more)` : '');
+  }
   if (str(input.plan)) return firstLineOfMarkdown(input.plan as string);
   const said = str(input.subject) ?? str(input.query) ?? str(input.url) ?? str(input.description)
     ?? Object.values(input).find((v): v is string => typeof v === 'string' && v !== '');
@@ -131,6 +159,10 @@ export function callOutcome(call: ToolCallEntry): string {
   const todos = todosOf(call);
   if (todos) return `${todos.filter((t) => t.state === 'completed').length} of ${todos.length} done`;
   if (call.state === 'failed') return firstLine(call.content.replace(/^Error: /, '')) || 'failed';
+  if (call.state === 'denied') {
+    const reason = denialOf(call.content)?.reason;
+    return reason ? `Denied by you: ${firstLine(reason)}` : 'Denied by you';
+  }
   if (call.state !== 'done') return '';
   if (call.subagent) return firstLineOfMarkdown(call.content);
   if (call.change) {
@@ -146,7 +178,7 @@ export function callOutcome(call: ToolCallEntry): string {
 export function callInput(call: ToolCallEntry): string {
   if (str(call.input.command)) return call.input.command as string;
   if (call.subagent) return str(call.input.prompt) ?? '';
-  if (call.change || call.fileLines !== undefined || todosOf(call)) return '';
+  if (call.change || call.fileLines !== undefined || todosOf(call) || call.answers || planOf(call) !== null) return '';
   return Object.entries(call.input).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n');
 }
 

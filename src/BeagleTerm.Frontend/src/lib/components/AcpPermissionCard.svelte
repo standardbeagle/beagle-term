@@ -4,11 +4,26 @@
   import type { AcpPrompts } from '$lib/stores/acp-prompts.svelte';
   import { notDeliveredWord } from '$lib/stores/given-list.svelte';
 
+  import { showControls } from '$lib/utils/control-marks';
+  import { changeBetween } from '$lib/utils/proposed-change';
+  import ProposedChange from './ai/ProposedChange.svelte';
+
   let { asked, prompts }: { asked: AcpPermissionPrompt; prompts: AcpPrompts } = $props();
 </script>
 
 <div class="acp-permission-card">
-  <div class="acp-permission-title">{asked.review?.subject ?? asked.title}</div>
+  <div class="acp-permission-title">{showControls(asked.review?.subject ?? asked.title)}</div>
+  {#if asked.changes}
+    <div class="acp-permission-changes" data-testid="acp-permission-changes">
+      {#each asked.changes as { path, before, after }, i (i)}
+        <div class="path">{showControls(path)}</div>
+        <!-- ACP does not say whether these are the whole file, so they get no line numbers. -->
+        <ProposedChange change={changeBetween(before, after, before === null ? 'New file' : '', false)} />
+      {:else}
+        <p class="none">The agent did not send what it would change.</p>
+      {/each}
+    </div>
+  {/if}
   {#if asked.review}
     <div class="acp-review-reason" class:risky={asked.review.risky} data-testid="acp-review-reason">
       BeagleTerm asks because: <strong>{asked.review.reason}</strong>
@@ -50,6 +65,9 @@
   .acp-permission-card { display: flex; flex-direction: column; gap: var(--spacing-sm); width: 100%; }
   /* A terminal's question names its folder and variables on lines of their own, and all of it is readable. */
   .acp-permission-title { font-size: 0.85em; color: var(--fg-secondary); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto; }
+  .acp-permission-changes { max-height: 40vh; overflow-y: auto; font-size: 0.9em; }
+  .path { font-family: var(--font-mono); overflow-wrap: anywhere; }
+  .none { margin: 0; color: var(--fg-secondary); }
   .acp-permission-options { display: flex; flex-wrap: wrap; gap: var(--spacing-sm); }
   /* The chat's own row under the messages has one of these buttons too (AcpChat). */
   :global(.acp-option-btn) {

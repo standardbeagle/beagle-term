@@ -76,6 +76,7 @@ export const KIND_ICON: Record<string, string> = {
   think: '\u{1F4AD}',
   fetch: '\u{2193}',
   question: '?',
+  plan: '\u{1F5FA}',
   other: '\u{2699}'
 };
 
