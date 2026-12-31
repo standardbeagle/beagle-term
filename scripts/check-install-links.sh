@@ -16,13 +16,14 @@
 # on a tag link instead of a latest one.
 set -euo pipefail
 
-RELEASE_TAG="v1.2.0-beta.2"
+RELEASE_TAG="v1.2.0-beta.3"
 REPO="https://github.com/standardbeagle/beagle-term-releases/releases"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 FILES=(
     README.md
     docs/getting-started/installation.md
     site/src/content/docs/guide/install.md
+    site/src/content/docs/download.md
     scripts/install-bctl.sh
     scripts/install.sh
     scripts/install.ps1
@@ -32,7 +33,8 @@ if [ "${1:-}" = --bump ]; then
     new="${2:?usage: $0 --bump <tag>}"
     case "$new" in v[0-9]*) ;; *) echo "tag must look like v1.2.3 or v1.2.3-beta.N" >&2; exit 2 ;; esac
     for f in "${FILES[@]}" scripts/check-install-links.sh; do
-        sed -i.bak "s/${RELEASE_TAG//./\\.}/$new/g" "$root/$f" && rm -f "$root/$f.bak"
+        # "since <tag>" and "starting with <tag>" are history: they keep the release they name.
+        sed -E -i.bak "/([Ss]ince|[Ss]tarting with) ${RELEASE_TAG//./\\.}/!s/${RELEASE_TAG//./\\.}/$new/g" "$root/$f" && rm -f "$root/$f.bak"
     done
     echo "bumped $RELEASE_TAG -> $new in ${#FILES[@]} docs and this script; run it again to check"
     exit 0

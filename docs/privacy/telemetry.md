@@ -1,6 +1,6 @@
 # Usage statistics and feedback
 
-**Not in v1.2.0-beta.2.** Usage statistics are off, absent from Settings and never collected, stored or sent.
+**Not in v1.2.0-beta.3.** Usage statistics are off, absent from Settings and never collected, stored or sent.
 BeagleTerm doesn't ask about them or use your saved answer from an earlier build, and this page describes how
 they'd work if enabled later. Feedback requires a GitHub issue you submit because BeagleTerm's feedback service
 isn't running.

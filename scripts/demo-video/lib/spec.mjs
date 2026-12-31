@@ -1,6 +1,7 @@
 // A demo's spec: house.json (what every video shares) with the demo's own demo.json over it, and
 // every file path absolute. The demo wins; objects merge key by key, a list or a value replaces the
-// house's, and null takes a house setting away (JSON Merge Patch, RFC 7396).
+// house's, and null takes a house setting away (JSON Merge Patch, RFC 7396). house.json's `endCard`
+// goes the same way under the segment with its id.
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -28,4 +29,9 @@ function readSpecFile(file) {
   return spec;
 }
 
-export const loadSpec = (demoDir) => merge(readSpecFile(house), readSpecFile(path.resolve(demoDir, 'demo.json')));
+export function loadSpec(demoDir) {
+  const {endCard, ...shared} = readSpecFile(house);
+  const spec = merge(shared, readSpecFile(path.resolve(demoDir, 'demo.json')));
+  spec.segments = spec.segments.map((s) => (s.id === endCard.id ? merge(endCard, s) : s));
+  return spec;
+}

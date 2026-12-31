@@ -17,6 +17,7 @@ scripts/demo-video/
   rehearse.mjs           run segments without recording; a screenshot at every d.mark()
   finish.sh              poster still + animated webp from an assembled video (record.sh does this)
   lib/spec.mjs           loadSpec(demoDir): house.json with the video's demo.json over it
+  lib/voice.mjs          speaks a video's narration where the key is; the runner gets only the sound
   lib/beagle.mjs         segment helpers: cursor dot, human-paced typing, readiness waits, desktops
   lib/stack.mjs          act inside the running stack from a segment: stackSh, bctl
   lib/phone.mjs          a phone-sized frame around the mobile client, with touch input
@@ -24,18 +25,17 @@ scripts/demo-video/
   lib/demo-tman.mjs      a stand-in tman + lib/demo-fleet.kdl: the Fleet views' one machine (off until enableFleet())
   lib/fetch-loopback.py  bridgeLoopback(page): loads the stack's loopback servers (viewer files, browser panels)
   assets/                logo for the brand overlay
-  tour/                  the first video: demo.json + segments/*.mjs
+  close-the-window/      film: reopen the app, and the build is further along (persistence page)
+  more-than-one-prompt/  film: more than one prompt in one window (README, landing page, guide)
   latest/                what's new: dock columns, rail lenses, status bar, project chips, exited tiles
-  <name>/                one directory per video (see "The videos" below)
+  <name>/                one directory per video: demo.json + segments/*.mjs
   powershell/            PowerShell / Windows feature videos (a separate body of work)
 ```
 
 ## Requirements (the recording host)
 
-ffmpeg/ffprobe, node, dotnet 10 SDK, pnpm, go, git, docker, `vhs` (terminal segments) and
-`edge-tts` on PATH for narration (`pip install edge-tts`; narration is `"optional": true`, so
-without it the engine assembles silent and there are no captions). `fetch-engine.sh` installs
-Playwright and its Chromium beside the engine. The fleet runners have all of these; the agent hub
+ffmpeg/ffprobe, node, dotnet 10 SDK, pnpm, go, git, docker and `vhs` (terminal segments).
+`fetch-engine.sh` installs Playwright and its Chromium beside the engine. The fleet runners have all of these; the agent hub
 records nothing (it builds nothing), so use `fleet.sh` from there.
 
 Without docker (or with `BEAGLE_DEMO_CONTAINER=0`) the stack runs natively. That works, but the
@@ -46,12 +46,14 @@ public video must not show.
 
 ```bash
 # from any checkout, on a fleet runner chosen by fleet-run; the result lands in out/deliver/<name>/
-scripts/demo-video/fleet.sh survival
-scripts/demo-video/fleet.sh survival --only=detach            # re-record one segment (needs KEEP_TAKES=1 before)
-scripts/demo-video/fleet.sh --rehearse survival/segments/detach.mjs   # screenshots at each d.mark(), no video
+beaglectl secret run MINIMAX_AUTH_TOKEN -- scripts/demo-video/fleet.sh close-the-window
+scripts/demo-video/fleet.sh close-the-window                  # again, with the lines already spoken
+scripts/demo-video/fleet.sh close-the-window --only=window    # re-record one segment (needs KEEP_TAKES=1 before)
+scripts/demo-video/fleet.sh --rehearse close-the-window/segments/window.mjs   # screenshots at each d.mark(), no video
 
 # or on a machine that has the requirements
-scripts/demo-video/record.sh survival
+beaglectl secret run MINIMAX_AUTH_TOKEN -- node scripts/demo-video/lib/voice.mjs close-the-window
+scripts/demo-video/record.sh close-the-window
 ```
 
 `record.sh` runs `start-demo-stack.mjs --prepare` (incremental .NET build, frontend deps, a static
@@ -70,11 +72,33 @@ Shared settings: `house.json` holds them once, and a `demo.json` says only what 
 {"pageLoadMs": 180000}` keeps the house's stack), and `null` takes a house setting away. File paths
 are relative to the file they stand in.
 
-Branding: the house `brand` puts the logo in the `captionBand` for every demo but `tour` (the
-first), so it sits in the caption strip for the whole video and never over the app. Without a band the engine shows it on cards only, which is not enough for a delivered video.
+Branding: the house `brand` puts the logo in the `captionBand` of every demo,
+so it sits in the caption strip for the whole video and never over the app. Without a band the
+engine shows it on cards only, which is not enough for a delivered video.
 Say "BeagleTerm" in at least one narration line: the band's wordmark lights up when the name is
 spoken, and with no line saying it the engine's final mux hangs at full CPU instead of finishing
 (`record.sh` refuses such a spec, and bounds every take at `BEAGLE_DEMO_TAKE_TIMEOUT`, 35m).
+
+## Voice and picture
+
+The voice is MiniMax `English_captivating_female1` with the settings in `house.json`, the house voice
+of agnt's films. `lib/voice.mjs` speaks each line once into `out/voice/<demo>/`, keyed on its words and
+settings, and prints how long it is; `fleet.sh` calls it before it ships the checkout. A line that was
+never spoken stops the recording. Pauses are written in the line (`<#0.2#>`), and one line can carry
+its own `"minimax": {"emotion": "happy"}`. How a script should sound is in
+[docs/content/docs-voice.md](../../docs/content/docs-voice.md), and how a film is judged in
+[docs/content/summit-rubric-films.md](../../docs/content/summit-rubric-films.md).
+
+The page is laid out at 1280x720 and recorded at one and a half device pixels, which gives a sharp
+1920x1080 film. The engine's `uiZoom` would do it with CSS zoom, and a terminal under CSS zoom
+measures its cells wrongly. `capture.slow` stays unset: it would show a build faster than it ran.
+
+`house.json`'s `endCard` closes every film with the site's address; a `card-outro` in `demo.json` adds
+its own `title` and `sub`. The pacing lint is strict: a silence over 2.5 s, a still opening, two lines
+over each other or more than 4 s of picture after the last word fails the recording. A scrolling
+terminal counts as still, because so few pixels change: `moveIn()` (lib/beagle.mjs) moves the picture
+in on it, which also makes it readable. Read `<name>.timing.txt` and fix the
+script, not the lint.
 
 Pace a take on its narration: leave `at` off a line and call `say(d, 'n3')` (lib/beagle.mjs) where
 it should be spoken. The take holds for the line, so lines never talk over each other.
@@ -98,7 +122,7 @@ has git, htop, vim, less, man, tmux and python3-pil for the terminals to use. In
 - `env.sh` in the root exports exactly this environment; `lib/stack.mjs` sources it, so a segment
   can run `bctl` against the demo daemon (`await bctl('notice', 'post', ...)`);
 - `BEAGLETERM_INSTANCE=demo` and a run-unique `UID` give it its own socket namespace;
-- the SSH config and known_hosts it is given are empty files in that root, and the tour connects
+- the SSH config and known_hosts it is given are empty files in that root, and the demos connect
   to no remote host;
 - the terminals' PATH starts with the root's `bin/`: the `bctl` built from this tree,
   `show-images` (prints the two image cards) and `write-notes` (fills an editor overlay a line at a
@@ -120,7 +144,7 @@ streamed command repeats a few lines across a reload).
 
 ## Write another video
 
-1. `mkdir scripts/demo-video/<name>/segments` and copy `survival/demo.json` as a start. Change
+1. `mkdir scripts/demo-video/<name>/segments` and copy `close-the-window/demo.json` as a start. Change
    `name`, the cards and the segments; the rest comes from `house.json`.
 2. A browser segment is `export default async (d) => { ... }`. `d.page` is already on the app
    (`"url"` in the segment, `http://127.0.0.1:5373/`); `d.mark(name)` stamps
@@ -178,7 +202,7 @@ streamed command repeats a few lines across a reload).
 Narration lines anchor to segments (`"<seg>+<sec>"`) or, better, to a mark in the take
 (`"<seg>+mark:<name>+0.3"`): the engine carries marks through `keep` ranges, so a re-record on a
 slower machine moves the voice with the action. `await d.say('n3')` instead paces the take to the
-line. Keep `"optional": true` on narration so a host without edge-tts still assembles.
+line.
 
 Never record a real credential, hostname, user name or email. The container gives the box its
 names; agents on camera are deterministic stand-ins (`/claude` is `lib/fake-agent.sh`, `lib/` scripts fake

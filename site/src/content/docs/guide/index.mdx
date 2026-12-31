@@ -1,6 +1,6 @@
 ---
 title: User guide
-description: BeagleTerm user guide. Install it on Windows or Linux, keep sessions running after you close the window, connect WSL and SSH hosts, and run coding agents.
+description: BeagleTerm user guide. Install on Windows or Linux, or try the macOS preview, keep sessions running after closing the window, and connect WSL or SSH hosts.
 head:
   - tag: title
     content: BeagleTerm user guide - install, sessions, agents and hosts
@@ -8,26 +8,36 @@ head:
 
 import { Card, CardGrid } from '@astrojs/starlight/components';
 
-BeagleTerm is a desktop terminal whose shells, builds, and coding-agent chats live on a session server instead of inside the window. Close the window or detach a tab and your work keeps running locally, in WSL, or on an SSH host. Start with [Install](install/) and [Quick start](first-session/), or pick a section of the user guide below.
+BeagleTerm is a desktop terminal in beta for Windows and Linux, with a macOS preview. Close the window during a build or agent chat and it keeps going: a separate session server owns your terminals, coding-agent chats, desktop layout, and command history, so the window just attaches and detaches. Start with [Install](install/) and [Quick start](first-session/), or browse below.
 
 ## What BeagleTerm does
 
-- **Persistence.** A session server owns every terminal, agent chat, desktop layout, and command history. Closing a tab detaches it, and closing the window leaves every process running for as long as the session server and its host stay up. See [Persistence](features/persistence/).
-- **Remoting.** `/wsl` and `/workspace user@host` open sessions served by a session server on the WSL distro or SSH host, which must be Linux x64. BeagleTerm uploads the server on first connect and redeploys it when the app changes. See [Remoting](features/remoting/).
-- **Coding agents you bring.** BeagleTerm has no AI model of its own. It runs Claude Code and ACP agents (GitHub Copilot CLI, Antigravity, opencode, Codex, Cursor) as server-owned chats, watches agent CLIs started in plain terminals, and collects questions and approvals in the Inbox. See [Your first agent](first-agent/) and [Coding agents](features/coding-agents/).
+### Your work outlives the window
+
+Each tab in the left sidebar is a desktop with one console where you type commands, terminals for programs like `vim` or `htop`, and agent chats. Closing the window leaves the session server running, so your builds and chats keep going. Closing a tab with running processes asks first and detaches it, leaving its work under **Closed here** in the sidebar, where ⟳ reattaches and ⏻ shuts it down.
+
+Work ends when you shut a desktop down, choose **Close all** in the sidebar menu, stop a session server, or reboot its host. In this beta, a Windows in-app update asks first, then stops the local session server.
+
+### Remote sessions on WSL and SSH hosts
+
+To keep remote work alive if your connection drops, type `/workspace user@host` in the console, or `/wsl` on Windows for your default distro; a plain `/ssh` doesn't survive a disconnect. Both `/workspace` and `/wsl` add the host to your current desktop's console and run a session server there. BeagleTerm uploads it the first time and upgrades it live when the app changes, asking first if anything would be cut off. That server needs Linux x64; on other hosts, type `/ssh` in the console to open a plain SSH client in a terminal block, or use PowerShell Remoting where you've run `Enable-PSRemoting` (BeagleTerm installs nothing there).
+
+### Coding agents you already use
+
+BeagleTerm runs coding agents on the session server, so chats survive a closed window. Install the agent CLI on the machine where the chat runs. Type `/claude` for Claude Code, or `/acp` to pick an Agent Client Protocol CLI: GitHub Copilot CLI (`copilot`), Antigravity (`agy`), `opencode`, Cursor, or Codex through the `codex-acp` adapter.
 
 ## Browse the user guide
 
 <CardGrid>
   <Card title="Start here" icon="rocket">
-    Install BeagleTerm, watch a session survive a closed window, and start your first agent.
+    Follow these in order to install BeagleTerm, close and reopen a running session, and start an agent.
 
     - [Install](install/)
     - [Quick start](first-session/)
     - [Your first agent](first-agent/)
   </Card>
   <Card title="Sessions and hosts" icon="laptop">
-    Keep shells and builds alive across disconnects, connect WSL and SSH hosts, forward ports, and upload files.
+    Keep work alive across closes and disconnects, or park terminals in the right-hand dock.
 
     - [Persistence](features/persistence/)
     - [Remoting](features/remoting/)
@@ -36,23 +46,21 @@ BeagleTerm is a desktop terminal whose shells, builds, and coding-agent chats li
     - [Background tasks and the dock](features/background-and-dock/)
   </Card>
   <Card title="Agents" icon="star">
-    Run agent chats owned by the session server, see what agents can put in the window, and connect the agent plugin and MCP server.
+    Start agent chats, connect the agent plugin and MCP server, or pair a phone over Tailscale.
 
-    - [Coding agents](features/coding-agents/)
-    - [The Inbox](inbox/)
-    - [Agents in BeagleTerm](features/agents-in-beagleterm/)
+    - [Coding-agent chats](features/coding-agents/)
+    - [What agents show in the window](features/agents-in-beagleterm/)
     - [Agent plugin and MCP](agents/plugin/)
     - [Phone access](features/phone-access/)
+    - [The Inbox (beta)](inbox/)
   </Card>
   <Card title="Output and shell" icon="terminal">
-    Use bash syntax and PowerShell on one prompt, and work with sortable, filterable object grids and git panels.
+    BeagleTerm tries each line as bash first, then PowerShell; objects render in tables you can sort, filter, and group.
 
     - [Live output](features/live-output/)
     - [Cross-platform bash](features/bash/)
   </Card>
   <Card title="Reference" icon="open-book">
-    Look up commands, MCP tools and settings, and check what BeagleTerm does not do yet.
-
     - [bctl](reference/bctl/)
     - [MCP tools](reference/mcp-tools/)
     - [Environment variables](reference/environment/)
@@ -63,8 +71,6 @@ BeagleTerm is a desktop terminal whose shells, builds, and coding-agent chats li
     - [Troubleshooting](troubleshooting/)
   </Card>
   <Card title="Compare and developer docs" icon="document">
-    Compare BeagleTerm with other terminals, multiplexers, shells, and agent CLIs, or read the architecture and protocol docs.
-
     - [How BeagleTerm compares](../compare/)
     - [Developer docs](../docs/)
   </Card>
@@ -72,6 +78,8 @@ BeagleTerm is a desktop terminal whose shells, builds, and coding-agent chats li
 
 ## Where it stands
 
-- **Client platforms:** Windows 11 x64 ships with a self-updating installer and a portable zip. Linux x64 ships as a self-contained release archive (no .NET needed) that does not self-update yet. macOS (Apple silicon or Intel) is an unsigned preview, not yet tested on a Mac, with archives in the current beta. See [Install](install/).
-- **Remote hosts:** Linux x64 only.
-- **Limits:** BeagleTerm is in beta. Read [Limitations](reference/limitations/) before you depend on it for production work.
+- **Windows 11 x64:** Choose the portable zip or installer, with no prerequisites. The installed app updates itself, though the installer isn't Authenticode-signed yet.
+- **Linux x64:** The self-contained archive needs no .NET; the window requires WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`) and libnotify (`libnotify4`).
+- **macOS:** Unsigned, unnotarized preview archives ship for Apple silicon and Intel.
+
+Linux and macOS builds notify you of new releases; re-run the install command to upgrade. Read [Limitations](reference/limitations/) before relying on BeagleTerm for production work.

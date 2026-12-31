@@ -450,7 +450,7 @@ function seedWorkspace(homeDir, e) {
   git('remote', 'add', 'origin', 'https://github.com/example/beagle-demo.git');
   w('README.md', '# beagle-demo\n\nA tiny project for the BeagleTerm tour.\n');
   w('src/server.ts', "export function start(port = 8080) {\n  console.log(`listening on ${port}`);\n}\n");
-  w('package.json', '{\n  "name": "beagle-demo",\n  "version": "0.1.0"\n}\n');
+  w('package.json', '{\n  "name": "beagle-demo",\n  "version": "0.1.0",\n  "scripts": {"build": "./build.sh"}\n}\n');
   git('add', '.');
   git('commit', '-qm', 'Initial commit');
   w('src/routes.ts', "export const routes = ['/health', '/api/items'];\n");

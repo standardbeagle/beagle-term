@@ -1,0 +1,89 @@
+{
+  "name": "close-the-window",
+  "poster": 33,
+  "segments": [
+    {
+      "id": "window",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/window.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ],
+      "args": {
+        "slate": {
+          "title": "The window is gone",
+          "sub": "App process ended at build step {step} of 1500"
+        },
+        "labels": {
+          "slate_live": "Session server now at build step",
+          "htop": "htop process number",
+          "window": "Window gone at step",
+          "tab": "Tab closed at step"
+        }
+      }
+    },
+    {
+      "id": "card-outro",
+      "title": "A desktop terminal whose builds and shells outlive the window"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "This demo build counts through 1500 steps. I'm about to kill the app, <#0.2#> so watch the counter."
+      },
+      {
+        "id": "n2",
+        "text": "My other tab runs htop, and in many terminals closing the window ends both. Now I'm back on the build."
+      },
+      {
+        "id": "n3",
+        "text": "I end the app's process, the harshest way to lose a window. The window's gone; here's the step it was at."
+      },
+      {
+        "id": "n4",
+        "text": "My build's fine. That count's still going. BeagleTerm is a desktop terminal where a small background program called the session server runs commands. The window only shows them."
+      },
+      {
+        "id": "n5",
+        "text": "I reopen BeagleTerm. <#0.2#> The yellow label shows the step when it disappeared and the step now. The build kept going with no window open.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      },
+      {
+        "id": "n6",
+        "text": "And htop is still running too, the same one."
+      },
+      {
+        "id": "n7",
+        "text": "Closing one tab works the same way. I close the build tab, and there it is under Closed here, still running."
+      },
+      {
+        "id": "n8",
+        "text": "One click on the arrow brings it back; the count's further along again."
+      },
+      {
+        "id": "n9",
+        "text": "Of course, a reboot still ends what's running, and so does stopping that background program.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n10",
+        "text": "Losing the window doesn't stop my build; <#0.2#> reopen the app, and it's further along.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}

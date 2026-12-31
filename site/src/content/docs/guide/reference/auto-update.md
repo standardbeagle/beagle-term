@@ -7,7 +7,7 @@ description: How BeagleTerm finds, verifies, and applies updates, and how a rele
 
 A per-user install checks for updates 45 seconds after launch and every 6 hours after that. Nothing is applied automatically. When an update is ready, a status-bar button reads "Update to X" and then "Restart to update", and asks you to confirm twice.
 
-Applying an update stops the local session server, which ends local sessions. On the next connection to a remote host with a different session-server payload, BeagleTerm checks what a live upgrade would interrupt. It normally upgrades without asking if nothing would be interrupted and can wait for active agent turns to finish. It asks if the impact is uncertain, work would be interrupted, a live upgrade is refused, or `BEAGLE_UPGRADE_ASK=always` is set.
+In v1.2.0-beta.3 and earlier, applying an update stops the local session server, which ends local sessions. Newer builds normally keep the local session server running and upgrade it; when local work would end, the button asks "Restart now? Local sessions end". On the next connection to a remote host with a different session-server payload, BeagleTerm checks what a live upgrade would interrupt. It normally upgrades without asking if nothing would be interrupted and can wait for active agent turns to finish. It asks if the impact is uncertain, work would be interrupted, a live upgrade is refused, or `BEAGLE_UPGRADE_ASK=always` is set.
 
 The portable copy updates in place the same way. Builds from source report updates as disabled.
 

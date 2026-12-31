@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Record a video on a fleet runner and copy the finished files back here.
 #
-#   scripts/demo-video/fleet.sh survival [engine flags]
-#   scripts/demo-video/fleet.sh --rehearse survival/segments/detach.mjs [more.mjs]   # screenshots, no video
+#   scripts/demo-video/fleet.sh close-the-window [engine flags]
+#   scripts/demo-video/fleet.sh --rehearse close-the-window/segments/window.mjs [more.mjs]   # screenshots, no video
 #
 # fleet-run ships this checkout (uncommitted work included) to whichever runner has room, runs
 # record.sh there under a booking, and this script then copies <name>/ from the runner into
@@ -18,8 +18,19 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 name="${FLEET_NAME:-bt-demo-videos}"
 log=$(mktemp)
-trap 'rm -f "$log"' EXIT
+# The voice is spoken here, where the key is, and travels as sound: a copy in .voice/, which git does not
+# ignore, so that fleet-run ships it. It is gone when this script ends.
+ship="$here/.voice"
+trap 'rm -rf "$log" "$ship"' EXIT
+speak() {
+  if [ -n "${MINIMAX_API_KEY:-${MINIMAX_AUTH_TOKEN:-}}" ]; then node "$here/lib/voice.mjs" "$1"
+  else echo "[fleet] no MiniMax key: using the lines already spoken for $1" >&2; fi
+  [ -d "$here/out/voice/$1/cache" ] || { echo "[fleet] $1 has no voice yet: beaglectl secret run MINIMAX_AUTH_TOKEN -- $0 $1" >&2; exit 1; }
+  mkdir -p "$ship/$1"; cp "$here/out/voice/$1/cache"/* "$ship/$1/"
+}
 ssh_opts=(-o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o LogLevel=ERROR)
+# The runner as ssh knows it, from fleet-run's own last line: what a machine calls itself need not resolve here.
+ran_on() { grep -aoE '^fleet-run: .* on [^ ]+: exit ' "$log" | tail -1 | sed -E 's/.* on ([^ ]+): exit $/\1/'; }
 run() { fleet-run --dirty --name "$name" --kind e2e --cores "${FLEET_CORES:-4}" --mem "${FLEET_MEM:-5G}" ${FLEET_MAX_TIME:+--max-time "$FLEET_MAX_TIME"} -- "$1" 2>&1 | tee "$log"; }
 
 if [ "${1:-}" = --rehearse ]; then
@@ -31,14 +42,14 @@ if [ "${1:-}" = --rehearse ]; then
     spec="$here/$(dirname "$(dirname "$seg")")/demo.json"
     [ -f "$spec" ] && grep -q '"remotePayloads": *true' "$spec" && remote="BEAGLE_DEMO_REMOTE=1 "
   done
-  run "${remote}node scripts/demo-video/start-demo-stack.mjs --prepare && rm -rf scripts/demo-video/out/rehearsal && . scripts/demo-video/lib/port.sh && claim_demo_port && node scripts/demo-video/rehearse.mjs$(printf ' %q' "$@")"
+  run "${remote}node scripts/demo-video/start-demo-stack.mjs --prepare && rm -rf scripts/demo-video/out/rehearsal && . scripts/demo-video/lib/port.sh && claim_demo_port && node scripts/demo-video/rehearse.mjs$(printf ' %q' "$@")" && failed=0 || failed=1   # the screenshots of a failed one say why
   line=$(grep -a '^REHEARSAL ' "$log" | tail -1)
   [ -n "$line" ] || { echo "[fleet] rehearsal did not finish" >&2; exit 1; }
-  host=$(sed -E 's/.*host=([^ ]+).*/\1/' <<<"$line"); dir=$(sed -E 's/.*dir=([^ ]+).*/\1/' <<<"$line")
+  host=$(ran_on); dir=$(sed -E 's/.*dir=([^ ]+).*/\1/' <<<"$line")
   dest="${BEAGLE_DEMO_REHEARSAL_TO:-$here/out/rehearsal}"
   rm -rf "$dest"; mkdir -p "$(dirname "$dest")"
   scp -q -r "${ssh_opts[@]}" "$host:$dir" "$dest"
-  echo "[fleet] screenshots -> $dest"; exit 0
+  echo "[fleet] screenshots -> $dest"; exit "$failed"
 fi
 
 pull_to="${BEAGLE_DEMO_PULL_TO:-$here/out/deliver}"
@@ -48,16 +59,18 @@ if [ "${1:-}" = --each ]; then
   # not asked for a slot per video. A demo that fails does not stop the ones after it.
   shift
   [ $# -gt 0 ] || { echo "usage: fleet.sh --each <demo-dir...>" >&2; exit 2; }
+  for d in "$@"; do speak "${d%/}"; done
   run "$(for d in "$@"; do printf '%s %q || echo "[fleet] %s FAILED"; BEAGLE_DEMO_SKIP_PREPARE=1 ' "$rec" "$d" "$d"; done) true"
 else
   demo="${1:?usage: fleet.sh <demo-dir> [engine flags] | --each <demo-dir...> | --rehearse <segment.mjs...>}"; shift
+  speak "${demo%/}"
   run "$rec $demo$(printf ' %q' "$@")"
 fi
 lines=$(grep -a '^DELIVERED ' "$log")
 [ -n "$lines" ] || { echo "[fleet] no DELIVERED line; nothing to copy" >&2; exit 1; }
 mkdir -p "$pull_to"
+host=$(ran_on)
 while read -r line; do
-  host=$(sed -E 's/.*host=([^ ]+).*/\1/' <<<"$line")
   dir=$(sed -E 's/.*dir=([^ ]+).*/\1/' <<<"$line")
   scp -q -r "${ssh_opts[@]}" "$host:$dir" "$pull_to/"
   ssh -n "${ssh_opts[@]}" "$host" "rm -rf '$dir'"

@@ -9,6 +9,9 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0-noble
 
 # node runs Vite and the mock agents.
 COPY --from=node:24-bookworm /usr/local/bin/node /usr/local/bin/node
+# npm: the films start their build as anyone would, with `npm run build`.
+COPY --from=node:24-bookworm /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

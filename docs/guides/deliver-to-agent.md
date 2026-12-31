@@ -48,7 +48,7 @@ The same is available on the daemon socket and over MCP:
 
 The daemon puts the message in the terminal's mailbox. What happens next depends on the agent:
 
-- **Claude Code, with the beagleterm plugin** (`bctl agents setup claude`, or the plugin directory
+- **Claude Code, with the beagleterm plugin** (`bctl agents setup --agent claude`, or the plugin directory
   BeagleTerm names in every terminal). The plugin's hooks hand the mail over after each tool call and
   on each new prompt, as context. They also hand it over when the agent is about to stop: the stop is
   blocked with the mail as its reason, so the agent reads it before it goes idle. Each message is acked

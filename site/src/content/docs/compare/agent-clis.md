@@ -50,7 +50,7 @@ BeagleTerm keeps Claude Code, Codex CLI, and Gemini CLI running after you close 
 - **MCP server and agent plugin.** `bctl mcp` is an MCP server over standard input and output, and the `beagleterm` plugin adds skills for using it. With them an agent can read and drive terminals, split panes, message other agents, ask you questions through option cards and interviews, post notices, run long operations, and use stored secrets without seeing their values. To set them up:
   - **Claude Code in a BeagleTerm terminal:** the plugin and MCP server load automatically. Set `BEAGLE_AGENT_PLUGIN=off` to stop that.
   - **Claude Code elsewhere:** run `claude mcp add beagleterm -- bctl mcp`.
-  - **Codex, Gemini, OpenCode, and Copilot:** run `bctl agents setup`, inside BeagleTerm or not.
+  - **Codex, Gemini, OpenCode, and Copilot:** run `bctl agents setup --agent <codex|gemini|opencode|copilot>`, inside BeagleTerm or not.
 - **Hooks.** `bctl hooks print` and `bctl hooks install` (for `claude`, `codex`, or `gemini`) give each CLI hooks that report its state directly to the dock. `install` supports `--dry-run` and backs up existing settings first. `bctl activity report --state <state>` sets a state by hand.
 - **Remote execution.** Running `/claude` or a shell CLI inside a `/wsl` or `/workspace user@host` tab runs the CLI on that Linux x64 host next to the code, with drag-and-drop file upload and, on SSH workspaces, detection of listening TCP ports with an offer to forward them.
 

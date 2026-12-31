@@ -1,7 +1,6 @@
 {
   "name": "latest-features-tail",
   "poster": 3,
-  "setup": {"upstreamReadyMs": 180000, "pageLoadMs": 180000},
   "segments": [
     {
       "id": "card-inline",
