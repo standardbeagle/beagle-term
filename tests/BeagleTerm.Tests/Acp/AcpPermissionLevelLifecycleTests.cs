@@ -19,11 +19,25 @@ public class AcpPermissionLevelLifecycleTests
     private static readonly TimeSpan Timeout = TestTimeouts.Hang;
     private static string Cwd => AppContext.BaseDirectory;
 
-    private static string? MockCommand(bool agyModes = false)
+    private static string? MockCommand(bool agyModes = false, string? modes = null)
     {
         var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "Fixtures", "mock-acp.js"));
         if (!File.Exists(script) || script.Contains(' ') || !NodeAvailable()) return null;
-        return agyModes ? $"node {script} --modes=agy" : $"node {script}";
+        if (agyModes) modes = "agy";
+        return modes is null ? $"node {script}" : $"node {script} --modes={modes}";
+    }
+
+    /// <summary>The mock under Codex's program name, which is how BeagleTerm knows which agent it runs.</summary>
+    internal static string CodexCommand(TestTempDir bin, string mock)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllText(bin.File("codex-acp.cmd"), $"@{mock} %*\r\n");
+            return bin.File("codex-acp.cmd");
+        }
+        File.WriteAllText(bin.File("codex-acp"), $"#!/bin/sh\nexec {mock} \"$@\"\n");
+        File.SetUnixFileMode(bin.File("codex-acp"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return bin.File("codex-acp");
     }
 
     private static bool NodeAvailable()
@@ -140,6 +154,126 @@ public class AcpPermissionLevelLifecycleTests
         // Back to Ask: the agent leaves the accept-edits mode the level put it in.
         await svc.SetPermissionAsync("perm-edits", AcpPermissionLevel.Ask).WaitAsync(Timeout);
         Assert.Equal("MODE: default", await watch.TurnAsync(svc, "perm-edits", "/mode"));
+    }
+
+    /// <summary>Sends <paramref name="method"/> as the agent would, and gives what the chat was shown and the turn that waits.</summary>
+    private static async Task<(JsonElement Shown, Task<string> Turn)> AgentAsksAsync(AcpService svc, Watch watch, string sessionId, string method, string prm)
+    {
+        watch.ResetAsked();
+        var turn = watch.TurnAsync(svc, sessionId, "/request {\"method\":\"" + method + "\",\"params\":" + prm + "}");
+        var first = await Task.WhenAny(watch.AskedTask, turn).WaitAsync(Timeout);
+        Assert.True(first == watch.AskedTask, "nobody was asked; the agent got: " + (turn.IsCompleted ? await turn : ""));
+        using var asked = JsonDocument.Parse(await watch.AskedTask);
+        return (asked.RootElement.Clone(), turn);
+    }
+
+    private const string CursorPlan = """{"toolCallId":"tc-plan","name":"Tidy the notes","overview":"Sorts them.","plan":"# Steps\n1. Read\n2. Sort","todos":[],"phases":[{"name":"First","todos":[{"id":"1","content":"Read all of them","status":"pending"}]}]}""";
+
+    /// <summary>
+    /// Cursor's plan is the user's to accept, at every level and also when the level is raised while it waits. Its text is in
+    /// the chat before the question. The reply is Cursor's own (2026.12.29): an error would count as consent.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("accept", false, """{"outcome":{"outcome":"accepted"}}""")]
+    [InlineData("reject", false, """{"outcome":{"outcome":"rejected"}}""")]
+    [InlineData("something-else", false, """{"outcome":{"outcome":"cancelled"}}""")]
+    [InlineData(null, true, """{"outcome":{"outcome":"cancelled"}}""")]
+    public async Task CursorsPlan_IsTheUsersToAccept(string? option, bool cancelled, string reply)
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, Cwd, command, "plan", sendInitialPrompt: false, permission: AcpPermissionLevel.AllowAll).WaitAsync(Timeout);
+        var (shown, turn) = await AgentAsksAsync(svc, watch, "plan", "cursor/create_plan", CursorPlan);
+        Assert.Contains("Tidy the notes", shown.GetProperty("toolCall").GetProperty("title").GetString());
+        Assert.Equal(["accept", "reject"], shown.GetProperty("options").EnumerateArray().Select(o => o.GetProperty("optionId").GetString()));
+
+        await svc.SetPermissionAsync("plan", AcpPermissionLevel.Ask).WaitAsync(Timeout);
+        Assert.Empty(await svc.SetPermissionAsync("plan", AcpPermissionLevel.AllowAll).WaitAsync(Timeout));
+        Assert.False(turn.IsCompleted);
+        Assert.True(svc.RespondPermission("plan", shown.GetProperty("requestId").GetString()!, option, cancelled));
+        var text = await turn.WaitAsync(Timeout);
+        Assert.EndsWith("REPLY " + reply, text);
+        foreach (var part in new[] { "Tidy the notes", "Sorts them.", "2. Sort", "First", "Read all of them" }) Assert.Contains(part, text);
+        Assert.Empty(watch.Approved);
+    }
+
+    [SkippableFact]
+    public async Task Stop_CancelsCursorsPlanAndQuestion_AndNeverAnswersWithAnError()
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, Cwd, command, "stop", sendInitialPrompt: false).WaitAsync(Timeout);
+        foreach (var (method, prm) in new[] { ("cursor/create_plan", CursorPlan), ("cursor/ask_question", CursorQuestions) })
+        {
+            var (_, turn) = await AgentAsksAsync(svc, watch, "stop", method, prm);
+            svc.Abort("stop");
+            Assert.EndsWith("""REPLY {"outcome":{"outcome":"cancelled"}}""", await turn.WaitAsync(Timeout));
+        }
+    }
+
+    private const string CursorQuestions = """{"toolCallId":"tc-ask","title":"About the colours","questions":[{"id":"colour","prompt":"Which colour?","options":[{"id":"b","label":"Blue"},{"id":"g","label":"Green"}],"allowMultiple":false},{"id":"rooms","prompt":"Which rooms?","options":[{"id":"k","label":"Kitchen"},{"id":"h","label":"Hall"},{"id":"a","label":"Attic"}],"allowMultiple":true}]}""";
+
+    /// <summary>Cursor's questions come as one form, one that takes several answers included; no level answers them.</summary>
+    [SkippableTheory]
+    [InlineData("accept", """{"q0":"g","q1":["k","a"]}""", """{"outcome":{"outcome":"answered","answers":[{"questionId":"colour","selectedOptionIds":["g"]},{"questionId":"rooms","selectedOptionIds":["k","a"]}]}}""")]
+    [InlineData("accept", """{"q1":["h","not offered"]}""", """{"outcome":{"outcome":"answered","answers":[{"questionId":"rooms","selectedOptionIds":["h"]}]}}""")]
+    [InlineData("accept", "{}", """{"outcome":{"outcome":"skipped"}}""")]
+    [InlineData("decline", null, """{"outcome":{"outcome":"skipped"}}""")]
+    [InlineData("cancel", null, """{"outcome":{"outcome":"cancelled"}}""")]
+    public async Task CursorsQuestions_AreTheUsersToAnswer(string action, string? content, string reply)
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, Cwd, command, "ask", sendInitialPrompt: false, permission: AcpPermissionLevel.AllowAll).WaitAsync(Timeout);
+        var (shown, turn) = await AgentAsksAsync(svc, watch, "ask", "cursor/ask_question", CursorQuestions);
+        Assert.Equal("elicitation", shown.GetProperty("kind").GetString());
+        var fields = shown.GetProperty("elicitation").GetProperty("requestedSchema").GetProperty("properties");
+        Assert.Equal(("Which colour?", "string"), (fields.GetProperty("q0").GetProperty("title").GetString(), fields.GetProperty("q0").GetProperty("type").GetString()));
+        Assert.Equal(["Kitchen", "Hall", "Attic"], fields.GetProperty("q1").GetProperty("items").GetProperty("oneOf").EnumerateArray().Select(o => o.GetProperty("title").GetString()));
+        JsonElement? given = content is null ? null : JsonDocument.Parse(content).RootElement.Clone();
+        Assert.True(svc.RespondPermission("ask", shown.GetProperty("requestId").GetString()!, null, cancelled: false, new AcpQuestionAnswer(action, given)));
+        Assert.Equal("REPLY " + reply, await turn.WaitAsync(Timeout));
+        Assert.Empty(watch.Approved);
+    }
+
+    /// <summary>Raising the level answers the permissions that wait, and leaves a question to the user.</summary>
+    [SkippableFact]
+    public async Task RaisingTheLevel_LeavesAQuestionToTheUser()
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, Cwd, command, "raise-q", sendInitialPrompt: false).WaitAsync(Timeout);
+        var (shown, turn) = await AgentAsksAsync(svc, watch, "raise-q", "session/request_permission",
+            """{"toolCall":{"toolCallId":"q","title":"Which colour?","kind":"other"},"options":[{"optionId":"blue","kind":"allow_once"},{"optionId":"green","kind":"allow_once"},{"optionId":"skip","kind":"reject_once"}]}""");
+        foreach (var level in Enum.GetValues<AcpPermissionLevel>())
+            Assert.Empty(await svc.SetPermissionAsync("raise-q", level).WaitAsync(Timeout));
+        Assert.True(svc.RespondPermission("raise-q", shown.GetProperty("requestId").GetString()!, "green", cancelled: false));
+        Assert.Contains("green", await turn.WaitAsync(Timeout));
+        Assert.Empty(watch.Approved);
+    }
+
+    /// <summary>Codex starts where it judges its commands itself; the mode in which it asks is set before the first prompt.</summary>
+    [SkippableTheory]
+    [InlineData("codex", "read-only", null)]
+    [InlineData("codex-no-asking", "agent", "Auto review")]
+    public async Task Codex_IsWhereItAsks_BeforeTheFirstPrompt_OrTheChatSaysItMayNot(string modes, string mode, string? skips)
+    {
+        using var bin = TestTempDir.Create("codex");
+        var command = MockCommand(modes: modes) is { } mock ? CodexCommand(bin, mock) : null;
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, Cwd, command, "codex", sendInitialPrompt: false).WaitAsync(Timeout);
+        Assert.Equal("MODE: " + mode, await watch.TurnAsync(svc, "codex", "/mode"));
+        Assert.Equal(skips, svc.SkipsQuestionsOf("codex", svc.ConfigOptionsOf("codex")!));
     }
 
     [SkippableFact]

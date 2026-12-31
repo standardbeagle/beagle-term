@@ -501,7 +501,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         // puts an agent in one (a phone chooses Allow all, which needs Full terminal and is recorded). "Accept edits" is
         // any window's, as the level is.
         if (!client.IsLocalWindow && _acp.ConfigOptionsOf(sessionId) is { } options
-            && AcpPermissionPolicy.IsSkippingMode(options, optionId, value, bypassOnly: client.IsWindow))
+            && AcpPermissionPolicy.IsSkippingMode(options, optionId, value, _acp.AgentOf(sessionId), bypassOnly: client.IsWindow))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 client.IsWindow ? AcpPermissionAuthority.ModeFromAPhoneMessage : AcpPermissionAuthority.UserOnlyMessage, new { reason = "user-only" }, ct);

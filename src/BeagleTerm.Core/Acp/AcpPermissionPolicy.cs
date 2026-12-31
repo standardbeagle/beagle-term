@@ -149,13 +149,28 @@ public static class AcpPermissionPolicy
         && tc.TryGetProperty("kind", out var k) && k.ValueKind == JsonValueKind.String ? k.GetString() : null;
 
     /// <summary>
+    /// Whether a permission request asks the user to DECIDE something rather than to permit it, so that no level may answer:
+    /// a finished plan (<c>switch_mode</c>: Codex's), a message an MCP server has for the user (Codex passes it on as
+    /// <c>elicitation:…</c>), or a question with a button per choice. The last is told by several allow-once options and no
+    /// allow-always: a permission with two ways to allow it once (Codex's wider rights) can be given for good as well.
+    /// </summary>
+    private static bool IsDecision(JsonElement request, JsonElement options)
+    {
+        if (ToolKindOf(request) == "switch_mode") return true;
+        if (request.TryGetProperty("toolCall", out var call) && call.ValueKind == JsonValueKind.Object
+            && Str(call, "toolCallId")?.StartsWith("elicitation:", StringComparison.Ordinal) == true) return true;
+        var kinds = options.EnumerateArray().Where(o => o.ValueKind == JsonValueKind.Object).Select(o => Str(o, "kind")).ToList();
+        return kinds.Count(k => k == "allow_once") > 1 && !kinds.Contains("allow_always");
+    }
+
+    /// <summary>
     /// The allow-once option: <c>kind: allow_once</c>, else <c>allow_always</c> only when it is the sole allow option an
     /// agent offers, else (an agent that sends no kinds) one whose id is <c>allow</c> / <c>allow_once</c>. Null when
-    /// nothing reads as an allow.
+    /// nothing reads as an allow, and for what only the user decides (<see cref="IsDecision"/>).
     /// </summary>
     internal static AcpPermissionOptionChoice? AllowOnceOption(JsonElement request)
     {
-        if (!request.TryGetProperty("options", out var opts) || opts.ValueKind != JsonValueKind.Array) return null;
+        if (!request.TryGetProperty("options", out var opts) || opts.ValueKind != JsonValueKind.Array || IsDecision(request, opts)) return null;
         var options = opts.EnumerateArray()
             .Where(o => o.ValueKind == JsonValueKind.Object)
             .Select(o => new AcpPermissionOptionChoice(Str(o, "optionId") ?? "", Str(o, "name"), Str(o, "kind")))
@@ -184,10 +199,28 @@ public static class AcpPermissionPolicy
         AcpConfigOptionChoice? target;
         if (level == AcpPermissionLevel.AcceptEdits && acceptEdits is not null && agent is not { OwnAcceptEditsGoesTooFar: true } && (current is null || IsBypassMode(current) || IsAcceptEditsMode(current) || IsAskingMode(current)))
             target = acceptEdits;
-        else if (current is not null && Skips(level, current, agent)) target = AskingModes.Select(n => mode.Options.FirstOrDefault(c => Is(c, n))).FirstOrDefault(c => c is not null);
+        else if (current is not null && Skips(level, current, agent)) target = AskingModes.Select(n => mode.Options.FirstOrDefault(c => Is(c, n) && !Skips(level, c, agent))).FirstOrDefault(c => c is not null);
         else return null;
         return target is null || target.Value == mode.CurrentValue ? null : (mode.Id, target.Value);
     }
+
+    /// <summary>
+    /// Every setting <paramref name="level"/> changes: the mode (<see cref="ModeFor"/>), and the agent's own "allow all"
+    /// switch, off at every level for the same reason as a bypass mode. Copilot's stays on when it leaves Autopilot.
+    /// </summary>
+    public static IReadOnlyList<(string OptionId, string Value)> SettingsFor(AcpPermissionLevel level, IReadOnlyList<AcpConfigOption> options, AcpAgentDefinition? agent = null)
+    {
+        var changes = new List<(string, string)>();
+        if (ModeFor(level, options, agent) is { } mode) changes.Add(mode);
+        if (OwnAllowAll(options) is { } own && own.CurrentValue != Off) changes.Add((own.Id, Off));
+        return changes;
+    }
+
+    private const string Off = "off";
+
+    /// <summary>The agent's own switch for asking less (Copilot's <c>allow_all</c>: off, auto, on), or null.</summary>
+    private static AcpConfigOption? OwnAllowAll(IReadOnlyList<AcpConfigOption> options) =>
+        options.FirstOrDefault(o => o.Category == "permissions" && o.Options.Any(c => c.Value == Off));
 
     /// <summary>
     /// The agent's mode, by the name it shows, when it is one in which the agent acts without asking what
@@ -195,30 +228,44 @@ public static class AcpPermissionPolicy
     /// </summary>
     public static string? SkipsQuestions(AcpPermissionLevel level, IReadOnlyList<AcpConfigOption> options, AcpAgentDefinition? agent = null) =>
         ModeOf(options) is { } mode && mode.Options.FirstOrDefault(c => c.Value == mode.CurrentValue) is { } current && Skips(level, current, agent)
-            ? current.Name ?? current.Value : null;
+            ? current.Name ?? current.Value
+            : OwnAllowAll(options) is { } own && own.CurrentValue is { } value && value != Off
+                ? $"{own.Name ?? own.Id}: {own.Options.FirstOrDefault(c => c.Value == value)?.Name ?? value}" : null;
 
     /// <summary>Whether setting <paramref name="value"/> puts the agent in a mode that skips questions: the user's to choose,
     /// as the levels are. <paramref name="bypassOnly"/>: leave accept-edits modes out.</summary>
-    public static bool IsSkippingMode(IReadOnlyList<AcpConfigOption> options, string optionId, string value, bool bypassOnly = false) =>
-        ModeOf(options) is { } mode && mode.Id == optionId
-        && mode.Options.FirstOrDefault(c => c.Value == value) is var choice && Skips(bypassOnly ? AcpPermissionLevel.AcceptEdits : AcpPermissionLevel.Ask, choice ?? new AcpConfigOptionChoice { Value = value });
+    public static bool IsSkippingMode(IReadOnlyList<AcpConfigOption> options, string optionId, string value, AcpAgentDefinition? agent = null, bool bypassOnly = false)
+    {
+        if (OwnAllowAll(options) is { } own && own.Id == optionId) return value != Off;
+        if (ModeOf(options) is not { } mode || mode.Id != optionId) return false;
+        var choice = mode.Options.FirstOrDefault(c => c.Value == value) ?? new AcpConfigOptionChoice { Value = value };
+        return ActsUnasked(choice, agent) || (!bypassOnly && IsAcceptEditsMode(choice));
+    }
 
     private static AcpConfigOption? ModeOf(IReadOnlyList<AcpConfigOption> options) => options.FirstOrDefault(o => o.Category == "mode" && o.Options.Count > 0);
 
     private static bool Skips(AcpPermissionLevel level, AcpConfigOptionChoice mode, AcpAgentDefinition? agent = null) =>
-        IsBypassMode(mode) || (IsAcceptEditsMode(mode) && level switch
+        (level == AcpPermissionLevel.AllowAll ? IsBypassMode(mode) : ActsUnasked(mode, agent)) || (IsAcceptEditsMode(mode) && level switch
         {
             AcpPermissionLevel.AllowAll => false,
             AcpPermissionLevel.AcceptEdits => agent is { OwnAcceptEditsGoesTooFar: true },
             _ => true,
         });
 
-    /// <summary>Modes in which an agent asks, best first. <c>read-only</c> is codex's; <c>agent</c> is Cursor's and Copilot's.</summary>
+    /// <summary>Runs commands unasked: a bypass by its name, or a mode this agent is known to act in (<see cref="AcpAgentDefinition.ModesThatDoNotAsk"/>).</summary>
+    private static bool ActsUnasked(AcpConfigOptionChoice mode, AcpAgentDefinition? agent) =>
+        IsBypassMode(mode) || agent?.ModesThatDoNotAsk.Contains(mode.Value, StringComparer.OrdinalIgnoreCase) == true;
+
+    /// <summary>
+    /// Modes in which an agent asks, best first. <c>read-only</c> is codex's; <c>agent</c> is Cursor's and Copilot's. A name
+    /// alone does not settle it: codex has an <c>agent</c> too, in which it does not ask (<see cref="ActsUnasked"/>).
+    /// </summary>
     private static readonly string[] AskingModes = ["default", "normal", "agent", "build", "readonly"];
 
     private static bool IsAskingMode(AcpConfigOptionChoice c) => AskingModes.Any(n => Is(c, n));
 
-    private static bool Is(AcpConfigOptionChoice c, string name) => Normal(c.Value) == name || Normal(c.Name) == name;
+    private static bool Is(AcpConfigOptionChoice c, string name) => Normal(c.Value) == name || Normal(c.Name) == name
+        || (c.Value.IndexOf('#') is >= 0 and var at && Normal(c.Value[(at + 1)..]) == name);      // Copilot's: an address
 
     private static bool IsAcceptEditsMode(AcpConfigOptionChoice c) =>
         new[] { "acceptedits", "autoedit", "autoedits", "acceptedit" }.Any(n => Is(c, n));

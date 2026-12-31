@@ -30,6 +30,7 @@ function host() {
   return {
     transport,
     prompts: () => sent.filter((s) => s.method === 'chat:prompt').map((s) => s.payload),
+    answers: () => sent.filter((s) => s.method === 'chat:answer').map((s) => s.payload),
     out: (method: string) => open.filter((r) => r.method === method).length,
     ok: (method: string, value: unknown = {}) => settle(method, { ok: true, value }),
     fail: (method: string, code: RpcFailureCode, payload?: unknown) =>
@@ -143,6 +144,23 @@ describe('a prompt whose reply was lost', () => {
       expect(v.chat.queue).toMatchObject([{ text: 'deploy it' }]);
       v.stop();
     }
+  });
+});
+
+describe('two approvals asked at once', () => {
+  it('come one after the other, each answer going to its own request', async () => {
+    const h = host();
+    const v = await opened(h, true);
+    h.emit(...asks('q1'));
+    h.emit(...asks('q2'));
+    for (const id of ['q1', 'q2']) {
+      expect(v.chat.question).toMatchObject({ requestId: id });
+      void v.answer(`allow-${id}`);
+      await h.ok('chat:answer');
+      h.emit('acp.permissionResolved', { requestId: id });
+    }
+    expect(h.answers()).toMatchObject([{ questionId: 'q1', optionId: 'allow-q1' }, { questionId: 'q2', optionId: 'allow-q2' }]);
+    expect(v.chat.question).toBeNull();
   });
 });
 
