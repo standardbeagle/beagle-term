@@ -137,7 +137,23 @@
     }
     // The RPC reply is camelCase with ordinal enums; `data` is the PowerShell object shape.
     // Handing the reply straight through would blank every field the template reads.
-    onData?.(normalizeStatusReply(outcome.value), { asked });
+    const next = normalizeStatusReply(outcome.value);
+    onData?.(next, { asked });
+    void followSelection(extractGitStatusData(next).files);
+  }
+
+  /** The diff on screen follows the repository: what was staged or committed is no longer offered for staging. */
+  async function followSelection(now: typeof files): Promise<void> {
+    if (!selectedFile) return;
+    const { path, zone } = selectedFile;
+    if (now[zone].some((f) => f.path === path)) await loadDiff(path, zone);
+    else clearSelection();
+  }
+
+  function clearSelection() {
+    selectedFile = null;
+    diffContent = '';
+    diffHunks = [];
   }
 
   /** Run a mutation, report its failure, and re-read the repository on success. */
@@ -173,16 +189,18 @@
   // File selection / diff
   async function selectFile(path: string, zone: 'staged' | 'unstaged' | 'untracked') {
     if (selectedFile?.path === path && selectedFile?.zone === zone) {
-      selectedFile = null;
-      diffContent = '';
-      diffHunks = [];
+      clearSelection();
       return;
     }
+    clearSelection();
     selectedFile = { path, zone };
-    diffContent = '';
-    diffHunks = [];
+    diffLoading = zone !== 'untracked';
+    await loadDiff(path, zone);
+  }
+
+  /** Reads the selected file's diff. What is shown stays until the answer is here, and an unticked hunk stays unticked. */
+  async function loadDiff(path: string, zone: 'staged' | 'unstaged' | 'untracked') {
     if (zone === 'untracked') return;
-    diffLoading = true;
 
     const outcome = await client.call<{
       files?: Array<{
@@ -210,11 +228,11 @@
     diffOldPath = fileDiff.oldPath ?? null;
     const prefixed = (l: { type: unknown; content: string }) => diffLinePrefix(l.type) + l.content;
     diffContent = fileDiff.hunks.flatMap((h) => [h.header, ...h.lines.map(prefixed)]).join('\n');
-    diffHunks = fileDiff.hunks.map((h) => ({
-      header: h.header,
-      lines: h.lines.map(prefixed),
-      selected: true
-    }));
+    const unticked = new Set(diffHunks.filter((h) => !h.selected).map((h) => h.lines.join('\n')));
+    diffHunks = fileDiff.hunks.map((h) => {
+      const lines = h.lines.map(prefixed);
+      return { header: h.header, lines, selected: !unticked.has(lines.join('\n')) };
+    });
   }
 
   function stageFile(path: string) {
