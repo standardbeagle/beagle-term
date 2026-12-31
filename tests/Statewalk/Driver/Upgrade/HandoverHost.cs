@@ -23,6 +23,9 @@ sealed class HandoverHost : IDisposable
     // One for the whole run: building its PowerShell takes seconds. For the same reason no new server gets to rebuild it (RebuildGateForTests).
     private static readonly Lazy<SessionManagerInstance> s_manager = new(() => new SessionManagerInstance("sm-statewalk-handover", "statewalk") { JobControlBash = () => null });
 
+    /// <summary>The session manager of every scenario. It outlives them: take it out of a server before that one is disposed.</summary>
+    public static SessionManagerInstance Manager => s_manager.Value;
+
     private readonly List<Daemon> _servers = [];
     private readonly List<DaemonWireClient> _clients = [];
     private readonly HashSet<string> _programs = new(StringComparer.Ordinal);
@@ -88,22 +91,35 @@ sealed class HandoverHost : IDisposable
         next.KeepStateRootOnDisposeForTests = true;
         next.RebuildGateForTests = _rebuild.Task;
         _servers.Add(next);
-        var received = new TaskCompletionSource<LiveUpgradeLaunch?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Outcome = Task.Run(() => Old.UpgradeAsync(path =>
-        {
-            _ = Task.Run(async () =>
-            {
-                try { received.SetResult(await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", path])); }
-                catch (Exception) { received.SetResult(null); } // the old server says why
-            });
-            return 0;
-        }, CancellationToken.None));
-        await Task.WhenAny(received.Task, Outcome).WaitAsync(Bound);
-        if (!received.Task.IsCompleted || await received.Task is not { } launch) return null;
+        Outcome = Begin(Old, out var received);
+        if (await LaunchAsync(received, Outcome) is not { } launch) return null;
         _launch = launch;
         launch.Expect(next);
         await next.StartAsync();
         return launch;
+    }
+
+    /// <summary>Begins a hand-over of <paramref name="from"/>. What the server that is to take over receives comes in <paramref name="received"/>.</summary>
+    public static Task<Daemon.UpgradeOutcome> Begin(Daemon from, out Task<LiveUpgradeLaunch?> received)
+    {
+        var launch = new TaskCompletionSource<LiveUpgradeLaunch?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        received = launch.Task;
+        return Task.Run(() => from.UpgradeAsync(path =>
+        {
+            _ = Task.Run(async () =>
+            {
+                try { launch.SetResult(await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", path])); }
+                catch (Exception) { launch.SetResult(null); } // the old server says why
+            });
+            return 0;
+        }, CancellationToken.None));
+    }
+
+    /// <summary>What the new server received once it may take the path; null when the old one did not hand over.</summary>
+    public static async Task<LiveUpgradeLaunch?> LaunchAsync(Task<LiveUpgradeLaunch?> received, Task<Daemon.UpgradeOutcome> outcome)
+    {
+        await Task.WhenAny(received, outcome).WaitAsync(Bound);
+        return received.IsCompleted ? await received : null;
     }
 
     /// <summary>A whole upgrade, as far as it goes.</summary>

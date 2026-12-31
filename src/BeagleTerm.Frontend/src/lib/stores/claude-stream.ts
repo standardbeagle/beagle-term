@@ -168,7 +168,7 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
         if (msg.seededText && !parts.link.replaying) break;
         show(msg);
         if (msg.interrupted) turnInterrupted = true;
-        parts.prompts.settleReplayedPrompts(msg.toolResults.map((r) => r.id));
+        parts.prompts.callsEnded(msg.toolResults.map((r) => r.id));
         for (const _ of msg.toolResults) session.stats.recordToolEnd();
         if (msg.toolResults.some((r) => !subagentOf(session.messages, r.id)) && !session.turnAbandoned) showStatus();
         break;
