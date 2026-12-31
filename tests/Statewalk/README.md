@@ -72,7 +72,7 @@ Each model is one state space, kept small enough to go through completely: every
 | Models | Spaces | States | Requests of a full run |
 |---|---|---|---|
 | driven against the daemon | 143 | 8,323 | 127,574 |
-| driven against the window | 18 | 1,831 | 9,456 |
+| driven against the window | 14 | 1,331 | 8,658 |
 | not driven | 196 | 34,920 | 1,061,281 |
 
 A page under `docs/states` gives its own space's size. Half the spaces have at most 17 states, and all but nine at most 1,000. A driver of a space up to about 3,000
