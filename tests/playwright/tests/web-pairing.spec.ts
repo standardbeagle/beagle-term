@@ -17,6 +17,7 @@ import net, { type AddressInfo } from 'node:net';
 import path from 'node:path';
 import { devices, type Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
+import { freePort } from '../fixtures/phone-network';
 import { testTempDir } from '../fixtures/temp';
 import { openSettings, runCommand } from '../fixtures';
 import { buildBctl } from '../fixtures/bctl';
@@ -26,8 +27,8 @@ const webDll = ['Debug', 'Release']
   .map((c) => path.join(repo, 'src/BeagleTerm.Web/bin', c, 'net10.0/beagle-web.dll'))
   .find((p) => existsSync(p));
 const wwwroot = path.join(repo, 'src/BeagleTerm/wwwroot');
-const port = 5390 + Math.floor(Math.random() * 400);
-const origin = `http://127.0.0.1:${port}`;
+let port = 0; // a free one, taken in beforeAll
+let origin = '';
 
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
@@ -38,6 +39,8 @@ test.describe.configure({ mode: 'serial' });
 test.beforeAll(async () => {
   test.skip(!webDll, 'the web host add-on is not built (dotnet build src/BeagleTerm.Web)');
   test.skip(!existsSync(path.join(wwwroot, 'pair.html')), 'the frontend is not built into src/BeagleTerm/wwwroot (pnpm build)');
+  port = await freePort();
+  origin = `http://127.0.0.1:${port}`;
   web = spawn('dotnet', [webDll!, '--port', String(port), '--wwwroot', wwwroot], {
     // The backend's own instance AND its UID, which SocketPathBuilder names the runtime directory by: web.sock
     // lives there, and a web host bound under this runner's UID was found (web.json is not under it) but never

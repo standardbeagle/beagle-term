@@ -12,8 +12,11 @@ daemon behaviour, and the SSH/Docker specs, whose fixtures are Linux containers)
 fleet runners; `// e2e: windows: <why>` specs (WSL, ConPTY, a `win32` branch, the local Windows shell) run on
 the Windows E2E boxes, which can run everything and do nightly. `// e2e: linux and windows: <why>` specs take
 another way on Windows (a `.cmd` program, `bctl.exe`): they run per change on Linux, and nightly on both. Off Windows, `tman e2e` hands over to
-`scripts/run-e2e-linux.ps1`, which runs only the linux tier, on its own ports and app directories, one stack
-per machine. Give a new spec that line. Fast Checks (`node tests/playwright/scripts/check-e2e-platforms.mjs`)
+`scripts/run-e2e-linux.ps1`, which runs only the linux tier, on its own ports and app directories. Runs from
+separate checkouts go side by side on one machine, each on the first free instance of `e2e`, `e2e-w1`, `e2e-w2` and
+`e2e-w3`; two runs in one checkout take turns. So a spec takes a free port (`freePort`, `fixtures/phone-network.ts`),
+never a fixed or random one, and ends only processes it started. Specs that need the Docker fixtures run in batches
+of their own, because those are one set per machine. Give a new spec that line. Fast Checks (`node tests/playwright/scripts/check-e2e-platforms.mjs`)
 fails a spec without it, a malformed one, or a `linux` spec that drives WSL. dev-setup's
 `bt-e2e --where auto` splits a run by these lines.
 **A green run whose fixtures were not up is not a full verdict.** When Docker does not answer in WSL the SSH and
