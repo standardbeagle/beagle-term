@@ -185,7 +185,9 @@ export function firstInstallNow(f: ConnectFailed): FirstInstallNow | null {
 }
 
 /** The two answers, for a machine of a console. */
-export const sendHelperTo = (f: ConnectFailed): Promise<void> => sendHelper(backendKeyOf(f), f.other.label, () => void retryConnect(f));
+export const sendHelperTo = (f: ConnectFailed): Promise<void> => sendHelper(backendKeyOf(f), f.other.label, () => void retryConnect(f, {
+  onConnected: () => desktopStore.settleInstallAsked(f.cliId, f.hostKey, TEXT.connected(f.other.label))
+}));
 
 export function plainInsteadOf(f: ConnectFailed): Promise<void> {
   // The connect this ends is the user's to end: not a failure to report.
@@ -201,10 +203,10 @@ export function connectLineOf(other: OtherMachine): string | null {
 }
 
 /** Connects again: the same act that added it, so the line points at it again while it connects. */
-export async function retryConnect(f: ConnectFailed): Promise<ConsoleRefusal | null> {
+export async function retryConnect(f: ConnectFailed, opts: MachineConnectHooks = {}): Promise<ConsoleRefusal | null> {
   const cli = cliById(f.cliId);
   if (!cli) return { message: 'This console is closed.' };
-  const r = await addMachineTo(cli, f.other);
+  const r = await addMachineTo(cli, f.other, opts);
   return 'message' in r ? r : null;
 }
 
