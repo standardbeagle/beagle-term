@@ -14,13 +14,16 @@ internal static class WindowStore
 
     /// <summary>Several windows may share it: whoever finds nobody else using it (<c>StoreHold</c>) may put a damaged one aside.</summary>
     /// <exception cref="StoreUnavailableException">Said by the crash dialog (<c>CrashExplainer</c>): there is no window yet.</exception>
-    public static (SessionStore Store, StoreRecovery? Recovered) Open(string path)
+    /// <param name="beforeRetry">Called before each new try at a locked file. Test seam.</param>
+    public static (SessionStore Store, StoreRecovery? Recovered) Open(string path, Action? beforeRetry = null)
     {
         // A security program looking at the file, or another window repairing it, has it for a moment. Longer than this is said.
-        for (var began = Environment.TickCount64; ; Thread.Sleep(100))
+        for (var began = Environment.TickCount64; ;)
         {
             try { return SessionStoreOpener.Open(path, What, mayMove: null, Log); }
             catch (StoreUnavailableException ex) when (ex.Cause == StoreFaultCause.Locked && Environment.TickCount64 - began < Patience.TotalMilliseconds) { }
+            Thread.Sleep(100);
+            beforeRetry?.Invoke();
         }
     }
 

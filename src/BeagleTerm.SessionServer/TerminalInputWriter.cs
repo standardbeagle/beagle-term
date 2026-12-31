@@ -286,6 +286,8 @@ internal sealed class TerminalInputWriter
             await turn.WaitAsync(ct).ConfigureAwait(false);
             // A line the user began while this one waited its turn is waited for as any other, and not with the turn taken.
             if (!waits || !target.HasScreen || !target.Draft.IsOpen(_processes.DraftWait)) break;
+            // Held from here, whatever the wait still finds: the user may send the line before it looks.
+            draft = draft with { Held = true };
             turn.Release();
         }
         try
