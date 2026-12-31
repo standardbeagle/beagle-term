@@ -4,7 +4,7 @@ A Mosh connection opens a terminal on a host that has its own `mosh-server`. Bea
 on through sleep, a changed network and packet loss. BeagleTerm speaks the protocol itself, so this computer needs no Mosh either.
 
 Open one with **Manage Connections... > Mosh**, or type `mosh://user@host` into the connection picker. It takes what an SSH connection
-takes: host, port, user, keys, jump host and the names in `~/.ssh/config`.
+takes: host, port, user, keys and the names in `~/.ssh/config`. A jump host is set there (`ProxyJump`).
 
 ## What the host needs
 
@@ -17,7 +17,7 @@ When one is missing, the window says which, shows the command or the step, and o
 
 ## When the host does not answer
 
-After ten seconds the terminal says when the host was last heard from. What you type is kept and sent when it answers. BeagleTerm does
+After ten seconds the terminal says when the host was last heard from. What you type is kept, up to 1 MiB, and sent when it answers. BeagleTerm does
 not give the terminal up, however long that takes; close it when you no longer want it.
 
 While the answers are slow, letters appear as you type, underlined, before the host confirms them. This starts once the program has
@@ -33,7 +33,8 @@ shown a letter where it was expected, so a password that the program does not sh
 - A Mosh tab is a terminal, without BeagleTerm's console, file panels, Git panels or agents on that host. Those need an SSH connection.
 - The terminal lives in BeagleTerm's session server on this computer. It survives closing the window. It ends when this computer
   restarts or the session server stops, because the session's key is kept in memory only.
-- BeagleTerm can't replace its session server while a Mosh terminal is open. An update waits until it is closed.
+- A Mosh terminal can't be carried over to a new session server. An update asks first, and restarting the session server ends the
+  terminal.
 - If BeagleTerm ends without saying goodbye, the host's `mosh-server` and its program go on without a client, and nothing can
   return to them. BeagleTerm asks `mosh-server` to end after 30 days of silence. `MOSH_SERVER_NETWORK_TMOUT` on the host sets another
   time, in seconds.
