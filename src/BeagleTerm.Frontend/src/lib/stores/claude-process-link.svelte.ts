@@ -144,6 +144,12 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     parts.prompts.raiseUnsettledReplayedPrompt();
   }
 
+  /** What is replayed is the past of a chat whose turn runs now: the end of an earlier turn in it does not end this one. */
+  function replaysIntoTurn(): boolean {
+    const attached = processId ?? chat.attachProcessId;
+    return replaying && !session.turnAbandoned && !!attached && agentTurns.stateOf(attached)?.running === true;
+  }
+
   /** (Re)starts the quiet window after which the replay burst is taken to be over. */
   function noteReplayActivity() {
     if (!replaying) return;
@@ -769,6 +775,13 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       const told = (payload as { projectBrief?: unknown }).projectBrief;
       if (typeof told === 'string') brief = splitBrief(told)?.brief ?? null;
       confirmAttached();
+      if (replaysIntoTurn()) {
+        // flushSync: from a message handler — paint now.
+        flushSync(() => {
+          session.isProcessing = true;
+          session.updateStatus('Thinking...', session.lastResponse);
+        });
+      }
     });
 
     const unsubQueue = on<QueueNews>('process:queue', onQueue);
@@ -943,6 +956,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     lifecycle,
     /** What arrives now is history. */
     get replaying() { return replaying; },
+    replaysIntoTurn,
     endReplay,
     renderStored,
     rebind,
