@@ -82,7 +82,13 @@ sealed class RequestsBeforeAdoptionDriver : IScenarioDriver
     {
         foreach (var (client, id) in _asked.Values)
             try { await client.AwaitReplyAsync(id, HandoverHost.Answer); }
-            catch (Exception ex) when (ex is IOException or TimeoutException) { }
+            catch (TimeoutException) { }
+            catch (IOException)
+            {
+                // The client reads the end of its connection a moment before the server is done with it, and the latter is what is observed.
+                try { await client.Served!.WaitAsync(HandoverHost.Answer); }
+                catch (TimeoutException) { }
+            }
     }
 
     private static int Sessions(Daemon server) => server.HandlerForTests<SessionRpcHandler>().HandoverCandidates().Count;
