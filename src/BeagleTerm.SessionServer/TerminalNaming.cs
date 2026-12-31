@@ -54,32 +54,16 @@ internal static class TerminalNaming
     /// <summary>Names a terminal gets when nobody named it (the window's spawn fallbacks): not a choice.</summary>
     private static readonly HashSet<string> FallbackNames = new(StringComparer.OrdinalIgnoreCase) { "", "shell", "terminal", "(shell)" };
 
-    /// <summary>
-    /// The name a person calls each agent the daemon detects — the window's dock table (`dock-identity.ts` AGENT_FACES)
-    /// is the single source of these words, and this copy must say exactly what it says
-    /// (`terminal-descriptor.test.ts` reads this table and fails on drift). Unknown ones are named by their key.
-    /// </summary>
-    private static readonly Dictionary<string, string> AgentNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["claude"] = "Claude Code", ["agy"] = "Antigravity", ["codex"] = "Codex", ["copilot"] = "Copilot",
-        ["gemini"] = "Gemini CLI", ["opencode"] = "opencode", ["aider"] = "Aider", ["amp"] = "Amp", ["goose"] = "Goose",
-        ["kimi"] = "Kimi", ["crush"] = "Crush", ["cursor-agent"] = "Cursor Agent", ["qwen"] = "Qwen Code",
-        ["acp"] = "ACP agent",
-    };
-
     /// <summary>The agents that are a command on PATH, in the order the start page offers them.</summary>
-    internal static IEnumerable<string> AgentCommands => AgentNames.Keys.Where(k => k != "acp");
+    internal static IEnumerable<string> AgentCommands => AgentCatalog.All.Select(a => a.Program);
 
     /// <summary>
     /// Titles an agent sets that name only itself — Claude Code's resting <c>Claude Code</c>, a product name — so
     /// they say nothing a name could use.
     /// </summary>
-    private static readonly HashSet<string> ProductTitles = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "claude", "claude code", "antigravity", "agy", "codex", "openai codex", "copilot", "github copilot", "gemini",
-        "gemini cli", "opencode", "aider", "amp", "goose", "kimi", "crush", "cursor agent", "cursor-agent", "qwen",
-        "qwen code", "new session", "new conversation",
-    };
+    private static readonly HashSet<string> ProductTitles = new(
+        [.. AgentCatalog.All.SelectMany(a => (string[])[a.Program, a.Name, .. a.ProductTitles]), "new session", "new conversation"],
+        StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Programs that ARE a shell, by the name the user knows each by.</summary>
     private static readonly Dictionary<string, string> Shells = new(StringComparer.OrdinalIgnoreCase)
@@ -116,9 +100,11 @@ internal static class TerminalNaming
         return new(ShortCommand(program, f.Args), SourceCommand, commandLine);
     }
 
-    /// <summary>The name a person calls an agent: <c>Claude</c> for <c>claude</c>; an unknown key is its own name.</summary>
+    /// <summary>The name a person calls an agent: <c>Claude Code</c> for <c>claude</c>; an unknown key is its own name.</summary>
     public static string AgentName(string agent) =>
-        AgentNames.TryGetValue(agent.Trim(), out var name) ? name : agent.Trim();
+        agent.Trim() is var key && key.Equals(AgentCatalog.AcpChat.Program, StringComparison.OrdinalIgnoreCase)
+            ? AgentCatalog.AcpChat.Name
+            : AgentCatalog.Find(key)?.Name ?? key;
 
     /// <summary>
     /// A title worth a name: decoration a program spins in front of it removed, and none at all when it only repeats
