@@ -5,8 +5,8 @@ import { resetAppState, textarea, addDesktop, tabs } from '../fixtures';
 
 /**
  * A backgrounded command keeps running, and its block says how it ended when it does (SPEC 2.5,
- * phase 1c-i). Backgrounding sets the block's `endTime` — the spinner stops and the prompt is
- * free — while the command still runs; its later `sm:complete` used to be dropped on the floor
+ * phase 1c-i). Backgrounding sets the block's `endTime` — the spinner stops — while the command
+ * still runs and still holds the shell, which the command bar says; its later `sm:complete` used to be dropped on the floor
  * by "already ended", so the block read "(backgrounded)" for ever.
  */
 
@@ -29,8 +29,8 @@ async function runInBackground(page: Page, command: string) {
   await expect(background).toBeVisible({ timeout: 15_000 });
   await background.click();
   await expect(block.locator('.badge.backgrounded')).toBeVisible({ timeout: 5_000 });
-  // The prompt is free again although the command still runs.
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 5_000 });
+  // The command still holds the shell, so the bar names it: a line typed now waits.
+  await expect(textarea(page)).toHaveAttribute('placeholder', `Still running ${command}... (type to queue)`, { timeout: 5_000 });
   return block;
 }
 
@@ -39,6 +39,7 @@ test('a backgrounded command that succeeds shows a tick when it ends', async ({ 
 
   await expect(block.locator('.badge.success')).toHaveText('✓', { timeout: 20_000 });
   await expect(block.locator('.badge.backgrounded')).toHaveCount(0);
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 5_000 });
   // Not asserted: the output it wrote after backgrounding. Backgrounding drops the block's route
   // (as it always has), so later output is not shown; only the ending reaches the block, through
   // its turn. Showing that output is a later phase's.

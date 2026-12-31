@@ -29,7 +29,7 @@ import { jumpOf, requestSmartCdJump } from './smart-cd-jumps';
 import type { DesktopContext, TabState } from './desktop-shared';
 import { createEarlyExecutionEvents } from './early-execution-events';
 import { expandObjectsBatch, type SmObjectsPayload } from './object-batch';
-import { appendExecution, backgroundExecution, endExecution, endedExecution, endingOf, inlinePtyProcessOf, type EndReason } from './desktop-shared';
+import { appendExecution, backgroundExecution, endExecution, endedExecution, endingOf, inlinePtyProcessOf, releaseShell, takeOffActive, type EndReason } from './desktop-shared';
 import { turnIndex } from './turn-index.svelte';
 import { CAME_BACK_NOTE } from '$lib/utils/replace-flow';
 import { notTypedText, type ReopenedNote } from '$lib/utils/gone-work';
@@ -818,6 +818,14 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     ctx.updateProcessState(foregroundProcessId, (s) => { s.inputBuffer = value; });
   }
 
+  /** The console whose shell a backgrounded or docked command holds. */
+  function holderOf(executionId: string): string | undefined {
+    for (const [processId, state] of ctx.processStateEntries()) {
+      if (state.heldShells?.some((h) => h.executionId === executionId)) return processId;
+    }
+    return undefined;
+  }
+
   function markBackgrounded(executionId: string) {
     const foregroundProcessId = ctx.getForegroundProcessId();
     const processId = ctx.getExecutionProcess(executionId) ?? foregroundProcessId;
@@ -826,7 +834,10 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       const exec = state.executions.find((e) => e.id === executionId);
       // Not an ending: the command keeps running, and `sm:complete` still reaches this block
       // through its turn (the route goes below) to show how it ended.
-      if (exec) backgroundExecution(exec);
+      if (exec) {
+        backgroundExecution(exec);
+        takeOffActive(state, exec, ctx.ownerOf(processId)?.process.sessionManagerId);
+      }
       state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== executionId);
     });
     ctx.deleteExecutionProcess(executionId);
@@ -1871,8 +1882,9 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
         pendingExecRequests.delete(payload.executionId);
         // A backgrounded block has no route (backgrounding unbinds it), and nothing would ever
         // replay a held event for it: the turn knows its process, so the block still learns how
-        // the command ended instead of saying "(backgrounded)" for good.
-        const processId = ctx.getExecutionProcess(payload.executionId) ?? turn?.processId;
+        // the command ended instead of saying "(backgrounded)" for good. A docked one has neither
+        // block nor turn here any more: the console whose shell it held is the one it ends on.
+        const processId = ctx.getExecutionProcess(payload.executionId) ?? holderOf(payload.executionId) ?? turn?.processId;
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmComplete(payload));
 
         // Drain any buffered streamed output before applying completion so the
@@ -1890,6 +1902,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
             if (payload.abandoned) exec.abandoned = true;
           }
           state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== payload.executionId);
+          releaseShell(state, payload.executionId);
         });
         flushSync();
 

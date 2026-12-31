@@ -10,7 +10,7 @@
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import type { CompletionResult, CompletionItem, CompletionsResultPayload } from '$lib/types';
-  import { getPlaceholder, LINK_DOWN_PLACEHOLDER, withConnectElapsed } from '$lib/utils/placeholder';
+  import { getPlaceholder, LINK_DOWN_PLACEHOLDER, withConnectElapsed, withoutHint } from '$lib/utils/placeholder';
   import { whileVisible } from '$lib/stores/page-visibility.svelte';
   import { resolveDropdownPlacement, DEFAULT_PLACEMENT_LIMITS, HELP_PLACEMENT_LIMITS } from '$lib/utils/dropdown-placement';
   import { getSlashCommandCompletions } from '$lib/utils/ai-commands';
@@ -1632,9 +1632,10 @@
   const connectElapsedMs = $derived(connecting && connectingSince !== null ? Math.max(0, connectingNow - connectingSince) : null);
   const placeholder = $derived(connecting
     ? withConnectElapsed(desktopStore.connectionStatus ?? '', connectElapsedMs)
-    : getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length, desktopStore.foregroundKind, linkDown));
+    : getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length, desktopStore.foregroundKind, linkDown,
+      desktopStore.commandHoldingShell(promptSmId)));
   /** In a narrow bar only the first of its words fit: "Running...", not "Running... (ty…". A lost link is said whole above it. */
-  const drawnPlaceholder = $derived(placeholder === LINK_DOWN_PLACEHOLDER ? 'Reconnecting...' : stackedTwice ? placeholder.replace(/ \(.*\)$/, '') : placeholder);
+  const drawnPlaceholder = $derived(placeholder === LINK_DOWN_PLACEHOLDER ? 'Reconnecting...' : stackedTwice ? withoutHint(placeholder) : placeholder);
 </script>
 
 <!-- A host that needs setup shows its card in the output area (Terminal.svelte); the bar is tinted meanwhile. -->
