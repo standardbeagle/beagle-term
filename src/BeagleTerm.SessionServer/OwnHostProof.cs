@@ -100,7 +100,7 @@ internal sealed class OwnHostProof
     /// <summary>An inline terminal or a chat.</summary>
     public bool Proves(AttachmentSnapshot a, ProcessSnapshot? holder) =>
         IsOwnInstance(a.DaemonInstanceId)
-        || Kept(a.Kind == DesktopAttachmentKinds.Acp ? "acp" : ManagedProcess.TranscriptKind, a.Id)
+        || Kept(a.Kind == DesktopAttachmentKinds.Acp ? ChatRecord.AcpKind : ChatRecord.ClaudeKind, a.Id)
         || IsOwnAddress(a.SourceUri)
         // No host of its own recorded: it ran where its tab ran.
         || (holder is not null && a.SourceKind is null && a.SourceUri is null && Proves(holder));
