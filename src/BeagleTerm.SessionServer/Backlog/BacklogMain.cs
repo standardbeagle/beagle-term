@@ -52,6 +52,9 @@ internal sealed class BacklogMain(TimeProvider? time = null, MergedBranches? mer
     private readonly ConcurrentDictionary<(string Repository, string Branch), Fetched> _fetched = new();
     /// <summary>What git calls the shared folder of a repository, which is what its merges are on record under, by <see cref="RepositoryGit.PlaceOf"/>.</summary>
     private readonly ConcurrentDictionary<string, string> _names = new(StringComparer.Ordinal);
+    /// <summary>When a repository was last seen to have a merged commit. Git throws away what no branch has, so it is asked again after <see cref="HadFor"/>.</summary>
+    private readonly ConcurrentDictionary<(string Repository, string Commit), long> _had = new();
+    private static readonly TimeSpan HadFor = TimeSpan.FromDays(1);
 
     /// <summary>Main now, and what changed since <paramref name="since"/> (null: nothing is compared).</summary>
     public async Task<MainNow> ReadAsync(string folder, string? since, CancellationToken ct, string? baseBranch = null)
@@ -79,7 +82,7 @@ internal sealed class BacklogMain(TimeProvider? time = null, MergedBranches? mer
         {
             if (await FetchAsync(folder, reference[Origin.Length..], ct).ConfigureAwait(false) != Fetch.Done)
                 return new MainNow(null, [], $"{name} can't be fetched from its remote");
-            head = await ShaAsync(folder, reference, ct).ConfigureAwait(false);
+            head = (await new GitRefs().TipAsync(folder, reference, ct).ConfigureAwait(false)).Sha;
         }
         if (head is null)
             return new MainNow(null, [], $"{name} can't be read");
@@ -206,12 +209,13 @@ internal sealed class BacklogMain(TimeProvider? time = null, MergedBranches? mer
     /// </summary>
     public async Task<(int? Commits, string? Target)> NotHeldAsync(string folder, string branch, IReadOnlyList<string> tips, string since, CancellationToken ct, string? baseBranch = null)
     {
-        var (reference, _, main) = await new GitRefs().MainAsync(folder, ct, baseBranch).ConfigureAwait(false);
+        var refs = new GitRefs();
+        var (reference, _, main) = await refs.MainAsync(folder, ct, baseBranch).ConfigureAwait(false);
         List<string> held = [since];
         // One that can't be read is named all the same: git then counts nothing.
         if (reference is not (null or "HEAD")) held.Add(main ?? reference);
         var target = baseBranch;
-        if (await RepositoryGit.CommonAsync(folder, ct).ConfigureAwait(false) is { } repository && Merged.IntoOf(repository, branch) is { Told: true } request)
+        if (await refs.Of(folder).RepositoryAsync(folder, ct).ConfigureAwait(false) is { } repository && Merged.IntoOf(repository, branch) is { Told: true } request)
         {
             target = request.Into;
             // Read anew: what is left here of a branch that is gone from the remote holds nothing for sure.
@@ -240,8 +244,13 @@ internal sealed class BacklogMain(TimeProvider? time = null, MergedBranches? mer
         }
         List<string> there = [];
         foreach (var head in Merged.HeadsOf(repository, tip, of))
-            if (await ShaAsync(folder, head, ct).ConfigureAwait(false) is not null
-                || await FetchAsync(folder, head, ct, commit: true).ConfigureAwait(false) == Fetch.Done && await ShaAsync(folder, head, ct).ConfigureAwait(false) is not null) there.Add(head);
+            if (_had.TryGetValue((repository, head), out var at) && _time.GetElapsedTime(at) < HadFor) there.Add(head);
+            else if (await ShaAsync(folder, head, ct).ConfigureAwait(false) is not null
+                || await FetchAsync(folder, head, ct, commit: true).ConfigureAwait(false) == Fetch.Done && await ShaAsync(folder, head, ct).ConfigureAwait(false) is not null)
+            {
+                _had[(repository, head)] = _time.GetTimestamp();
+                there.Add(head);
+            }
         return there;
     }
 

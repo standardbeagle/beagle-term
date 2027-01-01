@@ -69,7 +69,8 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         CancellationToken cancellationToken = default,
         System.Management.Automation.PowerShell? adopt = null,
         Action<XrayReport>? onXray = null,
-        Func<CancellationToken, IDisposable>? beginTurn = null)
+        Func<CancellationToken, IDisposable>? beginTurn = null,
+        bool listingRows = false)
     {
         var effectiveCommand = command;
         string? explained = null;
@@ -157,7 +158,7 @@ internal sealed class PowerShellExecutionEngine : IDisposable
                     lastPSObject = item;
                 }
 
-                var objectData = ProcessOutput(item, onOutput, onObject);
+                var objectData = ProcessOutput(item, onOutput, onObject, listingRows);
                 // The last stage's output is the command's own: the X-ray records it here, sharing the row (and so
                 // its id) the client was sent.
                 if (recorder is not null && (item is null || !FormatRecordRenderer.IsFormatRecord(item)))
@@ -507,7 +508,8 @@ internal sealed class PowerShellExecutionEngine : IDisposable
             _runspace.SessionStateProxy.SetVariable("__Screen", new Dictionary<string, ObjectData>());
     }
 
-    public List<ObjectData> GetChildren(string directoryPath)
+    /// <param name="listingRows">File rows without the members no listing shows (<see cref="ListingRows"/>).</param>
+    public List<ObjectData> GetChildren(string directoryPath, bool listingRows = false)
     {
         var results = new List<ObjectData>();
 
@@ -526,7 +528,7 @@ internal sealed class PowerShellExecutionEngine : IDisposable
             using var _ = new DefaultRunspaceScope(_runspace);
             foreach (var item in output)
             {
-                var objectData = TryConvertToObjectData(item);
+                var objectData = ConvertToObjectData(item, _converters, listingRows);
                 if (objectData != null)
                 {
                     results.Add(objectData);
@@ -539,6 +541,31 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Every member of the object behind a row, for its info panel: the live object while it is retained, else the file or
+    /// folder at <paramref name="path"/> read again (the row aged out, or was replayed from the transcript). Null when
+    /// neither is there. Like any read, only while nothing else runs on the runspace.
+    /// </summary>
+    public ObjectData? GetRowDetails(string rowId, string? path)
+    {
+        if (!_resultIndex.TryGet(rowId, out var item))
+        {
+            if (string.IsNullOrEmpty(path)) return null;
+            using var ps = System.Management.Automation.PowerShell.Create();
+            ps.Runspace = _runspace;
+            ps.AddCommand("Get-Item")
+              .AddParameter("LiteralPath", path)
+              .AddParameter("Force")
+              .AddParameter("ErrorAction", ActionPreference.SilentlyContinue);
+            try { item = ps.Invoke().FirstOrDefault(); }
+            catch (RuntimeException) { return null; } // a drive that is gone, a path that is none
+            // The path is the client's word: it names a file or folder, not an item of another provider (Env:, Cert:).
+            if (item?.BaseObject is not FileSystemInfo) return null;
+        }
+        using var _ = new DefaultRunspaceScope(_runspace);
+        return TryConvertToObjectData(item);
     }
 
     public Dictionary<string, string> GetEnvironmentVariables()
@@ -665,7 +692,7 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         }
     }
 
-    private ObjectData? ProcessOutput(PSObject? psObject, Action<OutputBlock> onOutput, Action<ObjectData> onObject)
+    private ObjectData? ProcessOutput(PSObject? psObject, Action<OutputBlock> onOutput, Action<ObjectData> onObject, bool listingRows)
     {
         // A `$null` pipeline element (`$null`, `Write-Output $null`, or the very common
         // `... | ForEach-Object { $_.SomeNullableProp }`) arrives as a null entry in
@@ -692,7 +719,7 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         // FormatEndData, so this is a no-op unless one was left open.
         _formatRenderer.Flush();
 
-        var objectData = TryConvertToObjectData(psObject);
+        var objectData = ConvertToObjectData(psObject, _converters, listingRows);
         if (objectData != null)
         {
             _resultIndex.Add(objectData.Id, psObject);
@@ -721,7 +748,9 @@ internal sealed class PowerShellExecutionEngine : IDisposable
     /// a scalar or a property-less object (those render as text). Static so its output can be
     /// pinned without a runspace-backed engine (<c>ObjectConversionGoldenTests</c>).
     /// </summary>
-    internal static ObjectData? ConvertToObjectData(PSObject? psObject, IObjectTypeConverter[] converters)
+    /// <param name="listingRow">A local file or folder is read without the members no listing shows
+    /// (<see cref="ListingRows"/>); any other object is converted whole.</param>
+    internal static ObjectData? ConvertToObjectData(PSObject? psObject, IObjectTypeConverter[] converters, bool listingRow = false)
     {
         if (psObject is null)
             return null;
@@ -764,6 +793,8 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         // (through a LINQ chain, capped at 50) only to ask "is there at least one?", then again
         // to read them — and every walk of PSObject.Properties materializes its members.
         Dictionary<string, object?> props;
+        var partial = false;
+        var isFile = baseObject is FileSystemInfo;
         var members = ObjectTypeConverterHelpers.RentPropertyBuffer();
         try
         {
@@ -799,9 +830,11 @@ internal sealed class PowerShellExecutionEngine : IDisposable
             else
             {
                 ObjectTypeConverterHelpers.CollectGettableProperties(psObject, members);
+                // Before they are read: reading them is what a listing of thousands of files spent its time on.
+                partial = listingRow && isFile && ListingRows.LeaveOut(members, actions ?? []);
             }
 
-            props = ObjectTypeConverterHelpers.ReadProperties(members);
+            props = ObjectTypeConverterHelpers.ReadProperties(members, isFile ? psObject : null);
         }
         finally
         {
@@ -842,7 +875,8 @@ internal sealed class PowerShellExecutionEngine : IDisposable
             IsExpandable = isExpandable,
             Columns = columns,
             ColumnValues = columnValues,
-            Actions = actions
+            Actions = actions,
+            Partial = partial ? true : null
         };
     }
 

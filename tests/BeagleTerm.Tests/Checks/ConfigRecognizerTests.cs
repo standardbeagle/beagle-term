@@ -281,6 +281,16 @@ public sealed class ConfigRecognizerTests : IDisposable
         Assert.Equal("kw", Assert.Single(r.Findings.Value.FailedTests).Name);
     }
 
+    /// <summary>What it started in the background keeps its output open after it ended.</summary>
+    [SkippableFact]
+    public async Task What_an_adapter_wrote_counts_while_another_program_holds_its_output()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "the adapter here is a POSIX sh script");
+        var r = await CheckAdapter.RunAsync(Sh("""sleep 8 & printf '{"state":"passed","passed":3}'"""), _root, _root, default, NoEnv, TimeSpan.FromSeconds(20));
+        Assert.Null(r.Error);
+        Assert.Equal(3, r.Findings!.Value.Counts.Passed);
+    }
+
     [SkippableFact]
     public async Task Arguments_reach_the_adapter_as_words_never_through_a_shell()
     {
