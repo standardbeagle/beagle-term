@@ -71,6 +71,13 @@ There are at most 200 results and 500 MB of them; the oldest make room.
 What no handler covers is found by the [disk clean-up](disk-cleanup.md), by its age. Each such thing counts as a missing handler, and Fleet's **Efficiency** says how
 many there were.
 
+## Runs on other machines
+
+A run that `tman` or `fleet-run` starts on a runner has no session server beside it, so those two do the same there: each run has a temporary
+folder of its own that goes whichever way it ends, its log and test reports come back to the machine that asked, and the next `tman` command
+there removes the folder of one whose supervisor was killed. Started as an operation, it is a job here too, and its ending is the one that `tman`
+has on record.
+
 ## Where
 
 `src/BeagleTerm.SessionServer/Jobs/`: `JobEnd` (how it ended), `JobEnding`, `JobHandlers`, `JobDeclaration`, `JobKeeper` (when each step is
