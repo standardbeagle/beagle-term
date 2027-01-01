@@ -2185,11 +2185,16 @@ import type { Execution } from '$lib/types';
   function followEnd(node: HTMLElement, pane: string) {
     const stick = attachStickToBottom(node, ({ following }) => { if (following) settleShelf(pane); }, { watchChildren: false });
     sticks.set(node, stick);
-    stick.jumpToEnd();
     const measure = () => {
-      const id = coveringTerminal(node);
-      if (covering[pane] !== id) covering[pane] = id;
+      // How tall a terminal in it can be with its first row in sight (InlinePtyTerminal `.fits-view`). Hidden, a pane
+      // has no height: the last one stands, or a program would be resized for going out of sight.
+      if (node.clientHeight > 0) node.style.setProperty('--view-height', `${node.clientHeight}px`);
+      const now = coveringTerminal(node);
+      const was = covering[pane];
+      if (was?.id !== now?.id || was?.cut !== now?.cut) covering[pane] = now;
     };
+    measure();
+    stick.jumpToEnd();
     const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
     sizes?.observe(node);
     coverSizes.set(node, sizes);
@@ -2207,18 +2212,25 @@ import type { Execution } from '$lib/types';
     };
   }
 
-  // A running terminal of the standard size can still be taller than a small pane: at the end of the
-  // transcript it is then all the user can see, and a wheel or finger over it is its program's. Its header
-  // sticks to the top of the pane (ExecutionBlock) and offers "Earlier output", as a stretched one's does.
-  const covering: Record<string, string | null> = $state({});
+  // A running terminal of the standard size fills a small pane: at the end of the transcript it is then all
+  // the user can see, and a wheel or finger over it is its program's. Its header sticks to the top of the pane
+  // (ExecutionBlock) and offers "Earlier output", as a stretched one's does. `cut`: the user made it taller than
+  // the pane, so its own top rows are under that header.
+  interface Covering { id: string; cut: boolean }
+  const covering: Record<string, Covering | null> = $state({});
+  const coveringOf = (executionId: string) => Object.values(covering).find((c) => c?.id === executionId);
+  /** A terminal as tall as the pane starts at its top, give or take the parts of a pixel. */
+  const COVERS_WITHIN_PX = 4;
   const coverSizes = new Map<HTMLElement, ResizeObserver | null>();
-  function coveringTerminal(view: HTMLElement): string | null {
+  function coveringTerminal(view: HTMLElement): Covering | null {
     if (view.scrollTop <= 0 || view.clientHeight === 0) return null;
     const v = view.getBoundingClientRect();
     for (const block of view.querySelectorAll<HTMLElement>('.exec-slot:not(.parked) > .execution-block:not(.fullscreen)')) {
       const b = block.getBoundingClientRect();
-      if (b.top < v.top && b.bottom >= v.bottom - STICK_THRESHOLD_PX)
-        return block.querySelector('.inline-pty:not(.exited)') ? block.dataset.executionId ?? null : null;
+      if (b.top < v.top + COVERS_WITHIN_PX && b.bottom >= v.bottom - STICK_THRESHOLD_PX) {
+        const id = block.querySelector('.inline-pty:not(.exited)') ? block.dataset.executionId : undefined;
+        return id ? { id, cut: b.top < v.top - COVERS_WITHIN_PX } : null;
+      }
     }
     return null;
   }
@@ -2898,7 +2910,8 @@ import type { Execution } from '$lib/types';
         {fillsPane}
         stretched={!fillsPane && !parked && fullscreenExecutionId === null && agentBlockByExecution.get(execution.id)?.stretched === true}
         onToggleStretch={!fillsPane && agentBlockByExecution.has(execution.id) ? () => toggleStretch(execution.id) : undefined}
-        onShowEarlier={agentBlockByExecution.get(execution.id)?.hasEarlier || Object.values(covering).includes(execution.id) ? () => showEarlier(execution.id) : undefined}
+        onShowEarlier={agentBlockByExecution.get(execution.id)?.hasEarlier || coveringOf(execution.id) ? () => showEarlier(execution.id) : undefined}
+        firstRowShown={coveringOf(execution.id)?.cut === false}
         isFullscreen={fullscreenExecutionId === execution.id}
         hiddenAttention={fullscreenExecutionId === execution.id ? hiddenAttention : 0}
         refreshToken={ptyRefreshToken}
