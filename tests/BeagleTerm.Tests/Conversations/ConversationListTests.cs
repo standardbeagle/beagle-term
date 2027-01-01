@@ -130,6 +130,27 @@ public sealed class ConversationListTests : IDisposable
     }
 
     [Fact]
+    public void AChatsStream_IsReadAgain_WhenItGrewOrAnotherFileTookItsPlace()
+    {
+        var (first, second, third) = (NewId(), NewId(), NewId());
+        var records = new PanelRecords();
+        IReadOnlyCollection<string> Ids() => Assert.Single(records.Read(new(Data, Path.Combine(Data, "transcripts")))).Ids;
+        var file = Record("pipes", "c", new { cwd = "/work/app" }, Stream(first));
+        Assert.Equal([first], Ids());
+        Assert.Equal([first], Ids());
+        File.AppendAllLines(file, [Stream(second)]);
+        Assert.Equal([first, second], Ids());
+
+        // Of the same length and time: only the file itself is another.
+        var (old, writtenAt) = (File.ReadAllText(file), File.GetLastWriteTimeUtc(file));
+        File.WriteAllText(file + ".new", old.Replace(Stream(second), Stream(third)));
+        File.Delete(file);
+        File.Move(file + ".new", file);
+        File.SetLastWriteTimeUtc(file, writtenAt);
+        Assert.Equal([first, third], Ids());
+    }
+
+    [Fact]
     public void ClaudeEndedInAnOpenTerminal_StaysListedUntilTheTerminalIsClosed()
     {
         var (first, second) = (NewId(), NewId());
