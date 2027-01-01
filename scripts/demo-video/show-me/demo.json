@@ -6,7 +6,7 @@
       "id": "hook",
       "type": "coldopen",
       "from": "show",
-      "at": "mark:end-2",
+      "at": "mark:beside",
       "dur": 2.4
     },
     {
@@ -36,14 +36,14 @@
       },
       {
         "id": "n2",
-        "text": "Claude's part is scripted for this film; the measuring and what BeagleTerm shows are real. I'd rather see numbers than take Claude's word for it, so I type two words: \"Show me.\""
-      },
-      {
-        "id": "n3",
-        "text": "As Claude measures and prints a row per size, BeagleTerm opens a chart. To watch the numbers and lines together, I move it beside the terminal. Lower is faster.",
+        "text": "Claude's part is scripted for this film; the measuring and what BeagleTerm shows are real. I'd rather see numbers than take Claude's word for it, so I type two words: \"Show me.\"",
         "minimax": {
           "emotion": "calm"
         }
+      },
+      {
+        "id": "n3",
+        "text": "As Claude measures and prints a row per size, BeagleTerm opens a chart. To watch the numbers and lines together, I move it beside the terminal. Lower is faster."
       },
       {
         "id": "n4",
