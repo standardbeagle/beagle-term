@@ -102,12 +102,10 @@
      */
     desktopId?: string;
     /**
-     * The daemon process the agent runs as, when the chat has one (/claude): what that agent posts —
-     * an interview round, a plan to approve — is drawn above the transcript, as above a terminal.
+     * What the agent posts as: a /claude chat's daemon process, an /acp chat's own id (chat-caller.ts). Its questions have their
+     * mark in the title bar, its notes stand above the transcript, and its host's list of paused agents knows it by this.
      */
     surfaceOwner?: string | null;
-    /** The chat's id in its host's list of paused agents (prompt-cache.svelte.ts), when that is not `surfaceOwner`. */
-    promptCacheId?: string | null;
     /** What the agent was told about the project outside the conversation. One told in a message is shown there. */
     brief?: ProjectBrief | null;
     /** The session manager the agent runs under: attached files go to its host. */
@@ -174,7 +172,7 @@
   }
 
   let {
-    session, surfaceOwner = null, promptCacheId = null, brief = null, sessionManagerId, provider, onSetup, onLoadOlder, onSendMessage, onAbortRequest, onStopSettled,
+    session, surfaceOwner = null, brief = null, sessionManagerId, provider, onSetup, onLoadOlder, onSendMessage, onAbortRequest, onStopSettled,
     onQueueMessage, onNewThread, queuedCount = 0,
     desktopId,
     onClose, onEnd, onBackground, onInsertCommand,
@@ -531,7 +529,7 @@
     {@render belowMessages()}
   {/if}
   <ChatComposer bind:this={composer} {session} title={provider.title} chatRoot={rootRef}
-    onStop={turnStop.stop} onUserHere={noteSeen} {canCompact} promptCacheId={promptCacheId ?? surfaceOwner}
+    onStop={turnStop.stop} onUserHere={noteSeen} {canCompact} promptCacheId={surfaceOwner}
     {onSendMessage} {onAbortRequest} {onQueueMessage} {onNewThread}
     {onClose} {onEnd} {onBackground} {onLocalCommand} {slashCommands} {sessionManagerId} {folder} readOnly={provider.readOnly ?? false} />
 
