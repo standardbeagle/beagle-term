@@ -292,7 +292,7 @@ Usage:
   bctl plugin install [--scope user|project|local] [--dry-run]   Install the beagleterm Claude Code plugin (all skills +
                                 the MCP server) from files this binary carries; works offline, on any host
   bctl plugin export|path [--dir <path>]   Write the plugin's marketplace out / print where it goes
-  bctl agents setup --agent <claude|codex|opencode|gemini|copilot|all> [--scope user|project] [--dry-run]
+  bctl agents setup --agent <name>[,...]|all [--scope user|project] [--dry-run]
                                 Register the MCP server and skills with those agent CLIs (keeps your config, saves backups)
   bctl secret list|has|run|set|import  Use and add keys the user stored in Settings > Secrets: "secret run [<name>...] -- <cmd>"
                                 runs <cmd> with them in its environment (values are never printed)

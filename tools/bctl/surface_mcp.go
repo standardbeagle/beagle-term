@@ -165,7 +165,8 @@ func postedSurfaceMCPTools() []mcpTool {
 	keepProp := str("Why this page must stay after its answer (shown to the user). Leave it out: an answered page closes itself.")
 	return []mcpTool{
 		{
-			Name: "surface_post",
+			Name:        "surface_post",
+			Annotations: toTheUser,
 			Description: "Show something richer than text beside your terminal or chat - use it instead of printing a markdown table, " +
 				"test results, a report or a dashboard: a plan or summary (markdown), a " +
 				"table, a chart, a form, a list, a progress bar, or a full HTML page (frame). Posting the same id again " +
@@ -207,7 +208,8 @@ func postedSurfaceMCPTools() []mcpTool {
 			},
 		},
 		{
-			Name: "surface_update",
+			Name:        "surface_update",
+			Annotations: toTheUser,
 			Description: "Change part of a surface you posted: data, title, actions, placement, or state (fresh | stale). " +
 				"Only the fields you pass change. A frame receives new data through window.beagle.onData. Use it for progress " +
 				"over time (rows as tests finish, a chart as runs land) instead of printing a new copy each time.",
@@ -265,7 +267,8 @@ func postedSurfaceMCPTools() []mcpTool {
 			},
 		},
 		{
-			Name: "note_pin",
+			Name:        "note_pin",
+			Annotations: toTheUser,
 			Description: "Pin a short markdown note to the top of your terminal or chat — a progress summary that stays " +
 				"visible while the transcript scrolls. Calling it again with the same id replaces the note. It stays " +
 				"(read-only) after you exit until the user dismisses it. Use it instead of repeating \"step 3/5 done\" in your output.",
@@ -328,7 +331,8 @@ func postedSurfaceMCPTools() []mcpTool {
 			},
 		},
 		{
-			Name: "surface_ask",
+			Name:        "surface_ask",
+			Annotations: toTheUser,
 			Description: "Ask the user to review something and answer, in one call: posts a surface (markdown by default) " +
 				"with actions — Approve / Request changes when you name none — and waits for the answer. Returns " +
 				"{answer: actionId | \"own-words\" | \"dismissed\" | \"timeout\", values, files?: [{path, name, size, type?}] (what the user attached: read them at path)}. It ends with a field for the user's own words: " +

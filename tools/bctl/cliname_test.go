@@ -75,7 +75,7 @@ func TestCodexRenamesOnlyTheOldCommandInItsOwnTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(file)
-	want := "model = \"o5\"\n\n[mcp_servers.other]\ncommand = \"beaglectl\"\n\n[mcp_servers.beagleterm]\ncommand = \"bctl\"\nargs = [\"mcp\"]\n"
+	want := "model = \"o5\"\n\n[mcp_servers.other]\ncommand = \"beaglectl\"\n\n[mcp_servers.beagleterm]\ncommand = \"bctl\"\nargs = [\"mcp\"]\n" + codexVars() + "\n"
 	if string(got) != want {
 		t.Fatalf("config.toml =\n%s\nwant\n%s", got, want)
 	}

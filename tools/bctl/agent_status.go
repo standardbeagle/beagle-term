@@ -48,8 +48,6 @@ func (a *agentSetup) copilotUserFile() string {
 	return filepath.Join(a.home, ".copilot", "mcp-config.json")
 }
 
-func geminiFile(base string) string { return filepath.Join(base, ".gemini", "settings.json") }
-
 // agentState is one agent CLI as `agents status --json` says it.
 type agentState struct {
 	Agent     string `json:"agent"`
@@ -58,18 +56,28 @@ type agentState struct {
 	SetUp     bool   `json:"setUp"`
 	File      string `json:"file,omitempty"`
 	Problem   string `json:"problem,omitempty"`
+	// PerStart: a BeagleTerm terminal gives it the tools at each start, with nothing in its settings.
+	PerStart bool `json:"perStart,omitempty"`
+	// Adds is what `agents setup` would write into File.
+	Adds string `json:"adds,omitempty"`
 }
 
 func (a *agentSetup) status() []agentState {
 	var out []agentState
 	for _, c := range agentCLIs {
-		s := agentState{Agent: c.name, Title: c.title}
+		s := agentState{Agent: c.name, Title: c.title, PerStart: c.perStart}
 		_, err := a.lookPath(c.name)
 		s.Installed = err == nil
+		if c.userFile == nil {
+			out = append(out, s)
+			continue
+		}
 		file := c.userFile(a)
+		s.Adds = c.adds
 		raw, err := readSettings(file)
 		switch {
 		case os.IsNotExist(err):
+			s.File = file // where it would be
 		case err != nil:
 			s.File, s.Problem = file, "its settings could not be read"
 		case c.keys == nil:
