@@ -22,6 +22,10 @@ import LiveTable from '../../../../components/LiveTable.astro';
 
 <LiveTable />
 
+Ticked rows go into the `$sel` variable, and the grid's **Pipe to…** button starts the command bar with `$sel | `, so you type only the next command. Because `$sel` holds the objects and not their text, `$sel | Stop-Process` stops exactly those processes. That's how three of four dev servers are stopped in the film below.
+
+![BeagleTerm process grid filtered to four dev servers, with three ticked and piped into Stop-Process](film:tick-and-pipe)
+
 ## Inspecting pipeline stages
 
 A plain pipeline with several stages, like `Import-Csv orders.csv | Where-Object Country -eq 'DE' | Sort-Object Id`, gets an X-ray strip above its result showing how many objects each stage passed on and how many it dropped. Clicking a stage lists its objects, with those the next stage dropped struck through. That's recorded while the pipeline runs, so nothing runs again. A big stage lists only its first rows, while the counts cover them all.
