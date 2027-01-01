@@ -84,10 +84,11 @@ const ProcessTokenEnv = "BEAGLE_PROCESS_TOKEN"
 // which terminal holds a fleet lease (fleet.*), whose terminal a check report is about (check.*), and
 // which terminal an HTTP request panel opens beside
 // (http.request — only that method of http.*), and who posted a notice (notice.*: the poster's
-// project, and that only the poster withdraws or waits on it).
+// project, and that only the poster withdraws or waits on it), and the vault (secret.*: what the daemon
+// answers a terminal, and which of its changes the user is asked about).
 // The daemon ignores a claimed as/from/caller that the token
 // does not back, so an old bctl that sends none acts as no terminal.
-var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "operation.", "window.", "events.", "fleet.", "http.request", "check."}
+var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "operation.", "window.", "events.", "fleet.", "http.request", "check.", "secret."}
 
 // git.history.propose and .requestapply say which terminal a proposed rebase comes from, where the user is asked; notice.* proves its poster the same way (notice_cli.go); browser.watch passes its caller to the window
 // as window.call does (browser_watch.go).

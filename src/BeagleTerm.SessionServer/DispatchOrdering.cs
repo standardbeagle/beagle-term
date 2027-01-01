@@ -257,7 +257,7 @@ internal static class DispatchOrdering
             "sm.listProcesses", "sm.get-env", "sm.disconnect", "sm.getCompletions", "sm.getChildren", "sm.commandHelp", "sm.historySearch", SmRpcHandler.LaunchCheckMethod,
             "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.seen", "sm.jobs.remove", "sm.variable.get",
             "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed",
-            "sm.grid.select", "sm.grid.editable", "sm.grid.editPlan", "sm.grid.styled", "sm.form.read", "sm.form.build", "sm.form.explain",
+            "sm.grid.select", "sm.grid.editable", "sm.grid.editPlan", "sm.grid.styled", "sm.grid.details", "sm.form.read", "sm.form.build", "sm.form.explain",
             "sm.modules.import", "sm.modules.remove", "sm.modules.addPath", "sm.modules.install", "sm.modules.upload", "sm.modules.dropUpload",
             "ps.execute", "ps.cancel", "ps.getCompletions", "ps.getChildren", "ps.resolveCommand", "ps.resolveLaunch",
             "ps.getEnvironment", "ps.getEnvVars", "ps.setEnvVar", "ps.deleteEnvVar");
@@ -502,8 +502,8 @@ internal static class DispatchOrdering
         Add((_, _) => "secret-vault", "secret.put", "secret.update", "secret.delete", "secret.leasesFor");
         Add((_, _) => "secret-lease", "secret.lease", "secret.revoke");
         Add(Unordered, "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential");
-        // secret.store and secret.setDelivery on a host without a vault wait minutes for the user's answer in the window;
-        // the window's take/answer must never queue behind it.
+        // secret.store and secret.setDelivery wait minutes for the user's answer in the window on a host without a vault, and
+        // for a terminal (secret.backup.hook.set too, below); the window's take/answer and the vault's writes must never queue behind it.
         Add(Unordered, "secret.store", "secret.setDelivery", "secret.takeStore", "secret.answerStore");
         // The recovery key changes the vault's own files: in the vault's chain. Backups serialise themselves
         // and may wait on a slow cloud folder; a restore on a host without a vault waits minutes for the

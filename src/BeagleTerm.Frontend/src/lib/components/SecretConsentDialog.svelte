@@ -9,12 +9,14 @@
    * the Deny button: a dismissal must not be remembered as a refusal.
    */
   import { hostLabelOf } from '$lib/utils/host-name';
+  import { showControls } from '$lib/utils/control-marks';
   import { secretConsentStore, type SecretConsentAnswer, type SecretConsentQuestion } from '$lib/stores/secret-consent.svelte';
   import { focusTrap } from '$lib/utils/focus-trap';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { untrack } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { processConnectionKey } from '$lib/stores/connection.svelte';
+  import { describeScope } from '$lib/stores/secrets.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { consentHolds, syncConsentHolds } from '$lib/stores/secret-consent-activity';
 
@@ -81,6 +83,29 @@
     return q.names.length <= 3 ? q.names.join(', ') : `${q.names.slice(0, 3).join(', ')} and ${q.names.length - 3} more`;
   }
 
+  /** The terminal that asks, by the name its tile has. */
+  function askerOf(q: SecretConsentQuestion): string {
+    const id = q.terminal?.processId;
+    const label = id ? desktopStore.locateDaemonProcess(id)?.label : null;
+    return label ? `The terminal “${showControls(label)}”` : 'A terminal';
+  }
+
+  /** Where a secret may go, by the names Settings uses for it. */
+  function placesOf(scopes: string[]): string {
+    return scopes.length === 0 ? 'nowhere yet' : showControls(scopes.map(describeScope).join(', '));
+  }
+
+  /** The whole command: what is hidden gets a mark, and empty lines, which could push the rest out of sight, are counted. */
+  function commandOf(command: string): string {
+    return showControls(command).replace(/\n(?:[ \t]*\n){3,}/g, (gap) => `\n⟨${gap.split('\n').length - 2} empty lines⟩\n`);
+  }
+
+  const HANDED_OUT = {
+    auto: 'put into every new terminal',
+    'auto-agents': 'put into every new terminal, agents too',
+    'on-request': 'handed out only when asked for'
+  } as const;
+
   function countOf(q: SecretConsentQuestion): string {
     return q.names.length === 1 ? q.names[0] : `${q.names.length} secrets`;
   }
@@ -102,19 +127,37 @@
     <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="secret-consent-title"
       aria-describedby="secret-consent-body" use:focusTrap data-kind="store">
       <h2 id="secret-consent-title">
-        Store {namesOf(q)} from <span class="host">{hostOf(q.connectionKey)}</span>?
+        {#if q.terminal}
+          Store {namesOf(q)} in your vault?
+        {:else}
+          Store {namesOf(q)} from <span class="host">{hostOf(q.connectionKey)}</span>?
+        {/if}
       </h2>
+      {#if q.terminal}
+      <p id="secret-consent-body" class="body">
+        {askerOf(q)} on this computer asked for this. Only store {q.names.length === 1 ? 'it' : 'them'} if you know about this request.
+      </p>
+      <ul class="names" data-testid="secret-store-places">
+        {#each q.terminal.stores as s (s.name)}
+          <li>
+            <code>{s.name}</code>{#if s.aliases.length > 0}, also set as <code>{s.aliases.join(', ')}</code>{/if}:
+            {placesOf(s.scopes)}; {HANDED_OUT[s.delivery]}{#if s.description}; described as “{showControls(s.description)}”{/if}
+          </li>
+        {/each}
+      </ul>
+      {:else}
       <p id="secret-consent-body" class="body">
         A program on that host asked to add {q.names.length === 1 ? 'this secret' : 'these secrets'} to your vault on this
         computer. Only store {q.names.length === 1 ? 'it' : 'them'} if you just ran <code>bctl secret</code> there yourself.
         {q.names.length === 1 ? 'It' : 'They'} will be usable on this computer and on that host.
       </p>
+      {/if}
       {#if q.replacing.length > 0}
         <p class="body" data-testid="secret-store-replacing">
           Replaces what the vault holds for {q.replacing.join(', ')}.
         </p>
       {/if}
-      {#if q.names.length > 3}
+      {#if !q.terminal && q.names.length > 3}
         <ul class="names">
           {#each q.names as name (name)}<li><code>{name}</code></li>{/each}
         </ul>
@@ -141,7 +184,7 @@
         {/if}
       </h2>
       <p id="secret-consent-body" class="body">
-        A program on <span class="host">{hostOf(q.connectionKey)}</span> asked for this change. The
+        {#if q.terminal}{askerOf(q)} on this computer{:else}A program on <span class="host">{hostOf(q.connectionKey)}</span>{/if} asked for this change. The
         {q.names.length === 1 ? 'key itself stays as it is' : 'keys themselves stay as they are'}.
         {#if q.delivery === 'on-request'}
           New terminals no longer get {q.names.length === 1 ? 'it' : 'them'} by themselves, on any host; a command gets
@@ -167,6 +210,33 @@
         <button type="button" class="plain" bind:this={refuseRef} onclick={() => answer(q, 'deny')}
           data-testid="secret-delivery-deny">Don't change</button>
         <button type="button" class="primary" onclick={() => answer(q, 'change')} data-testid="secret-delivery-accept">Change</button>
+      </div>
+    </div>
+    {:else if q.kind === 'hook' && q.terminal}
+    <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="secret-consent-title"
+      aria-describedby="secret-consent-body" use:focusTrap data-kind="hook">
+      <h2 id="secret-consent-title">Run this command after every backup?</h2>
+      <pre class="command" data-testid="secret-hook-command">{commandOf(q.terminal.command)}</pre>
+      <p id="secret-consent-body" class="body">
+        {askerOf(q)} on this computer asked for this. The command runs as you, after each backup of your secrets{#if q.terminal.timeoutSeconds},
+        for {q.terminal.timeoutSeconds} seconds at most{/if}, and takes the place of the one that is set now.
+        {#if q.terminal.command.includes('\n')}It has {q.terminal.command.split('\n').length} lines.{/if}
+        {#if q.names.length > 0}
+          It can read <code data-testid="secret-hook-secrets">{q.names.join(', ')}</code>.
+        {:else}
+          It gets none of your secrets.
+        {/if}
+        Only set it if you know about this request.
+      </p>
+      <p class="note">
+        Not answering changes nothing ({secondsLeft(q)}s).
+        {#if more > 0}{more} more {more === 1 ? 'question' : 'questions'} waiting.{/if}
+      </p>
+      <div class="actions">
+        <span class="spacer"></span>
+        <button type="button" class="plain" bind:this={refuseRef} onclick={() => answer(q, 'deny')}
+          data-testid="secret-hook-deny">Don't set it</button>
+        <button type="button" class="primary" onclick={() => answer(q, 'change')} data-testid="secret-hook-accept">Set the command</button>
       </div>
     </div>
     {:else}
@@ -251,6 +321,20 @@
     padding-left: 18px;
     font-size: 0.8em;
     color: var(--text-primary);
+  }
+
+  .command {
+    margin: 0 0 12px;
+    padding: 8px 10px;
+    max-height: 30vh;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-family: var(--font-mono, monospace);
+    font-size: 0.85em;
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 4px;
   }
 
   .note {

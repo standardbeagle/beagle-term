@@ -32,7 +32,8 @@ vi.mock('$lib/stores/desktop.svelte', () => ({
     desktops: [{ id: 'd1', processes: [
       { id: 'tile-remote', daemonProcessId: 'p-remote', sessionManagerId: 'sm-remote' },
       { id: 'tile-local', sessionManagerId: 'sm-local' }
-    ] }]
+    ] }],
+    locateDaemonProcess: (id: string) => (id === 'p-here' ? { desktopId: 'd1', label: 'build shell' } : undefined)
   }
 }));
 vi.mock('$lib/stores/connection.svelte', () => ({
@@ -232,6 +233,87 @@ describe('a host asking to change how secrets are handed out (bctl secret delive
     (host!.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement).click();
     await tick();
     expect(h.sent.find((m) => m.type === 'secret:consent')?.payload).toEqual({ correlationId: 'd1', answer });
+  });
+});
+
+describe('a terminal on this computer asking for a change to the vault', () => {
+  const askHere = (kind: string, terminal: Record<string, unknown>, more: Record<string, unknown> = {}) =>
+    emit('secret:consentRequested', { correlationId: 't1', connectionKey: 'local', names: ['B2_KEY'], kind, replacing: [], timeoutMs: 60_000,
+      terminal: { processId: 'p-here', stores: [], command: null, timeoutSeconds: null, ...terminal }, ...more });
+  const press = async (testId: string) => {
+    (host!.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement).click();
+    await tick();
+    return h.sent.find((m) => m.type === 'secret:consent')?.payload;
+  };
+
+  it('a store says which terminal asks and where each secret may go', async () => {
+    askHere('store', { stores: [
+      { name: 'B2_KEY', aliases: ['B2'], scopes: ['local', 'hosts:*'], delivery: 'auto-agents' },
+      { name: 'PLAIN', aliases: [], scopes: ['local'], delivery: null }
+    ] }, { names: ['B2_KEY', 'PLAIN'] });
+    await tick();
+    const text = host!.textContent!.replace(/\s+/g, ' ');
+    expect(text).toContain('Store B2_KEY, PLAIN in your vault?');
+    expect(text).toContain('The terminal “build shell” on this computer asked for this.');
+    expect(text).not.toContain('on that host');
+    const places = [...host!.querySelectorAll('[data-testid="secret-store-places"] li')].map((li) => li.textContent!.replace(/\s+/g, ' ').trim());
+    expect(places).toEqual([
+      'B2_KEY, also set as B2: This computer, Every remote host; put into every new terminal, agents too',
+      'PLAIN: This computer; put into every new terminal'
+    ]);
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('secret-store-deny');
+    expect(await press('secret-store-accept')).toEqual({ correlationId: 't1', answer: 'store' });
+  });
+
+  it('a delivery change names the terminal, or says "a terminal" when it has gone', async () => {
+    askHere('delivery', { processId: null }, { delivery: 'auto-agents' });
+    await tick();
+    expect(host!.textContent!.replace(/\s+/g, ' ')).toContain('A terminal on this computer asked for this change.');
+    expect(await press('secret-delivery-accept')).toEqual({ correlationId: 't1', answer: 'change' });
+  });
+
+  it.each([
+    ['secret-hook-accept', 'change'],
+    ['secret-hook-deny', 'deny']
+  ])('a backup command is shown in full with its secrets, and %s answers %s', async (testId, answer) => {
+    askHere('hook', { command: 'upload.sh --to "bucket"', timeoutSeconds: 90 });
+    await tick();
+    expect(host!.querySelector('[data-testid="secret-hook-command"]')?.textContent).toBe('upload.sh --to "bucket"');
+    expect(host!.querySelector('[data-testid="secret-hook-secrets"]')?.textContent).toBe('B2_KEY');
+    expect(host!.textContent).toContain('90 seconds');
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('secret-hook-deny');
+    expect(await press(testId)).toEqual({ correlationId: 't1', answer });
+  });
+
+  it('hides nothing of the command', async () => {
+    askHere('hook', { command: 'upload.sh \u202e# x\u001b[8m' });
+    await tick();
+    expect(host!.querySelector('[data-testid="secret-hook-command"]')?.textContent).toBe('upload.sh ⟨U+202E⟩# x␛[8m');
+  });
+
+  it('empty lines hide nothing of the command either', async () => {
+    askHere('hook', { command: `upload.sh${'\n'.repeat(200)}second.sh` });
+    await tick();
+    expect(host!.querySelector('[data-testid="secret-hook-command"]')?.textContent).toBe('upload.sh\n⟨199 empty lines⟩\nsecond.sh');
+    expect(host!.textContent).toContain('It has 201 lines.');
+  });
+
+  it('a store says how each secret is handed out and described', async () => {
+    askHere('store', { stores: [
+      { name: 'B2_KEY', aliases: [], scopes: ['local'], delivery: 'on-request', description: 'for \u202ebackups' },
+      { name: 'PLAIN', aliases: [], scopes: ['local'], delivery: 'auto' }
+    ] }, { names: ['B2_KEY', 'PLAIN'] });
+    await tick();
+    const rows = [...host!.querySelectorAll('[data-testid="secret-store-places"] li')].map((li) => li.textContent!.replace(/\s+/g, ' '));
+    expect(rows[0]).toContain('handed out only when asked for; described as “for ⟨U+202E⟩backups”');
+    expect(rows[1]).toContain('put into every new terminal');
+    expect(rows[1]).not.toContain('described');
+  });
+
+  it('a backup command without secrets is a question too', async () => {
+    askHere('hook', { command: 'upload.sh' }, { names: [] });
+    await tick();
+    expect(host!.textContent).toContain('It gets none of your secrets.');
   });
 });
 
