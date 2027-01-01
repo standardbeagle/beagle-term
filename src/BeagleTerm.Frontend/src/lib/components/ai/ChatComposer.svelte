@@ -379,7 +379,7 @@
     session.isProcessing && !openDuringTurn
       ? 'Waiting for response...'
       : session.isProcessing && onQueueMessage
-        ? 'Enter queues · Ctrl+Enter interrupts and sends'
+        ? 'Enter queues \u00b7\u00a0Ctrl+Enter interrupts and sends'   // a narrow box breaks before the dot and shows "Enter queues"
         : `Type a message...`
   );
 
@@ -589,8 +589,11 @@
     cursor: not-allowed;
   }
 
+  /* Only its first line: the empty box is one line high, so a second one would be cut through. */
   .input-area textarea::placeholder {
     color: var(--fg-muted);
+    max-height: 1.4em;
+    overflow: hidden;
   }
 
   .attach-btn {

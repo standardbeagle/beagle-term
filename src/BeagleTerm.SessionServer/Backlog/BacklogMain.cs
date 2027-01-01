@@ -29,8 +29,7 @@ internal sealed class BacklogMain(TimeProvider? time = null, MergedBranches? mer
     /// whole folder is one area and its items run one after the other (<c>BacklogService.SetPlan</c>).
     /// </summary>
     internal static readonly string NoGit = "files:" + new string('0', 40);
-    internal static readonly TimeSpan FetchEvery = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan FetchTimeout = TimeSpan.FromSeconds(25);
+    internal static readonly TimeSpan FetchEvery = BacklogFetch.Every;
     /// <summary>How many of main's commits are compared with an item's work to find the one it became.</summary>
     private const int MaxCompared = 50;
     /// <summary>More paths than this do not go on a command line; the work then counts as not found on main.</summary>
@@ -38,18 +37,9 @@ internal sealed class BacklogMain(TimeProvider? time = null, MergedBranches? mer
 
     private const string Origin = "refs/remotes/origin/", Heads = "refs/heads/";
 
-    private enum Fetch { Done, Failed, NoBranch }
-
-    private sealed class Fetched
-    {
-        public readonly SemaphoreSlim Gate = new(1, 1);
-        public long? At;
-        public Fetch Result;
-    }
-
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     public MergedBranches Merged { get; } = merged ?? new(null, time);
-    private readonly ConcurrentDictionary<(string Repository, string Branch), Fetched> _fetched = new();
+    private readonly BacklogFetch _fetch = new(time ?? TimeProvider.System);
     /// <summary>What git calls the shared folder of a repository, which is what its merges are on record under, by <see cref="RepositoryGit.PlaceOf"/>.</summary>
     private readonly ConcurrentDictionary<string, string> _names = new(StringComparer.Ordinal);
     /// <summary>When a repository was last seen to have a merged commit. Git throws away what no branch has, so it is asked again after <see cref="HadFor"/>.</summary>
@@ -64,23 +54,23 @@ internal sealed class BacklogMain(TimeProvider? time = null, MergedBranches? mer
                 : Directory.Exists(folder) ? new MainNow(NoGit, since is null || since == NoGit ? [] : Everything) : new MainNow(null, [], "The project's folder is gone");
         var name = baseBranch is null ? "The project's main branch" : $"The branch {baseBranch}";
         // One that is named may never have been fetched, so the remote is asked before it is looked for here.
-        var fetched = baseBranch is null ? Fetch.Done : await HasOriginAsync(folder, ct).ConfigureAwait(false) switch
+        var fetched = baseBranch is null ? FetchResult.Done : await HasOriginAsync(folder, ct).ConfigureAwait(false) switch
         {
-            true => await FetchAsync(folder, baseBranch, ct).ConfigureAwait(false),
-            false => Fetch.Done,
-            null => Fetch.Failed,
+            true => await _fetch.FetchAsync(folder, baseBranch, ct).ConfigureAwait(false),
+            false => FetchResult.Done,
+            null => FetchResult.Failed,
         };
-        if (fetched == Fetch.Failed) return new MainNow(null, [], $"{name} can't be fetched from its remote");
+        if (fetched == FetchResult.Failed) return new MainNow(null, [], $"{name} can't be fetched from its remote");
         var refs = new GitRefs();
         var (reference, remote, head) = await refs.MainAsync(folder, ct, baseBranch).ConfigureAwait(false);
         // Not on the remote: one that was never pushed is here all the same, and what is left of one that was removed there is not the branch.
-        if (baseBranch is not null && (reference is null || fetched == Fetch.NoBranch && remote))
+        if (baseBranch is not null && (reference is null || fetched == FetchResult.NoBranch && remote))
             return (await refs.TipAsync(folder, Heads + baseBranch, ct).ConfigureAwait(false)).Told
                 ? new MainNow(null, [], $"The repository has no branch {baseBranch}") { NoBranch = true } : new MainNow(null, [], $"{name} can't be read");
         if (reference is null) return new MainNow(null, [], "The repository has no main branch");
         if (baseBranch is null && remote)
         {
-            if (await FetchAsync(folder, reference[Origin.Length..], ct).ConfigureAwait(false) != Fetch.Done)
+            if (await _fetch.FetchAsync(folder, reference[Origin.Length..], ct).ConfigureAwait(false) != FetchResult.Done)
                 return new MainNow(null, [], $"{name} can't be fetched from its remote");
             head = (await new GitRefs().TipAsync(folder, reference, ct).ConfigureAwait(false)).Sha;
         }
@@ -246,7 +236,7 @@ internal sealed class BacklogMain(TimeProvider? time = null, MergedBranches? mer
         foreach (var head in Merged.HeadsOf(repository, tip, of))
             if (_had.TryGetValue((repository, head), out var at) && _time.GetElapsedTime(at) < HadFor) there.Add(head);
             else if (await ShaAsync(folder, head, ct).ConfigureAwait(false) is not null
-                || await FetchAsync(folder, head, ct, commit: true).ConfigureAwait(false) == Fetch.Done && await ShaAsync(folder, head, ct).ConfigureAwait(false) is not null)
+                || await _fetch.FetchAsync(folder, head, ct, commit: true).ConfigureAwait(false) == FetchResult.Done && await ShaAsync(folder, head, ct).ConfigureAwait(false) is not null)
             {
                 _had[(repository, head)] = _time.GetTimestamp();
                 there.Add(head);
@@ -277,28 +267,6 @@ internal sealed class BacklogMain(TimeProvider? time = null, MergedBranches? mer
             { ExitCode: 1, TimedOut: false } => false,
             _ => null,
         };
-
-    /// <summary>Brings the copy of a branch of origin up to date, unless that was tried a moment ago.</summary>
-    /// <param name="commit">It is not a branch but a commit, which is only brought here.</param>
-    private async Task<Fetch> FetchAsync(string folder, string branch, CancellationToken ct, bool commit = false)
-    {
-        var state = _fetched.GetOrAdd((RepositoryGit.PlaceOf(folder) ?? folder, branch), _ => new Fetched());
-        await state.Gate.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            if (state.At is { } at && _time.GetElapsedTime(at) < FetchEvery) return state.Result;
-            var fetch = await RepositoryGit.ReadAsync(folder, ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--no-write-fetch-head",
-                "origin", commit ? branch : $"+refs/heads/{branch}:refs/remotes/origin/{branch}"], ct, FetchTimeout).ConfigureAwait(false);
-            var result = fetch is { ExitCode: 0, TimedOut: false } ? Fetch.Done
-                : !commit && !fetch.TimedOut && await RepositoryGit.ReadAsync(folder, ["ls-remote", "--exit-code", "origin", "refs/heads/" + branch], ct, FetchTimeout).ConfigureAwait(false)
-                    is { ExitCode: 2, TimedOut: false } ? Fetch.NoBranch : Fetch.Failed;
-            (state.At, state.Result) = (_time.GetTimestamp(), result);
-            // What git says can hold the remote's address, and that can hold a password.
-            if (result != Fetch.Done) ServerLog.Log($"backlog: fetching {branch} for {folder} failed ({(fetch.TimedOut ? "no answer in time" : "exit " + fetch.ExitCode)})");
-            return result;
-        }
-        finally { state.Gate.Release(); }
-    }
 
     private static async Task<string?> ShaAsync(string folder, string reference, CancellationToken ct) =>
         (await RepositoryGit.CommitAsync(folder, reference, ct).ConfigureAwait(false)).Sha;
