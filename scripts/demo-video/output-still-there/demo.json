@@ -32,49 +32,49 @@
     "segments": [
       {
         "id": "n1",
-        "text": "This is BeagleTerm, a desktop terminal. I'm starting a demo import in the background, <#0.2#> and I'll get rid of the window before it's done."
+        "text": "I've lost job output to a dead window. In BeagleTerm, a desktop terminal, I'm starting a background demo import, <#0.2#> then killing the window before it's done."
       },
       {
         "id": "n2",
-        "text": "After two seconds, nightly-import shows up by itself in the dock on the right, while plain PowerShell doesn't show a job's output until you ask with Receive-Job."
+        "text": "Two seconds in, nightly-import pops up by itself in the dock on the right. Plain PowerShell won't show a job's output until you ask with Receive-Job."
       },
       {
         "id": "n3",
-        "text": "I click the job to check its output: a new line arrives for every hundred rows."
+        "text": "Click it to check in, and there's the output, adding a new line every hundred rows."
       },
       {
         "id": "n4",
-        "text": "I close the view. Because the prompt's free, I run ls. Over in the dock, the import's still running."
+        "text": "I don't have to babysit it. My prompt's free, so I'll run ls while the import keeps going."
       },
       {
         "id": "n5",
-        "text": "A crash or wrong click can take out a window, so I'll end its process on purpose, but the job keeps going because a background program called the session server runs it."
+        "text": "Now I'll try to lose it on purpose by killing the window's process. A crash or wrong click does the same. The job keeps going because the session server, a background program, runs it."
       },
       {
         "id": "n6",
-        "text": "Watch the seconds: at thirty-six, the import is done, and nothing's open."
+        "text": "Once those seconds hit thirty-six, the import's done with no window open."
       },
       {
         "id": "n7",
-        "text": "I reopen BeagleTerm. Nothing's running, so the dock is hidden, and I bring it back with Show the dock. The dock's menu lists nightly-import as done."
+        "text": "When I reopen BeagleTerm, the dock's hidden because nothing's running. Show the dock brings it right back, and sure enough, its menu lists nightly-import as done."
       },
       {
         "id": "n8",
-        "text": "One click opens its output: <#0.2#> all twelve lines are there, down to twelve hundred rows.",
+        "text": "One click, and <#0.2#> all twelve lines are still there, right down to twelve hundred rows.",
         "minimax": {
           "emotion": "happy"
         }
       },
       {
         "id": "n9",
-        "text": "It's kept until I clear it here. A reboot or stopping the session server does lose that output.",
+        "text": "It stays until I clear it here. Of course, a reboot or stopping the session server does lose it.",
         "minimax": {
           "emotion": "calm"
         }
       },
       {
         "id": "n10",
-        "text": "The import wrote those last lines after the window was gone, <#0.2#> and I can still read them.",
+        "text": "I couldn't lose it. Those last lines were written with no window, <#0.2#> and I can still read them.",
         "minimax": {
           "emotion": "happy"
         }
