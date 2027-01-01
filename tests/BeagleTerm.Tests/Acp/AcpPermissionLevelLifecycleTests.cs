@@ -451,6 +451,54 @@ public class AcpPermissionLevelLifecycleTests
     }
 
     /// <summary>
+    /// "Always allow" below the reviewing level: it answers exactly the request it was given for, nothing is reviewed, and
+    /// "always ask" asks. The request on the card says what a standing answer would cover.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(AcpPermissionLevel.Ask)]
+    [InlineData(AcpPermissionLevel.AcceptEdits)]
+    public async Task AStandingAnswer_AlsoHoldsWhereEverythingIsAsked_ForExactlyThatRequest(AcpPermissionLevel level)
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        using var project = new BeagleTerm.Tests.Review.ReviewProject();
+        await using var svc = new AcpService { Reviewer = new BeagleTerm.Review.ActionReviewer(project.Probe) };
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, project.Root, command, "rules", sendInitialPrompt: false, permission: level).WaitAsync(Timeout);
+
+        // A command a review would allow is asked about all the same, without a verdict.
+        string? key = null;
+        async Task AskedAbout(string line)
+        {
+            watch.ResetAsked();
+            watch.ResetIdle();
+            var turn = svc.SendMessageAsync("rules", "/cmd " + line);
+            using (var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout)))
+            {
+                var review = asked.RootElement.GetProperty("review");
+                Assert.Equal(JsonValueKind.Null, review.GetProperty("reason").ValueKind);
+                Assert.True(review.GetProperty("canRemember").GetBoolean());
+                Assert.Equal(line, review.GetProperty("subject").GetString());
+                var id = asked.RootElement.GetProperty("requestId").GetString()!;
+                key = svc.ReviewOf("rules", id)?.Fingerprint;
+                Assert.True(svc.RespondPermission("rules", id, "deny", cancelled: false));
+            }
+            await turn.WaitAsync(Timeout);
+        }
+        await AskedAbout("cat notes.txt");
+        Assert.NotNull(key);
+
+        var (allowed, answer) = (key, BeagleTerm.Review.ReviewRuleAnswer.Allow);
+        svc.ReviewRuleFor = (_, k) => k == allowed ? answer : null;
+        Assert.Equal("ANSWER selected:allow", await watch.TurnAsync(svc, "rules", "/cmd cat notes.txt"));
+        Assert.Equal(("you always allow this in this project", "cat notes.txt", level),
+            (watch.Approved.Last().Reason, watch.Approved.Last().Subject, watch.Approved.Last().Level));
+        await AskedAbout("cat other.txt");
+        answer = BeagleTerm.Review.ReviewRuleAnswer.Ask;
+        await AskedAbout("cat notes.txt");
+    }
+
+    /// <summary>
     /// An agent whose command runs in a BeagleTerm terminal asks first, then names the command again when it starts it.
     /// At Review the second is what runs, so it is what is judged: not the words of the first, nor its folder or environment.
     /// </summary>

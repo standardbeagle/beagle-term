@@ -47,11 +47,26 @@ public sealed class ActionReviewer
         verdict = verdict with { Fingerprint = key.Key, Subject = key.Subject };
         return facts.RuleFor?.Invoke(key.Key) switch
         {
-            ReviewRuleAnswer.Allow => new ReviewVerdict(true, "you always allow this in this project", ReviewAskKind.None, key.Key, key.Subject, ByRule: true),
+            ReviewRuleAnswer.Allow => new ReviewVerdict(true, AlwaysAllowed, ReviewAskKind.None, key.Key, key.Subject, ByRule: true),
             ReviewRuleAnswer.Ask => new ReviewVerdict(false, "you asked to always be asked about this", ReviewAskKind.Risky, key.Key, key.Subject, ByRule: true),
             _ => verdict,
         };
     }
+
+    /// <summary>
+    /// The user's standing answer for a request and nothing else: what a level that asks about everything goes by. Not
+    /// reviewed, so without an answer it says only what one would cover.
+    /// </summary>
+    public static ReviewVerdict Standing(ReviewRequest request, ReviewFacts facts)
+    {
+        var none = new ReviewVerdict(false, "", ReviewAskKind.None);
+        if (Fingerprint(request, new ReviewPaths(facts.ChatCwd, facts.Shell)) is not { } key) return none;
+        return facts.RuleFor?.Invoke(key.Key) == ReviewRuleAnswer.Allow
+            ? new ReviewVerdict(true, AlwaysAllowed, ReviewAskKind.None, key.Key, key.Subject, ByRule: true)
+            : none with { Fingerprint = key.Key, Subject = key.Subject };
+    }
+
+    private const string AlwaysAllowed = "you always allow this in this project";
 
     /// <summary>
     /// What a standing answer covers: exactly this command in exactly this folder, exactly these files, or one named
