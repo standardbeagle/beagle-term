@@ -6,11 +6,14 @@
    * and p90 wait, how busy the whole machine is now, how much of its cores tman's runs used, how far its bookings overstate that, and its outcomes:
    * fleet faults — the fleet's own failures — apart from verdicts, failing tests that are the work's result and a
    * success for the fleet, drawn in a neutral colour). Asked of the daemon as `fleet:stats`, which
-   * computes every figure from its hourly run history (FleetRunStats.cs); this only draws the answer.
+   * computes every figure from its hourly run history (FleetRunStats.cs); this only draws the answer. The space freed on
+   * the disks is each connected host's own count (`cleanup:list`), summed here over the same days.
    */
   import { calendarDay, upTo } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
+  import { diskCleanupStore } from '$lib/stores/disk-cleanup.svelte';
+  import { formatBytes } from '../widgets/network-grid';
   import type { FleetRunStats } from '$lib/types/fleet';
   import { TREND_TEXT, ageText, busyText, causesText, faultsText, ratioText, shareText, statsChart, waitText } from '$lib/utils/fleet-view';
 
@@ -47,7 +50,11 @@
 
   onMount(() => {
     void load();
-    return () => { destroyed = true; };
+    const stop = diskCleanupStore.start();
+    return () => {
+      destroyed = true;
+      stop();
+    };
   });
 
   const chart = $derived(stats ? statsChart(stats.fleet.days, WIDTH, HEIGHT) : null);
@@ -60,6 +67,8 @@
   const busy = $derived(stats?.fleet.busy);
   const today = $derived(stats?.fleet.days.at(-1));
   const leftOut = $derived((stats?.hosts ?? []).filter((h) => h.leftOut).map((h) => `${h.host} (${h.leftOut})`));
+
+  const freed = $derived(stats ? diskCleanupStore.freedSince(stats.at - stats.days * 86_400_000) : []);
 
   function perDay(n: number, of: number): string {
     return of > 0 ? upTo(n / of, 1) : '0';
@@ -132,6 +141,10 @@
         {/each}
       </tbody>
     </table>
+    {#if freed.length > 0}
+      <p class="note" data-testid="fleet-stats-freed" title={freed.map((h) => `${h.label}: ${formatBytes(h.bytes)}`).join('\n')}>
+        Old transcripts and temporary folders: {formatBytes(freed.reduce((sum, h) => sum + h.bytes, 0))} freed in these days on {freed.length === 1 ? freed[0].label : `${freed.length} connected hosts`}.</p>
+    {/if}
     {#if stats.fleet.total.unknown}
       <p class="note" data-testid="fleet-stats-unknown">{stats.fleet.total.unknown} runs ended without an exit status anybody saw: neither passed nor failed.</p>
     {/if}
