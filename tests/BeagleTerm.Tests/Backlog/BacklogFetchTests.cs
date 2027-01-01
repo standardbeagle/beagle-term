@@ -16,54 +16,23 @@ public sealed class BacklogFetchTests : IDisposable
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
     private readonly TestTempDir _temp = TestTempDir.Create("backlog-fetch");
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 31, 16, 25, 0, TimeSpan.Zero));
-    private string Remote => _temp.File("remote.git");
-    private string Checkout => _temp.File("app");
-    private string Packs => Path.Combine(Checkout, ".git", "objects", "pack");
+    private readonly SlowRemote _slow;
+    private string Remote => _slow.Remote;
+    private string Checkout => _slow.Checkout;
+    private string Packs => _slow.Packs;
+
+    public BacklogFetchTests() => _slow = new SlowRemote(_temp.Path);
 
     public void Dispose() => _temp.Dispose();
 
-    private static async Task<string> Git(string dir, params string[] args)
-    {
-        var r = await ProcessRunner.RunCappedAsync("git",
-            ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", .. args], CancellationToken.None,
-            new ProcessRunner.Options { Timeout = Bound, NullStandardInput = true });
-        Assert.True(r.ExitCode == 0, $"git {string.Join(' ', args)}: {r.Stderr}");
-        return r.Stdout.Trim();
-    }
-
-    private async Task Empty() => await Git(_temp.Path, "init", "-q", "-b", "main", Checkout);
-
-    /// <summary>
-    /// A remote with 1.5 MB to send, in pieces with a pause between them, and a checkout that has nothing of it. With <paramref name="stall"/>
-    /// it sends the first pieces and then nothing.
-    /// </summary>
-    private async Task<string> SlowRemote(bool stall = false)
-    {
-        var other = _temp.File("other");
-        await Git(_temp.Path, "init", "-q", "-b", "main", other);
-        var bytes = new byte[1_500_000];
-        new Random(1).NextBytes(bytes);
-        await File.WriteAllBytesAsync(Path.Combine(other, "big"), bytes);
-        await Git(other, "add", "big");
-        await Git(other, "commit", "-q", "-m", "big");
-        await Git(_temp.Path, "clone", "-q", "--bare", other, Remote);
-        await Empty();
-        await Git(Checkout, "remote", "add", "origin", Remote);
-        // So few objects would be unpacked one by one.
-        await Git(Checkout, "config", "fetch.unpackLimit", "1");
-        var script = _temp.File("slow.sh").Replace('\\', '/');
-        await File.WriteAllTextAsync(script, "n=0\ngit upload-pack \"$@\" | while :; do\n  dd bs=32768 count=1 2>/dev/null > \"$0.part\"\n  [ -s \"$0.part\" ] || break\n  cat \"$0.part\" || break\n"
-            + (stall ? "  n=$((n+1)); [ $n -lt 12 ] || sleep 30\n" : "") + "  sleep 0.05\ndone\n");
-        await Git(Checkout, "config", "remote.origin.uploadpack", $"sh '{script}'");
-        return await Git(other, "rev-parse", "HEAD");
-    }
-
-    private string[] Temporary() => [.. Directory.EnumerateFiles(Packs, "tmp_*").Select(f => Path.GetFileName(f)!).Order(StringComparer.Ordinal)];
+    private static Task<string> Git(string dir, params string[] args) => SlowRemote.Git(dir, args);
+    private Task Empty() => _slow.Empty();
+    private string[] Temporary() => _slow.Temporary();
 
     [Fact]
     public async Task A_download_that_takes_longer_than_the_answer_goes_on_until_it_is_here()
     {
-        var tip = await SlowRemote();
+        var tip = await _slow.Create();
         var fetch = new BacklogFetch(TimeProvider.System) { Answer = TimeSpan.FromSeconds(1) };
 
         Assert.Equal(FetchResult.Late, await fetch.FetchAsync(Checkout, "main", CancellationToken.None));
@@ -79,11 +48,10 @@ public sealed class BacklogFetchTests : IDisposable
     [Fact]
     public async Task One_that_is_ended_while_it_hangs_leaves_nothing()
     {
-        await SlowRemote(stall: true);
+        await _slow.Create(stall: true);
         var fetch = new BacklogFetch(TimeProvider.System) { Answer = Bound };
         var asked = fetch.FetchAsync(Checkout, "main", CancellationToken.None);
-        using var bound = new CancellationTokenSource(Bound);
-        while (!Temporary().Any(f => new FileInfo(Path.Combine(Packs, f)).Length > 0)) await Task.Delay(20, bound.Token);
+        await _slow.PartIsHere();
         fetch.EndAll();
         Assert.Equal(FetchResult.Failed, await asked.WaitAsync(Bound));
         Assert.Empty(Temporary());
