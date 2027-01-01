@@ -176,7 +176,7 @@ public sealed class AcpAttachedFilesTests : IDisposable
         chat.Service.FindAttached = async (path, picture, ct) =>
         {
             reading.TrySetResult();
-            await go.Task;
+            await go.Task.WaitAsync(Timeout, ct);
             return await _store.FindAttachedAsync(path, picture, ct);
         };
 
