@@ -31,7 +31,7 @@ export default async (d) => {
 
     const bar = await page.locator(sel.textarea).boundingBox();
     d.mark('go');
-    const moveOut = await moveIn(page, {x: bar.x, y: bar.y + bar.height}, {scale: 1.8, ms: 3400});   // to the server's name on the command bar
+    const moveOut = await moveIn(page, {x: bar.x, y: bar.y + bar.height}, {scale: 1.8, ms: 3000, ease: 'ease-in-out'});   // to the server's name on the command bar
     await say(d, 'n1');
     await moveOut();
     const n2 = say(d, 'n2', {wait: false});
