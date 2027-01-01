@@ -589,7 +589,8 @@ Both kinds go on the snapshot's `serviceFlags` (`FleetServiceFlagWire`: `over-li
 service: `unproven-process` is a process left behind on the aggregating computer whose owner BeagleTerm could not prove
 (`runId` is `pid N`, with a `reason`). It is left running and nobody is asked: the fault is a server that lost track of a
 terminal. On another host `bctl procs leftover --host H` lists them. A fourth, `unproven-leftover`, is something on that
-computer's disk that may be left over but can't be proven to be, or could not be removed (`runId` is its path, with a `reason`); on another host
+computer's disk that may be left over but can't be proven to be, or could not be removed, or a temporary folder in which
+things go by their age alone since nothing says whose they are (`runId` is its path, with a `reason`); on another host
 `bctl cleanup --host H` lists them ([disk-cleanup](disk-cleanup.md)).
 
 **Detection** (`OveruseRule`, the one policy class). Every running tman run except holds, reservations,
