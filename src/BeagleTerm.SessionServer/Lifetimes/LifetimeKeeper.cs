@@ -24,6 +24,9 @@ internal sealed class LifetimeKeeper(LifetimeStore store, TimeProvider? time = n
 
     public LifetimeStore Store => store;
 
+    /// <summary>The temporary directory: nothing outside it is deleted for its record.</summary>
+    public string Temporary { get; init; } = Path.GetTempPath();
+
     /// <summary>Whether a terminal on record runs; null when this server can't tell, as of one that is being started.</summary>
     public Func<LifetimeRecord, bool?> TerminalRuns { get; init; } = static _ => null;
 
@@ -110,7 +113,7 @@ internal sealed class LifetimeKeeper(LifetimeStore store, TimeProvider? time = n
         {
             ct.ThrowIfCancellationRequested();
             if (_time.GetUtcNow() - record.Made < Making) continue;
-            if (record.Thing.Kind == ThingKind.Folder && !record.By.Runs && TempFolder.IsOne(record.Thing.Name) && Directory.Exists(record.Thing.Name))
+            if (record.Thing.Kind == ThingKind.Folder && !record.By.Runs && TempFolder.IsOne(record.Thing.Name, Temporary) && Directory.Exists(record.Thing.Name))
             {
                 if (!TempFolder.Delete(record.Thing.Name)) continue;
                 folders++;

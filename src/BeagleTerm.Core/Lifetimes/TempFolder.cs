@@ -32,10 +32,10 @@ public sealed class TempFolder : IDisposable
 
     public string FullName { get; }
 
-    /// <summary>Whether it is one of these, going by where it is and what it is called.</summary>
-    public static bool IsOne(string path) =>
+    /// <summary>Whether it is one of these, going by what it is called and that it is right in the <paramref name="temporary"/> directory.</summary>
+    public static bool IsOne(string path, string temporary) =>
         Path.GetFileName(path).StartsWith(NamePrefix, StringComparison.Ordinal)
-        && Path.GetDirectoryName(path) is { } parent && Path.GetRelativePath(Path.GetTempPath(), parent) == ".";
+        && Path.GetDirectoryName(path) is { } parent && Path.GetRelativePath(temporary, parent) == ".";
 
     /// <summary>A folder that could not be deleted keeps its record, and is tried again after the next start.</summary>
     public void Dispose()

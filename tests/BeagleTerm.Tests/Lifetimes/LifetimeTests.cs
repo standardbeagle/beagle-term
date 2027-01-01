@@ -29,7 +29,7 @@ public sealed class LifetimeTests : IDisposable
     public LifetimeTests()
     {
         _store = new LifetimeStore(Records, _time);
-        _keeper = new LifetimeKeeper(_store, _time) { TerminalRuns = r => _terminals.TryGetValue(r.Thing.Name, out var runs) ? runs : null };
+        _keeper = new LifetimeKeeper(_store, _time) { Temporary = _repo.Beside("temporary"), TerminalRuns = r => _terminals.TryGetValue(r.Thing.Name, out var runs) ? runs : null };
     }
 
     public void Dispose() => _repo.Dispose();
@@ -313,7 +313,7 @@ public sealed class LifetimeTests : IDisposable
     {
         var gone = new ProcessIdentity(int.MaxValue, 1);
         // As TempFolder names them, and one a record names by mistake.
-        var left = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"{TempFolder.NamePrefix}lifetimetest-{Guid.NewGuid():N}")).FullName;
+        var left = Directory.CreateDirectory(Path.Combine(_keeper.Temporary, TempFolder.NamePrefix + "history-1")).FullName;
         var other = Directory.CreateDirectory(_repo.Beside("beagle-other")).FullName;
         foreach (var folder in new[] { left, other })
             _store.Write(new LifetimeRecord(Thing.Folder(folder), LifetimeOwner.Server, LifetimeEnd.WithOwner, _time.GetUtcNow(), gone));
