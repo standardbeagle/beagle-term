@@ -39,15 +39,19 @@ public sealed partial class SessionServer
         {
             try
             {
-                while (jobs.Unfinished() is { Count: > 0 } left)
-                {
-                    foreach (var job in left) Recover(jobs, job);
-                    await Task.Delay(LeftRetryEvery, ct).ConfigureAwait(false);
-                }
+                while (RecoverJobs()) await Task.Delay(LeftRetryEvery, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { ServerLog.Log($"jobs: the jobs of the server before this one were not all seen to: {ex.GetType().Name}: {ex.Message}", "jobs"); }
         }, CancellationToken.None);
+    }
+
+    /// <summary>One look at each of them. False when there are none.</summary>
+    internal bool RecoverJobs()
+    {
+        var left = _jobs!.Unfinished();
+        foreach (var job in left) Recover(_jobs, job);
+        return left.Count > 0;
     }
 
     private void Recover(JobKeeper jobs, JobRecord job)

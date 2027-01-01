@@ -53,6 +53,12 @@ public sealed class JobEndingsTests : IAsyncLifetime
     /// <summary>Goes on until it is ended from outside.</summary>
     private static string Waits => OperatingSystem.IsWindows() ? "ping -n 300 127.0.0.1 >nul" : "exec sleep 300";
 
+    /// <summary>It goes on when the test has looked at it (<see cref="TellAsync"/>), not after some time.</summary>
+    private static string WhenTold(string then) => (OperatingSystem.IsWindows() ? "set /p told=& " : "read told; ") + then;
+
+    private async Task TellAsync(JobRecord job) =>
+        Result(await _client.RequestAsync("process.input", new { processId = job.ProcessId, data = Convert.ToBase64String("\r"u8.ToArray()) }));
+
     private async Task<JobRecord> StartAsync(string then)
     {
         var spawned = Result(await _client.RequestAsync("process.spawn", new
@@ -111,7 +117,8 @@ public sealed class JobEndingsTests : IAsyncLifetime
     [InlineData("crashed", "kill -SEGV $$", "exit -1073741819")]
     public async Task ItEndsByItself(string ending, string onUnix, string onWindows)
     {
-        var job = await StartAsync("sleep 1; " is var pause && OperatingSystem.IsWindows() ? "ping -n 2 127.0.0.1 >nul& " + onWindows : pause + onUnix);
+        var job = await StartAsync(WhenTold(OperatingSystem.IsWindows() ? onWindows : onUnix));
+        await TellAsync(job);
         await IsKeptAsync(job, ending);
     }
 
@@ -119,7 +126,9 @@ public sealed class JobEndingsTests : IAsyncLifetime
     public async Task SomebodyKillsIt()
     {
         Skip.If(OperatingSystem.IsWindows(), "a killed program there ends with a code like any other");
-        await IsKeptAsync(await StartAsync("sleep 1; kill -KILL $$"), "killed");
+        var job = await StartAsync(WhenTold("kill -KILL $$"));
+        await TellAsync(job);
+        await IsKeptAsync(job, "killed");
     }
 
     /// <summary>tman says why it ended the run: nothing else knows.</summary>
@@ -129,9 +138,10 @@ public sealed class JobEndingsTests : IAsyncLifetime
     [InlineData("killed", "limit-culled")]
     public async Task ALimitEndsIt(string ending, string cause)
     {
-        var job = await StartAsync(OperatingSystem.IsWindows() ? "ping -n 3 127.0.0.1 >nul& exit 1" : "sleep 2; exit 1");
+        var job = await StartAsync(WhenTold("exit 1"));
         _server.JobsForTests.TakeOver(job with { TmanRun = "run-1" });
         _server.JobsForTests.TmanOutcome = (label, _) => Task.FromResult<RunOutcome?>(label == "run-1" ? new RunOutcome(RunOutcome.InfraFailed, cause) : null);
+        await TellAsync(job);
         await IsKeptAsync(job, ending);
     }
 
@@ -139,7 +149,9 @@ public sealed class JobEndingsTests : IAsyncLifetime
     public async Task TheDiskIsFull()
     {
         _server.JobsForTests.FreeBytes = static _ => 0;
-        await IsKeptAsync(await StartAsync(OperatingSystem.IsWindows() ? "ping -n 2 127.0.0.1 >nul& exit 1" : "sleep 1; exit 1"), "disk-full");
+        var job = await StartAsync(WhenTold("exit 1"));
+        await TellAsync(job);
+        await IsKeptAsync(job, "disk-full");
     }
 
     [Fact]
@@ -208,6 +220,7 @@ public sealed class JobEndingsTests : IAsyncLifetime
         store.Write(left with { By = new ProcessIdentity(int.MaxValue, 1) });
         var next = Daemon.CreateSuccessorForTests(_server);
         next.AdoptsFromDonor = false; // it takes nothing over from a live one, so it need not wait for that
+        next.JobsForTests.Hurry = true;
         try
         {
             await next.StartLocalAsync();
@@ -312,7 +325,7 @@ public sealed class JobEndingsTests : IAsyncLifetime
         try
         {
             await next.StartLocalAsync();
-            await Task.Delay(TimeSpan.FromSeconds(1)); // its first pass over the jobs is at once
+            next.RecoverJobs();
             Assert.Equal(JobPhase.Running, next.JobsForTests.Find(job.ProcessId)!.Phase);
             Assert.True(Directory.Exists(job.Folder));
         }
