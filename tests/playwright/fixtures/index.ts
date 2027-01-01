@@ -1511,7 +1511,7 @@ async function resetPage(page: Page): Promise<void> {
   // While a terminal has focus, Ctrl+L is THAT terminal's key, not the app's
   // (Terminal.svelte asks shouldYieldToTerminal first), so a reset that sends it then clears
   // nothing. The Escape above does put focus on the command input, but a freshly spawned inline
-  // PTY focuses itself only once it has been sized (InlinePtyTerminal's sizeAndCreate) — on a slow
+  // PTY focuses itself only once it has been sized (inline-pty/session.ts, sizeAndCreate) — on a slow
   // runner that lands AFTER the previous test has finished, i.e. here. The block then survived
   // the reset, and the next test's `.inline-pty .xterm` locator resolved to two terminals (the
   // macOS smoke leg's pty.spec strict-mode failures). So the focus check and the key are one

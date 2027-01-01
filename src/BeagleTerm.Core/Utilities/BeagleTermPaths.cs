@@ -161,6 +161,9 @@ public static class BeagleTermPaths
 
     public const string LifetimesFolderName = "lifetimes";
 
+    /// <summary>The jobs of this instance here, each with what is kept of its output (docs/features/job-endings.md).</summary>
+    public const string JobsFolderName = "jobs";
+
     /// <summary>
     /// Whether this instance's daemon stops containers nobody uses, and how many in one pass (<c>container.setting</c>). Which
     /// containers it may stop is in <c>containers.kdl</c> beside it, which the user writes.
@@ -175,6 +178,12 @@ public static class BeagleTermPaths
     /// folders, and after how long, is in <c>cleanup.kdl</c> beside it, which the user writes (docs/features/disk-cleanup.md).
     /// </summary>
     public static string DiskCleanupSettingsPath => Path.Combine(DataDirectory, "disk-cleanup.json");
+
+    /// <summary>
+    /// Whether worktrees and branches go once their work is merged, how many in one run, and which ignored files keep a folder
+    /// (<c>mergedCleanup.setting</c>, docs/features/merged-cleanup.md).
+    /// </summary>
+    public static string MergedCleanupSettingsPath => Path.Combine(DataDirectory, "merged-cleanup.json");
 
     /// <summary>What was cleaned up, written before it is done.</summary>
     public static string DiskCleanupRecordsPath => Path.Combine(DataDirectory, "cleanups.json");

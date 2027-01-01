@@ -286,6 +286,26 @@ describe('fileTreeStore watch lifecycle', () => {
     expect(lists()).toBe(before);
   });
 
+  it.each([
+    ['confirmed', { path: DIR, watching: true }],
+    // The backend's error reply names no path.
+    ['refused', { error: 'The file system is busy with other requests. Try again in a moment.' }]
+  ])('a reconnect lists a watched directory once, after its watch was %s', async (_, answer) => {
+    const lists = () => mockSend.mock.calls.filter(([t]) => t === 'filetree:list').length;
+    await deliverListing(SM, DIR);
+    fileTreeStore.watch(SM, DIR);
+    mockSend.mockClear();
+
+    emit('capabilities:listed', { sessionManagerId: SM });
+    await Promise.resolve();
+    expect(lists()).toBe(0);
+
+    const { correlationId } = watchSends()[0] as unknown as { correlationId: string };
+    emit('filetree:watchResult', { correlationId, sessionManagerId: SM, ...answer });
+    await Promise.resolve();
+    expect(lists()).toBe(1);
+  });
+
   it('reconnect only re-issues watches for the matching session', () => {
     fileTreeStore.watch(SM, DIR);
     fileTreeStore.watch('sm-other', '/other/path');

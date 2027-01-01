@@ -85,7 +85,7 @@ internal static class HandoverPolicy
         "process.rename", "process.tag", "process.reportActivity", "process.reportWaits", "process.settleOutcome", "process.setAttention", "process.look",
         "process.pressBadge", "process.place", "process.queue", "process.kill",
         "pane.kill", "pane.setTitle", "pane.break", "pane.join", "pane.layout", "pane.renameWindow",
-        "session.close", "operation.cancel",
+        "session.close", "operation.cancel", "operation.repaired",
         // An agent chat's queue and place, the review rules (files, read at start).
         "acp.queue", "acp.place", "acp.reviewRule", "acp.removeReviewRule",
         // The vault, what it was asked to lend, and its backup settings (files and memory). A lease is recorded, not asked for:
@@ -105,7 +105,7 @@ internal static class HandoverPolicy
         // UI actions: an installed one is a file, written before the answer; a terminal's lives in memory and is in the manifest.
         "action.register", "action.remove",
         PromptCache.PromptCacheRpcHandler.SetMethod, CommandPolicy.CommandPolicyRpcHandler.SetMethod,
-        Leftovers.LeftoverRpcHandler.ModeMethod, Containers.ContainerRpcHandler.SettingMethod, Cleanup.CleanupRpcHandler.SettingMethod, Shutdown.SavedScreensRpcHandler.SetMethod,
+        Leftovers.LeftoverRpcHandler.ModeMethod, Containers.ContainerRpcHandler.SettingMethod, Cleanup.CleanupRpcHandler.SettingMethod, Branches.MergedCleanupRpcHandler.SettingMethod, Shutdown.SavedScreensRpcHandler.SetMethod,
         // A small file each, written before the answer.
         Lifetimes.LifetimeRpcHandler.RecordMethod, Lifetimes.LifetimeRpcHandler.ForgetMethod,
         // Add-ons: a change rewrites addons.kdl and starts or ends one; the successor's supervisor is the one that acts.
@@ -123,6 +123,8 @@ internal static class HandoverPolicy
         Containers.ContainerRpcHandler.StopIdleMethod, Containers.ContainerRpcHandler.StartMethod,
         // Each step is on disk before it is done, and the successor's next pass finishes it.
         Cleanup.CleanupRpcHandler.RunMethod, Cleanup.CleanupRpcHandler.UndoMethod,
+        // On record before anything is made, and asked for again it goes on where it stopped.
+        Branches.MergedCleanupRpcHandler.UndoMethod,
         // Saves the folder, then makes the first backup there, with the user's own command after it.
         "secret.backup.configure",
     };
@@ -203,7 +205,7 @@ internal static class HandoverPolicy
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",
         "file.stat", "file.read", "file.serve", "file.complete", "filetree.list", "filetree.stat", "net.listeners",
         "addon.list", "service.list", "addon.hooked", "addon.offers", PromptCache.PromptCacheRpcHandler.ListMethod,
-        CommandPolicy.CommandPolicyRpcHandler.JudgeMethod, CommandPolicy.CommandPolicyRpcHandler.GetMethod, Leftovers.LeftoverRpcHandler.ListMethod, Lifetimes.LifetimeRpcHandler.ShowMethod, Containers.ContainerRpcHandler.ListMethod, Cleanup.CleanupRpcHandler.ListMethod, Shutdown.SavedScreensRpcHandler.GetMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
+        CommandPolicy.CommandPolicyRpcHandler.JudgeMethod, CommandPolicy.CommandPolicyRpcHandler.GetMethod, Leftovers.LeftoverRpcHandler.ListMethod, Lifetimes.LifetimeRpcHandler.ShowMethod, Containers.ContainerRpcHandler.ListMethod, Cleanup.CleanupRpcHandler.ListMethod, Branches.MergedCleanupRpcHandler.ListMethod, Shutdown.SavedScreensRpcHandler.GetMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
         HubGuard.HubStepGuard.Method,
         HttpCapabilityMethods.History, HttpCapabilityMethods.Parse, HttpCapabilityMethods.Format,
         HttpCapabilityMethods.CollectionsList, HttpCapabilityMethods.EnvironmentsList,

@@ -84,7 +84,7 @@ export async function glide(page, x, y, {steps = 22} = {}) {
 const ringsOff = (page) => page.evaluate(() => document.querySelectorAll('.__demo_spot').forEach((r) => r.remove()));
 
 /** Move to an element's centre (or `position` within it) and click it. */
-export async function clickOn(page, locator, {position, pause = 220} = {}) {
+export async function clickOn(page, locator, {position, pause = 220, button = 'left'} = {}) {
   const loc = typeof locator === 'string' ? page.locator(locator) : locator;
   await loc.waitFor({state: 'visible', timeout: 15_000});
   await ringsOff(page);
@@ -103,9 +103,9 @@ export async function clickOn(page, locator, {position, pause = 220} = {}) {
     await glide(page, at.x, at.y);
     await sleep(page, pause);
   }
-  await page.mouse.down();
+  await page.mouse.down({button});
   await sleep(page, 90);
-  await page.mouse.up();
+  await page.mouse.up({button});
   await sleep(page, 160);
 }
 
@@ -668,6 +668,41 @@ export async function openMoreMenu(page, {show = 0} = {}) {
  */
 export async function statusMenu(page, item, opts = {}) {
   await moreMenuItem(page, `status-menu-${item}`, opts);
+}
+
+/**
+ * Let the viewer show pictures. The app serves them on a random loopback port of its own (MediaServer), which the stack's
+ * container does not publish; the page's port reaches the same file server, so the picture still comes from its host.
+ */
+export async function reachMedia(page, pageUrl) {
+  await page.route(/^http:\/\/127\.0\.0\.1:\d+\/m\/[0-9a-f]+\/session-file\?/, async (route) => {
+    const url = new URL(route.request().url());
+    const response = await route.fetch({url: new URL(`/session-file${url.search}`, pageUrl).href, headers: {origin: new URL(pageUrl).origin}});
+    if (!response.ok()) throw new Error(`the picture was answered with ${response.status()}`);
+    await route.fulfill({response});
+  });
+}
+
+/** Mark `text` inside `line` with the pointer, as a person does: press before it, drag over it, let go. */
+export async function selectText(page, line, text) {
+  const box = await line.evaluate((el, text) => {
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+      const at = node.data.indexOf(text);
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + text.length);
+      const r = range.getBoundingClientRect();
+      return {left: r.left, right: r.right, y: r.top + r.height / 2};
+    }
+    return null;
+  }, text);
+  if (!box) throw new Error(`no "${text}" in the line`);
+  await glide(page, box.left + 1, box.y);
+  await page.mouse.down();
+  await glide(page, box.right - 1, box.y, {steps: 14});
+  await page.mouse.up();
 }
 
 /** Pick an item of the status bar's ⋯ menu by its full testid. */

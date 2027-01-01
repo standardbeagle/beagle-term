@@ -23,6 +23,37 @@ public static class OwnerOnlyFile
         if (flushToDisk) stream.Flush(flushToDisk: true);
     }
 
+    /// <summary>Puts new content in the place of a file's, whole or not at all: who reads it meanwhile sees the old one.</summary>
+    public static void ReplaceAllText(string path, string contents)
+    {
+        // Its own name: two servers can write one file at the same moment.
+        var fresh = $"{path}.{Guid.NewGuid():N}.new";
+        try
+        {
+            WriteAllText(fresh, contents, flushToDisk: true);
+            WithReaders(() => File.Move(fresh, path, overwrite: true));
+        }
+        catch
+        {
+            try { File.Delete(fresh); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
+    }
+
+    /// <summary>Windows neither replaces nor deletes a file somebody has open, and a reader has one open for a moment.</summary>
+    public static void WithReaders(Action change)
+    {
+        for (var tries = 1; ; tries++)
+        {
+            try
+            {
+                change();
+                return;
+            }
+            catch (Exception ex) when (OperatingSystem.IsWindows() && tries < 20 && (ex is UnauthorizedAccessException or IOException { HResult: unchecked((int)0x80070020) })) { Thread.Sleep(10); }
+        }
+    }
+
     private static FileStream CreateUnix(string path)
     {
         var stream = new FileStream(path, new FileStreamOptions

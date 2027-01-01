@@ -28,6 +28,8 @@ type startOptions struct {
 	hasRestart    bool     // --restart was given, whatever its value
 	secrets       []string // names the daemon resolves from this host's leases into the command's environment
 	tags          []string // labels for the tag: event selector
+	keep          []string // files wanted with its result, whatever way it ends
+	remove        []string // what it writes outside its own temporary folder and nobody needs after it
 	command       []string
 	template      string // an agent template on the daemon's host; the trailing words are then its task
 	task          string
@@ -87,6 +89,16 @@ func parseStartArgs(args []string) (startOptions, error) {
 			opts.tags = append(opts.tags, args[i])
 		case strings.HasPrefix(a, "--tag="):
 			opts.tags = append(opts.tags, strings.TrimPrefix(a, "--tag="))
+		case a == "--keep" && i+1 < len(args):
+			i++
+			opts.keep = append(opts.keep, args[i])
+		case strings.HasPrefix(a, "--keep="):
+			opts.keep = append(opts.keep, strings.TrimPrefix(a, "--keep="))
+		case a == "--remove" && i+1 < len(args):
+			i++
+			opts.remove = append(opts.remove, args[i])
+		case strings.HasPrefix(a, "--remove="):
+			opts.remove = append(opts.remove, strings.TrimPrefix(a, "--remove="))
 		case a == "--wait":
 			opts.wait = true
 		case a == "--end-with-parent":
@@ -138,7 +150,7 @@ func (o startOptions) checkRestart() error {
 		return fmt.Errorf("op start: --restart is %s", strings.Join(restartRules, ", "))
 	case !o.longLived || o.title == "":
 		return fmt.Errorf("op start: --restart goes with --service and --name <name>")
-	case o.wait || o.endWithParent || o.rerun || o.once || o.reportTo != "" || len(o.tags) > 0 || o.timeoutSec >= 0:
+	case o.wait || o.endWithParent || o.rerun || o.once || o.reportTo != "" || len(o.tags) > 0 || len(o.keep) > 0 || len(o.remove) > 0 || o.timeoutSec >= 0:
 		return fmt.Errorf("op start: a service with a restart rule takes --name, --cwd and --secret only")
 	}
 	return nil
@@ -170,6 +182,8 @@ type spawnSpec struct {
 	longLived     bool
 	tags          []string
 	secrets       []string
+	keep          []string
+	remove        []string
 }
 
 // startSpawn runs spec's command in the daemon and returns its operation and process ids. cwd must already
@@ -179,6 +193,7 @@ type spawnSpec struct {
 // secrets are names the daemon resolves from its own leases (process.spawn {secrets}): the value never
 // passes through this process.
 // tags label the process for the tag: event selector; the daemon refuses a malformed one.
+// keep and remove say what becomes of its output (docs/features/job-endings.md); the daemon refuses what it can't do, and an older one ignores both.
 // endWithParent asks the daemon to end the command when its parent goes (process.spawn {endWithParent}):
 // the parent is env's BEAGLE_REPORT_TO, else the terminal this runs in. The daemon decides whether the
 // link counts and refuses the spawn when it does not; nothing is decided here.
@@ -226,6 +241,12 @@ func startSpawn(client caller, spec spawnSpec) (opID, processID string, err erro
 	}
 	if len(tags) > 0 {
 		params["tags"] = tags
+	}
+	if len(spec.keep) > 0 {
+		params["keep"] = spec.keep
+	}
+	if len(spec.remove) > 0 {
+		params["remove"] = spec.remove
 	}
 	if spec.endWithParent {
 		params["endWithParent"] = true
@@ -299,7 +320,7 @@ func cmdOpStart(args []string, host string) {
 
 	opID, processID, err := startSpawn(client, spawnSpec{cwd: cwd, command: opts.command, template: opts.template,
 		task: opts.task, title: opts.title, env: byAgent(reportEnv(opts.reportTo), inAgent()), endWithParent: opts.endWithParent, rerun: opts.rerun, once: opts.once, longLived: opts.longLived,
-		tags: opts.tags, secrets: opts.secrets})
+		tags: opts.tags, secrets: opts.secrets, keep: opts.keep, remove: opts.remove})
 	if err != nil {
 		fatal(err.Error())
 	}

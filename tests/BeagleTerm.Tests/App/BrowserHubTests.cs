@@ -177,6 +177,15 @@ public sealed class BrowserHubTests : IDisposable
         Assert.NotEqual(new Uri(a.ProxyUrl).Port, new Uri(c.ProxyUrl).Port);
     }
 
+    [Fact]
+    public void Resolve_NeverGivesASiteThePortAnotherHad()
+    {
+        // Past the cap the oldest proxies stop, and the system hands their ports out again.
+        var ports = Enumerable.Range(1, BrowserHub.MaxProxies + 20)
+            .Select(i => new Uri(_hub.Resolve($"http://127.0.0.1:{i}/").ProxyUrl).Port).ToList();
+        Assert.Equal(ports.Count, ports.Distinct().Count());
+    }
+
     [Theory]
     [InlineData("file:///etc/passwd")]
     [InlineData("javascript:alert(1)")]

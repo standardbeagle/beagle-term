@@ -13,11 +13,14 @@
  * Telemetry (console, uncaught errors, network, navigations) is what `bctl browser watch` streams; the
  * window forwards it only while the panel is watched. Headers and bodies are captured only after the
  * window sends `telemetry {bodies: true}`; cookies and form values are never read.
- * The page only accepts commands whose source is its parent frame.
+ * Only the page a window shows in a panel has a bridge, and it takes commands from that window alone: a page that another
+ * page frames has none. The proxy writes the window's origin in below when it serves this.
  */
 (function () {
   'use strict';
+  var windowOrigin = '__BEAGLE_WINDOW_ORIGIN__';
   if (window.__beagleBridge || window.parent === window) return;
+  if (!location.ancestorOrigins || location.ancestorOrigins[0] !== windowOrigin) return;
   window.__beagleBridge = true;
 
   var parentWin = window.parent;

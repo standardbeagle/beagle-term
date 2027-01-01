@@ -17,8 +17,9 @@ namespace BeagleTerm.SessionServer;
 /// <para>
 /// In memory, bounded, and reaped on the exited-process TTL. It does not survive a daemon restart, which ends the process
 /// too. What the daemon that went recorded of an operation it cut off (<see cref="Shutdown.ShutdownLedger"/>) is said by
-/// the next one: run again under the old id when its starter asked for that, otherwise <see cref="States.CutOff"/>. After a
-/// crash nothing was recorded and the id is not found: a record that claimed an outcome no daemon saw would be a lie.
+/// the next one: run again under the old id when its starter asked for that, otherwise <see cref="States.CutOff"/>, which is
+/// also said of a job that a crashed daemon had on record (<see cref="Jobs.JobKeeper"/>). Of anything else nothing was recorded
+/// and the id is not found: a record that claimed an outcome no daemon saw would be a lie.
 /// </para>
 /// </summary>
 internal sealed class OperationStore
@@ -54,16 +55,16 @@ internal sealed class OperationStore
     /// off would have ended; otherwise how it ended decides (<see cref="JobEnd"/>).
     /// </summary>
     internal static RunOutcome? OutcomeOf(string state, int? exitCode, string? command, bool neverRan = false,
-        bool stopped = false, string? unknownExit = null, Cut? cut = null, bool underTman = false) => state switch
+        bool stopped = false, string? unknownExit = null, Cut? cut = null, bool lostWithHost = false, bool underTman = false) => state switch
     {
         States.Running or States.Pending => null,
         States.Cancelled => new JobEnd(command) { Cancelled = true }.Outcome,
         States.Lost => new JobEnd(command) { Unseen = "record-evicted" }.Outcome,
         States.CutOff => new JobEnd(command)
         {
-            Unseen = cut?.Why is Shutdown.OperationRelaunch.StartUnsure or Shutdown.OperationRelaunch.NotReached ? "cut-off-restart-unsure" : "cut-off-not-run-again",
+            Unseen = cut is { MayStillRun: true } ? "cut-off-restart-unsure" : "cut-off-not-run-again",
         }.Outcome,
-        _ => new JobEnd(command) { ExitCode = exitCode, NeverRan = neverRan, Stopped = stopped, UnknownExit = unknownExit, UnderTman = underTman }.Outcome,
+        _ => new JobEnd(command) { ExitCode = exitCode, NeverRan = neverRan, Stopped = stopped, UnknownExit = unknownExit, LostWithHost = lostWithHost, UnderTman = underTman }.Outcome,
     };
 
     /// <summary>The most characters of end-of-output kept per operation.</summary>
@@ -76,7 +77,12 @@ internal sealed class OperationStore
     internal const int MaxRecords = 2000;
 
     /// <summary>How an operation was cut off (<see cref="States.CutOff"/>): what the server did, why it was not run again, when, and what to do now.</summary>
-    internal sealed record Cut(string Action, string Why, DateTimeOffset At, string Note);
+    internal sealed record Cut(string Action, string Why, DateTimeOffset At, string Note)
+    {
+        /// <summary>It was given up because nobody could tell, not because it is known to have ended.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool MayStillRun => Why is Shutdown.OperationRelaunch.StartUnsure or Shutdown.OperationRelaunch.NotReached;
+    }
 
     internal sealed class Operation
     {
@@ -119,6 +125,9 @@ internal sealed class OperationStore
         /// <summary>The session server ended it, though not through a cancel (its terminal was closed, or its parent left).</summary>
         public bool Stopped { get; internal set; }
 
+        /// <summary>It went with the PTY host that held it.</summary>
+        public bool LostWithHost { get; internal set; }
+
         /// <summary>The session server started it under tman (<see cref="JobEnd.UnderTman"/>).</summary>
         public bool UnderTman { get; internal set; }
 
@@ -130,7 +139,7 @@ internal sealed class OperationStore
         /// exited non-zero delivered its result (failing tests are a finding, not a failed operation); a cancel is its
         /// owner's; a record evicted while the process may still run is not known.
         /// </summary>
-        public RunOutcome? Outcome => OutcomeOf(State, ExitCode, Command, NeverRan, Stopped, UnknownExit, Cut, UnderTman);
+        public RunOutcome? Outcome => OutcomeOf(State, ExitCode, Command, NeverRan, Stopped, UnknownExit, Cut, LostWithHost, UnderTman);
 
         /// <summary>Set for <see cref="States.CutOff"/> only.</summary>
         public Cut? Cut { get; internal set; }
@@ -197,7 +206,7 @@ internal sealed class OperationStore
 
     /// <summary>Records that the operation ended. A second call for the same id changes nothing.</summary>
     public void Complete(string resourceId, int? exitCode, string? tail, string? endedWithParent = null, bool neverRan = false,
-        bool stopped = false, string? unknownExit = null, bool underTman = false)
+        bool stopped = false, string? unknownExit = null, bool lostWithHost = false, bool underTman = false)
     {
         if (!_operations.TryGetValue(IdForProcess(resourceId), out var op)) return;
 
@@ -210,6 +219,7 @@ internal sealed class OperationStore
             op.NeverRan = neverRan;
             op.Stopped = stopped;
             op.UnknownExit = unknownExit;
+            op.LostWithHost = lostWithHost;
             op.UnderTman = underTman;
             op.FinishedAt = _time.GetUtcNow().UtcDateTime;
             op.State = op.CancelRequested ? States.Cancelled : States.Exited;

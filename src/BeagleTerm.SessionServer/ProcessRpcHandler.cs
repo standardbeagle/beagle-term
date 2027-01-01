@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.SessionServer.Jobs;
 using BeagleTerm.Capabilities;
 using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Capabilities;
@@ -284,9 +285,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
     /// </summary>
     internal string AgentOver(string processId)
     {
-        bool IsAgent(string id) => TryGetLiveProcess(id, out var p) && p.CurrentActivity(DateTime.UtcNow) is not null && p.DetectedAgent is not null;
-        return IsAgent(processId) ? processId : StartersOf(processId).FirstOrDefault(IsAgent) ?? processId;
+        return RunsAgent(processId) ? processId : StartersOf(processId).FirstOrDefault(RunsAgent) ?? processId;
     }
+
+    /// <summary>Whether an agent is at work in a terminal, and not a person at its prompt.</summary>
+    internal bool RunsAgent(string processId) =>
+        TryGetLiveProcess(processId, out var p) && p.CurrentActivity(DateTime.UtcNow) is not null && p.DetectedAgent is not null;
 
     /// <summary>What a terminal that has gone had started goes on under the one that started it.</summary>
     private void PassOnStarted(string processId)
@@ -742,6 +746,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             return;
         }
 
+        // Before the wait for room: what it says of its output is refused at once.
+        var (output, outputProblem) = await DeclareJobAsync(request, continueOf, cwd, cancellationToken);
+        if (outputProblem is not null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, outputProblem, new { reason = "bad-output" }, cancellationToken);
+            return;
+        }
+
         var admission = await AdmitThroughFleetAsync(client, request, sessionManagerId, command, args, extraEnv, cancellationToken);
         if (admission.Refused)
         {
@@ -773,13 +785,20 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         }
         inline?.Begin(processId);
         var bound = false;
+        var unsure = false;
 
         try
         {
+            if (output is not null)
+            {
+                await ClearRunBeforeAsync(continueOf);
+                await Jobs!.HandledAsync(output, cancellationToken);
+            }
+            var folder = output is null ? null : Jobs!.Open(processId, ActivityClassifier.ProgramName(command) ?? "", cwd, output, admission.WrapToken).Folder;
             // Every terminal is a tmux pane of its own window (PaneRegistry, FakeTmuxEnvironment).
             var pane = _panes.Allocate();
             var managed = await sm.SpawnProcessAsync(admission.Command, admission.Args, cols, rows,
-                OnProcessExited, cancellationToken, usePty, cwd, extraEnv,
+                OnProcessExited, cancellationToken, usePty, cwd, InJobFolder(extraEnv, folder),
                 tmuxPane: usePty ? PaneRegistry.PaneId(pane) : null, jobControl: jobControl, processId: processId,
                 cell: CellPixelSize.FromRequest(request));
             bound = true;
@@ -905,12 +924,17 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, notFound.Message,
                 new { command = notFound.Command, reason = notFound.Reason }, cancellationToken);
         }
-        catch (PtyHost.PtyHostSpawnUnsureException unsure)
+        catch (JobOutputException refused)
         {
-            RpcErrorScrub.LogFault("process.spawn", unsure);
-            start?.Unsure(unsure.Message);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refused.Message, new { reason = "bad-output" }, cancellationToken);
+        }
+        catch (PtyHost.PtyHostSpawnUnsureException untold)
+        {
+            unsure = true;
+            RpcErrorScrub.LogFault("process.spawn", untold);
+            start?.Unsure(untold.Message);
             inline?.Keep();
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, unsure.Message,
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, untold.Message,
                 new { reason = PtyHost.PtyHostSpawnUnsureException.Reason }, cancellationToken);
         }
         catch (Exception ex)
@@ -925,6 +949,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         {
             // A slot taken for a program that never started is given back.
             if (!bound) admission.Abandon();
+            // One that may run keeps its folder: the next server finds it, or not.
+            if (!bound && output is not null)
+            {
+                if (unsure) Jobs!.Unsure(processId);
+                else Jobs!.NotStarted(processId);
+            }
         }
     }
 
@@ -2745,7 +2775,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 : null;
             _operations?.Complete(processId, code, tail, endedWithParent, neverRan: exiting is { NeverRan: true },
                 stopped: exiting is { Stopped: true }, unknownExit: code is null ? exiting?.UnknownExitCause : null,
-                underTman: Jobs.JobEnd.IsTman(exiting?.Model.Command));
+                lostWithHost: exiting?.Connection is PtyHost.HostPtyConnection { HostLost: true },
+                underTman: JobEnd.IsTman(exiting?.Model.Command));
             if (checking)
             {
                 var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled
@@ -2783,10 +2814,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
     /// </summary>
     internal static RunOutcome ExitOutcome(int exitCode, bool exitCodeKnown, bool lostWithHost, string? command, bool neverRan = false, bool stopped = false,
         string? unknownExit = null) =>
-        new Jobs.JobEnd(command)
+        new JobEnd(command)
         {
             ExitCode = exitCodeKnown ? exitCode : null, LostWithHost = lostWithHost, NeverRan = neverRan, Stopped = stopped,
-            UnknownExit = unknownExit, UnderTman = Jobs.JobEnd.IsTman(command),
+            UnknownExit = unknownExit, UnderTman = JobEnd.IsTman(command),
         }.Outcome;
 
     internal void OnProcessExited(string sessionManagerId, string processId, int exitCode)
