@@ -399,11 +399,37 @@ public sealed class ChatTurnFoldTests
         Assert.Equal("wrong", AcpTurnMapper.ResultOf(f, "tool_call_update", Json(update))?.Output);
     }
 
+    [Theory]
+    [InlineData("1\n2\n3\n4\nold\n5\n6\n7\n8\n", "1\n2\n3\n4\nnew\n5\n6\n7\n8\n", "2\n3\n4\nold\n5\n6\n7\n", "2\n3\n4\nnew\n5\n6\n7\n")]
+    [InlineData("a", "a\nb", "a", "a\nb")]
+    [InlineData("xa\nb", "ya\nb", "xa\nb", "ya\nb")]
+    [InlineData("1\n1\n", "1\n1\n1\n", "1\n1\n", "1\n1\n1\n")]
+    [InlineData("", "new\n", "", "new\n")]
+    public void AChange_IsWholeLines_WithThreeAround(string before, string after, string keptBefore, string keptAfter)
+    {
+        var change = ChatFileChange.Of("a", before, after);
+        Assert.Equal((keptBefore, keptAfter, false), (change.Before, change.After, change.Cut));
+    }
+
+    [Fact]
+    public void Acp_AChangeSaidAgain_IsReportedOnce()
+    {
+        var f = NewFold();
+        var results = new[] { "pending", "in_progress", "completed" }.Select((status, i) =>
+        {
+            var kind = i == 0 ? "tool_call" : "tool_call_update";
+            var update = Json($$$"""{"toolCallId":"e","kind":"edit","status":"{{{status}}}","content":[{"type":"diff","path":"/w/a","oldText":"1","newText":"2"}]}""");
+            AcpTurnMapper.Apply(f, kind, update, out _);
+            return AcpTurnMapper.ResultOf(f, kind, update);
+        }).ToList();
+        Assert.Equal([true, false, false], results.Select(r => r?.Changes is not null));
+    }
+
     [Fact]
     public void AnExitCode_ThatComesBeforeTheCallIsOver_StillMakesItFailed()
     {
         var f = NewFold();
-        f.ToolStarted("c", "execute", "make", status: "in_progress");
+        f.ToolStarted("c", "execute", "make", null, "in_progress");
         f.Exited("c", 3);
         f.ToolUpdated("c", "completed");
         Assert.Equal("failed", Assert.Single(f.Snapshot().Rows).Status);

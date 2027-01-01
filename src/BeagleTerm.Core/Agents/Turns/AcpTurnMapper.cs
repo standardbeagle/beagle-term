@@ -85,6 +85,7 @@ public static class AcpTurnMapper
         if (PlanOf(update) is { } plan) return over ? new ChatCallResult(id, Plan: ChatPlan.Of(plan)) : null;
 
         var changes = ChangesOf(update);
+        if (changes is not null && !fold.IsNewChange(id, changes)) changes = null;
         string? output = null;
         long omitted = 0;
         // The text of a file that was read, or "saved" after an edit, is no news: only why it did not work.

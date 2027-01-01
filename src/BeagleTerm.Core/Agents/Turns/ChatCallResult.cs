@@ -51,34 +51,36 @@ public sealed record ChatFileChange(string Path, string? Before, string After, b
         return line > 0 ? s[..(line + 1)] : s[..Cuts.Before(s, MaxSideChars)];
     }
 
-    /// <summary>Both without the lines they share at the start and at the end, but for the nearest ones.</summary>
+    /// <summary>
+    /// Both without the lines they share at the start and at the end, but for the nearest ones. By position in the two texts:
+    /// they can be as long as a message, so nothing is copied before it is cut.
+    /// </summary>
     private static (string, string) WithoutCommon(string before, string after)
     {
-        var b = Lines(before);
-        var a = Lines(after);
-        var max = Math.Min(b.Count, a.Count);
-        var start = 0;
-        while (start < max && b[start] == a[start]) start++;
+        var shared = before.AsSpan().CommonPrefixLength(after.AsSpan());
+        var start = shared == before.Length && shared == after.Length ? shared : LineStart(before, shared);
+
         var end = 0;
-        while (end < max - start && b[^(end + 1)] == a[^(end + 1)]) end++;
-        var from = Math.Max(0, start - Around);
-        var less = Math.Max(0, end - Around);
-        return (string.Concat(b.Take(b.Count - less).Skip(from)), string.Concat(a.Take(a.Count - less).Skip(from)));
+        while (end < Math.Min(before.Length, after.Length) - start && before[^(end + 1)] == after[^(end + 1)]) end++;
+        // Whole lines only: the first place in the shared end at which a line begins in both.
+        if (!(BeginsLine(before, before.Length - end) && BeginsLine(after, after.Length - end)))
+        {
+            var next = before.IndexOf('\n', before.Length - end);
+            end = next < 0 ? 0 : before.Length - next - 1;
+        }
+
+        var from = start;
+        for (var i = 0; i < Around && from > 0; i++) from = LineStart(before, from - 1);
+        var to = before.Length - end;
+        for (var i = 0; i < Around && to < before.Length; i++)
+            to = before.IndexOf('\n', to) is var next and >= 0 ? next + 1 : before.Length;
+        return (before[from..to], after[from..(after.Length - (before.Length - to))]);
     }
 
-    /// <summary>The lines with their ends, so that joined they are the text again.</summary>
-    private static List<string> Lines(string s)
-    {
-        var lines = new List<string>();
-        for (var at = 0; at < s.Length;)
-        {
-            var end = s.IndexOf('\n', at);
-            end = end < 0 ? s.Length : end + 1;
-            lines.Add(s[at..end]);
-            at = end;
-        }
-        return lines;
-    }
+    private static bool BeginsLine(string s, int at) => at == 0 || s[at - 1] == '\n';
+
+    /// <summary>Where the line that holds position <paramref name="at"/> begins.</summary>
+    private static int LineStart(string s, int at) => at == 0 ? 0 : s.LastIndexOf('\n', at - 1) + 1;
 }
 
 /// <summary>What a call prints, kept to its beginning and its end: an error stands last, what ran stands first.</summary>

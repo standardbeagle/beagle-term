@@ -124,6 +124,8 @@ public sealed class ChatTurnFold
         public ChatSubagent? Subagent { get; set; }
         /// <summary>What its agent streamed of its output, until the call is over.</summary>
         public CallOutput? Output { get; set; }
+        /// <summary>A hash of the change last reported: an agent says it again with each update.</summary>
+        public string? Changes { get; set; }
         /// <summary>A subagent made this call, not the chat's own agent.</summary>
         public bool BySubagent { get; set; }
         public string? Parent { get; set; }
@@ -344,6 +346,16 @@ public sealed class ChatTurnFold
         var output = row.Output;
         row.Output = null;
         return output;
+    }
+
+    /// <summary>Whether this is another change than the call last reported.</summary>
+    internal bool IsNewChange(string id, IReadOnlyList<ChatFileChange> changes)
+    {
+        if (!_rows.TryGetValue(id, out var row)) return false;
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(changes)));
+        if (row.Changes == hash) return false;
+        row.Changes = hash;
+        return true;
     }
 
     /// <summary>The call that started the subagent its agent knows by <paramref name="agentId"/>.</summary>
