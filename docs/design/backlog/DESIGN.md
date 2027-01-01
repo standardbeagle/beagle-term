@@ -943,8 +943,9 @@ Decided by the user on 2026-12-27: every branch of a project ends as merged, or 
 - **Who settles it.** An agent whose terminal is still open is asked, once for each commit it got to. Else an item is queued at
   the front, in the branch's own worktree, that merges or drops it. It needs no plan and waits for no leftover, its own or
   another's. There is one for each commit the branch is at: if it ends with nothing done, the user is told and no second one is sent.
-- **Only for branches BeagleTerm made** (`bl/…`, `thread/…`) does an item come by itself, and only those go by themselves once
-  they are merged: worktree, branch, and the copy on the remote it was pushed to. A branch made by hand is listed and
+- **What is merged goes by itself** once its item or thread is over: worktree, branch, and the copy on the remote, on record and with a way back. That covers every branch the
+  item's agent made, and what an agent asked for elsewhere; a branch of the user's stays. What keeps one, and the switch: [merged-cleanup](../../features/merged-cleanup.md).
+- **Only for branches BeagleTerm made** (`bl/…`, `thread/…`) does an item come by itself. A branch made by hand is listed and
   holds new work, and waits for "Merge it" or "Drop it". A first look at an old repository would otherwise start an agent for each.
 - **One item for all of them** (`settlesBranches`): "Settle them all" in the project's page (`backlog.settleBranches`),
   `bctl backlog add --settles-branches`, or `backlog_add` with `settles_branches`. No leftover holds it, it needs no plan, and it works in a new worktree of
