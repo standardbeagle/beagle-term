@@ -145,8 +145,10 @@ public sealed class BranchLookCostTests : IDisposable
         using var gone = new CancellationTokenSource();
         var refs = new GitRefs();
         RepositoryGit.Asked += Leave;
-        try { await Assert.ThrowsAnyAsync<OperationCanceledException>(() => refs.TipAsync(Checkout, "refs/heads/topic0", gone.Token)); }
+        // Git may be done before the one who asked has left.
+        try { Assert.True(await Record.ExceptionAsync(() => refs.TipAsync(Checkout, "refs/heads/topic0", gone.Token)) is null or OperationCanceledException); }
         finally { RepositoryGit.Asked -= Leave; }
+        Assert.True(gone.IsCancellationRequested);
         Assert.Empty(await AskedDuring(async () => Assert.NotNull((await refs.TipAsync(Checkout, "refs/heads/topic0", CancellationToken.None)).Sha)));
 
         void Leave(string folder, IReadOnlyList<string> args)
