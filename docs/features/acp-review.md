@@ -46,7 +46,7 @@ What the agent says about a command is never considered. Only the command is.
   each of these levels: BeagleTerm then answers that request itself and says so in the chat.
 - **Always ask about this**, on something BeagleTerm just allowed.
 
-Each covers exactly that command in that folder, or exactly those files, and the card says which before you choose. They are listed and can be removed in **Settings › Shell › What agents may always do**. A command BeagleTerm could not read completely cannot be remembered.
+Each covers exactly that command in that folder, exactly those files, or that tool with exactly those arguments, and the card says which before you choose. They are listed and can be removed in **Settings › Shell › What agents may always do**. A command BeagleTerm could not read completely cannot be remembered.
 
 Only you can turn this level on, in the window or on a paired phone with Full terminal. An agent cannot. A chat
 the phone starts or resumes begins at Ask or Accept edits; turn reviews on in the chat's settings there.

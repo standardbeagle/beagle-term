@@ -70,7 +70,7 @@ public sealed class ActionReviewer
 
     /// <summary>
     /// What a standing answer covers: exactly this command in exactly this folder, exactly these files, or one named
-    /// tool. Null when the request was not fully read — an "always" for text nobody understood would be a blank cheque.
+    /// tool with exactly these arguments. Null when the request was not fully read — an "always" for text nobody understood would be a blank cheque.
     /// </summary>
     private static (string Key, string Subject)? Fingerprint(ReviewRequest r, ReviewPaths paths)
     {
@@ -81,7 +81,9 @@ public sealed class ActionReviewer
             var where = paths.Relative(dir);
             return ($"run|{where}|{line}", where == "." ? line : $"{line} (in {where})");
         }
-        if (r.Action == ReviewAction.Tool) return r.ToolName is { Length: > 0 and <= 200 } tool ? ($"tool|{tool}", $"the tool {tool}") : null;
+        // With its arguments, all of them on the card: another call of the same tool can do something else.
+        if (r.Action == ReviewAction.Tool)
+            return r is { ToolName: { Length: > 0 and <= 200 } tool, ToolInput: { Length: <= 500 } input } ? ($"tool|{tool}|{input}", $"the tool {tool} with {input}") : null;
         if (r.Paths.Count is 0 or > 5) return null;
         var found = r.Paths.Select(p => paths.Locate(p, r.Cwd).Real).ToList();
         if (found.Any(f => f is null)) return null;
