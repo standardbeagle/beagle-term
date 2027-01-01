@@ -2,7 +2,7 @@
 // in a terminal, then the question before one is kept. The take stops if a menu lacks the entry, the
 // count is not what grep says, or the kept one is not on the list.
 import {installCursor, openApp, clickOn, moveIn, openMoreMenu, runCommand, spotlight, say, sel, typeSlow} from '../../lib/beagle.mjs';
-import {closeUp, line, lived, shell, shown, waitShown} from '../../lib/beats.mjs';
+import {closeUp, during, line, lived, shell, shown, waitShown} from '../../lib/beats.mjs';
 import {stackSh} from '../../lib/stack.mjs';
 
 const COUNT = `sh -c 'n=$(grep -rI TODO . | wc -l); bctl action result --toast "$n TODO lines in \${BEAGLE_ACTION_PATH##*/}"'`;
@@ -32,26 +32,26 @@ export default async (d) => {
   const at = await lived(page);
   d.mark('go');
   const out = await moveIn(page, at, {ms: 2600, scale: 1.7});
-  const n1 = say(d, 'n1', {wait: false});
+  const n1 = during(d, 'n1');
   await line(page, 'grep -rI TODO src | wc -l');
   await waitShown(page, /\n3\s*\n/);
   d.mark('typed');
-  await n1;
+  await n1();
   await out();
-  const n2 = say(d, 'n2', {wait: false});
+  const n2 = during(d, 'n2');
   await line(page, 'clear', {delay: 0});
   const fromFirst = await closeUp(page);
   await line(page, `bctl action register count-todos --title "Count TODOs" --target folder -- ${COUNT}`, {delay: 14});
   await waitShown(page, /registered count-todos/);
   d.mark('registered');
-  await n2;
+  await n2();
   await fromFirst();
-  const n3 = say(d, 'n3', {wait: false});
+  const n3 = during(d, 'n3');
   await menu('Count TODOs');
   d.mark('menu');
   await spotlight(page, entry('Count TODOs'), {ms: 2200});
-  await n3;
-  const n4 = say(d, 'n4', {wait: false});
+  await n3();
+  const n4 = during(d, 'n4');
   await clickOn(page, entry('Count TODOs'));
   const toast = page.locator('.toast[role="alert"]').filter({hasText: '3 TODO lines in src'});
   await toast.waitFor({timeout: 10_000});
@@ -59,27 +59,27 @@ export default async (d) => {
   await spotlight(page, toast, {ms: 2800});
   const view = page.viewportSize();
   const fromToast = await moveIn(page, {x: view.width, y: view.height}, {scale: 1.8, ms: 900});
-  await n4;
+  await n4();
   await fromToast();
 
-  const n5 = say(d, 'n5', {wait: false});
+  const n5 = during(d, 'n5');
   await line(page, 'clear', {delay: 0});
   const fromSecond = await closeUp(page);
   await typeSlow(page, 'bctl action register show-todos ', {delay: 14});
   await line(page, `--title "Show TODOs" --target folder -- ${SHOW}`, {delay: 0});   // the rest at once, as a paste: the line is long
   await waitShown(page, /registered show-todos/);
-  await n5;
+  await n5();
   await fromSecond();
   const n7first = await shown(page);
   if (!/show-todos/.test(n7first)) throw new Error('the second command is not on the screen');
 
-  const n6 = say(d, 'n6', {wait: false});
+  const n6 = during(d, 'n6');
   await menu('Show TODOs');
   await clickOn(page, entry('Show TODOs'));
   await waitShown(page, /server\.ts:\d+:\/\/ TODO: log slow requests/);
   d.mark('lines');
   const fromLines = await closeUp(page);
-  await n6;
+  await n6.line;
   await fromLines();
   await page.keyboard.press('q');          // less ends; its pane is closed, so the next line is typed in the shell
   await d.sleep(600);
@@ -89,25 +89,27 @@ export default async (d) => {
   await ended.waitFor({state: 'detached', timeout: 10_000});
   await page.locator(sel.anyPty).last().waitFor({state: 'visible', timeout: 10_000});
   d.mark('closed');
+  await n6();
 
-  const n7 = say(d, 'n7', {wait: false});
+  const n7 = during(d, 'n7');
   await line(page, 'clear', {delay: 0});
   await line(page, `bctl action register count-todos --install --title "Count TODOs" --target folder -- ${COUNT}`, {delay: 10});
   const ask = page.getByTestId('consent-dialog');
   await ask.waitFor({timeout: 10_000});
   d.mark('asked');
-  await n7;
-  const n8 = say(d, 'n8', {wait: false});
+  await n7();
+  const n8 = during(d, 'n8');
   await d.sleep(700);
   await clickOn(page, page.getByTestId('consent-allow'));
   await ask.waitFor({state: 'detached'});
   if (!/count-todos[^\n]*\binstalled\b/.test(await stackSh('bctl action list'))) throw new Error('the kept command is not on the list');
   d.mark('kept');
-  await n8;
-  const n9 = say(d, 'n9', {wait: false});
+  await n8();
+  const n9 = during(d, 'n9');
   await menu('Count TODOs');
   await clickOn(page, entry('Count TODOs').first());
   await toast.last().waitFor({timeout: 10_000});
-  await n9;
+  await n9();
+  await d.sleep(1200);   // the message of the last run stays in the picture, however late it came
   d.mark('end');
 };

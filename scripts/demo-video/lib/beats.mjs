@@ -1,5 +1,5 @@
 // Beats the shorter films share: a real shell in a tab, typing in it, and a page of the settings.
-import {appMenu, clickOn, focusPty, moveIn, runCommand, sel, spotlight, typeSlow, waitForPty} from './beagle.mjs';
+import {appMenu, clickOn, focusPty, moveIn, runCommand, say, sel, spotlight, typeSlow, waitForPty} from './beagle.mjs';
 import {stackSh} from './stack.mjs';
 
 /** A bash of the user's own in this tab, in the demo project. */
@@ -105,4 +105,18 @@ export async function lived(page) {
   await waitShown(page, /build done/);
   const box = await page.locator(sel.activePty).last().boundingBox();
   return {x: box.x, y: box.y + box.height};
+}
+
+/**
+ * Says a line while the next steps run, and resolves (when called) once both are done. A slow machine is still at
+ * work when the voice has ended: the marks `<id>-over` and `<id>-on` are that wait, which `keep` in demo.json cuts
+ * out. When the steps were quicker than the voice, the two marks fall together and nothing is cut.
+ * `.line` is the voice alone.
+ */
+export function during(d, id) {
+  const line = say(d, id, {wait: false}).then(() => d.mark(`${id}-over`));
+  line.catch(() => {});   // a take that throws closes the page under the line; its own error is the one to show
+  const both = async () => { await line; d.mark(`${id}-on`); };
+  both.line = line;
+  return both;
 }
