@@ -235,6 +235,9 @@ internal static class DispatchOrdering
         // Containers: a list looks at the host; a start waits for a health check, and holds up nothing else its client asks.
         Add(Unordered, Containers.ContainerRpcHandler.ListMethod, Containers.ContainerRpcHandler.StartMethod);
         Add((_, _) => "container", Containers.ContainerRpcHandler.StopIdleMethod, Containers.ContainerRpcHandler.SettingMethod);
+        // Clean-up: a list goes through the disk; a pass, an undo and a setting keep the order they were asked in.
+        Add(Unordered, Cleanup.CleanupRpcHandler.ListMethod);
+        Add((_, _) => "cleanup", Cleanup.CleanupRpcHandler.RunMethod, Cleanup.CleanupRpcHandler.UndoMethod, Cleanup.CleanupRpcHandler.SettingMethod);
         // Whether terminals' screens are saved: the changes keep the order they were made in.
         Add(Unordered, Shutdown.SavedScreensRpcHandler.GetMethod);
         Add((_, _) => "savedScreens", Shutdown.SavedScreensRpcHandler.SetMethod);
