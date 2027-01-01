@@ -29,6 +29,10 @@ public sealed class AppHost : IDisposable, IAsyncDisposable
             .SetSize(1200, 800)
             .SetDevToolsEnabled(true)
             .Center();
+        // Only the window's own page reads the clipboard by script, on WebKitGTK too. Paste by key, menu and middle click is the web
+        // view's own and does not need this, nor does a copy. scripts/window-clipboard.mjs checks them.
+        if (OperatingSystem.IsLinux())
+            _window.SetJavascriptClipboardAccessEnabled(false);
         // This instance's own web view folder (BeagleTermPaths.WebViewDataDirectoryFor): every copy used to share
         // Photino's default, and WebView2 refuses a shared folder opened with different options.
         var webViewFolder = BeagleTerm.Utilities.BeagleTermPaths.WebViewDataDirectory(BeagleTerm.Utilities.PathSettings.Current);

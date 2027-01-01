@@ -22,7 +22,8 @@ removes, and never a thing without its record.
 | Copy that a plan is written in | the item | with the item |
 | Worktree of a chat's thread | the chat's terminal | when its work is merged |
 | Worktree made again for a resumed conversation | the conversation | when its work is merged |
-| Worktree or branch made from the window or with `bctl agent-here new` | the terminal that asked, else the user | outlives its owner: whoever asked removes it |
+| Worktree or branch an agent asks for, with the window's git functions or `bctl agent-here new` | its terminal | when its work is merged |
+| The same, asked for by a person | the terminal that asked, else the user | outlives its owner: whoever asked removes it |
 | Terminal or chat | the backlog item, else its session; for the older `session.create`, the user | with its owner, or at the time in `BEAGLE_UNTIL`; the older ones when the user closes them |
 | Terminal host and PowerShell host processes | the session server | outlive it: terminals and sessions go on in them through an update |
 | Temporary folder of the session server | the session server | with it; one a killed server leaves is removed by the next |
@@ -36,6 +37,8 @@ The temporary folder of a job is its terminal's, and its handler removes it ([jo
 Removing a worktree or a branch, by the backlog, by the branch clean-up or from the window, is refused while a record that is still true
 says that something needs it. So is ending the processes a terminal left behind. `bctl agent-here remove` names what still needs the
 worktree, and asks. When the records can't be read, nothing is ended.
+
+A worktree or branch that ends when its work is merged is then removed by the [clean-up after a merge](merged-cleanup.md).
 
 What has no record, because it was made by hand or by an older version, is handled as before.
 

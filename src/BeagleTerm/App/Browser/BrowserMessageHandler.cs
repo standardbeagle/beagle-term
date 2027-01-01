@@ -151,7 +151,8 @@ internal sealed class BrowserMessageHandler : IMessageHandler
 
         try
         {
-            var (proxyUrl, targetUrl, origin) = _hub.Resolve(url);
+            var windowOrigin = payload.TryGetProperty("windowOrigin", out var w) && w.ValueKind == JsonValueKind.String ? w.GetString() : null;
+            var (proxyUrl, targetUrl, origin) = _hub.Resolve(url, windowOrigin);
             _sender.Reply("browser:proxy", ids, new Dictionary<string, object?>
             {
                 ["proxyUrl"] = proxyUrl,
