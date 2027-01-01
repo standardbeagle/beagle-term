@@ -282,6 +282,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         TrackReplies();
         RegisterTerminals();
         RegisterPlace();
+        RegisterConversations();
         RegisterWatch();
     }
 

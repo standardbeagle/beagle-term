@@ -25,6 +25,10 @@
 //                               session/new refused" case.
 //   `authenticate` is refused while signed out (-32000).
 //
+//   --list-sessions <file>      announce sessionCapabilities.list and answer session/list from the file, read at each request:
+//                               a JSON array of pages, each an array of sessions; the cursor is the next page's number.
+//                               A file that is not there any more answers -32000, as an agent whose sign-in lapsed does.
+//
 //   --lead=<port>               a test makes every move of a turn itself (tests/playwright/fixtures/agent-lead.js), and no
 //                               probe is read.
 //   --hold-turns                no prompt is ever answered: every turn stays open until the agent is stopped.
@@ -44,6 +48,7 @@ function argValue(flag) {
 }
 const authRequired = process.argv.includes('--auth-required');
 const signedInFile = argValue('--signed-in-file');
+const listFile = argValue('--list-sessions');
 const authErrorCode = Number(argValue('--auth-error-code') ?? -32000);
 function signedOut() {
   if (!authRequired) return false;
@@ -376,7 +381,10 @@ function handle(msg) {
       clientCaps = (params && params.clientCapabilities) || null;
       reply(id, {
         protocolVersion: 1,
-        agentCapabilities: { loadSession: true, mcpCapabilities: mcpCaps() },
+        agentCapabilities: {
+          loadSession: true, mcpCapabilities: mcpCaps(),
+          ...(listFile ? { sessionCapabilities: { list: {} } } : {}),
+        },
         ...(authRequired ? { authMethods: AUTH_METHODS } : {}),
       });
       break;
@@ -384,6 +392,14 @@ function handle(msg) {
       if (signedOut()) { refuseAuth(id); break; }
       reply(id, {});
       break;
+    case 'session/list': {
+      if (!listFile) { send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } }); break; }
+      if (!fs.existsSync(listFile)) { send({ jsonrpc: '2.0', id, error: { code: -32000, message: 'Authentication required' } }); break; }
+      const pages = JSON.parse(fs.readFileSync(listFile, 'utf8'));
+      const at = Number((params && params.cursor) || 0);
+      reply(id, { sessions: pages[at] || [], ...(at + 1 < pages.length ? { nextCursor: String(at + 1) } : {}) });
+      break;
+    }
     case 'session/load': {
       if (signedOut()) { refuseAuth(id); break; }
       // Unknown to this mock's store: refuse, the way an agent that aged the session out would.

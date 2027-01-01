@@ -60,4 +60,7 @@ public interface ISessionAgents
 
     /// <summary>The ACP session's place as its host reads it now (the raw <c>acp.place</c> result).</summary>
     Task<JsonElement?> PlaceAcpAsync(string sessionId, CancellationToken ct = default);
+
+    /// <summary>The earlier conversations the chat's agent keeps (the raw <c>acp.conversations</c> result).</summary>
+    Task<JsonElement?> ListAcpConversationsAsync(string sessionId, string? query, string? cursor, CancellationToken ct = default);
 }

@@ -178,6 +178,15 @@ internal sealed class BridgeAiContext : ISessionAgents
         return response.Result;
     }
 
+    public async Task<JsonElement?> ListAcpConversationsAsync(string sessionId, string? query, string? cursor, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("acp.conversations", new { sessionId, query, cursor }, ct);
+        if (response.IsError)
+            throw Refused("acp.conversations", response.Error!);
+        return response.Result;
+    }
+
     public async Task SetAcpConfigOptionAsync(
         string sessionId, string optionId, string value, CancellationToken ct = default)
     {

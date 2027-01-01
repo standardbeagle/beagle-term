@@ -240,6 +240,13 @@ public interface IAcpChannel
         => Task.FromResult<System.Text.Json.JsonElement?>(null);
 
     /// <summary>
+    /// The earlier conversations the session's agent keeps, as its host answers (the daemon's <c>acp.conversations</c>). The
+    /// in-process fallback knows neither which are open nor how to go on with one after a restart, so it lists none.
+    /// </summary>
+    Task<JsonElement?> ListConversationsAsync(string sessionId, string? query, string? cursor, CancellationToken ct = default)
+        => throw new AcpUserFacingException("Earlier conversations need the session server.");
+
+    /// <summary>
     /// The user's Stop on one of the agent's terminals (ACP client terminals): the spec's
     /// <c>terminal/kill</c>. The in-process fallback runs no terminals, so it has none to stop.
     /// </summary>

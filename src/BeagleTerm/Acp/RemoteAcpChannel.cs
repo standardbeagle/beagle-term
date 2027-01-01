@@ -256,6 +256,9 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             : null;
     }
 
+    public Task<JsonElement?> ListConversationsAsync(string sessionId, string? query, string? cursor, CancellationToken ct = default)
+        => _context.Agents.ListAcpConversationsAsync(sessionId, query, cursor, ct);
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;

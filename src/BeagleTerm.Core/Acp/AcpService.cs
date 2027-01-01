@@ -479,6 +479,7 @@ public sealed class AcpService : IAsyncDisposable
                 && caps.TryGetProperty("loadSession", out var loadEl)
                 && loadEl.ValueKind == JsonValueKind.True;
             session.CanLoadSession = canLoad;
+            session.CanListSessions = AcpConversations.CanList(initRes);
             var resuming = canLoad && !string.IsNullOrEmpty(resumeAgentSessionId);
 
             // The MCP servers this agent is given, filtered by what it said it can reach: stdio always (the
@@ -741,6 +742,43 @@ public sealed class AcpService : IAsyncDisposable
                 if (failure is not null && AcpSignIn.IsAuthRequired(failure))
                     MarkSignedOut(s, AcpSignInReasons.AuthRequired);
             });
+    }
+
+    /// <summary>How long the agent may take over its list of conversations.</summary>
+    internal TimeSpan ConversationsTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// The earlier conversations of the session's agent in its folder (<c>session/list</c>), for one to be opened again. Asked of the
+    /// running agent, beside a turn. An agent that says here that it needs a login has lost the one it had: the chat is signed out.
+    /// </summary>
+    public async Task<AcpConversationPage> ListConversationsAsync(string sessionId, string? query, string? cursor, CancellationToken ct = default)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var s))
+            throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
+        if (s.SignIn is { } signIn) throw new AcpSignedOutException(signIn);
+        if (!s.CanListSessions || !s.CanLoadSession) return AcpConversationPage.Unsupported;
+        if (cursor is { Length: > AcpConversations.MaxCursorChars }) throw new AcpUserFacingException("That page of the list is not known.");
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(ConversationsTimeout);
+        try
+        {
+            return await AcpConversations.ReadAsync(
+                what => s.Connection.RequestAsync("session/list", what, deadline.Token),
+                s.Cwd, s.AcpSessionId, query, string.IsNullOrEmpty(cursor) ? null : cursor).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new AcpUserFacingException("The agent did not answer with its conversations. Try again in a moment.", ex);
+        }
+        catch (Exception ex) when (AcpSignIn.IsAuthRequired(ex))
+        {
+            throw new AcpSignedOutException(MarkSignedOut(s, AcpSignInReasons.AuthRequired), ex);
+        }
+        catch (Exception ex) when (ex is AcpRpcErrorException or IOException)
+        {
+            throw new AcpUserFacingException(PublicFailureText(ex), ex);
+        }
     }
 
     /// <summary>The session's turn state (B11), or null for an unknown session.</summary>
@@ -1686,6 +1724,8 @@ public sealed class AcpService : IAsyncDisposable
         public string? AcpSessionId { get; set; }
         /// <summary>The agent advertised <c>loadSession</c> at initialize: its session can be resumed by id.</summary>
         public bool CanLoadSession { get; set; }
+        /// <summary>The agent advertised <c>sessionCapabilities.list</c>.</summary>
+        public bool CanListSessions { get; set; }
         /// <summary>See <see cref="ContextRestoredOf"/>.</summary>
         public bool? ContextRestored { get; set; }
         /// <summary>1 while a session/prompt is outstanding. See <see cref="StartTurn"/>.</summary>
