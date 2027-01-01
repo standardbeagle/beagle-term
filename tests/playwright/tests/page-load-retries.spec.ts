@@ -33,6 +33,16 @@ test.describe('a start-up file that does not arrive', () => {
     expect(seen.loads).toBe(1);
   });
 
+  test('is asked for again when the guard, the style and the first module are all lost', async ({ page }) => {
+    await failing(page, /\/load-guard\.js(\?|$)/, Infinity);
+    await failing(page, /\/src\/styles\/global\.css(\?|$)/, 1);
+    const seen = await failing(page, /\/src\/main\.ts(\?|$)/, 1);
+    await page.goto('/?auto-session');
+    await ready(page);
+    expect(seen.asked).toBe(2);
+    expect(seen.loads).toBe(1);
+  });
+
   test('after the retries the page reloads once', async ({ page }) => {
     const seen = await failing(page, MODULE, 4);
     await page.goto('/?auto-session');

@@ -16,6 +16,9 @@ the pairing page, a browser on the web host, and the development window served b
 3. Then it says that the page could not be loaded, with a **Reload** button. When the browser reports that it is online
    again, the page reloads by itself once more. There is never a third automatic reload in a row.
 
+The dev server writes the script into the page itself, because as a file it can be lost with the others. The built pages
+still ask for it: the web host's policy forbids scripts written into a page. Lost there, the page stays blank.
+
 The count of reloads is kept for the tab and cleared when the page starts. If it cannot be kept, the page does not
 reload by itself.
 
