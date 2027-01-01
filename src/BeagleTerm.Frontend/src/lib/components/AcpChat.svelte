@@ -1,15 +1,11 @@
 <script lang="ts">
   import { chatPlaces } from '$lib/stores/chat-places.svelte';
   import { untrack } from 'svelte';
-  import { keyboardBack } from '$lib/actions/keyboard-back';
+  import AcpAsks, { asksInWords } from './AcpAsks.svelte';
   import AcpSettingControls from './AcpSettingControls.svelte';
-  import AskGuard from './AskGuard.svelte';
-  import AcpPermissionCard from './AcpPermissionCard.svelte';
   import AcpPermissionControl from './AcpPermissionControl.svelte';
   import AcpActivity from './AcpActivity.svelte';
   import AcpSignInCard from './AcpSignInCard.svelte';
-  import AgentCacheNote from './AgentCacheNote.svelte';
-  import AcpQuestionCard from './AcpQuestionCard.svelte';
   import AiChat from '$lib/components/AiChat.svelte';
   import { putBackUnsent } from '$lib/utils/put-back-unsent';
   import type { AiChatProviderConfig } from '$lib/components/AiChat.svelte';
@@ -212,13 +208,6 @@
     const ok = await queueOp({ op: interrupt ? 'interrupt' : 'add', text: content });
     if (!ok) putBackUnsent(sess, content);
   }
-
-  /** The agent's question or request in words, for who cannot see its card. */
-  const asks = $derived.by(() => {
-    const asked = kept.pendingPermission;
-    if (!asked) return null;
-    return asked.elicitation ? `asks: ${asked.elicitation.message ?? asked.title}` : `asks for your approval: ${asked.title}`;
-  });
 </script>
 
 {#snippet foldRowTerminals(row: ChatTurnFoldRow)}
@@ -241,7 +230,7 @@
   {desktopId}
   provider={providerConfig}
   onSetup={link.setup}
-  {asks}
+  asks={asksInWords(kept.pendingPermission)}
   folder={chatPlaces.get(session.sessionId)?.cwd ?? session.agentCwd ?? folder}
   onLoadOlder={() => addOlderPage(session, { chat: 'acp', id: session.sessionId ?? '', sessionManagerId }, showOlderAcp)}
   onSendMessage={handleSendMessage}
@@ -320,29 +309,7 @@
     {#if kept.signedOut}
       <AcpSignInCard signIn={kept.signedOut} onRetry={link.retrySignIn} />
     {/if}
-    <AskGuard asked={kept.pendingPermission?.requestId ?? null}>
-      {#if kept.pendingPermission}
-        {@const asked = kept.pendingPermission}
-        {#key asked.requestId}
-          <div class="acp-permission" use:keyboardBack={asked.requestId}>
-            {#if asked.elicitation}
-              <AcpQuestionCard
-                elicitation={asked.elicitation}
-                failure={asked.failure}
-                draft={asked.draft}
-                onAnswer={prompts.answerQuestion}
-                onCancel={() => prompts.respondPermission(null)}
-                onDismiss={prompts.dismissPermission}
-              >
-                {#snippet cost()}<AgentCacheNote agentId={`acp-${session.sessionId}`} />{/snippet}
-              </AcpQuestionCard>
-            {:else}
-              <AcpPermissionCard {asked} {prompts} />
-            {/if}
-          </div>
-        {/key}
-      {/if}
-    </AskGuard>
+    <AcpAsks asked={kept.pendingPermission} {prompts} agentId={`acp-${session.sessionId}`} />
   {/snippet}
 </AiChat>
 
@@ -387,13 +354,6 @@
   }
 
   .acp-mode-warning { font-size: 0.75rem; color: var(--tx-warn); white-space: nowrap; }
-  .acp-permission {
-    display: flex;
-    justify-content: center;
-    padding: var(--spacing-sm);
-    background: color-mix(in srgb, var(--intent-warning) 12%, var(--bg-secondary));
-    border-top: 1px solid var(--intent-warning);
-  }
   .acp-last-allowed { display: flex; align-items: center; gap: var(--spacing-sm); font-size: 0.8em; color: var(--fg-secondary); padding: 0 var(--spacing-sm); }
   .acp-last-allowed span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
