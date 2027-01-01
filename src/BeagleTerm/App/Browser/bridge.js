@@ -596,9 +596,10 @@
     if (leaves(a.href)) { e.preventDefault(); post({ event: 'navigate', url: new URL(a.href, location.href).href }); }
     else if (a.target === '_blank') { e.preventDefault(); location.href = a.href; }
   }, true);
-  var origOpenWin = window.open;
+  // A page gets no window of its own from a panel: one it opens empty, to fill it later, the panel tells the user about.
   window.open = function (url) {
-    if (url) { post({ event: 'navigate', url: new URL(url, location.href).href }); return null; }
-    return origOpenWin.apply(this, arguments);
+    if (url && String(url) !== 'about:blank') post({ event: 'navigate', url: new URL(url, location.href).href });
+    else post({ event: 'window' });
+    return null;
   };
 })();

@@ -201,8 +201,8 @@
     <p class="error" role="alert">{panel.error}</p>
   {/if}
   {#if ask}
-    <div class="clipboard" role="status" data-testid="browser-clipboard-bar">
-      <span class="clipboard-text">
+    <div class="page-bar" role="status" data-testid="browser-clipboard-bar">
+      <span class="page-bar-text">
         {#if ask.state === 'allowed'}
           <strong>{ask.site}</strong> may read your clipboard now. Press Paste in the page again.
         {:else if ask.state === 'not-saved'}
@@ -217,6 +217,13 @@
       {/if}
       <button type="button" aria-label={asking ? 'Not now' : 'Close'} title={asking ? 'Not now' : 'Close'}
         data-testid="browser-clipboard-dismiss" onclick={() => browserClipboard.dismiss(panel.id)}>✕</button>
+    </div>
+  {/if}
+  {#if panel.wantsWindow}
+    <div class="page-bar" role="status" data-testid="browser-window-bar">
+      <span class="page-bar-text">This page asked for a window of its own, which a panel can't give it. Some sign-ins need one.</span>
+      <button type="button" onclick={openInSystemBrowser}>Open in system browser</button>
+      <button type="button" aria-label="Close" title="Close" onclick={() => { panel.wantsWindow = false; }}>✕</button>
     </div>
   {/if}
   <!-- Copying, on a press in the page, is the page's own. Reading the clipboard is never given here: browser-clipboard.svelte.ts.
@@ -314,7 +321,7 @@
     color: var(--intent-error, #f66);
     font-size: calc(12 * var(--px));
   }
-  .clipboard {
+  .page-bar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -323,13 +330,13 @@
     border-bottom: 1px solid var(--border-color, #3a3a3a);
     font-size: calc(12 * var(--px));
   }
-  .clipboard-text {
+  .page-bar-text {
     flex: 1 1 200px;
     min-width: 0;
     /* Whole, never cut: the end of a long address says whose it is. */
     overflow-wrap: anywhere;
   }
-  .clipboard button {
+  .page-bar button {
     background: transparent;
     border: 1px solid var(--border-color, #3a3a3a);
     color: inherit;
@@ -338,7 +345,7 @@
     padding: 2px 8px;
     font: inherit;
   }
-  .clipboard button:disabled {
+  .page-bar button:disabled {
     cursor: default;
     opacity: 0.6;
   }

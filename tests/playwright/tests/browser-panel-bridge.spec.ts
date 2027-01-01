@@ -92,6 +92,10 @@ test.describe("a browser panel's bridge", () => {
     await expect(site.locator('#answer')).toHaveText(`frame from ${second};`);
     await site.getByRole('button', { name: 'Open a window' }).click();
     await expect(site.locator('#answer')).toHaveText(`frame from ${second};no window;`);
+    const said = panel.getByTestId('browser-window-bar');
+    await expect(said.getByRole('button', { name: 'Open in system browser' })).toBeVisible();
+    await said.getByRole('button', { name: 'Close' }).click();
+    await expect(said).toHaveCount(0);
 
     await site.getByRole('link', { name: 'To the other site' }).click();
     await expect(site.getByRole('heading', { name: 'second' })).toBeVisible({ timeout: 30_000 });
