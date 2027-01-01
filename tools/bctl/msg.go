@@ -106,6 +106,8 @@ type msgDelivery struct {
 	Typed *bool `json:"typed,omitempty"`
 	// Queued: the user's window holds the target, and the user is asked to allow it once it is ready.
 	AsksUser bool `json:"asksUser,omitempty"`
+	// What stands where the agent's input box would be ("" when there is only no box to see): the line was not typed into it.
+	InTheWay *string `json:"inTheWay,omitempty"`
 	// The daemon's own words for a refusal or a hold, with what the sender can do.
 	Note string `json:"note,omitempty"`
 	// queued (in the mailbox, or held to be typed) | delivered (typed) | failed; then msg status.
@@ -326,6 +328,10 @@ func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 			fmt.Fprintf(out, "%s -> %s queued: %s\n", r.MessageID, d.Address, firstNonEmpty(d.Note, "not delivered yet"))
 			continue
 		}
+		if d.Queued && d.InTheWay != nil && d.Note != "" {
+			fmt.Fprintf(out, "%s -> %s %s\n", r.MessageID, d.Address, d.Note)
+			continue
+		}
 		if d.Queued {
 			asks := ""
 			if d.AsksUser {
@@ -380,6 +386,8 @@ func deliveredNote(d msgDelivery) string {
 // submitNote says how a typed message's Enter went.
 func submitNote(d msgDelivery) string {
 	switch {
+	case d.EnterPresses == 0 && d.Submitted != nil && !*d.Submitted:
+		return " [typed, but NOT submitted]" // no Enter was pressed; the daemon's note, printed after this, says why
 	case d.EnterPresses == 0:
 		return ""
 	case d.Submitted == nil:
