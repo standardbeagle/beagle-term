@@ -13,8 +13,7 @@ model in which the message is a move.
 | `data` of an error | At a usage limit the chat says "ACP error: Internal error" under Codex's own sentence. That the limit was the reason, and at `1001` whether Codex can be started again, is lost |
 | `_meta.codex.error` with `willRetry` | While Codex tries a failed request again, the chat only says that it works |
 | `_auth/status_update` | Who is signed in, and that this changed, is shown nowhere. The chat learns of a lost sign-in from the next prompt |
-| Output of commands (`_meta.terminal_output_delta`, `terminal_exit`) and the diff of an edit | The row of a call has neither |
-| Subagents | Rows named `spawnAgent` and `wait`; a request of a subagent does not say whose it is |
+| Names of subagents | Codex sends the task and the state of each, and no name. The row shows those |
 | `session/list` | An earlier conversation of Codex cannot be picked from a list |
 | Pictures in `session/prompt` | Codex takes them (`promptCapabilities.image`), and gets the path of a file instead |
 | `session.notices` is not announced | Codex's warnings stand in the text of the answer, and its notices of things that will go away are lost |
@@ -57,7 +56,7 @@ and sign-in (the rest).
 |---|---|---|
 | `agent_message_chunk`, `agent_thought_chunk` | handled | Model codex-turn |
 | `user_message_chunk` | handled | Model codex-session |
-| `tool_call`, `tool_call_update` | handled | title, kind and state; see above for the rest. A call that Codex says no more about is closed by the daemon at the end of the turn. Model codex-turn |
+| `tool_call`, `tool_call_update` | handled | title, kind and state; the row opens on the output (`_meta.terminal_output_delta`), the exit code (`terminal_exit`) and the diff of an edit. A call that Codex says no more about is closed by the daemon at the end of the turn. Model codex-turn |
 | `plan` | handled | the checklist |
 | `usage_update`, and `usage` of the prompt's answer | handled | the figures under the chat |
 | `available_commands_update`, `config_option_update` | handled | Model codex-session |
