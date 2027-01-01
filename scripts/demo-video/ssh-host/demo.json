@@ -66,8 +66,24 @@
         "text": "Now the button on the command bar says demo@build-server. Running ls in the shop folder gives me a table, and one click sorts it by size."
       },
       {
-        "id": "n5",
-        "text": "The file tree shows build-server's files, and the git panel shows its branch."
+        "id": "f1",
+        "text": "The file tree on the left lists build-server's shop folder. I drag new-mug.png from my computer onto the public folder, and it uploads there."
+      },
+      {
+        "id": "f2",
+        "text": "I right-click new-mug.png and choose View. The green mug opens in BeagleTerm, straight from build-server, without fetching it first."
+      },
+      {
+        "id": "f3",
+        "text": "Next, I close it, right-click index.html, and choose Edit. I change 20% to 30% and press Save; the editor writes directly to build-server."
+      },
+      {
+        "id": "f4",
+        "text": "I right-click index.html and choose Download file. The copy lands on my own computer, under Downloads, in a folder named for the server."
+      },
+      {
+        "id": "f5",
+        "text": "Back at the prompt, I type git status. The git panel opens on branch sale-banner, with index.html changed and new-mug.png listed as new."
       },
       {
         "id": "n6",

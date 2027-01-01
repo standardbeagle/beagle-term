@@ -3,7 +3,7 @@
 // stops if a file did not get there or back, if the build is another process afterwards, or if it did not run on the server.
 import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {ACTIVE, clickOn, installCursor, moveIn, openApp, runCommand, say, sel, selectText, spotlight, statusMenu, typeSlow, waitForPty, waitReady, waitScreen} from '../../lib/beagle.mjs';
+import {ACTIVE, clickOn, installCursor, moveIn, openApp, reachMedia, runCommand, say, sel, selectText, spotlight, statusMenu, typeSlow, waitForPty, waitReady, waitScreen} from '../../lib/beagle.mjs';
 import {lastStep, waitStepAbove} from '../../lib/build-steps.mjs';
 import {dropFiles} from '../../lib/drop.mjs';
 import {installCard, onHost, targetIs, useDemoKey} from '../../lib/remote.mjs';
@@ -17,6 +17,7 @@ export default async (d, {slate: words, labels}) => {
   const {page} = d;
   await useDemoKey();
   await installCursor(page);
+  await reachMedia(page, d.env.UPSTREAM_URL);
   await openApp(page, d.env.UPSTREAM_URL + '?auto-session');
   await runCommand(page, `/ssh demo@${HOST}`, {wait: 'started', delay: 0, jitter: 0});
   await waitForPty(page);
@@ -91,13 +92,14 @@ export default async (d, {slate: words, labels}) => {
   await viewer.locator('.meta', {hasText: '1200 × 900'}).waitFor({timeout: 20_000});
   d.mark('viewed');
   await f2;
-  await clickOn(page, viewer.getByRole('button', {name: 'Close'}));
 
   const f3 = say(d, 'f3', {wait: false});
+  await clickOn(page, viewer.getByRole('button', {name: 'Close'}));
   await fromMenu('index.html', 'edit');
   const editor = page.locator('.cm-content').filter({visible: true}).first();
   const banner = editor.locator('.cm-line', {hasText: 'Winter sale'});
   await banner.waitFor({timeout: 20_000});
+  await d.sleep(1300);   // the line gets to "I change 20%"
   await selectText(page, banner, '20%');
   await typeSlow(page, '30%', {delay: 160});
   await clickOn(page, page.locator('.save-btn').filter({visible: true}).first());
@@ -114,7 +116,8 @@ export default async (d, {slate: words, labels}) => {
   const copy = page.getByTestId('transfers-tray-item').filter({hasText: 'index.html'}).first();
   await copy.waitFor({timeout: 20_000});
   await spotlight(page, copy, {ms: 2200});
-  if (!(await stackSh('cat ~/Downloads/index.html')).includes('30% off mugs')) throw new Error('no changed page in Downloads');
+  const home = await stackSh('find ~/Downloads -name index.html -exec grep -l "30% off mugs" {} +');
+  if (!home.includes(`/${HOST}/index.html`)) throw new Error(`the changed page is not in Downloads, in a folder named for the server: ${home}`);
   d.mark('downloaded');
   await f4;
 

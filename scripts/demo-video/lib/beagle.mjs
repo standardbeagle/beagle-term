@@ -483,6 +483,19 @@ export async function statusMenu(page, item, opts = {}) {
   await moreMenuItem(page, `status-menu-${item}`, opts);
 }
 
+/**
+ * Let the viewer show pictures. The app serves them on a random loopback port of its own (MediaServer), which the stack's
+ * container does not publish; the page's port reaches the same file server, so the picture still comes from its host.
+ */
+export async function reachMedia(page, pageUrl) {
+  await page.route(/^http:\/\/127\.0\.0\.1:\d+\/m\/[0-9a-f]+\/session-file\?/, async (route) => {
+    const url = new URL(route.request().url());
+    const response = await route.fetch({url: new URL(`/session-file${url.search}`, pageUrl).href, headers: {origin: new URL(pageUrl).origin}});
+    if (!response.ok()) throw new Error(`the picture was answered with ${response.status()}`);
+    await route.fulfill({response});
+  });
+}
+
 /** Mark `text` inside `line` with the pointer, as a person does: press before it, drag over it, let go. */
 export async function selectText(page, line, text) {
   const box = await line.evaluate((el, text) => {
