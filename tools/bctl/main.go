@@ -127,6 +127,7 @@ func init() {
 		{name: "procs", run: cmdProcs},
 		{name: "containers", aliases: []string{"container"}, run: cmdContainers},
 		{name: "cleanup", run: cmdCleanup},
+		{name: "conversations", aliases: []string{"conversation"}, run: cmdConversations},
 		{name: "addon", aliases: []string{"addons"}, run: cmdAddon},
 		{name: "service", aliases: []string{"services"}, run: cmdService},
 		{name: "tag", run: cmdTag},
@@ -334,6 +335,8 @@ Usage:
                                 uses them: why each stays, what was stopped, and starting one again (bctl containers --help)
   bctl cleanup list|run|undo <id|path>|setting   Old transcripts and temporary folders this host's session server cleans up:
                                 what a pass would do, why each stays, and putting a transcript back (bctl cleanup --help)
+  bctl conversations [--json]   The agent conversations open terminals and chats of this host show or can resume, running
+                                or not; fails when it can't be sure that none is missing (bctl conversations --help)
   bctl addon list|add|remove|enable|disable|restart   Programs that start with this host's session server and
                                 keep running (a status-bar feed, a watcher): started once, restarted after a crash,
                                 stopped and reported after three crashes in ten minutes (bctl addon --help)

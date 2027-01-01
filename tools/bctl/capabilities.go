@@ -72,6 +72,8 @@ var cliFeatures = []cliFeature{
 		desc: "bctl procs leftover [--reap]: processes this host's terminals' agents left running after they ended, what the server ended by itself, and ending the rest"},
 	{name: "containers", verb: "containers", method: "container.list",
 		desc: "bctl containers list|start <name>: the containers this host's session server stops when nobody uses them, why each stays, and starting one it stopped"},
+	{name: "conversations", verb: "conversations", method: "conversations.list",
+		desc: "bctl conversations --json: the agent conversations open terminals and chats of this host show or can resume, running or not, with {complete} saying whether any could be missing"},
 	{name: "cleanup", verb: "cleanup", method: "cleanup.list",
 		desc: "bctl cleanup [list [path]]: the old transcripts and temporary folders this host's session server cleans up, what a pass would do, why each stays and what was freed"},
 	{name: "worktree.show", verb: "worktree", method: "lifetime.show",
