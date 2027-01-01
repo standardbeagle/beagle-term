@@ -1,0 +1,121 @@
+{
+  "name": "own-command",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "menu",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/menu.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:n1-over"
+        ],
+        [
+          "mark:n1-on",
+          "mark:n2-skip"
+        ],
+        [
+          "mark:n2-back",
+          "mark:n2-over"
+        ],
+        [
+          "mark:n2-on",
+          "mark:n3-over"
+        ],
+        [
+          "mark:n3-on",
+          "mark:n4-over"
+        ],
+        [
+          "mark:n4-on",
+          "mark:n5-skip"
+        ],
+        [
+          "mark:n5-back",
+          "mark:n5-over"
+        ],
+        [
+          "mark:n5-on",
+          "mark:n6-over"
+        ],
+        [
+          "mark:n6-on",
+          "mark:n7-skip"
+        ],
+        [
+          "mark:n7-back",
+          "mark:n7-over"
+        ],
+        [
+          "mark:n7-on",
+          "mark:n8-over"
+        ],
+        [
+          "mark:n8-on",
+          "mark:n9-over"
+        ],
+        [
+          "mark:n9-on",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "Your own commands in the folder menu"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "Before every release, I open a terminal, change folder, and type this long line; it counts 3 TODOs. <#0.2#> I'm done."
+      },
+      {
+        "id": "n2",
+        "text": "BeagleTerm's a desktop terminal. My grep stays as it is; its tool bctl registers it by name, and the last part shows the answer in the window."
+      },
+      {
+        "id": "n3",
+        "text": "Over in the file tree on the left, I right-click the src folder. <#0.2#> Count TODOs is in the menu beside BeagleTerm's own entries."
+      },
+      {
+        "id": "n4",
+        "text": "One click runs it, and a small message pops up at the bottom right: 3 TODO lines in src. I never changed folders."
+      },
+      {
+        "id": "n5",
+        "text": "A count is nice, though seeing the lines is better. So I register Show TODOs to open its output in a terminal beside mine."
+      },
+      {
+        "id": "n6",
+        "text": "I right-click src and pick Show TODOs. <#0.2#> This time, a terminal opens beside mine with all three lines and their file names.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      },
+      {
+        "id": "n7",
+        "text": "Those two go when the terminal that made them ends. To keep one, I add the install option; BeagleTerm shows me the command and asks."
+      },
+      {
+        "id": "n8",
+        "text": "Since that matches what I wrote, I press Allow. It's my call, because any command I install runs with my own rights.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n9",
+        "text": "Any command or script I keep retyping can live right here. <#0.2#> Next release, my TODO check is waiting in the folder menu.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}

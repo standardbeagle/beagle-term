@@ -24,15 +24,17 @@ public sealed class GitHistoryTestRunsTests
         Assert.Equal([RunOutcome.Passed, RunOutcome.FailedVerdict, RunOutcome.Passed], at.Results(Command).Select(r => r.Outcome.Outcome));
     }
 
-    [SkippableFact]
-    public async Task ACommandThatIsNotThere_IsNoFailedTest_AndIsTriedAgain()
+    [SkippableTheory]
+    [InlineData(126)]
+    [InlineData(127)]
+    public async Task ACommandThatIsNotThere_IsNoFailedTest_AndIsTriedAgain(int exit)
     {
         using var at = new Place();
-        at.Host.Answers = _ => 127;
+        at.Host.Answers = _ => exit;
 
         await at.Run(Command);
 
-        Assert.All(at.Results(Command), r => Assert.Equal(RunOutcome.InfraFailed, r.Outcome.Outcome));
+        Assert.All(at.Results(Command), r => Assert.Equal(new(RunOutcome.Unknown, RunOutcome.NoTestSeen), r.Outcome));
         Assert.Equal(3, (await at.Run(Command)).Total);
     }
 

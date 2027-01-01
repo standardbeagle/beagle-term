@@ -1,11 +1,7 @@
-using System.Buffers.Text;
-using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.Capabilities.ClaudeAccounts;
-using BeagleTerm.SessionServer.Shutdown;
-using BeagleTerm.Utilities;
-using Microsoft.Data.Sqlite;
+using BeagleTerm.SessionServer.Conversations;
 
 namespace BeagleTerm.SessionServer.Cleanup;
 
@@ -53,26 +49,11 @@ internal sealed record RecordsPlace(string Data, string? Transcripts);
 /// </summary>
 internal sealed class OpenThreads(Func<IReadOnlyList<RecordsPlace>> places, Func<IReadOnlyList<string>> configFolders)
 {
-    /// <summary>The kinds of record a panel's thread is in, as <see cref="TranscriptStore"/> files them.</summary>
-    private const string Resume = ProgramResumeStore.Kind, Pipes = ChatRecord.ClaudeKind, Acp = ChatRecord.AcpKind, Queue = ChatQueueStore.Kind, Threads = ChatThreadStore.Kind;
-    /// <summary>Those that name no panel's thread, or name threads that have none any more.</summary>
-    private static readonly HashSet<string> Others = [ConsoleProcess.TranscriptKind, LegacyCopilotTranscripts.TranscriptKind, "claude-account", ClaudeConversationLinks.Kind];
+    private readonly PanelRecords _records = new();
 
-    /// <summary>What a chat's stream named, for as long as its file stays the same.</summary>
-    private readonly Dictionary<string, (FileFacts At, IReadOnlyCollection<string> Ids)> _streams = new(StringComparer.Ordinal);
-
-    /// <summary>Of every instance on this host: its data folder is the default one's, or in <c>instances</c> there.</summary>
-    public static OpenThreads OfThisHost()
-    {
-        return new OpenThreads(
-            () =>
-            {
-                var others = Path.Combine(BeagleTermPaths.DataDirectoryFor(null), "instances");
-                string?[] names = [null, .. Directory.Exists(others) ? Directory.EnumerateDirectories(others).Select(Path.GetFileName) : []];
-                return [.. names.Select(n => new RecordsPlace(BeagleTermPaths.DataDirectoryFor(n), BeagleTermPaths.TranscriptDirectoryFor(n, PathSettings.Current)))];
-            },
-            () => [.. ClaudeHost.Folders(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), []).Select(f => f.Dir)]);
-    }
+    /// <summary>Of every instance on this host (<see cref="PanelRecords.PlacesOfThisHost"/>).</summary>
+    public static OpenThreads OfThisHost() => new(PanelRecords.PlacesOfThisHost,
+        () => [.. ClaudeHost.Folders(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), []).Select(f => f.Dir)]);
 
     /// <summary>The config folders of Claude Code on this host.</summary>
     public IReadOnlyList<string> ConfigFolders => configFolders();
@@ -100,7 +81,7 @@ internal sealed class OpenThreads(Func<IReadOnlyList<RecordsPlace>> places, Func
                     found.Add((doc.RootElement.GetProperty("pid").GetInt32(), doc.RootElement.GetProperty("sessionId").GetString()!));
                 }
                 catch (FileNotFoundException) { }
-                catch (Exception ex) when (IsUnreadable(ex)) { throw new ThreadsUnknownException("a session file of Claude Code can't be read", ex); }
+                catch (Exception ex) when (PanelRecords.IsUnreadable(ex)) { throw new ThreadsUnknownException("a session file of Claude Code can't be read", ex); }
         return found;
     }
 
@@ -115,128 +96,7 @@ internal sealed class OpenThreads(Func<IReadOnlyList<RecordsPlace>> places, Func
             use.Ids.UnionWith(p.Ids);
             if (!p.Named && p.Cwd is { } cwd) use.AddFolder(cwd);
         }
-        foreach (var place in places())
-            try { ReadPlace(place, use); }
-            catch (Exception ex) when (IsUnreadable(ex) || ex is SqliteException) { throw new ThreadsUnknownException("BeagleTerm's record of a panel can't be read", ex); }
+        foreach (var record in places().SelectMany(_records.Read).Where(r => r.MayBeClaude)) use.Add(record.Ids, record.Folders);
         return use;
-    }
-
-    private static bool IsUnreadable(Exception ex) => ex is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidOperationException or FormatException;
-
-    private void ReadPlace(RecordsPlace place, ThreadsInUse use)
-    {
-        if (!Directory.Exists(place.Data)) return;
-        if (place.Transcripts is not { } root) throw new ThreadsUnknownException("BeagleTerm keeps no transcripts here, so it does not say which threads have a panel");
-        var (known, queues) = (new HashSet<string>(StringComparer.Ordinal), new List<string>());
-        foreach (var folder in Directory.Exists(root) ? Directory.EnumerateDirectories(root) : [])
-        {
-            var kind = Path.GetFileName(folder);
-            if (Others.Contains(kind)) continue;
-            if (kind is not (Resume or Pipes or Acp or Queue or Threads)) throw new ThreadsUnknownException($"a kind of record this version does not know: {kind}");
-            foreach (var file in Directory.EnumerateFiles(folder))
-            {
-                var extension = Path.GetExtension(file);
-                if (extension is ".tmp" or ".unsure") continue; // beside the file itself
-                if (extension is not (".jsonl" or ".archive")) throw new ThreadsUnknownException($"a file this version does not know among the records of kind {kind}");
-                try
-                {
-                    var key = ReadRecord(file, kind, use);
-                    if (kind == Queue) queues.Add(key);
-                    else known.Add(key);
-                }
-                catch (FileNotFoundException) { } // closed meanwhile
-            }
-        }
-        ReadServers(place.Data, use, known);
-        if (queues.Exists(q => !known.Contains(q))) throw new ThreadsUnknownException("prompts wait in a chat that no record names");
-    }
-
-    private string ReadRecord(string file, string kind, ThreadsInUse use)
-    {
-        using var lines = new StreamReader(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
-        using var header = JsonDocument.Parse(lines.ReadLine() ?? "");
-        var h = header.RootElement;
-        if (h.GetProperty("beagleTranscript").GetInt32() != 1 || Said(h, "kind") != kind) throw new ThreadsUnknownException($"a record of kind {kind} in a form this version does not know");
-        switch (kind)
-        {
-            case Threads:
-                while (lines.ReadLine() is { } line)
-                    if (!string.IsNullOrWhiteSpace(line))
-                        using (var thread = JsonDocument.Parse(line)) use.Add([], Said(thread.RootElement, "cwd"));
-                break;
-            case Pipes:
-                use.Add(NamedIn(file, lines), Said(h, "cwd"));
-                break;
-            case not Queue:
-                var agent = Said(h, "agentSessionId");
-                var argv = h.TryGetProperty("argv", out var a) && a.ValueKind == JsonValueKind.Array ? a.EnumerateArray().Select(x => x.GetString()) : [];
-                var ids = TranscriptTrim.Uuid().Matches(string.Join(' ', argv.Append(agent))).Select(m => m.Value).ToList();
-                // An agent's id of another form is no Claude thread's.
-                if (ids.Count > 0 || agent is null) use.Add(ids, Said(h, "cwd"));
-                break;
-        }
-        return Said(h, "key") ?? throw new ThreadsUnknownException($"a record of kind {kind} without its key");
-    }
-
-    private static string? Said(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-
-    /// <summary>The threads a chat's stream names. It is base64 of pieces that end anywhere; some lines are the server's own notes.</summary>
-    private IReadOnlyCollection<string> NamedIn(string file, StreamReader lines)
-    {
-        if (FileFacts.Of(file) is not { } at) throw new FileNotFoundException();
-        if (_streams.TryGetValue(file, out var seen) && seen.At.SameAs(at)) return seen.Ids;
-        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var rest = "";
-        while (lines.ReadLine() is { } line)
-        {
-            if (!Base64.IsValid(line)) continue;
-            rest += Encoding.Latin1.GetString(Convert.FromBase64String(line));
-            for (var i = rest.IndexOf("\"session_id\"", StringComparison.Ordinal); i >= 0; i = rest.IndexOf("\"session_id\"", i + 1, StringComparison.Ordinal))
-                if (TranscriptTrim.Uuid().Match(rest, i, Math.Min(60, rest.Length - i)) is { Success: true } m) ids.Add(m.Value);
-            rest = rest[^Math.Min(rest.Length, 100)..];
-        }
-        foreach (var gone in _streams.Keys.Where(f => !File.Exists(f)).ToList()) _streams.Remove(gone);
-        _streams[file] = (at, ids);
-        return ids;
-    }
-
-    /// <summary>What the servers wrote down of what they ran, for after a restart or a stop, and the newest thread of each terminal.</summary>
-    private static void ReadServers(string data, ThreadsInUse use, HashSet<string> known)
-    {
-        if (Path.Combine(data, RestartRecord.FileName) is var record && File.Exists(record))
-        {
-            using var doc = JsonDocument.Parse(File.ReadAllBytes(record));
-            foreach (var server in doc.RootElement.EnumerateObject())
-                foreach (var entry in server.Value.GetProperty("Entries").EnumerateObject())
-                {
-                    known.Add(entry.Name);
-                    var e = entry.Value;
-                    var ranClaude = new[] { "Started", "Running" }.Any(n => e.TryGetProperty(n, out var ran) && ran.ValueKind == JsonValueKind.Object
-                        && Said(ran, "Program")?.Split('/').Any(p => p is "claude" or "claude.exe" or "claude-code") == true);
-                    if (ranClaude || IsTrue(e, "Chat") || Said(e, "Conversation")?.StartsWith("claude:", StringComparison.Ordinal) == true)
-                        use.Add(IdsIn(e), Said(e, "Folder"), Said(e, "StartedIn"));
-                }
-        }
-        if (Path.Combine(data, ShutdownLedger.FileName) is var ledger && File.Exists(ledger))
-        {
-            using var doc = JsonDocument.Parse(File.ReadAllBytes(ledger));
-            foreach (var entry in doc.RootElement.EnumerateObject())
-            {
-                known.Add(entry.Name);
-                if (Said(entry.Value, "Agent") is not null || IsTrue(entry.Value, "Chat")) use.Add(IdsIn(entry.Value), Said(entry.Value, "Cwd"));
-            }
-        }
-        if (Path.Combine(data, "posts.db") is var posts && !File.Exists(posts)) return;
-        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = posts, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
-        db.Open();
-        using var command = db.CreateCommand();
-        command.CommandText = "select 1 from sqlite_master where name = 'agent_conversations'";
-        if (command.ExecuteScalar() is null) return;
-        command.CommandText = "select conversation from agent_conversations where conversation like 'claude:%'";
-        using var rows = command.ExecuteReader();
-        while (rows.Read()) use.Ids.UnionWith(TranscriptTrim.Uuid().Matches(rows.GetString(0)).Select(m => m.Value));
-
-        static bool IsTrue(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
-        static List<string> IdsIn(JsonElement e) => [.. TranscriptTrim.Uuid().Matches(e.GetRawText()).Select(m => m.Value)];
     }
 }

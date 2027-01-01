@@ -8,15 +8,16 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// <list type="bullet">
 /// <item><c>passed</c> — exit 0, or a hold released.</item>
 /// <item><c>failed-verdict</c> — the code under test failed (tests, lint, a build error): the work's result, never the fleet's fault.</item>
-/// <item><c>infra-failed</c> — the fleet's fault, with a <see cref="Cause"/>: a queue timeout, a limit, a lost run, a missing tool, a harness that could not judge.</item>
+/// <item><c>infra-failed</c> — the fleet's fault, with a <see cref="Cause"/>: a queue timeout, a limit, a lost run, a program that could not be started, a harness that could not judge. Proven by whoever caused or saw it, never by an exit code alone.</item>
 /// <item><c>cancelled</c> — by its <c>owner</c>, by the <c>system</c> (its caller gone while it queued: a fleet fault), or <c>relocated</c> (moved to another runner; the work went on).</item>
-/// <item><c>unknown</c> — not provable either way (a crash signal, an exit status tman never saw). Never counted as a failure.</item>
+/// <item><c>unknown</c> — not provable either way (a kill nobody owns to, an exit status tman never saw). Never counted as a failure.</item>
 /// </list>
 /// <para>
 /// What the caller declares, and only that, refines it — never a guess from timing: a label <c>queue-timeout=retry</c> (the
 /// caller books the run again if it times out waiting) makes its queue timeout <c>cancelled</c> / <c>retrying</c> by
 /// <c>relocated</c>; the exit hint <c>busy</c> (tman's <c>exitHint</c>, which the program wrote before exiting) makes its exit
-/// 75 <c>cancelled</c> / <c>busy</c> by its owner; a release whose reason starts <c>no-room:</c> (the CI hook's give-up after its
+/// 75 <c>cancelled</c> / <c>busy</c> by its owner; an exit hint that names a limit of tman's, on the exit tman gives for it, is that
+/// limit's (a run inside this one was ended by it, and told); a release whose reason starts <c>no-room:</c> (the CI hook's give-up after its
 /// whole wait) is <c>infra-failed</c> / <c>no-room</c>, not a pass.
 /// </para>
 /// The same rule, and the same vectors (<c>tests/fixtures/run-outcome-vectors.json</c>), live in tman (which records
@@ -29,6 +30,12 @@ internal static class FleetRunOutcome
     private static readonly Dictionary<string, string> Limits = new(StringComparer.Ordinal)
     {
         ["mem"] = "limit-mem", ["cpu"] = "limit-cpu", ["max-time"] = "limit-max-time", ["stall"] = "limit-stall", ["culled"] = "limit-culled",
+    };
+
+    /// <summary>What tman's own end of a run inside this one is called in the exit hint, and the exit tman gives for it.</summary>
+    private static readonly Dictionary<string, int> HintExits = new(StringComparer.Ordinal)
+    {
+        ["limit-max-time"] = 124, ["limit-stall"] = 125, ["limit-mem"] = 126, ["limit-cpu"] = 126, ["limit-culled"] = 126,
     };
 
     /// <summary>The run's outcome: the one tman recorded (a known value), else <see cref="Classify"/> of its facts.</summary>
@@ -52,8 +59,11 @@ internal static class FleetRunOutcome
         if (o is { Outcome: RunOutcome.InfraFailed, Cause: "queue-timeout" }
             && labels?.GetValueOrDefault(QueueTimeoutLabel) == QueueTimeoutRetry)
             return new(RunOutcome.Cancelled, "retrying", RunOutcome.ByRelocated);
-        if (o is { Outcome: RunOutcome.InfraFailed, Cause: "tempfail" } && exitCode == 75 && exitHint == BusyHint)
-            return new(RunOutcome.Cancelled, "busy", RunOutcome.ByOwner);
+        if (endReason == "exit" && exitHint is not null)
+        {
+            if (exitCode == 75 && exitHint == BusyHint) return new(RunOutcome.Cancelled, "busy", RunOutcome.ByOwner);
+            if (exitCode is { } c && HintExits.TryGetValue(exitHint, out var exit) && exit == c) return new(RunOutcome.InfraFailed, exitHint);
+        }
         return o;
     }
 
@@ -78,6 +88,9 @@ internal static class FleetRunOutcome
             return new(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner);
         }
         // 3-6
+        if (endReason == "too-large") return new(RunOutcome.InfraFailed, "too-large", null);
+        // The service's own program does not stay up: the machine did what it was asked.
+        if (endReason == "crash-loop") return new(RunOutcome.FailedVerdict, "crash-loop", null);
         if (endReason == "queue-timeout") return new(RunOutcome.InfraFailed, "queue-timeout", null);
         if (endReason == "start-failed")
             return new(RunOutcome.InfraFailed, kr.StartsWith("cannot start", StringComparison.Ordinal) ? "tool-missing" : "start-failed", null);
@@ -88,7 +101,7 @@ internal static class FleetRunOutcome
         {
             if (kr.StartsWith("child exit status unknown", StringComparison.Ordinal))
                 return new(RunOutcome.Unknown, hold ? "hold-owner-exited" : "exit-unknown", null);
-            if (kr.StartsWith("killed via tman kill", StringComparison.Ordinal) || kr == "interrupted")
+            if (kr.StartsWith("killed via tman kill", StringComparison.Ordinal) || kr is "interrupted" or "terminated" or "its terminal closed")
                 return new(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner);
             return new(RunOutcome.Unknown, "killed", null);
         }

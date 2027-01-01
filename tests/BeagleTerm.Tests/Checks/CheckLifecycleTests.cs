@@ -2,6 +2,7 @@ using System.Text;
 using BeagleTerm.SessionServer.Checks;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Tests.Checks;
 
@@ -322,16 +323,17 @@ public class CheckTrackerTests
         Assert.Equal(CheckStates.Cancelled, s.Get(live.RunId)!.State);
     }
 
-    /// <summary>A kill nobody asked for (out of memory) alarms; the one that ends a run that ignored its hang-up does not.</summary>
+    /// <summary>A kill nobody asked for is shown as not known, for nobody proved who sent it; the one that ends a run that ignored its hang-up is a cancel.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task AKilledRun_AlarmsOnlyWhereNobodyAskedForIt(bool asked)
+    public async Task AKilledRun_IsACancelOnlyWhereSomebodyAskedForIt(bool asked)
     {
         var (t, s) = Make();
         var live = t.Start("p1", null, "cargo", ["test"], "/repo")!;
         await t.OnExited("p1", 137, null, cancelled: asked)!.WaitAsync(TestTimeouts.Hang);
-        Assert.Equal(!asked, s.Get(live.RunId)!.Outcome!.Alerts);
+        Assert.Equal(asked ? new RunOutcome(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner) : new(RunOutcome.Unknown, RunOutcome.KilledBySigkill),
+            s.Get(live.RunId)!.Outcome);
     }
 
     [Fact]
