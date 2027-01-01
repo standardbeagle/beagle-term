@@ -44,6 +44,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "backlog.reopen: only the user's own Reopen passes the pause and the limit of agents, from the desktop or a phone that may start agents"),
         [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else if (!client.IsWindow && Service.Store.Get(id) is { Plan.Questions.Count: > 0 } asks && (!asks.PlanAnswered || Service.WritesNextPlan(asks))"] =
             (Needs.Any, "backlog.setPlan: an agent must not take a question to the user away, nor an answer from this host's planner; the user's phone may"),
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::var (outcome, item, why) = await Service.ReleaseFilesAsync(id, [.. paths.OfType<string>()], CallerIdentity.Of(client, request).ProcessId, client.IsWindow, ct).ConfigureAwait(false);"] =
+            (Needs.Any, "backlog.releaseFiles: an agent lets go of its own item's files only; the user of any item's, from the phone too"),
         [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.AskForPlan(id, client.IsWindow)), ct);"] =
             (Needs.Any, "backlog.planNow: an agent must not plan the user's open question or hold away; the user's phone may"),
         [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.StartNext(id, revision, client.IsWindow)), ct);"] =

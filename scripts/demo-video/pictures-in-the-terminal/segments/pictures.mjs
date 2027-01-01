@@ -1,10 +1,12 @@
-// A chart a script drew is looked at in the terminal it runs in, and is still there after the window reloads. The take
-// stops if no picture is on the screen, before or after.
-import {ACTIVE, installCursor, openApp, runCommand, appMenu, clickOn, moveIn, openMoving, openTile, spotlight, waitForPty, waitScreen, focusPty, sel, say} from '../../lib/beagle.mjs';
+// Six page screenshots are looked at in the file list itself, the broken one is opened with a click, and gnuplot draws
+// a chart in a terminal without saving one. The take stops if a preview does not load, or if no picture is on the
+// terminal's screen.
+import {ACTIVE, installCursor, openApp, runCommand, clickOn, moveIn, openMoving, openTile, spotlight, waitForPty, waitScreen, focusPty, closeUp, sel, say} from '../../lib/beagle.mjs';
 import {clearScreen} from '../../powershell/lib/ps.mjs';
-import {stackSh} from '../../lib/stack.mjs';
+import {stackSh, bridgeLoopback} from '../../lib/stack.mjs';
 
 const DIR = '/home/demo/beagle-demo';
+const PAGES = ['account', 'cart', 'checkout', 'home', 'product', 'search'];
 
 /** Pixels drawn on the image layer of the terminal in front: text never paints there. */
 const picture = (page) => page.waitForFunction((s) => [...document.querySelectorAll(s)].some((c) => {
@@ -15,114 +17,133 @@ const picture = (page) => page.waitForFunction((s) => [...document.querySelector
   return n > 200;
 }), `${ACTIVE}canvas.xterm-image-layer`, {timeout: 30_000});
 
-/** The chart is at the bottom of the terminal, from its left edge. */
+/** The chart with the command that drew it: both stay whole. */
 const toChart = async (page) => {
   const t = await page.locator(`${ACTIVE}.xterm-screen`).last().boundingBox();
-  return moveIn(page, {x: t.x, y: t.y + t.height}, {scale: 1.3, ms: 1800});
+  return moveIn(page, {x: t.x, y: t.y}, {scale: 1.12, ms: 2400});
 };
 
 export default async (d) => {
   const {page} = d;
-  await stackSh(`cd ${DIR} && cat > night.csv <<'C'
-hour,ms
-18,92
-19,97
-20,101
-21,94
-22,99
-23,96
-0,91
-1,98
-2,610
-3,742
-4,655
-5,95
-C
-cat > chart.py <<'P'
-"""Draws a night's response times as chart.png."""
-import struct, sys, zlib
-W, H = 720, 300
-night = [line.split(',') for line in open(sys.argv[1]).read().split()[1:]]
-ms = [int(v) for _, v in night]
-px = [bytearray((24, 28, 38) * W) for _ in range(H)]
-def box(x0, y0, x1, y1, c):
-    for y in range(y0, y1):
-        px[y][x0 * 3:x1 * 3] = bytes(c) * (x1 - x0)
-for i in range(1, 5):
-    box(20, H - 20 - i * 62, W - 20, H - 19 - i * 62, (58, 66, 84))
-for i, v in enumerate(ms):
-    x = 64 + i * 53
-    box(x, H - 20 - v * 250 // 800, x + 40, H - 20, (240, 110, 90) if v > 300 else (90, 170, 240))
-digits = {'0': (7,5,5,5,7), '1': (2,6,2,2,7), '2': (7,1,7,4,7), '4': (5,5,7,1,1), '6': (7,4,7,5,7), '8': (7,5,7,5,7), ':': (0,2,0,2,0)}
-def text(x, y, t):
-    for ch in t:
-        for r, bits in enumerate(digits[ch]):
-            for c in range(3):
-                if bits >> (2 - c) & 1:
-                    box(x + c * 3, y + r * 3, x + c * 3 + 3, y + r * 3 + 3, (190, 200, 220))
-        x += 12
-for i in (1, 2, 3):
-    text(24, H - 36 - i * 62, str(i * 200))
-for i in range(0, 12, 2):
-    text(58 + i * 53, H - 17, night[i][0].zfill(2) + ':00')
-raw = b''.join(b'\\0' + bytes(r) for r in px)
-def chunk(t, d):
-    return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
-open('chart.png', 'wb').write(b'\\x89PNG\\r\\n\\x1a\\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
-print('wrote chart.png')
-P`);
+  await stackSh(`cd ${DIR} && mkdir -p screenshots && python3 - <<'P'
+from PIL import Image, ImageDraw, ImageFont
+W, H = 960, 640
+F = lambda n: ImageFont.load_default(n)
+INK, SOFT, LINE, GREEN = '#22303c', '#8a97a3', '#d5dce2', '#1f9d61'
+def page(name, draw):
+    im = Image.new('RGB', (W, H), '#f6f8fa'); d = ImageDraw.Draw(im)
+    d.rectangle((0, 0, W, 84), fill='#27476e'); d.text((36, 22), 'Corner Shop', font=F(34), fill='white')
+    draw(d); im.save(f'screenshots/{name}.png')
+def head(d, t): d.text((60, 116), t, font=F(46), fill=INK)
+def cards(d, cols, rows, y, h, tints):
+    w = (W - 120 - (cols - 1) * 24) // cols
+    for i in range(cols * rows):
+        x = 60 + i % cols * (w + 24); yy = y + i // cols * (h + 24)
+        d.rounded_rectangle((x, yy, x + w, yy + h), 12, fill='white', outline=LINE, width=2)
+        d.rounded_rectangle((x + 14, yy + 14, x + w - 14, yy + h - 50), 8, fill=tints[i % len(tints)])
+        d.rectangle((x + 14, yy + h - 34, x + w * 2 // 3, yy + h - 20), fill=SOFT)
+T = ['#f2b880', '#9cc5a1', '#8fb8de', '#d9a5b3', '#c9b6e4', '#f4d58d']
+def home(d):
+    d.rounded_rectangle((60, 116, W - 60, 330), 16, fill='#f2b880'); d.text((96, 190), 'Winter sale', font=F(60), fill=INK)
+    cards(d, 3, 1, 360, 230, T[1:])
+def search(d):
+    d.rounded_rectangle((60, 116, W - 60, 176), 30, fill='white', outline=LINE, width=3); d.text((90, 128), 'mug', font=F(32), fill=INK)
+    cards(d, 4, 2, 206, 190, T)
+def product(d):
+    d.rounded_rectangle((60, 116, 460, 580), 16, fill='#8fb8de'); d.text((500, 126), 'Blue mug', font=F(50), fill=INK); d.text((500, 200), '$18.00', font=F(40), fill=GREEN)
+    for i in range(4): d.rectangle((500, 290 + i * 36, 860 - i % 2 * 80, 306 + i * 36), fill=LINE)
+    d.rounded_rectangle((500, 490, 800, 570), 12, fill=GREEN); d.text((552, 508), 'Add to cart', font=F(36), fill='white')
+def rows(d, y, items):
+    for i, (a, b) in enumerate(items):
+        d.rounded_rectangle((60, y + i * 92, W - 60, y + 76 + i * 92), 10, fill='white', outline=LINE, width=2)
+        d.text((90, y + 18 + i * 92), a, font=F(32), fill=INK); d.text((W - 210, y + 18 + i * 92), b, font=F(32), fill=INK)
+def cart(d): head(d, 'Your cart'); rows(d, 200, [('Blue mug', '$18.00'), ('Tea towel', '$9.50'), ('Coffee beans', '$14.00')]); d.rounded_rectangle((W - 320, 520, W - 60, 596), 12, fill=GREEN); d.text((W - 262, 536), 'Check out', font=F(34), fill='white')
+def account(d): head(d, 'Your account'); rows(d, 200, [('Order 1042', 'shipped'), ('Order 1017', 'arrived'), ('Order 988', 'arrived'), ('Order 951', 'arrived')])
+def checkout(d):
+    head(d, 'Checkout'); rows(d, 200, [('Items', '$41.50'), ('Shipping', '$5.00')])
+    d.rounded_rectangle((60, 400, W - 60, 500), 10, fill='white', outline=LINE, width=2); d.text((90, 420), 'Total', font=F(46), fill=INK); d.text((W - 250, 420), '$46.50', font=F(46), fill=INK)
+    d.rounded_rectangle((230, 380, W - 90, 530), 16, fill=GREEN); d.text((470, 420), 'Pay now', font=F(58), fill='white')
+for n, f in dict(account=account, cart=cart, checkout=checkout, home=home, product=product, search=search).items(): page(n, f)
+P
+cat > load.txt <<'T'
+account 0.31
+cart 0.38
+checkout 2.41
+home 0.22
+product 0.35
+search 0.44
+T
+cat > load.gp <<'G'
+set terminal sixelgd scroll truecolor size 900,360 font "DejaVuSans,15" background rgb "#181c26"
+set border 1 lc rgb "#8a97a3"; set tics textcolor rgb "#d5dce2" nomirror; set title "load time in seconds" textcolor rgb "#d5dce2"
+set boxwidth 0.7; set style fill solid; set yrange [0:2.8]; unset key; set xtics scale 0
+plot "load.txt" using 0:2:($2 > 1 ? 0xf06e5a : 0x5aaaf0):xtic(1) with boxes lc rgb variable, \
+     "" using 0:2:(sprintf("%.2f", $2)) with labels offset 0,0.8 textcolor rgb "#d5dce2"
+G`);
+  await bridgeLoopback(page);
   await installCursor(page);
   await openApp(page, d.env.UPSTREAM_URL + '?auto-session');
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
   await clearScreen(page);
+
+  await page.locator(sel.textarea).fill('ls screenshots');
+  const out = await openMoving(page);
+  d.mark('go');
+  const n1 = say(d, 'n1', {wait: false});
+  await page.locator(sel.textarea).press('Enter');
+  const listing = page.locator(sel.block).last();
+  const tiles = listing.locator('[data-file-mode-button="tiles"]');
+  await tiles.waitFor({timeout: 10_000});
+  d.mark('listed');
+  await d.sleep(2600);   // the picture keeps moving over the bare list of names
+  await out();
+  await spotlight(page, tiles, {ms: 1500});
+  await d.sleep(900);
+  await clickOn(page, tiles);
+  // Every PNG shows its own picture: nothing is left on its plain icon.
+  await page.waitForFunction((n) => [...document.querySelectorAll('.desktop-content:not(.hidden) .tile-art img')]
+    .filter((i) => i.complete && i.naturalWidth === 960).length === n, PAGES.length, {timeout: 15_000});
+  d.mark('tiles');
+  await n1;
+
+  const n2 = say(d, 'n2', {wait: false});
+  const broken = listing.locator('[data-file-id]').filter({hasText: 'checkout.png'}).first();
+  await broken.hover();
+  // Resting on it opens its card, with the picture larger. The zoom comes after: a card placed while the page is zoomed
+  // lands on top of the tile.
+  const card = page.getByTestId('file-peek').getByText('960 × 640');
+  await card.waitFor({timeout: 5_000});
+  await d.sleep(600);
+  const back = await closeUp(page, broken, {scale: 1.4});   // more would push the card's picture under the captions
+  d.mark('odd');
+  await n2;
+  await back();
+
+  const n3 = say(d, 'n3', {wait: false});
+  await clickOn(page, broken);
+  const viewer = page.getByTestId('media-viewer');
+  await viewer.waitFor({timeout: 10_000});
+  await page.waitForFunction(() => document.querySelector('[data-testid="media-viewer"] img')?.naturalWidth === 960, null, {timeout: 10_000});
+  d.mark('viewer');
+  await n3;
+  await page.keyboard.press('Escape');
+  await viewer.waitFor({state: 'hidden', timeout: 5_000});
+  await d.sleep(500);
+
   await openTile(page, 'bash', [], DIR);
   await waitForPty(page);
   await waitScreen(page, /\$/);
   await focusPty(page);
-
   const at = await page.locator(`${ACTIVE}.xterm-screen`).last().boundingBox();
-  await page.mouse.move(at.x + at.width * 0.85, at.y + at.height * 0.9);   // off the text
-  await page.keyboard.type('cat night.csv');   // what was measured is on the screen when the film opens
-  await page.keyboard.press('Enter');
-  await waitScreen(page, /3,742/);
-  await page.keyboard.type('python3 chart.py night.csv');
-  const out = await openMoving(page, {at, scale: 1.5});
-  d.mark('go');
-  const n1 = say(d, 'n1', {wait: false});
-  await d.sleep(1500);
-  await page.keyboard.press('Enter');
-  await waitScreen(page, /wrote chart\.png/);
-  d.mark('wrote');
-  await n1;
-
-  const n2 = say(d, 'n2', {wait: false});
-  await page.keyboard.type('chafa -f sixel chart.png', {delay: 60});
-  await page.keyboard.press('Enter');
-  await picture(page);
-  await out();
-  d.mark('picture');
-  await n2;
-  const n3 = say(d, 'n3', {wait: false});
-  const away = await toChart(page);
-  await n3;
-
+  await page.mouse.move(at.x + at.width * 0.95, at.y + at.height * 0.95);   // off the text
   const n4 = say(d, 'n4', {wait: false});
-  await away(1500);
-  await d.sleep(2400);
-  await appMenu(page, null, {show: 400});
-  const again = page.getByTestId('app-menu-list').getByText('Reload the window');
-  await spotlight(page, again, {ms: 2400});
-  await page.evaluate(() => { history.replaceState(null, '', location.pathname); window.__before = true; });
-  await n4;   // the question first, then the answer
-  await clickOn(page, again);
-  d.mark('reloading');
-  await page.waitForFunction(() => !window.__before && document.readyState === 'complete', null, {timeout: 60_000});
-  await page.locator(sel.newDesktop).first().waitFor({timeout: 60_000});
-  await waitForPty(page);
+  await page.keyboard.type('gnuplot load.gp', {delay: 70});
+  await page.keyboard.press('Enter');
   await picture(page);
-  d.mark('restored');
+  d.mark('chart');
+  await n4;
+
   const n5 = say(d, 'n5', {wait: false});
-  await d.sleep(1200);
   await toChart(page);
   await n5;
   d.mark('end');

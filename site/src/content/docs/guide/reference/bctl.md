@@ -588,6 +588,7 @@ In the next beta, `backlog` adds model/branch controls and item-lifecycle verbs:
 | `bctl backlog source set <id> [--agent claude\|agy] [--model M] [--effort E] [--rule TAG=AGENT[:MODEL[:EFFORT]] \| --no-rules] [--ask-permissions]` | Change which agent, model, and rules later imports start with. |
 | `backlog assign <id> [--agent claude\|agy\|any] [--model M] [--effort E] [--here]` | Assign or reassign an item's agent, model, or host. |
 | `backlog limit <N>` / `show <id>` / `plan-now <id>` / `set-plan <id> [--revision N] [--file F]` | Set concurrency limit (`1`–`64`), inspect one item, trigger planning, or write a plan. |
+| `backlog release-files <id> <path>...` | Release planned files a running item will not change, so items waiting for them can start; refused while a file has changes that are not on `main`. |
 | `backlog start\|hold\|release\|reopen <id>` / `done <id> [--given-up]` / `stay-open <id> <minutes>` | Start, pause, release, or reopen an item; mark it done; or keep it open for a number of minutes. |
 | `backlog plans [--project P] [--on\|--off] [--shared PATH=HOW ...] [--branch B]` | Configure project backlog planning options. |
 
