@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { chatPlaces } from '$lib/stores/chat-places.svelte';
   import { untrack } from 'svelte';
+  import { keyboardBack } from '$lib/actions/keyboard-back';
   import AcpSettingControls from './AcpSettingControls.svelte';
   import AskGuard from './AskGuard.svelte';
   import AcpPermissionCard from './AcpPermissionCard.svelte';
@@ -43,6 +45,8 @@
      * Setting this derives a side session rather than moving the parent.
      */
     cwd?: string;
+    /** The agent's folder, as far as the window knows it: whose files `@` offers. */
+    folder?: string | null;
     sessionManagerId?: string;
     /**
      * Desktop this chat belongs to. Recorded with the session so a reload knows which desktop
@@ -87,7 +91,7 @@
     onInsertCommand?: (command: string) => void;
   }
 
-  let { session, command, initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId,
+  let { session, command, initialPrompt, cwd, folder = null, sessionManagerId, desktopId, ownerProcessId,
         attachSessionId, resumeAgentSessionId, permission, openedByCaller,
         onRestart, onContinueInClaude, onClose, onEnd, onBackground, onInsertCommand }: Props = $props();
 
@@ -208,6 +212,13 @@
     const ok = await queueOp({ op: interrupt ? 'interrupt' : 'add', text: content });
     if (!ok) putBackUnsent(sess, content);
   }
+
+  /** The agent's question or request in words, for who cannot see its card. */
+  const asks = $derived.by(() => {
+    const asked = kept.pendingPermission;
+    if (!asked) return null;
+    return asked.elicitation ? `asks: ${asked.elicitation.message ?? asked.title}` : `asks for your approval: ${asked.title}`;
+  });
 </script>
 
 {#snippet foldRowTerminals(row: ChatTurnFoldRow)}
@@ -230,6 +241,8 @@
   {desktopId}
   provider={providerConfig}
   onSetup={link.setup}
+  {asks}
+  folder={chatPlaces.get(session.sessionId)?.cwd ?? session.agentCwd ?? folder}
   onLoadOlder={() => addOlderPage(session, { chat: 'acp', id: session.sessionId ?? '', sessionManagerId }, showOlderAcp)}
   onSendMessage={handleSendMessage}
   {sessionManagerId}
@@ -308,25 +321,26 @@
       <AcpSignInCard signIn={kept.signedOut} onRetry={link.retrySignIn} />
     {/if}
     <AskGuard asked={kept.pendingPermission?.requestId ?? null}>
-      {#if kept.pendingPermission?.elicitation}
-        <div class="acp-permission">
-          {#key kept.pendingPermission.requestId}
-            <AcpQuestionCard
-              elicitation={kept.pendingPermission.elicitation}
-              failure={kept.pendingPermission.failure}
-              draft={kept.pendingPermission.draft}
-              onAnswer={prompts.answerQuestion}
-              onCancel={() => prompts.respondPermission(null)}
-              onDismiss={prompts.dismissPermission}
-            >
-              {#snippet cost()}<AgentCacheNote agentId={`acp-${session.sessionId}`} />{/snippet}
-            </AcpQuestionCard>
-          {/key}
-        </div>
-      {:else if kept.pendingPermission}
-        <div class="acp-permission">
-          <AcpPermissionCard asked={kept.pendingPermission} {prompts} />
-        </div>
+      {#if kept.pendingPermission}
+        {@const asked = kept.pendingPermission}
+        {#key asked.requestId}
+          <div class="acp-permission" use:keyboardBack={asked.requestId}>
+            {#if asked.elicitation}
+              <AcpQuestionCard
+                elicitation={asked.elicitation}
+                failure={asked.failure}
+                draft={asked.draft}
+                onAnswer={prompts.answerQuestion}
+                onCancel={() => prompts.respondPermission(null)}
+                onDismiss={prompts.dismissPermission}
+              >
+                {#snippet cost()}<AgentCacheNote agentId={`acp-${session.sessionId}`} />{/snippet}
+              </AcpQuestionCard>
+            {:else}
+              <AcpPermissionCard {asked} {prompts} />
+            {/if}
+          </div>
+        {/key}
       {/if}
     </AskGuard>
   {/snippet}
@@ -349,7 +363,7 @@
     background: color-mix(in srgb, var(--category-accent) 15%, var(--bg-secondary));
     border: 1px solid color-mix(in srgb, var(--category-accent) 30%, var(--border-color));
     border-radius: 4px;
-    color: var(--category-accent);
+    color: var(--tx-category);
     font-size: 0.75em;
     cursor: pointer;
     flex-shrink: 0;
@@ -372,7 +386,7 @@
     font-style: italic;
   }
 
-  .acp-mode-warning { font-size: 0.75rem; color: var(--intent-warning); white-space: nowrap; }
+  .acp-mode-warning { font-size: 0.75rem; color: var(--tx-warn); white-space: nowrap; }
   .acp-permission {
     display: flex;
     justify-content: center;

@@ -71,16 +71,19 @@
 </div>
 
 <style>
+  /* The table clips what is wider than it: in a narrow pane the buttons go to a second line. */
   .grid-toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--spacing-sm);
+    gap: var(--spacing-xs) var(--spacing-sm);
     padding: 2px var(--spacing-sm);
     font-size: 0.85em;
     color: var(--fg-secondary);
   }
   .grid-filter {
     width: 14em;
+    max-width: 100%;
     padding: 1px 6px;
     background: var(--bg-secondary);
     color: var(--fg-primary);
@@ -99,6 +102,11 @@
     border: 1px solid var(--border-color);
     border-radius: 3px;
     font: inherit;
+  }
+  .grid-count,
+  .grid-selection,
+  .grid-btn {
+    white-space: nowrap;
   }
   .grid-selection {
     color: var(--accent-blue);

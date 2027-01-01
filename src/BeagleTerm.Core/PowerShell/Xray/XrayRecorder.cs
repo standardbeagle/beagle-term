@@ -21,7 +21,9 @@ public sealed record XrayStage
 {
     public required int Index { get; init; }
 
-    /// <summary>The stage as it ran (for a bash line, as transpiled).</summary>
+    /// <summary>
+    /// The stage as it ran; a bash line's as typed once <see cref="XrayTypedStages.NamedAsTyped"/> could name it.
+    /// </summary>
     public required string Text { get; init; }
 
     /// <summary>False when nothing recorded this stage (it is beside a native program).</summary>

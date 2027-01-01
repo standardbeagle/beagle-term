@@ -16,11 +16,13 @@
   import { chipLabel, waitingCount, type ChatQueueOp, type ChatQueueTarget, type ChatThreadRow } from '$lib/stores/chat-queue';
   import type { ResumeWanted } from '$lib/utils/claude-command';
   import ClaudeResumeList from '$lib/components/ai/ClaudeResumeList.svelte';
-  import { flagsToPassOn, parseResumeCommand, type AskingChat, type ConversationState } from '$lib/stores/claude-conversations';
+  import { parseResumeCommand, type AskingChat, type ConversationState } from '$lib/stores/claude-conversations';
+  import ClaudeExtraFolders from './ai/ClaudeExtraFolders.svelte';
   import ClaudeSettingControls from './ClaudeSettingControls.svelte';
   import type { AiChatProviderConfig } from '$lib/components/AiChat.svelte';
   import { systemNote, type AiChatInit, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { askForThread, cancelSignIn, chatQueueStateOf, runQueueOp, signInToClaude, takeReadyThreads } from '$lib/stores/chat-queue-state.svelte';
+  import { chatPlaces } from '$lib/stores/chat-places.svelte';
   import { subagentOf } from '$lib/stores/chat-turns';
   import { createClaudeControls } from '$lib/stores/claude-controls.svelte';
   import { claudePhaseText, showIdle, showPhase, type ClaudePhase } from '$lib/stores/claude-phase';
@@ -79,7 +81,7 @@
      * fresh start when there is none. `quiet`: the same chat, read again from its host (under
      * `sessionManagerId`, when that changed) with nobody having asked for a restart.
      */
-    onRestart?: (init: AiChatInit, how?: { quiet?: boolean; sessionManagerId?: string }) => void;
+    onRestart?: (init: AiChatInit, how?: { quiet?: boolean; sessionManagerId?: string; from?: Element | null }) => void;
     onClose?: () => void;
     /** Ends the agent (Ctrl+C twice); the ✕ (onClose) only closes the view. */
     onEnd?: () => void;
@@ -189,18 +191,15 @@
     if (!ok) putBackUnsent(sess, content);
   }
 
-  // The daemon made a folder for a thread this window asked for: open its chat, at the model and permission level this
-  // one has now. The daemon adds the flags this chat was started with, which a reattached chat no longer knows.
+  // The daemon made a folder for a thread this window asked for: open its chat, at the model, effort and permission level
+  // this one has now. The daemon adds the flags this chat was started with, which a reattached chat no longer knows.
   $effect(() => {
     void queueState.queue;
     untrack(() => {
       const chat = link.processId;
       if (!chat || !onOpenThread) return;
       for (const item of takeReadyThreads(queueState, !recovery.ended)) {
-        onOpenThread({ threadOf: chat, threadItem: item.id, title: item.auto ?? chipLabel(item.text, 40) }, [
-          ...(controls.runningModel ? ['--model', controls.runningModel] : []),
-          ...(controls.cliPermissionMode ? ['--permission-mode', controls.cliPermissionMode] : [])
-        ]);
+        onOpenThread({ threadOf: chat, threadItem: item.id, title: item.auto ?? chipLabel(item.text, 40) }, controls.argsForThread());
       }
     });
   });
@@ -223,17 +222,20 @@
   });
 
   // --- /resume: another conversation of this project, in a chat of its own. This one stays as it is, unless nothing was ever said in it. ---
+  /** Where Claude works: the host says it. `folder` is only a guess before that, for it follows the terminal the chat was opened from. */
+  const agentFolder = () => chatPlaces.get(session.sessionId)?.cwd ?? recovery.claudeCwd ?? cwd ?? folder;
+
   /** The open resume list: from whom it asks, and what the command named. */
   let resuming = $state.raw<({ from: AskingChat } & ResumeWanted) | null>(null);
 
   function openResumeList(what: ResumeWanted = {}): void {
-    const here = recovery.claudeCwd ?? folder ?? cwd;
+    const here = agentFolder();
     if (!sessionManagerId) return;
     if (!here) {
       systemNote(session, 'The folder of this chat is not known yet, so its conversations cannot be listed. Try again in a moment.');
       return;
     }
-    const argv = ['claude', ...buildClaudeSpawnArgs(flagsToPassOn(args, { model: controls.runningModel, permissionMode: controls.cliPermissionMode }))];
+    const argv = ['claude', ...buildClaudeSpawnArgs(controls.argsNow())];
     resuming = { from: { sessionManagerId, cwd: here, argv }, ...what };
   }
 
@@ -242,9 +244,23 @@
    * messages may only not have been read.
    */
   function unused(): boolean {
+    return nothingSaid() && !session.inputValue.trim() && session.attachments.items.length === 0;
+  }
+
+  /** Claude was started here and has been told nothing: another one in its place loses nothing. */
+  function nothingSaid(): boolean {
     return !attachProcessId && !resumeArgv && !initialPrompt && !recovery.ended && !session.isProcessing
-      && !session.inputValue.trim() && !session.messages.some((m) => m.role !== 'system') 
-      && session.attachments.items.length === 0 && queueState.queue.items.length === 0;
+      && !session.messages.some((m) => m.role !== 'system') && queueState.queue.items.length === 0;
+  }
+
+  /** Extra folders are the one start option Claude Code cannot change while it runs: it is started again with them. */
+  const extraFolders = $derived(controls.argsNow().flatMap((a, i, all) => (all[i - 1] === '--add-dir' ? [a] : [])));
+  const canStartAnew = $derived(!!onRestart && session.isConnected && !session.init?.thread && nothingSaid());
+  function startWith(folders: string[], from?: Element | null): void {
+    if (!canStartAnew) return;
+    const at = agentFolder();
+    const kept = controls.argsNow().filter((a, i, all) => a !== '--add-dir' && all[i - 1] !== '--add-dir');
+    onRestart?.({ args: [...kept, ...folders.flatMap((f) => ['--add-dir', f])], ...(at ? { cwd: at } : {}) }, { from });
   }
 
   function opened(chat: { chatProcessId: string; sessionManagerId?: string; cwd?: string }): void {
@@ -325,6 +341,7 @@
 
 <AiChat
   {session}
+  folder={agentFolder()}
   brief={link.brief}
   surfaceOwner={link.surfaceOwner}
   reattachFailure={link.reattachFailure}
@@ -384,6 +401,9 @@
   {#snippet emptyExtra()}
     {#if canResume}
       <button type="button" class="claude-resume-entry" data-testid="claude-resume-entry" onclick={() => openResumeList()}>Resume an earlier conversation</button>
+    {/if}
+    {#if canStartAnew}
+      <ClaudeExtraFolders folders={extraFolders} {sessionManagerId} from={agentFolder()} onChange={startWith} />
     {/if}
   {/snippet}
 

@@ -253,7 +253,7 @@ func writeControllingTTY(s string) error {
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 var claudeValueOptions = map[string]bool{
-	"--model": true, "--permission-mode": true, "--fallback-model": true, "--output-format": true,
+	"--model": true, "--effort": true, "--permission-mode": true, "--fallback-model": true, "--output-format": true,
 	"--input-format": true, "--max-turns": true, "--append-system-prompt": true, "--system-prompt": true,
 	"--system-prompt-file": true, "--append-system-prompt-file": true, "--settings": true,
 	"--setting-sources": true, "--agents": true, "--agent": true, "--permission-prompt-tool": true,

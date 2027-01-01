@@ -80,3 +80,12 @@ describe('a full-size terminal fills its box', () => {
     expect(fill.overflow).toBe('hidden');
   });
 });
+
+describe('the cut above a terminal that shows the end of its output', () => {
+  it('its label is readable over the line that runs on under it, pointed at or not', () => {
+    const label = rule(executionBlock, '.earlier-fade-label');
+    expect(label.background).toBe('var(--term-bg, var(--bg-primary))');
+    const pointedAt = rule(executionBlock, '.earlier-fade-label:hover');
+    expect(pointedAt.background, 'a tint instead of the background').toBeUndefined();
+  });
+});

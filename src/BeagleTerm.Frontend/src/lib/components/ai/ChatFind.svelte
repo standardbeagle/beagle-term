@@ -190,5 +190,5 @@
   button:disabled { opacity: 0.5; cursor: default; }
 
   :global(::highlight(chat-find)) { background-color: color-mix(in srgb, var(--intent-warning) 30%, transparent); }
-  :global(::highlight(chat-find-current)) { background-color: var(--intent-warning); color: var(--bg-primary); }
+  :global(::highlight(chat-find-current)) { background-color: var(--intent-warning); color: black; }
 </style>

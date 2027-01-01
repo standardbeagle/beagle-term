@@ -167,7 +167,7 @@ public sealed partial class PostTests
     {
         var rig = NewRig();
         var (marked, settled) = (0, new List<string>());
-        rig.Handler.WaitOnUser = (_, _, _) => { marked++; return _ => { }; };
+        rig.Handler.WaitOnUser = (_, _, _, _) => { marked++; return _ => { }; };
         rig.Handler.Delivery.QuestionSettled = (_, thread) => settled.Add(thread);
         var id = Result(await CallAsync(rig, rig.Agent, "post.post", Question(Repo("app")))).GetProperty("post").GetProperty("id").GetString()!;
         await CallAsync(rig, rig.Agent, "post.wait", new { id, timeoutMs = 20 });
