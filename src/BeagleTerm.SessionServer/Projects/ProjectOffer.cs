@@ -72,6 +72,7 @@ internal sealed class ProjectOffer(FolderPlaces places, Func<string, DateTime?>?
         var running = new HashSet<string>(StringComparer.Ordinal);
         var complete = true;
         var successors = Superseded(entries, placeOf);
+        var look = Places.Now();
         foreach (var reason in Reasons)
         {
             try
@@ -85,7 +86,7 @@ internal sealed class ProjectOffer(FolderPlaces places, Func<string, DateTime?>?
                 {
                     if (byFolder() is not { } folders) complete = false;
                     else foreach (var folder in folders.Distinct(StringComparer.Ordinal))
-                        if (ProjectAround(entries, folder, successors) is { } key) running.Add(key);
+                        if (ProjectAround(entries, folder, successors, look) is { } key) running.Add(key);
                 }
             }
             catch (Exception ex)
@@ -111,11 +112,16 @@ internal sealed class ProjectOffer(FolderPlaces places, Func<string, DateTime?>?
     }
 
     /// <summary>The project with the deepest checkout around a folder.</summary>
-    internal string? ProjectAround(IReadOnlyList<ProjectEntry> entries, string folder) => ProjectAround(entries, folder, Superseded(entries));
+    internal string? ProjectAround(IReadOnlyList<ProjectEntry> entries, string folder) => ProjectAround(entries, folder, Superseded(entries), Places.Now());
 
-    private string? ProjectAround(IReadOnlyList<ProjectEntry> entries, string folder, IReadOnlyDictionary<string, string> successors) =>
-        ProjectRegistry.NormalizeFolder(folder) is { } path && Deepest(entries, path, FolderPlaces.Within, root => !Places.IsTempRoot(root)) is { } e
+    private string? ProjectAround(IReadOnlyList<ProjectEntry> entries, string folder, IReadOnlyDictionary<string, string> successors, FolderPlaces.Look look)
+    {
+        if (ProjectRegistry.NormalizeFolder(folder) is not { } path) return null;
+        // A terminal says where it is as it was told; a checkout is where it really is.
+        var real = look.RealOf(path);
+        return Deepest(entries, path, (p, root) => FolderPlaces.Within(p, root) || FolderPlaces.Within(real, Places.RealOf(root)), root => !Places.IsTempRoot(root)) is { } e
             ? successors.GetValueOrDefault(e.Key, e.Key) : null;
+    }
 
     /// <summary>The entry with the deepest checkout around a path; of several with the same one, that which used it last.</summary>
     internal static ProjectEntry? Deepest(IEnumerable<ProjectEntry> entries, string path, Func<string, string, bool> within, Func<string, bool>? counts = null) =>
@@ -127,7 +133,8 @@ internal sealed class ProjectOffer(FolderPlaces places, Func<string, DateTime?>?
     /// <summary>
     /// The entries whose folders have another key now, each with the key of the entry that took its place. A folder means the
     /// project its remote says now: a repository entry under another key has used every working tree of the old one since. It happens when
-    /// a folder becomes a repository, and when a repository gains an origin or gets another one. Clones in temp directories and
+    /// a folder becomes a repository, when a repository gains an origin or gets another one, and where the old key names the folder
+    /// through a link (<see cref="FolderPlaces.RealOf"/>; keys did before links were followed). Clones in temp directories and
     /// agents' work folders do not count: they are thrown away and say nothing about where the project is. Nor do folders that are gone.
     /// </summary>
     /// <param name="placeOf">What each folder is; the default goes by the path alone, and reads no disk.</param>
@@ -139,7 +146,7 @@ internal sealed class ProjectOffer(FolderPlaces places, Func<string, DateTime?>?
         var used = new Dictionary<string, Dictionary<string, DateTime>>(comparer);
         foreach (var e in entries.Where(e => e.Kind == ProjectRegistry.KindGit))
         foreach (var c in e.Checkouts)
-        foreach (var tree in new[] { c.Root, c.MainRoot }.OfType<string>())
+        foreach (var tree in new[] { c.Root, c.MainRoot }.OfType<string>().Select(Places.RealOf))
         {
             if (!used.TryGetValue(tree, out var by)) used[tree] = by = new(StringComparer.Ordinal);
             if (!by.TryGetValue(e.Key, out var at) || at < c.LastActive) by[e.Key] = c.LastActive;
@@ -153,9 +160,9 @@ internal sealed class ProjectOffer(FolderPlaces places, Func<string, DateTime?>?
         {
             var folder = e.Key.StartsWith("folder:", StringComparison.Ordinal) ? e.Key["folder:".Length..]
                 : e.Key.StartsWith("repo:", StringComparison.Ordinal) ? e.Key["repo:".Length..] : null;
-            string?[] now = folder is not null ? [LaterUser(folder, e.Key, e.LastActive)]
+            string?[] now = folder is not null ? [LaterUser(Places.RealOf(folder), e.Key, e.LastActive)]
                 : [.. TreesOf(e).Distinct(comparer).Where(t => placeOf(t) is FolderPlace.Real or FolderPlace.Unknown && Places.ByPath(t) == FolderPlace.Real)
-                    .Select(t => LaterUser(t, e.Key, used[t][e.Key])).Distinct(StringComparer.Ordinal)];
+                    .Select(Places.RealOf).Distinct(comparer).Select(t => LaterUser(t, e.Key, used[t][e.Key])).Distinct(StringComparer.Ordinal)];
             if (now is [{ } successor]) successors[e.Key] = successor;
         }
         // A key that changed twice leads to the last one.

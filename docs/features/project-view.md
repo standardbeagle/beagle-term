@@ -51,7 +51,7 @@ changes ([page](../states/project-listed-once.md)). The life of one project is m
 offered, after everything that is.
 
 **What a project is has one owner.** `RepoIdentity.ProjectKey` (`BeagleTerm.Capabilities`) is the key:
-`origin:<url, lowercased>` for a repository with an origin, else `repo:<mainRoot>`. The daemon's registry
+`origin:<url, lowercased>` for a repository with an origin, else `repo:<mainRoot>`, a path with every link followed. The daemon's registry
 (`ProjectRegistry.KeyOf`) and `project.summary` take it from there, and the identity carries it to the window as
 `projectKey`, which the Projects lens groups by (`projectKeyOf`); both sides qualify a host-local key with the host
 the same way (`windowKeyOf`). So a lens row and the project view's entry for it are one key, and the row opens its

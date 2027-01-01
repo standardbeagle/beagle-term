@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using BeagleTerm.SessionServer.Capabilities;
 
 namespace BeagleTerm.SessionServer.Projects;
@@ -45,7 +46,9 @@ internal sealed class FolderPlaces
     };
 
     private readonly IReadOnlyList<string> _tempRoots;
-    private readonly string? _home;
+    /// <summary>The home directory: as it is named, and where it really is.</summary>
+    private readonly IReadOnlyList<string> _homes;
+    private readonly ConcurrentDictionary<string, string> _real = new(StringComparer.Ordinal);
     private readonly Func<string?> _mounts;
     private readonly Func<string?> _fstab;
 
@@ -55,13 +58,22 @@ internal sealed class FolderPlaces
     /// <param name="fstab">What should be mounted, as <c>/etc/fstab</c> says it.</param>
     public FolderPlaces(IEnumerable<string?> tempRoots, string? home, Func<string?>? mounts = null, Func<string?>? fstab = null)
     {
-        _home = ProjectRegistry.NormalizeFolder(home);
-        _tempRoots = tempRoots.Select(ProjectRegistry.NormalizeFolder).OfType<string>()
-            .Where(t => !IsFileSystemRoot(t) && (_home is null || !Within(_home, t)))
+        _homes = BothNames(home).Distinct(StringComparer.Ordinal).ToList();
+        _tempRoots = tempRoots.SelectMany(BothNames)
+            .Where(t => !IsFileSystemRoot(t) && !_homes.Any(h => Within(h, t)))
             .Distinct(StringComparer.Ordinal).ToList();
         _mounts = mounts ?? (() => null);
         _fstab = fstab ?? (() => null);
     }
+
+    private static IEnumerable<string> BothNames(string? folder) =>
+        ProjectRegistry.NormalizeFolder(folder) is { } named ? [named, ProjectRegistry.NormalizeFolder(RepoPaths.RealPath(named))!] : [];
+
+    /// <summary>
+    /// Where a folder really is, as far as a look at the disk (<see cref="Look"/>) has found: a repository is known by that, and
+    /// a project recorded before that was so may name its folder through a link. Reads no disk; an unknown folder is itself.
+    /// </summary>
+    public string RealOf(string folder) => _real.GetValueOrDefault(folder, folder);
 
     /// <summary>This computer's: its temp directories, the user's home, its mounts.</summary>
     public static FolderPlaces ForThisHost()
@@ -97,8 +109,8 @@ internal sealed class FolderPlaces
     public FolderPlace ByPath(string folder)
     {
         if (_tempRoots.Any(t => Within(folder, t))) return FolderPlace.Temporary;
-        if (_home is null || !Within(folder, _home)) return FolderPlace.Real;
-        var under = folder[_home.Length..].Replace('\\', '/').Trim('/');
+        if (_homes.FirstOrDefault(h => Within(folder, h)) is not { } home) return FolderPlace.Real;
+        var under = folder[home.Length..].Replace('\\', '/').Trim('/');
         return AgentHomes.Any(a => under == a || under.StartsWith(a + "/", StringComparison.Ordinal)
                 || (!a.Contains('/') && under.StartsWith(a + "-", StringComparison.Ordinal))) || under.Split('/').Contains(Scratch)
             ? FolderPlace.AgentWork : FolderPlace.Real;
@@ -122,7 +134,18 @@ internal sealed class FolderPlaces
                 false => FolderPlace.Missing,
                 null => FolderPlace.Unknown,
             };
+            if (place is FolderPlace.Real or FolderPlace.AgentWork) RealOf(folder);
             return _known[folder] = place;
+        }
+
+        /// <summary>Where the folder really is; one on a drive that is elsewhere is not followed. Remembered for <see cref="FolderPlaces.RealOf"/>.</summary>
+        public string RealOf(string folder)
+        {
+            if (IsElsewhere(folder)) return folder;
+            var real = ProjectRegistry.NormalizeFolder(RepoPaths.RealPath(folder))!;
+            if (Same(real, folder)) places._real.TryRemove(folder, out _);
+            else places._real[folder] = real;
+            return real;
         }
 
         /// <summary>On a drive that is not simply part of this computer: whether the folder is there can't be told from here.</summary>

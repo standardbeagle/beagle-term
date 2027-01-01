@@ -143,8 +143,9 @@ internal static class RepoIdentityResolver
 
         return new RepoIdentity(
             RepoIdentityStates.Repo,
-            Root: RepoPaths.Canonicalize(root),
-            MainRoot: RepoPaths.Canonicalize(mainRoot),
+            // A shell names its folder as it was typed, the system by where it really is: one repository, whichever it was.
+            Root: RepoPaths.Canonicalize(RepoPaths.RealPath(root)),
+            MainRoot: RepoPaths.Canonicalize(RepoPaths.RealPath(mainRoot)),
             Branch: branch,
             IsLinkedWorktree: linked,
             OriginUrl: origin is null ? null : RepoUrlNormalizer.Normalize(origin),

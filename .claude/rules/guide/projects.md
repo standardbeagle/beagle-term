@@ -21,6 +21,12 @@ the page that spawned it and nothing ever asked; `projects.svelte.ts` now sends 
 to the host's `project.identify`. Tests use a temp path or `new ProjectRegistry(null)`, never the
 real `projects.db`.
 
+**A repository is known by where it really is.** A shell says the folder as it was typed, `/proc` and git with every link followed,
+so `RepoIdentityResolver` follows links (`RepoPaths.RealPath`) before it names a root: otherwise one repository has two keys, and its
+notices are counted under the other one. An entry recorded under a link's name before that is superseded, like one whose origin
+changed: its pin and what is filed move to the new key (`ProjectOffer.Superseded`, `FolderPlaces.RealOf`). A folder in no repository
+keeps the name it was opened by. Compare a folder a terminal reports with a checkout only after following links.
+
 **A terminal in no project is not a project** (SPEC §6.6). The daemon still records non-git folders
 (pins and notices need a key), but the lens lists a folder as a project only when it is PINNED; every
 other terminal the daemon says is in no repository goes to ONE "Other terminals" section at the bottom,
