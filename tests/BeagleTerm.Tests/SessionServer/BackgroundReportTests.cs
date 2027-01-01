@@ -782,6 +782,21 @@ public class BackgroundReportTests
         Assert.Equal(1, rig.Proc.RestAccount.Subagents);
     }
 
+    /// <summary>A start and a Stop of the same millisecond: in doubt it runs.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASubagentThatBeganInTheMomentOfTheStop_Runs(bool stopLandsLast)
+    {
+        var rig = Make();
+        var now = DateTime.UtcNow;
+        void Stop() => rig.Proc.ReportTurnEnd(ActivityClassifier.Idle, ManagedProcess.StopHookSource, null, now, now, [], "claude", 0, false);
+        if (!stopLandsLast) Stop();
+        rig.Proc.ReportHook(new AgentHook("SubagentStart", null, null, "a1", "general-purpose", now));
+        if (stopLandsLast) Stop();
+        Assert.Equal(1, rig.Proc.RestAccount.Subagents);
+    }
+
     private sealed record RecordedHook(string Case, int Ms, string Event, string? AgentId, string? AgentType, JsonElement? Tasks);
 
     private static readonly RecordedHook[] Recorded = [.. File.ReadLines(RecordedHooks()).Select(l => JsonDocument.Parse(l).RootElement).Select(h => new RecordedHook(

@@ -408,6 +408,29 @@ public class AgentHandoverStateTests
         Assert.Equal(2, adopter.RestAccount.Subagents);
     }
 
+    /// <summary>An older donor kept a subagent its agent's last Stop no longer listed: the adopter settles it, unless work still ran or the Stop did not say.</summary>
+    [Theory]
+    [InlineData(true, false, 0)]
+    [InlineData(true, true, 1)]
+    [InlineData(false, false, 1)]
+    public void ALostSubagentFromAnOlderDonor_IsSettledByTheStopItHandsOver(bool said, bool ran, int left)
+    {
+        var now = DateTime.UtcNow;
+        var adopter = NewProcess(new FeedablePipe(), hasScreen: true);
+        adopter.RestoreActivity(OverTheWire(new HandedActivity
+        {
+            // The idle reminder has replaced the Stop's lifecycle since.
+            Lifecycle = new HandedLifecycle(ActivityClassifier.Idle, ManagedProcess.NotificationHookSource, null, now.AddMinutes(-1), 0, now.AddMinutes(-1)),
+            Stop = new HandedStop(said ? 0 : null, said ? false : null, now.AddMinutes(-2), null),
+            HasReportedBackground = true, BackgroundFired = now.AddMinutes(-2),
+            ReportedBackground = ran ? new ActivityClassifier.BackgroundWork(1, 0, 0, 0) : null,
+            Subagents = [new HandedWork("a-lost", "general-purpose", now.AddMinutes(-5))],
+        }), now);
+        Assert.Equal(left, adopter.RestAccount.Subagents);
+        adopter.ReportHook(new AgentHook("SubagentStart", null, null, "a-lost", "general-purpose", now)); // sent on
+        Assert.Equal(1, adopter.RestAccount.Subagents);
+    }
+
     /// <summary>An older donor sends no announced set: a subagent it hands over as running is a subagent all the same.</summary>
     [Fact]
     public void ARunningSubagentFromAnOlderDonor_IsASubagent()

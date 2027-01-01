@@ -4378,6 +4378,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     }
 
     /// <summary>
+    /// What an older donor, which names no account of the subagents, still tells: the Stop in force listed nothing that runs. Without
+    /// it an agent that rests behind a lost subagent would keep its slot through the upgrade, until somebody prompts it.
+    /// </summary>
+    private static (DateTime At, IReadOnlyCollection<string> Running)? OlderDonorsAccount(LiveUpgrade.HandedActivity state) =>
+        state is { Stop.WakeUps: not null, HasReportedBackground: true, ReportedBackground: null, BackgroundFired: { } at } ? (at, []) : null;
+
+    /// <summary>
     /// The adopter's half, before the first live byte: the agent keeps the verdict it had (working, needs-input, held
     /// for background work) instead of being read from its screen until its next hook. A question that was waiting on
     /// the user still is (see <see cref="HandedUserWaitHold"/>); its answer settles it here as it would have there.
@@ -4396,7 +4403,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (_lifecycle is { State: ActivityClassifier.NeedsInput }) _lastAsk = _lifecycle;
             _work.Restore(state.Tools?.Select(t => (t.Id, t.What, t.Since)), state.Subagents?.Select(t => (t.Id, t.What, t.Since)),
                 state.LastHookAt, state.TurnEndedAt, state.Announced, state.EndedSubagents?.Select(e => (e.Id, e.At)),
-                state.SubagentAccount is { } account ? (account.At, account.Running ?? []) : null);
+                state.SubagentAccount is { } account ? (account.At, account.Running ?? []) : OlderDonorsAccount(state));
             if (state.SessionEndedAt is { } ended) _sessionEndedAt = ended;
             (_agentWorked, _askedForStatus) = (state.Worked, state.AskedForStatus);
             if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) (_reported, _movedAt) = ((r.State, Clip(r.Evidence), r.At), r.MovedAt);
