@@ -229,9 +229,6 @@ public sealed class GitHistoryApplyService : GitServiceBase
         if (await OpenElsewhere(place, refs, branch, ct).ConfigureAwait(false)) return No(HistoryApplyRefusal.OtherWorktree);
         string[] changed = [.. stack.Where(m => p.Stack?.Any(b => b.Name == m.Name && b.From == m.From && !b.Elsewhere) != true).Select(m => m.Name)];
         if (changed.Length > 0) return No(HistoryApplyRefusal.StackChanged) with { Message = Named(changed) };
-        // What commit-tree checks, asked first, so the reason is known.
-        if ((await RunGitAsync(["var", "GIT_COMMITTER_IDENT"], cwd, ct).ConfigureAwait(false)).ExitCode != 0)
-            return No(HistoryApplyRefusal.NoIdentity);
         var settings = await _preview.Settings(cwd, ct).ConfigureAwait(false);
         if (HasHook(place, settings, "pre-rebase") && !await Hook(cwd, ct, "pre-rebase", p.OntoHash!).ConfigureAwait(false)) return No(HistoryApplyRefusal.HookRefused);
 
@@ -240,7 +237,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
         if (tip == p.Head) return No(HistoryApplyRefusal.NothingToApply);
         string? onTop = null;
         if (result.Uncommitted is { } files && (onTop = await MakeOnTop(cwd, p, files, result.Objects, ct).ConfigureAwait(false)) is null)
-            return No(HistoryPreviewRefusal.Failed);
+            return No(await WithoutIdentity(cwd, ct).ConfigureAwait(false) ? HistoryApplyRefusal.NoIdentity : HistoryPreviewRefusal.Failed);
 
         await RemoveLeftBehind(place, refs, ct).ConfigureAwait(false);
         if (!await Store(place, p, tip, onTop, result.Objects, ct).ConfigureAwait(false)) return No(HistoryPreviewRefusal.Failed);
@@ -299,7 +296,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
         if (await UnderOnTop(cwd, to, ct).ConfigureAwait(false) is not { } under)
             return await Move(place, settings, name, head, to, differ, others).ConfigureAwait(false);
         if (await Between(cwd, under, to, ct).ConfigureAwait(false) is not { } changes
-            || await _preview.Uncommitted(cwd, ct).ConfigureAwait(false) is not { } open) return No(HistoryPreviewRefusal.Failed);
+            || await _preview.Uncommitted(place, ct).ConfigureAwait(false) is not { } open) return No(HistoryPreviewRefusal.Failed);
         if (Half(open.Files, changes) is { Length: > 0 } half) return No(HistoryApplyRefusal.StagedInPart) with { Message = Named(half) };
         // Where the disk has no executable bit, one that was staged is nowhere else, so that file stays staged.
         bool OnlyStaged((string Old, string New, string Path) c) => !settings.BitOnDisk && c.New.StartsWith("100", StringComparison.Ordinal)
@@ -350,7 +347,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
             if (filtered.Count > 0) return No(HistoryApplyRefusal.FilterChanges) with { Message = Named(filtered) };
         }
         // A version staged since then is nowhere else. git compares nothing when it writes an entry, so look as late as possible.
-        if (await _preview.Uncommitted(cwd, ct).ConfigureAwait(false) is not { } open) return No(HistoryPreviewRefusal.Failed);
+        if (await _preview.Uncommitted(place, ct).ConfigureAwait(false) is not { } open) return No(HistoryPreviewRefusal.Failed);
         if (Half(open.Files, changes).Length > 0) return No(HistoryApplyRefusal.FilesChanged);
         if (open.Branch != p.Branch) return No(HistoryApplyRefusal.BranchMoved);
         if (await InIndex(cwd, p.Head!, ct).ConfigureAwait(false) is not { } staged) return No(HistoryPreviewRefusal.Failed);
@@ -440,7 +437,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
     {
         var diff = await RunGitAsync(["diff-index", "--cached", "-z", "--raw", "--no-abbrev", "--no-renames", "--ita-invisible-in-index", commit, "--"], cwd, ct).ConfigureAwait(false);
         return diff.ExitCode != 0 || diff.StdoutTruncated ? null
-            : Entries(diff.Stdout).ToDictionary(d => d.Path, d => (d.Old, d.New), StringComparer.Ordinal);
+            : GitHistoryPreviewService.Entries(diff.Stdout).ToDictionary(d => d.Path, d => (d.Old, d.New), StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -504,13 +501,8 @@ public sealed class GitHistoryApplyService : GitServiceBase
     {
         var diff = await RunGitAsync(["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", from, to], cwd, ct).ConfigureAwait(false);
         if (diff.ExitCode != 0 || diff.StdoutTruncated) return null;
-        return [.. Entries(diff.Stdout)];
+        return [.. GitHistoryPreviewService.Entries(diff.Stdout)];
     }
-
-    /// <summary>git's raw list of differences: ":&lt;mode&gt; &lt;mode&gt; &lt;hash&gt; &lt;hash&gt; &lt;letter&gt;", and then the path.</summary>
-    private static IEnumerable<(string Old, string New, string Path)> Entries(string raw) =>
-        raw.Split('\0', StringSplitOptions.RemoveEmptyEntries).Chunk(2)
-            .Select(d => (Is: d[0][1..].Split(' '), Path: d[1])).Select(d => ($"{d.Is[0]} {d.Is[2]}", $"{d.Is[1]} {d.Is[3]}", d.Path));
 
     private Task<GitCommandResult> SetIndex(string cwd, IEnumerable<(string Entry, string Path)> entries, CancellationToken ct) =>
         RunGitAsync(["update-index", "-z", "--add", "--index-info"], cwd, string.Concat(entries
@@ -939,12 +931,17 @@ public sealed class GitHistoryApplyService : GitServiceBase
                     ["GIT_AUTHOR_NAME"] = commit.Author, ["GIT_AUTHOR_EMAIL"] = commit.Email, ["GIT_AUTHOR_DATE"] = "@" + commit.Date,
                 }, ct).ConfigureAwait(false);
             if (made.ExitCode != 0 || made.Stdout.Trim() is not { Length: > 0 } hash)
-                return (tip, rewritten, sign ? HistoryApplyRefusal.SigningFailed : HistoryPreviewRefusal.Failed);
+                return (tip, rewritten, await WithoutIdentity(cwd, ct).ConfigureAwait(false) ? HistoryApplyRefusal.NoIdentity
+                    : sign ? HistoryApplyRefusal.SigningFailed : HistoryPreviewRefusal.Failed);
             tip = hash;
             rewritten.AddRange(commit.From.Select(old => (old, tip)));
         }
         return (tip, rewritten, result.Commits.Count == 0 || await AuthorsKept(cwd, result, tip, ct).ConfigureAwait(false) ? null : HistoryApplyRefusal.CannotKeep);
     }
+
+    /// <summary>Why git made no commit: it does not know who the user is.</summary>
+    private async Task<bool> WithoutIdentity(string cwd, CancellationToken ct) =>
+        (await RunGitAsync(["var", "GIT_COMMITTER_IDENT"], cwd, ct).ConfigureAwait(false)).ExitCode != 0;
 
     /// <summary>git accepts some names and dates only after changing them, without a word.</summary>
     private async Task<bool> AuthorsKept(string cwd, HistoryResult result, string tip, CancellationToken ct)
