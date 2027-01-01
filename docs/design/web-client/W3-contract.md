@@ -203,8 +203,9 @@ secret store is approved only by the local window.
 A dev server's page on a computer of the user, opened on the phone (DESIGN.md, "Localhost pages"). Every request needs the
 device cookie (`401 no-session`).
 
-**`GET /api/pages`** → `200 { "available": true, "pages": [{ "id", "computer", "port" }] }`. `available` is false where
-the host opens no pages and for a device without Full terminal. `pages` are those this device has open.
+**`GET /api/pages`** → `200 { "available": true, "pages": [{ "id", "computer", "port", "loaded" }] }`. `available` is false where
+the host opens no pages and for a device without Full terminal. `pages` are those this device has open. `loaded` is true once the
+page's cookie came back: until then the browser does not have the page, whether the host has read its ticket or not.
 
 **`POST /api/pages/open`** `{ "sessionManagerId": "host:…" | null, "port": 5173, "path": "/docs?a=b", "over"?: "pg_…" }`
 

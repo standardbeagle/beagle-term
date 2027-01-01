@@ -213,11 +213,11 @@ internal sealed class WebPages : IDisposable
         }
     }
 
-    /// <summary>The pages a device has, for its app to name and to close.</summary>
-    public (string Id, PageTarget Target)[] Of(string deviceId)
+    /// <summary>The pages a device has, for its app to name and to close. Loaded: its cookie came back, so the browser has the page.</summary>
+    public (string Id, PageTarget Target, bool Loaded)[] Of(string deviceId)
     {
         Sweep();
-        lock (_lock) return _pages.Where(p => p.DeviceId == deviceId && p.Phase is Phase.Waiting or Phase.Open).Select(p => (p.Id, p.Target)).ToArray();
+        lock (_lock) return _pages.Where(p => p.DeviceId == deviceId && p.Phase is Phase.Waiting or Phase.Open).Select(p => (p.Id, p.Target, p.Shown)).ToArray();
     }
 
     /// <summary>What the closed page of this cookie was, to say which one it is that is closed.</summary>
