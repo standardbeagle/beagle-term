@@ -203,6 +203,11 @@
   @container browser-panel (max-width: 420px) {
     .bar {
       flex-wrap: wrap;
+      gap: 4px 2px;
+    }
+    /* Closer together, so that the close button stays in their row. */
+    .bar button {
+      padding-inline: 4px;
     }
     .open-external {
       margin-left: auto;
