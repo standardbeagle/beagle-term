@@ -382,7 +382,7 @@
       {#if plan.date === 'full'}<div class="cell r col-date">{@render fileDate(e)}</div>
       {:else if plan.date === 'short'}<div class="cell r col-date"><span class="age-{e.age}" title={e.dateFull}>{dateShortOf(e)}</span></div>{/if}
       {#if plan.perms}<div class="cell col-perms">{@render filePerms(e)}</div>{/if}
-      {#if plan.owner}<div class="cell col-owner"><span class="owner">{e.owner}</span>{#if e.group} <span class="group">{e.group}</span>{/if}</div>{/if}
+      {#if plan.owner}<div class="cell col-owner"><span class="owner">{e.owner}</span>{#if e.group}{' '}<span class="group">{e.group}</span>{/if}</div>{/if}
     </div>
 
     {#if rowActions.rowTransfers.size > 0 && rowActions.rowTransfers.has(e.fullPath)}
