@@ -237,8 +237,10 @@ The panel's top is dragged like the bar of any other panel: what it shows become
 another desktop, and **Back to the side panel** returns it. **To a pane** does the same from the keyboard. Closing such a pane
 answers and dismisses nothing.
 
-**Kept.** A notice's page is in `posts.db` with its post, and is kept when the question is answered or dismissed. A surface's page is
-in memory with its surface, and in `posts.db` once it asks something.
+**Kept.** A notice's page is in `posts.db` with its post, and is kept when the question is answered or dismissed. A surface's page over
+64 KB is there too, for as long as the surface is up or a question shows it, and is read when somebody opens it; a smaller one is in
+memory with its surface, and so is one that could not be saved. A page whose text is gone from the file says "That page is no longer
+on this host"; its question can still be answered. States: [surface-page](../states/surface-page.md).
 
 **In the window** (`PageReader.svelte`; the phone uses it too, in the whole screen). A whole document gets find (Ctrl+F), text size,
 the whole window (Escape goes back), a press on a picture to enlarge it, and Save, which writes the page as a file to print or send. The place in it is

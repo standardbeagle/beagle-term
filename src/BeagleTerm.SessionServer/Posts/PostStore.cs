@@ -53,8 +53,8 @@ internal sealed partial class PostStore
     internal const int MaxPosts = 3000;
     internal const long MaxBytes = 192L * 1024 * 1024;
     internal const int SchemaVersion = 1;
-    /// <summary>A notice page up to this size is in its row, as every build wrote it; a larger one is in <c>pages</c>.</summary>
-    internal const int MaxPageInRow = 1024 * 1024;
+    /// <summary>A notice page up to this size is in its row; a larger one is on the shelf.</summary>
+    internal const int MaxPageInRow = PageShelf.MaxInMemory;
     private const string ImportedMarker = "imported-legacy";
     /// <summary>In a file whose questions in words were read under the rule that they stay (<see cref="PutAwayReadQuestions"/>).</summary>
     private const string QuestionsStayMarker = "questions-in-words-stay";
@@ -238,7 +238,7 @@ internal sealed partial class PostStore
             _persistent = _dbPath is not null;
             // Always posts.db, also while the rows still go to the old notices.db.
             OpenFile = () => Open(path);
-            if (_table == "posts") Pages = new PageShelf(OpenFile);
+            if (_table == "posts") Pages = new PageShelf(OpenFile, () => HasRoom("a page"));
             Answers = new UnheardAnswers(OpenFile) { Taken = AnnounceTaken };
             Answers.Recount();
         }
@@ -376,6 +376,16 @@ internal sealed partial class PostStore
             foreach (var (at, n) in away) _posts[at] = n;
         }
         foreach (var (_, n) in away) Changed?.Invoke(n);
+    }
+
+    /// <summary>
+    /// Once this daemon has the file to itself: pages that only an ended daemon held go, and a notice's page that an older build kept
+    /// in its row goes on the shelf. Not at the start: the daemon before this one may still write the same rows.
+    /// </summary>
+    internal void SettlePages()
+    {
+        Pages.LetGoOthers();
+        foreach (var n in List(filter: n => n.Html is not null && KeepsPageApart(n))) Persist(n);
     }
 
     private static bool HasMarker(SqliteConnection db, string marker = ImportedMarker)
@@ -529,13 +539,11 @@ internal sealed partial class PostStore
     {
         if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("html", out var h) || h.ValueKind != JsonValueKind.String)
             return new PostSurface(id, kind, placement, data.Clone(), actions.Clone());
-        var obj = JsonNode.Parse(data.GetRawText())!.AsObject();
-        obj.Remove("html");
         var html = h.GetString()!;
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(html))).ToLowerInvariant();
         lock (_lock)
             html = _posts.Find(p => p.Surface is { UnsavedPage: not null } s && s.PageHash == hash)?.Surface!.UnsavedPage ?? html;
-        return new PostSurface(id, kind, placement, JsonSerializer.SerializeToElement(obj), actions.Clone(), hash)
+        return new PostSurface(id, kind, placement, PageJson.WithoutHtml(data), actions.Clone(), hash)
         {
             UnsavedPage = html, PageBytes = Encoding.UTF8.GetByteCount(html),
         };
@@ -1236,7 +1244,7 @@ internal sealed partial class PostStore
         // written there: a surface's question or a closed one would come back to it as a notice. The rest is
         // memory-only until the import succeeds.
         if (_table == "notices" && !(n.Surface is null && n.InQueue)) { DeleteRow(n.Id); return; }
-        if (!HasRoom(n.Id)) return;
+        if (!HasRoom(n.Id)) { KeepPageLocked(n); return; }
         try
         {
             using var db = Open();
@@ -1248,7 +1256,29 @@ internal sealed partial class PostStore
         catch (Exception ex)
         {
             ServerLog.Log($"post store: {n.Id} not saved ({ex.GetType().Name}); kept in memory");
+            KeepPageLocked(n);
         }
+    }
+
+    /// <summary>
+    /// A post without a row shows nothing to the file, and its page goes when the surface it came from does: its text stays on the post
+    /// until the row is written (<see cref="InFile"/>).
+    /// </summary>
+    private void KeepPageLocked(Post n)
+    {
+        if (n.Surface is not { PageHash: { } hash, UnsavedPage: null } s) return;
+        try
+        {
+            using var db = Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = $"SELECT 1 FROM {_table} WHERE id = $i AND page_hash = $h";
+            cmd.Parameters.AddWithValue("$i", n.Id);
+            cmd.Parameters.AddWithValue("$h", hash);
+            if (cmd.ExecuteScalar() is not null) return;
+        }
+        catch (SqliteException) { } // not known: the text is kept
+        if (Pages.Read(hash) is { } html)
+            _posts[_posts.FindIndex(p => p.Id == n.Id)] = n with { Surface = s with { UnsavedPage = html } };
     }
 
     /// <summary>Whether a notice's page is in <c>pages</c>, or goes there, and not in its row.</summary>
