@@ -432,14 +432,14 @@ export async function moveIn(page, {x, y}, {scale = 1.7, ms = 2400, ease = 'cubi
   const move = (to, dur) => page.evaluate(({to, dur, x, y, ease}) => {
     const s = document.body.style;
     s.transformOrigin = `${x}px ${y}px`;
-    s.transition = `transform ${dur}ms ${ease}`;
+    s.setProperty('transition', `transform ${dur}ms ${ease}`, 'important');   // on a busy machine the app turns its transitions off
     s.transform = to === 1 ? 'none' : `scale(${to})`;
   }, {to, dur, x, y, ease});
   await move(scale, ms);
   return async (back = 700) => {
     await move(1, back);
     await sleep(page, back + 60);
-    await page.evaluate(() => { for (const k of ['transform', 'transition', 'transformOrigin']) document.body.style[k] = ''; });
+    await page.evaluate(() => { for (const k of ['transform', 'transition', 'transform-origin']) document.body.style.removeProperty(k); });
   };
 }
 

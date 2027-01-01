@@ -17,6 +17,9 @@ export default async (d, {slate: words, labels}) => {
   await waitForPty(page);
   await waitScreen(page, /demo@build-server:~\$/);
   await page.locator(sel.activePty).last().click();
+  await typeSlow(page, 'clear', {delay: 0});   // the greeting would push the names ls prints out of the close picture
+  await page.keyboard.press('Enter');
+  await d.sleep(800);
   const screen = await page.locator(sel.activePty).last().boundingBox();
 
   d.mark('go');
@@ -40,11 +43,10 @@ export default async (d, {slate: words, labels}) => {
   await n2;
   const n3 = say(d, 'n3', {wait: false});
   await spotlight(page, card, {ms: 3000});
-  await d.sleep(2200);
+  await d.sleep(9200);
   await clickOn(page, page.getByTestId('first-install-send').filter({visible: true}).first());
-  await d.sleep(900);
+  await n3;   // the click falls on "I install it", and the cut comes after the line
   d.mark('installing');
-  await n3;
   await targetIs(page, HOST);
   await waitReady(page, 60_000);
   await runCommand(page, 'cd ~/shop', {delay: 0, jitter: 0});
@@ -58,13 +60,12 @@ export default async (d, {slate: words, labels}) => {
   await clickOn(page, heading);
   await table.locator('.fl-sort.sorted', {hasText: 'size'}).waitFor({timeout: 5000});
   d.mark('table');
-  await n4;
-
-  const n5 = say(d, 'n5', {wait: false});
+  await d.sleep(3000);
   await statusMenu(page, 'filetree');
   await page.getByTestId('filetree-row').filter({hasText: 'server.js'}).first().waitFor({timeout: 20_000});
   d.mark('tree');
-  await d.sleep(1200);
+  await n4;
+  const n5 = say(d, 'n5', {wait: false});
   await runCommand(page, 'git status');
   // The git panel is a tab in front of the console's own.
   await page.locator(`${ACTIVE}[data-testid="pane-panel-view"]`).filter({hasText: 'sale-banner'}).waitFor({timeout: 20_000});
