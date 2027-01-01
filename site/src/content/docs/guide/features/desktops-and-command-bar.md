@@ -7,6 +7,8 @@ In a single-prompt terminal, a running server ties up your prompt, so you open e
 
 ## Run commands while a server stays up
 
+![BeagleTerm command bar running curl while the orders API server and npm run build stay live](film:one-command-bar)
+
 Each row in the **left sidebar** is a **desktop**, like a tab you use for one job. To start your dev server, type it in the **command bar** at the bottom (use your own server and address; here we run `node server.js`):
 
 ```bash
@@ -31,6 +33,8 @@ As you run more commands, the console keeps live work visible and folds the rest
 Under each desktop in the sidebar, you see its console and running programs. The command bar belongs to the desktop in front. Its first button names the [machine](../remoting/) and shell, such as `devbox · ps-bash` ([ps-bash](../bash/) is the bash that comes with BeagleTerm), followed by your folder and git branch.
 
 ## Give an urgent job its own desktop
+
+![BeagleTerm hotfix desktop keeping a build counting when detached, and the first desktop finishing a git commit](film:desktop-per-job)
 
 When an urgent build comes up mid-command, you don't have to clear your line or `cd` away from your folder. Put the build on its own desktop, with its own console and any terminals, chats, or files you open beside it.
 
