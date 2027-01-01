@@ -1135,6 +1135,83 @@ public sealed class BacklogMainTests : IDisposable
         Assert.Equal((BacklogLanding.Landed, false, tip), (s.Store.Get(id)!.Landing, s.Store.Get(id)!.HoldsFiles, s.Store.Get(id)!.Tip));
     }
 
+    /// <summary>
+    /// One agent at work on <c>docs</c>, and an item whose start came to nothing after a look at its folder. Its folder and branch are gone, so only the record is left.
+    /// </summary>
+    private async Task<(BacklogService Service, string Id)> OneWhoseStartCameToNothing(Func<string, Task> inItsFolder)
+    {
+        var first = await NewRepos();
+        var (folder, second) = ("", "");
+        BacklogService s = null!;
+        s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
+        {
+            NudgeOnChange = false, InstanceId = "daemon-1", IsLive = pid => pid.StartsWith("p-", StringComparison.Ordinal), Worktrees = new GitBacklogWorktrees(), Main = _main, ProjectRoot = _ => Checkout,
+            Start = async (item, _, cwd, _) =>
+            {
+                if (item.Id != second) return BacklogStartResult.Started("p-" + item.Id);
+                folder = cwd;
+                await inItsFolder(cwd);
+                await s.WatchAsync(CancellationToken.None);
+                return BacklogStartResult.Waiting(BacklogWaits.NoSession, "not now");
+            },
+        };
+        string Add(string touches)
+        {
+            _time.Advance(TimeSpan.FromMilliseconds(1));
+            var id = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+            var now = _time.GetUtcNow().UtcDateTime;
+            Assert.Null(s.SetPlan(id, new WorkPlan { Revision = 0, Summary = "x", Touches = [touches], CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+            return id;
+        }
+        var one = Add("docs/a.md");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, s.Store.Get(one)!.State);
+        second = Add("src/one/a.cs");
+        for (var i = 0; i < 3 && folder.Length == 0; i++)
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            await s.TickAsync(CancellationToken.None);
+        }
+        Assert.NotEqual("", folder);
+        // It takes its folder away itself, where nothing in it is off main.
+        Assert.True(await s.SettledAsync(TimeSpan.FromSeconds(60)));
+        var branch = s.Store.Get(second)!.Worktree!.Branch;
+        if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        await Git(Checkout, "worktree", "prune");
+        if ((await Git(Checkout, "branch", "--list", branch)).Length > 0) await Git(Checkout, "branch", "-q", "-D", branch);
+        return (s, second);
+    }
+
+    [Fact]
+    public async Task An_item_whose_start_came_to_nothing_holds_no_files_once_its_branch_is_gone()
+    {
+        // Git can't list the files of a folder that is still being made, so all of the repository goes on record.
+        var (s, id) = await OneWhoseStartCameToNothing(async folder =>
+            await File.WriteAllTextAsync(Path.GetFullPath(await Git(folder, "rev-parse", "--git-path", "index"), folder), "half made"));
+        var before = s.Store.Get(id)!;
+        Assert.Equal((BacklogStates.Entered, BacklogMain.Everything[0], NotReady.Overlaps), (before.State, Assert.Single(before.ChangedPaths!), s.NotReadyBecause(before)!.Why));
+
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Empty(s.Store.Get(id)!.ChangedPaths!);
+        Assert.Equal(BacklogStates.Ready, s.Store.Get(id)!.State);
+    }
+
+    [Fact]
+    public async Task An_item_whose_start_came_to_nothing_holds_recorded_work_until_it_is_on_main()
+    {
+        var tip = "";
+        var (s, id) = await OneWhoseStartCameToNothing(async folder => tip = await Save(folder, "src/four/d.cs", "4"));
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal((tip, "src/four/d.cs"), (s.Store.Get(id)!.Tip, Assert.Single(s.Store.Get(id)!.ChangedPaths!)));
+
+        await Merge(Checkout, tip, squash: false);
+        _time.Advance(BacklogMain.FetchEvery);
+        // The first look brings main here.
+        await s.WatchAsync(CancellationToken.None);
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Empty(s.Store.Get(id)!.ChangedPaths!);
+    }
+
     [Fact]
     public async Task A_file_changed_again_after_it_was_merged_is_open_and_a_deleted_one_is_until_main_deletes_it()
     {
