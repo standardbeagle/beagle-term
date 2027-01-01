@@ -1752,6 +1752,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
          "why", "lastActivityAt",
          // What the user cleared or ignored of its wait (WaitAttention): without it a reload brings a cleared entry back.
          "attention",
+         // The account question it stands at, with its choices: the window puts all terminals at it in one entry.
+         "prompt",
          // A service's terminal: a client lists it with the services.
          "service"];
 

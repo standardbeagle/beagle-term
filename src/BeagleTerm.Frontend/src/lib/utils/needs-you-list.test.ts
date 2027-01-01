@@ -4,7 +4,8 @@ import type { Surface } from '$lib/stores/surfaces.svelte';
 import type { AttentionItem, PlanHost } from '$lib/types/project-plan';
 import { scenes } from '$lib/components/plan/plan-fixtures';
 import type { InboxEntry } from './inbox-items';
-import { heldSignature, idsOf, look, needsYouFrom, NOTHING_SEEN, ownOrRead, withNeedsYou, type AskedAttention, type NeedsYouSources, type Seen } from './needs-you-list';
+import type { ProjectPrompt } from '$lib/types/project-summary';
+import { heldSignature, idsOf, look, needsYouFrom, NOTHING_SEEN, ownOrRead, waitKey, withNeedsYou, type AskedAttention, type NeedsYouSources, type Seen } from './needs-you-list';
 import { mergeOverviews } from './project-plan';
 import type { QuestionItem } from './questions';
 
@@ -50,6 +51,40 @@ const none: Parameters<typeof idsOf>[0] = { prompts: [], posts: [], surfaces: []
 const from = (o: Partial<NeedsYouSources>) => needsYouFrom({ hosts: [], stopped: new Set(), seen: NOTHING_SEEN, posts: [], held: [], hostOf: () => null, holds: () => null, ...o });
 const cameUp = (key: string, asks: number): Seen => ({ since: new Map([[key, asks]]), ended: new Map() });
 const keys = (o: Partial<NeedsYouSources>) => from(o).waits.map((w) => w.question.key);
+
+describe('needsYouFrom: terminals at the same account question', () => {
+  const ask = (id: string, ...labels: string[]): ProjectPrompt => ({
+    id: `q-${id}`, question: 'This session belongs to another account', detail: ['Started as    another account', `Logged in as  ${id}`],
+    choices: labels.map((label, index) => ({ index, label, note: null, title: null, effect: null }))
+  });
+  const prompts: Record<string, ProjectPrompt> = {
+    t1: ask('t1', 'Exit Claude Code', 'Change login'), t2: ask('t2', 'Exit Claude Code', 'Change login'), t3: ask('t3', 'Exit Claude Code')
+  };
+  const waiting = (id: string, since: number) => item({ kind: 'waiting', title: prompts[id]?.question ?? 'Go on?', since, owner: { processId: id, name: `agent ${id}`, agent: 'claude' } });
+  const list = (over: Partial<NeedsYouSources> = {}) => from({
+    hosts: [at('local', [waiting('t2', AT - 20), waiting('t1', AT - 40), waiting('t4', AT - 30)]), at('ssh:b', [waiting('t3', AT - 10)])],
+    accountPrompt: (id) => prompts[id], ...over
+  });
+
+  it('are one wait, as long as the first waits, with what is true of all; other choices are another', () => {
+    const { waits, total } = list();
+    expect(total).toBe(3);
+    expect(waits.map((w) => w.account?.terminals.map((t) => t.processId))).toEqual([['t1', 't2'], undefined, ['t3']]);
+    expect(waits[0].question.since).toBe(AT - 40);
+    expect(waits[0].account!.prompt.detail).toEqual(['Started as    another account']);
+    expect(waits[0].account!.prompt.id).toBe('q-t1 q-t2');
+  });
+
+  it('are put away together', () => {
+    const key = waitKey(list().waits[0]);
+    const { waits, total, hidden } = list({ isHidden: (k) => k === key });
+    expect([total, waits.length, hidden[0].account!.terminals.length]).toEqual([2, 2, 2]);
+    // One more comes to the question: nobody put that one away.
+    const later = list({ isHidden: (k) => k === key, accountPrompt: (id) => (id === 't4' ? ask('t4', 'Exit Claude Code', 'Change login') : prompts[id]) });
+    expect(later.hidden).toEqual([]);
+    expect(later.waits[0].account!.terminals).toHaveLength(3);
+  });
+});
 
 describe('needsYouFrom: the daemon decides', () => {
   it('counts what a daemon lists and the window does not see: a question in a plan, an outage', () => {

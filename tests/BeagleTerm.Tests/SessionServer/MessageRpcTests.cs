@@ -96,7 +96,11 @@ public partial class MessageRpcTests
     /// the teammate's terminal, and its token — process-wide, so any test may have issued it — makes the
     /// teammate eligible.
     /// </param>
-    private static Rig NewRig(bool mateHeldByWindow = false, bool windowDeclared = false, bool ping = false, string mateCommand = "claude",
+    /// <param name="mateCommand">
+    /// An agent whose questions the daemon can read and whose input box it does not ask for: the teammate draws no screen, and Claude
+    /// Code without its box is typed nothing (MessageRpcTests.InputBox.cs). With "claude", draw one.
+    /// </param>
+    private static Rig NewRig(bool mateHeldByWindow = false, bool windowDeclared = false, bool ping = false, string mateCommand = "codex",
         ProcessMailboxes? mailboxes = null)
     {
         var clients = new ConcurrentDictionary<string, ServerClient>();
@@ -491,7 +495,7 @@ public partial class MessageRpcTests
     [Fact]
     public async Task ANameAddressesTheOneProcessWithIt_AndAnAmbiguousNameIsRefused()
     {
-        var rig = NewRig();
+        var rig = NewRig(mateCommand: "claude");
         Assert.True(Delivery(await CallAsync(rig, "msg.send", new { to = "Reviewer", text = "hi" }), rig.MatePane)
             .GetProperty("delivered").GetBoolean());
 
@@ -685,7 +689,7 @@ public partial class MessageRpcTests
     public async Task Typed_WithoutSubmit_DoesNotPressEnter()
     {
         var rig = NewRig();
-        rig.Mate.ReportActivity(ActivityClassifier.NeedsInput, null, DateTime.UtcNow);
+        rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
         Result(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "draft", mode = "typed", submit = false }));
         Assert.EndsWith("draft", rig.MatePty.Typed);
     }
@@ -783,7 +787,7 @@ public partial class MessageRpcTests
         var rig = NewRig();
         var time = DraftClock(rig);
         rig.Mate.WriteInput(B64("half a thou"), fromUser: true);
-        rig.Mate.ReportActivity(ActivityClassifier.NeedsInput, null, DateTime.UtcNow);
+        rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
 
         var send = CallAsync(rig, "msg.send",
             new { to = rig.MatePane, text = "hi", mode = "typed", from = rig.LeadPane, interrupt });
@@ -936,15 +940,16 @@ public partial class MessageRpcTests
     }
 
     [Theory]
-    [InlineData(ActivityClassifier.Working)]
-    [InlineData(ActivityClassifier.NeedsInput)] // Enter would answer whatever the prompt has highlighted
-    public async Task DaemonNote_Typed_IsRefusedUnlessTheTerminalIsIdle(string state)
+    [InlineData(ActivityClassifier.Working, "busy")]
+    [InlineData(ActivityClassifier.NeedsInput, "queued")] // Enter would answer whatever the prompt has highlighted: kept in the mailbox
+    public async Task DaemonNote_Typed_IsNotTypedUnlessTheTerminalIsIdle(string state, string reason)
     {
         var rig = NewRig();
         rig.Mate.ReportActivity(state, null, DateTime.UtcNow);
         var d = await rig.Handler.SendFromDaemonAsync("p-mate", "BeagleTerm fleet", "cap it", typed: true, CancellationToken.None);
         Assert.False(d.Delivered);
-        Assert.Equal("busy", d.Reason);
+        Assert.Equal(reason, d.Reason);
+        Assert.Equal(reason == "queued" ? 1 : 0, rig.Handler.Mailboxes.Count(rig.MatePane));
         Assert.Equal("", rig.MatePty.Typed);
     }
 

@@ -210,6 +210,7 @@ public partial class MessageRpcTests
         public ScreenPty() => ReaderStream = new Reader(this);
         public Stream ReaderStream { get; }
         public Stream WriterStream => _writes;
+        public bool SupportsCancellableRead => true;
         public string Typed { get { lock (_writes) return Encoding.UTF8.GetString(_writes.ToArray()); } }
         public int Pid => 0;
         public int ExitCode => 0;
@@ -244,7 +245,7 @@ public partial class MessageRpcTests
 
     /// <summary>Claude Code at its prompt, its input box holding <paramref name="box"/>.</summary>
     private static string ClaudeScreen(string box) =>
-        "\u001b[2J\u001b[H● Ready.\r\n\r\n" + Rule + "\r\n❯ " + box + "\r\n" + Rule + "\r\n  ? for shortcuts\r\n";
+        "\u001b[2J\u001b[H● Ready.\r\n\r\n" + Rule + "\r\n❯\u00a0" + box + "\r\n" + Rule + "\r\n  ? for shortcuts\r\n";
 
     private static async Task ShowAsync(ManagedProcess process, ScreenPty pty, string box)
     {

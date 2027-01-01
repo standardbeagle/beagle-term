@@ -28,7 +28,7 @@ internal sealed class FleetOveruseHost(
     public string AgentOver(string processId) => processes.AgentOver(processId);
 
     public async Task<bool> SendAsync(string processId, string text, bool typed, CancellationToken ct) =>
-        (await messages.SendFromDaemonAsync(processId, FleetOveruse.SenderName, text, typed, ct).ConfigureAwait(false)).Delivered;
+        (await messages.SendFromDaemonAsync(processId, FleetOveruse.SenderName, text, typed, ct).ConfigureAwait(false)).Taken;
 
     public bool Ask(OveruseQuestion q)
     {

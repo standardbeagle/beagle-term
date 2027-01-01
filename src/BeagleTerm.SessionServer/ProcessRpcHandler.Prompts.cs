@@ -85,6 +85,8 @@ internal sealed record PromptView(
 {
     /// <summary>The program asks about its own settings (<see cref="PromptKind.Setup"/>): not to be worded as a permission.</summary>
     [JsonIgnore] public bool IsSetup { get; init; }
+    /// <summary>The session belongs to another account (<see cref="PromptKind.Account"/>): every session of that account asks the same.</summary>
+    [JsonIgnore] public bool IsAccount { get; init; }
 }
 
 /// <summary>
@@ -134,6 +136,13 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>The question a waiting terminal asks, when it can be answered from a button; null otherwise.</summary>
     internal PromptView? PromptOf(ManagedProcess process, ActivityClassifier.Verdict? verdict) =>
         verdict?.State == ActivityClassifier.NeedsInput && LookAtPrompt(process) is { } seen ? ViewOf(seen) : null;
+
+    /// <summary>
+    /// The account question of a waiting terminal, which its activity carries: a window shows all terminals that stand at the same
+    /// one as one entry. Any other question is asked for where it is shown (<c>project.summary</c>).
+    /// </summary>
+    internal PromptView? AccountPromptOf(ManagedProcess process, ActivityClassifier.Verdict? verdict) =>
+        PromptOf(process, verdict) is { IsAccount: true } prompt ? prompt : null;
 
     /// <summary>
     /// Looks at the screen until an answered question is gone for good (<see cref="FollowedPrompt"/>), or its terminal ended. The
@@ -240,7 +249,7 @@ internal sealed partial class ProcessRpcHandler
                 : c with { Title = "Don't trust, stop Claude", Effect = "This session ends and its task does not run. No files change." })
                 .OrderBy(c => c.Label == PromptReader.TrustYes ? 0 : 1);
         }
-        return new PromptView(seen.Id, read.Question, read.Detail, choices.ToList()) { IsSetup = read.Kind == PromptKind.Setup };
+        return new PromptView(seen.Id, read.Question, read.Detail, choices.ToList()) { IsSetup = read.Kind == PromptKind.Setup, IsAccount = read.Kind == PromptKind.Account };
     }
 
     /// <summary>
