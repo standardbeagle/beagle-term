@@ -38,6 +38,16 @@ internal static class RepositoryGit
             OutputEncoding = System.Text.Encoding.UTF8, Environment = Unattended,
         }, ct);
 
+    /// <summary>
+    /// A download nobody waits for, which may take as long as it gets on: it ends when it has written nothing for <paramref name="quiet"/>
+    /// (ask for its progress), or after <paramref name="most"/>, and <paramref name="ending"/> is told before.
+    /// </summary>
+    public static Task<ProcessRunner.BoundedResult> DownloadAsync(string folder, IReadOnlyList<string> args, TimeSpan quiet, TimeSpan most, Action ending, CancellationToken ct) =>
+        GitAsync(folder, args, new ProcessRunner.Options
+        {
+            Timeout = most, QuietTimeout = quiet, Ending = ending, MaxOutputBytes = 1 << 20, NullStandardInput = true, Environment = Unattended,
+        }, ct);
+
     /// <summary>Told of every git that is started here, with its folder and what it is asked: for counting them.</summary>
     internal static event Action<string, IReadOnlyList<string>>? Asked;
 
@@ -51,7 +61,7 @@ internal static class RepositoryGit
         Asked?.Invoke(folder, args);
         Counting.Value?.Add();
         return ProcessRunner.RunCappedAsync("git",
-            ["-C", folder, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"), .. args], ct, options);
+            ["-C", folder, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"), .. args], ct, options with { AskToStop = true });
     }
 
     /// <summary>The git folder that all worktrees of a repository share, there as long as the repository is; null outside git.</summary>
