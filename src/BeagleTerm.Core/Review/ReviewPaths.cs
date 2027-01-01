@@ -115,7 +115,9 @@ internal sealed partial class ReviewPaths
             raw = raw.Replace('\\', '/');
         }
 
-        if (Physical(cwd, raw) is not { } real) return new(null, "its path could not be followed");
+        // The folder itself may be named through a link; Root never is.
+        var from = Path.IsPathRooted(raw) ? cwd : Physical(cwd, cwd);
+        if (from is null || Physical(from, raw) is not { } real) return new(null, "its path could not be followed");
         if (!Same(real, Root) && !Under(real, Root)) return new(real, "it goes outside the project folder");
         return new(real, null);
     }

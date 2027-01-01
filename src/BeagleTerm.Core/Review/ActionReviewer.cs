@@ -183,7 +183,10 @@ public sealed class ActionReviewer
 
     private async Task<ReviewVerdict> StepsAsync(IReadOnlyList<CommandStep> steps, string cwd, ReviewFacts facts, ReviewPaths paths, int depth, CancellationToken ct)
     {
-        if (paths.Locate(".", cwd) is { Problem: { } cwdProblem }) return Outside(cwdProblem);
+        var start = paths.Locate(".", cwd);
+        if (start.Problem is { } cwdProblem) return Outside(cwdProblem);
+        // Every step starts from the real folder: what looks upwards for the project's root would never meet it from a link.
+        cwd = start.Real!;
         // After a `cd` every later step must run only if it worked, or where the rest runs is a guess.
         if (steps.Any(s => s.Argv[0] == "cd") && steps.Skip(1).Any(s => s.JoinedBy != "&&"))
             return ReviewVerdict.Unclear("it changes folder in a way BeagleTerm does not follow");

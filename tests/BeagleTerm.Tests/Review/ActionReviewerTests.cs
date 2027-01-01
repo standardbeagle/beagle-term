@@ -40,9 +40,9 @@ public sealed class ReviewProject : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Links = false; }
     }
 
-    internal Task<ReviewVerdict> RunAsync(string line, ReviewShell shell = ReviewShell.Posix, string? cwd = null, Func<string, ReviewRuleAnswer?>? rule = null, IReadOnlyCollection<string>? edited = null) =>
+    internal Task<ReviewVerdict> RunAsync(string line, ReviewShell shell = ReviewShell.Posix, string? cwd = null, Func<string, ReviewRuleAnswer?>? rule = null, IReadOnlyCollection<string>? edited = null, string? chatCwd = null) =>
         new ActionReviewer(Probe).ReviewAsync(new ReviewRequest { Action = ReviewAction.Execute, CommandLine = line, Cwd = cwd ?? Root },
-            new ReviewFacts { ChatCwd = Root, Shell = shell, RuleFor = rule, EditedByAgent = edited ?? [] });
+            new ReviewFacts { ChatCwd = chatCwd ?? Root, Shell = shell, RuleFor = rule, EditedByAgent = edited ?? [] });
 
     internal Task<ReviewVerdict> FileAsync(ReviewAction action, params string[] paths) =>
         new ActionReviewer(Probe).ReviewAsync(new ReviewRequest { Action = action, Paths = paths, Cwd = Root }, new ReviewFacts { ChatCwd = Root, Shell = Host });
@@ -575,6 +575,28 @@ public class ActionReviewerTests(ReviewProject project) : IClassFixture<ReviewPr
         Assert.False((await p.RunAsync("git diff", edited: [Path.Combine(p.Root, ".git", "config")])).Allow);
         // A name that cannot be followed may be any file.
         Assert.False((await p.RunAsync("npm test", edited: ["file:///somewhere/x"])).Allow);
+    }
+
+    /// <summary>A project opened through a link (<c>~/work</c> on another disk): its own files are still inside it, and no others are.</summary>
+    [SkippableFact]
+    public async Task AChatFolderNamedThroughALink_IsTheSameProject()
+    {
+        Skip.IfNot(project.Links, "symbolic links need a privilege here");
+        using var elsewhere = TestTempDir.Create("review-link");
+        var link = Path.Combine(elsewhere.Path, "proj");
+        Directory.CreateSymbolicLink(link, project.Root);
+        Task<ReviewVerdict> Ask(ReviewAction action, string path) => new ActionReviewer(project.Probe).ReviewAsync(
+            new ReviewRequest { Action = action, Paths = [path], Cwd = link }, new ReviewFacts { ChatCwd = link, Shell = ReviewProject.Host });
+
+        Assert.True((await Ask(ReviewAction.Edit, "notes.txt")).Allow);
+        Assert.True((await Ask(ReviewAction.Edit, "src/brand-new.ts")).Allow);
+        Assert.True((await Ask(ReviewAction.Edit, Path.Combine(link, "notes.txt"))).Allow);
+        foreach (var line in new[] { "git status", "npm test", "cd src && cat app.ts" })
+            Assert.True(await project.RunAsync(line, cwd: link, chatCwd: link) is { Allow: true }, line);
+        Assert.False((await project.RunAsync("git status", cwd: Path.Combine(link, "nested"), chatCwd: link)).Allow);
+        // `..` leads out of the project's real folder, not out of the link's.
+        foreach (var path in new[] { "../notes.txt", "../outside/file.txt", "away.txt", ".env", "plain.txt" })
+            Assert.False((await Ask(ReviewAction.Edit, path)).Allow, path);
     }
 
     // --- standing answers -----------------------------------------------------------------------------------------------
