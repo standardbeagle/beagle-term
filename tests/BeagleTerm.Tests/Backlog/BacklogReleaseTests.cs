@@ -186,7 +186,10 @@ public sealed class BacklogReleaseTests : IDisposable
     public async Task Nothing_is_released_when_git_cannot_say_what_changed()
     {
         var (running, waiting) = await OneWaitsForTheOther(Files);
-        await File.WriteAllTextAsync(Path.Combine(running.Worktree!.Path, ".git"), "gitdir: nowhere\n");
+        // Git hides this file on Windows, where a hidden file can't be written over.
+        var link = Path.Combine(running.Worktree!.Path, ".git");
+        File.Delete(link);
+        await File.WriteAllTextAsync(link, "gitdir: nowhere\n");
         await Refused(running, "Git can't say", "src/a.cs");
         Assert.Equal(BacklogStates.Entered, Get(waiting).State);
     }
