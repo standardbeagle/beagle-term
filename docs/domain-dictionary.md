@@ -26,7 +26,7 @@ Docs for developers also say "daemon" for the same program.
 
 **Host duty**
 Work a **session server** does by itself, again and again, for the **host** it runs on, such as ending leftover processes, stopping
-**idle containers** or the **disk clean-up**. Each has a
+**idle containers**, the **disk clean-up** or the **clean-up after a merge**. Each has a
 mode: `off`, `report` (it looks and says what it would do) or `auto` (it also does what its rules prove).
 - Avoid: background job, janitor, cleaner.
 
@@ -52,6 +52,11 @@ says that it may be. One of which that can't be told is *unproven* and stays.
 The **host duty** that removes what agents and test runs left in temporary folders, and **trims** old Claude **transcripts**. What can't be proven to
 be left over is *unproven* and stays.
 - Avoid: garbage collection, purge, sweep.
+
+**Clean-up after a merge**
+The **host duty** that removes a worktree, its branch and the branch's copy on the remote once the work is merged and whoever it was made for is over. Each is on
+record and can be **brought back**. What can't be proven to be finished is *unproven* and stays. In the code: `MergedCleanup`.
+- Avoid: prune, branch janitor, drop (giving up work that is not merged).
 
 **Trim**
 To take the long output of tools out of a Claude transcript that nobody uses, with a marker in place of each. The conversation stays whole and can be

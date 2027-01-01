@@ -79,7 +79,6 @@ export src/lib/stores/posts.svelte.ts::needsUser  # unused when the check was ad
 export src/lib/stores/posts.svelte.ts::needsYou  # unused when the check was added; delete it with the next change of its file
 export src/lib/stores/preferences.svelte.ts::PreferenceStore  # unused when the check was added; delete it with the next change of its file
 export src/lib/stores/process-drag.svelte.ts::ProcessDrag  # unused when the check was added; delete it with the next change of its file
-export src/lib/stores/process-runtime.ts::ProcessRuntime  # unused when the check was added; delete it with the next change of its file
 export src/lib/stores/project-registry.svelte.ts::windowKeyOf  # unused when the check was added; delete it with the next change of its file
 export src/lib/stores/prompt-cache.svelte.ts::PromptCacheStore  # unused when the check was added; delete it with the next change of its file
 export src/lib/stores/telemetry.svelte.ts::AgentKey  # unused when the check was added; delete it with the next change of its file
