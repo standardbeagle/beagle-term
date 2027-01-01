@@ -9,7 +9,8 @@ import { testTempDir, type TestTempDir } from './temp';
  *
  * `workerPage` (tests take it as `localPage`) creates a single local PS session per worker — avoids the
  * runspace create/destroy churn that exhausts native handles when 14+ spec
- * files each call gotoApp() independently.
+ * files each call gotoApp() independently. Its time limit is its own: the first load of the page took 23 s on a busy
+ * machine, and the 30 s of the test that came first ran out.
  */
 type WorkerFixtures = {
   workerPage: Page;
@@ -51,7 +52,7 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     await waitForSession(page, '/?auto-session');
     await use(page);
     await context.close();
-  }, { scope: 'worker' }],
+  }, { scope: 'worker', timeout: 120_000 }],
 });
 
 export { expect };

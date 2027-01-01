@@ -101,6 +101,9 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
     /// <summary>Whose the worktrees made here are; null: the item's each is made for.</summary>
     public LifetimeOwner? Owner { get; init; }
 
+    /// <summary>What removes merged work (<see cref="BranchLedger.TidyAsync"/>): a worktree that holds some is left to it. Null: nothing does.</summary>
+    public MergedCleanup? Merged { get; init; }
+
     /// <summary>A copy to plan in ends with the planning, the others when their work is on main.</summary>
     private LifetimeEnd End => prefix == PlanPrefix ? LifetimeEnd.WithOwner : LifetimeEnd.Merged;
 
@@ -179,6 +182,11 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
     {
         var root = removed.Checkout;
         if (!Directory.Exists(root)) throw new BacklogRemakeRefusedException("its repository is gone");
+        // Its removal may have been cut off, with everything there still.
+        if (await RepositoryGit.CommonAsync(root, ct).ConfigureAwait(false) is { } its && await new WorktreeRemoval(its) { Path = removed.Path }.SettleAsync().ConfigureAwait(false) is not null)
+            throw new BacklogRemakeRefusedException("an earlier removal of it could not be ended");
+        if (Directory.Exists(removed.Path))
+            return record(removed) ? removed : throw new BacklogWorktreeNotRecordedException();
         if ((await new GitRefs().MainAsync(root, ct, removed.BaseBranch).ConfigureAwait(false)).Sha is not { } baseSha)
             throw new BacklogRemakeRefusedException(removed.BaseBranch is { } named ? $"the repository has no branch {named}" : "the repository has no commit to branch from");
         string? branch = null;
@@ -228,11 +236,14 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
 
     public async Task<string> CleanupAsync(BacklogWorktree wt, CancellationToken ct)
     {
+        var its = Directory.Exists(wt.Path) ? null : await RepositoryGit.CommonAsync(wt.Checkout, ct).ConfigureAwait(false);
+        // Cut off while it was being removed: put back, it is looked at like any other.
+        if (its is not null && await new WorktreeRemoval(its) { Path = wt.Path }.SettleAsync().ConfigureAwait(false) is not null) return "kept: an earlier removal of it could not be ended";
         if (!Directory.Exists(wt.Path))
         {
             // Its branch may have been made without it (a daemon killed in between); git deletes it only where it was begun.
-            if (await RepositoryGit.CommonAsync(wt.Checkout, ct).ConfigureAwait(false) is { } its)
-                await new WorktreeRemoval(its) { Branch = wt.Branch, Tip = wt.BaseSha }.RemoveAsync(null, ct).ConfigureAwait(false);
+            if (its is not null)
+                await new WorktreeRemoval(its) { Branch = wt.Branch, Tip = wt.BaseSha }.RemoveAsync(Lifetimes?.Store, ct).ConfigureAwait(false);
             Lifetimes?.Store.Forget(Thing.Worktree(wt.Path));
             return "removed";
         }
@@ -243,10 +254,26 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
         var (tip, told) = await RepositoryGit.CommitAsync(wt.Path, "refs/heads/" + wt.Branch, ct).ConfigureAwait(false);
         if (!told) return BranchUnread;
         if (await WhatItHoldsAsync(wt, tip, ct).ConfigureAwait(false) is { } holds) return "kept: " + holds;
-        var left = await new WorktreeRemoval(repository) { Path = wt.Path, Branch = wt.Branch, Tip = tip }.RemoveAsync(Lifetimes?.Store, ct).ConfigureAwait(false);
+        if (Merged is not null)
+        {
+            if (await HoldsMergedAsync(wt, tip, ct).ConfigureAwait(false)) return Merged.Mode == HostDuties.HostDutyMode.Auto ? WithNextRun : "kept: its work is merged, and the clean-up after a merge is not on";
+            if (await Merged.WhyFolderStaysAsync(wt.Path, ct).ConfigureAwait(false) is var (_, why)) return "kept: " + why;
+        }
+        var left = await new WorktreeRemoval(repository) { Path = wt.Path, Branch = wt.Branch, Tip = tip, WhyKept = Merged is null ? null : async at => (await Merged.WhyFolderStaysAsync(at, CancellationToken.None).ConfigureAwait(false))?.Why }.RemoveAsync(Lifetimes?.Store, ct).ConfigureAwait(false);
         // A branch that moved on since stays: it is work of its own.
         if (left is { Step: RemovalStep.Worktree }) return "kept: git worktree remove failed (" + FirstLine(left.Printed) + ")";
         return "removed";
+    }
+
+    /// <summary>Its work is merged: it goes within minutes, on record, with its branch and the copy on the remote.</summary>
+    internal const string WithNextRun = "kept: its work is merged, and it goes with the next clean-up";
+
+    /// <summary>Whether there is work on a branch in it: one nothing was done in goes at once, and without a record.</summary>
+    private static async Task<bool> HoldsMergedAsync(BacklogWorktree wt, string? tip, CancellationToken ct)
+    {
+        if (tip is not null && tip != wt.BaseSha) return true;
+        var on = await RepositoryGit.ReadAsync(wt.Path, ["symbolic-ref", "--quiet", "HEAD"], ct).ConfigureAwait(false);
+        return on.ExitCode == 0 && (await RepositoryGit.CommitAsync(wt.Path, "HEAD", ct).ConfigureAwait(false)).Sha != wt.BaseSha;
     }
 
     /// <summary>What would be lost with the worktree and its branch, or null: nothing. A check that failed is a reason too.</summary>

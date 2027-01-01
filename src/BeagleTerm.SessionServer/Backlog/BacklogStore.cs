@@ -474,7 +474,7 @@ internal sealed class BacklogStore
         Attempts = there.Attempts, NotBefore = there.NotBefore, StartAskedAt = there.StartAskedAt, StartAskedByUser = there.StartAskedByUser, StartedAt = there.StartedAt,
         EndedAt = there.EndedAt, ExitCode = there.ExitCode, MayBeRunning = there.MayBeRunning, Checkout = there.Checkout, RanIn = there.RanIn,
         PermissionsSkipped = there.PermissionsSkipped, Agent = there.Agent, AgentPicked = there.AgentPicked, Conversation = there.Conversation,
-        Close = there.Close, ToSettle = there.ToSettle, StayOpen = there.StayOpen, Reopened = there.Reopened, Begin = there.Begin, LastMessage = there.LastMessage,
+        Close = there.Close, ToSettle = there.ToSettle, StayOpen = there.StayOpen, Reopened = there.Reopened, ReopenedAt = there.ReopenedAt, Begin = there.Begin, LastMessage = there.LastMessage,
         Worktree = there.Worktree, WorktreeState = there.WorktreeState, KeptWorktrees = there.KeptWorktrees, ReleasedFiles = there.ReleasedFiles,
         // Taken by the daemon that started it; from then on the one that serves the path renews it.
         Lease = mine is { State: BacklogStates.Running, Lease: { } renewed } ? renewed : there.Lease,
