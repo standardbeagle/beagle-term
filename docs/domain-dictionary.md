@@ -169,6 +169,10 @@ One short entry in the status bar, put there by a program or by a command the **
 A command that a program or a person adds to the **window**'s menus and palette, run on the **host** that offered it.
 - Avoid: plugin command, macro.
 
+**What's new**
+The list of recent changes a build of BeagleTerm carries, made from the titles of its merged pull requests. In the code: `changelog`.
+- Avoid: release notes (written for a public release), update (the newer build itself).
+
 ## What needs a person
 
 **Activity state**
