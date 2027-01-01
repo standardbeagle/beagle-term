@@ -27,18 +27,22 @@
 // The user may put a ready item back at any moment, or have its plan written again: it is Entered until they let it go on, or the new
 // plan is there. That too may fall between the weighing and the write.
 //
-// Not modelled: an agent that changes files its plan did not name. The daemon adds those to the area it holds, and a ready
-// item in them goes back to Entered; until it has looked, both stand.
+// An agent may change files its plan did not name. The daemon puts those on record ("Listed"), and the item holds them beside its plan's.
+// Each look reads anew what of its work is not on main, and takes the rest off the record: what was merged holds nobody up, though its agent works on,
+// has ended, or its folder is gone. How long ago the last look was is "Look back": something may change only after it is over. A look that
+// finds the record as it should be is no step.
+// Not modelled: which item waits for those files. A ready item in them goes back to Entered; until the daemon has looked, both stand.
 //
 // Safety: no two ready or working items change many of the same files (`an-area-has-one-holder`), a few hold nothing back (`a-few-files-hold-nothing`), an agent works on the code its plan was checked
 // against (`an-agent-works-on-the-checked-code`), one start opens the terminal (`one-start-opens-it`),
 // an item that was put back does not start (`what-is-held-back-waits`), an open agent's files are free only while none of its work is off main, or by
-// its own word (`only-landed-work-is-free`), and nothing starts beside an agent that has gone on (`nothing-starts-beside-work`).
+// its own word (`only-landed-work-is-free`), after a look no file is on record whose change is on main, nor one missing that is not (`the-record-is-the-open-work`), and nothing starts beside an agent that has gone on (`nothing-starts-beside-work`).
 // The variants, each without one protection: the write does not ask again (`unprotected`); the copy is of what main is now
 // (`any-commit`); the next daemon goes on with a start it finds (`kill`); a second window starts what is taken (`two-windows`);
 // the write does not mind that the item was put back meanwhile (`held`); an agent's files are freed though it went on while git was
 // read (`freed-late`); one that rests is taken for finished whatever it left off main (`off-main`); a start goes by an older look at the
-// agents (`old-look`); one common file is enough to wait (`any-common-file`); its terminal is closed before it was seen to go on, and what was said before that stands (`word-kept`).
+// agents (`old-look`); one common file is enough to wait (`any-common-file`); its terminal is closed before it was seen to go on, and what was said before that stands (`word-kept`);
+// files are only ever added to the record (`only-added`).
 model "backlog-ready"
 fixture "two-entered-items"
 
@@ -233,15 +237,45 @@ machine "Work" {
     action "make" environment=#true description="its agent changes files" {
         move from="None" to="OffMain"
         roles "agent"
-        requires "a is Running" bound=#true
+        requires "a is Running and v is Past" bound=#true
     }
     action "make-more" environment=#true description="its agent changes files again after its work was merged" {
         move from="OnMain" to="OffMain"
         roles "agent"
-        requires "a is Running or a is Back or a is Beside" bound=#true
+        requires "(a is Running or a is Back or a is Beside) and v is Past" bound=#true
     }
     action "merge" environment=#true description="its pull request is merged" {
         move from="OffMain" to="OnMain"
+        roles "host"
+        requires "v is Past" bound=#true
+    }
+}
+
+machine "Record" {
+    state "Empty" initial=#true terminal=#true observe="no file beside its plan's is on record as changed"
+    state "Listed" terminal=#true observe="files it changed are on record, and it holds them beside its plan's"
+    instance "r"
+}
+
+machine "LookBack" {
+    state "Past" initial=#true terminal=#true observe="something may have changed since the daemon last read its work"
+    state "Just" terminal=#true observe="the daemon has just read its work, and nothing has changed since"
+    instance "v"
+
+    action "list-files" description="the daemon finds files changed that are not on main, and puts them on record" {
+        move from="Past" to="Just"
+        roles "daemon"
+        requires "w is OffMain and r is Empty" bound=#true
+        effect instance="r" from="Empty" to="Listed"
+    }
+    action "let-go-of-files" description="what was on record is on main: it is taken off, whether or not its folder is still there" {
+        move from="Past" to="Just"
+        roles "daemon"
+        requires "not (w is OffMain) and r is Listed" bound=#true
+        effect instance="r" from="Listed" to="Empty"
+    }
+    action "time-passes" environment=#true description="the look is over, and things may change again" {
+        move from="Just" to="Past"
         roles "host"
     }
 }
@@ -396,6 +430,7 @@ invariant "a-few-files-hold-nothing" "c is Few => not (a is Waits)"
 invariant "an-agent-works-on-the-checked-code" "a is Running => k is OfChecked"
 invariant "one-start-opens-it" "not (s1 is Opening and s2 is Opening)"
 invariant "only-landed-work-is-free" "a is Open => (not (w is OffMain) or d is Counts)"
+invariant "the-record-is-the-open-work" "v is Just => ((w is OffMain and r is Listed) or (not (w is OffMain) and r is Empty))"
 invariant "nothing-starts-beside-work" "(c is Many and a is Back) => not (b is Working)"
 invariant "what-is-held-back-waits" "h is On => (a is Entered or a is Waits or a is Weighed)"
 
@@ -460,4 +495,8 @@ variant "off-main" expect="only-landed-work-is-free" description="an agent that 
 
 variant "old-look" expect="nothing-starts-beside-work" description="a start goes by an older look at the agents" {
     change "Other.start-other" "requires" from="c is Few or not (a is Back)" to="b is Ready"
+}
+
+variant "only-added" expect="the-record-is-the-open-work" description="a look adds the files it finds to the record, and takes none off it" {
+    remove "LookBack.let-go-of-files" "effect" instance="r" from="Listed"
 }

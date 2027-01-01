@@ -5,7 +5,7 @@ using BeagleTerm.SessionServer.Capabilities;
 namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>
-/// What an item's agent left in its folder: the newest commit, the paths that differ from main, and whether any of it is not
+/// What an item's agent left in its folder: the newest commit, the paths of its own that are not on main, and whether any of it is not
 /// committed. Of a branch (<see cref="BacklogMain.BranchAsync"/>) without a <paramref name="Tip"/>: it could not be read now.
 /// <paramref name="OffMain"/>: that commit is not one of main's.
 /// </summary>
@@ -30,10 +30,6 @@ internal sealed class BacklogMain
     /// </summary>
     internal static readonly string NoGit = "files:" + new string('0', 40);
     internal static readonly TimeSpan FetchEvery = BacklogFetch.Every;
-    /// <summary>How many of main's commits are compared with an item's work to find the one it became.</summary>
-    private const int MaxCompared = 50;
-    /// <summary>More paths than this do not go on a command line; the work then counts as not found on main.</summary>
-    private const int MaxComparedPaths = 500;
 
     private const string Origin = "refs/remotes/origin/", Heads = "refs/heads/";
 
@@ -116,17 +112,17 @@ internal sealed class BacklogMain
             .Select(c => c.Split('\0').Select(p => p.TrimStart('\n')).Where(p => p.Length > 0).ToArray())];
     }
 
-    /// <summary>What was changed in an item's folder compared with where it left main. Null when it cannot be read.</summary>
+    /// <summary>What was changed in an item's folder and is not on main. Null when it cannot be read.</summary>
+    /// <param name="of">The branches it is the work of (<see cref="MergedBranches.HeadsOf"/>).</param>
     /// <param name="refs">What this look has read of main; null: it is read now.</param>
-    public async Task<WorkDone?> WorkAsync(string folder, CancellationToken ct, string? baseBranch = null, GitRefs? refs = null)
+    public async Task<WorkDone?> WorkAsync(string folder, CancellationToken ct, string? baseBranch = null, GitRefs? refs = null, Func<string, bool>? of = null)
     {
         if (!Directory.Exists(folder)) return null;
         var (head, open) = await UncommittedAsync(folder, ct).ConfigureAwait(false);
         if ((head ?? await ShaAsync(folder, "HEAD", ct).ConfigureAwait(false)) is not { } tip) return null;
         if ((await (refs ?? new()).MainAsync(folder, ct, baseBranch).ConfigureAwait(false)).Sha is not { } main) return null;
         if (await RepositoryGit.ForkAsync(folder, tip, main, ct).ConfigureAwait(false) is not { } fork) return null;
-        // Against the commit it left main at, so what it took over from main since is not its own.
-        var changed = fork == tip ? [] : await RepositoryGit.ChangedAsync(folder, fork, tip, ct).ConfigureAwait(false);
+        var changed = (await OpenAsync(folder, tip, main, of, ct).ConfigureAwait(false))?.Paths;
         if (changed is null || open is null) return new WorkDone(tip, Everything, Uncommitted: true, OffMain: fork != tip);
         return new WorkDone(tip, [.. changed.Concat(open).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)], open.Count > 0, OffMain: fork != tip);
     }
@@ -154,7 +150,7 @@ internal sealed class BacklogMain
     }
 
     /// <summary>
-    /// What a branch changed since it left main, wherever it is checked out. Null when it is main itself, the default one too, or is neither here
+    /// What a branch changed that is not on main, wherever it is checked out. Null when it is main itself, the default one too, or is neither here
     /// nor on the remote (any more); without a tip when that cannot be told now.
     /// </summary>
     /// <param name="refs">What this look has read of the branches; null: they are read now.</param>
@@ -167,45 +163,61 @@ internal sealed class BacklogMain
         if (IsBranch(reference) || baseBranch is not null && IsBranch((await refs.MainAsync(folder, ct).ConfigureAwait(false)).Reference)) return null;
         var (tip, told) = await refs.TipAsync(folder, Heads + branch, ct).ConfigureAwait(false);
         if (told && tip is null) (tip, told) = await refs.TipAsync(folder, Origin + branch, ct).ConfigureAwait(false);
-        return !told ? unknown : tip is null ? null : await ChangedByAsync(folder, tip, ct, baseBranch, refs).ConfigureAwait(false);
+        return !told ? unknown : tip is null ? null : await ChangedByAsync(folder, tip, ct, baseBranch, refs, b => b == branch).ConfigureAwait(false);
 
         bool IsBranch(string? main) => main == Heads + branch || main == Origin + branch;
     }
 
-    /// <summary>What the work up to <paramref name="tip"/> changed since it left main; <see cref="Everything"/> when that cannot be read.</summary>
-    public async Task<WorkDone> ChangedByAsync(string folder, string tip, CancellationToken ct, string? baseBranch = null, GitRefs? refs = null)
+    /// <summary>What the work up to <paramref name="tip"/> changed that is not on main; <see cref="Everything"/> when that cannot be read.</summary>
+    /// <param name="of">The branches it is the work of (<see cref="MergedBranches.HeadsOf"/>).</param>
+    public async Task<WorkDone> ChangedByAsync(string folder, string tip, CancellationToken ct, string? baseBranch = null, GitRefs? refs = null, Func<string, bool>? of = null)
     {
         if ((await (refs ?? new()).MainAsync(folder, ct, baseBranch).ConfigureAwait(false)).Sha is not { } main) return new WorkDone(tip, Everything, false);
-        var fork = await RepositoryGit.ForkAsync(folder, tip, main, ct).ConfigureAwait(false);
-        return new WorkDone(tip, fork is null ? Everything : fork == tip ? [] : await ChangedAsync(folder, fork, tip, ct).ConfigureAwait(false), false, OffMain: fork is not null && fork != tip);
+        var open = await OpenAsync(folder, tip, main, of, ct).ConfigureAwait(false);
+        return new WorkDone(tip, open?.Paths ?? Everything, false, OffMain: open is { OffMain: true });
     }
 
     /// <summary>
-    /// Whether the work up to <paramref name="tip"/> is on main: the commit itself is, or one of main's commits since has
-    /// every file it changed exactly as it left them (a squash merge). So is work whose pull request was merged, into whatever branch. False
-    /// also when it cannot be told.
+    /// Whether the work up to <paramref name="tip"/> is on main: the commit itself is, or main has had every file it changed exactly as it
+    /// left them (squash merges). So is work whose pull request was merged, into whatever branch. False also when it cannot be told.
     /// </summary>
     /// <param name="of">The branches it is the work of (<see cref="MergedBranches.HeadsOf"/>).</param>
     /// <param name="refs">What was read for this very decision; null: main is read now.</param>
-    public async Task<bool> HasLandedAsync(string folder, string tip, CancellationToken ct, string? baseBranch = null, Func<string, bool>? of = null, GitRefs? refs = null)
+    /// <param name="filesOnly">It decides which files are free, and deletes nothing: what only a merge made, of commits that have all landed, is nobody's open work.</param>
+    public async Task<bool> HasLandedAsync(string folder, string tip, CancellationToken ct, string? baseBranch = null, Func<string, bool>? of = null, GitRefs? refs = null, bool filesOnly = false)
     {
         var (_, _, main) = await (refs ?? new()).MainAsync(folder, ct, baseBranch).ConfigureAwait(false);
         if (await MergedHeadsAsync(folder, tip, of, ct).ConfigureAwait(false) is { Count: > 0 } merged
             && await CountAsync(folder, [tip], main is null ? merged : [main, .. merged], ct).ConfigureAwait(false) == 0) return true;
-        if (main is null || await RepositoryGit.ForkAsync(folder, tip, main, ct).ConfigureAwait(false) is not { } fork) return false;
-        if (fork == tip) return true;
-        var paths = await RepositoryGit.ChangedAsync(folder, fork, tip, ct).ConfigureAwait(false);
-        if (paths is null || paths.Count > MaxComparedPaths) return false;
-        if (paths.Count == 0) return true;
-        string[] only = ["--", .. paths.Select(p => ":(top,literal)" + p)];
-        var log = await RepositoryGit.AboutCommitsAsync(folder, [fork, main], ["rev-list", "--first-parent", "--max-count=" + MaxCompared, "--reverse", $"{fork}..{main}", .. only], ct).ConfigureAwait(false);
-        if (log.ExitCode != 0) return false;
-        foreach (var commit in log.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(c => c.Trim()))
+        return main is not null && await OpenAsync(folder, tip, main, of, ct).ConfigureAwait(false) is { Paths.Count: 0 } open && (filesOnly || open.Merged.Count == 0);
+    }
+
+    /// <summary>What of some work is not on main.</summary>
+    /// <param name="Paths">The files that its own commits changed.</param>
+    /// <param name="Merged">Those that only a merge of it made as they are, out of commits that have all landed.</param>
+    private sealed record OpenWork(IReadOnlyList<string> Paths, IReadOnlyList<string> Merged, bool OffMain);
+
+    /// <summary>
+    /// The one judge of what the work up to <paramref name="tip"/> still holds: of the files it changed since it left main, those that main never had as they
+    /// are there. So a squash merge lets go of its files, several of them each of its own, also when main has changed them again. Null when it cannot be told.
+    /// </summary>
+    /// <param name="of">The branches it is the work of; their merged pull requests hold nothing.</param>
+    private async Task<OpenWork?> OpenAsync(string folder, string tip, string main, Func<string, bool>? of, CancellationToken ct)
+    {
+        if (await RepositoryGit.ForkAsync(folder, tip, main, ct).ConfigureAwait(false) is not { } fork) return null;
+        if (fork == tip) return new([], [], false);
+        if (await RepositoryGit.VersionsAsync(folder, fork, tip, ct).ConfigureAwait(false) is not { } changed) return null;
+        if (fork != main && changed.Count > 0)
         {
-            var same = await RepositoryGit.AboutCommitsAsync(folder, [tip, commit], ["diff", "--quiet", "--no-ext-diff", tip, commit, .. only], ct).ConfigureAwait(false);
-            if (same.ExitCode == 0 && !same.TimedOut) return true;
+            if (await RepositoryGit.VersionsSinceAsync(folder, fork, main, [.. changed.Select(c => c.Path)], ct).ConfigureAwait(false) is not { } had) return null;
+            changed = [.. changed.Where(c => !had.Versions.Contains(c))];
         }
-        return false;
+        if (changed.Count == 0) return new([], [], true);
+        // Work that took over main and other branches leaves main at several commits, and git names one of them: what came from the others is none of its own.
+        var merged = await MergedHeadsAsync(folder, tip, of, ct).ConfigureAwait(false);
+        var own = await RepositoryGit.TouchedAsync(folder, tip, [main, .. merged], ct).ConfigureAwait(false);
+        var paths = changed.Select(c => c.Path).ToLookup(p => own is null || own.Contains(p));
+        return new([.. paths[true]], [.. paths[false]], true);
     }
 
     /// <summary>

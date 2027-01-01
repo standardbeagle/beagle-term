@@ -128,6 +128,45 @@ internal static class RepositoryGit
     public static async Task<IReadOnlyList<string>?> ChangedAsync(string folder, string from, string to, CancellationToken ct) =>
         Paths(await AboutCommitsAsync(folder, [from, to], ["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", "--end-of-options", from, to, "--"], ct).ConfigureAwait(false));
 
+    /// <summary>The files two commits differ in, each as <paramref name="to"/> has it; null when that cannot be told, or there are too many.</summary>
+    public static async Task<IReadOnlyList<FileVersion>?> VersionsAsync(string folder, string from, string to, CancellationToken ct) =>
+        await AboutCommitsAsync(folder, [from, to], ["diff", .. Raw, "--end-of-options", from, to, "--"], ct).ConfigureAwait(false) is { ExitCode: 0, TimedOut: false, Truncated: false } r
+            && ParseVersions(r.Stdout) is { Count: <= MaxPaths } versions ? versions : null;
+
+    /// <summary>
+    /// Every version of <paramref name="paths"/> that <paramref name="main"/>'s own line had after <paramref name="fork"/>, a merge with all it brought. Null when
+    /// that cannot be told; <c>All</c> is false when it is too much to read.
+    /// </summary>
+    public static async Task<(HashSet<FileVersion> Versions, bool All)?> VersionsSinceAsync(string folder, string fork, string main, IReadOnlyCollection<string> paths, CancellationToken ct)
+    {
+        // More do not go on a command line: then all of main's are read.
+        string[] only = paths.Count <= MaxNamedPaths && paths.Sum(p => p.Length) <= MaxNamedChars ? [.. paths.Select(p => ":(top,literal)" + p)] : [];
+        var r = await AboutCommitsAsync(folder, [fork, main], ["log", "--no-follow", "--first-parent", "-m", .. Raw, "--format=", $"{fork}..{main}", "--", .. only], ct).ConfigureAwait(false);
+        return r.ExitCode != 0 && !r.Truncated || r.TimedOut ? null : r.Truncated ? ([], false) : ([.. ParseVersions(r.Stdout)], true);
+    }
+
+    /// <summary>The files that commits up to <paramref name="tip"/> changed which none of <paramref name="held"/> has, those of merges left out; null when that cannot be told.</summary>
+    public static async Task<IReadOnlySet<string>?> TouchedAsync(string folder, string tip, IReadOnlyList<string> held, CancellationToken ct)
+    {
+        var r = await AboutCommitsAsync(folder, [tip, .. held], ["log", "--no-merges", .. Raw, "--format=", tip, "--not", .. held, "--"], ct).ConfigureAwait(false);
+        return r is { ExitCode: 0, TimedOut: false, Truncated: false } ? ParseVersions(r.Stdout).Select(v => v.Path).ToHashSet(StringComparer.Ordinal) : null;
+    }
+
+    /// <summary>More than these do not go on a command line, which Windows ends at 32,767 characters.</summary>
+    private const int MaxNamedPaths = 500, MaxNamedChars = 16_000;
+    private static readonly string[] Raw = ["--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "-z"];
+
+    /// <summary>Reads <c>--raw -z</c>: for each file ":mode mode content content letter", and then its path.</summary>
+    private static List<FileVersion> ParseVersions(string raw)
+    {
+        var versions = new List<FileVersion>();
+        var parts = raw.Split('\0');
+        for (var i = 0; i + 1 < parts.Length; i++)
+            if (parts[i].TrimStart('\n') is [':', ..] about && about.Split(' ') is [_, var mode, _, var content, ..])
+                versions.Add(new(parts[++i], mode + " " + content));
+        return versions;
+    }
+
     /// <summary>
     /// The checkouts of the repository, the main one first, without those that have no commit. One whose folder was removed is
     /// still named until git prunes it. Null when git gave no answer.
@@ -173,6 +212,9 @@ internal static class RepositoryGit
         return paths.Length > MaxPaths ? null : paths;
     }
 }
+
+/// <summary>A file as one commit has it: <paramref name="Version"/> is its mode and content, all zeros where it was deleted.</summary>
+internal readonly record struct FileVersion(string Path, string Version);
 
 /// <summary>How many git processes one look started (<see cref="RepositoryGit.Count"/>).</summary>
 internal sealed class GitCount
