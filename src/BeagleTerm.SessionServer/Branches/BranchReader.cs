@@ -117,7 +117,8 @@ internal sealed class BranchReader(BacklogMain main, TimeProvider? time = null)
         var copies = await RepositoryGit.ReadAsync(folder, ["for-each-ref", "--format=%(refname)", $"{Remotes}*/{branch}"], ct).ConfigureAwait(false);
         if (copies is not { ExitCode: 0, TimedOut: false, Truncated: false }) return true;
         foreach (var copy in copies.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            if (await BranchLedger.HistoryAsync(folder, copy, ct).ConfigureAwait(false) is not [.., { What: "update by push", At: var pushed }] || pushed < since.AddSeconds(-1)) return true;
+            if (await BranchLedger.HistoryAsync(folder, copy, ct).ConfigureAwait(false) is not [.., { What: "update by push", At: var pushed }] || pushed < since.AddSeconds(-1)
+                || !await BeganWithItsFirstEntryAsync(folder, copy, ct).ConfigureAwait(false)) return true;
         var full = from.StartsWith(Remotes, StringComparison.Ordinal);
         var name = full ? from[Remotes.Length..] : from;
         if (name.IndexOf('/') is not (> 0 and var slash)) return false;
@@ -132,6 +133,24 @@ internal sealed class BranchReader(BacklogMain main, TimeProvider? time = null)
         if (there is "main" or "master" or "HEAD" || there == baseBranch || isOwn(there)) return false;
         var head = await RepositoryGit.ReadAsync(folder, ["symbolic-ref", "--quiet", $"{Remotes}{name[..slash]}/HEAD"], ct).ConfigureAwait(false);
         return head.ExitCode != 0 || head.Stdout.Trim() != Remotes + name;
+    }
+
+    /// <summary>
+    /// Whether a name did not exist before the first line of git's record of it. A clone writes none for the branches it brings, so a push to
+    /// one of those is the first line too, and only the commit it stood at before tells. That is in the file alone; without one: no.
+    /// </summary>
+    private static async Task<bool> BeganWithItsFirstEntryAsync(string folder, string name, CancellationToken ct)
+    {
+        var where = await RepositoryGit.ReadAsync(folder, ["rev-parse", "--git-path", "logs/" + name], ct).ConfigureAwait(false);
+        if (where is not { ExitCode: 0, TimedOut: false, Truncated: false } || where.Stdout.TrimEnd('\r', '\n') is not { Length: > 0 } path) return false;
+        try
+        {
+            var before = new byte[40];
+            await using var file = new FileStream(Path.Combine(folder, path), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            await file.ReadExactlyAsync(before, ct).ConfigureAwait(false);
+            return before.All(b => b == (byte)'0');
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>What was committed in a folder before it moved on, by git's own record of what stood there (the reflog).</summary>

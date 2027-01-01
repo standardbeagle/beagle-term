@@ -343,6 +343,24 @@ public sealed class MergedCleanupTests : IDisposable
     }
 
     [Fact]
+    public async Task A_branch_that_came_with_the_clone_is_somebodys_also_after_a_push_from_here()
+    {
+        await Merged();
+        await Git(Checkout, "push", "-q", "origin", "main:refs/heads/theirs");
+        var clone = Under("clone");
+        await Git(_temp.Path, "clone", "-q", Remote, clone);
+        var began = DateTime.UtcNow.AddMinutes(-1);
+        foreach (var (name, from) in new[] { ("theirs", "origin/theirs"), ("mine", "origin/main") })
+        {
+            await Git(clone, "checkout", "-q", "--detach", from);
+            await Git(clone, "checkout", "-q", "-b", name);
+            await Git(clone, "commit", "-q", "--allow-empty", "-m", name);
+            await Git(clone, "push", "-q", "origin", name);
+        }
+        Assert.Equal(["mine"], (await BranchReader.MadeInAsync(clone, began, DateTime.UtcNow.AddSeconds(1), null, _ => false, CancellationToken.None))!);
+    }
+
+    [Fact]
     public async Task A_remote_that_does_not_answer_holds_up_neither_the_others_nor_the_way_back()
     {
         var tree = await Merged();
