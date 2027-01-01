@@ -77,7 +77,9 @@ try {
       say: (id) => {
         const ms = Math.max(1500, Math.round((sayDurs[id] ?? 0) * 1000));
         console.log(`  say ${id} +${((Date.now() - t0) / 1000).toFixed(1)}s for ${(ms / 1000).toFixed(1)}s`);
-        return page.waitForTimeout(ms);
+        const spoken = page.waitForTimeout(ms);
+        spoken.catch(() => {});   // a segment that fails mid-line closes the page; its own error is the one to show
+        return spoken;
       },
       hold: (_why, ms) => page.waitForTimeout(ms),
       beat: () => {}, sfx: () => {},

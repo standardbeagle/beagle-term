@@ -428,7 +428,11 @@ export async function waitAnyPty(page, re, timeout = 30_000) {
 export function say(d, id, {wait = true, fallbackMs = 2500} = {}) {
   let hold;
   try { hold = d.say(id, {wait: false}); } catch { hold = d.sleep(fallbackMs); }
-  return wait ? hold : Promise.resolve(hold).then(() => {});
+  if (wait) return hold;
+  const spoken = Promise.resolve(hold).then(() => {});
+  // A take that fails mid-line closes the page and with it this wait: nobody may be awaiting it, and the take's own error must be the one shown.
+  spoken.catch(() => {});
+  return spoken;
 }
 
 /**

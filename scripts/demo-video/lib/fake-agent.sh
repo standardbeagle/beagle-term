@@ -258,7 +258,8 @@ EOF2
     wrote split/index.html
     python3 -m http.server 4173 --bind 127.0.0.1 --directory "$site" >/dev/null 2>&1 &
     server=$!; trap 'kill $server 2>/dev/null' EXIT
-    until curl -fs -o /dev/null http://127.0.0.1:4173/; do sleep 0.2; done
+    for _ in $(seq 50); do curl -fs -m 2 -o /dev/null http://127.0.0.1:4173/ && break; sleep 0.2; done
+    { kill -0 "$server" 2>/dev/null && curl -fs -m 2 -o /dev/null http://127.0.0.1:4173/; } || { say "The page's server did not start."; exit 1; }
     say "It runs. I open it beside us and try it."
     bctl browser open http://localhost:4173/ >/dev/null || { say "The panel did not open."; exit 1; }
     bctl browser wait_for --text "Split it" --timeout 20 >/dev/null || { say "The page did not load."; exit 1; }

@@ -59,7 +59,7 @@ async function turn(sessionId, prompt) {
   if (/tests/.test(prompt)) return tool('Run the tests', 'execute', () => sleep(240_000));     // the other assistant: busy for the whole film
   await tool('Read index.html', 'read', () => sleep(1500));
   const server = http.createServer((_q, r) => { r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(shown); });
-  await new Promise((ok) => server.listen(4180, '127.0.0.1', ok));
+  await new Promise((ok, fail) => server.once('error', fail).listen(4180, '127.0.0.1', ok));
   await tool('Open the page beside the chat', 'other', () => bctl('browser', 'open', 'http://localhost:4180/'));
   await bctl('browser', 'wait_for', '--text', 'Opening hours', '--timeout', '20');
   await sleep(3500);
