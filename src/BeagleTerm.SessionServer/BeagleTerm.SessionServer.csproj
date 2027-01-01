@@ -164,7 +164,7 @@
     Go sources; a missing `go` is a warning, never a failed build. BEAGLE_SKIP_TMUX_SHIM=true skips it.
   -->
   <ItemGroup>
-    <_BctlSource Include="..\..\tools\bctl\*.go;..\..\tools\bctl\cmd\beaglectl\*.go;..\..\tools\bctl\go.mod" Exclude="..\..\tools\bctl\*_test.go;..\..\tools\bctl\cmd\beaglectl\*_test.go" />
+    <_BctlSource Include="..\..\tools\bctl\*.go;..\..\tools\bctl\cmd\**\*.go;..\..\tools\bctl\internal\**\*.go;..\..\tools\bctl\go.mod" Exclude="..\..\tools\bctl\*_test.go;..\..\tools\bctl\cmd\**\*_test.go;..\..\tools\bctl\internal\**\*_test.go" />
   </ItemGroup>
   <Target Name="BuildDevTmuxShim" AfterTargets="Build"
           Condition="'$(Configuration)' == 'Debug' and '$(RuntimeIdentifier)' == '' and '$(OS)' == 'Windows_NT' and '$(BEAGLE_SKIP_TMUX_SHIM)' != 'true'"

@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package passthrough
 
 import (
 	"errors"
@@ -12,18 +12,18 @@ import (
 	"unsafe"
 )
 
-// run starts bctl with this process's streams and waits for it, returning its exit code. Windows has
-// no exec, so the two live side by side; bctl is put in a job that ends it when this process ends
-// (a hook timeout or an MCP client killing the shim must not leave bctl running), while anything
-// bctl itself starts breaks away from that job, as a child outlives an exec'd parent on Unix.
-func run(target string, args []string) int {
+// Run starts target with this process's streams and waits for it, returning its exit code. Windows has
+// no exec, so the two live side by side; target is put in a job that ends it when this process ends
+// (a hook timeout or an MCP client killing the shim must not leave it running), while anything
+// target itself starts breaks away from that job, as a child outlives an exec'd parent on Unix.
+func Run(shim, target string, args []string) int {
 	cmd := exec.Command(target, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	// Ctrl+C reaches every process on the console; bctl decides what it means, and this one waits.
-	// Handled, not ignored: on Windows an ignored one still ends this process, and the job bctl with it.
+	// Ctrl+C reaches every process on the console; target decides what it means, and this one waits.
+	// Handled, not ignored: on Windows an ignored one still ends this process, and the job target with it.
 	signal.Notify(make(chan os.Signal, 1), os.Interrupt)
 	if err := cmd.Start(); err != nil {
-		fmt.Fprintf(os.Stderr, "%s: could not run %s: %v\n", oldName, target, err)
+		fmt.Fprintf(os.Stderr, "%s: could not run %s: %v\n", shim, target, err)
 		return 126
 	}
 	tieToThisProcess(cmd.Process.Pid)
@@ -33,7 +33,7 @@ func run(target string, args []string) int {
 		return exit.ExitCode()
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s: %v\n", oldName, err)
+		fmt.Fprintf(os.Stderr, "%s: %v\n", shim, err)
 		return 1
 	}
 	return 0
@@ -78,7 +78,7 @@ type extendedLimit struct {
 }
 
 // tieToThisProcess puts pid in a kill-on-close job whose handle only this process holds. Best
-// effort: without it bctl still runs, it just is not ended with the shim.
+// effort: without it the program still runs, it just is not ended with the shim.
 func tieToThisProcess(pid int) {
 	job, _, _ := procCreateJobObjectW.Call(0, 0)
 	if job == 0 {
