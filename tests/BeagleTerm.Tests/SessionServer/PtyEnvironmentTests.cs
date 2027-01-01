@@ -31,8 +31,30 @@ public sealed class PtyEnvironmentTests : IDisposable
         Assert.Equal("3", env["FORCE_COLOR"]);
         Assert.Equal("xterm-256color", env["TERM"]);
         Assert.Equal("truecolor", env["COLORTERM"]);
-        Assert.Equal("100", env["COLUMNS"]);
-        Assert.Equal("30", env["LINES"]);
+    }
+
+    /// <summary>
+    /// The terminal has the size, and keeps it right across a resize. The variables cannot, and a program that believes
+    /// them (ncurses) draws for the first size for as long as it runs. An inherited pair is another terminal's.
+    /// </summary>
+    [Fact]
+    public void ATerminal_GetsNoSizeVariables_NotEvenInheritedOnes()
+    {
+        var env = PtyEnvironment.Build(100, 30, overlay: null, Parent(("COLUMNS", "211"), ("LINES", "77")));
+
+        Assert.False(env.ContainsKey("COLUMNS"));
+        Assert.False(env.ContainsKey("LINES"));
+    }
+
+    [Fact]
+    public void ASizeVariableSetForTheSession_Stays()
+    {
+        var overlay = new Dictionary<string, string?> { ["COLUMNS"] = "72", ["LINES"] = null };
+
+        var env = PtyEnvironment.Build(100, 30, overlay, Parent(("COLUMNS", "211"), ("LINES", "77")));
+
+        Assert.Equal("72", env["COLUMNS"]);
+        Assert.False(env.ContainsKey("LINES"));
     }
 
     [Fact]

@@ -185,7 +185,8 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
                 Rows = rows.Value,
                 Cwd = cwd,
                 Name = $"beagle-session-{sessionId}",
-                Environment = ptyEnv
+                Environment = ptyEnv,
+                InheritEnvironment = false, // as process.spawn: ptyEnv is all of it
             }, cancellationToken);
         }
         catch (Exception ex) when (SpawnCommandResolver.TranslateStartFailure(ex, executable) is
