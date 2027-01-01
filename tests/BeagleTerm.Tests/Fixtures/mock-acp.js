@@ -476,11 +476,13 @@ function handle(msg) {
       }
       // Asks to read (or with /editfile to change) the file named on the first line.
       const wantsFile = /^\/(read|edit)file ([^\n]+)/.exec(text);
-      if (wantsFile) {
+      // `/askfor <json>` asks with these fields of the tool call instead.
+      const asksFor = /^\/askfor ([^\n]+)/.exec(text);
+      if (wantsFile || asksFor) {
         request('session/request_permission', {
           sessionId,
           options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
-          toolCall: { toolCallId: 'tc-file', kind: wantsFile[1], status: 'pending', title: 'A file', rawInput: { path: wantsFile[2] } },
+          toolCall: { toolCallId: 'tc-file', status: 'pending', ...(wantsFile ? { kind: wantsFile[1], rawInput: { path: wantsFile[2] } } : {}), title: 'A file', ...(asksFor ? JSON.parse(asksFor[1]) : {}) },
         }).then((answer) => {
           const o = answer.outcome === 'ok' && answer.result ? answer.result.outcome : null;
           notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: 'ANSWER ' + (o ? o.outcome + ':' + (o.optionId || '') : answer.outcome) } } });

@@ -66,7 +66,7 @@
         <span class="markdown-pending" {@attach linkedText(message.content)}></span>
       {/if}
     {:else}
-      {files?.before ?? text}{#if files}<ul class="files" aria-label="Attached files">{#each files.files as file (file.path)}{@const picture = attachedPicture(file.path, file.name)}<li class:picture={!!picture} title={picture ? file.name : file.path}>{#if picture}<FileThumb entry={picture} sessionManagerId={hostId} variant="message" />{/if}{file.name} <span>{file.size}</span></li>{/each}</ul>{/if}{#if told}<ProjectBriefLine brief={told.brief} />{/if}
+      {files?.before ?? text}{#if files}<ul class="files" aria-label="Attached files">{#each files.files as file (file.path)}{@const picture = attachedPicture(file.path, file.name, file.size)}<li class:picture={!!picture} title={picture ? file.name : file.path}>{#if picture}<FileThumb entry={picture} sessionManagerId={hostId} variant="message" />{/if}{file.name} <span>{file.size}</span></li>{/each}</ul>{/if}{#if told}<ProjectBriefLine brief={told.brief} />{/if}
     {/if}
     {#if message.isStreaming}
       <span class="cursor">&#9610;</span>

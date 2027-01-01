@@ -58,6 +58,7 @@ public sealed class AcpAttachedFilesTests : IDisposable
         private TaskCompletionSource _idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly ConcurrentQueue<AcpAutoApproval> Allowed = new();
         public int Asked;
+        public AcpService Service => _service;
 
         public static async Task<Chat> StartAsync(string flags, AcpPermissionLevel level, PasteRpcHandler store)
         {
@@ -146,6 +147,46 @@ public sealed class AcpAttachedFilesTests : IDisposable
         Assert.Equal("PICTURES none", await chat.SayAsync(Message("/pictures", outside)));
         Assert.Equal(3, chat.Asked);
         Assert.Empty(chat.Allowed);
+    }
+
+    [SkippableTheory]
+    [InlineData("""{"kind":"read","rawInput":{"path":"FILE","offset":1,"limit":20,"description":"look"}}""", true)]
+    [InlineData("""{"kind":"read","locations":[{"path":"FILE"}]}""", false)]
+    [InlineData("""{"kind":"read","rawInput":"cat /etc/hostname","locations":[{"path":"FILE"}]}""", false)]
+    [InlineData("""{"kind":"read","rawInput":{"path":"FILE"},"locations":[{"path":"FILE"},{"path":"/etc/hostname"}]}""", false)]
+    [InlineData("""{"kind":"read","rawInput":{"path":"FILE","include":"/etc/**"}}""", false)]
+    [InlineData("""{"kind":"read","rawInput":{"path":"FILE","target":"/etc/hostname"}}""", false)]
+    [InlineData("""{"kind":"read","rawInput":{"command":"cat FILE"}}""", false)]
+    public async Task OnlyARequestThatNamesNothingElse_GoesWithoutAsking(string call, bool allowed)
+    {
+        var png = Attach("shot.png", Png);
+        await using var chat = await Chat.StartAsync("", AcpPermissionLevel.Ask, _store);
+        var asked = call.Replace("FILE", png.Replace("\\", "\\\\"));
+        Assert.Equal(allowed ? "ANSWER selected:allow" : "ANSWER selected:deny", await chat.SayAsync(Message("/askfor " + asked, png)));
+        Assert.Equal(allowed ? 0 : 1, chat.Asked);
+    }
+
+    /// <summary>Stopped while its files are still read: the agent never gets the prompt, and the next one works.</summary>
+    [SkippableFact]
+    public async Task APromptStoppedBeforeItWent_NeverReachesTheAgent()
+    {
+        var png = Attach("shot.png", Png);
+        await using var chat = await Chat.StartAsync("--images", AcpPermissionLevel.Ask, _store);
+        var (reading, go) = (new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        chat.Service.FindAttached = async (path, picture, ct) =>
+        {
+            reading.TrySetResult();
+            await go.Task;
+            return await _store.FindAttachedAsync(path, picture, ct);
+        };
+
+        var said = chat.SayAsync(Message("/pictures", png));
+        await reading.Task.WaitAsync(Timeout);
+        chat.Service.Abort("files");
+        go.SetResult();
+
+        Assert.Equal("", await said);
+        Assert.Equal("PICTURES image/png:13", await chat.SayAsync(Message("/pictures", png)));
     }
 
     [Fact]

@@ -38,10 +38,22 @@ export function thumbnailKind(entry: ThumbnailFile): ThumbnailKind | null {
 /** What a thumbnail needs to know of a file. */
 export type ThumbnailFile = Pick<FileEntry, 'fullPath' | 'isDir' | 'category' | 'ext' | 'sizeBytes'>;
 
-/** The picture a file attached to a chat message is, by its name; null for any other file. */
-export function attachedPicture(path: string, name: string): ThumbnailFile | null {
+/** Where a host keeps what was attached (PasteRpcHandler). */
+const ATTACHED = /[\\/]pasted-(?:files|images)[\\/]/;
+
+/** The bytes a size as `formatBytes` writes it stands for, roughly. Null: it says none. */
+function bytesOf(size: string): number | null {
+  const said = /^(\d+)[\d.,\s]*([KMGT]?)i?B$/i.exec(size.trim());
+  return said ? Number(said[1]) * 1024 ** ' KMGT'.indexOf(said[2].toUpperCase() || ' ') : null;
+}
+
+/** The picture a file attached to a chat message is, by its name; null for any other file, and for one that lies elsewhere. */
+export function attachedPicture(path: string, name: string, size: string): ThumbnailFile | null {
+  if (!ATTACHED.test(path)) return null;
+  const sizeBytes = bytesOf(size);
+  if (sizeBytes === null || sizeBytes > MAX_THUMBNAIL_IMAGE_BYTES) return null;
   const ext = /\.(png|jpe?g|gif|webp|bmp)$/i.exec(name)?.[1].toLowerCase();
-  return ext ? { fullPath: path, isDir: false, category: 'image', ext, sizeBytes: null } : null;
+  return ext ? { fullPath: path, isDir: false, category: 'image', ext, sizeBytes } : null;
 }
 
 const bases = new Map<string, Promise<string | null>>();

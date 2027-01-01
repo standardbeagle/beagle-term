@@ -34,7 +34,8 @@ The same in every agent chat, `/claude` and `/acp`:
   computer BeagleTerm's window runs from. It goes when you send or delete it, and when you close the chat. One nobody came back to
   goes after 60 days. Attached files are not kept.
 - **Attached files**: a picture is shown small in your message. An agent that takes pictures gets it with the message, up to 10 MB each;
-  any other reads the file. Reading a file you attached is never asked about; changing it is.
+  any other reads the file. Reading a file you attached is not asked about for as
+  long as that agent runs; changing it is.
 - **Earlier prompts**: ↑ in an empty box brings back what you last sent to an agent in this folder on this host, ↑ and ↓ go on
   from there. Ctrl+R searches them for the words in the box; Enter puts one in the box, Escape closes the list. What you wrote yourself is
   never replaced by ↑. The last 100 are kept, none longer than 4,000 characters.

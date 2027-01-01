@@ -62,6 +62,17 @@ describe('a message in the chat', () => {
     expect(log.querySelector('img')).toBeNull();
   });
 
+  it('asks for no picture that is too large, or that no upload put where attachments are', async () => {
+    const el = show({ content: messageWithFiles('look', [
+      { path: '/s/pasted-files/a/huge.png', name: 'huge.png', bytes: 30 * 1024 * 1024 },
+      { path: '/home/dev/private.png', name: 'private.png', bytes: 2048 }
+    ] as never) });
+    await new Promise((done) => setTimeout(done, 20));
+    expect(el.querySelectorAll('.files li')).toHaveLength(2);
+    expect(el.querySelector('img')).toBeNull();
+    expect(asked).toEqual([]);
+  });
+
   it('leaves a text alone that only mentions such a list', () => {
     for (const text of ['Attached files:\nnone', 'Attached files:\n- a ("b", 1 B)\nand more', 'hello']) expect(splitFiles(text)).toBeNull();
   });

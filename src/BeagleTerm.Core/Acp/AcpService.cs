@@ -720,9 +720,10 @@ public sealed class AcpService : IAsyncDisposable
     /// A plain read of nothing but files the user attached to this chat. Each is looked up again now: what was put in its place
     /// since then is not what the user gave.
     /// </summary>
-    private async Task<bool> ReadsOnlyAttachedAsync(AcpSession s, ReviewRequest request)
+    private async Task<bool> ReadsOnlyAttachedAsync(AcpSession s, ReviewRequest request, JsonElement prm)
     {
-        if (request.Action != ReviewAction.Read || request.Unreadable is not null || request.Paths.Count == 0 || FindAttached is not { } find) return false;
+        if (request.Action != ReviewAction.Read || request.Unreadable is not null || request.Paths.Count == 0 || FindAttached is not { } find
+            || !AcpReviewAdapter.IsPlainRead(prm)) return false;
         foreach (var named in request.Paths)
         {
             var path = named.StartsWith("file://", StringComparison.Ordinal) && Uri.TryCreate(named, UriKind.Absolute, out var uri) ? uri.LocalPath : named;
@@ -739,11 +740,19 @@ public sealed class AcpService : IAsyncDisposable
         {
             var pictures = await PicturesOfAsync(s, content).ConfigureAwait(false);
             // session/prompt resolves when the turn ends.
-            Task<JsonElement> Prompt(IEnumerable<object> more) => s.Connection.RequestAsync("session/prompt", new
+            Task<JsonElement> Prompt(IEnumerable<object> more)
             {
-                sessionId = s.AcpSessionId,
-                prompt = new object[] { new { type = "text", text = content } }.Concat(more).ToArray()
-            });
+                lock (s.PromptGate)
+                {
+                    // Stopped while the files were read: the agent never hears of a prompt it would go on with alone.
+                    if (s.CancelRequested == 1) return Task.FromResult(JsonSerializer.SerializeToElement(new { stopReason = "cancelled" }));
+                    return s.Connection.RequestAsync("session/prompt", new
+                    {
+                        sessionId = s.AcpSessionId,
+                        prompt = new object[] { new { type = "text", text = content } }.Concat(more).ToArray()
+                    });
+                }
+            }
             JsonElement result;
             try { result = await Prompt(pictures).ConfigureAwait(false); }
             catch (AcpRpcErrorException ex) when (pictures.Count > 0 && ex.Code is -32600 or -32602)
@@ -866,12 +875,15 @@ public sealed class AcpService : IAsyncDisposable
         // is blocked on, which is what lets it act on the cancel it is about to receive.
         ReleasePendingPermissions(s, "the turn was aborted");
 
-        if (Volatile.Read(ref s.TurnInFlight) == 1) Volatile.Write(ref s.CancelRequested, 1);
-
-        if (s.AcpSessionId is not null)
+        lock (s.PromptGate)
         {
-            try { s.Connection.Notify("session/cancel", new { sessionId = s.AcpSessionId }); }
-            catch (Exception ex) { _logger?.Invoke($"[ACP] cancel could not be sent: {ex.Message}"); }
+            if (Volatile.Read(ref s.TurnInFlight) == 1) Volatile.Write(ref s.CancelRequested, 1);
+
+            if (s.AcpSessionId is not null)
+            {
+                try { s.Connection.Notify("session/cancel", new { sessionId = s.AcpSessionId }); }
+                catch (Exception ex) { _logger?.Invoke($"[ACP] cancel could not be sent: {ex.Message}"); }
+            }
         }
     }
 
@@ -968,7 +980,7 @@ public sealed class AcpService : IAsyncDisposable
     {
         if (level != AcpPermissionLevel.Review && AcpPermissionPolicy.AutoAnswer(level, prm, s.Cwd, s.Agent) is { } byLevel) return (byLevel, null);
         var request = AcpReviewAdapter.From(prm, s.Cwd);
-        if (prm is { } read && await ReadsOnlyAttachedAsync(s, request).ConfigureAwait(false) && AcpPermissionPolicy.AllowOnceOption(read) is { } given)
+        if (prm is { } read && await ReadsOnlyAttachedAsync(s, request, read).ConfigureAwait(false) && AcpPermissionPolicy.AllowOnceOption(read) is { } given)
             return (given, ReviewVerdict.Allowed("you attached this file"));
         // Below Review nothing is judged: only what the user said of exactly this request in this project counts.
         var verdict = level == AcpPermissionLevel.Review
@@ -1804,6 +1816,8 @@ public sealed class AcpService : IAsyncDisposable
         public int TurnInFlight;
         /// <summary>1 once <see cref="Abort"/> asked the running turn to cancel; reset when a turn begins.</summary>
         public int CancelRequested;
+        /// <summary>A cancel is either seen before the prompt goes to the agent or sent after it.</summary>
+        public readonly Lock PromptGate = new();
         /// <summary>The daemon's count of this session's turns (B11).</summary>
         public AgentTurnState Turns { get; } = new();
         /// <summary>Agent settings as last reported by the agent (session/new, then updates).</summary>
