@@ -41,6 +41,9 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
     /// <summary>Called before each step of a handler, so a test can make it fail.</summary>
     internal Action<JobRecord>? BeforeTry { get; set; }
 
+    /// <summary>Test seam: a handler is tried again at once.</summary>
+    internal bool Hurry { get; set; }
+
     private static string ShortTemporary()
     {
         var folder = Path.TrimEndingDirectorySeparator(Path.GetTempPath());
@@ -173,7 +176,7 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
             var output = new JobOutput(job, store.KeptOf(processId), Temporary);
             while (job.Phase == JobPhase.Ending)
             {
-                await Task.Delay(Tries[job.Tries], _time).ConfigureAwait(false);
+                await Task.Delay(Hurry ? TimeSpan.Zero : Tries[job.Tries], _time).ConfigureAwait(false);
                 job = TryOnce(job, output, screen);
             }
             KeepWithin();

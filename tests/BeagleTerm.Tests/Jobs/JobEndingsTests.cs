@@ -228,6 +228,7 @@ public sealed class JobEndingsTests : IAsyncLifetime
     [Fact]
     public async Task AHandlerThatFails_IsTold_AndWhatIsLeftGoesWhenItIsRepaired()
     {
+        _server.JobsForTests.Hurry = true;
         _server.JobsForTests.BeforeTry = static _ => throw new JobOutputException("a program still uses it");
         var job = await StartAsync("exit 3");
         var said = await JobOfAsync(job);
