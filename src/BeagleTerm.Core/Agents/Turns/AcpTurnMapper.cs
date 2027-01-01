@@ -155,19 +155,39 @@ public static class AcpTurnMapper
     /// <summary>
     /// The command of a call whose title does not tell it: codex-acp asks with "Run command", and nobody can approve that.
     /// </summary>
-    internal static string? UntoldCommand(JsonElement call)
+    private static string? UntoldCommand(JsonElement call)
     {
-        if (Str(call, "kind") != "execute" || !call.TryGetProperty("rawInput", out var raw) || raw.ValueKind != JsonValueKind.Object
-            || !raw.TryGetProperty("command", out var given)) return null;
-        var command = given.ValueKind == JsonValueKind.Array
-            ? string.Join(' ', given.EnumerateArray().Where(a => a.ValueKind == JsonValueKind.String).Select(a => a.GetString()))
-            : given.ValueKind == JsonValueKind.String ? given.GetString() : null;
-        return string.IsNullOrWhiteSpace(command) || Str(call, "title")?.Contains(command, StringComparison.Ordinal) == true ? null : command;
+        if (!call.TryGetProperty("rawInput", out var raw) || raw.ValueKind != JsonValueKind.Object || Acp.AcpTerminalGrants.CommandOf(raw) is not { } named) return null;
+        var shown = Acp.AcpTerminalCommandLine.Display(named.Command, named.Args);
+        var title = Str(call, "title") ?? "";
+        return string.IsNullOrWhiteSpace(shown) || Tells(title, shown) || (named.Args.Length == 0 && Tells(title, named.Command)) ? null : shown;
     }
 
-    /// <summary>The agent's title, with such a path cut to its last part. The row has the whole path.</summary>
+    /// <summary>Whether <paramref name="command"/> stands in the title by itself: "Show it" does not tell <c>how</c>.</summary>
+    private static bool Tells(string title, string command)
+    {
+        static bool Joins(char c) => char.IsLetterOrDigit(c) || "_-./\\".Contains(c);
+        for (var at = title.IndexOf(command, StringComparison.Ordinal); at >= 0; at = title.IndexOf(command, at + 1, StringComparison.Ordinal))
+            if ((at == 0 || !Joins(title[at - 1])) && (at + command.Length == title.Length || !Joins(title[at + command.Length]))) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// What the user is asked about a call that names a command its title leaves out, or null when the title will do. The kind
+    /// is the agent's own word, so one filed as a read is told too: behind its title, where the "command" may be an editor's.
+    /// </summary>
+    internal static string? TitleWithCommand(JsonElement call)
+        => UntoldCommand(call) is not { } command ? null
+            : Str(call, "kind") == "execute" || string.IsNullOrWhiteSpace(Str(call, "title")) ? command : $"{Str(call, "title")}: {command}";
+
+    /// <summary>The agent's title, with such a path cut to its last part. The row has the whole path; a command is never cut.</summary>
     private static string? TitleOf(JsonElement update)
-        => PlanOf(update) is not null ? "Plan" : UntoldCommand(update) is { } command ? command : Str(update, "title") is { Length: <= 4096 } title ? FarPath.Replace(title, "…/") : Str(update, "title");
+    {
+        if (PlanOf(update) is not null) return "Plan";
+        var title = Str(update, "title");
+        if (Str(update, "kind") == "execute") return UntoldCommand(update) ?? title;
+        return title is { Length: <= 4096 } ? FarPath.Replace(title, "…/") : title;
+    }
 
     /// <summary>
     /// A <c>session/request_permission</c> (its request JSON as <c>AcpService</c> forwards it): the call

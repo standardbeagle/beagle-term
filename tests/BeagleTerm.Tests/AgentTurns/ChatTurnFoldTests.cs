@@ -415,6 +415,12 @@ public sealed class ChatTurnFoldTests
     [InlineData("Run command", "\"sed -i s/1/0/ a.js\"", "sed -i s/1/0/ a.js")]
     [InlineData("Run command", "[\"npm\",\"test\"]", "npm test")]
     [InlineData("Run `npm test` in src", "\"npm test\"", "Run `npm test` in src")]
+    [InlineData("Show how", "\"ho\"", "ho")]
+    [InlineData("Delete ../../../up/x", "\"rm ../../../up/x\"", "rm ../../../up/x")]
+    [InlineData("Push", "\"git\",\"args\":[\"push\",\"a b\"]", "git push 'a b'")]
+    [InlineData("List", "[\"ls\"]", "ls")]
+    [InlineData("Odd", "[\"rm\",1]", "Odd")]
+    [InlineData("Test", "null,\"CommandLine\":\"npm test\"", "npm test")]
     public void Acp_ACommandsRow_TellsTheCommand(string title, string command, string shown)
     {
         var f = NewFold();

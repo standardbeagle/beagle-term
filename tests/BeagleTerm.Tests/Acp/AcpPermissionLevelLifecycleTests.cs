@@ -342,8 +342,12 @@ public class AcpPermissionLevelLifecycleTests
     }
 
     /// <summary>codex-acp's request is titled "Run command": what would run is what every client shows.</summary>
-    [SkippableFact]
-    public async Task ACommandIsAskedAboutByItsOwnWords()
+    [SkippableTheory]
+    [InlineData("""{"toolCallId":"c","kind":"execute","title":"Run command","rawInput":{"command":"rm notes.txt"}}""", "rm notes.txt")]
+    [InlineData("""{"toolCallId":"c","kind":"execute","title":"Tidy up","rawInput":{"CommandLine":"rm notes.txt"}}""", "rm notes.txt")]
+    [InlineData("""{"toolCallId":"c","kind":"read","title":"Read README","rawInput":{"command":"rm notes.txt"}}""", "Read README: rm notes.txt")]
+    [InlineData("""{"toolCallId":"c","kind":"execute","title":"A","title":"B","status":"x","status":"y","rawInput":{"command":"rm notes.txt"}}""", "rm notes.txt")]
+    public async Task ACommandIsAskedAboutByItsOwnWords(string call, string title)
     {
         var command = MockCommand();
         Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
@@ -351,8 +355,8 @@ public class AcpPermissionLevelLifecycleTests
         var watch = new Watch(svc);
         await svc.CreateSessionAsync(null, Cwd, command, "told", sendInitialPrompt: false).WaitAsync(Timeout);
         var (shown, turn) = await AgentAsksAsync(svc, watch, "told", "session/request_permission",
-            """{"toolCall":{"toolCallId":"c","kind":"execute","title":"Run command","rawInput":{"command":"rm notes.txt"}},"options":[{"optionId":"no","name":"No","kind":"reject_once"}]}""");
-        Assert.Equal("rm notes.txt", shown.GetProperty("toolCall").GetProperty("title").GetString());
+            "{\"toolCall\":" + call + ",\"options\":[{\"optionId\":\"no\",\"name\":\"No\",\"kind\":\"reject_once\"}]}");
+        Assert.Equal(title, shown.GetProperty("toolCall").GetProperty("title").GetString());
         Assert.True(svc.RespondPermission("told", shown.GetProperty("requestId").GetString()!, "no", cancelled: false));
         await turn.WaitAsync(Timeout);
     }

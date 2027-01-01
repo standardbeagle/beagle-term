@@ -1486,10 +1486,17 @@ public sealed class AcpService : IAsyncDisposable
     /// <summary>The call as the agent sent it, titled with its command where the agent's title leaves that out.</summary>
     private static string ToolCallJson(JsonElement call)
     {
-        if (call.ValueKind != JsonValueKind.Object || Agents.Turns.AcpTurnMapper.UntoldCommand(call) is not { } command) return call.GetRawText();
-        var titled = System.Text.Json.Nodes.JsonObject.Create(call)!;
-        titled["title"] = command;
-        return titled.ToJsonString();
+        if (call.ValueKind != JsonValueKind.Object || Agents.Turns.AcpTurnMapper.TitleWithCommand(call) is not { } told) return call.GetRawText();
+        using var bytes = new MemoryStream();
+        using (var json = new Utf8JsonWriter(bytes))
+        {
+            json.WriteStartObject();
+            json.WriteString("title", told);
+            foreach (var field in call.EnumerateObject())
+                if (field.Name != "title") field.WriteTo(json);
+            json.WriteEndObject();
+        }
+        return System.Text.Encoding.UTF8.GetString(bytes.ToArray());
     }
 
     private static string ReviewJson(ReviewVerdict? v, AcpPermissionLevel level, JsonElement? request) => v is null ? "" : ",\"review\":" + JsonSerializer.Serialize(new
