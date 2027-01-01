@@ -663,6 +663,8 @@ In the next beta, `bctl worktree show [PATH] [--json]` tells whom BeagleTerm mad
 
 In the next beta, `bctl branches` manages unmerged work for a project (beta). Run `bctl branches [list] [--project P] [--json]`, `merge <branch>`, or `drop <branch> --reason <why> [--tip <commit>]`; usage errors exit `2`.
 
+Once work is merged and its item is over, the session server removes its worktree, its branch and the copy on the remote. `bctl branches cleanup [--all] [--json]` shows what goes next, what can't be told, and what was removed; `undo <id>` brings one back for 90 days; `setting [off|report|auto] [--limit N] [--keep-file PATTERN]...` shows or changes the rules. Changes are refused from a BeagleTerm terminal.
+
 ### `events`
 
 `bctl events watch|query|emit` streams, queries, or emits events on a host's session server for terminals, messages, operations, desktops, panes, and custom events. Run `bctl events --help` for flags.
