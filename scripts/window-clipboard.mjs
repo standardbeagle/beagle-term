@@ -123,8 +123,8 @@ const app = startPackagedWindow(source, 'clip', `(${inPage})(${JSON.stringify(ba
   env.GDK_BACKEND = 'x11';
   env.XDG_RUNTIME_DIR = env.BEAGLE_RUNTIME_DIR;
   delete env.WAYLAND_DISPLAY;
-  // A chat that starts and waits. What matters is the field one types in.
-  fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nexec cat >/dev/null\n', { mode: 0o755 });
+  const claude = path.resolve(import.meta.dirname, '../tests/playwright/fixtures/mock-claude.js');
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\nexec '${process.execPath}' '${claude}' "$@"\n`, { mode: 0o755 });
 });
 
 // ---- real input ----------------------------------------------------------------------------------------------------------
@@ -188,9 +188,22 @@ const user = windows ? devtools() : xdotool();
 const BAR = '.desktop-content:not(.hidden) .command-input textarea';
 const CHAT = '.desktop-content:not(.hidden) .ai-chat textarea';
 const TERMINAL = '.desktop-content:not(.hidden) .xterm-screen';
-const at = (selector) => page(`const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
-  return [r.left + Math.min(r.width / 2, 120), r.top + Math.min(r.height / 2, 10)];`); // a fresh terminal shows one line of its height
+/** A point of the element that nothing covers: a fresh terminal shows one line of its height, and a block's header may lie over its top. */
+const at = (selector) => page(`const box = document.querySelector(${JSON.stringify(selector)}); const r = box.getBoundingClientRect();
+  const x = r.left + Math.min(r.width / 2, 120), top = r.top + Math.min(r.height / 2, 10);
+  for (let y = top; y < r.bottom; y += 6) { const over = document.elementFromPoint(x, y); if (over && (box.closest('.xterm') ?? box).contains(over)) return [x, y]; }
+  return [x, top];`);
 const press = async (selector, button) => user.click(...(await at(selector)), button);
+/** Presses in a field until it has the focus: what was opened a moment ago may still move. */
+async function enter(selector) {
+  const inIt = `const box = document.querySelector(${JSON.stringify(selector)}); return (box?.closest('.xterm') ?? box)?.contains(document.activeElement)`;
+  for (let tries = 0; tries < 8; tries++) {
+    await press(selector);
+    if (await until(inIt, 800)) return;
+  }
+  const [x, y] = await at(selector);
+  throw new Error(`no focus in ${selector}: at ${x},${y} is ${await page(`const e = document.elementFromPoint(${x}, ${y}); return e?.outerHTML.slice(0, 200)`)}`);
+}
 const value = (selector) => `return document.querySelector(${JSON.stringify(selector)})?.value`;
 const holds = (selector, text) => until(`return document.querySelector(${JSON.stringify(selector)})?.value.trim() === ${JSON.stringify(text)}`, 5000);
 
@@ -209,7 +222,7 @@ const putAway = () => page(`document.getElementById('clip-source').hidden = true
 
 /** Every way to paste into the field at `selector`. */
 async function pastes(what, selector) {
-  const empty = async () => { await press(selector); await user.key('ctrl+a'); await user.key('Delete'); await sleep(150); };
+  const empty = async () => { await enter(selector); await user.key('ctrl+a'); await user.key('Delete'); await sleep(150); };
   await copy(`${what} by key`);
   await putAway();
   await empty();
@@ -270,25 +283,25 @@ try {
 
   if (!windows) {
     // ---- a terminal: what its program got -------------------------------------------------------------------------------
-    await press(BAR);
+    await enter(BAR);
     await user.type('bash --norc --noprofile');
     await user.key('Return');
     await until(`return !!document.querySelector(${JSON.stringify(TERMINAL)})`, 40_000);
     await sleep(2500);
     for (const [how, act] of [
-      ['by key', async () => { await putAway(); await press(TERMINAL); await user.key('ctrl+v'); }],
+      ['by key', async () => { await putAway(); await enter(TERMINAL); await user.key('ctrl+v'); }],
       ['by middle click', async () => { await press(TERMINAL, 2); }],
-      ['from the menu', async () => { await putAway(); await press(TERMINAL); await press(TERMINAL, 3); await sleep(700); await user.key('p'); }]
+      ['from the menu', async () => { await putAway(); await enter(TERMINAL); await press(TERMINAL, 3); await sleep(700); await user.key('p'); }]
     ]) {
       const file = path.join(app.dir, `got ${how}`);
-      await press(TERMINAL);
+      await enter(TERMINAL);
       await user.type(`cat > '${file}'`);
       await user.key('Return');
       await sleep(400);
       await copy(`a terminal ${how}`);
       await act();
       await sleep(800);
-      await press(TERMINAL);
+      await enter(TERMINAL);
       await user.key('Return');
       await user.key('ctrl+d');
       await sleep(600);
@@ -296,26 +309,25 @@ try {
       check(`a terminal: paste ${how}`, got === `a terminal ${how}`, got);
       await putAway();
     }
-    await press(TERMINAL);
+    await enter(TERMINAL);
     await user.type(`sleep 8; printf '\\033]52;c;%s\\a' ${Buffer.from('copied much later').toString('base64')}`);
     await user.key('Return');
     await sleep(10_000);
-    await press(BAR);
+    await enter(BAR);
     await user.key('ctrl+v');
     check('a program copies long after the last key', await holds(BAR, 'copied much later'), await page(value(BAR)));
     await user.key('ctrl+a');
     await user.key('Delete');
-    await press(TERMINAL);
+    await enter(TERMINAL);
     await user.type('exit');
     await user.key('Return');
     await sleep(1500);
 
     // ---- a chat ---------------------------------------------------------------------------------------------------------
-    await press(BAR);
-    await user.type('/claude');
-    await user.key('Escape');
+    await enter(BAR);
+    await user.type('/claude ');
     await user.key('Return');
-    const chat = await until(`return !!document.querySelector(${JSON.stringify(CHAT)})`, 40_000);
+    const chat = await until(`const box = document.querySelector(${JSON.stringify(CHAT)}); return !!box && !box.disabled`, 40_000);
     check('a chat opens', chat, await page(`return document.querySelector('.desktop-content:not(.hidden)').innerText.slice(-300)`));
     if (chat) { await sleep(1500); await pastes('a chat', CHAT); }
   }
