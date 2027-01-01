@@ -42,8 +42,8 @@
     return !isDocument(html) && !/<\s*(script|html|head|body|base)\b/i.test(html);
   }
 
-  /** The tallest a frame is drawn, whatever it reports. */
-  export const MAX_FRAME_HEIGHT = 200_000;
+  /** The tallest a frame is drawn, whatever it reports: about half of what Chromium can lay out. Several MB of text are 2,000,000 high, and what is under this is cut off. */
+  export const MAX_FRAME_HEIGHT = 16_000_000;
   export const MIN_FRAME_HEIGHT = 40;
 
   /** The frame's height for the content height the page reported: exactly that, so nothing is cut off and nothing is empty under it. */
