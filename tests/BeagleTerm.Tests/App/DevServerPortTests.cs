@@ -31,14 +31,12 @@ public sealed class DevServerPortTests : IDisposable
             {
                 ChoosePort = () =>
                 {
-                    var port = LoopbackListener.FreePort();
-                    if (holder is null)
-                    {
-                        holder = new TcpListener(IPAddress.Loopback, port); // the other program, in exactly that moment
-                        holder.Start();
-                    }
                     asked++;
-                    return port;
+                    if (holder is not null) return LoopbackListener.FreePort();
+                    // The other program has it already. Chosen first and bound after, a test beside this one could take it in between.
+                    holder = new TcpListener(IPAddress.Loopback, 0);
+                    holder.Start();
+                    return ((IPEndPoint)holder.LocalEndpoint).Port;
                 }
             };
             var tokens = Path.Combine(_temp.Path, "dev");
