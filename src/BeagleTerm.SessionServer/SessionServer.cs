@@ -1522,7 +1522,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                 var name = entry?.Name ?? Projects.ProjectRegistry.NameOf(id, Projects.ProjectRegistry.NormalizeFolder(dir));
                 var kind = entry?.Kind ?? (id.State == BeagleTerm.Capabilities.RepoIdentityStates.Repo
                     ? Projects.ProjectRegistry.KindGit : Projects.ProjectRegistry.KindFolder);
-                return (new Capabilities.ProjectView.ProjectRef(key, name, kind), id);
+                return (new Capabilities.ProjectView.ProjectRef(key, name, kind,
+                    registry.Offer?.ListedByRuns(entry, id, dir!) ?? true), id);
             },
             CheckRuns = () => checks?.List(history: true) ?? [],
             Operations = () => _operations.List(),
