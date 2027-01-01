@@ -1592,6 +1592,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>The git requests as this daemon answers them, with its terminals behind the tests of a draft.</summary>
     internal Capabilities.GitRpcHandler GitForTests => _capabilities.Git;
 
+    /// <summary>The attached files of this daemon.</summary>
+    internal Capabilities.PasteRpcHandler PasteForTests => _capabilities.Paste;
+
     /// <summary>The add-on supervisor, for tests that drive it on an isolated daemon.</summary>
     internal Addons.AddonSupervisor? AddonsForTests => _addons;
 

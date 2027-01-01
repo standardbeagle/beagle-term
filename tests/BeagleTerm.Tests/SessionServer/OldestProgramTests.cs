@@ -1,7 +1,9 @@
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Sessions;
 using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
 using Daemon = BeagleTerm.SessionServer.SessionServer;
 using Xunit;
 
@@ -40,6 +42,20 @@ public sealed class OldestProgramTests
         Assert.Equal(old, server.OldestProgram());
     }
 
+    /// <summary>
+    /// A file that came now, and the daemon's clock 45 days on. Never a new file with its times set back: a virus scanner reads
+    /// each new file once, within some 50 ms (measured with Windows Defender), and that read makes its access time now again.
+    /// </summary>
+    private static async Task<(string File, FakeTimeProvider Clock)> FileOf45DaysAgoAsync(Daemon server)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(server.IsolatedStateRootForTests!, "pasted-files", $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-abcdef01")).FullName;
+        var file = Path.Combine(dir, "report.pdf");
+        await File.WriteAllBytesAsync(file, [1]);
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddDays(45));
+        server.PasteForTests.UseClockForTests(clock);
+        return (file, clock);
+    }
+
     /// <summary>The server's own look: nobody attaches anything, and the agent has not read its file for 45 days.</summary>
     [Theory]
     [InlineData(true)]
@@ -48,20 +64,23 @@ public sealed class OldestProgramTests
     {
         await using var server = Daemon.CreateIsolatedForTests();
         await server.ConversationsSettledForTestsAsync().WaitAsync(TestTimeouts.Hang);
-        var came = DateTime.UtcNow.AddDays(-45);
-        var dir = Directory.CreateDirectory(Path.Combine(server.IsolatedStateRootForTests!, "pasted-files", $"{came:yyyyMMdd-HHmmss}-abcdef01")).FullName;
-        var file = Path.Combine(dir, "report.pdf");
-        await File.WriteAllBytesAsync(file, [1]);
-        File.SetLastWriteTimeUtc(file, came);
-        File.SetLastAccessTimeUtc(file, came);
-        Directory.SetLastWriteTimeUtc(dir, came);
-        using var terminal = Terminal(came.AddDays(-1));
+        using var terminal = Terminal(DateTime.UtcNow.AddDays(-1));
+        var (file, clock) = await FileOf45DaysAgoAsync(server);
         if (runs) server.ProcessHandlerForTests.SeedProcessForTest(terminal);
 
         server.Sweep();
 
         Assert.Equal(runs, File.Exists(file));
-        if (runs) Assert.InRange(File.GetLastAccessTimeUtc(file), DateTime.UtcNow.AddHours(-1), DateTime.UtcNow.AddMinutes(1));
+        if (!runs) return;
+        if (!Marked())
+        {
+            // The scanner's one read can come after the mark. The next day's look marks the file again.
+            clock.Advance(PasteRpcHandler.SweepEvery);
+            server.Sweep();
+        }
+        Assert.True(Marked(), $"last access {File.GetLastAccessTimeUtc(file):O}, the daemon's clock {clock.GetUtcNow():O}");
+
+        bool Marked() => (clock.GetUtcNow().UtcDateTime - File.GetLastAccessTimeUtc(file)).Duration() < TimeSpan.FromHours(1);
     }
 
     [Theory]
@@ -88,13 +107,9 @@ public sealed class OldestProgramTests
         Assert.Equal(DateTime.MinValue, successor.OldestProgram());
 
         // Nor does its sweep look yet: it would mark every file as used, after each upgrade again.
-        var dir = Directory.CreateDirectory(Path.Combine(successor.IsolatedStateRootForTests!, "pasted-files", "20260101-000000-abcdef01")).FullName;
-        var file = Path.Combine(dir, "report.pdf");
-        await File.WriteAllBytesAsync(file, [1]);
-        var came = DateTime.UtcNow.AddDays(-45);
-        File.SetLastAccessTimeUtc(file, came);
+        var (file, clock) = await FileOf45DaysAgoAsync(successor);
         successor.Sweep();
-        Assert.InRange(File.GetLastAccessTimeUtc(file), came.AddMinutes(-1), came.AddMinutes(1));
+        Assert.True(File.GetLastAccessTimeUtc(file) < clock.GetUtcNow().UtcDateTime.AddDays(-44));
     }
 
     /// <summary>A terminal of the older kind (<c>session.create</c>) is as old after an upgrade as it was before.</summary>

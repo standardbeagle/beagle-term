@@ -39,12 +39,15 @@ internal sealed partial class PasteRpcHandler : CapabilityHandler
 
     private readonly string _directory;
     private readonly string _filesDirectory;
-    private readonly TimeProvider _time;
+    private TimeProvider _time;
     private readonly Func<string, DiskRoom> _room;
     private readonly object _uploadsLock = new();
     private readonly Dictionary<string, PendingUpload> _uploads = new(StringComparer.Ordinal);
 
     public override string CapabilityId => CapabilityIds.Paste;
+
+    /// <summary>Another clock for the handler a whole test daemon has: files get old by it, not by setting their times back (see OldestProgramTests).</summary>
+    internal void UseClockForTests(TimeProvider time) => _time = time;
 
     /// <param name="directory">Where pasted images go (<c>pasted-images/</c>).</param>
     /// <param name="filesDirectory">Where attached files go; default <c>pasted-files/</c> beside the images.</param>

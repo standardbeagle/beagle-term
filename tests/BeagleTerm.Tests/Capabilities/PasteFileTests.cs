@@ -169,7 +169,9 @@ public sealed class PasteFileTests : IDisposable
     [Fact]
     public async Task AttachedFiles_StayWhileTheyAreUsed_AndAnUnfinishedOneGoesAfterADay()
     {
-        var (handler, id) = await BeginAsync("a.bin", 1);
+        // Files get old by the handler's clock where they must go: a virus scanner's read of a new file makes a time set back now again.
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var (handler, id) = await BeginAsync("a.bin", 1, time);
         await Append(handler, id, 0, 1);
         var path = (await Dispatch(handler, PasteFileMethods.End, new { uploadId = id })).GetProperty("result").GetProperty("path").GetString()!;
         var dir = Path.GetDirectoryName(path)!;
@@ -187,11 +189,8 @@ public sealed class PasteFileTests : IDisposable
         handler.PruneFiles();
         Assert.True(File.Exists(work));
         // Nobody works there any more; that the folder itself was listed today is no use of it.
-        File.SetLastWriteTimeUtc(work, old);
-        File.SetLastAccessTimeUtc(work, old);
-        Directory.SetLastWriteTimeUtc(Path.GetDirectoryName(work)!, old);
-        Directory.SetLastAccessTimeUtc(Path.GetDirectoryName(work)!, DateTime.UtcNow);
-        Directory.SetLastWriteTimeUtc(dir, old);
+        time.Advance(PasteRpcHandler.FileRetention + TimeSpan.FromDays(1));
+        Directory.SetLastAccessTimeUtc(Path.GetDirectoryName(work)!, time.GetUtcNow().UtcDateTime);
         handler.PruneFiles();
         Assert.False(Directory.Exists(dir));
 
@@ -199,12 +198,11 @@ public sealed class PasteFileTests : IDisposable
         var left = Directory.CreateDirectory(Path.Combine(Files, "20260101-000000-abcdef01")).FullName;
         var part = Path.Combine(left, ".upload.part");
         await File.WriteAllBytesAsync(part, [1]);
+        time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        handler = new PasteRpcHandler(Images, time);
         handler.PruneFiles();
         Assert.True(File.Exists(part));
-        var twoDays = DateTime.UtcNow - TimeSpan.FromDays(2);
-        File.SetLastWriteTimeUtc(part, twoDays);
-        File.SetLastAccessTimeUtc(part, twoDays);
-        Directory.SetLastWriteTimeUtc(left, twoDays);
+        time.Advance(TimeSpan.FromDays(2));
         handler.PruneFiles();
         Assert.False(Directory.Exists(left));
     }
