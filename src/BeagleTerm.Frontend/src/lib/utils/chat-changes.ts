@@ -138,10 +138,11 @@ const CHANGES_FILES = new Set(['edit', 'delete', 'move']);
 export function changesOfResults(results: [string, AcpCallResult][], folds: ChatTurnFold[], folder?: string | null): ChatChanges {
   const rows = folds.flatMap((f) => f.rows);
   const states = new Map(rows.map((r) => [r.id, r.status]));
-  // A turn of very many calls does not list them all: what a call with a diff became is then not known, and it is shown.
+  // A turn of very many calls does not list them all, and one its host did not live to end is not on record.
   const told = results.filter(([id, r]) => r.changes.length > 0 && (states.get(id) ?? 'completed') === 'completed');
   const ids = new Set(told.map(([id]) => id));
   const gaps: string[] = [];
+  if (told.some(([id]) => !states.has(id))) gaps.push('Of some of these edits it is not on record whether they were made.');
   if (told.some(([, r]) => r.changes.length >= MAX_FILES_OF_CALL)) gaps.push(`Of a call that changes many files, only the first ${MAX_FILES_OF_CALL} are kept.`);
   if (folds.some((f) => f.rowsOmitted > 0)) gaps.push('A turn made more calls than are listed. Edits among them that came without a diff are not named.');
   return {
@@ -155,10 +156,14 @@ export function changesOfResults(results: [string, AcpCallResult][], folds: Chat
   };
 }
 
-/** The same from the pages of the chat's record, the oldest first. */
-export async function changesInAcpRecord(pages: string[][], folder?: string | null): Promise<ChatChanges> {
+/**
+ * The same from the pages of the chat's record, the oldest first. A turn is on record once it is over: `live` has the folds
+ * this window knows, that of the running turn among them.
+ */
+export async function changesInAcpRecord(pages: string[][], folder?: string | null, live: () => ChatTurnFold[] = () => []): Promise<ChatChanges> {
   const results = new Map<string, AcpCallResult>();
   const folds = new Map<string, ChatTurnFold>();
+  const nameOf = (fold: ChatTurnFold) => `${fold.ordinal}:${fold.startedAt}`;
   let gap = false;
   for (const page of pages) {
     for (const line of page) {
@@ -169,13 +174,13 @@ export async function changesInAcpRecord(pages: string[][], folder?: string | nu
         const read = readCallResult(said.params);
         if (read?.result.changes) results.set(read.id, { omitted: 0, changes: read.result.changes });
       } else if (said.method === 'acp.turnFold') {
-        // Each says the whole turn. That of a turn still running counts: it tells an edit that waits from one that was made.
         const fold = parseTurnFold(said.params?.fold);
-        if (fold) folds.set(`${fold.ordinal}:${fold.startedAt}`, fold);
+        if (fold) folds.set(nameOf(fold), fold);
       } else if (said.method === 'acp.gap' && said.params?.prompt !== true) gap = true;
     }
     await pause();
   }
+  for (const fold of live()) if (!folds.has(nameOf(fold))) folds.set(nameOf(fold), fold);
   const changes = changesOfResults([...results], [...folds.values()], folder);
   return gap ? { ...changes, gaps: ['Part of the chat is missing.', ...changes.gaps] } : changes;
 }

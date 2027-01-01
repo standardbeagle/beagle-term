@@ -57,6 +57,12 @@ An agent's question, or a plan it wants to carry out, always waits for you, at e
 
 If you pair a phone over Tailscale (the only supported way), turning on **Agent chats** in **Settings > Remote access** lets you answer `/acp` permission requests there. Prompts from `/claude` can only be answered in the window. Pairing a phone approves nothing by itself. Without **Agent chats**, a paired phone only answers [Inbox](../../inbox/) (beta) cards and agent questions.
 
+## See every file a chat changed
+
+Click **Changes** in the header of a `/claude` or `/acp` chat to see every file the agent changed. All edits to a file appear as one diff against the file as it is now, so later changes and deletions show too. `Esc` closes the list, and it's the same after a reload.
+
+The list holds only what the agent reported. Files changed by a shell command or another program aren't in it, and the list says how many commands the chat ran. If BeagleTerm can't work out one combined diff for a file (for example, because it was deleted or an edit can no longer be found in it), it says why and shows the edits one by one. Some `/acp` agents don't send diffs; the list then names only the files.
+
 ## What keeps running when you close the window
 
 Closing or reloading the window, detaching a desktop (`Ctrl+W` from the command bar), or dropping a VPN link leaves agents running on the session server and replays their output on reattach. Detached desktops wait under **Closed here** in the left sidebar.

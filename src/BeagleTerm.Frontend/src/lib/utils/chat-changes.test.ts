@@ -2,7 +2,7 @@
  * What all edits of a file come to: read from the record of a chat, as its host gives it, and worked out against the file now.
  */
 import { describe, expect, it } from 'vitest';
-import type { ChatTurnFold } from '$lib/stores/chat-turn-fold';
+import { parseTurnFold, type ChatTurnFold } from '$lib/stores/chat-turn-fold';
 import { changesInAcpRecord, changesInClaudeRecord, changesOfResults, combinedChange, withMissing, type ChangedFile, type CombinedChange } from './chat-changes';
 
 const base64 = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
@@ -157,8 +157,9 @@ describe('the record of an /acp chat', () => {
   });
 
   it('does not show an edit of the running turn that still waits for an answer', async () => {
-    const { files } = await changesInAcpRecord([[brought('a', { path: '/w/a', before: 'a', after: 'b' }), fold(1, [row('a', 'pending')], { state: 'running' })]]);
-    expect(files).toEqual([]);
+    const running = parseTurnFold(JSON.parse(fold(1, [row('a', 'pending'), row('b')], { state: 'running' })).params.fold)!;
+    const { files, gaps, untold } = await changesInAcpRecord([[brought('a', { path: '/w/a', before: 'a', after: 'b' })]], null, () => [running]);
+    expect([files, gaps, untold]).toEqual([[], [], ['Edit b']]);
   });
 
   it('does not work back through a diff that was cut, and says what its host left out', async () => {
@@ -168,8 +169,9 @@ describe('the record of an /acp chat', () => {
     expect(gaps).toEqual(['Part of the chat is missing.', expect.stringContaining('more calls than are listed')]);
   });
 
-  it('shows a diff whose call is not listed', () => {
-    const { files } = changesOfResults([['z', { omitted: 0, changes: [{ path: '/w/z', before: 'a', after: 'b', cut: false }] }]], [] as ChatTurnFold[]);
+  it('shows a diff whose call is not listed, and says what is not known of it', () => {
+    const { files, gaps } = changesOfResults([['z', { omitted: 0, changes: [{ path: '/w/z', before: 'a', after: 'b', cut: false }] }]], [] as ChatTurnFold[]);
     expect(files.map((f) => f.path)).toEqual(['/w/z']);
+    expect(gaps).toEqual([expect.stringContaining('not on record whether')]);
   });
 });

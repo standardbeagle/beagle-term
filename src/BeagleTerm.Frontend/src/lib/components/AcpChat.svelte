@@ -280,7 +280,7 @@
 
   async function readChanges(signal: AbortSignal): Promise<ChatChanges> {
     const { pages, missing } = await readWholeRecord(onHost(), signal);
-    return withMissing(pages.length > 0 ? await changesInAcpRecord(pages, agentFolder())
+    return withMissing(pages.length > 0 ? await changesInAcpRecord(pages, agentFolder(), () => Object.values(session.turnFolds))
       : changesOfResults(kept.results.entries(), Object.values(session.turnFolds), agentFolder()), missing);
   }
 
