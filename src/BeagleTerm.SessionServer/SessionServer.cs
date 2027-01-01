@@ -121,7 +121,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _projectTalkHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _processHandler.Conversations, _startHandler, _firstTaskHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _lifetimeHandler, _containerHandler, _cleanupHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler, _promptCacheHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _lifetimeHandler, _containerHandler, _cleanupHandler, _mergedCleanupHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler, _promptCacheHandler,
     ];
 
     /// <summary>
@@ -304,6 +304,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Settings.SettingsFile<Cleanup.CleanupSettings>? _cleanupSettings;
     private Cleanup.DiskCleanup? _diskCleanup;
     private Cleanup.CleanupRpcHandler _cleanupHandler = null!;
+    private Branches.MergedCleanup? _mergedCleanup;
+    private Branches.MergedCleanupRpcHandler _mergedCleanupHandler = null!;
     private Addons.AddonSupervisor? _addons;
     private Addons.AddonSupervisor? _services;
     private Addons.AddonRpcHandler _addonHandler = null!;
@@ -1337,7 +1339,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         };
         _managerRegistry.Lifetimes = _sessionHandler.Lifetimes = store;
         _processHandler.Lifetimes = _capabilities.Git.Lifetimes = _lifetimes;
-        _lifetimeHandler = new Lifetimes.LifetimeRpcHandler(_lifetimes);
+        _lifetimeHandler = new Lifetimes.LifetimeRpcHandler(_lifetimes, _processHandler.RunsAgent);
     }
 
     /// <summary>Goes through the records of what is gone. Called by Program for the real daemon only: a test daemon shares the developer's temporary folder.</summary>
@@ -1867,6 +1869,13 @@ public sealed partial class SessionServer : IAsyncDisposable
         var accounts = _processHandler.AgentAccounts = _isolatedStateRoot is null ? new(new()) : null;
         var main = new Backlog.BacklogMain(merged: new(Path.Combine(dir, "branches", "merged.json")));
         Backlog.BacklogService? backlog = null;
+        // A test's server acts on the repositories it is given, and its settings stay with it.
+        var merged = _mergedCleanup = new Branches.MergedCleanup(_isolatedStateRoot is null ? BeagleTermPaths.MergedCleanupSettingsPath : Path.Combine(dir, "merged-cleanup.json"),
+            envMode: _isolatedStateRoot is null ? Environment.GetEnvironmentVariable(Branches.MergedCleanup.EnvVar) : null, settled: () => !HandedOver)
+        {
+            HeldOpen = Branches.MergedCleanup.OpenOnThisHost(),
+            Unproven = (path, why) => _processHandler.Allocations?.NoteUnprovenLeftover(path, why),
+        };
         var ledger = new Branches.BranchLedger(main, new Branches.BranchDrops(Path.Combine(dir, "branches", "dropped")))
         {
             FoldersOf = key => _projectHandler.Registry.Get(key) is { } p
@@ -1882,7 +1891,9 @@ public sealed partial class SessionServer : IAsyncDisposable
             WorkersOf = WorkersOn,
             Quiet = settings.Now.LeftoverAfter,
             Lifetimes = _lifetimes,
+            Merged = merged,
         };
+        _mergedCleanupHandler = new Branches.MergedCleanupRpcHandler(ledger);
         var told = new Branches.BranchesTold(Path.Combine(dir, "branches", "told.json"));
         _processHandler.CheckoutOf = key => Projects.ProjectRegistry.MainCheckoutOf(_projectHandler.Registry.Get(key));
         var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), maxRunning: settings.Now.MaxRunning, plansFirst: settings.Now.PlansFirst,
@@ -1909,7 +1920,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             CloseTerminal = _processHandler.CloseFinishedAsync,
             AtLimit = _processHandler.StandsAtLimit,
             ProjectRoot = _processHandler.CheckoutOf,
-            Worktrees = new Backlog.GitBacklogWorktrees { Main = main, Lifetimes = _lifetimes },
+            Worktrees = new Backlog.GitBacklogWorktrees { Main = main, Lifetimes = _lifetimes, Merged = merged },
             CanKeepAgyRules = folder => Backlog.AgyAutoRules.CanBeKept(folder, _processHandler.AgySettingsFile, OperatingSystem.IsWindows()),
             AgentFolders = () => _processHandler.AgentFolders().Concat(_acpHandler.AgentFolders()),
             HasSession = () => _processHandler.CanStartBacklogItem,
@@ -3528,6 +3539,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _leftovers?.Dispose();
         _containerStop?.Dispose();
         _diskCleanup?.Dispose();
+        _mergedCleanup?.Dispose();
         // Before anything below ends a terminal: an add-on the teardown ends is not a crash to restart.
         _addons?.Dispose();
         _services?.Dispose();

@@ -196,7 +196,7 @@ public sealed class BranchLookCostTests : IDisposable
         Assert.Equal(0, Seen("topic0").Uncommitted);
         Assert.True(_ledger.Last(Project)!.At > Seen("topic0").FilesAt);
 
-        Assert.Equal(0, await _ledger.TidyAsync(Project, f => f.Name == "topic0", CancellationToken.None));
+        Assert.Equal(0, await _ledger.TidyAsync(Project, f => f.Name == "topic0" ? BranchClaim.Ended : null, CancellationToken.None));
         Assert.True(File.Exists(Path.Combine(Tree(0), "note.txt")));
         Assert.Equal(1, Assert.Single((await _ledger.LeftAsync(Project, Checkout, n => n == "topic0", CancellationToken.None)).Left).Uncommitted);
 

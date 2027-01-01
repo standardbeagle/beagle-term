@@ -1,0 +1,412 @@
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.Capabilities;
+using BeagleTerm.Lifetimes;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Branches;
+using BeagleTerm.SessionServer.HostDuties;
+using BeagleTerm.SessionServer.Lifetimes;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Utilities;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.Branches;
+
+/// <summary>
+/// What keeps a merged branch and its worktree, the settings, and the wire, over the host's git. How a removal goes, is cut off and is
+/// undone in the life of an item is the statewalk model <c>merged-cleanup</c>.
+/// </summary>
+public sealed class MergedCleanupTests : IDisposable
+{
+    private const string Project = "app";
+    private readonly TestTempDir _temp = TestTempDir.Create("merged");
+    private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
+    private readonly List<string> _flagged = [];
+    private readonly Dictionary<string, bool> _terminals = [];
+    private readonly LifetimeStore _records;
+    private readonly BranchDrops _drops;
+    private readonly BranchLedger _ledger;
+    private GitHubWork? _requests;
+    private Func<BranchFacts, BranchClaim?> _claim = f => f.Name.StartsWith("bl/", StringComparison.Ordinal) ? BranchClaim.Ended : null;
+
+    public MergedCleanupTests()
+    {
+        _records = new LifetimeStore(Under("records"), _time);
+        _drops = new BranchDrops(Under("drops"), _time);
+        _ledger = new BranchLedger(new BacklogMain(_time), _drops, _time)
+        {
+            FoldersOf = _ => [Checkout], WorkersOf = (_, _) => BranchWorkers.None, RequestsOf = (_, _) => Task.FromResult(_requests),
+            Merged = new MergedCleanup(time: _time) { Unproven = (path, _) => _flagged.Add(path) },
+            Lifetimes = new LifetimeKeeper(_records, _time) { Temporary = Under("temporary"), TerminalRuns = r => _terminals.TryGetValue(r.Thing.Name, out var runs) ? runs : null },
+        };
+    }
+
+    public void Dispose()
+    {
+        _ledger.Merged.Dispose();
+        // git writes loose objects read-only; Windows refuses those on delete.
+        if (OperatingSystem.IsWindows())
+            foreach (var file in Directory.EnumerateFiles(_temp.Path, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
+        _temp.Dispose();
+    }
+
+    private string Under(string name) => Path.Combine(_temp.Path, name);
+    private string Checkout => Under("app");
+    private string Remote => Under("remote.git");
+    private string Repository => Path.Combine(Checkout, ".git");
+    private string Tree(string branch) => Under("wt-" + branch.Replace('/', '-'));
+
+    private static async Task<string> Git(string dir, params string[] args)
+    {
+        var r = await ProcessRunner.RunCappedAsync("git",
+            ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", .. args], CancellationToken.None,
+            new ProcessRunner.Options { Timeout = TimeSpan.FromSeconds(60), NullStandardInput = true });
+        Assert.True(r.ExitCode == 0, $"git {string.Join(' ', args)}: {r.Stderr}");
+        return r.Stdout.Trim();
+    }
+
+    /// <summary>A branch in a worktree of its own, with a commit that is pushed and was merged into main.</summary>
+    private async Task<string> Merged(string branch = "bl/one")
+    {
+        if (!Directory.Exists(Checkout))
+        {
+            await Git(_temp.Path, "init", "-q", "--bare", "-b", "main", Remote);
+            await Git(_temp.Path, "clone", "-q", Remote, Checkout);
+            await Git(Checkout, "checkout", "-q", "-B", "main");
+            await File.WriteAllTextAsync(Path.Combine(Checkout, ".gitignore"), ".env\nout/\n");
+            await File.WriteAllTextAsync(Path.Combine(Checkout, "sample.env"), "PORT=1\n");
+            await Git(Checkout, "add", "-A");
+            await Git(Checkout, "commit", "-q", "-m", "first");
+            await Git(Checkout, "push", "-q", "-u", "origin", "main");
+        }
+        var tree = Tree(branch);
+        await Git(Checkout, "worktree", "add", "-q", "-b", branch, tree);
+        var file = branch.Replace('/', '-') + ".txt";
+        await File.WriteAllTextAsync(Path.Combine(tree, file), "work\n");
+        await Git(tree, "add", file);
+        await Git(tree, "commit", "-q", "-m", branch);
+        await Git(tree, "push", "-q", "origin", branch);
+        await Git(Checkout, "merge", "-q", "--no-ff", branch, "-m", "merge " + branch);
+        await Git(Checkout, "push", "-q", "origin", "main");
+        return tree;
+    }
+
+    private Task<int> Tidy()
+    {
+        _ledger.Merged.BeginRun();
+        return _ledger.TidyAsync(Project, _claim, CancellationToken.None);
+    }
+
+    private async Task<bool> IsHere(string branch) => (await Git(Checkout, "branch", "--list", branch)).Length > 0;
+    private async Task<bool> IsThere(string branch) => (await Git(Remote, "branch", "--list", branch)).Length > 0;
+    private MergedFinding Finding(string branch = "bl/one") => _ledger.Merged.Found.Single(f => f.Branch == branch);
+
+    /// <summary>A run takes nothing of the branch, for this reason.</summary>
+    private async Task Stays(MergedVerdict verdict, string why, string branch = "bl/one")
+    {
+        Assert.Equal(0, await Tidy());
+        Assert.Equal(verdict, Finding(branch).Verdict);
+        Assert.Contains(why, Finding(branch).Why);
+        Assert.True(Directory.Exists(Tree(branch)) && await IsHere(branch) && await IsThere(branch));
+        Assert.Empty(_drops.Merged());
+    }
+
+    private async Task Goes(string branch = "bl/one")
+    {
+        Assert.Equal(1, await Tidy());
+        Assert.False(Directory.Exists(Tree(branch)) || await IsHere(branch) || await IsThere(branch));
+        Assert.DoesNotContain(Directory.EnumerateDirectories(_temp.Path), d => d.EndsWith(WorktreeRemoval.Aside, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task What_a_build_left_goes_with_the_folder_and_a_copy_of_a_committed_file_is_no_secret()
+    {
+        var tree = await Merged();
+        Directory.CreateDirectory(Path.Combine(tree, "out"));
+        await File.WriteAllTextAsync(Path.Combine(tree, "out", "sample.env"), "PORT=1\n");
+        await Goes();
+        Assert.Equal(("bl/one", tree), (_drops.Merged().Single().Branch, _drops.Merged().Single().Worktree));
+        Assert.Empty(_ledger.Merged.Found);
+    }
+
+    [Theory]
+    [InlineData(".env")]
+    [InlineData("out/data/local.sqlite")]
+    [InlineData("out/server.PEM")]
+    public async Task An_ignored_file_that_may_hold_keys_or_data_keeps_all_and_is_flagged_once(string file)
+    {
+        var tree = await Merged();
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(tree, file))!);
+        await File.WriteAllTextAsync(Path.Combine(tree, file), "x");
+        await Stays(MergedVerdict.Unproven, file);
+        await Stays(MergedVerdict.Unproven, file);
+        Assert.Equal([tree], _flagged);
+
+        await _ledger.Merged.SetKeepFilesAsync(["*.other"]);
+        await Goes();
+    }
+
+    [Theory]
+    [InlineData("stash", false, "git stash")]
+    [InlineData("lock", false, "locked")]
+    [InlineData("half", false, "half done")]
+    [InlineData("nested", true, "another repository")]
+    [InlineData("loose", true, "on no branch")]
+    [InlineData("request", false, "pull request 7")]
+    [InlineData("needed", false, "the terminal t1")]
+    public async Task What_somebody_may_still_want_keeps_all(string what, bool unproven, string why)
+    {
+        var tree = await Merged();
+        switch (what)
+        {
+            case "stash":
+                await File.AppendAllTextAsync(Path.Combine(tree, "bl-one.txt"), "more\n");
+                await Git(tree, "stash", "push", "-q");
+                break;
+            case "lock": await Git(Checkout, "worktree", "lock", tree); break;
+            case "half": Directory.CreateDirectory(Path.Combine(await Git(tree, "rev-parse", "--absolute-git-dir"), "rebase-merge")); break;
+            case "nested": await Git(_temp.Path, "init", "-q", Path.Combine(tree, "out", "other")); break;
+            case "loose":
+                await Git(tree, "checkout", "-q", "--detach");
+                await File.WriteAllTextAsync(Path.Combine(tree, "loose.txt"), "x");
+                await Git(tree, "add", "loose.txt");
+                await Git(tree, "commit", "-q", "-m", "loose");
+                await Git(tree, "checkout", "-q", "bl/one");
+                break;
+            case "request":
+                _requests = new GitHubWork(GitHubWorkStates.Ok, PullRequestsTotal: 1, DefaultBranch: "main")
+                {
+                    PullRequests = [new GitHubPullRequest(7, "next", "https://example.com/pr", null, false, 0, 0, "other", "", false, "yes", null, [], new GitHubChecks("passed", 1, 0, 0, 0, 0, [], []), null, []) { Base = "bl/one" }],
+                };
+                break;
+            case "needed":
+                _terminals["t1"] = true;
+                _records.Write(Thing.Terminal("t1"), LifetimeOwner.User, LifetimeEnd.WithOwner, needs: [Thing.Worktree(tree)]);
+                break;
+        }
+        await Stays(unproven ? MergedVerdict.Unproven : MergedVerdict.Stays, why);
+    }
+
+    [Fact]
+    public async Task A_branch_nobody_put_down_the_owner_of_stays_and_one_that_was_made_to_stay_is_no_business_of_the_clean_up()
+    {
+        await Merged("mine");
+        await Stays(MergedVerdict.Unproven, "nobody put down", "mine");
+        Assert.Equal([Tree("mine")], _flagged);
+
+        _records.Write(Thing.Worktree(Tree("mine")), LifetimeOwner.User, LifetimeEnd.AsAskedBy(agent: false));
+        Assert.Equal(0, await Tidy());
+        Assert.Empty(_ledger.Merged.Found);
+        Assert.True(Directory.Exists(Tree("mine")));
+    }
+
+    [Fact]
+    public async Task What_an_agent_asked_for_goes_once_it_is_merged_and_never_before_anything_was_done_on_it()
+    {
+        await Merged("topic");
+        await Git(Checkout, "worktree", "add", "-q", "-b", "fresh", Tree("fresh"));
+        _terminals["t1"] = true;
+        foreach (var branch in new[] { "topic", "fresh" }) _records.Write(Thing.Worktree(Tree(branch)), LifetimeOwner.Terminal("t1"), LifetimeEnd.AsAskedBy(agent: true));
+        Assert.Equal(1, await Tidy());
+        Assert.False(Directory.Exists(Tree("topic")) || await IsHere("topic") || await IsThere("topic"));
+        Assert.True(Directory.Exists(Tree("fresh")));
+        Assert.Contains("nothing was committed", Finding("fresh").Why);
+
+        _terminals["t1"] = false;
+        Assert.Equal(1, await Tidy());
+        Assert.False(Directory.Exists(Tree("fresh")));
+    }
+
+    [Fact]
+    public async Task A_branch_an_agent_worked_on_is_its_own_only_if_it_was_made_since()
+    {
+        await Merged("theirs");
+        _claim = _ => BranchClaim.Ended with { MadeAfter = DateTime.UtcNow.AddMinutes(5) };
+        await Stays(MergedVerdict.Unproven, "did not make it", "theirs");
+        _claim = _ => BranchClaim.Ended with { MadeAfter = DateTime.UtcNow.AddMinutes(-5) };
+        await Goes("theirs");
+    }
+
+    [Fact]
+    public async Task Nobody_goes_on_with_it_while_it_is_removed()
+    {
+        var tree = await Merged();
+        _claim = _ => BranchClaim.Ended with { Hold = () => null };
+        await Stays(MergedVerdict.Stays, "has just gone on");
+        var held = new List<bool>();
+        _claim = _ => BranchClaim.Ended with { Hold = () => { held.Add(Directory.Exists(tree)); return new Held(() => held.Add(Directory.Exists(tree))); } };
+        await Goes();
+        Assert.Equal([true, false], held);
+    }
+
+    private sealed class Held(Action release) : IDisposable { public void Dispose() => release(); }
+
+    [Fact]
+    public async Task The_mode_and_the_limit_hold()
+    {
+        await Merged("bl/a");
+        await Merged("bl/b");
+        await _ledger.Merged.SetModeAsync(HostDutyMode.Off);
+        Assert.Equal(0, await Tidy());
+        Assert.Empty(_ledger.Merged.Found);
+        await _ledger.Merged.SetModeAsync(HostDutyMode.Report);
+        Assert.Equal(0, await Tidy());
+        Assert.Equal([MergedVerdict.Due, MergedVerdict.Due], _ledger.Merged.Found.Select(f => f.Verdict));
+        Assert.Empty(_drops.Merged());
+
+        await _ledger.Merged.SetModeAsync(HostDutyMode.Auto);
+        await _ledger.Merged.SetLimitAsync(1);
+        Assert.Equal(1, await Tidy());
+        Assert.Contains("next run", Assert.Single(_ledger.Merged.Found).Why);
+        Assert.Equal(1, await Tidy());
+        Assert.Empty(_ledger.Merged.Found);
+    }
+
+    [Fact]
+    public async Task What_can_not_be_put_on_record_stays()
+    {
+        await Merged();
+        await File.WriteAllTextAsync(Under("drops"), "");
+        Assert.Equal(0, await Tidy());
+        Assert.True(Directory.Exists(Tree("bl/one")) && await IsHere("bl/one") && await IsThere("bl/one"));
+        File.Delete(Under("drops"));
+        Assert.Equal(1, await Tidy());
+    }
+
+    [Fact]
+    public async Task What_was_squashed_comes_back_with_its_own_commits_and_stays()
+    {
+        var tree = await Merged();
+        // Main has the change and not the commit, and git has forgotten that once the branch is gone.
+        await Git(Checkout, "reset", "-q", "--hard", "HEAD^1");
+        await Git(Checkout, "merge", "-q", "--squash", "bl/one");
+        await Git(Checkout, "commit", "-q", "-m", "one (#1)");
+        await Git(Checkout, "push", "-q", "--force", "origin", "main");
+        var tip = await Git(tree, "rev-parse", "HEAD");
+        Assert.Equal(1, await Tidy());
+        await Git(Checkout, "reflog", "expire", "--expire=now", "--all");
+        await Git(Checkout, "gc", "-q", "--prune=now");
+
+        var id = _drops.Merged().Single().Id;
+        Assert.Equal(BranchLedger.UndoOutcome.Done, await _ledger.UndoAsync(id, CancellationToken.None));
+        Assert.Equal((tip, tip, "work\n"), (await Git(tree, "rev-parse", "HEAD"), await Git(Remote, "rev-parse", "bl/one"), await File.ReadAllTextAsync(Path.Combine(tree, "bl-one.txt"))));
+        Assert.Equal(0, await Tidy());
+        Assert.True(Directory.Exists(tree) && await IsThere("bl/one"));
+        // Asked twice, it is the same.
+        Assert.Equal(BranchLedger.UndoOutcome.Done, await _ledger.UndoAsync(id, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Bringing_back_overwrites_nothing()
+    {
+        var tree = await Merged();
+        Assert.Equal(1, await Tidy());
+        var id = _drops.Merged().Single().Id;
+        Directory.CreateDirectory(tree);
+        Assert.Equal(BranchLedger.UndoOutcome.FolderTaken, await _ledger.UndoAsync(id, CancellationToken.None));
+        Directory.Delete(tree);
+        await Git(Checkout, "branch", "bl/one", "main");
+        Assert.Equal(BranchLedger.UndoOutcome.Moved, await _ledger.UndoAsync(id, CancellationToken.None));
+        Assert.Equal(await Git(Checkout, "rev-parse", "main"), await Git(Checkout, "rev-parse", "bl/one"));
+        Assert.Equal(BranchLedger.UndoOutcome.NotFound, await _ledger.UndoAsync("merged_none", CancellationToken.None));
+    }
+
+    /// <summary>On Windows a file that is open stops a removal halfway; on Linux the host is asked who has it open.</summary>
+    [SkippableTheory]
+    [InlineData(FileShare.Read)]
+    [InlineData(FileShare.ReadWrite | FileShare.Delete)]
+    public async Task A_file_that_is_open_keeps_the_folder_whole_on_Windows(FileShare share)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "a removal is not stopped by an open file elsewhere");
+        var tree = await Merged();
+        Directory.CreateDirectory(Path.Combine(tree, "out"));
+        var file = Path.Combine(tree, "out", "app.log");
+        await File.WriteAllTextAsync(file, "x");
+        using (new FileStream(file, FileMode.Open, FileAccess.Read, share))
+        {
+            await Stays(MergedVerdict.Stays, "open");
+            // Opened after it was looked at, it stops the removal before anything is gone.
+            var tip = await Git(tree, "rev-parse", "HEAD");
+            var left = await new WorktreeRemoval(Repository) { Path = tree, Branch = "bl/one", Tip = tip }.RemoveAsync(null, CancellationToken.None);
+            if (left is not null) Assert.Equal((RemovalStep.Worktree, true), (left.Step, File.Exists(file)));
+        }
+        if (Directory.Exists(tree)) await Goes();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_removal_that_was_cut_off_is_put_back_or_ended(bool decided)
+    {
+        var tree = await Merged();
+        Directory.Move(tree, tree + WorktreeRemoval.Aside);
+        if (decided) File.Delete(Path.Combine(tree + WorktreeRemoval.Aside, ".git"));
+        Assert.Null(await new WorktreeRemoval(Repository) { Path = tree }.SettleAsync());
+        Assert.False(Directory.Exists(tree + WorktreeRemoval.Aside));
+        Assert.Equal(!decided, Directory.Exists(tree));
+        if (!decided) Assert.Equal("", await Git(tree, "status", "--porcelain"));
+    }
+
+    [Fact]
+    public async Task The_settings_outlive_the_server_and_the_environment_goes_before_the_mode()
+    {
+        var file = Under("settings.json");
+        using (var first = new MergedCleanup(file, _time))
+        {
+            Assert.Equal((HostDutyMode.Auto, MergedCleanup.DefaultLimit), (first.Mode, first.Limit));
+            await first.SetModeAsync(HostDutyMode.Report);
+            await first.SetLimitAsync(3);
+            await first.SetKeepFilesAsync(["*.mine"]);
+        }
+        using (var second = new MergedCleanup(file, _time))
+        {
+            Assert.Equal((HostDutyMode.Report, 3, "*.mine"), (second.Mode, second.Limit, Assert.Single(second.KeepFiles)));
+            await second.SetKeepFilesAsync([]);
+            Assert.Equal(MergedCleanup.DefaultKeepFiles, second.KeepFiles);
+        }
+        using var pinned = new MergedCleanup(file, _time, envMode: "off");
+        Assert.Equal((HostDutyMode.Off, true, 3), (pinned.Mode, pinned.PinnedByEnvironment, pinned.Limit));
+        Assert.False(await pinned.SetModeAsync(HostDutyMode.Auto));
+    }
+
+    private async Task<JsonElement> AskAsync(string method, object args, bool terminal = false)
+    {
+        var output = new MemoryStream();
+        await using var client = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(output, new UTF8Encoding(false)) { AutoFlush = true });
+        if (terminal) client.MarkProcessCaller();
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, method, args))!;
+        await new MergedCleanupRpcHandler(_ledger).HandleAsync(method, client, request, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        return JsonDocument.Parse(output.ToArray()).RootElement.Clone();
+    }
+
+    private static string? Reason(JsonElement answer) => answer.GetProperty("error").GetProperty("data").GetProperty("reason").GetString();
+
+    [Fact]
+    public async Task A_terminal_may_only_look()
+    {
+        await Merged();
+        await Tidy();
+        var id = _drops.Merged().Single().Id;
+        foreach (var (method, args) in new (string, object)[] { (MergedCleanupRpcHandler.UndoMethod, new { id }), (MergedCleanupRpcHandler.SettingMethod, new { mode = "off" }), (MergedCleanupRpcHandler.SettingMethod, new { keepFiles = Array.Empty<string>() }) })
+            Assert.Equal("terminal-refused", Reason(await AskAsync(method, args, terminal: true)));
+        Assert.Equal(HostDutyMode.Auto, _ledger.Merged.Mode);
+        var record = (await AskAsync(MergedCleanupRpcHandler.ListMethod, new { }, terminal: true)).GetProperty("result").GetProperty("records")[0];
+        Assert.Equal((id, "gone", true, Checkout), (record.GetProperty("id").GetString(), record.GetProperty("state").GetString(), record.GetProperty("pushed").GetBoolean(), record.GetProperty("repository").GetString()));
+
+        Assert.Equal("broughtBack", (await AskAsync(MergedCleanupRpcHandler.UndoMethod, new { id })).GetProperty("result").GetProperty("record").GetProperty("state").GetString());
+        Assert.Equal("not-found", Reason(await AskAsync(MergedCleanupRpcHandler.UndoMethod, new { id = "merged_x" })));
+    }
+
+    [Fact]
+    public async Task A_setting_changes_whole_or_not_at_all()
+    {
+        foreach (var args in new object[] { new { mode = "sometimes" }, new { mode = "off", limit = 0 }, new { limit = "3" }, new { limit = MergedCleanup.MostLimit + 1 }, new { mode = "off", keepFiles = "x" }, new { keepFiles = new[] { "a/b" } }, new { keepFiles = new[] { "" } } })
+            Assert.Equal("bad-request", Reason(await AskAsync(MergedCleanupRpcHandler.SettingMethod, args)));
+        Assert.Equal((HostDutyMode.Auto, MergedCleanup.DefaultLimit), (_ledger.Merged.Mode, _ledger.Merged.Limit));
+        var now = (await AskAsync(MergedCleanupRpcHandler.SettingMethod, new { mode = "report", limit = 5, keepFiles = new[] { "*.mine" } })).GetProperty("result");
+        Assert.Equal(("report", 5, "*.mine"), (now.GetProperty("mode").GetString(), now.GetProperty("limit").GetInt32(), now.GetProperty("keepFiles")[0].GetString()));
+    }
+}

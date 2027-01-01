@@ -3,6 +3,7 @@ using System.Diagnostics;
 using BeagleTerm.Capabilities;
 using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.HostDuties;
 using BeagleTerm.SessionServer.Lifetimes;
 
 namespace BeagleTerm.SessionServer.Branches;
@@ -38,7 +39,7 @@ internal sealed record BranchWorkers(IReadOnlyList<string> AtWork, bool InUse, s
 /// on record with a copy of its commits.
 /// </para>
 /// </summary>
-internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProvider? time = null)
+internal sealed partial class BranchLedger(BacklogMain main, BranchDrops drops, TimeProvider? time = null)
 {
     internal const int MaxReason = 500;
     private readonly TimeProvider _time = time ?? TimeProvider.System;
@@ -60,6 +61,11 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     public BranchDrops Drops => drops;
     /// <summary>What still needs a worktree or a branch; null: nobody put that down, as in a test without a server.</summary>
     public LifetimeKeeper? Lifetimes { get; init; }
+
+    /// <summary>The switch, the limit and the findings of the clean-up after a merge.</summary>
+    public MergedCleanup Merged { get; init; } = new();
+    /// <summary>Held by whoever removes what is merged, or brings it back.</summary>
+    private readonly SemaphoreSlim _removing = new(1, 1);
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
@@ -281,26 +287,64 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     // ---- the two ways a branch goes -----------------------------------------------------------------------------------
 
     /// <summary>
-    /// Removes what needs nobody any more: a branch whose work is finished, of those that go by themselves (<paramref name="ours"/>), and one
-    /// that was dropped while its folder was in use or its remote out of reach. With it go its worktree and its copy on the remote where it
-    /// was pushed from here. Each only as it was judged: git refuses the removal of one that moved on since. Returns how many went.
+    /// Removes what needs nobody any more: a branch whose work is finished, where nothing speaks against it (<see cref="JudgeAsync"/>), and
+    /// one that was dropped while its folder was in use or its remote out of reach. With it go its worktree and its copy on the remote where
+    /// it was pushed from here. Each only as it was judged: git refuses the removal of one that moved on since. First it ends what an earlier
+    /// run was cut off in. Returns how many went.
     /// </summary>
-    public async Task<int> TidyAsync(string project, Func<BranchFacts, bool> ours, CancellationToken ct)
+    /// <param name="claim">What the backlog says of a merged branch; null: it knows nothing about it.</param>
+    public async Task<int> TidyAsync(string project, Func<BranchFacts, BranchClaim?> claim, CancellationToken ct)
+    {
+        await _removing.WaitAsync(ct).ConfigureAwait(false);
+        try { return await TidyAloneAsync(project, claim, ct).ConfigureAwait(false); }
+        finally { _removing.Release(); }
+    }
+
+    private async Task<int> TidyAloneAsync(string project, Func<BranchFacts, BranchClaim?> claim, CancellationToken ct)
     {
         var gone = 0;
+        var found = new List<MergedFinding>();
         foreach (var (folder, repository) in (await RepositoriesAsync(project, ct).ConfigureAwait(false)).Repositories)
         {
+            gone += await FinishAsync(folder, repository, ct).ConfigureAwait(false);
             var pending = drops.Pending(repository);
+            var requests = await RequestsOf(project, ct).ConfigureAwait(false);
             // The files of those that may go, as they are now; the others stay whatever theirs are.
             var read = await _reader.ReadAsync(folder, ct, bases: (await BasesInAsync(project, folder, repository, null, null, ct).ConfigureAwait(false)).Bases,
-                filesOf: f => pending.Any(d => IsOf(d, f)) || f is { Local: true, Commits: 0 } && ours(f)).ConfigureAwait(false);
+                filesOf: f => pending.Any(d => IsOf(d, f)) || Merged.Mode != HostDutyMode.Off && f.Commits == 0 && ClaimOn(repository, f, claim) is { Verdict: MergedVerdict.Due }).ConfigureAwait(false);
+            string? stashes = null;
             foreach (var facts in read.Branches)
             {
                 var drop = DropOf(pending, facts);
-                if (drop is null && !(facts is { Local: true, Commits: 0, Uncommitted: 0 } && ours(facts))) continue;
+                if (drop is null)
+                {
+                    if (facts.Commits != 0 || Merged.Mode == HostDutyMode.Off) continue;
+                    stashes ??= await StashesAsync(folder, ct).ConfigureAwait(false);
+                    if (await JudgeAsync(project, folder, repository, facts, requests, claim, stashes, ct).ConfigureAwait(false) is not { } finding) continue;
+                    if (finding.Verdict == MergedVerdict.Due && Merged.Acts)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (!Merged.TakeRoom()) finding = finding with { Why = "it goes with the next run: this one took as many as it may" };
+                        else
+                        {
+                            var hold = claim(facts)?.Hold;
+                            using var held = hold?.Invoke();
+                            var kept = hold is not null && held is null ? "its item has just gone on"
+                                : await TakeMergedAsync(project, folder, repository, facts, read.Main!, finding.Why, ct).ConfigureAwait(false);
+                            if (kept is null)
+                            {
+                                gone++;
+                                continue;
+                            }
+                            finding = finding with { Verdict = MergedVerdict.Stays, Why = kept };
+                        }
+                    }
+                    found.Add(finding);
+                    continue;
+                }
                 if (WorkersOf(project, facts).InUse || IsBase(project, facts)) continue;
                 // Days can lie between the drop and this: its copy is looked at again before the last other one goes.
-                if (drop is not null && facts.Commits != 0 && !await IsWholeAsync(folder, drops.BundleFor(drop.Id), drop.Tip, ct).ConfigureAwait(false)
+                if (facts.Commits != 0 && !await IsWholeAsync(folder, drops.BundleFor(drop.Id), drop.Tip, ct).ConfigureAwait(false)
                     && !(facts.Tip == drop.Tip && await BundleAsync(folder, facts, read.Main!, drops.BundleFor(drop.Id), ct).ConfigureAwait(false)))
                 {
                     ServerLog.Log($"branches: {facts.Name} stays: no copy of it can be kept");
@@ -310,11 +354,12 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
                 if (await RemoveAsync(project, folder, repository, facts, ct).ConfigureAwait(false) is { } left) ServerLog.Log($"branches: {facts.Name} stays: {left}");
                 else
                 {
-                    if (drop is not null) drops.Gone(drop);
+                    drops.Gone(drop);
                     gone++;
                 }
             }
         }
+        Merged.Saw(project, found);
         return gone;
     }
 
@@ -365,7 +410,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
             }
             var pushed = PushedOf(folder, facts) is { } copy ? await copy.SeenAsync(ct).ConfigureAwait(false) : null;
             if (pushed is not null && !await RepositoryGit.HoldsAsync(folder, facts.Tip, pushed, ct).ConfigureAwait(false)) pushed = null;
-            var drop = new BranchDrop(id, project, repository, name, facts.Tip, reason, by, Now, bundle is null ? null : Path.GetFileName(bundle), pushed);
+            var drop = new BranchDrop(id, project, repository, name, facts.Tip, reason, by, Now, bundle is null ? null : Path.GetFileName(bundle), pushed) { Worktree = facts.Worktree, Remote = facts.Remote };
             try { drops.Write(drop); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -419,6 +464,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
             null => null,
             RemovalStep.Worktree => "its worktree could not be removed",
             RemovalStep.Branch => "the branch moved on and was kept",
+            RemovalStep.Files => "some files of its worktree could not be deleted",
             _ => "its copy on the remote could not be removed",
         };
     }
