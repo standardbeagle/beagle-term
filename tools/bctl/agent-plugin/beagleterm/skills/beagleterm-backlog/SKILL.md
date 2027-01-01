@@ -59,11 +59,14 @@ room. If you know the code, send the plan along and save that run:
 
     bctl backlog set-plan bl_3f9a0c1d2e --file plan.json     # {commit, summary, touches: [...], testedBy, questions: []}
     bctl backlog show bl_3f9a0c1d2e                          # the plan, why it is not ready, what planning used
+    bctl backlog release-files bl_3f9a0c1d2e src/a.cs docs   # your running item will not change these files of its plan (any more)
     bctl backlog done bl_3f9a0c1d2e                          # its work is on main; your own item: say it before your turn ends
     bctl backlog done bl_3f9a0c1d2e --given-up               # it ends without solving its task: at any time, also your own item while you work
     bctl backlog stay-open bl_3f9a0c1d2e 90                  # keep its terminal open for 90 minutes once it is finished; 0 takes it back
 
 Name every file or folder the work changes in `touches`: an item that turns out to change more collides with its neighbours.
+A started item's plan stays as it is. Release what it will not change after all (`backlog_release_files`), so that the items waiting for those files
+start now and not when yours ends. It is refused while a file has changes that are not on main; a file you change later after all is held again.
 Work that changes nothing in the repository, such as a report kept elsewhere, says `"changesNothing": true` in place of `touches` and runs beside any item.
 Put a question in `questions` only when the user alone can answer it. The user gets one card per question, like any other question (panel, Inbox, phone),
 and the item waits for the answer. A question is a text, or `{question, options: [{label, detail}], recommended: "a label", why}` where you know the
