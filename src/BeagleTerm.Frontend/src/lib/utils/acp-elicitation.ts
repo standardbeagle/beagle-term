@@ -18,12 +18,16 @@ export interface ElicitationChoice { value: string; label: string; description?:
  * `ownWordsKey`, on a field with choices: the user may also write an answer, kept under that key. Either one answers
  * the field. An ACP agent's schema never sets it: it sends a text field of its own.
  */
-export type ElicitationField =
+export type ElicitationField = {
+  /** What is given is masked while it is typed, where that can be, and never shown after. */
+  secret?: boolean;
+} & (
   | { kind: 'choice'; key: string; title: string; description?: string; required: boolean; choices: ElicitationChoice[]; ownWordsKey?: string; defaultValue?: string }
   | { kind: 'multi'; key: string; title: string; description?: string; required: boolean; choices: ElicitationChoice[]; ownWordsKey?: string; defaultValue?: string[] }
-  | { kind: 'text'; key: string; title: string; description?: string; required: boolean; secret: boolean; multiline: boolean; defaultValue?: string }
+  | { kind: 'text'; key: string; title: string; description?: string; required: boolean; multiline: boolean; defaultValue?: string }
   | { kind: 'number'; key: string; title: string; description?: string; required: boolean; integer: boolean; minimum?: number; maximum?: number; defaultValue?: number }
-  | { kind: 'boolean'; key: string; title: string; description?: string; required: boolean; defaultValue?: boolean };
+  | { kind: 'boolean'; key: string; title: string; description?: string; required: boolean; defaultValue?: boolean }
+);
 
 export type ElicitationValue = string | string[] | number | boolean | undefined;
 
@@ -78,7 +82,7 @@ export function elicitationFields(requestedSchema: unknown): ElicitationField[] 
   const fields: ElicitationField[] = [];
   for (const [key, raw] of Object.entries(requestedSchema.properties)) {
     if (!isObj(raw)) continue;
-    const base = { key, title: str(raw.title) ?? key, description: str(raw.description), required: required.has(key) };
+    const base = { key, title: str(raw.title) ?? key, description: str(raw.description), required: required.has(key), ...(isSecret(raw) ? { secret: true } : {}) };
     const type = str(raw.type);
     if (type === 'boolean') {
       fields.push({ kind: 'boolean', ...base, defaultValue: typeof raw.default === 'boolean' ? raw.default : undefined });
@@ -99,7 +103,7 @@ export function elicitationFields(requestedSchema: unknown): ElicitationField[] 
     } else {
       const maxLength = typeof raw.maxLength === 'number' ? raw.maxLength : undefined;
       fields.push({
-        kind: 'text', ...base, secret: isSecret(raw),
+        kind: 'text', ...base,
         multiline: maxLength === undefined || maxLength > 200,
         defaultValue: typeof raw.default === 'string' ? raw.default : undefined
       });
@@ -182,13 +186,20 @@ export function readElicitation(req: { kind?: unknown; elicitation?: unknown }):
 /** A question and what was said to it, as the chat keeps it: the entry `/claude` has for the same. */
 export function questionEntry(requestId: string, asked: AcpElicitation, answer: { action?: unknown; content?: unknown } | null): Omit<ToolCallEntry, 'timestamp'> {
   const fields = fieldsOf(asked);
+  // agy's box for other words is a field of its own, `q1_other` beside `q1`: one question to the user.
+  const isOther = (o: ElicitationField, f: ElicitationField) => o.key === `${f.key}_other`;
+  const asks = fields.filter((o) => !fields.some((f) => isOther(o, f)));
   const accepted = answer?.action === 'accept';
   const content = isObj(answer?.content) ? answer.content : {};
   const answers = !accepted ? [] : fields.length === 0 ? [{ question: asked.message, answer: 'Done' }]
-    : fields.flatMap((f) => { const said = inWords(f, content); return said ? [{ question: f.title, answer: said }] : []; });
+    : asks.flatMap((f) => {
+      const other = fields.find((o) => isOther(o, f));
+      const said = [inWords(f, content), other ? inWords(other, content) : ''].filter(Boolean).join(', ');
+      return said ? [{ question: f.title, answer: said }] : [];
+    });
   return {
     id: `asked:${requestId}`, role: 'tool', name: 'AskUserQuestion', state: accepted ? 'done' : 'denied', content: '',
-    input: { questions: fields.length ? fields.map((f) => ({ question: f.title })) : [{ question: asked.message }] },
+    input: { questions: asks.length ? asks.map((f) => ({ question: f.title })) : [{ question: asked.message }] },
     ...(accepted ? { answers: answers.length ? answers : [{ question: asked.message, answer: 'No answer given' }] } : {}),
     size: asked.message.length + answers.reduce((n, a) => n + a.question.length + a.answer.length, 0)
   };
@@ -198,7 +209,7 @@ export function questionEntry(requestId: string, asked: AcpElicitation, answer: 
 function inWords(field: ElicitationField, content: Obj): string {
   const value = content[field.key];
   const own = ownWords(field, content);
-  if (field.kind === 'text' && field.secret) return value ? 'Given, not shown' : '';
+  if (field.secret) return own || (value !== undefined && value !== null && value !== '') ? 'Given, not shown' : '';
   if (field.kind === 'boolean') return value === true ? 'Yes' : value === false ? 'No' : '';
   const label = (v: unknown) => ('choices' in field ? field.choices.find((c) => c.value === String(v))?.label : undefined) ?? String(v);
   const chosen = value === undefined || value === null ? [] : (Array.isArray(value) ? value : [value]).map(label);

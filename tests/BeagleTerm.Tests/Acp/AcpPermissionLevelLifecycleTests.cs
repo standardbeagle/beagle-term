@@ -285,7 +285,7 @@ public class AcpPermissionLevelLifecycleTests
         var watch = new Watch(svc);
         await svc.CreateSessionAsync(null, Cwd, command, "order", sendInitialPrompt: false).WaitAsync(Timeout);
         var (shown, turn) = await AgentAsksAsync(svc, watch, "order", "cursor/create_plan", CursorPlan);
-        void Taken() => Assert.False(turn.Wait(300), "the agent had the answer first");
+        void Taken(AcpAsk? _) => Assert.False(turn.Wait(300), "the agent had the answer first");
         Assert.True(svc.RespondPermission("order", shown.GetProperty("requestId").GetString()!, "accept", cancelled: false, taken: Taken));
         Assert.Contains("accepted", await turn.WaitAsync(Timeout));
     }

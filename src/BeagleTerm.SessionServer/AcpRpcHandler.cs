@@ -1160,7 +1160,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         if (await RefuseIfForeignAsync(client, request, sessionId, ct))
             return;
 
-        var answered = _acp.RespondPermission(sessionId, requestId, optionId, cancelled, answer, taken: () =>
+        var answered = _acp.RespondPermission(sessionId, requestId, optionId, cancelled, answer, taken: ask =>
         {
             _turns.NoteSettled(sessionId, requestId, cancelled ? null : optionId);
             // Answered here: every other window showing the question puts it away (the desktop's card when the phone
@@ -1169,7 +1169,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             {
                 sessionId, requestId, optionId, cancelled, answered = answer is not null,
                 // In the record behind the question: the agent does not repeat what it was told.
-                answer = answer is null ? null : new { action = answer.Action, content = Secrets.SecretRedactor.Redact(answer.Content) },
+                answer = answer is null ? null : new { action = answer.Action, content = Secrets.SecretRedactor.Redact(ask is null ? null : AcpQuestions.WithoutSecrets(ask.ChatPayload, answer.Content)) },
             });
         });
         if (request.IsNotification) return;

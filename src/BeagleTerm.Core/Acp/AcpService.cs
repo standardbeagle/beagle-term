@@ -938,7 +938,7 @@ public sealed class AcpService : IAsyncDisposable
     /// answer: what it records stands ahead of all that the agent does with it.
     /// </summary>
     public bool RespondPermission(
-        string sessionId, string requestId, string? optionId, bool cancelled, AcpQuestionAnswer? answer = null, Action? taken = null)
+        string sessionId, string requestId, string? optionId, bool cancelled, AcpQuestionAnswer? answer = null, Action<AcpAsk?>? taken = null)
     {
         if (!_sessions.TryGetValue(sessionId, out var s)) return false;
         if (!s.PendingPermissions.TryRemove(requestId, out var tcs)) return false;
@@ -946,7 +946,7 @@ public sealed class AcpService : IAsyncDisposable
 
         // An agent's question waits on the same table; its reply has its own shape.
         s.Asks.TryRemove(requestId, out var ask);
-        try { taken?.Invoke(); }
+        try { taken?.Invoke(ask); }
         finally
         {
             object outcome = cancelled || optionId is null

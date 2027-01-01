@@ -311,9 +311,16 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         // an answer that changed nothing: the chat had dismissed its dialog, and the agent stayed
         // blocked (or the question was long gone) with no sign of it. The daemon's acp.permission
         // handler refuses the same way, so both channels fail alike.
-        if (!_service.RespondPermission(sessionId, requestId, optionId, cancelled, answer))
+        if (!_service.RespondPermission(sessionId, requestId, optionId, cancelled, answer, taken: ask =>
+            {
+                _turns.NoteSettled(sessionId, requestId, cancelled ? null : optionId);
+                Emit("acp:permissionResolved", new
+                {
+                    sessionId, requestId, optionId, cancelled, answered = answer is not null,
+                    answer = answer is null || ask is null ? null : new { action = answer.Action, content = AcpQuestions.WithoutSecrets(ask.ChatPayload, answer.Content) },
+                }, sessionId);
+            }))
             throw new AcpUserFacingException(PermissionNotWaitingError);
-        _turns.NoteSettled(sessionId, requestId, cancelled ? null : optionId);
         return Task.CompletedTask;
     }
 
