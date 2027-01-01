@@ -617,6 +617,20 @@ describe('a docked process that ends', () => {
     expect(front()).toBe('S1');
   });
 
+  // A docked terminal that had failed was opened from its card, and its desktop said "running" from then on.
+  it('stays ended when it is brought to the front, and when it is docked again', async () => {
+    await everyKind();
+    desktopStore.dockProcess('d1', 'T1');
+    emit('process:exited', { processId: 'run-T1', exitCode: 1, sessionManagerId: 'sm-T1' });
+    await settle();
+    const ended = () => win().processes.find((p) => p.id === 'T1')!;
+    desktopStore.foregroundProcess('d1', 'T1');
+    expect(front()).toBe('T1');
+    expect(ended()).toMatchObject({ state: 'exited', exitCode: 1 });
+    desktopStore.dockProcess('d1', 'T1');
+    expect(ended()).toMatchObject({ state: 'exited', exitCode: 1 });
+  });
+
   it('a tile that exits in front hands the front to an undocked process, never to a card', async () => {
     await everyKind();
     for (const id of ['S1', 'S2', 'M1']) desktopStore.dockProcess('d1', id);
