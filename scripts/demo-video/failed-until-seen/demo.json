@@ -1,0 +1,79 @@
+{
+  "name": "failed-until-seen",
+  "poster": 40,
+  "segments": [
+    {
+      "id": "failed",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/failed.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ],
+      "args": {
+        "labels": {
+          "mark": "Tests failed: exit 1",
+          "card": "Card still in dock"
+        }
+      }
+    },
+    {
+      "id": "card-outro",
+      "title": "A desktop terminal where failed runs wait until you've seen them"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "If tests fail in another tab, I don't know until I happen to look. <#0.2#> In BeagleTerm, a desktop terminal, I'm starting npm test."
+      },
+      {
+        "id": "n2",
+        "text": "To move it out of the way, I click Dock. It's a small live card in the dock on the right."
+      },
+      {
+        "id": "n3",
+        "text": "While it runs, I switch to my docs desktop, a tab in the sidebar. I run ls there."
+      },
+      {
+        "id": "n4",
+        "text": "The tests failed. In the sidebar, the npm test line under the first desktop reads exit 1."
+      },
+      {
+        "id": "n5",
+        "text": "A while later on docs, that exit 1 mark is still there."
+      },
+      {
+        "id": "n6",
+        "text": "Back on the first desktop, the card's still in the dock. It says exit 1 and test failed."
+      },
+      {
+        "id": "n7",
+        "text": "One click on the card brings the terminal to the front. <#0.2#> Two failed, forty-six passed, and both failing tests are named right there.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      },
+      {
+        "id": "n8",
+        "text": "A failed card you don't open leaves after eight seconds with its desktop in view. A terminal you opened stays while it's on screen.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n9",
+        "text": "The failure waited for me, <#0.2#> and this time I didn't have to happen to look.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
