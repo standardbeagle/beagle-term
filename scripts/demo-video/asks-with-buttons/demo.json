@@ -6,7 +6,7 @@
       "id": "hook",
       "type": "coldopen",
       "from": "asks",
-      "at": "mark:chosen-1",
+      "at": "mark:chosen-1.0",
       "dur": 2.4
     },
     {

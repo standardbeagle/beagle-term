@@ -272,7 +272,7 @@ EOF2
     step "${off}count should be people" "Thinking" 1.5
     sed -e 's/@BUILD@/2/' -e 's/@TIP@/hidden/' -e 's/@PEOPLE@/people/' "$here/split-the-bill.html" > "$site/index.html"
     wrote split/index.html
-    bctl browser reload >/dev/null; bctl browser wait_for --selector '[data-build="2"]' --timeout 20 >/dev/null; sub "Reloaded the page"; sleep 1.2      # the new page, not the old one still in place
+    bctl browser reload >/dev/null; bctl browser wait_for --selector '[data-build="2"]' --timeout 20 >/dev/null; sub "Reloaded the page"; cued again      # the new page, not the old one still in place
     each=$(try); [[ $each == *'$21.00'* ]] || { say "Still wrong: $each"; exit 1; }
     sub "$off${green}Clicked Split it: \$21.00 each${off}"
     turn_end "It works now. \$84 for four people is \$21.00 each. Try it."

@@ -1,7 +1,7 @@
 // The web page an assistant is building, in a panel beside it: it clicks its own page, reads the page's console, fixes a
 // real error, and the viewer's click works too. The assistant is lib/fake-agent.sh (role `app`); the page, its error and
 // every `bctl browser` call are real. The take stops when the page does not fail first, or does not add up afterwards.
-import {installCursor, openApp, runCommand, waitForPty, clickOn, dragBy, glide, focusPty, typeSlow, moveIn, spotlight, waitAnyPty, sel, say} from '../../lib/beagle.mjs';
+import {installCursor, openApp, runCommand, waitForPty, clickOn, dragBy, glide, focusPty, typeSlow, moveIn, spotlight, waitAnyPty, sel, say, voice} from '../../lib/beagle.mjs';
 import {bridgeLoopback, cue} from '../../lib/stack.mjs';
 
 export default async (d) => {
@@ -63,7 +63,10 @@ export default async (d) => {
   await n3b;
   await faultOut();                                                                             // before the page reloads: that scrolls it over an enlarged picture
   await cue('fix');
-  const n4 = say(d, 'n4', {wait: false});
+  const v = voice(d, import.meta.url);
+  const n4 = v.say('n4');
+  await v.until('n4', 'clicks again', 500);
+  await cue('again');
   await waitAnyPty(page, /\$21\.00 each/, 60_000);
   if (!(await app.locator('#each').innerText()).includes('$21.00')) throw new Error('the panel does not show the result the assistant reports');
   await d.mark('fixed');
