@@ -86,7 +86,7 @@ mkdirSync(project);
 spawnSync('git', ['init', '-q', project]);
 const settings = {
   codex: [join(homedir(), '.codex', 'config.toml'),
-    `model = "mock"\nmodel_provider = "mock"\n\n[model_providers.mock]\nname = "mock"\nbase_url = "${url}"\nwire_api = "responses"\n\n[projects.'${project}']\ntrust_level = "trusted"\n`],
+    `model = "mock"\nmodel_provider = "mock"\n\n[model_providers.mock]\nname = "mock"\nbase_url = "${url}"\nwire_api = "responses"\n`],
   opencode: [join(homedir(), '.config', 'opencode', 'opencode.json'), JSON.stringify({
     model: 'mock/mock', small_model: 'mock/mock',
     provider: { mock: { npm: '@ai-sdk/openai-compatible', name: 'mock', options: { baseURL: url, apiKey: 'none' }, models: { mock: { name: 'mock', tool_call: true } } } },
@@ -119,9 +119,12 @@ for (const agent of ['codex', 'opencode']) {
   ctl('term', 'send', id, '--enter', '--', findPrograms);
   await sleep(1000);
   ctl('term', 'send', id, '--enter', '--', typed[agent]);
-  let card;
-  for (const until = Date.now() + 90_000; !card && Date.now() < until; await sleep(1000))
+  let card, trusted = false;
+  for (const until = Date.now() + 90_000; !card && Date.now() < until; await sleep(1000)) {
+    // Codex asks whether it may work in a folder it has not seen: the user's first answer to it, and nothing of BeagleTerm's.
+    if (!trusted && ctl('term', 'read', id).includes('Trust and continue')) { ctl('term', 'key', id, 'enter'); trusted = true; }
     card = (cards().notices ?? []).find((n) => n.title === `Which colour, ${agent}?`);
+  }
   writeFileSync(join(out, `${agent}-screen.txt`), ctl('term', 'read', id));
   writeFileSync(join(out, `${agent}-card.json`), JSON.stringify(card ?? null, null, 2));
   const [file, before] = settings[agent];
