@@ -280,6 +280,11 @@ What a **backlog item** will change, needs and waits for, written before it may 
 The branch the work of a **backlog item** starts from and ends on, where that is not the repository's default. Named by the item or its **project**.
 - Avoid: target branch, main (unless it is the default).
 
+**Background fetch**
+The one download a **host** runs in a repository to bring the remote's branches here for the **backlog**. It goes on when whoever asked no longer waits
+("still being fetched"), and waits longer after each failure. In the code: `BacklogFetch`; a branch that failed more than once in a row is a `FetchTrouble`.
+- Avoid: sync, pull (that changes a worktree), poll.
+
 **Agent slot**
 Room for one working **agent** on a **host**. An agent that only waits can give it up and keep its terminal.
 - Avoid: seat, worker.

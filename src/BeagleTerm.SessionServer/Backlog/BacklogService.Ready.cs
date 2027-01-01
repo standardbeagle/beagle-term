@@ -335,6 +335,7 @@ internal sealed partial class BacklogService
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(updated);
+        if (byUser) FetchAnew(updated);
         Nudge();
         return (Outcome.Done, updated);
     }
@@ -686,7 +687,36 @@ internal sealed partial class BacklogService
             }
             if (git.Started > 0) ServerLog.Log($"backlog: looked at the agents' work: {folders} folders read, {git.Started} git processes, {Stopwatch.GetElapsedTime(began).TotalMilliseconds:0} ms");
         }
-        finally { Volatile.Write(ref _watching, 0); }
+        finally
+        {
+            Volatile.Write(ref _watching, 0);
+            TellFetchTroubles();
+        }
+    }
+
+    /// <summary>The branches that could not be fetched more than once in a row, by project; as last looked at.</summary>
+    public IReadOnlyList<(string Project, FetchTrouble Trouble)> FetchTroubles { get; private set; } = [];
+
+    /// <summary>Tells the clients when other branches fail than before, or one failed again.</summary>
+    private void TellFetchTroubles()
+    {
+        if (Main is not { } main) return;
+        var items = _store.List();
+        List<(string Project, FetchTrouble Trouble)> now = [.. from p in FollowedProjects().Select(p => p.Key).Union(items.Select(i => i.Project), StringComparer.Ordinal)
+            let folder = CheckoutOf(ProjectRoot(p), items)
+            where folder is not null
+            from t in main.Fetching.TroublesIn(folder)
+            select (p, t)];
+        var same = now.Select(t => (t.Project, t.Trouble.Branch, t.Trouble.Failures)).SequenceEqual(FetchTroubles.Select(t => (t.Project, t.Trouble.Branch, t.Trouble.Failures)));
+        if (same) return;
+        FetchTroubles = now;
+        StateChanged?.Invoke();
+    }
+
+    /// <summary>The user wants this item to go on: what waits after a failed fetch is tried now.</summary>
+    private void FetchAnew(BacklogItem item)
+    {
+        if (FolderOf(item) is { } folder) Main?.Fetching.TryAnew(folder);
     }
 
     private string? FolderOf(BacklogItem item) => FolderOf(item, _store.List());
