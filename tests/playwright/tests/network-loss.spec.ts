@@ -134,22 +134,36 @@ test('a real Chromium gets its page although an interface came and went', async 
   const lines: string[] = [];
   const warn = console.warn;
   try {
-    // In the browser's network: each path is held the first time while an interface comes and goes, and answered the next time.
-    const server = dir.file('server.cjs');
-    writeFileSync(server, `const { execFileSync } = require('node:child_process');
-const asked = new Set();
+    // In the browser's network: a web server, and the SOCKS proxy to it. While the file `lose` is there, the next connection is held
+    // and an interface comes and goes: Chromium drops what is still connecting, and keeps a request that is already being answered.
+    const [server, lose] = [dir.file('server.cjs'), dir.file('lose')];
+    writeFileSync(server, `const { execFile } = require('node:child_process');
+const { existsSync, rmSync } = require('node:fs');
+const net = require('node:net');
 const browser = process.ppid;
 setInterval(() => process.ppid === browser || process.exit(), 200);
 require('node:http').createServer((req, res) => {
-  if (req.url === '/favicon.ico') return res.writeHead(404).end();
-  if (req.url !== '/' && !asked.has(req.url)) {
-    asked.add(req.url);
-    execFileSync('sh', ['-c', 'ip link add bt0 type dummy && ip addr add 10.9.9.1/24 dev bt0 && ip link set bt0 up && sleep 0.2 && ip link del bt0']);
+  res.writeHead(200, { 'Content-Type': 'text/html', Connection: 'close' });
+  res.end('<link rel="icon" href="data:,"><h1>' + req.url + '</h1><a target="_blank" rel="noopener" href="/tab">open</a>');
+}).listen(8080, '127.0.0.1');
+net.createServer((phone) => {
+  phone.on('error', () => {});
+  if (existsSync(${JSON.stringify(lose)})) {
+    rmSync(${JSON.stringify(lose)});
+    execFile('sh', ['-c', 'ip link add bt0 type dummy && ip addr add 10.9.9.1/24 dev bt0 && ip link set bt0 up && sleep 0.2 && ip link del bt0']);
     return;
   }
-  res.setHeader('Content-Type', 'text/html');
-  res.end('<h1>' + req.url + '</h1><a target="_blank" rel="noopener" href="/tab">open</a>');
-}).listen(8080, '127.0.0.1');
+  phone.once('data', () => {
+    phone.write(Buffer.from([5, 0]));
+    phone.once('data', () => {
+      const web = net.connect(8080, '127.0.0.1', () => {
+        phone.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));
+        phone.pipe(web).pipe(phone);
+      });
+      web.on('error', () => phone.destroy());
+    });
+  });
+}).listen(1080, '127.0.0.1');
 `);
     const browserInItsNetwork = dir.file('chromium.sh');
     writeFileSync(browserInItsNetwork, `#!/bin/sh
@@ -159,15 +173,17 @@ exec unshare -Urn sh -c 'ip link set lo up; "$0" "$1" </dev/null >/dev/null 2>&1
     console.warn = (line: string) => void lines.push(line);
     const browser = await chromium.launch({ executablePath: browserInItsNetwork });
     try {
-      const context = await browser.newContext({ baseURL: 'http://127.0.0.1:8080' });
+      const context = await browser.newContext({ baseURL: 'http://box.test', proxy: { server: 'socks5://127.0.0.1:1080' } });
       const page = await context.newPage();
       await expect(async () => { await page.goto('/'); }).toPass({ timeout: 15_000 });
+      writeFileSync(lose, '');
       await page.goto('/asked');
       await expect(page.getByRole('heading')).toHaveText('/asked');
+      writeFileSync(lose, '');
       const opening = context.waitForEvent('page');
       await page.getByRole('link').click();
       await expect((await opening).getByRole('heading')).toHaveText('/tab', { timeout: 15_000 });
-      expect(lines).toEqual([expect.stringContaining('page.goto ended'), expect.stringContaining("a new tab's http://127.0.0.1:8080/tab")]);
+      expect(lines).toEqual([expect.stringContaining('page.goto ended'), expect.stringContaining("a new tab's http://box.test/tab")]);
     } finally {
       await browser.close();
     }

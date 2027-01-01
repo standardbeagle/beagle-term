@@ -1,6 +1,6 @@
 /**
- * Chromium ends every request in flight when a network interface of the computer appears or goes (`net::ERR_NETWORK_CHANGED`), and
- * containers of other runs start and stop on a runner all the time. So a navigation that ended with exactly this error is made again,
+ * Chromium ends each request that is still connecting when a network interface of the computer appears or goes
+ * (`net::ERR_NETWORK_CHANGED`), and containers of other runs start and stop on a runner all the time. So a navigation that ended with exactly this error is made again,
  * once, with a line in the log. Every other error is the test's, and so is this one the second time.
  *
  * playwright.config.ts turns it on, which every worker loads, so it also holds for the specs that take `test` from Playwright itself.
