@@ -42,7 +42,7 @@ public class GridAndXrayRpcTests : IAsyncLifetime
     }
 
     /// <summary>Runs a command and returns the notifications it produced, in order, up to its sm.complete.</summary>
-    private async Task<List<(string Method, JsonElement Params)>> ExecAsync(string smId, string command, bool xray)
+    private async Task<List<(string Method, JsonElement Params)>> ExecAsync(string smId, string command, bool xray, bool bashMode = false)
     {
         var seen = new ConcurrentQueue<(string, JsonElement)>();
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -54,7 +54,7 @@ public class GridAndXrayRpcTests : IAsyncLifetime
         _bridge.NotificationReceived += On;
         try
         {
-            var exec = await _bridge.SendRequestAsync("sm.exec", new { command, sessionId = smId, bashMode = false, xray });
+            var exec = await _bridge.SendRequestAsync("sm.exec", new { command, sessionId = smId, bashMode, xray });
             Assert.False(exec.IsError, exec.Error?.Message);
             await done.Task.WaitAsync(TestTimeouts.Hang);
         }
@@ -78,6 +78,33 @@ public class GridAndXrayRpcTests : IAsyncLifetime
         Assert.Equal(3, stages.GetArrayLength());
         Assert.Equal(2, stages[0].GetProperty("count").GetInt32());
         Assert.Equal("filtered", stages[0].GetProperty("nextStage").GetString());
+    }
+
+    [Theory]
+    [InlineData("echo one | grep one", new[] { "echo one", "grep one" })]
+    [InlineData("echo one | grep one | Select-Object -First 1", new[] { "echo one", "grep one", "Select-Object -First 1" })]
+    [InlineData("echo 'one|two' | grep \"e|t\"", new[] { "echo 'one|two'", "grep \"e|t\"" })]
+    public async Task A_bash_lines_stages_are_named_as_typed(string line, string[] typed)
+    {
+        Assert.Equal(typed, await BashStageTextsAsync(line));
+    }
+
+    [Fact]
+    public async Task A_bash_line_that_ran_as_more_stages_than_typed_keeps_the_names_of_what_ran()
+    {
+        // Select-String reads text, so the translation puts a stage of its own in front of it.
+        var texts = await BashStageTextsAsync("echo one | Select-String one");
+
+        Assert.Equal(3, texts.Length);
+        Assert.StartsWith("Invoke-BashEcho", texts[0]);
+    }
+
+    private async Task<string[]> BashStageTextsAsync(string line)
+    {
+        var smId = await ConnectAsync("xr-typed");
+        var frames = await ExecAsync(smId, line, xray: true, bashMode: true);
+        var report = Assert.Single(frames, f => f.Method == "sm.xray");
+        return report.Params.GetProperty("stages").EnumerateArray().Select(s => s.GetProperty("text").GetString()!).ToArray();
     }
 
     [Fact]
