@@ -731,6 +731,8 @@ public sealed class BacklogCloseTests : IDisposable
         Assert.NotEqual(item.ProcessId, now.ProcessId);
         // It may change any file of its plan again.
         Assert.Null(now.ReleasedFiles);
+        // What was made in its folder before is not its agent's.
+        Assert.Equal(_time.GetUtcNow().UtcDateTime, now.ReopenedAt);
         // What it brought to main is there.
         Assert.True(File.Exists(Path.Combine(item.RanIn!, "work.txt")));
         Assert.Equal(BacklogService.Outcome.Refused, (await s.ReopenAsync(item.Id, CancellationToken.None)).Outcome);

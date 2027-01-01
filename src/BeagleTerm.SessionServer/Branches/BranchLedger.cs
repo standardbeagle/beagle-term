@@ -113,7 +113,7 @@ internal sealed partial class BranchLedger(BacklogMain main, BranchDrops drops, 
         foreach (var (folder, repository) in repositories)
         {
             // Asked before the branches are: a drop that comes in meanwhile is not judged by a list made before it.
-            var pending = drops.Pending(repository);
+            var (pending, keptThere) = (drops.Pending(repository), drops.KeptThere(repository));
             // Compared with main as it is there now; where that can't be had, with the last one known, and it says so.
             if ((await main.ReadAsync(folder, null, ct).ConfigureAwait(false)).Error is { } stale) problem = stale;
             var (bases, unasked) = await BasesInAsync(project, folder, repository, requests, null, ct).ConfigureAwait(false);
@@ -136,6 +136,7 @@ internal sealed partial class BranchLedger(BacklogMain main, BranchDrops drops, 
                     dropped.Add(facts.Name);
                     continue;
                 }
+                if (IsGivenUp(keptThere, facts)) continue;
                 var (request, told) = RequestOf(requests, facts);
                 var workers = WorkersOf(project, facts);
                 if (facts.Worktree is { } tree)
@@ -157,6 +158,9 @@ internal sealed partial class BranchLedger(BacklogMain main, BranchDrops drops, 
     private static BranchDrop? DropOf(IReadOnlyList<BranchDrop> pending, BranchFacts facts) =>
         facts.Uncommitted != 0 ? null : pending.FirstOrDefault(d => IsOf(d, facts));
 
+    /// <summary>What the remote kept of a branch that was given up, as long as nobody pushes to it.</summary>
+    private static bool IsGivenUp(IReadOnlyList<BranchDrop> keptThere, BranchFacts facts) => !facts.Local && keptThere.Any(d => IsOf(d, facts));
+
     /// <summary>
     /// Which of the named branches of one repository hold work that is not on main and was not dropped; for whoever would forget the last
     /// thing that names them. <c>Problem</c>: that could not be told.
@@ -173,8 +177,8 @@ internal sealed partial class BranchLedger(BacklogMain main, BranchDrops drops, 
             read = await ReadThemAsync(requests).ConfigureAwait(false);
         // Without a main there is none that the work could be missing from.
         if (read.Error is { } error) return ([], error == BranchReader.NoMain ? null : error);
-        var pending = drops.Pending(common);
-        return ([.. read.Branches.Where(b => (named(b.Name) || named(NameThere(b))) && b is not { Commits: 0, Uncommitted: 0 } && DropOf(pending, b) is null)], null);
+        var (pending, keptThere) = (drops.Pending(common), drops.KeptThere(common));
+        return ([.. read.Branches.Where(b => (named(b.Name) || named(NameThere(b))) && b is not { Commits: 0, Uncommitted: 0 } && DropOf(pending, b) is null && !IsGivenUp(keptThere, b))], null);
 
         async Task<BranchReader.Read> ReadThemAsync(GitHubWork? heard) => await _reader.ReadAsync(folder, ct, n => named(n) || n.IndexOf('/') is > 0 and var slash && named(n[(slash + 1)..]),
             (await BasesInAsync(project, folder, common, heard, named, ct).ConfigureAwait(false)).Bases).ConfigureAwait(false);
@@ -351,7 +355,7 @@ internal sealed partial class BranchLedger(BacklogMain main, BranchDrops drops, 
                     continue;
                 }
                 ct.ThrowIfCancellationRequested();
-                if (await RemoveAsync(project, folder, repository, facts, ct).ConfigureAwait(false) is { } left) ServerLog.Log($"branches: {facts.Name} stays: {left}");
+                if (await RemoveAsync(project, folder, repository, facts, ct, copyStays: () => drop = drop! with { CopyStays = true }).ConfigureAwait(false) is { } left) ServerLog.Log($"branches: {facts.Name} stays: {left}");
                 else
                 {
                     drops.Gone(drop);
@@ -418,7 +422,7 @@ internal sealed partial class BranchLedger(BacklogMain main, BranchDrops drops, 
                 return (DropOutcome.NotSaved, null);
             }
             ServerLog.Log($"branches: {name} at {facts.Tip[..12]} was dropped by {by}");
-            if (await RemoveAsync(project, folder, repository, facts, ct).ConfigureAwait(false) is not { } left) return (DropOutcome.Done, drops.Gone(drop));
+            if (await RemoveAsync(project, folder, repository, facts, ct, copyStays: () => drop = drop with { CopyStays = true }).ConfigureAwait(false) is not { } left) return (DropOutcome.Done, drops.Gone(drop));
             // Somebody waits for this one: the next look tries again at once.
             if (facts.Remote is { } asked) _away.TryRemove((repository, asked), out _);
             ServerLog.Log($"branches: {name} was dropped, and goes later: {left}");

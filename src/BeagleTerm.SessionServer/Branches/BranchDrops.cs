@@ -20,6 +20,8 @@ internal sealed record BranchDrop(string Id, string Project, string Repository, 
     public DateTime? BroughtBackAt { get; init; }
     /// <summary>It was brought back, and its copy on the remote was not.</summary>
     public bool NotPushedBack { get; init; }
+    /// <summary>It was given up and is gone here, and the remote keeps its copy.</summary>
+    public bool CopyStays { get; init; }
 }
 
 /// <summary>
@@ -91,6 +93,9 @@ internal sealed class BranchDrops(string directory, TimeProvider? time = null)
     /// <summary>The drops of a repository whose branch still has to go. One that went and was brought back is a branch like any other.</summary>
     public IReadOnlyList<BranchDrop> Pending(string repository) => [.. List().Where(d => d.GoneAt is null && d.Repository == repository)];
 
+    /// <summary>The drops of a repository whose copy the remote did not let go: what it holds was given up, and is nobody's work to finish.</summary>
+    public IReadOnlyList<BranchDrop> KeptThere(string repository) => [.. List().Where(d => d.CopyStays && d.Repository == repository)];
+
     /// <summary>Nothing was removed after all: the record goes, and the copy with it.</summary>
     public void Withdraw(BranchDrop drop)
     {
@@ -134,7 +139,7 @@ internal sealed class BranchDrops(string directory, TimeProvider? time = null)
     {
         var before = _time.GetUtcNow().UtcDateTime - Kept;
         lock (_lock)
-            foreach (var old in List().Concat(Merged()).Where(d => d.At < before && d is { GoneAt: not null, BroughtBackAt: null }))
+            foreach (var old in List().Concat(Merged()).Where(d => d.At < before && d is { GoneAt: not null, BroughtBackAt: null, CopyStays: false }))
             {
                 try
                 {

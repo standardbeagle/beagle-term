@@ -102,15 +102,22 @@ internal sealed class BranchReader(BacklogMain main, TimeProvider? time = null)
         }
         foreach (var (branch, when) in visited.Where(v => !made.Contains(v.Key)))
             if (await BranchLedger.BeginningAsync(folder, branch, ct).ConfigureAwait(false) is { } began && when.Any(w => (w - began.At).Duration() <= TimeSpan.FromSeconds(1))
-                && !await IsSomebodysAsync(folder, began.From, baseBranch, b => isOwn(b) || made.Contains(b), ct).ConfigureAwait(false)) made.Add(branch);
+                && !await IsSomebodysAsync(folder, branch, began.From, since, baseBranch, b => isOwn(b) || made.Contains(b), ct).ConfigureAwait(false)) made.Add(branch);
         return made;
     }
 
-    /// <summary>Whether a branch was begun from what was fetched or from another's branch on a remote, not from main there or the base.</summary>
-    private static async Task<bool> IsSomebodysAsync(string folder, string from, string? baseBranch, Func<string, bool> isOwn, CancellationToken ct)
+    /// <summary>
+    /// Whether a branch is one that others work on or start from: it was on a remote before its agent pushed it, or was begun from what was
+    /// fetched or from another's branch there. Of main there, or the base, only a branch with a name of its own is begun anew.
+    /// </summary>
+    private static async Task<bool> IsSomebodysAsync(string folder, string branch, string from, DateTime since, string? baseBranch, Func<string, bool> isOwn, CancellationToken ct)
     {
         const string Remotes = "refs/remotes/";
-        if (from.EndsWith("FETCH_HEAD", StringComparison.Ordinal)) return true;
+        if (branch is "main" or "master" || branch == baseBranch || from.EndsWith("FETCH_HEAD", StringComparison.Ordinal)) return true;
+        var copies = await RepositoryGit.ReadAsync(folder, ["for-each-ref", "--format=%(refname)", $"{Remotes}*/{branch}"], ct).ConfigureAwait(false);
+        if (copies is not { ExitCode: 0, TimedOut: false, Truncated: false }) return true;
+        foreach (var copy in copies.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            if (await BranchLedger.HistoryAsync(folder, copy, ct).ConfigureAwait(false) is not [.., { What: "update by push", At: var pushed }] || pushed < since.AddSeconds(-1)) return true;
         var full = from.StartsWith(Remotes, StringComparison.Ordinal);
         var name = full ? from[Remotes.Length..] : from;
         if (name.IndexOf('/') is not (> 0 and var slash)) return false;
@@ -121,6 +128,7 @@ internal sealed class BranchReader(BacklogMain main, TimeProvider? time = null)
             if (tip is null) return false;
         }
         var there = name[(slash + 1)..];
+        if (there == branch) return true;
         if (there is "main" or "master" or "HEAD" || there == baseBranch || isOwn(there)) return false;
         var head = await RepositoryGit.ReadAsync(folder, ["symbolic-ref", "--quiet", $"{Remotes}{name[..slash]}/HEAD"], ct).ConfigureAwait(false);
         return head.ExitCode != 0 || head.Stdout.Trim() != Remotes + name;

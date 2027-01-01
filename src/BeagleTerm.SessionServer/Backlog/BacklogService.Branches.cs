@@ -254,7 +254,7 @@ internal sealed partial class BacklogService
     {
         if (Branches is null || item is not { IsBranchSettler: false, State: BacklogStates.Finished or BacklogStates.Failed, StartedAt: { } started, EndedAt: { } ended, Worktree: { Path: var folder } tree }
             || _askedWhatItMade.TryGetValue(item.Id, out var asked) && asked == ended || RepositoryGit.PlaceOf(folder) is null) return true;
-        if (await BranchReader.MadeInAsync(folder, started, ended, tree.BaseBranch, b => BacklogBranchName.IsFor(b, item.Id) || b == tree.Branch, ct).ConfigureAwait(false) is not { } names
+        if (await BranchReader.MadeInAsync(folder, item.ReopenedAt is { } again && again > started ? again : started, ended, tree.BaseBranch, b => BacklogBranchName.IsFor(b, item.Id) || b == tree.Branch, ct).ConfigureAwait(false) is not { } names
             || await RepositoryGit.CommonAsync(folder, ct).ConfigureAwait(false) is not { } repository) return false;
         var made = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var name in names.Where(n => MayBeOwn(item, n)))

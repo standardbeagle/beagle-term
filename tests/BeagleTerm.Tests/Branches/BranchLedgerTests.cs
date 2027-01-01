@@ -430,6 +430,24 @@ public sealed class BranchLedgerTests : IDisposable
     }
 
     [Fact]
+    public async Task What_the_remote_keeps_of_a_dropped_branch_is_nobodys_work_to_finish_until_somebody_pushes_to_it()
+    {
+        var tip = await NewRepos();
+        await Git(Remote, "config", "receive.denyDeletes", "true");
+        Assert.Equal(BranchLedger.DropOutcome.Done, (await Drop("topic", tip)).Outcome);
+        Assert.Equal("main | main topic", await Branches());
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.Empty((await _ledger.LookAsync(Project, CancellationToken.None)).NotOnMain);
+            Assert.Equal(0, await Tidy());
+        }
+        await Git(Checkout, "checkout", "-q", "--detach", "origin/topic");
+        await Git(Checkout, "commit", "-q", "--allow-empty", "-m", "theirs");
+        await Git(Checkout, "push", "-q", "origin", "HEAD:refs/heads/topic");
+        Assert.Contains((await _ledger.LookAsync(Project, CancellationToken.None)).NotOnMain, b => b.Facts.Name == "origin/topic");
+    }
+
+    [Fact]
     public async Task What_the_remote_has_of_a_dropped_branch_goes_too_when_the_last_files_were_never_pushed()
     {
         var tip = await NewRepos();

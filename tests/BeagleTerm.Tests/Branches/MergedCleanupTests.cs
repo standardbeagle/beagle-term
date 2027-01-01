@@ -321,17 +321,25 @@ public sealed class MergedCleanupTests : IDisposable
     public async Task What_is_made_in_a_folder_after_its_item_ended_or_taken_from_somebody_is_not_the_items()
     {
         var tree = await Merged();
-        await Git(Checkout, "push", "-q", "origin", "main:refs/heads/theirs", "main:refs/heads/theirs-too");
+        await Git(Checkout, "push", "-q", "origin", "main:refs/heads/theirs", "main:refs/heads/theirs-too", "main:refs/heads/develop");
+        await Git(_temp.Path, "clone", "-q", Remote, Under("colleague"));
+        await Git(Under("colleague"), "push", "-q", "origin", "HEAD:refs/heads/detour");
         var began = DateTime.UtcNow.AddMinutes(-1);
         await Git(tree, "fetch", "-q", "origin");
         await Git(tree, "checkout", "-q", "theirs");
         await Git(tree, "checkout", "-q", "-b", "other-name", "origin/theirs-too");
+        await Git(tree, "checkout", "-q", "develop");
+        await Git(tree, "checkout", "-q", "--detach", "origin/detour");
+        await Git(tree, "checkout", "-q", "-b", "detour");
+        await Git(tree, "checkout", "-q", "-b", "from-base", "origin/develop");
+        await Git(tree, "checkout", "-q", "-b", "pushed", "origin/main");
+        await Git(tree, "push", "-q", "-u", "origin", "pushed");
         await Git(tree, "checkout", "-q", "-b", "from-main", "origin/main");
         await Git(tree, "checkout", "-q", "-b", "own");
         await Task.Delay(TimeSpan.FromSeconds(3));
         var ended = DateTime.UtcNow.AddSeconds(-1.5);
         await Git(tree, "checkout", "-q", "-b", "after");
-        Assert.Equal(["from-main", "own"], (await BranchReader.MadeInAsync(tree, began, ended, null, b => b == "bl/one", CancellationToken.None))!.Order());
+        Assert.Equal(["from-base", "from-main", "own", "pushed"], (await BranchReader.MadeInAsync(tree, began, ended, "develop", b => b == "bl/one", CancellationToken.None))!.Order());
     }
 
     [Fact]
