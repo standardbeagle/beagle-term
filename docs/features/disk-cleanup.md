@@ -93,7 +93,8 @@ An owner file holds JSON with `pid`, `startTicks` (the start of that process, in
 Each thing is written to `cleanups.json` before it is touched. One that was cut off, by a restart of the server or an error, is finished by the next
 pass, or taken back when somebody uses it by then. Right before each step it is judged once more.
 
-The Fleet panel's **Efficiency** shows the space that the connected hosts freed in the days it covers, without what the kept originals take up.
+The Fleet panel's **Efficiency** shows the space that the connected hosts freed in the days it covers, without what the kept originals take up, and how
+many things went by their age alone. Each of those is one whose maker has no handler for its end ([job-endings](job-endings.md)).
 
 What can't be proven (`unproven`: files of another user, a folder that can't be read) stays. That is a gap in this duty and not a question for
 you: it is put on the list for whatever reviews the state of your machines ([fleet-allocation](fleet-allocation.md), `unproven-leftover`).
@@ -105,5 +106,5 @@ keep list.
 ## Where
 
 `src/BeagleTerm.SessionServer/Cleanup/`: `DiskCleanup` (the passes), `TemporaryFolders` and `TranscriptCleanup` (what may go), `TranscriptTrim` (what is cut
-from a transcript), `OpenThreads` (which threads are in use), `CleanupLog` (the record), `CleanupRpcHandler` (`cleanup.*`). The mode and the passes
+from a transcript), `OpenThreads` (which threads are in use; what BeagleTerm keeps of its panels it reads through `Conversations/PanelRecords`), `CleanupLog` (the record), `CleanupRpcHandler` (`cleanup.*`). The mode and the passes
 are `HostDuties/HostDuty`'s. The states: [disk-cleanup](../states/disk-cleanup.md).

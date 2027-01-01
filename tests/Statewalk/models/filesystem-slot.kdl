@@ -1,0 +1,110 @@
+// The slot a file tree operation (list, stat, watch) runs in, and the line for it (FileTreeRpcHandler.RunNativeAsync, TakeSlotAsync).
+// An operation is a blocking system call on a thread of its own. The slots limit how many run at once; a call that does not
+// come back by its deadline is given up, and gives its slot back while its thread still hangs, for so many calls at a time.
+//
+// One slot, a line of one, and one call that may hang without a slot, fixture: one-filesystem-slot. The product has eight, sixteen and sixteen.
+//
+// Safety: no operation waits beside a free slot (`nobody-waits-beside-a-free-slot`), whichever way the slot came free: the call
+// ended, before its deadline or long after, or its deadline took the slot from it. The limits of the line are held step by step: it is
+// never longer than it may be (`askWhenTheLineIsFull`), nobody stays in it past the wait (`mostOfTheDeadline`, `waitEnds`) or after
+// leaving (`leaves`), and a call that is given up while another one hangs keeps its slot (`deadlineKeepsTheSlot`), so the hanging
+// threads have a ceiling.
+// `slot-goes-to-nobody` frees the slot without a look at the line: ask, join, finishForTheNext.
+model "filesystem-slot"
+fixture "one-filesystem-slot"
+
+actor "daemon" role="daemon"
+
+machine "Slot" {
+    state "Free" initial=#true observe="the slot is free"
+    state "Held" observe="an operation runs in it"
+    state "Late" observe="the same operation, 27 of its 30 seconds after it was asked for"
+    state "Kept" observe="its operation was answered with a timeout, and its call still hangs in the slot"
+    instance "slot"
+
+    action "ask" environment=#true description="an operation is asked for: it runs at once" {
+        move from="Free" to="Held"
+        roles "daemon"
+    }
+    action "finish" environment=#true description="the call in the slot ends, and nobody waits" {
+        move from="Held" to="Free"
+        move from="Late" to="Free"
+        move from="Kept" to="Free"
+        roles "daemon"
+        requires "line is Empty" bound=#true
+    }
+    action "finishForTheNext" environment=#true description="the call in the slot ends: who waits gets it" {
+        move from="Held" to="Held"
+        move from="Late" to="Held"
+        move from="Kept" to="Held"
+        roles "daemon"
+        requires "line is Waiting" bound=#true
+        effect instance="line" from="Waiting" to="Empty"
+    }
+    action "mostOfTheDeadline" environment=#true description="27 seconds after it was asked for it still runs: who waited is refused meanwhile, after 5 seconds" {
+        move from="Held" to="Late"
+        roles "daemon"
+        effect instance="line" from="Waiting" to="Empty"
+    }
+    action "deadline" environment=#true description="its 30 seconds are over: it is answered with a timeout, and its slot is taken from the call that hangs" {
+        move from="Late" to="Free"
+        roles "daemon"
+        requires "parked is None and line is Empty" bound=#true
+        effect instance="parked" from="None" to="One"
+    }
+    action "deadlineForTheNext" environment=#true description="the same while another operation waits, which gets the slot" {
+        move from="Late" to="Held"
+        roles "daemon"
+        requires "parked is None and line is Waiting" bound=#true
+        effect instance="parked" from="None" to="One"
+        effect instance="line" from="Waiting" to="Empty"
+    }
+    action "deadlineKeepsTheSlot" environment=#true description="its 30 seconds are over while another call already hangs without a slot: it is answered, and its call keeps the slot" {
+        move from="Late" to="Kept"
+        roles "daemon"
+        requires "parked is One" bound=#true
+    }
+}
+
+machine "Line" {
+    state "Empty" initial=#true observe="nobody waits"
+    state "Waiting" observe="one operation waits for the slot, unanswered"
+    instance "line"
+
+    action "join" environment=#true description="an operation is asked for while the slot is taken: it waits" {
+        move from="Empty" to="Waiting"
+        roles "daemon"
+        requires "slot is Held or slot is Late or slot is Kept" bound=#true
+    }
+    action "askWhenTheLineIsFull" environment=#true description="another one is asked for: refused at once, and it never runs" {
+        move from="Waiting" to="Waiting"
+        roles "daemon"
+    }
+    action "waitEnds" environment=#true description="5 seconds pass beside a call that hangs: who waits is refused, and never runs" {
+        move from="Waiting" to="Empty"
+        roles "daemon"
+        requires "slot is Kept" bound=#true
+    }
+    action "leaves" environment=#true description="the connection of who waits ends: it gives up its place, and never runs" {
+        move from="Waiting" to="Empty"
+        roles "daemon"
+    }
+}
+
+machine "Parked" {
+    state "None" initial=#true observe="no call hangs without a slot"
+    state "One" observe="one does, as many as may"
+    instance "parked"
+
+    action "comesBack" environment=#true description="the call that hung without a slot ends: no slot comes free by it" {
+        move from="One" to="None"
+        roles "daemon"
+    }
+}
+
+invariant "nobody-waits-beside-a-free-slot" "slot is Free => line is Empty"
+
+variant "slot-goes-to-nobody" expect="nobody-waits-beside-a-free-slot" description="a slot that comes free is only marked free, and who waits is not told" {
+    change "Slot.finishForTheNext" "move" from="Held" to="Free"
+    remove "Slot.finishForTheNext" "effect"
+}

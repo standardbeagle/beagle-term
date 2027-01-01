@@ -69,7 +69,8 @@ internal sealed record CleanupRecord(string Id, CleanupKind Kind, string Path, C
 /// <summary>What was freed in one hour; less than nothing when an original was put back.</summary>
 /// <param name="At">When the hour began, in milliseconds.</param>
 /// <param name="ByAge">How much of it was of things that went by their age alone (<see cref="CleanupItem.ByAge"/>).</param>
-internal sealed record FreedHour(long At, long Bytes, long ByAge = 0);
+/// <param name="CountByAge">How many things that were. Each is one whose maker has no handler for its end.</param>
+internal sealed record FreedHour(long At, long Bytes, long ByAge = 0, int CountByAge = 0);
 
 /// <summary>
 /// What was cleaned up, on disk before it is done (<c>cleanups.json</c>), so the next pass or the next server can finish it and a
@@ -142,12 +143,13 @@ internal sealed class CleanupLog
         var over = records.Count(r => !Stays(r)) - MaxClosed;
         if (over > 0) records.RemoveAll(r => !Stays(r) && r.Id != record.Id && over-- > 0);
         var hours = was.Hours;
-        if (freed != 0)
+        var nobodys = record is { ByAge: true, State: CleanupState.Freed };
+        if (freed != 0 || nobodys)
         {
             var hour = record.ChangedAt.ToUnixTimeMilliseconds() / 3_600_000 * 3_600_000;
             var oldest = (record.ChangedAt - HoursKept).ToUnixTimeMilliseconds();
             var so = was.Hours.FirstOrDefault(h => h.At == hour) ?? new FreedHour(hour, 0);
-            hours = [.. was.Hours.Where(h => h.At != hour && h.At > oldest), new FreedHour(hour, so.Bytes + freed, so.ByAge + (record.ByAge ? freed : 0))];
+            hours = [.. was.Hours.Where(h => h.At != hour && h.At > oldest), new FreedHour(hour, so.Bytes + freed, so.ByAge + (record.ByAge ? freed : 0), so.CountByAge + (nobodys ? 1 : 0))];
         }
         var next = new Saved(records, hours, was.Total + freed);
         if (_path is not null)

@@ -188,6 +188,10 @@ function createFileTreeStore() {
     });
   }
 
+  // The watches a reconnect asked for again, by correlationId. Their answer re-lists the directory once, also when the
+  // watch was refused (an error reply names no path): its contents may have changed while detached.
+  const rewatches = new Map<string, { smId: string; path: string }>();
+
   let unsubscribes: (() => void)[] = [];
 
   function initialize(): void {
@@ -234,18 +238,22 @@ function createFileTreeStore() {
     );
 
     unsubscribes.push(
-      on<{ sessionManagerId?: string; path?: string; watching?: boolean; error?: string | null }>(
+      on<{ correlationId?: string; sessionManagerId?: string; path?: string; watching?: boolean; error?: string | null }>(
         'filetree:watchResult',
         (payload) => {
+          const again = payload.correlationId ? rewatches.get(payload.correlationId) : undefined;
+          if (again) rewatches.delete(payload.correlationId!);
           // The tree lists a directory and only then watches it (FileTree.loadRoot, FileTreeNode's
           // expand). A change that lands after the listing's snapshot and before the watch is
           // installed raises no event, so it stayed missing until something else changed there —
           // a folder made by another program right after the tree opened never appeared. The
           // installed watch sees everything from here on, so one re-list now closes the gap.
-          const smId = payload.sessionManagerId;
-          if (!smId || !payload.path || payload.error || payload.watching !== true) return;
-          const key = keyOf(smId, payload.path);
-          if (watchedByKey.has(key) && entriesByKey.has(key)) scheduleRelist(smId, payload.path);
+          const smId = again?.smId ?? payload.sessionManagerId;
+          const path = again?.path ?? payload.path;
+          if (!smId || !path) return;
+          if (!again && (payload.error || payload.watching !== true)) return;
+          const key = keyOf(smId, path);
+          if (watchedByKey.has(key) && entriesByKey.has(key)) scheduleRelist(smId, path);
         }
       )
     );
@@ -288,15 +296,17 @@ function createFileTreeStore() {
         if (!smId) return;
         // Connect or reconnect. On reconnect the server tore down this connection's watches with
         // the old client; the store still believes it is watching (state survives reconnect, tmux
-        // model). Re-issue the watch for every directory this session still watches and refresh its
-        // listing — contents may have changed while detached. First connect: no watches yet, no-op.
+        // model). Re-issue the watch for every directory this session still watches; its answer
+        // refreshes the listing (`rewatches`). Listing here too asked the host for every directory
+        // twice at once. First connect: no watches yet, no-op.
         const keys = [...watchedByKey.keys()];
         for (const key of keys) {
           const prefix = smId + KEY_SEP;
           if (!key.startsWith(prefix)) continue;
           const path = key.slice(prefix.length);
-          send('filetree:watch', { correlationId: crypto.randomUUID(), sessionManagerId: smId, path });
-          if (entriesByKey.has(key)) scheduleRelist(smId, path);
+          const correlationId = crypto.randomUUID();
+          rewatches.set(correlationId, { smId, path });
+          send('filetree:watch', { correlationId, sessionManagerId: smId, path });
         }
       })
     );
@@ -308,6 +318,7 @@ function createFileTreeStore() {
         // this bridge). Watch state is intentionally preserved — capabilities:listed re-issues the
         // watches on reconnect (tmux model). A list that dies this way is a FAILED listing, recorded
         // like a server error, so the tree shows it (with a retry) instead of a blank panel.
+        for (const [id, w] of rewatches) if (w.smId === smId) rewatches.delete(id);
         for (const p of [...pendingLists.values()]) {
           if (p.smId !== smId) continue;
           if (!p.superseded) recordListError(smId, p.path, 'session disconnected');
@@ -511,6 +522,7 @@ function createFileTreeStore() {
     pendingLists.clear();
     pendingStats.clear();
     pendingRelists.clear();
+    rewatches.clear();
     relistScheduled = false;
     entriesByKey.clear();
     truncatedByKey.clear();

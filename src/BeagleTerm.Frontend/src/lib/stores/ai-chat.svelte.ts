@@ -83,6 +83,13 @@ export type WorkState = 'running' | 'done' | 'failed' | 'interrupted' | 'denied'
 export interface FileChange {
   path: string;
   hunks: { oldStart?: number; newStart?: number; lines: string[] }[];
+  /** The texts the call put in the place of others, as the CLI says it did. Not of a call that writes a whole file. */
+  texts?: { before: string; after: string; all?: true }[];
+  /**
+   * The whole file before the call; null where there was none. Missing where the CLI did not say: it leaves out a file of more
+   * than some 10,000 characters. Kept with a chat's first edit of a file only.
+   */
+  original?: string | null;
 }
 
 /** The subagent a call started. Its state is the call's. */

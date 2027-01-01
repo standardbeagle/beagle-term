@@ -1,6 +1,6 @@
 // Helpers shared by the PowerShell / Windows demo videos (scripts/demo-video/powershell/*).
 // Builds on the harness's lib/beagle.mjs; everything here is specific to these videos:
-// the last result block, keyboard-chord badges, a drag ghost for the drop beat, and the
+// the last result block, keyboard-chord badges, and the
 // Vite-dev-server preference hooks the E2E specs use to set Strata styles.
 import {ACTIVE, sel, clickOn, glide, runCommand, openApp, installCursor, waitReady} from '../../lib/beagle.mjs';
 
@@ -135,58 +135,4 @@ export async function setObjectPrefs(page, {stylesheet, defaultView} = {}) {
     if (css !== undefined) m.objectStylesheet.set(css);
     if (view !== undefined) m.defaultObjectView.set(view);
   }, [stylesheet, defaultView]);
-}
-
-// --- the drop beat -------------------------------------------------------------------------
-// A real OS drag cannot be synthesized in a browser. WebView2 hands the page a File whose `path`
-// is the real OS path; that File is what the app's drop handlers read (utils/drop-upload.ts), so
-// the beat builds exactly that File, draws a drag ghost along the pointer's path, and dispatches
-// dragenter/dragover/drop on the target. Everything after the drop is the app's own code path:
-// transfer:uploadTree, the transport's copy, the progress widget, the listing refresh.
-export async function dropPaths(page, target, items, {from = {x: 1300, y: 820}} = {}) {
-  const loc = typeof target === 'string' ? page.locator(target) : target;
-  await loc.waitFor({state: 'visible', timeout: 15_000});
-  const box = await loc.boundingBox();
-  const to = {x: box.x + box.width / 2, y: box.y + Math.min(box.height / 2, 160)};
-  const label = items.map((i) => i.name + (i.dir ? '/' : '')).join(', ');
-  await page.evaluate(([lbl, at]) => {
-    const g = document.createElement('div');
-    g.id = '__demo_ghost';
-    g.textContent = (lbl.includes('/') ? '\u{1F4C1} ' : '\u{1F4C4} ') + lbl;
-    g.style.cssText = 'position:fixed;z-index:2147483645;pointer-events:none;padding:8px 14px;border-radius:8px;'
-      + 'background:rgba(79,140,255,.9);color:#fff;font:600 16px system-ui,sans-serif;'
-      + 'box-shadow:0 6px 20px rgba(0,0,0,.45);transform:translate(14px,14px)';
-    g.style.left = at.x + 'px'; g.style.top = at.y + 'px';
-    document.body.appendChild(g);
-    addEventListener('mousemove', (e) => { g.style.left = e.clientX + 'px'; g.style.top = e.clientY + 'px'; }, true);
-  }, [label, from]);
-  await glide(page, from.x, from.y, {steps: 1});
-  const fire = (type) => loc.evaluate((el, [t, its]) => {
-    const files = its.map((i) => {
-      const f = new File([i.dir ? '' : 'x'], i.name);
-      Object.defineProperty(f, 'path', {value: i.path});
-      return f;
-    });
-    const dt = {
-      types: ['Files'], files, dropEffect: 'copy', effectAllowed: 'all',
-      items: its.map((i) => ({kind: 'file', webkitGetAsEntry: () => ({isDirectory: !!i.dir, isFile: !i.dir})})),
-      getData: () => '', setData: () => {},
-    };
-    const e = new Event(t, {bubbles: true, cancelable: true});
-    Object.defineProperty(e, 'dataTransfer', {value: dt});
-    const r = el.getBoundingClientRect();
-    Object.defineProperty(e, 'clientX', {value: r.x + r.width / 2});
-    Object.defineProperty(e, 'clientY', {value: r.y + 40});
-    el.dispatchEvent(e);
-  }, [type, items]);
-  // Glide in; enter the zone two thirds of the way, hover, drop.
-  const mid = {x: from.x + (to.x - from.x) * 0.66, y: from.y + (to.y - from.y) * 0.66};
-  await glide(page, mid.x, mid.y, {steps: 24});
-  await fire('dragenter');
-  await fire('dragover');
-  await glide(page, to.x, to.y, {steps: 14});
-  await fire('dragover');
-  await page.waitForTimeout(900);
-  await fire('drop');
-  await page.evaluate(() => document.getElementById('__demo_ghost')?.remove());
 }

@@ -35,15 +35,17 @@ if (args[0] === 'auth' && args[1] === 'status') {
     ], { stdio: 'ignore' });
   });
 } else if (args.length === 0) {
-  const email = all()[folder];
-  process.stdout.write(`\u25cf Fake Claude on ${email}\r\n  \u23bf  You've hit your weekly limit\r\n\r\n\u276f `);
+  // The daemon types only into an input box it can see: two rules with the glyph between them, the cursor behind it.
+  const rule = '\u2500'.repeat(40);
+  const show = (text) => process.stdout.write(`\x1b[2J\x1b[H${text}\r\n\r\n${rule}\r\n\u276f \r\n${rule}\x1b[A\x1b[3G`);
+  show(`\u25cf Fake Claude on ${all()[folder]}\r\n  \u23bf  You've hit your weekly limit`);
   process.stdin.setRawMode?.(true);
   let line = '';
   process.stdin.on('data', (d) => {
     for (const ch of d.toString()) {
       if (ch === '\x03') process.exit(0);
       if (ch !== '\r') { line += ch; process.stdout.write(ch); continue; }
-      process.stdout.write('\x1b[2J\x1b[H' + `> ${line}\r\n\u25cf Working again on ${all()[folder]}\r\n\r\n\u276f `);
+      show(`> ${line}\r\n\u25cf Working again on ${all()[folder]}`);
       line = '';
     }
   });

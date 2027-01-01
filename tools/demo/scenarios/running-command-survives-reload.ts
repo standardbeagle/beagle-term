@@ -4,7 +4,7 @@ import { blocks, echoMarker, IDLE, RUNNING, stamp, submit } from './_shared';
 const TOTAL_TICKS = 240; // × 500ms = 2 minutes: far longer than the scenario needs before Ctrl+C
 
 /**
- * The fix: a command still running when the page reloads comes back OPEN (desktop-restore.ts
+ * The fix: a command still running when the page reloads comes back OPEN (restore-transcripts.ts
  * `restoreTranscript` / `isStillRunning`), keeps receiving its output, and is still the thing
  * Ctrl+C cancels — instead of a finished-looking block over a session that is silently busy.
  */

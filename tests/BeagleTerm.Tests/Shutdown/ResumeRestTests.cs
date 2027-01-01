@@ -157,7 +157,7 @@ public sealed class ResumeRestTests : IDisposable
         Assert.Contains("was not run again", op.Cut.Note);
         Assert.Equal((RunOutcome.Unknown, "cut-off-not-run-again"), (op.Outcome!.Outcome, op.Outcome.Cause));
         Assert.False(op.Outcome.Alerts);
-        var wire = JsonSerializer.SerializeToElement(OperationRpcHandler.Project(op));
+        var wire = JsonSerializer.SerializeToElement(OperationRpcHandler.Project(op, null));
         Assert.Equal("cut-off", wire.GetProperty("state").GetString());
         Assert.Equal("not-run-again", wire.GetProperty("cutOff").GetProperty("why").GetString());
         Assert.Equal(op.Cut.Note, wire.GetProperty("note").GetString());

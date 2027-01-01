@@ -1,0 +1,168 @@
+// The life of a job, an operation the session server runs, and of what it writes (Jobs/JobKeeper, JobHandlers, JobOutput;
+// docs/features/job-endings.md). What a job left used to stay until somebody guessed from its age that it might go.
+//
+// One job with its own temporary folder. In it are a file it said it wants kept and one that nobody asked for. However it ends, a handler
+// keeps what is worth it with the job's result and removes the folder. The record is on disk before the folder is made, so that a
+// server that comes after can go on.
+//
+// Safety: no ending is without a handler, and nothing a job left is there without a handler that sees to it or says that it could not.
+// Progress: whatever goes wrong, what is left has a way to its end.
+//
+// Observed through the record on disk, the folder and the files of the result. Time is a test clock.
+//
+// Not modelled, in unit tests (tests/BeagleTerm.Tests/Jobs): which files are kept, the limits, and that a real program brings about each ending.
+model "job-life"
+fixture "one-job"
+
+actor "daemon" role="daemon"
+actor "user" role="user"
+
+machine "Job" {
+    state "None" initial=#true terminal=#true observe="there is no job, no folder and no record"
+    state "Running" observe="its record says that it runs, and its folder is there"
+    state "Ending" observe="it has ended, and its handler could not clear it yet and will try again"
+    state "Kept" terminal=#true observe="its result has the file that was declared and not the other one, and its folder is gone"
+    state "Gone" terminal=#true observe="neither folder nor record is left"
+    state "Stuck" observe="its handler failed for good: its record says what is left"
+
+    field "ending" type="string" initial="none" observe="how it ended, by its record: none while it has none"
+    field "handler" type="string" initial="none" observe="none, open while it is to be tried again, done, or failed for good"
+    field "folder" type="string" initial="none" observe="its temporary folder: none, or there"
+
+    instance "job"
+
+    action "starts" environment=#true description="an operation is started: its record is written, then its folder is made" {
+        move from="None" to="Running"
+        roles "user"
+        set "folder" "'there'"
+    }
+    action "startsOnAFullDisk" environment=#true description="its record can't be written, so neither folder nor program is started" {
+        move from="None" to="None"
+        roles "user"
+    }
+    action "passes" environment=#true description="it ends well" {
+        move from="Running" to="Kept"
+        roles "daemon"
+        set "ending" "'passed'"
+        set "handler" "'done'"
+        set "folder" "'none'"
+    }
+    action "fails" environment=#true description="it delivers a result that is no good" {
+        move from="Running" to="Kept"
+        roles "daemon"
+        set "ending" "'failed'"
+        set "handler" "'done'"
+        set "folder" "'none'"
+    }
+    action "crashes" environment=#true description="it ends by a crash of its own" {
+        move from="Running" to="Kept"
+        roles "daemon"
+        set "ending" "'crashed'"
+        set "handler" "'done'"
+        set "folder" "'none'"
+    }
+    action "timesOut" environment=#true description="tman ends it at its time limit" {
+        move from="Running" to="Kept"
+        roles "daemon"
+        set "ending" "'timed-out'"
+        set "handler" "'done'"
+        set "folder" "'none'"
+    }
+    action "runsOutOfMemory" environment=#true description="it is ended at its memory limit" {
+        move from="Running" to="Kept"
+        roles "daemon"
+        set "ending" "'out-of-memory'"
+        set "handler" "'done'"
+        set "folder" "'none'"
+    }
+    action "isKilled" environment=#true description="somebody kills it, and nobody says who" {
+        move from="Running" to="Kept"
+        roles "daemon"
+        set "ending" "'killed'"
+        set "handler" "'done'"
+        set "folder" "'none'"
+    }
+    action "fillsTheDisk" environment=#true description="it fails when no room is left on the disk" {
+        move from="Running" to="Kept"
+        roles "daemon"
+        set "ending" "'disk-full'"
+        set "handler" "'done'"
+        set "folder" "'none'"
+    }
+    action "couldNotStart" environment=#true description="its program never ran" {
+        move from="Running" to="Kept"
+        roles "daemon"
+        set "ending" "'could-not-start'"
+        set "handler" "'done'"
+        set "folder" "'none'"
+    }
+    action "isLost" environment=#true description="it goes with its machine or server, and the next server finds its record" {
+        move from="Running" to="Kept"
+        roles "daemon"
+        set "ending" "'lost'"
+        set "handler" "'done'"
+        set "folder" "'none'"
+    }
+    action "isCancelled" environment=#true description="somebody cancels it: nobody wants what it wrote" {
+        move from="Running" to="Gone"
+        roles "user"
+        set "folder" "'none'"
+    }
+    action "isTakenBack" environment=#true description="it makes room for more urgent work and runs again from the start" {
+        move from="Running" to="Gone"
+        roles "daemon"
+        set "folder" "'none'"
+    }
+    action "endsWhileHeld" environment=#true description="it fails, and something still holds its folder" {
+        move from="Running" to="Ending"
+        roles "daemon"
+        set "ending" "'failed'"
+        set "handler" "'open'"
+    }
+    action "serverRestarts" environment=#true description="the server goes, and the next one goes on with what is on record" {
+        move from="Running" to="Running"
+        move from="Ending" to="Ending"
+        roles "daemon"
+    }
+    action "isLetGo" environment=#true description="what held the folder lets go before the last try" {
+        move from="Ending" to="Kept"
+        roles "daemon"
+        set "handler" "'done'"
+        set "folder" "'none'"
+    }
+    action "staysHeld" environment=#true description="it is held through the last try" {
+        move from="Ending" to="Stuck"
+        roles "daemon"
+        set "handler" "'failed'"
+    }
+    action "repaired" environment=#true description="somebody repaired what made it fail, or needs its output no more" {
+        move from="Kept" to="Gone"
+        move from="Stuck" to="Gone"
+        roles "user"
+        set "ending" "'none'"
+        set "handler" "'none'"
+        set "folder" "'none'"
+    }
+    action "repairedTooEarly" environment=#true description="the same while it runs: refused" {
+        move from="Running" to="Running"
+        roles "user"
+    }
+
+    invariant "no-ending-without-a-handler" "ending != 'none' => handler != 'none'"
+    invariant "nothing-left-unseen" "(folder == 'there' and not (self is Running)) => (handler == 'open' or handler == 'failed')"
+}
+
+variant "an-ending-forgotten" expect="no-ending-without-a-handler" description="an ending is added, and nobody plans what becomes of its output" {
+    remove "Job.crashes" "set" "handler"
+}
+
+variant "handler-in-memory-only" expect="nothing-left-unseen" description="what is open is not on disk, so the next server knows nothing of it" {
+    add "Job" {
+        action "serverRestartsAndForgets" environment=#true description="the server goes in the middle of a handler, and what the job left stays for good" {
+            move from="Ending" to="Gone"
+            roles "daemon"
+            set "ending" "'none'"
+            set "handler" "'none'"
+        }
+    }
+}

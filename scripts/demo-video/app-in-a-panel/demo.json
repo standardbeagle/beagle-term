@@ -1,0 +1,84 @@
+{
+  "name": "app-in-a-panel",
+  "poster": 22.4,
+  "segments": [
+    {
+      "id": "hook",
+      "type": "coldopen",
+      "from": "app",
+      "at": "mark:fixed+0.3",
+      "dur": 2.4
+    },
+    {
+      "id": "app",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/app.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "A live browser panel beside Claude's terminal"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "I type, \"Build me a page that splits a restaurant bill.\""
+      },
+      {
+        "id": "n1b",
+        "text": "Normally, I'd paste browser errors to Claude. <#0.2#> In BeagleTerm, a desktop terminal, pages run beside the terminal, so Claude can click in them and read errors."
+      },
+      {
+        "id": "n2",
+        "text": "The page runs on this computer, with 84 dollars and four people filled in. Claude's part is scripted for this film; what BeagleTerm shows is real.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n2b",
+        "text": "That's Claude clicking \"Split it,\" not me.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n3",
+        "text": "Nothing happens under the button."
+      },
+      {
+        "id": "n3b",
+        "text": "Claude reads the page's console through BeagleTerm, so I don't open developer tools or copy it. There's the error in the terminal: \"count is not defined.\""
+      },
+      {
+        "id": "n4",
+        "text": "The code said \"count\" where it should've said \"people.\" Claude fixes that, reloads the page, and clicks again: 84 dollars for four people is $21.00 each."
+      },
+      {
+        "id": "n5",
+        "text": "Now I notice there's no tip, so I type, \"Add a tip.\" Claude updates the page, reloads it, and three tip buttons appear."
+      },
+      {
+        "id": "n6",
+        "text": "To try it myself, I click 20% right in the panel and get $25.20 each. It's live, not a picture."
+      },
+      {
+        "id": "n7",
+        "text": "Claude built the page, found and fixed its own bug, and added the tip. <#0.2#> I didn't switch windows, and I never carried an error from the browser to Claude.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}

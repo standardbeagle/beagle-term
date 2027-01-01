@@ -3,9 +3,19 @@
 // folder dropped on a REMOTE listing — streamed to the host over the session's own SSH connection.
 // The rail's + makes a local desktop now; another machine joins the CURRENT console and becomes its
 // target (docs/features/cli.md), which is the path this beat shows.
-import {guardSay, installCursor, openApp, clickOn, waitReady, ACTIVE, lastBlock, runCommand, frame, dropPaths, targetHome} from '../../lib/ps.mjs';
+import {start, clickOn, waitReady, ACTIVE, lastBlock, runCommand, frame, targetHome} from '../../lib/ps.mjs';
 import {stackSh} from '../../../lib/stack.mjs';
+import {dropFiles} from '../../../lib/drop.mjs';
 import {spawnSync} from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+// The folder that is dropped, on the recording machine.
+const FILES = {
+  'index.html': '<!doctype html>\n<title>Launch</title>\n<link rel=stylesheet href=css/site.css>\n',
+  'css/site.css': 'body { font-family: system-ui; }\n',
+};
 
 // When the SSH desktop does not come up, say why before the take is thrown away: every toast's
 // whole text, the error frames the page received, the GUI's debug log and the host daemon's log.
@@ -23,8 +33,12 @@ async function explainStuckConnect(page, frames) {
 
 export default async (d) => {
   const {page} = d;
-  guardSay(d);
-  const home = (await stackSh('printf %s "$HOME"')).trim();
+  const desk = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-drop-'));
+  for (const [name, text] of Object.entries(FILES)) {
+    const file = path.join(desk, 'site-assets', name);
+    fs.mkdirSync(path.dirname(file), {recursive: true});
+    fs.writeFileSync(file, text);
+  }
   // The fixture key as the stack account's default identity (see lib/ssh-host.mjs for why not IdentityFile).
   await stackSh('mkdir -p ~/.ssh && chmod 700 ~/.ssh && k=$(find / -path "*/ssh/id_demo" 2>/dev/null | head -1)'
     + ' && [ -n "$k" ] && cp "$k" ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519');
@@ -33,8 +47,7 @@ export default async (d) => {
     const t = String(payload);
     if (/error|fail/i.test(t)) frames.push(t);
   }));
-  await installCursor(page);
-  await openApp(page, d.env.UPSTREAM_URL);
+  await start(d);   // the film's first part: it opens the desktop that the later parts go on with
   // The SSH config's hosts become profiles in the connection picker.
   await page.evaluate(async () => {
     const m = await import('/src/lib/stores/session.svelte.ts');
@@ -79,12 +92,15 @@ export default async (d) => {
   await vo;
   vo = d.say('n4', {wait: false});
   await runCommand(page, 'Get-ChildItem');
-  const listing = lastBlock(page).locator('[data-testid="file-listing"]').first();
+  const listing = page.locator(`${ACTIVE}[data-testid="file-listing"]`).first();   // not the last block: a drop adds its own
   await frame(listing);
-  await dropPaths(page, listing, [{name: 'site-assets', path: `${home}/Desktop/site-assets`, dir: true}]);
+  await dropFiles(page, listing, [path.join(desk, 'site-assets')], {label: 'site-assets'});
+  await listing.getByText('site-assets').first().waitFor({timeout: 30_000});
+  fs.rmSync(desk, {recursive: true});
   await d.mark('remote-drop');
   await d.sleep(3000);
   await runCommand(page, 'Get-ChildItem site-assets -Recurse -File | Select-Object Name, Length');
+  for (const name of Object.keys(FILES)) await lastBlock(page).getByText(path.basename(name)).first().waitFor({timeout: 20_000});
   await d.mark('remote-landed');
   await d.sleep(1200);
 
