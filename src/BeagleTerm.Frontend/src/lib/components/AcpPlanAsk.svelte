@@ -12,24 +12,34 @@
     /** The agent's own settings: one of them may keep it planning. */
     options: AcpConfigOption[];
     onTell: (message: string) => void;
-    /** False when the agent refused; the chat says why. */
+    /** Whether `plan` still waits for its answer. */
+    stillOpen: (plan: OpenPlan) => boolean;
+    /** False when the agent did not take it. */
     onSetOption: (optionId: string, value: string) => Promise<boolean>;
   }
-  let { plan, agentName, options, onTell, onSetOption }: Props = $props();
+  let { plan, agentName, options, stillOpen, onTell, onSetOption }: Props = $props();
 
   const mode = $derived(leavePlanMode(options));
 
   let approving = false;
+  let failure = $state<string | null>(null);
   async function approve() {
     if (approving) return;
     approving = true;
+    failure = null;
+    const asked = plan;
+    const from = mode?.from;
     // First, and only when it took: an agent that still plans would not carry it out. Otherwise the plan stays open.
-    if (!mode || await onSetOption(mode.optionId, mode.value)) onTell(APPROVE_PLAN);
+    const left = !mode || await onSetOption(mode.optionId, mode.value);
     approving = false;
+    // Meanwhile the user may have said no, or something else, here or elsewhere: that was the answer.
+    if (!stillOpen(asked)) return;
+    if (left) onTell(APPROVE_PLAN);
+    else failure = `Not approved: the agent did not leave its mode “${showControls(from ?? '')}”.`;
   }
 </script>
 
-<ApprovalCard title={`${agentName} has a plan`}
+<ApprovalCard title={`${agentName} has a plan`} {failure}
   approvals={[{ label: 'Approve', ...(mode ? { scope: showControls(`takes the agent from its mode “${mode.from}” to “${mode.name}”`) } : {}), act: () => void approve() }]}
   denyLabel="Reject"
   denyWithReason={{ open: 'Change the plan…', send: 'Ask for this change', placeholder: 'What should be different in the plan?' }}

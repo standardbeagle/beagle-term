@@ -446,6 +446,7 @@ describe('What an /acp agent did, in the chat', () => {
     deliver('acp:error', { sessionId: 'acp-1', correlationId: sent('acp:setConfigOption')[0].correlationId, error: 'Failed to set mode: no' });
     await settle();
     expect(byId(el, 'acp-plan')).not.toBeNull();
+    expect(byId(el, 'permission-failure')!.textContent).toContain('did not leave its mode');
     expect(sent('acp:input')).toHaveLength(1);
     button(el, /Approve$/).click();
     await settle();
@@ -456,6 +457,23 @@ describe('What an /acp agent did, in the chat', () => {
     expect(order).toEqual(['acp:input', 'acp:setConfigOption', 'acp:setConfigOption', 'acp:input']);
     expect(sent('acp:setConfigOption')[0]).toMatchObject({ optionId: 'mode', value: 'default' });
     expect(session.messages.at(-1)).toMatchObject({ role: 'user', content: 'I approve the plan. Carry it out.' });
+  });
+
+  it('does not approve a plan the user rejected while the agent left its mode', async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:configOptions', { sessionId: 'acp-1', options: [{ id: 'mode', name: 'Mode', type: 'select', currentValue: 'plan',
+      options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }] }] });
+    deliver('acp:callResult', { sessionId: 'acp-1', id: 'p', plan: { text: '# Paint it blue', cut: false } });
+    deliver('acp:idle', { sessionId: 'acp-1' });
+    await settle();
+    button(el, /Approve$/).click();
+    await settle();
+    button(el, /Reject$/).click();
+    await settle();
+    deliver('acp:setConfigOption:result', { sessionId: 'acp-1', correlationId: sent('acp:setConfigOption')[0].correlationId });
+    await settle();
+    expect(sent('acp:input').map((m) => m.content)).toEqual(['I do not approve the plan. Do not carry it out.']);
+    expect(mockSend.mock.calls.some((c) => JSON.stringify(c).includes('I approve the plan'))).toBe(false);
   });
 
   it('takes the change of an edit from its call where the request has none', async () => {

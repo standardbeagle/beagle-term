@@ -63,7 +63,7 @@
     {/key}
   {:else if plan}
     {#key plan}
-      <div class="acp-plan-ask"><AcpPlanAsk {plan} {agentName} options={kept.configOptions} {onTell} {onSetOption} /></div>
+      <div class="acp-plan-ask"><AcpPlanAsk {plan} {agentName} options={kept.configOptions} stillOpen={(p) => kept.plan.open === p} {onTell} {onSetOption} /></div>
     {/key}
   {/if}
 </AskGuard>
