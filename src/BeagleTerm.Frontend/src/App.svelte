@@ -584,7 +584,7 @@
       }
       case 'desktop:kill-all': desktopStore.killAllProcesses(); break;
       case 'sidebar:toggle-collapse': sidebarRef?.toggleCollapse(); break;
-      case 'command:focus': terminalRef?.focusInput(); break;
+      case 'command:focus': terminalRef?.goToCommandInput?.(); break;
       case 'rail:focus-toggle': toggleRailFocus(); break;
       case 'help:toggle': showKeybindingsHelp = !showKeybindingsHelp; break;
       case 'questions:open': {
@@ -1039,7 +1039,7 @@
         event.preventDefault();
         event.stopPropagation();
         (document.activeElement as HTMLElement | null)?.blur?.();
-        terminalRef.focusInput();
+        terminalRef.goToCommandInput?.();
         return;
       }
 
