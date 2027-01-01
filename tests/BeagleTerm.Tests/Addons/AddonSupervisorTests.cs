@@ -1082,7 +1082,7 @@ public sealed class AddonSupervisorTests : IDisposable
         {
             Agents = new AgentIntegrations("bctl", _time, (_, _, _) => Task.FromResult((1, "", "no such file"))),
         });
-        Assert.Equal("failed", Reason(await CallAsync(handler, NewWindow(), "addon.switch", new { id = "agent:gemini", on = false })));
+        Assert.Equal("not-found", Reason(await CallAsync(handler, NewWindow(), "addon.switch", new { id = "agent:gemini", on = false })));
         Assert.Empty(s.Off);
     }
 
