@@ -215,6 +215,12 @@ cat "$OUT/exec.json"
 
 shot screen
 
+step "5b. Codex and opencode ask a question as a card, with nothing set up"
+if [ -d "$APP/agent-shim" ] && [ "$goos" = linux ]; then
+    limit 600 node "$(dirname "$0")/agent-first-question.mjs" "$ctl" "$OUT/agents" || { shot agent-question; fail "an agent in a fresh account could not ask a question as a card"; }
+    shot agent-question
+fi
+
 step "6. standalone bctl"
 [ -f "$ASSETS/bctl-$goos-$goarch" ] || fail "no bctl-$goos-$goarch"
 # A copy: a downloaded file (and an Actions artifact) arrives without its execute bit.
