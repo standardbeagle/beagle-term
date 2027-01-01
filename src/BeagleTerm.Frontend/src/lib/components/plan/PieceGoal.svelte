@@ -52,7 +52,7 @@
       {#if goal}<button type="button" class="plan-btn" aria-disabled={busy} data-testid="piece-goal-off" onclick={() => after(projectGoalsStore.takeOff(project, piece))}>Take off</button>{/if}
     </div>
     {#if choosing}
-      <GoalChoice goals={projectGoalsStore.open} current={goal?.id ?? null} {busy} onPut={(id) => after(projectGoalsStore.put(project, piece, id))}
+      <GoalChoice goals={projectGoalsStore.open} current={goal?.id ?? null} {busy} {now} onPut={(id) => after(projectGoalsStore.put(project, piece, id))}
         onNew={(title, dueOn) => after(projectGoalsStore.createFor(project, piece, title, dueOn))} onCancel={putAway} />
     {/if}
   {/if}
