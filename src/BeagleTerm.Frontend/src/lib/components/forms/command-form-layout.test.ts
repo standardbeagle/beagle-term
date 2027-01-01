@@ -2,9 +2,9 @@ import { describe, it, expect } from 'vitest';
 
 /**
  * The command form is a flex column that scrolls as a whole (max-height: 80vh). The built command
- * line (`.cf-line`) scrolls horizontally, which gives it a zero automatic minimum height, so in a
- * form taller than the cap it was the one child flexbox shrank: half a line peeking out under the
- * buttons. Read from the source: happy-dom does no layout.
+ * line (`.cf-line`) once scrolled sideways: its end was out of sight, and as a scroll container it
+ * had no minimum height, so a form taller than the cap squeezed it to half a line under the
+ * buttons. Now it wraps. Read from the source: happy-dom does no layout.
  */
 import source from './CommandForm.svelte?raw';
 
@@ -32,7 +32,12 @@ describe('command form layout', () => {
 
   it('never shrinks a child, so the built command line keeps its full height', () => {
     expect(rule('.command-form > *')['flex-shrink']).toBe('0');
-    // The line is the child at risk: it is a scroll container of its own.
-    expect(rule('.cf-line')['overflow-x']).toBe('auto');
+  });
+
+  it('wraps the built command line, so all of it can be read before Run', () => {
+    const line = rule('.cf-line');
+    expect(line['white-space']).toBe('pre-wrap');
+    expect(line['overflow-wrap']).toBe('anywhere');
+    expect(line['overflow-x']).toBeUndefined();
   });
 });

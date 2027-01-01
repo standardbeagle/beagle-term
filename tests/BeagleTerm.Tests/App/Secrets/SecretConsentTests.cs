@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
 using BeagleTerm.App.Secrets;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
@@ -510,6 +512,54 @@ public sealed class SecretConsentTests
         Assert.Equal((SecretConsentAnswer)means, await ask.WaitAsync(Bound));
     }
 
+    [Theory]
+    [InlineData("store", "store", SecretConsentAnswer.Store)]
+    [InlineData("store", "change", SecretConsentAnswer.NotNow)]
+    [InlineData("hook", "change", SecretConsentAnswer.Change)]
+    [InlineData("hook", "store", SecretConsentAnswer.NotNow)]
+    [InlineData("hook", "deny", SecretConsentAnswer.Deny)]
+    [InlineData("delivery", "change", SecretConsentAnswer.Change)]
+    public async Task Service_ATerminalsQuestion_CarriesWhatItWouldDo_AndTakesOnlyItsOwnAnswers(string kind, string said, object means)
+    {
+        var sent = new ConcurrentQueue<(string Type, JsonElement Payload)>();
+        var service = new SecretConsentService((t, p) => sent.Enqueue((t, JsonSerializer.SerializeToElement(p))));
+
+        var ask = service.AskTerminalAsync(new SecretTerminalQuestion(kind, "t-1", ["A_KEY"], [], [new SecretToStore("A_KEY", [], ["local", "hosts:*"], "auto", "for backups")],
+            "auto", "upload.sh", 90), CancellationToken.None);
+        var request = Assert.Single(sent, m => m.Type == "secret:consentRequested").Payload;
+        Assert.Equal(kind, request.GetProperty("kind").GetString());
+        var terminal = request.GetProperty("terminal");
+        Assert.Equal(("t-1", "upload.sh", 90),
+            (terminal.GetProperty("processId").GetString(), terminal.GetProperty("command").GetString(), terminal.GetProperty("timeoutSeconds").GetInt32()));
+        Assert.Equal("hosts:*", terminal.GetProperty("stores")[0].GetProperty("scopes")[1].GetString());
+        Assert.Equal(("auto", "for backups"), (terminal.GetProperty("stores")[0].GetProperty("delivery").GetString(),
+            terminal.GetProperty("stores")[0].GetProperty("description").GetString()));
+        service.HandleAnswer(JsonSerializer.SerializeToElement(new { correlationId = request.GetProperty("correlationId").GetString(), answer = said }));
+        Assert.Equal((SecretConsentAnswer)means, await ask.WaitAsync(Bound));
+    }
+
+    /// <summary>
+    /// This computer's session server is heard for its terminals' questions as soon as the window is connected to it, with no tab
+    /// on it. Another host's link brings no such question.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATerminalOnThisComputer_IsHeard_WithNoTabOnIt(bool here)
+    {
+        var vault = new FakeVault();
+        var asked = new TaskCompletionSource<SecretTerminalQuestion>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), new TerminalAsker(asked));
+        TransportConfig linked = here ? new LocalTransportConfig() : Config();
+        new HostLinks(new SessionTransportRegistry(), new MessageSender(new SilentPage(), new JsonSerializerOptions()), broker.OnHostLinked)
+            .Linked(linked, vault);
+
+        vault.Raise("secret.hookRequested", new { storeId = "s1", processId = "t-1", command = "upload.sh", secrets = Array.Empty<string>(), timeoutSeconds = 90 });
+
+        if (here) Assert.Equal("upload.sh", (await asked.Task.WaitAsync(Bound)).Command);
+        else Assert.False(asked.Task.IsCompleted);
+    }
+
     [Fact]
     public async Task Service_Unanswered_IsNotNow_NeverDeny()
     {
@@ -558,6 +608,24 @@ public sealed class SecretConsentTests
     }
 
     /// <summary>A question that stays on screen until the test answers it.</summary>
+    private sealed class SilentPage : IMessageTransport
+    {
+        public event Action<string>? MessageReceived { add { } remove { } }
+        public void Send(string message) { }
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+    }
+
+    private sealed class TerminalAsker(TaskCompletionSource<SecretTerminalQuestion> asked) : ISecretConsentAsker
+    {
+        public Task<SecretConsentAnswer> AskAsync(string connectionKey, IReadOnlyList<string> names, CancellationToken ct) => Task.FromResult(SecretConsentAnswer.NotNow);
+        public Task<SecretConsentAnswer> AskTerminalAsync(SecretTerminalQuestion question, CancellationToken ct)
+        {
+            asked.TrySetResult(question);
+            return Task.FromResult(SecretConsentAnswer.NotNow);
+        }
+    }
+
     private sealed class HeldAsker(Task<SecretConsentAnswer> answer) : ISecretConsentAsker
     {
         public Task<SecretConsentAnswer> AskAsync(string connectionKey, IReadOnlyList<string> names, CancellationToken ct) => answer;
@@ -630,7 +698,8 @@ public sealed class SecretConsentTests
     {
         public string Host => "stub";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
-        public void Raise(string method) => NotificationReceived?.Invoke(this, new WorkspaceNotificationEventArgs(method, null));
+        public void Raise(string method, object? args = null) => NotificationReceived?.Invoke(this,
+            new WorkspaceNotificationEventArgs(method, args is null ? null : JsonSerializer.SerializeToElement(args)));
         /// <summary>How long an answer, already given, takes to arrive.</summary>
         public Func<string, Task>? Travelling;
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }

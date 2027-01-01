@@ -18,6 +18,7 @@
     nextSort, type GridView
   } from './object-grid/grid-view';
   import { editableCells, planEdit, prefillInput, runOnProducer, selectRows, type EditableCell } from './object-grid/grid-client';
+  import RowDetails from './object-grid/RowDetails.svelte';
   import GridToolbar from './object-grid/GridToolbar.svelte';
   import EditConfirmCard from './object-grid/EditConfirmCard.svelte';
   import { gridEditing } from '$lib/stores/object-preferences.svelte';
@@ -823,14 +824,18 @@
           {/each}
         </div>
       {/if}
-      <div class="info-properties">
-        {#each Object.entries(obj.properties ?? {}) as [key, value]}
-          <div class="property-row">
-            <span class="property-key">{key}</span>
-            <span class="property-value">{detailValue(value)}</span>
+      <RowDetails {obj} sessionManagerId={producingSessionManagerId()}>
+        {#snippet children(properties)}
+          <div class="info-properties">
+            {#each Object.entries(properties) as [key, value]}
+              <div class="property-row">
+                <span class="property-key">{key}</span>
+                <span class="property-value">{detailValue(value)}</span>
+              </div>
+            {/each}
           </div>
-        {/each}
-      </div>
+        {/snippet}
+      </RowDetails>
     </div>
   {/if}
 
@@ -902,14 +907,18 @@
           {/each}
         </div>
       {/if}
-      <div class="info-properties">
-        {#each Object.entries(obj.properties ?? {}) as [key, value]}
-          <div class="property-row">
-            <span class="property-key">{key}</span>
-            <span class="property-value">{detailValue(value)}</span>
+      <RowDetails {obj} sessionManagerId={producingSessionManagerId()}>
+        {#snippet children(properties)}
+          <div class="info-properties">
+            {#each Object.entries(properties) as [key, value]}
+              <div class="property-row">
+                <span class="property-key">{key}</span>
+                <span class="property-value">{detailValue(value)}</span>
+              </div>
+            {/each}
           </div>
-        {/each}
-      </div>
+        {/snippet}
+      </RowDetails>
     </div>
   {/if}
 {/snippet}

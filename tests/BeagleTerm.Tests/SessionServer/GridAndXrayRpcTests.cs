@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using BeagleTerm.PowerShell.Secrets;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.SessionServer.Secrets;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Tests.Integration;
 using Xunit;
@@ -42,7 +44,7 @@ public class GridAndXrayRpcTests : IAsyncLifetime
     }
 
     /// <summary>Runs a command and returns the notifications it produced, in order, up to its sm.complete.</summary>
-    private async Task<List<(string Method, JsonElement Params)>> ExecAsync(string smId, string command, bool xray, bool bashMode = false)
+    private async Task<List<(string Method, JsonElement Params)>> ExecAsync(string smId, string command, bool xray, bool bashMode = false, string? rows = null)
     {
         var seen = new ConcurrentQueue<(string, JsonElement)>();
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -54,7 +56,7 @@ public class GridAndXrayRpcTests : IAsyncLifetime
         _bridge.NotificationReceived += On;
         try
         {
-            var exec = await _bridge.SendRequestAsync("sm.exec", new { command, sessionId = smId, bashMode, xray });
+            var exec = await _bridge.SendRequestAsync("sm.exec", new { command, sessionId = smId, bashMode, xray, rows });
             Assert.False(exec.IsError, exec.Error?.Message);
             await done.Task.WaitAsync(TestTimeouts.Hang);
         }
@@ -147,6 +149,67 @@ public class GridAndXrayRpcTests : IAsyncLifetime
         var refused = await _bridge.SendRequestAsync("sm.grid.editPlan",
             new { sessionManagerId = smId, rowId = rowIds[0], property = "Length", value = "5" });
         Assert.False(refused.Result!.Value.GetProperty("editable").GetBoolean());
+    }
+
+    private async Task<JsonElement> DetailsAsync(string smId, string rowId, string? path)
+    {
+        var reply = await _bridge.SendRequestAsync("sm.grid.details", new { sessionManagerId = smId, rowId, path });
+        Assert.False(reply.IsError, reply.Error?.Message);
+        return reply.Result!.Value.GetProperty("properties").Clone();
+    }
+
+    private static List<string> Names(JsonElement properties) => properties.EnumerateObject().Select(p => p.Name).ToList();
+
+    [Fact]
+    public async Task A_listings_row_is_partial_when_asked_for_and_its_details_are_the_whole_row()
+    {
+        var smId = await ConnectAsync("grid-details");
+        var command = $"Get-Item -LiteralPath '{Path.Combine(_dir, "one.txt").Replace("'", "''")}'";
+        var whole = (await ExecAsync(smId, command, xray: false)).Single(f => f.Method == "sm.object").Params.GetProperty("data");
+        var row = (await ExecAsync(smId, command, xray: false, rows: "listing")).Single(f => f.Method == "sm.object").Params.GetProperty("data");
+
+        Assert.False(whole.TryGetProperty("partial", out _), "a client that does not ask gets whole rows");
+        Assert.True(row.GetProperty("partial").GetBoolean());
+        Assert.DoesNotContain("VersionInfo", Names(row.GetProperty("properties")));
+
+        var retained = await DetailsAsync(smId, row.GetProperty("id").GetString()!, null);
+        Assert.Equal(Names(whole.GetProperty("properties")), Names(retained));
+        Assert.Contains("VersionInfo", Names(retained));
+
+        // Aged out, or replayed from a transcript: the path names the file again.
+        var byPath = await DetailsAsync(smId, "an-id-nobody-has", row.GetProperty("path").GetString());
+        Assert.Equal(Names(whole.GetProperty("properties")), Names(byPath));
+        Assert.Equal("one.txt", byPath.GetProperty("Name").GetString());
+    }
+
+    [Fact]
+    public async Task Details_of_what_is_not_there_or_is_no_file_are_refused()
+    {
+        var smId = await ConnectAsync("grid-details-none");
+        foreach (var path in new[] { null, Path.Combine(_dir, "never.txt"), "Env:PATH", "NoSuchDrive:\\x" })
+        {
+            var reply = await _bridge.SendRequestAsync("sm.grid.details", new { sessionManagerId = smId, rowId = "gone", path });
+            Assert.True(reply.IsError, path);
+            Assert.Equal("That item is no longer there", reply.Error!.Message);
+        }
+        Assert.True((await _bridge.SendRequestAsync("sm.grid.details", new { sessionManagerId = smId })).IsError);
+    }
+
+    [Fact]
+    public async Task Details_are_redacted_like_a_row()
+    {
+        const string name = "GRID_DETAILS_CANARY", canary = "griddetails55aa77bb99cc";
+        var file = Path.Combine(_dir, canary + ".txt");
+        File.WriteAllText(file, "x");
+        var smId = await ConnectAsync("grid-details-secret");
+        SecretLeaseCache.Process.Lease([new SecretLease(name, [], canary, SecretDelivery.Auto, DateTimeOffset.MaxValue)], replace: false);
+        try
+        {
+            var details = await DetailsAsync(smId, "gone", file);
+            Assert.DoesNotContain(canary, details.GetRawText(), StringComparison.Ordinal);
+            Assert.Contains(name, details.GetProperty("Name").GetString(), StringComparison.Ordinal);
+        }
+        finally { SecretLeaseCache.Process.Revoke([name]); }
     }
 
     [Fact]

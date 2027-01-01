@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.SessionServer.ProgramQuestion;
 
@@ -662,11 +663,13 @@ internal sealed partial class BacklogService
         {
             var concerned = _store.List().Where(i => i.Plan is not null && (i.IsWaiting || i.IsActive || i.HoldsFiles)).ToList();
             foreach (var gone in _workReadAt.Keys.Except(concerned.Select(i => i.Id), StringComparer.Ordinal).ToList()) _workReadAt.Remove(gone);
+            var (git, began, folders) = (RepositoryGit.Count(), Stopwatch.GetTimestamp(), 0);
             var refs = new GitRefs();
             foreach (var item in concerned.Where(i => i.IsActive || i.Landing == BacklogLanding.Waiting))
             {
                 if (IsAtWork(item) && _workReadAt.TryGetValue(item.Id, out var last) && IsWithin(last, workEvery)) continue;
                 _workReadAt[item.Id] = Now;
+                folders++;
                 await LookAtWorkAsync(item.Id, refs, ct).ConfigureAwait(false);
             }
             foreach (var repository in concerned.GroupBy(i => (Name: RepositoryOf(i), BaseBranch: BaseBranchOf(i))))
@@ -681,6 +684,7 @@ internal sealed partial class BacklogService
                     changed[since] = await main.ChangedAsync(folder, since, head, ct).ConfigureAwait(false);
                 if (!IsFrozen) MainMoved(repository.Key.Name, head, changed.GetValueOrDefault, repository.Key.BaseBranch);
             }
+            if (git.Started > 0) ServerLog.Log($"backlog: looked at the agents' work: {folders} folders read, {git.Started} git processes, {Stopwatch.GetElapsedTime(began).TotalMilliseconds:0} ms");
         }
         finally { Volatile.Write(ref _watching, 0); }
     }
@@ -732,7 +736,7 @@ internal sealed partial class BacklogService
         if (item.IsActive)
         {
             worked = await HasOwnWorkAsync(folder, item, [tip, .. tips.Values], ct).ConfigureAwait(false);
-            if (!worked && rest is { Kind: BacklogSlotKind.Unsure, Free: false } || HasOpenFilesElsewhere(item)) return;
+            if (!worked && rest is { Kind: BacklogSlotKind.Unsure, Free: false } || await HasOpenFilesElsewhereAsync(item, ct).ConfigureAwait(false)) return;
             ReadSlots();
         }
         if (IsFrozen) return;
@@ -756,10 +760,15 @@ internal sealed partial class BacklogService
     private async Task<bool> HasOpenWorkAsync(BacklogItem item, CancellationToken ct) =>
         item.Worktree is { } wt && Directory.Exists(wt.Path) && (await Main!.WorkAsync(wt.Path, ct, wt.BaseBranch).ConfigureAwait(false) is not { Uncommitted: false } now || now.Tip != item.Tip);
 
-    /// <summary>The same in a folder its agent made itself, as last looked at.</summary>
-    private bool HasOpenFilesElsewhere(BacklogItem item) =>
-        Branches?.Last(item.Project) is { } seen && Owns(item) is var own
-        && seen.Branches.Any(b => b.Facts.Uncommitted > 0 && b.Facts.Worktree != item.Worktree?.Path && own(b.Facts.Name));
+    /// <summary>The same in a folder its agent made itself: those known from the last look, and their files as they are now.</summary>
+    private async Task<bool> HasOpenFilesElsewhereAsync(BacklogItem item, CancellationToken ct)
+    {
+        if (Branches?.Last(item.Project) is not { } seen) return false;
+        var own = Owns(item);
+        foreach (var folder in seen.Branches.Where(b => own(b.Facts.Name)).Select(b => b.Facts.Worktree).OfType<string>().Where(f => f != item.Worktree?.Path))
+            if ((await BranchReader.UncommittedAsync(folder, ct).ConfigureAwait(false)).Files != 0) return true;
+        return false;
+    }
 
     /// <summary>What an item changed so far, read from the worktree it was given and from the branches its agent was seen on. Never throws: what cannot be read stays as it was known.</summary>
     /// <param name="shared">What this look has read of the branches; it counts only for an agent at work whose commit is the one known. Null: nothing yet.</param>

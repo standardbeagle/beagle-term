@@ -132,7 +132,8 @@ internal sealed partial class SecretVault
     /// </summary>
     /// <param name="mayReplace">The stored secrets this may replace; null is all. Any other one there is refuses the whole store
     /// (<see cref="SecretsExistException"/>), decided under the same lock as the change.</param>
-    public IReadOnlyList<SecretMetadata> PutAll(IReadOnlyList<PutItem> items, IReadOnlyCollection<string>? mayReplace = null)
+    /// <param name="checkOnly">Only refuses what a store would refuse now: nothing is stored, and the result is empty.</param>
+    public IReadOnlyList<SecretMetadata> PutAll(IReadOnlyList<PutItem> items, IReadOnlyCollection<string>? mayReplace = null, bool checkOnly = false)
     {
         foreach (var i in items)
         {
@@ -146,6 +147,11 @@ internal sealed partial class SecretVault
             if (mayReplace is not null && items.Select(i => i.Name).Where(n => _entries.ContainsKey(n) && !mayReplace.Contains(n)).ToList()
                 is { Count: > 0 } kept) throw new SecretsExistException(kept);
             var before = new Dictionary<string, Entry>(_entries, StringComparer.Ordinal);
+            void PutBack()
+            {
+                _entries.Clear();
+                foreach (var kv in before) _entries[kv.Key] = kv.Value;
+            }
             try
             {
                 var now = _time.GetUtcNow();
@@ -179,12 +185,16 @@ internal sealed partial class SecretVault
                     _entries[i.Name] = entry;
                 }
                 ThrowOnNewConflictLocked(before.Values, items.Select(i => i.Name));
+                if (checkOnly)
+                {
+                    PutBack();
+                    return [];
+                }
                 SaveLocked();
             }
             catch
             {
-                _entries.Clear();
-                foreach (var kv in before) _entries[kv.Key] = kv.Value;
+                PutBack();
                 throw;
             }
             return items.Select(i => _entries[i.Name].ToMetadata()).ToList();

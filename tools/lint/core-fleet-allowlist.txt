@@ -91,7 +91,7 @@ src/BeagleTerm.SessionServer/SessionServer.cs::if (allocations is not null) _mac
 tools/bctl/agent-plugin/beagleterm/hooks/hooks.json::{ "type": "command", "command": "bctl fleet hook pre-agent", "timeout": 900 }  # phase 2: bctl verbs, MCP tools and skills become the plugin's
 tools/bctl/agent-plugin/beagleterm/hooks/hooks.json::{ "type": "command", "command": "bctl fleet hook subagent-stop", "timeout": 30 },  # phase 2: bctl verbs, MCP tools and skills become the plugin's
 tools/bctl/agent-plugin/beagleterm/skills/beagleterm-fleet::**  # phase 2: bctl verbs, MCP tools and skills become the plugin's
-tools/bctl/client.go::var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "operation.", "window.", "events.", "fleet.", "http.request", "check."}  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/client.go::var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "operation.", "window.", "events.", "fleet.", "http.request", "check.", "secret."}  # phase 2: bctl verbs, MCP tools and skills become the plugin's
 tools/bctl/fleet_alloc.go::*  # phase 2: bctl verbs, MCP tools and skills become the plugin's
 tools/bctl/fleet_alloc_test.go::*  # phase 2: bctl verbs, MCP tools and skills become the plugin's
 tools/bctl/fleet.go::*  # phase 2: bctl verbs, MCP tools and skills become the plugin's

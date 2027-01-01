@@ -1,11 +1,20 @@
 import { describe, it, expect } from 'vitest';
 import type { TerminalOutput } from '$lib/types';
-import { coalesceText } from './text-coalesce';
+import { coalesceText, textRecord } from './text-coalesce';
 
 const t = (content: string, stream = 'stdout') =>
   ({ type: 'text', block: { content, stream, timestamp: '' } }) as TerminalOutput;
 const obj = { type: 'object', data: { kind: 'generic' } } as unknown as TerminalOutput;
 const contents = (out: TerminalOutput[]) => out.map((o) => (o.type === 'text' ? o.block.content : o.type));
+
+describe('textRecord', () => {
+  it('reads a bare text, as older daemons and their transcripts have it, as a line of output', () => {
+    const note = 'Commit graph could not open: this folder is not in a git repository.';
+    expect(textRecord(note)).toEqual({ type: 'text', block: { content: note, stream: 'information', timestamp: '' } });
+    const block = { content: 'a', stream: 'stdout' as const, timestamp: '' };
+    expect(textRecord(block)).toEqual({ type: 'text', block });
+  });
+});
 
 describe('coalesceText', () => {
   it('merges a run of lines into one record', () => {

@@ -776,6 +776,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         var bashMode = bashModeParam?.ValueKind != JsonValueKind.False;
         // The client reads sm.objects (ObjectRowBatch); absent, every row is its own sm.object.
         var objectBatches = request.GetParam("objectBatches")?.ValueKind == JsonValueKind.True;
+        // The client shows a file row's other members by asking for them (sm.grid.details); absent, every row is whole.
+        var listingRows = request.GetStringParam("rows") == ListingRows.Listing;
         // The client reads sm.outputs (OutputLineBatch); absent, every line is its own sm.output.
         var outputBatches = request.GetParam("outputBatches")?.ValueKind == JsonValueKind.True;
         // The client wants the pipeline X-ray (sm.xray) of this command, if it is one it can capture.
@@ -924,7 +926,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         // The queue belongs to the manager, so it is never retired under a caller and a recycled
         // id (the client-default id is reused) gets its new manager's own queue.
         var admitted = sm.ExecQueue.Enqueue(() => RunExecutionAsync(
-            sm, sessionId, executionId, command, cwd, bashMode, record, acked.Task, xray, prompts),
+            sm, sessionId, executionId, command, cwd, bashMode, record, acked.Task, xray, prompts, listingRows),
             // Charged until the command has finished, not merely until it is acknowledged: the
             // dispatcher's allowance for this request ends at the ack below.
             ExecQueue.BytesOf(command, cwd),
@@ -1360,7 +1362,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// </summary>
     private async Task RunExecutionAsync(SessionManagerInstance sm, string sessionId, string executionId,
         string command, string? cwd, bool bashMode, SmExecutionRecord record, Task<bool> ackTask, bool xray = false,
-        bool prompts = false)
+        bool prompts = false, bool listingRows = false)
     {
         try
         {
@@ -1493,7 +1495,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         prompts: prompts ? PromptsFor(sm, sessionId, executionId, record) : null,
                         // Bash mode is judged by bash's status, not PowerShell's $? (BashExitStatus).
                         bashMode: lineIsBash,
-                        historyLine: command);
+                        historyLine: command,
+                        listingRows: listingRows);
                 }
                 finally
                 {
