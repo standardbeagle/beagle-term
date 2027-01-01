@@ -10,7 +10,7 @@
 #   scripts/demo-video/record.sh powershell/objects          # a demo in a subdirectory
 #
 # Env: BEAGLE_DEMO_DELIVER (default scripts/demo-video/out/deliver) — <name>/ under it gets
-#      <name>.webm, <name>.vtt, <name>-poster.webp, <name>-demo.webp, <name>.timing.txt
+#      <name>.webm, <name>.mp4, <name>.vtt, <name>-poster.webp, <name>-demo.webp, <name>.timing.txt
 #      KEEP_TAKES=1 — keep out/.work (raw takes, mezzanines) for --only / --assemble-only
 #      POSTER_AT=<sec> — where the poster still is taken (default: the demo's "poster" key, else 6)
 #      BEAGLE_DEMO_SKIP_PREPARE=1 — skip the build (it is incremental, but not free)
@@ -72,6 +72,9 @@ src="$out/$name.webm"
 [ -f "$src" ] || { echo "[record] no $src after assembly" >&2; exit 1; }
 mkdir -p "$deliver"
 cp "$src" "$deliver/$name.webm"
+# The same film for browsers that do not play the WebM; faststart puts the index first, so it starts before it is loaded.
+ffmpeg -y -v error -i "$src" -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -c:a aac -b:a 160k \
+  -movflags +faststart "$deliver/$name.mp4"
 for vtt in "$out/$name.webm.vtt" "$out/$name.vtt"; do [ -f "$vtt" ] && cp "$vtt" "$deliver/$name.vtt" && break; done
 [ -f "$out/$name.timing.txt" ] && cp "$out/$name.timing.txt" "$deliver/"
 at="${POSTER_AT:-$(node -e "console.log(require(process.argv[1]).poster ?? 6)" "$demo/demo.json")}"

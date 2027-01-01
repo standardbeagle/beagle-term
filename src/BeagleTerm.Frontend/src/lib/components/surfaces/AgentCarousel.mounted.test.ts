@@ -119,6 +119,24 @@ afterEach(() => {
 });
 
 describe('AgentCarousel', () => {
+  it('does not keep the height of a card that left for the one that comes after it', async () => {
+    let height = 281;
+    const measured = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => height);
+    try {
+      render({ owners: [OWNER], desktopId: 'd1' });
+      await pinned(note('tall', '09:00'));
+      const room = () => q('[data-testid="agent-carousel-slide"]')?.parentElement?.style.minHeight ?? '';
+      expect(room()).toContain('285px');
+      await pinned(note('tall', '09:00', { state: 'closed' }));
+      height = 97;
+      await pinned(note('small', '09:10'));
+      expect(slideTitle()).toContain('Note small');
+      expect(room()).not.toContain('285px');
+    } finally {
+      measured.mockRestore();
+    }
+  });
+
   it('draws nothing the agent posted: a question, a page and a report are in the panel, and nothing stands above the terminal', async () => {
     const review = { state: 'pending', since: '2026-12-01T09:00:00Z' };
     await listed([

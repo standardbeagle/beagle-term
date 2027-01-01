@@ -344,6 +344,13 @@ jobs:
           }
           "app running (pid $($app.Id)), window '$($app.MainWindowTitle)', session server reachable"
 
+      # A tagged release from before the agents got their tools per start has nothing to check here.
+      - name: Codex and opencode ask a question as a card, with nothing set up
+        if: ${{ inputs.run_id }}
+        run: |
+          node scripts/agent-first-question.mjs (Join-Path $env:LOCALAPPDATA 'BeagleTerm\current\bctl.exe') "${{ runner.temp }}\smoke-out\agents"
+          if ($LASTEXITCODE -ne 0) { throw 'an agent in a fresh account could not ask a question as a card' }
+
       # "Restart to update" in the app: Velopack's Update.exe replaces the install directory while the session server runs from
       # its own copy. The feed of this run is not signed with the release key, so the app's button itself cannot take it.
       - name: The in-app update's swap keeps a program running

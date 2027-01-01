@@ -290,6 +290,8 @@ internal sealed class ProjectRegistry
             else
             {
                 var checkouts = prior.Checkouts.ToList();
+                // The same checkout under a link's name, as it was recorded before links were followed.
+                var renamed = checkouts.RemoveAll(c => c.Root != root && Offer?.Places.RealOf(c.Root) == root) > 0;
                 var at = checkouts.FindIndex(c => c.Root == root);
                 var material = at < 0;
                 if (at >= 0)
@@ -297,6 +299,7 @@ internal sealed class ProjectRegistry
                     var old = checkouts[at];
                     material = old.Branch != checkout.Branch || old.Detached != checkout.Detached
                         || old.IsLinkedWorktree != checkout.IsLinkedWorktree || old.MainRoot != checkout.MainRoot;
+                    material |= renamed;
                     checkouts[at] = checkout;
                 }
                 else

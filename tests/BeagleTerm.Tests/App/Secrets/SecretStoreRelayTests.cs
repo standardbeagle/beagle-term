@@ -551,6 +551,140 @@ public sealed class SecretStoreRelayTests
         Assert.Equal(JsonValueKind.Array, answer.GetProperty("changed").ValueKind);
     }
 
+    [Theory]
+    [InlineData("/work/backups", SecretConsentAnswer.Change, null)]
+    [InlineData(null, SecretConsentAnswer.Change, null)]
+    [InlineData("/work/backups", SecretConsentAnswer.Deny, "declined")]
+    [InlineData("/work/backups", SecretConsentAnswer.NotNow, "dismissed")]
+    public async Task ATerminalsBackupFolder_IsSetAsShown_OnlyOnYes(string? folder, object said, string? reason)
+    {
+        var vault = new Recorder();
+        vault.Replies["secret.backup.configure"] = new { result = new { ok = true } };
+        var asker = new Asker((SecretConsentAnswer)said);
+        var relay = Relay(vault, asker);
+
+        relay.OnNotification(vault, "local", "secret.folderRequested",
+            Terminals(new { storeId = "s1", processId = "t-1", folder, currentFolder = "/work/old" }), ownVault: true);
+        await relay.Last.WaitAsync(Bound);
+
+        Assert.Equal(("folder", "t-1", folder, "/work/old"),
+            (asker.Terminal!.Kind, asker.Terminal.ProcessId, asker.Terminal.Folder, asker.Terminal.CurrentFolder));
+        var answer = Assert.Single(vault.Sent, s => s.Method == "secret.answerStore").Params;
+        if (reason is not null)
+        {
+            Assert.Equal(reason, answer.GetProperty("reason").GetString());
+            Assert.DoesNotContain(vault.Sent, s => s.Method is "secret.backup.configure" or "secret.takeStore");
+            return;
+        }
+        Assert.Equal(["secret.takeStore", "secret.backup.configure", "secret.answerStore"], vault.Sent.Select(s => s.Method));
+        Assert.Equal(folder, vault.Sent[1].Params.GetProperty("folder").GetString());
+        Assert.True(answer.GetProperty("result").GetProperty("ok").GetBoolean());
+        Assert.Equal(JsonValueKind.Array, answer.GetProperty("changed").ValueKind);
+    }
+
+    private static object Vault(string heldUpdatedAt, params string[] more) => new
+    {
+        secrets = new[] { "HELD", "MINE", "SAME" }.Concat(more).Select(name => new { name, updatedAt = name == "HELD" ? heldUpdatedAt : "t1" }),
+    };
+
+    private static JsonElement ARestore(string delivery = "auto") => Terminals(new
+    {
+        storeId = "s1", processId = "t-1",
+        secrets = new object[]
+        {
+            new { name = "HELD", aliases = new[] { "H" }, delivery, description = "for backups", scopes = new[] { "local", "hosts:*" } },
+            new { name = "NEW", aliases = Array.Empty<string>(), delivery = "on-request", scopes = new[] { "local" } },
+        },
+        replaced = new[] { "HELD" }, keptLocal = new[] { "MINE" }, same = new[] { "SAME" }, adoptsRecoveryKey = true,
+    });
+
+    private static Recorder VaultWithARestore(Func<string?, object> lists)
+    {
+        var vault = new Recorder { Lists = lists };
+        vault.Replies["secret.takeStore"] = new { content = "the-backup", recoveryKey = "the-key" };
+        vault.Replies["secret.restore"] = new { added = new[] { "NEW" }, replaced = new[] { "HELD" }, keptLocal = new[] { "MINE" }, same = new[] { "SAME" }, recovery = "adopted" };
+        return vault;
+    }
+
+    /// <summary>The restore is made with the choices the dialog showed, and the vault refuses what they leave open.</summary>
+    [Theory]
+    [InlineData(SecretConsentAnswer.Change, null)]
+    [InlineData(SecretConsentAnswer.Deny, "declined")]
+    [InlineData(SecretConsentAnswer.NotNow, "dismissed")]
+    public async Task ATerminalsRestore_ShowsWhatItWouldDo_AndDoesThat_OnlyOnYes(object said, string? reason)
+    {
+        var vault = VaultWithARestore(_ => Vault("t1"));
+        var asker = new Asker((SecretConsentAnswer)said);
+        var relay = Relay(vault, asker);
+
+        relay.OnNotification(vault, "local", "secret.restoreRequested", ARestore(), ownVault: true);
+        await relay.Last.WaitAsync(Bound);
+
+        var question = asker.Terminal!;
+        Assert.Equal(("restore", "t-1", "HELD,NEW", "HELD", true), (question.Kind, question.ProcessId, string.Join(',', question.Names),
+            string.Join(',', question.Replacing!), question.AdoptsRecoveryKey));
+        Assert.Equal(["HELD|local,hosts:*|H|auto|for backups", "NEW|local||on-request|"], question.Stores!.Select(s =>
+            $"{s.Name}|{string.Join(',', s.Scopes)}|{string.Join(',', s.Aliases)}|{s.Delivery}|{s.Description}"));
+        var answer = Assert.Single(vault.Sent, s => s.Method == "secret.answerStore").Params;
+        if (reason is not null)
+        {
+            Assert.Equal(reason, answer.GetProperty("reason").GetString());
+            Assert.DoesNotContain(vault.Sent, s => s.Method is "secret.restore" or "secret.takeStore");
+            return;
+        }
+        var restore = Assert.Single(vault.Sent, s => s.Method == "secret.restore").Params;
+        Assert.Equal(("the-backup", "the-key", "ask"), (restore.GetProperty("content").GetString(), restore.GetProperty("recoveryKey").GetString(),
+            restore.GetProperty("onConflict").GetString()));
+        Assert.Equal("""{"HELD":"backup","MINE":"local"}""", restore.GetProperty("choices").GetRawText());
+        Assert.Equal("""["HELD","NEW"]""", restore.GetProperty("names").GetRawText());
+        Assert.Equal(2, answer.GetProperty("restored").GetArrayLength());
+        Assert.Equal(("NEW", "HELD", "MINE", "SAME", "adopted"), (answer.GetProperty("added")[0].GetString(), answer.GetProperty("replaced")[0].GetString(),
+            answer.GetProperty("keptLocal")[0].GetString(), answer.GetProperty("same")[0].GetString(), answer.GetProperty("recovery").GetString()));
+        Assert.DoesNotContain("the-key", answer.GetRawText());
+    }
+
+    /// <summary>A secret of the vault that is another one by the time of the yes is not what the dialog showed.</summary>
+    [Fact]
+    public async Task ATerminalsRestore_OverASecretChangedMeanwhile_RestoresNothing()
+    {
+        var asked = 0;
+        var vault = VaultWithARestore(_ => Vault(++asked == 1 ? "t1" : "t2"));
+        var relay = Relay(vault, new Asker(SecretConsentAnswer.Change));
+        relay.OnNotification(vault, "local", "secret.restoreRequested", ARestore(), ownVault: true);
+        await relay.Last.WaitAsync(Bound);
+        Assert.DoesNotContain(vault.Sent, s => s.Method == "secret.restore");
+        Assert.Equal("failed", Assert.Single(vault.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
+    }
+
+    [Theory]
+    [InlineData(true, "some-new-way")]
+    [InlineData(false, "auto")]
+    public async Task ATerminalsRestore_ThatCannotBeShown_IsNoQuestion(bool listed, string delivery)
+    {
+        var vault = VaultWithARestore(_ => listed ? Vault("t1") : new { });
+        var asker = new Asker(SecretConsentAnswer.Change);
+        var relay = Relay(vault, asker);
+        relay.OnNotification(vault, "local", "secret.restoreRequested", ARestore(delivery), ownVault: true);
+        await relay.Last.WaitAsync(Bound);
+        Assert.Null(asker.Terminal);
+        Assert.Equal("failed", Assert.Single(vault.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
+    }
+
+    /// <summary>The backups are this computer's: only its own session server may ask about them.</summary>
+    [Theory]
+    [InlineData("secret.folderRequested")]
+    [InlineData("secret.restoreRequested")]
+    public async Task AHostsQuestionAboutTheBackups_IsNone(string method)
+    {
+        var (vault, host, asker) = (new Recorder(), new Recorder(), new Asker(SecretConsentAnswer.Change));
+        var relay = Relay(vault, asker);
+        relay.OnNotification(host, Key, method, ARestore());
+        await relay.Last.WaitAsync(Bound);
+        Assert.Null(asker.Terminal);
+        Assert.Empty(vault.Sent);
+        Assert.Empty(host.Sent);
+    }
+
     /// <summary>The command would run on this computer: only its own session server may ask for one.</summary>
     [Fact]
     public async Task AHostsBackupCommand_IsNoQuestion()

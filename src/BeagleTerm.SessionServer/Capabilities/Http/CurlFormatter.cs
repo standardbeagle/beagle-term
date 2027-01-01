@@ -11,28 +11,19 @@ namespace BeagleTerm.SessionServer.Capabilities.Http;
 /// auth becomes the header or query parameter it is sent as.
 ///
 /// <para>
-/// Credentials are redacted unless the caller asks for them: Authorization, cookies, the API key and
-/// the auth fields. A <c>{{secret:NAME}}</c> reference is never redacted — it is a name, not a value,
-/// and it is what makes the copied command useful.
+/// Credentials are redacted unless the caller asks for them (<see cref="HttpCredentials.ForDisplay"/>). A
+/// <c>{{secret:NAME}}</c> reference is never redacted — it is a name, not a value, and it is what makes
+/// the copied command useful.
 /// </para>
 /// </summary>
 internal static class CurlFormatter
 {
-    internal const string Redacted = "REDACTED";
-
-    /// <summary>Which headers are credentials is <see cref="HttpCredentials"/>'s rule, shared with persistence.</summary>
-    public static bool IsSensitiveHeader(string name, HttpAuthSpec? auth = null) => HttpCredentials.IsSensitiveHeader(name, auth);
-
-    /// <summary>The value as shown when credentials are withheld; a secret reference stays itself.</summary>
-    public static string RedactValue(string? value) =>
-        string.IsNullOrEmpty(value) || HttpVariables.IsOnlySecretReferences(value) ? value ?? "" : Redacted;
-
     public static string Format(HttpRequestSpec request, bool includeCredentials)
     {
+        if (!includeCredentials) request = HttpCredentials.ForDisplay(request);
         var parts = new List<string> { "curl" };
         var body = request.Body ?? new HttpBodySpec();
         var auth = request.Auth ?? new HttpAuthSpec();
-        string Cred(string? v) => includeCredentials ? v ?? "" : RedactValue(v);
 
         var implied = body.Mode != HttpBodyModes.None ? "POST" : "GET";
         var method = string.IsNullOrEmpty(request.Method) ? "GET" : request.Method;
@@ -47,16 +38,15 @@ internal static class CurlFormatter
 
         var query = request.Query.Where(q => q.Enabled).ToList();
         if (auth.Type == HttpAuthTypes.ApiKey && auth.KeyIn == "query" && !string.IsNullOrEmpty(auth.KeyName))
-            query.Add(new HttpKeyValue { Name = auth.KeyName, Value = Cred(auth.KeyValue) });
+            query.Add(new HttpKeyValue { Name = auth.KeyName, Value = auth.KeyValue ?? "" });
         var url = request.Url + (query.Count == 0 ? "" : "?" + string.Join('&', query.Select(Pair)));
         if (url.IndexOfAny(['[', ']', '{', '}']) >= 0) parts.Add("-g");
         parts.Add(ShellWords.Quote(url));
 
         foreach (var h in request.Headers.Where(h => h.Enabled))
         {
-            var value = IsSensitiveHeader(h.Name, auth) ? Cred(h.Value) : h.Value;
             parts.Add("-H");
-            parts.Add(ShellWords.Quote(value.Length == 0 ? h.Name + ";" : h.Name + ": " + value));
+            parts.Add(ShellWords.Quote(h.Value.Length == 0 ? h.Name + ";" : h.Name + ": " + h.Value));
         }
         if (body.Mode == HttpBodyModes.Raw && !string.IsNullOrEmpty(body.ContentType)
             && !request.Headers.Any(h => h.Enabled && h.Name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)))
@@ -69,15 +59,15 @@ internal static class CurlFormatter
         {
             case HttpAuthTypes.Basic:
                 parts.Add("-u");
-                parts.Add(ShellWords.Quote((auth.Username ?? "") + ":" + Cred(auth.Password)));
+                parts.Add(ShellWords.Quote((auth.Username ?? "") + ":" + auth.Password));
                 break;
             case HttpAuthTypes.Bearer:
                 parts.Add("--oauth2-bearer");
-                parts.Add(ShellWords.Quote(Cred(auth.Token)));
+                parts.Add(ShellWords.Quote(auth.Token ?? ""));
                 break;
             case HttpAuthTypes.ApiKey when auth.KeyIn != "query" && !string.IsNullOrEmpty(auth.KeyName):
                 parts.Add("-H");
-                parts.Add(ShellWords.Quote(auth.KeyName + ": " + Cred(auth.KeyValue)));
+                parts.Add(ShellWords.Quote(auth.KeyName + ": " + auth.KeyValue));
                 break;
         }
 

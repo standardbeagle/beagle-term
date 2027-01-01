@@ -90,7 +90,7 @@ internal static class HandoverPolicy
         "acp.queue", "acp.place", "acp.reviewRule", "acp.removeReviewRule",
         // The vault, what it was asked to lend, and its backup settings (files and memory). A lease is recorded, not asked for:
         // the window asked the user before. A store, a delivery change and a restore ask the user where there is no vault, and a
-        // terminal's store, delivery change and backup hook do so everywhere (SecretRpcHandler.HandoverRuleOf says so).
+        // terminal's, with its backup folder and hook, do so everywhere (SecretRpcHandler.HandoverRuleOf says so).
         "secret.put", "secret.update", "secret.delete", "secret.store", "secret.setDelivery", "secret.lease", "secret.revoke", "secret.restore",
         "secret.recovery.create", "secret.recovery.confirm", "secret.recovery.cancel",
         "secret.backup.hook.set", "secret.backup.hook.clear",
@@ -106,6 +106,8 @@ internal static class HandoverPolicy
         "action.register", "action.remove",
         PromptCache.PromptCacheRpcHandler.SetMethod,
         Leftovers.LeftoverRpcHandler.ModeMethod, Containers.ContainerRpcHandler.SettingMethod, Shutdown.SavedScreensRpcHandler.SetMethod,
+        // A small file each, written before the answer.
+        Lifetimes.LifetimeRpcHandler.RecordMethod, Lifetimes.LifetimeRpcHandler.ForgetMethod,
         // Add-ons: a change rewrites addons.kdl and starts or ends one; the successor's supervisor is the one that acts.
         "addon.add", "addon.switch", "addon.remove", "addon.enable", "addon.disable", "addon.restart",
         "service.add", "service.remove", "service.start", "service.stop", "service.restart", "service.attach",
@@ -198,7 +200,7 @@ internal static class HandoverPolicy
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",
         "file.stat", "file.read", "file.serve", "file.complete", "filetree.list", "filetree.stat", "net.listeners",
-        "addon.list", "service.list", "addon.hooked", "addon.offers", PromptCache.PromptCacheRpcHandler.ListMethod, Leftovers.LeftoverRpcHandler.ListMethod, Containers.ContainerRpcHandler.ListMethod, Shutdown.SavedScreensRpcHandler.GetMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
+        "addon.list", "service.list", "addon.hooked", "addon.offers", PromptCache.PromptCacheRpcHandler.ListMethod, Leftovers.LeftoverRpcHandler.ListMethod, Lifetimes.LifetimeRpcHandler.ShowMethod, Containers.ContainerRpcHandler.ListMethod, Shutdown.SavedScreensRpcHandler.GetMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
         HubGuard.HubStepGuard.Method,
         HttpCapabilityMethods.History, HttpCapabilityMethods.Parse, HttpCapabilityMethods.Format,
         HttpCapabilityMethods.CollectionsList, HttpCapabilityMethods.EnvironmentsList,

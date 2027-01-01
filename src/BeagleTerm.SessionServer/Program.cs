@@ -247,8 +247,12 @@ static Task<int> RunRemoteHostAsync(string[] args)
 
 // The PTY host (docs/design/live-upgrade.md §10): where this daemon's terminals live, so they outlive it. What a
 // crashed predecessor left there is taken over once this daemon has its socket (SessionServer.RecoverFromCrashAsync).
-static void ConfigurePtyHost() =>
+static void ConfigurePtyHost()
+{
+    // Before the first host or temporary folder is made.
+    BeagleTerm.Lifetimes.LifetimeStore.Current = new(BeagleTerm.Utilities.BeagleTermPaths.LifetimesDirectory, log: m => ServerLog.Log(m));
     BeagleTerm.SessionServer.PtyHost.PtyHostRouting.Configure(BeagleTerm.SessionServer.PtyHost.PtyHostRouting.FromEnvironment());
+}
 
 // Terminals on other computers that the last session server left in their holders. WSMan, which they need, is Windows' own.
 static Func<IReadOnlyList<string>>? RemoteHolderLookup() =>
@@ -289,6 +293,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     // Outside every user project (LaunchDirectory.ForDaemon): the launch already put it there; this
     // covers a launcher that did not.
     LaunchDirectory.EnterDaemonDirectory();
+    BeagleTerm.SessionServer.AgentPluginEnvironment.RemoveShimsFromProcess();
     // Before the first await, so the main thread does it (see ProcessTitle): a low-memory killer
     // matching `dotnet` — what builds are called — must be able to tell this process apart.
     ProcessTitle.Set(ProcessTitle.Daemon);
@@ -422,6 +427,8 @@ static async Task<int> RunDaemonAsync(string[] args)
     // Leftover processes its terminals' agents leave behind (a Monitor's `tail -F` whose agent ended): noticed every
     // minute from the shared process table, the provable ones ended. Linux only. See Leftovers/LeftoverWatch.
     server.StartLeftoverWatch();
+    // And the records of what is gone, with the temporary folders a killed server left. See Lifetimes/LifetimeKeeper.
+    server.StartLifetimeSweep();
     // And of the containers nobody uses (Linux only). See Containers/ContainerIdleStop.
     server.StartContainerIdleStop();
     // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
@@ -532,6 +539,7 @@ static async Task<int> RunLocalAsync(string[] args)
     // Before anything reads the temp directory or starts a child: the socket directory is named after the user's
     // TMPDIR where there is no XDG_RUNTIME_DIR, and the terminals inherit it. See RunDaemonAsync.
     RuntimeTempAdoption.AtStartup(PathSettings.Current);
+    BeagleTerm.SessionServer.AgentPluginEnvironment.RemoveShimsFromProcess();
     LaunchDirectory.EnterDaemonDirectory(); // as RunDaemonAsync
     BeagleTerm.Core.Utilities.CoreLog.Sink = (category, message) => ServerLog.Log(message, category); // as RunDaemonAsync
     ProcessTitle.Set(ProcessTitle.Daemon); // before the first await, on the main thread: see RunDaemonAsync
@@ -699,6 +707,8 @@ static async Task<int> RunLocalAsync(string[] args)
     InstanceDirSweeper.ScheduleAfterStartup();
     // And of the leftover processes its terminals' agents leave (Linux only). See Leftovers/LeftoverWatch.
     server.StartLeftoverWatch();
+    // And the records of what is gone, with the temporary folders a killed server left. See Lifetimes/LifetimeKeeper.
+    server.StartLifetimeSweep();
     // And of the containers nobody uses (Linux only). See Containers/ContainerIdleStop.
     server.StartContainerIdleStop();
     // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,

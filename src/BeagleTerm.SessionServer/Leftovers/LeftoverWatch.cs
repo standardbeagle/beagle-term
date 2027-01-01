@@ -170,6 +170,15 @@ internal sealed class LeftoverWatch : IDisposable
     /// <summary>Whether a tman run or hold has ended (<see cref="LeftoverContext.RunOver"/>). Default: not known to.</summary>
     public Func<string, string?, bool>? RunOver { get; set; }
 
+    /// <summary>
+    /// Reads what is on record, once for each look, and answers from it why the processes a terminal left may not be ended
+    /// (<see cref="Lifetimes.LifetimeKeeper.WhyKeptNow"/>). Default: nothing is on record.
+    /// </summary>
+    public Func<Func<string?, IReadOnlyCollection<int>, string?>>? RecordsNow { get; set; }
+
+    /// <summary>Terminals that ran under a server before this one, as far as others know of them.</summary>
+    public void NoteFound(string processId) { lock (_terminals) NoteSeen(processId); }
+
     /// <summary>Told of each tree whose owner could not be proven, and again every <see cref="SayAgainAfter"/> while it runs, for whoever looks after BeagleTerm: never a question to the user.</summary>
     public Action<LeftoverEntry>? Unproven { get; set; }
 
@@ -360,6 +369,7 @@ internal sealed class LeftoverWatch : IDisposable
         var table = _host.Snapshot(fresh);
         var byPid = new Dictionary<int, AgentProcessDetector.ProcInfo>(table.Count);
         foreach (var p in table) byPid[p.Pid] = p;
+        var whyKept = RecordsNow?.Invoke(); // files: not under the lock
 
         lock (_gate)
         {
@@ -431,6 +441,8 @@ internal sealed class LeftoverWatch : IDisposable
                 var owner = LeftoverRules.Judge(members[0], ctx) is { IsLeftover: true } own ? own : verdict;
                 var tree = LeftoverRules.JudgeTree(owner, members, ctx, now);
                 if (tree.Standing == TreeStanding.Live) continue;
+                // What is on record comes before what the processes look like.
+                if (whyKept?.Invoke(owner.Terminal, [.. members.Select(m => m.Pid)]) is not null) continue;
                 var key = KeyOf(members[0]);
                 if (tree is { Standing: TreeStanding.Detached, Until: null } && IdleTime(key, members, byPid, now) >= IdleFor)
                     tree = new(TreeStanding.Clear, $"{tree.Reason}, and has done nothing for {IdleFor.TotalMinutes:0} minutes");

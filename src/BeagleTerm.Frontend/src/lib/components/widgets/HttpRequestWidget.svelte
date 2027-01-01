@@ -14,7 +14,7 @@
   import {
     applyDisplayUrl, displayUrl, formatCurl, historyEntry, listCollections,
     listEnvironments, listHistory, normalizePanelData, saveRequest, sendHttp, withoutRedactionMarks,
-    type HttpCollection, type HttpHistoryEntry, type HttpKeyValue, type HttpPanelClient, type HttpPanelData,
+    type HttpCollection, type HttpEnvironment, type HttpHistoryEntry, type HttpKeyValue, type HttpPanelClient, type HttpPanelData,
     type HttpRequestSpec, type HttpResponseView
   } from '$lib/stores/http-client';
 
@@ -52,8 +52,10 @@
   let sending = $state<AbortController | null>(null);
   let notice = $state<string | null>(null);
   let includeCredentials = $state(false);
-  let environments = $state<string[]>([]);
+  let environments = $state<HttpEnvironment[]>([]);
   let environment = $state<string>('');
+  /** The picked environment's variables whose value belongs in a secret: the host marks them and gives no value. */
+  const toSecrets = $derived(environments.find((e) => e.name === environment)?.variables.filter((v) => v.redacted).map((v) => v.name) ?? []);
   let side = $state<'none' | 'history' | 'collections'>('none');
   let history = $state<HttpHistoryEntry[]>([]);
   let collections = $state<HttpCollection[]>([]);
@@ -216,10 +218,14 @@
     return `${count(bytes / 1024 / 1024, 1)} MB`;
   }
 
+  /** Read again on each pick: environments.json is edited by hand while the panel is open. */
+  async function loadEnvironments(): Promise<void> {
+    const outcome = await listEnvironments(http);
+    if (!destroyed && outcome.ok) environments = outcome.value.items;
+  }
+
   onMount(() => {
-    void listEnvironments(http).then((outcome) => {
-      if (!destroyed && outcome.ok) environments = outcome.value.items.map((e) => e.name);
-    });
+    void loadEnvironments();
     return () => {
       destroyed = true;
       // A pending edit is handed over rather than dropped; the panel store outlives this component.
@@ -261,9 +267,9 @@
       onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void send(); } }}
     />
     {#if environments.length}
-      <select class="env" title="Environment ({'{{var}}'} substitution)" bind:value={environment}>
+      <select class="env" data-testid="http-environment" title="Environment ({'{{var}}'} substitution)" bind:value={environment} onchange={loadEnvironments}>
         <option value="">No environment</option>
-        {#each environments as name (name)}<option value={name}>{name}</option>{/each}
+        {#each environments as e (e.name)}<option value={e.name}>{e.name}</option>{/each}
       </select>
     {/if}
     {#if sending}
@@ -276,6 +282,12 @@
     <div class="redacted" data-testid="http-redacted">
       Re-enter {request.redactedFields.join(', ')}: typed credentials are not kept when this panel is saved.
       Use <code>{'{{secret:NAME}}'}</code> to keep one.
+    </div>
+  {/if}
+  {#if toSecrets.length}
+    <div class="redacted" data-testid="http-environment-secrets">
+      Move {toSecrets.join(', ')} out of environment {environment}: store the value in Settings &gt; Secrets, then set
+      the variable to <code>{'{{secret:NAME}}'}</code>.
     </div>
   {/if}
   {#if request.insecure}

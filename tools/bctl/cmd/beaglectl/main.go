@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"github.com/standardbeagle/beagle-term/tools/bctl/internal/passthrough"
 )
 
 const (
@@ -35,7 +37,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s: this command is %s now (pronounced beagle control, or B control); run %s - the name %s goes away in a later release.\n",
 			oldName, newName, newName, oldName)
 	}
-	os.Exit(run(target, args))
+	os.Exit(passthrough.Run(oldName, target, args))
 }
 
 // findBctl returns the bctl that ships beside this shim (every package installs the two together),

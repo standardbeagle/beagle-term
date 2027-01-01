@@ -2,6 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 import { getPlaywrightBuildLayout, seedPlaywrightBuildRoot } from './fixtures/build-layout';
 import { agentRefusalsLog } from './fixtures/agent-refusals-reporter';
 import { applyLane, laneCount } from './fixtures/lanes';
+import { repeatLostNavigations } from './fixtures/network-loss';
 import { stackEnv, type Stack } from './fixtures/stack-env.mjs';
 
 seedPlaywrightBuildRoot(process.pid);
@@ -12,6 +13,8 @@ const buildLayout = getPlaywrightBuildLayout();
 // are its own lane's. BEAGLE_E2E_WORKERS unset is the single-stack run, unchanged.
 const lanes = laneCount();
 applyLane();
+// In every worker too: a navigation lost to a change of the computer's network is made again, once.
+repeatLostNavigations();
 
 const env = stackEnv(__dirname);
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5273';

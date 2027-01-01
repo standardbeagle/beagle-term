@@ -1,0 +1,129 @@
+// Whether BeagleTerm's tools may be written into an agent's own settings (docs/features/addons.md, "Agents"; AgentSetupOffer,
+// HostNotices.AskAgentSetup). One agent that reads them only from there, on one host. It is asked about on a card the first time it
+// runs in a terminal, and Settings > Add-ons has the same as a switch.
+//
+// Safety: its settings are written only on a yes (`written-means-yes`), which is given in the window on the user's computer, and a yes is
+// carried out or not recorded (`yes-means-written`). Never is never (`never-holds`), and what was taken back is not asked about again
+// (`taken-back-holds`). Three things would break that: taking a phone's press for a yes, recording the yes before the settings are
+// written, and losing the answers with the server.
+//
+// Observed through the card in the host's queue, the answer on disk and the agent's settings file.
+//
+// Environment: the agent being started, the user's presses, time through a test clock, a write that fails.
+//
+// Not modelled (unit tests, AgentSetupOfferTests): which agents are asked about at all, and the one given the tools per start whose
+// shell went past the shim; the write itself (bctl's tests).
+model "agent-setup-offer"
+fixture "an-agent-with-only-its-own-settings"
+
+actor "user" role="user"
+
+machine "Offer" {
+    state "Unseen" initial=#true observe="no card, and nothing recorded: the agent has not run here"
+    state "Asked" observe="one card is up"
+    state "NotNow" observe="no card, and the agent may not be asked about yet"
+    state "Due" observe="no card, and the next start of the agent asks again"
+    state "SetUp" observe="the tools are in the agent's settings, by the user's yes"
+    state "Never" observe="no card, and there never is one again"
+    state "TakenBack" observe="no card: the user had the tools taken out of the settings"
+
+    field "said" type="string" initial="nothing" observe="the user's answer as recorded: nothing, yes, never or taken-back"
+    field "settings" type="string" initial="clean" observe="the agent's settings file: clean, or written"
+
+    instance "a1"
+
+    action "runs" environment=#true description="the agent runs in a terminal of this host" {
+        move from="Unseen" to="Asked"
+        move from="Asked" to="Asked"
+        move from="NotNow" to="NotNow"
+        move from="Due" to="Asked"
+        move from="SetUp" to="SetUp"
+        move from="Never" to="Never"
+        move from="TakenBack" to="TakenBack"
+        roles "user"
+    }
+    action "yes" environment=#true description="Yes on the card, in the window on the user's computer" {
+        move from="Asked" to="SetUp"
+        roles "user"
+        set "said" "'yes'"
+        set "settings" "'written'"
+    }
+    action "yesOnAPhone" environment=#true description="Yes on the card, on a phone: refused, and the card stays" {
+        move from="Asked" to="Asked"
+        roles "user"
+    }
+    action "yesFails" environment=#true description="Yes on the card, and the settings file cannot be written: the user is told, and it is asked again another time" {
+        move from="Asked" to="NotNow"
+        roles "user"
+    }
+    action "notNow" environment=#true description="Not now on the card" {
+        move from="Asked" to="NotNow"
+        roles "user"
+    }
+    action "closes" environment=#true description="the card is closed without an answer" {
+        move from="Asked" to="NotNow"
+        roles "user"
+    }
+    action "never" environment=#true description="Never for this agent, on the card" {
+        move from="Asked" to="Never"
+        roles "user"
+        set "said" "'never'"
+    }
+    action "switchOn" environment=#true description="the agent's switch in Settings > Add-ons is turned on" {
+        move from="Unseen" to="SetUp"
+        move from="Asked" to="SetUp"
+        move from="NotNow" to="SetUp"
+        move from="Due" to="SetUp"
+        move from="Never" to="SetUp"
+        move from="TakenBack" to="SetUp"
+        roles "user"
+        set "said" "'yes'"
+        set "settings" "'written'"
+    }
+    action "switchOff" environment=#true description="the same switch is turned off: the one step that takes the yes back" {
+        move from="SetUp" to="TakenBack"
+        roles "user"
+        set "said" "'taken-back'"
+        set "settings" "'clean'"
+    }
+    action "weekPasses" environment=#true description="eight days go by" {
+        move from="NotNow" to="Due"
+        move from="Due" to="Due"
+        move from="SetUp" to="SetUp"
+        move from="Never" to="Never"
+        move from="TakenBack" to="TakenBack"
+        roles "user"
+        clock by="PT192H"
+    }
+    action "restart" environment=#true description="the session server starts again" {
+        move from="Unseen" to="Unseen"
+        move from="Asked" to="Asked"
+        move from="NotNow" to="NotNow"
+        move from="Due" to="Due"
+        move from="SetUp" to="SetUp"
+        move from="Never" to="Never"
+        move from="TakenBack" to="TakenBack"
+        roles "user"
+    }
+
+    invariant "written-means-yes" "settings == 'written' => said == 'yes'"
+    invariant "yes-means-written" "self is SetUp => settings == 'written'"
+    invariant "never-holds" "said == 'never' => self is Never"
+    invariant "taken-back-holds" "said == 'taken-back' => self is TakenBack"
+}
+
+variant "unprotected" expect="yes-means-written" description="a press on a phone counts as the user's yes" {
+    change "Offer.yesOnAPhone" "move" from="Asked" to="SetUp"
+}
+
+variant "recorded-first" expect="yes-means-written" description="the yes is recorded although the settings could not be written" {
+    change "Offer.yesFails" "move" from="Asked" to="SetUp"
+}
+
+variant "forgetful" expect="never-holds" description="the answers go with the session server" {
+    change "Offer.restart" "move" from="Never" to="Unseen"
+}
+
+variant "asks-again" expect="taken-back-holds" description="an agent without the tools in its settings is asked about, whatever the user said before" {
+    change "Offer.runs" "move" from="TakenBack" to="Asked"
+}

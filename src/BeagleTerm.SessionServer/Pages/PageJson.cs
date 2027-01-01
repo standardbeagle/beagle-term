@@ -13,6 +13,15 @@ internal static class PageJson
     /// </summary>
     private const int SegmentChars = 16 * 1024;
 
+    /// <summary>What is shown with a page, without the page itself.</summary>
+    internal static JsonElement WithoutHtml(JsonElement data)
+    {
+        var rest = new JsonObject();
+        foreach (var p in data.EnumerateObject())
+            if (p.Name != "html") rest[p.Name] = JsonNode.Parse(p.Value.GetRawText());
+        return JsonSerializer.SerializeToElement(rest);
+    }
+
     /// <summary><paramref name="rest"/> with <paramref name="html"/> as its page, in place of one it has.</summary>
     internal static JsonElement WithHtml(JsonObject rest, string html)
     {

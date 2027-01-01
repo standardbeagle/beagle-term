@@ -4,7 +4,7 @@
    * tell. Each source is optional and says in one line that it is not there. A piece's detail opens beside the page.
    */
   import { onMount, tick } from 'svelte';
-  import { count } from '$lib/utils/formats.svelte';
+  import { clock, count } from '$lib/utils/formats.svelte';
   import { attentionAct, cautions, isAway, isLeast, morePieces, onHost, projectsKnown, shownOf, waitingTerminalsAsItems } from '$lib/utils/plan-overview';
   import { backlogOf, failingChecks, mergeWork, nextStep, terminalsHere } from '$lib/utils/plan-project';
   import { rangeText, silentHosts, summarySourceOf, tileState, type PlanAttentionItem, type PlanPiece } from '$lib/utils/project-plan';
@@ -133,6 +133,7 @@
   /** A backlog can hold work of a project that no terminal is open in, and that is not read. */
   const name = $derived(project?.name ?? view?.name ?? queues[0]?.name ?? (rows[0]?.item.projectName || 'Project'));
   const paused = $derived(queues.length > 0 && queues.every((q) => q.paused));
+  const unfetched = $derived(queues.flatMap((q) => (backlogStore.host(q.hostKey)?.fetchTroubles ?? []).filter((t) => t.project === q.project).map((t) => ({ ...t, hostKey: q.hostKey }))));
   function togglePause() { for (const q of queues) if (q.paused === paused) void workActs.pause(q.hostKey, paused, q.project, name); }
 
   const others = $derived(projectsKnown(o?.projects ?? [], projectSummaryStore.projects));
@@ -406,6 +407,7 @@
       <div class="sec"><h3 id="project-backlog">Backlog</h3><span>{countWords(parts) || 'Nothing waits or runs'}</span></div>
       {#if planAccess.isRefused}<p class="caution" data-testid="work-may-not">{MAY_NOT_WORK}</p>{/if}
       {#if paused}<p class="caution" data-testid="project-paused">This project is paused: nothing new starts in it.</p>{/if}
+      {#each unfetched as t (`${t.hostKey} ${t.branch}`)}<p class="caution" data-testid="project-unfetched">The branch {t.branch} could not be fetched from its remote since {clock(t.since, now)}{manyHosts ? ` (${hostLabelOf(t.hostKey)})` : ''}: {count(t.failures)} tries failed. {t.nextAt > now ? `The next one is at ${clock(t.nextAt, now)}, or at once when you start or plan an item` : 'It is tried again soon'}.</p>{/each}
       {#if projectPlanStore.error('backlog') && rows.length === 0}<p class="caution">It could not be read: {projectPlanStore.error('backlog')}</p>{/if}
       <WorkLists {parts} {now} {move} {manyHosts} showProject={false} picked={planView.pieceId} onPick={(id) => planView.pick(id)} onEdit={(id) => { planView.pick(id); editing = id; }} />
       <WorkSources {queues} {name} {now} />

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.RunspaceHost;
@@ -241,7 +242,12 @@ internal sealed class RunspaceHostLauncher
         // session the user's TMPDIR back at startup (RuntimeTempAdoption).
         RuntimeTempDirectory.ApplyTo(env, PathSettings.Current);
 
-        var process = System.Diagnostics.Process.Start(psi) ?? throw new InvalidOperationException("the host process did not start");
+        var host = Thing.Host($"{Path.GetFileNameWithoutExtension(logName)}-{Guid.NewGuid():N}"); // its own: one that finds the place taken ends at once
+        var record = LifetimeStore.Current?.Write(host, LifetimeOwner.Server, LifetimeEnd.Outlives("a session goes on in it when the server is replaced, and it ends with that session"));
+        Process? process;
+        try { process = System.Diagnostics.Process.Start(psi) ?? throw new InvalidOperationException("the host process did not start"); }
+        catch { LifetimeStore.Current?.Forget(host); throw; }
+        if (record is not null) LifetimeStore.Current?.NameProcess(record, process.Id);
         try { process.StandardInput.Close(); process.StandardOutput.Close(); process.StandardError.Close(); } catch { }
         return process;
     }

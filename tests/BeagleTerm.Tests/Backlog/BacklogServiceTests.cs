@@ -1506,6 +1506,22 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal(s.Store.Get(a.Id)!.Worktree!.Path, _ranIn[a.Id]);
     }
 
+    [SkippableFact]
+    public async Task An_agent_that_names_the_folder_through_a_link_works_in_it_all_the_same()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a link needs a right there");
+        var s = NewService();
+        s.Worktrees = new FakeWorktrees(_root);
+        var link = Path.Combine(_root, "link");
+        Directory.CreateSymbolicLink(link, Checkout("a"));
+        s.AgentFolders = () => [link];
+        var a = Add(s, "a");
+
+        await s.TickAsync(CancellationToken.None);
+
+        Assert.Equal(s.Store.Get(a.Id)!.Worktree!.Path, _ranIn[a.Id]);
+    }
+
     [Fact]
     public async Task Outside_git_an_item_waits_for_the_agent_in_its_folder_and_holds_nobody_else_up()
     {

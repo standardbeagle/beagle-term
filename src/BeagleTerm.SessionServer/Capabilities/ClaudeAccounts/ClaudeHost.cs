@@ -19,7 +19,7 @@ internal static class ClaudeHost
     /// <summary><c>~/.claude</c>, then each <c>~/.claude-accounts/&lt;name&gt;</c>, then any other folder a session runs on.</summary>
     internal static List<ClaudeFolder> Folders(string home, IEnumerable<string> inUse)
     {
-        var folders = new List<ClaudeFolder> { new(RealPath(Path.Combine(home, ".claude")), "~/.claude", true) };
+        var folders = new List<ClaudeFolder> { new(RepoPaths.RealPath(Path.Combine(home, ".claude")), "~/.claude", true) };
         try
         {
             var root = new DirectoryInfo(Path.Combine(home, AccountsDirName));
@@ -27,40 +27,12 @@ internal static class ClaudeHost
                 folders.AddRange(root.EnumerateDirectories()
                     .Where(d => !d.Name.StartsWith('.') && (d.Attributes & FileAttributes.ReparsePoint) == 0)
                     .OrderBy(d => d.Name, StringComparer.Ordinal)
-                    .Select(d => new ClaudeFolder(RealPath(d.FullName), d.Name, false)));
+                    .Select(d => new ClaudeFolder(RepoPaths.RealPath(d.FullName), d.Name, false)));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         foreach (var dir in inUse.Distinct(Paths))
             if (folders.All(f => !Paths.Equals(f.Dir, dir))) folders.Add(new(dir, Path.GetFileName(dir), false));
         return folders.Count > MaxFolders ? folders[..MaxFolders] : folders;
-    }
-
-    /// <summary>
-    /// The folder a path leads to, with every link on the way followed: a folder holds one sign-in whatever it is called, so
-    /// two names for it must not count as two.
-    /// </summary>
-    internal static string RealPath(string path)
-    {
-        try
-        {
-            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-            for (var hops = 0; hops < 40; hops++)
-            {
-                var at = Path.GetPathRoot(full) ?? "";
-                string? moved = null;
-                foreach (var part in full[at.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    at = Path.Combine(at, part);
-                    if (new DirectoryInfo(at).ResolveLinkTarget(returnFinalTarget: false) is not { } target) continue;
-                    moved = Path.GetFullPath(target.FullName + full[at.Length..]);
-                    break;
-                }
-                if (moved is null) return full;
-                full = Path.TrimEndingDirectorySeparator(moved);
-            }
-            return full;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return path; }
     }
 
     /// <summary>

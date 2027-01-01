@@ -20,7 +20,7 @@ func statusOf(t *testing.T, a *agentSetup, agent string) agentState {
 
 // What setup puts in, status sees and remove takes out, leaving the user's own settings as they were.
 func TestAgentsStatusAndRemoveUndoSetup(t *testing.T) {
-	for _, agent := range []string{"codex", "opencode", "gemini", "copilot"} {
+	for _, agent := range []string{"codex", "opencode", "gemini", "copilot", "qwen", "crush", "droid", "cursor-agent"} {
 		t.Run(agent, func(t *testing.T) {
 			a, _, _ := newTestSetup(t, nil, false)
 			file, _ := a.registration(agent)
@@ -79,7 +79,7 @@ func TestDropCodexTableTakesItsSubTablesAndNothingElse(t *testing.T) {
 
 func TestAgentsRemoveKeepsLargeNumbersAndAnEditMadeMeanwhile(t *testing.T) {
 	a, _, _ := newTestSetup(t, nil, false)
-	file := geminiFile(a.home)
+	file, _ := a.registration("gemini")
 	_ = os.MkdirAll(filepath.Dir(file), 0o755)
 	_ = os.WriteFile(file, []byte(`{"id": 12345678901234567890, "mcpServers": {"beagleterm": {"command": "bctl"}}}`), 0o600)
 	if err := a.removeAgents([]string{"gemini"}); err != nil {
@@ -106,7 +106,7 @@ func TestAgentsRemoveRefusesWhatItDoesNotKnowBeforeTouchingAnything(t *testing.T
 
 func TestAgentsStatusSaysWhenSettingsCannotBeChanged(t *testing.T) {
 	a, _, _ := newTestSetup(t, nil, false)
-	file := geminiFile(a.home)
+	file, _ := a.registration("gemini")
 	_ = os.MkdirAll(filepath.Dir(file), 0o755)
 	_ = os.WriteFile(file, []byte("{ // comment\n}"), 0o600)
 	if s := statusOf(t, a, "gemini"); s.Problem == "" || s.SetUp {
@@ -130,4 +130,74 @@ func TestReadSettingsRefusesWhatIsNotASettingsFile(t *testing.T) {
 	if _, err := readSettings(filepath.Join(dir, "none")); !os.IsNotExist(err) {
 		t.Fatalf("a missing file: %v", err)
 	}
+}
+
+// An agent that hands its MCP server none of the terminal's variables is told them by name: without them the server acts for nobody.
+func TestSetupNamesTheTerminalsVariablesAndNeverTheirValues(t *testing.T) {
+	a, _, _ := newTestSetup(t, map[string]string{"BEAGLE_PROCESS_TOKEN": "secret-token"}, false)
+	for agent, want := range map[string]string{
+		"codex": `"BEAGLE_PROCESS_TOKEN"`, "gemini": `"BEAGLE_PROCESS_TOKEN": "${BEAGLE_PROCESS_TOKEN:-}"`,
+		"cursor-agent": `"BEAGLE_PROCESS_TOKEN": "${env:BEAGLE_PROCESS_TOKEN}"`,
+	} {
+		if err := a.setupAgents([]string{agent}, "user", ""); err != nil {
+			t.Fatal(err)
+		}
+		file, _ := a.registration(agent)
+		if got, _ := os.ReadFile(file); !strings.Contains(string(got), want) || strings.Contains(string(got), "secret-token") {
+			t.Errorf("%s:\n%s", agent, got)
+		}
+	}
+}
+
+// What an earlier release wrote did not name them; setup brings that up to date, and leaves what the user changed.
+func TestSetupBringsAnOlderEntryUpToDate(t *testing.T) {
+	a, _, _ := newTestSetup(t, nil, false)
+	file, _ := a.registration("gemini")
+	_ = os.MkdirAll(filepath.Dir(file), 0o755)
+	_ = os.WriteFile(file, []byte(`{"mcpServers": {"beagleterm": {"command": "bctl", "args": ["mcp"]}}}`), 0o600)
+	if err := a.setupAgents([]string{"gemini"}, "user", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(file); !strings.Contains(string(got), "BEAGLE_PROCESS_TOKEN") {
+		t.Errorf("gemini:\n%s", got)
+	}
+	old := "a = 1\n[mcp_servers.beagleterm]\ncommand = \"beaglectl\"\nargs = [\"mcp\"]\n\n[other]\nb = 2\n"
+	want := "a = 1\n[mcp_servers.beagleterm]\ncommand = \"bctl\"\nargs = [\"mcp\"]\n" + codexVars() + "\n\n[other]\nb = 2\n"
+	if got, changed := updateCodexTable(old); !changed || got != want {
+		t.Errorf("codex: %v\n%s", changed, got)
+	}
+	if _, changed := updateCodexTable(want); changed {
+		t.Error("codex: changed a table that is up to date")
+	}
+	theirs := "[mcp_servers.beagleterm]\ncommand = \"bctl\"\nargs = [\"mcp\"]\nenabled = false\n"
+	if _, changed := updateCodexTable(theirs); changed {
+		t.Error("codex: changed a table the user changed")
+	}
+}
+
+func TestAgentsGivenTheToolsPerStartHaveNothingToWriteWhereBctlWritesNoSettings(t *testing.T) {
+	a, _, _ := newTestSetup(t, nil, false)
+	if err := a.setupAgents([]string{"goose", "pi"}, "user", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.removeAgents([]string{"goose", "pi"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := countFiles(t, a.home) + countFiles(t, a.cwd); n != 0 {
+		t.Fatalf("wrote %d files", n)
+	}
+	var given []string
+	for _, s := range a.status() {
+		if s.PerStart {
+			given = append(given, s.Agent)
+		}
+	}
+	if got := strings.Join(given, " "); got != "claude codex opencode copilot qwen goose pi" {
+		t.Fatalf("given the tools per start: %s", got)
+	}
+}
+
+func (a *agentSetup) setupGemini(scope string) error {
+	c, _ := agentCLIOf("gemini")
+	return c.setup(a, scope, "")
 }

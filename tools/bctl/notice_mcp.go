@@ -24,7 +24,8 @@ const noticeUseWhen = "Use it for whatever must not get lost in your terminal's 
 func noticeMCPTools() []mcpTool {
 	return []mcpTool{
 		{
-			Name: "notice_post",
+			Name:        "notice_post",
+			Annotations: toTheUser,
 			Description: "Post a notice to this project's notice queue in the BeagleTerm window, where the user sees " +
 				"it per project whatever terminal they are looking at, in the Inbox and on their phone - use it instead of ending a turn " +
 				"with \"done\", \"blocked\" or a question in your terminal. " + noticeUseWhen +
