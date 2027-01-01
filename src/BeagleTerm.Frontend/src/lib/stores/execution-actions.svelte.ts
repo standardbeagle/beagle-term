@@ -123,6 +123,8 @@ export interface ExecutionActionDeps {
   machineShells?(processId: string): Array<{ processId: string; sessionManagerId: string; hostKey: string }>;
 }
 
+export type ExecutionActions = ReturnType<typeof createExecutionActions>;
+
 export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActionDeps = {}) {
 
   /**

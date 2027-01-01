@@ -1076,6 +1076,19 @@ public sealed class BacklogServiceTests : IDisposable
     }
 
     [Fact]
+    public void A_run_taken_over_from_another_server_keeps_when_it_was_reopened()
+    {
+        var first = NewService(Db, pid: 1);
+        var item = Add(first, "a");
+        var serving = NewService(Db, instance: "daemon-2", pid: 2);
+        var at = _time.GetUtcNow().UtcDateTime;
+        first.Store.Put(item with { State = BacklogStates.Running, DaemonInstanceId = first.Store.InstanceId, ProcessId = "p-1", StartedAt = at.AddHours(-1), Reopened = true, ReopenedAt = at });
+
+        Assert.Single(serving.Store.TakeRuns([item.Id])!);
+        Assert.Equal((true, at), (serving.Store.Get(item.Id)!.Reopened, serving.Store.Get(item.Id)!.ReopenedAt));
+    }
+
+    [Fact]
     public async Task A_server_that_does_not_know_yet_that_it_is_displaced_does_not_start_what_the_other_one_runs()
     {
         var first = NewService(Db, pid: 1);

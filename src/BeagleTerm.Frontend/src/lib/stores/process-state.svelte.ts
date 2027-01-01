@@ -118,6 +118,8 @@ export function endThroughItsHost(proc: Pick<DesktopProcess, 'daemonProcessId' |
     .then((o) => { if (!o.ok) sayStillRunning(o.message); });
 }
 
+export type ProcessActions = ReturnType<typeof createProcessState>;
+
 export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) {
 
   /** The connect of a tab just made, on the record of those that are out: closing the tab and opening it again sends another. */
@@ -537,7 +539,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     if (proc.state !== 'exited') ctx.updateProcess(desktopId, processId, (p) => ({ ...p, state: 'backgrounded' }));
     deps.dock(desktopId, processId, opts);
 
-    // Read again: docking a pane that had the front hands it to a neighbouring pane (desktop.svelte
+    // Read again: docking a pane that had the front hands it to a neighbouring pane (desktop-placement
     // onPlacement), and that choice must not be overridden here.
     if (ctx.getDesktops().find((d) => d.id === desktopId)?.foregroundProcessId === processId) {
       // Never null: docking a tab's only process used to empty the front, and the input then

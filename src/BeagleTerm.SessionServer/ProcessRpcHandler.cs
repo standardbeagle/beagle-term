@@ -285,9 +285,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
     /// </summary>
     internal string AgentOver(string processId)
     {
-        bool IsAgent(string id) => TryGetLiveProcess(id, out var p) && p.CurrentActivity(DateTime.UtcNow) is not null && p.DetectedAgent is not null;
-        return IsAgent(processId) ? processId : StartersOf(processId).FirstOrDefault(IsAgent) ?? processId;
+        return RunsAgent(processId) ? processId : StartersOf(processId).FirstOrDefault(RunsAgent) ?? processId;
     }
+
+    /// <summary>Whether an agent is at work in a terminal, and not a person at its prompt.</summary>
+    internal bool RunsAgent(string processId) =>
+        TryGetLiveProcess(processId, out var p) && p.CurrentActivity(DateTime.UtcNow) is not null && p.DetectedAgent is not null;
 
     /// <summary>What a terminal that has gone had started goes on under the one that started it.</summary>
     private void PassOnStarted(string processId)
