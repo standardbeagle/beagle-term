@@ -274,6 +274,10 @@ A named agent role on a **host**: the command that starts the agent and the inst
 Text one terminal's program sends to another's mailbox, on the same or another **host**.
 - Avoid: notice (addressed to the person), event.
 
+**Input box**
+Where an agent's terminal takes the next line for the agent. While a dialog, permission prompt or question stands in its place, nothing is typed by itself: a **message** waits in the mailbox until the box is back.
+- Avoid: prompt (also the agent's own question), composer.
+
 **Project**
 What terminals, **notices**, tasks and runs are grouped by: a git repository on any number of **hosts**, or a folder a person pinned.
 - Avoid: repository (its code), workspace.

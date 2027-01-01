@@ -14,6 +14,8 @@ internal enum PromptKind
     Permission,
     /// <summary>Claude Code asks about its own settings, such as setting up auto mode. It asks for no permission.</summary>
     Setup,
+    /// <summary>Claude Code says that the session was started with another account, and asks whether and how to go on with it.</summary>
+    Account,
 }
 
 /// <summary>One choice as the program offers it: its exact words, and the text it hangs under them.</summary>
@@ -34,7 +36,7 @@ internal sealed record ReadPrompt(PromptKind Kind, string Question, IReadOnlyLis
 /// <para>So it reads only menus it knows by shape, and only when the whole dialog is on the screen:</para>
 /// <list type="bullet">
 /// <item>Claude Code only: "Trust this folder?", the "Do you want to …?" / "Would you like to …?" menus, and the questions
-/// about its own setup listed in <see cref="SetupQuestions"/>.</item>
+/// about its own setup listed in <see cref="SetupQuestions"/>, and that a session belongs to another account.</item>
 /// <item>The menu is the last thing on the screen; below it come key hints and nothing else.</item>
 /// <item>A permission or setup dialog is read from its own top edge down. The edge starts in the first column. Text inside a
 /// dialog never does, so a command that prints a line of dashes cannot hide what stands above it.</item>
@@ -105,7 +107,7 @@ internal static class PromptReader
         var labels = menu.Choices.Select(c => c.Label).ToList();
         if (labels.Any(l => l.StartsWith("Type ", StringComparison.OrdinalIgnoreCase))) return null;
         var trust = labels.Count == 2 && labels.Contains(TrustYes) && labels.Contains(TrustNo);
-        var setup = trust ? null : Setup(rows, menu);
+        var setup = trust ? null : KnownQuestion(rows, menu);
         var asked = trust ? Trust(rows, menu.Start)
             : setup is not null ? setup
             : menu.IsNumbered && labels[0].StartsWith("Yes", StringComparison.Ordinal) ? Permission(rows, menu.Start)
@@ -117,7 +119,7 @@ internal static class PromptReader
         foreach (var c in menu.Choices) text.Append("\n\u0001").Append(c.Label).Append('\u0002').Append(c.Note);
         if (text.Length > MaxChars) return null;
         if (!Shows(question) || !detail.All(Shows) || !menu.Choices.All(c => Shows(c.Label) && Shows(c.Note ?? ""))) return null;
-        return new ReadPrompt(trust ? PromptKind.FolderTrust : setup is not null ? PromptKind.Setup : PromptKind.Permission, question, detail, menu.Choices, menu.Highlighted,
+        return new ReadPrompt(trust ? PromptKind.FolderTrust : setup is not null ? (question == ActivityClassifier.AccountQuestion ? PromptKind.Account : PromptKind.Setup) : PromptKind.Permission, question, detail, menu.Choices, menu.Highlighted,
             Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString()))));
     }
 
@@ -223,18 +225,20 @@ internal static class PromptReader
     }
 
     /// <summary>A known question that is the first thing under the dialog's top edge, over one or more rows, and all that follows it.</summary>
-    private static (string Question, IReadOnlyList<string> Detail)? Setup(List<Row> rows, MenuRows menu)
+    private static (string Question, IReadOnlyList<string> Detail)? KnownQuestion(List<Row> rows, MenuRows menu)
     {
-        if (!menu.IsNumbered) return null; // without numbers a choice that stands apart would not be missed
+        // Without numbers a choice that stands apart would not be missed. The account question has none; its choices were captured
+        // from Claude Code 2.1.358, in one block, and they differ with the account.
+        string[] known = menu.IsNumbered ? SetupQuestions : [ActivityClassifier.AccountQuestion];
         var at = menu.Start - 1;
         while (at >= 0 && !rows[at].IsEdge) at--;
         if (at < 0) return null; // its beginning is not on the screen
         at++;
         while (at < menu.Start && rows[at].IsBlank) at++;
         var question = "";
-        for (; at < menu.Start && !rows[at].IsBlank && !SetupQuestions.Contains(question, StringComparer.Ordinal); at++)
+        for (; at < menu.Start && !rows[at].IsBlank && !known.Contains(question, StringComparer.Ordinal); at++)
             question = (question + " " + rows[at].Text.Trim()).TrimStart();
-        if (!SetupQuestions.Contains(question, StringComparer.Ordinal)) return null;
+        if (!known.Contains(question, StringComparer.Ordinal)) return null;
         var detail = rows.GetRange(at, menu.Start - at).Where(r => !r.IsBlank).Select(r => r.Text.Trim()).ToList();
         return detail.Count <= MaxDetailLines && !detail.Any(d => LeftOut.IsMatch(d))
             && !menu.Choices.Any(c => LeftOut.IsMatch(c.Label) || c.Note is { } note && LeftOut.IsMatch(note)) ? (question, detail) : null;

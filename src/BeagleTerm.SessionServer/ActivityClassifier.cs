@@ -404,6 +404,16 @@ internal static partial class ActivityClassifier
     [GeneratedRegex(@"\bDiscard and exit[ \t]*\n(?:[ \t]*[↑↓] ?\d+ more lines?[ \t]*\n)?\s*enter to confirm\b[^\n]{0,80}(?>\s*)\z", Exact | RegexOptions.IgnoreCase)]
     private static partial Regex SetupReviewEnd { get; }
 
+    /// <summary>What Claude Code's dialog about a session of another account says first (<see cref="PromptReader"/> reads its choices).</summary>
+    internal const string AccountQuestion = "This session belongs to another account";
+
+    [GeneratedRegex(@"(?m)^[ \t]*(" + AccountQuestion + @")[ \t]*$", Exact)]
+    private static partial Regex AccountQuestionRow { get; }
+
+    // To the end of the screen, as the one above.
+    [GeneratedRegex(@"(?m)^[ \t]*enter to confirm\b[^\n]{0,80}(?>\s*)\z", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex AccountQuestionEnd { get; }
+
     [GeneratedRegex(@"\besc[ \t]{1,3}interrupt\b", Exact)]
     private static partial Regex EscInterrupt { get; }
 
@@ -533,6 +543,9 @@ internal static partial class ActivityClassifier
             // The review at the end of its auto mode setup: a text longer than the screen, over two choices, that asks
             // no question. Its hook speaks only some seconds later.
             new(SetupReviewSave, SetupReviewEnd, Says: SetupReview),
+            // Another account is logged in than the one the session was started with: exit, log in again, or go on with a copy.
+            // It asks no question, and the choice it stands on first is "Exit Claude Code".
+            new(AccountQuestionRow, AccountQuestionEnd, Reach: 40),
         ],
         // "esc to interrupt" in the footer ("⏵⏵ bypass permissions on · esc to interrupt")
         // or, in older builds, the spinner line ("✻ Cooking… (12s · esc to interrupt)").
@@ -835,6 +848,31 @@ internal static partial class ActivityClassifier
             rows.Add(row);
         }
         return string.Join('\n', rows).Trim();
+    }
+
+    /// <summary>The first row of an input box that takes a prompt: the glyph, and not the <c>!</c> that runs the line as a command.</summary>
+    /// <remarks>Claude Code puts a no-break space after its glyph.</remarks>
+    [GeneratedRegex(@"^[ \t]*[❯>](?:[ \t\u00a0]|$)", Exact)]
+    private static partial Regex ReadyBoxRow { get; }
+
+    /// <summary>A row under the input box that says something else has the keys: a choice stood on, or the top edge of a dialog.</summary>
+    [GeneratedRegex(@"^[ \t]*(?:❯|▔{8})", Exact)]
+    private static partial Regex DialogRow { get; }
+
+    /// <summary>
+    /// Whether the screen shows an input box that takes a line: its two rules, the prompt glyph on the first row between them,
+    /// and no dialog below. Stricter than <see cref="InputBoxText"/>, which reads what stands between two rules whatever it
+    /// is: some dialogs draw rules too, and between those an Enter chooses.
+    /// </summary>
+    internal static bool ShowsInputBox(string? screenTail)
+    {
+        if (string.IsNullOrEmpty(screenTail)) return false;
+        var lines = screenTail.Split('\n');
+        var bottom = LastIndex(lines, l => RuleLine.IsMatch(l));
+        if (bottom <= 0) return false;
+        var top = LastIndex(lines[..bottom], l => RuleLine.IsMatch(l));
+        return top >= 0 && bottom - top > 1 // of any height: a long line is in it
+            && ReadyBoxRow.IsMatch(lines[top + 1]) && !lines[(bottom + 1)..].Any(l => DialogRow.IsMatch(l));
     }
 
     private static int LastIndex(string[] lines, Func<string, bool> predicate)

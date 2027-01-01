@@ -1890,7 +1890,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Branches = ledger,
             Told = told,
             FollowedProjects = () => [.. FollowedProjects().Select(p => (p.Key, p.Name))],
-            AskAgent = async (pid, text, ct) => (await _messageHandler.SendFromDaemonAsync(pid, "BeagleTerm backlog", text, typed: true, ct)).Delivered,
+            AskAgent = async (pid, text, ct) => (await _messageHandler.SendFromDaemonAsync(pid, "BeagleTerm backlog", text, typed: true, ct)).Taken,
         };
         backlog = service;
         service.BranchesSeen = (seen, name) => _hostNotices.BranchesLeft(seen.Project, name, [.. seen.Leftovers.Select(b => b.Facts.Name)], Branches.BranchFacts.Lacking(seen.Leftovers.Select(b => b.Facts)), told.News(seen));

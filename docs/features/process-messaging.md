@@ -133,6 +133,7 @@ Refusals for one recipient appear in `results[].reason` and do not fail the requ
 | `queue-full` | `whenReady`, and 16 messages already wait for that target (256 across the daemon) |
 | `timed-out` | `whenReady`: the target was not `idle` or `needs-input` within `timeoutMs` |
 | `draft-present` | `whenReady`: the target was ready, but the user had an unsent line in it until `timeoutMs` ran out |
+| `no-input-box` | `whenReady`, in `message.typed`: a dialog stood in the way until `timeoutMs` ran out. The message is in the mailbox |
 | `not-submitted` | `whenReady`: typed, but the agent's input box still held the line after every Enter (`enterPresses`) |
 
 ### `msg.recv {as, max?, waitMs?, peek?, render?, willAck?, hook?}`
@@ -244,7 +245,29 @@ Rules for typed delivery:
   the user's window holds it, `force` is `user`, and the user is asked. A sender in the same tmux
   session as the target, or connected to it by a proven report-to link, can type without `force`.
 - It waits for the user's unfinished line (below), `interrupt` or not.
+- It never goes into a dialog (below), `interrupt` or not.
 - "Delivered" means the bytes reached the PTY, not that anything read them.
+
+### A dialog in the way
+
+An agent's permission prompt, question or dialog takes an Enter as an answer, and one choice is always preselected: at
+"This session belongs to another account" it is "Exit Claude Code". So no line the daemon types by itself goes in while the
+terminal shows anything but the agent's input box:
+
+- **Which lines**: typed messages (also `whenReady`, `interrupt` and from a phone), the idle ping, the daemon's and the
+  backlog's own notes, auto-continue, and "Run again". Not the user's own keys, a pressed answer, or `term send`.
+- **The rule** is `ManagedProcess.InTheWayOfALine`, asked in the one gate every line passes (`TerminalInputWriter`) right before
+  the line and before each Enter. For an agent known to draw an input box (`AgentCatalog`, Claude Code) the box itself must be on
+  the screen (`ActivityClassifier.ShowsInputBox`); any other agent is refused while it is at a question. A plain shell is
+  judged as before.
+- **The message** goes to the target's mailbox, where it is saved and can be read, and is typed once the box is back. Then it is
+  not unread any more. Read first, it is not typed (`message.typed` with outcome `read`). When the wait runs out (`timeoutMs`; 30
+  minutes for a plain typed send) it stays in the mailbox and is announced like any other.
+- **The answer** is `queued: true`, with `inTheWay` (the question's words, or `""` when there is only no box to see) and a `note`.
+- **A dialog that comes up between the line and its Enter** gets no Enter: `submitted: false`, no `enterPresses`. The text is
+  typed and must not be sent again; the daemon presses its Enter once the question is answered, if the line is still in the box.
+
+Model: [typed-line-turn](../states/typed-line-turn.md).
 
 ### Draft wait
 
@@ -305,14 +328,14 @@ With `whenReady` the daemon holds the line instead and types it when the target 
   (`ActivityClassifier.InputBoxText`: the rows between the last two horizontal rules). Still holding the
   line (or a `[Pasted text` placeholder): Enter again, up to 3 more times, waiting 1.5, 2 and 3 s,
   then `not-submitted`. Empty, or the agent's busy marker up: `submitted: true`. No box on screen
-  (a shell, a question dialog): typed, `submitted` absent — and no further Enter, since an Enter into
+  (a shell, an agent that draws none): typed, `submitted` absent — and no further Enter, since an Enter into
   something the daemon cannot read may answer a question.
 - **Bounded, and never silent.** `timeoutMs` (default 30 min, at most 24 h), 16 held per target, 256 per
   daemon (`queue-full`). Messages to one target are typed in the order sent, one at a time. Every held
   message ends in exactly one `message.typed` event (`docs/features/events.md`) with its outcome:
   `typed`, `not-submitted`, `timed-out`, `exited`, `draft-present`, `held`, `user-held`, `user-declined`,
-  `user-no-answer`, `user-no-window`, `user-not-asked`, `no-terminal`. When the sender was answered `queued` and the outcome is anything but
-  `typed`, the sender's terminal also gets a note in its mailbox from `beagleterm`, which the idle ping
+  `user-no-answer`, `user-no-window`, `user-not-asked`, `no-terminal`, `no-input-box`, `read`. When the sender was answered `queued` and the outcome is anything but
+  `typed` or `read`, the sender's terminal also gets a note in its mailbox from `beagleterm`, which the idle ping
   announces. A held message lives in the daemon's memory, unlike a mailbox message, and does not survive its restart.
 
 Mailbox delivery reaches anything that runs `bctl`. Typed delivery reaches anything that reads its

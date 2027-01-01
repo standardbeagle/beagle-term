@@ -83,7 +83,7 @@ public partial class MessageRpcTests
     [Fact]
     public async Task Directory_NamesTheAgentInEachTerminal()
     {
-        var rig = NewRig();
+        var rig = NewRig(mateCommand: "claude");
         var rows = Result(await CallAsync(rig, "msg.directory", new { })).GetProperty("processes").EnumerateArray().ToList();
         Assert.Equal("claude", rows.Single(r => r.GetProperty("processId").GetString() == "p-mate").GetProperty("agent").GetString());
     }
@@ -111,7 +111,7 @@ public partial class MessageRpcTests
     [Fact]
     public async Task Status_IsQueuedUntilTheAgentsHookAcksIt_ThenReadViaHook()
     {
-        var rig = NewRig();
+        var rig = NewRig(mateCommand: "claude");
         var id = Result(await CallAsync(rig, "msg.send", new { from = rig.LeadPane, to = rig.MatePane, text = "run the tests" }))
             .GetProperty("messageId").GetString()!;
         Assert.Equal("queued", StatusOf(await CallAsync(rig, "msg.status", new { from = rig.LeadPane, ids = new[] { id } })));
@@ -319,7 +319,7 @@ public partial class MessageRpcTests
     [Fact]
     public async Task Inbox_IsOffByDefault()
     {
-        var rig = NewRig();
+        var rig = NewRig(mateCommand: "claude");
         Assert.False(AgentInboxPush.IsOn(null));
         Assert.False(AgentInboxPush.IsOn("off"));
         Assert.True(AgentInboxPush.IsOn("on"));
@@ -339,7 +339,7 @@ public partial class MessageRpcTests
     public async Task Inbox_PushesMailIntoTheAgentsOwnSocket_AndAcksItViaSocket()
     {
         if (!OperatingSystem.IsLinux()) return; // SO_PEERCRED and the Linux inbox only
-        var rig = NewRig();
+        var rig = NewRig(mateCommand: "claude");
         rig.Handler.Inbox.Enabled = true;
         rig.Mate.Model.Pid = Environment.ProcessId; // the listener (this test process) is the terminal's own process
         using var temp = ShortSocketDir.Create("inbox");
@@ -389,7 +389,7 @@ public partial class MessageRpcTests
     public async Task Inbox_ASocketOutsideTheTerminalsTree_IsRefused()
     {
         if (!OperatingSystem.IsLinux()) return;
-        var rig = NewRig();
+        var rig = NewRig(mateCommand: "claude");
         rig.Handler.Inbox.Enabled = true;
         rig.Mate.Model.Pid = int.MaxValue - 7; // no process: this test process is not in its tree
         rig.Handler.ProcessSnapshot = () => [];

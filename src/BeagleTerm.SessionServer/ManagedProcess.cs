@@ -658,6 +658,24 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     }
 
     /// <summary>
+    /// What stands where this agent's input box would be, so that a line typed now would answer or choose something: a question
+    /// or dialog, in its own words where the screen has them, or "" when there is only no box to see. Null: nothing does, or this is no
+    /// agent. An agent that always draws its box (<see cref="AgentCatalog.Agent.DrawsInputBox"/>) is judged by the box alone, which
+    /// outranks any report: with it on the screen, the keys go there.
+    /// </summary>
+    internal string? InTheWayOfALine(ActivityClassifier.Verdict verdict)
+    {
+        if (!_pump.HasScreen || DetectedAgent is not { } agent) return null;
+        if (AgentCatalog.Find(agent) is not { DrawsInputBox: true })
+            return verdict is { State: ActivityClassifier.NeedsInput, Generic: false } ? verdict.Evidence ?? "" : null;
+        var (tail, _) = _pump.TryScreenTailAndCursor(ActivityClassifier.ScreenLinesRead, ActivityClassifier.ScreenCharsRead);
+        if (ActivityClassifier.ShowsInputBox(tail)) return null;
+        // The screen's own words first: the agent's say no more than "dialog open".
+        if (ActivityClassifier.MatchPrompt(agent, tail) is { State: ActivityClassifier.NeedsInput, Evidence: { Length: > 0 } asked }) return asked;
+        return verdict.State == ActivityClassifier.NeedsInput ? verdict.Evidence ?? "" : "";
+    }
+
+    /// <summary>
     /// Whether the cursor's row is asking for a secret (<see cref="ActivityClassifier.IsSecretPrompt"/>): a sudo,
     /// ssh or gpg password, a PIN, a one-time code. False for a pipe and on the alternate screen.
     /// </summary>

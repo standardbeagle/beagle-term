@@ -109,6 +109,25 @@ public class PromptReaderTests
         Assert.Equal(["Yes", "No"], read.Choices.Select(c => c.Label));
     }
 
+    /// <summary>The choices have no numbers and differ with the account, so they are read as they stand.</summary>
+    [Fact]
+    public void TheAccountQuestion_IsRead_WithItsChoices_AndIsNoPermission()
+    {
+        var read = Read(Messaging.MessageRpcTests.AccountDialog)!;
+        Assert.Equal(PromptKind.Account, read.Kind);
+        Assert.Equal("This session belongs to another account", read.Question);
+        Assert.Equal(["Started as    another account", "Logged in as  dev@example.com"], read.Detail);
+        Assert.Equal(["Exit Claude Code", "Change login", "Copy to dev@example.com and continue"], read.Choices.Select(c => c.Label));
+        Assert.Equal(0, read.Highlighted);
+    }
+
+    [Fact]
+    public void AMenuWithoutNumbers_UnderAnyOtherQuestion_IsNotRead()
+    {
+        Assert.Null(Read(Messaging.MessageRpcTests.AccountDialog.Replace("belongs to another account", "is about to end")));
+        Assert.Null(Read(Messaging.MessageRpcTests.AccountDialog + "\n  Delete the session"));
+    }
+
     // ---- Claude Code's own setup of auto mode, as captured from 2.1.358 at 150 columns ------------------------------------------
 
     internal const string Entries = "You already have auto-mode entries — add to them, or start fresh?";
