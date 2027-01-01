@@ -292,8 +292,15 @@ internal sealed class HistoryTestRuns(string place, IHistoryTestHost host, TimeP
         var (exit, tail) = await host.WaitForExitAsync(process, CancellationToken.None).ConfigureAwait(false);
         lock (_gate) work.Run = work.Run with { ProcessId = null };
         stop.ThrowIfCancellationRequested();
-        return (RunOutcome.FromExit(exit, line), exit, tail);
+        return (OutcomeOf(exit, line), exit, tail);
     }
+
+    /// <summary>
+    /// What an exit says about the commit. 126 and 127 are what a shell ends with when it could not run the command, and a
+    /// command can end with them too: neither says that the commit fails, so it is tested again when asked.
+    /// </summary>
+    private static RunOutcome OutcomeOf(int? exit, string line) =>
+        exit is 126 or 127 ? new(RunOutcome.Unknown, RunOutcome.NoTestSeen) : RunOutcome.FromExit(exit, line);
 
     private void Keep((string, HistoryTestCommand, string) key, HistoryTestResult result)
     {

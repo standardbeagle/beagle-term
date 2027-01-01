@@ -171,8 +171,8 @@ func historyMCPTools() []mcpTool {
 			"stopping or done. problem says why it ended early: stopped (by the user: do not start it again unasked), changed (the branch or its base moved after the user allowed it: propose again), first-failed (tail has its " +
 			"output), cannot-prepare, cannot-start or no-room.\n" +
 			"others: runs in this worktree for other branches, as {branch, command}.\n" +
-			"results: {tree, outcome, cause, exitCode, tail, at}. outcome: passed, failed-verdict (the commit fails; tail is the end of the output), " +
-			"infra-failed (it could not run), cancelled or unknown (no clear result, such as a crash). A tree that is not there has not been tested.",
+			"results: {tree, outcome, cause, exitCode, tail, at}. outcome: passed, failed-verdict (the commit fails, a crash included; tail is the end of the output), " +
+			"infra-failed (it could not run), cancelled or unknown (no clear result, such as a command that is not there). A tree that is not there has not been tested.",
 		InputSchema: schema(map[string]map[string]any{
 			"path":         str("Absolute path of the repository, or a folder in it, on the host."),
 			"command":      str("The command, exactly as it was given."),
