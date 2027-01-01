@@ -33,6 +33,20 @@ describe('carouselItems', () => {
   });
 });
 
+describe('carouselItems of a chat', () => {
+  it('holds its panels too, and still none that is closed or asks', () => {
+    const list = [
+      surface('pinned', at('08:00')),
+      surface('panel', { placement: 'panel', ...at('09:00') }),
+      surface('closed', { placement: 'panel', state: 'closed' }),
+      surface('asks', { placement: 'panel', review: { state: 'pending', since: '2026-12-01T09:00:00Z' } })
+    ];
+    const items = carouselItems(list, ['p-agent'], (s) => (s.review ? 'post' : 'display'), true);
+    expect(ids(items)).toEqual(['panel', 'pinned']);
+    expect(carouselStripText(items)).toBe('2 cards');
+  });
+});
+
 describe('nextCurrent', () => {
   const [a, b, c] = [surface('a', at('09:00')), surface('b', at('09:10')), surface('c', at('09:20'))];
   const list = (...notes: Surface[]) => carouselItems(notes, ['p-agent']);

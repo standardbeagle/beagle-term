@@ -161,6 +161,28 @@ public partial class SurfaceRpcTests
         Assert.Equal("open", s.GetProperty("actions")[2].GetProperty("effect").GetProperty("type").GetString());
     }
 
+    /// <summary>It leaves between its proof and the store: handed to another daemon it is the owner still, ended it is not.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Post_AsItsTerminalLeaves_IsKeptOnlyForOneHandedOver(bool handedOver)
+    {
+        var rig = NewRig();
+        rig.Handler.LocateTerminal = who =>
+        {
+            rig.Processes.ForgetHandedOver(rig.Agent);
+            if (!handedOver) rig.Processes.RaiseProcessGoneForTest(rig.Agent.Model.Id);
+            return new(new BeagleTerm.SessionServer.Posts.PostTerminal(who, "build"));
+        };
+
+        var reply = await CallAsync(rig, rig.Cli, "surface.post",
+            new { id = "plan", kind = "markdown", data = new { markdown = "x" }, terminal = "p-build" });
+
+        if (handedOver) Result(reply);
+        else Assert.Equal("owner-gone", Reason(reply));
+        Assert.Equal(handedOver ? 1 : 0, rig.Handler.Store.List().Count);
+    }
+
     [Fact]
     public async Task Post_WithAKnownId_ReplacesInPlace()
     {
