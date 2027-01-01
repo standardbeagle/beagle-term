@@ -9,7 +9,7 @@
    * the Deny button: a dismissal must not be remembered as a refusal.
    */
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { showControls } from '$lib/utils/control-marks';
+  import { showControls, showPath } from '$lib/utils/control-marks';
   import { secretConsentStore, type SecretConsentAnswer, type SecretConsentQuestion } from '$lib/stores/secret-consent.svelte';
   import { focusTrap } from '$lib/utils/focus-trap';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
@@ -250,10 +250,10 @@
     <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="secret-consent-title"
       aria-describedby="secret-consent-body" use:focusTrap data-kind="folder">
       <h2 id="secret-consent-title">{q.terminal.folder ? 'Keep the backups of your secrets in this folder?' : 'Stop backing up your secrets?'}</h2>
-      {#if q.terminal.folder}<pre class="command" data-testid="secret-folder-path">{showControls(q.terminal.folder)}</pre>{/if}
+      {#if q.terminal.folder}<pre class="command path" data-testid="secret-folder-path">{showPath(q.terminal.folder)}</pre>{/if}
       <p id="secret-consent-body" class="body">
         {askerOf(q)} on this computer asked for this.
-        {#if q.terminal.currentFolder}Backups go to <code data-testid="secret-folder-current">{showControls(q.terminal.currentFolder)}</code> now.{:else}No folder is set now.{/if}
+        {#if q.terminal.currentFolder}Backups go to <code data-testid="secret-folder-current">{showPath(q.terminal.currentFolder)}</code> now.{:else}No folder is set now.{/if}
         Only change it if you know about this request.
       </p>
       <p class="note">
@@ -395,6 +395,11 @@
     color: var(--text-primary);
     border: 1px solid var(--border);
     border-radius: 4px;
+  }
+
+  /* All of it, whatever its length: its last name says which folder it is. */
+  .path {
+    max-height: none;
   }
 
   .note {

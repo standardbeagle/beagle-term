@@ -320,7 +320,7 @@ describe('a terminal on this computer asking for a change to the vault', () => {
     await tick();
     expect(host!.querySelector('#secret-consent-title')?.textContent).toBe(title);
     expect(host!.querySelector('[data-testid="secret-folder-path"]')?.textContent).toBe(folder ?? undefined);
-    expect(host!.querySelector('[data-testid="secret-folder-current"]')?.textContent).toBe('/work/⟨U+202E⟩old');
+    expect(host!.querySelector('[data-testid="secret-folder-current"]')?.textContent).toBe('/\u200ework/\u200e⟨U+202E⟩old');
     expect(host!.querySelector('[data-testid="secret-folder-accept"]')?.textContent).toBe(yes);
     expect(document.activeElement?.getAttribute('data-testid')).toBe('secret-folder-deny');
     expect(await press('secret-folder-accept')).toEqual({ correlationId: 't1', answer: 'change' });
