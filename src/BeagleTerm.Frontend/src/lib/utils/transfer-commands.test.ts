@@ -114,6 +114,19 @@ describe('parseTransferCommand', () => {
       });
     });
 
+    it.each([
+      ['public/assets', '/home/u/work/public/assets'],
+      ['../other', '/home/u/other'],
+      ['~/in', '~/in'],
+    ])('sync up reads the remote directory %s from the session cwd', (typed, targetDir) => {
+      const result = parseTransferCommand(`/sync up /home/user/project ${typed}`, 'sess-3', ctx);
+      expect(result?.ok && result.payload).toMatchObject({ type: 'transfer:uploadTree', targetDir });
+    });
+
+    it('sync up refuses a relative remote directory while the session cwd is not known', () => {
+      expect(parseTransferCommand('/sync up /home/user/project public', 'sess-3')?.ok).toBe(false);
+    });
+
     it('sync up needs a local folder: there is no local cwd to default to', () => {
       expect(parseTransferCommand('/sync up', 'sess-3', ctx)).toEqual({
         ok: false,
