@@ -115,6 +115,29 @@ if (parent !== window && self.origin === 'null') (() => {
     if (!e.isTrusted) return;
     if (pointerOf(e) !== 'touch' || (finger && far(xOf(e) - finger.x, yOf(e) - finger.y) < 10)) pressed(e);
   };
+  // The browser keeps a press on its own controls of a film or a sound from the page, and so from here: only the focus it moves tells of it.
+  // `isActive` is the browser's word that they pressed in here in the last seconds. The page can ask for the focus in that time too: that is no
+  // press, or it would count as the next one and the page be heard again, without end. So the pointer is on the film, and the page did not just ask.
+  // Without this the window would take the focus from the page in the middle of the press.
+  const Media = HTMLMediaElement, hasControls = call(own(Media, 'controls').get);
+  const isActive = window.UserActivation ? own(UserActivation, 'isActive').get.bind(navigator.userActivation) : () => false;
+  const matches = call(Element.prototype.matches);
+  let pageAskedAt = -Infinity;
+  const onControls = (e) => {
+    const el = target(e);
+    if (!e.isTrusted || !(el instanceof Media) || !hasControls(el) || !isActive() || !matches(el, ':hover') || now() - pageAskedAt < ON_THE_WAY_MS) return;
+    pressedAt = now();
+    say({ beagle: 1, type: 'pressed', age: 0 });
+  };
+  // A click on the picture plays and pauses, as it does outside a frame; here the browser only gives the film the focus.
+  const isPaused = call(own(Media, 'paused').get), play = Media.prototype.play, pause = Media.prototype.pause;
+  const onPicture = (e) => {
+    const film = target(e);
+    if (e.defaultPrevented || e.button || !byUser(e) || !(film instanceof Media) || !hasControls(film)) return;
+    const was = isPaused(film);
+    // The page's own handler, or the browser after all, has done it by then.
+    later(() => { if (isPaused(film) === was) (was ? run(play, film, []).catch(() => {}) : run(pause, film, [])); });
+  };
   // A page that asks for the focus while the user is elsewhere is not heard: each time it got it, a key typed in that instant was dropped.
   // Before the user's first press in here the browser does not give it away, and the page may choose its field. This is no protection:
   // a page can take the focus in other ways (a frame inside it does), and is then shut (frame-focus.ts).
@@ -126,7 +149,12 @@ if (parent !== window && self.origin === 'null') (() => {
   for (const [on, name] of [[window, 'focus'], [HTMLElement.prototype, 'focus'], [SVGElement.prototype, 'focus'],
     [HTMLInputElement.prototype, 'select'], [HTMLTextAreaElement.prototype, 'select']]) {
     const asks = on[name];
-    on[name] = function () { if (mayAsk()) return run(asks, this, arguments); };
+    on[name] = function () {
+      if (!mayAsk()) return;
+      // Without a press in the last seconds the browser does not give the page the focus for it.
+      if (isActive()) pageAskedAt = now();
+      return run(asks, this, arguments);
+    };
   }
   // Some calls do something else and move the focus besides. While the user is elsewhere they do only the first: what the focus would go to
   // is `inert` for as long as the call takes, and so cannot have it.
@@ -414,6 +442,8 @@ if (parent !== window && self.origin === 'null') (() => {
       blurredAt = now();
     }, true],
     ['focus', (e) => { if (e.isTrusted && target(e) === window) say({ beagle: 1, type: 'focused' }); }, true],
+    ['focus', onControls, true],
+    ['click', onPicture, false],
     // A dialog the user opens by its button (`command`) opens without the calls above, and gives the focus back all the same.
     ['beforetoggle', (e) => { const el = target(e); if (e.isTrusted && e.newState === 'open' && el instanceof HTMLElement) cameFrom.set(el, document.activeElement); }, true],
     ...['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'paste', 'compositionstart', 'compositionupdate', 'compositionend'].map((type) => [type, block, true]),

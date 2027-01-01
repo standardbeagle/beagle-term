@@ -50,6 +50,10 @@ afterwards has the new ones.
 does not know is a mistake, since it may be a misspelt `keep`. The mode and the limit are beside it in `container-stop.json`, changed in the
 Fleet panel or with `bctl containers setting`; `BEAGLE_CONTAINER_STOP` fixes the mode.
 
+`cleanup.kdl` (what the disk clean-up goes through, and after how long, [disk-cleanup](../features/disk-cleanup.md)) is read the same way: a name can be
+there several times, and one it does not know is a mistake. The mode and the limit are beside it in `disk-cleanup.json`, changed in the Fleet panel
+or with `bctl cleanup setting`; `BEAGLE_DISK_CLEANUP` fixes the mode.
+
 ## What stays a variable, read once
 
 | Variables | Why |
@@ -58,6 +62,6 @@ Fleet panel or with `bctl containers setting`; `BEAGLE_CONTAINER_STOP` fixes the
 | `BEAGLE_PTY_HOST`, `BEAGLE_PTY_HOST_PIPE`, `BEAGLE_CRASH_RECOVERY`, `BEAGLE_PS_HOST*`, `BEAGLE_SPARE_HOST*`, `BEAGLE_JOB_CONTROL`, `BEAGLE_STOP_BOUND_MS` | Which program holds a terminal or PowerShell session. For fault finding; a live upgrade takes them up. |
 | `BEAGLE_FLEET`, `BEAGLE_FLEET_SSH`, `BEAGLE_TMAN` and the fleet inventory's hub | Whether this server is the one that gathers the fleet. Changing that in place means handing over leases: a task of its own. |
 | Buffers and stores: `BEAGLE_*_BUFFER_BYTES`, `BEAGLE_CONSOLE_HISTORY_*`, `BEAGLE_TRANSCRIPT_*_BYTES`, `BEAGLE_EVENT_LOG*` | Safety bounds nobody has had to change. The file can take one the day somebody does. |
-| Switches to turn a part off: `BEAGLE_AUTO_CONTINUE`, `BEAGLE_AUTO_RESTART`, `BEAGLE_MAILBOX_PING`, `BEAGLE_STATE_SUMMARIZER*`, `BEAGLE_THREAD_JUDGE*`, `BEAGLE_LEFTOVERS`, `BEAGLE_CONTAINER_STOP`, `BEAGLE_MEMORY_TRIM`, the sweepers | As above. |
+| Switches to turn a part off: `BEAGLE_AUTO_CONTINUE`, `BEAGLE_AUTO_RESTART`, `BEAGLE_MAILBOX_PING`, `BEAGLE_STATE_SUMMARIZER*`, `BEAGLE_THREAD_JUDGE*`, `BEAGLE_LEFTOVERS`, `BEAGLE_CONTAINER_STOP`, `BEAGLE_DISK_CLEANUP`, `BEAGLE_MEMORY_TRIM`, the sweepers | As above. |
 | `BEAGLE_E2E_*`, `BEAGLE_HANDOVER_FAIL_AT`, `BEAGLE_XRAY`, `BEAGLE_XTERM_TRACE` | Tests and fault finding. |
 | `BEAGLE_PROCESS_*`, `BEAGLE_ACTION_*`, `BEAGLE_BACKUP_*`, `BEAGLE_CHECK_*` and the like | Not settings: what the server tells the programs it starts. |

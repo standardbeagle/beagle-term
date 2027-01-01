@@ -132,6 +132,21 @@ internal static class OwnershipGuard
     }
 
     /// <summary>
+    /// The same for a terminal. Its holder's connection may have ended without the daemon having noticed: <c>bctl op start</c>
+    /// followed at once by <c>op cancel</c> was refused for the first bctl, which had gone. So before it refuses, it waits for
+    /// what that connection still has unread, and reads the holder again: another window may have it by then.
+    /// </summary>
+    public static async Task<bool> RefuseIfForeignAsync(ServerClient client, JsonRpcRequest request,
+        ManagedProcess terminal, CancellationToken ct)
+    {
+        if (MayAct(terminal.GuardedBy, client, request)) return false;
+        if (client.Callers is { } callers)
+            await callers.SettleIfClosedAsync(terminal.LiveGuardedBy, client, request, ct).ConfigureAwait(false);
+        return await RefuseIfForeignAsync(client, request, terminal.LiveGuardedBy, ct,
+            new Subject(terminal.Id, client.Callers?.NameOf?.Invoke(terminal.Id) ?? terminal.Id)).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// The standard refusal for <paramref name="reason"/> — <c>held</c>, <c>user-held</c>,
     /// <c>user-declined</c>, <c>user-no-answer</c>, <c>user-no-window</c> or <c>user-not-asked</c> — as <see cref="RefuseIfForeignAsync"/> writes it.
     /// Nothing for a notification.

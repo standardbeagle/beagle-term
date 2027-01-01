@@ -16,7 +16,7 @@ internal abstract class HostDutyMessageHandler : IMessageHandler
     internal static readonly TimeSpan ActBudget = TimeSpan.FromSeconds(55);
 
     /// <summary>Daemon reasons whose message is written for the user.</summary>
-    private static readonly HashSet<string> UserFacingReasons = ["bad-request", "not-found", "failed", "pinned", "terminal-refused", "unsupported"];
+    private static readonly HashSet<string> UserFacingReasons = ["bad-request", "not-found", "in-use", "failed", "pinned", "terminal-refused", "unsupported"];
 
     private readonly MessageSender _sender;
     private readonly ConnectedHosts _hosts;

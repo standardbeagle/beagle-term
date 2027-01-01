@@ -1755,7 +1755,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
     /// </summary>
     internal async Task<bool> RefuseEndingWorkerAsync(ServerClient client, JsonRpcRequest request, string processId, CancellationToken ct) =>
         TryGetLiveProcess(processId, out var managed)
-        && await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.GuardedBy, ct, SubjectOf(managed)).ConfigureAwait(false);
+        && await OwnershipGuard.RefuseIfForeignAsync(client, request, managed, ct).ConfigureAwait(false);
 
     /// <summary>
     /// Ends the terminal that works in a worktree and waits until it is gone, which is when it lets go of the folder: the
@@ -1796,7 +1796,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         // process has no holder and stays killable by anyone — the reattach contract, not a hole.
         // See OwnershipGuard.
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
+                client, request, managed, cancellationToken))
         {
             return;
         }
@@ -1988,7 +1988,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 return;
             }
             client.TryDeclareWindow(request);
-            if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync(client, request, running.GuardedBy, cancellationToken, SubjectOf(running)))
+            if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync(client, request, running, cancellationToken))
                 return;
         }
         ChatPage? page = null;
@@ -2308,7 +2308,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
+                client, request, managed, cancellationToken))
         {
             return;
         }
@@ -2363,7 +2363,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         // that suspended a terminal the desktop shows must be able to bring it back.
         client.TryDeclareWindow(request);
         if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
+                client, request, managed, cancellationToken))
         {
             return;
         }
@@ -2433,7 +2433,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
+                client, request, managed, cancellationToken))
         {
             return;
         }
@@ -2474,7 +2474,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
+                client, request, managed, cancellationToken))
         {
             return;
         }
@@ -2515,7 +2515,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
+                client, request, managed, cancellationToken))
         {
             return;
         }

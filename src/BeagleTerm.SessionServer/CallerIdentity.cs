@@ -242,6 +242,10 @@ internal sealed class CallerDirectory(ConcurrentDictionary<string, ServerClient>
     public ServerClient? Find(string? clientId) =>
         clientId is not null && clients.TryGetValue(clientId, out var c) ? c : null;
 
+    /// <inheritdoc cref="ServerClient.SettleIfClosedAsync(ConcurrentDictionary{string, ServerClient}?, string?, ServerClient, JsonRpcRequest, CancellationToken)"/>
+    public Task SettleIfClosedAsync(string? holderId, ServerClient caller, JsonRpcRequest request, CancellationToken ct) =>
+        ServerClient.SettleIfClosedAsync(clients, holderId, caller, request, ct);
+
     /// <summary>Whether <paramref name="clientId"/> is a connected window, or one that is on its way back — the user.</summary>
     public bool IsWindow(string? clientId) =>
         clientId == OwnershipGuard.ReturningWindow || Find(clientId) is { } c && (c.IsWindow || c.IsReturningWindow);

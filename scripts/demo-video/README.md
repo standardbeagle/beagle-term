@@ -27,6 +27,14 @@ scripts/demo-video/
   lib/fetch-loopback.py  bridgeLoopback(page): loads the stack's loopback servers (viewer files, browser panels)
   assets/                logo for the brand overlay
   close-the-window/      film: reopen the app, and the build is further along (persistence page)
+  output-you-can-click/        film: a stuck port, found and freed by clicking the process list
+  your-own-look/               film: a stylesheet for your own objects
+  git-status-you-can-work-in/  film: a commit made in the result of git status
+  command-as-a-form/           film: a command's options as a form
+  table-from-any-script/       film: pick rows by hand in the middle of a pipe (tbl)
+  pictures-in-the-terminal/    film: a chart under the command, still there after a reload
+  open-a-database/             film: an SQLite file opened from the ls listing
+  test-failed-click-it/        film: from a failed test to the line in the editor
   more-than-one-prompt/  film: more than one prompt in one window (README, landing page, guide)
   needs-you/             film: two coding agents that report nothing, and their tabs say who waits (played back, no account)
   latest/                what's new: dock columns, rail lenses, status bar, project chips, exited tiles
@@ -98,7 +106,7 @@ measures its cells wrongly. `capture.slow` stays unset: it would show a build fa
 `house.json`'s `endCard` closes every film with the site's address; a `card-outro` in `demo.json` adds
 its own `title` and `sub`. The pacing lint is strict: a silence over 2.5 s, a still opening, two lines
 over each other or more than 4 s of picture after the last word fails the recording. A scrolling
-terminal counts as still, because so few pixels change: `moveIn()` (lib/beagle.mjs) moves the picture
+terminal counts as still, because so few pixels change: `openMoving()` just before `d.mark('go')` and `moveIn()` later (lib/beagle.mjs) move the picture
 in on it, which also makes it readable. Read `<name>.timing.txt` and fix the
 script, not the lint.
 

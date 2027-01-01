@@ -103,6 +103,7 @@ Inspect, read, type into, or clean up interactive terminals on the session serve
 | `leftover_reap` | | End every `clear` leftover process immediately, leaving `detached` and `unproven` processes alone. |
 | `container_list` | read-only | List running containers by state (`used`, `idle`, `due`, `stays`, or `unproven`) and containers the session server stopped. |
 | `container_start` | | Start a container or compose project this session server stopped for inactivity and wait for its health check; only server-stopped entries can be named. |
+| `cleanup_list` | read-only | Show what this host's session server would clean up of old Claude transcripts and temporary folders (`due`, `early`, `stays`, or `unproven`), why, and what it already freed. Pass `path` for one file or folder. |
 | `terminal_split` | | Split a terminal beside the foreground one (or close it) in the open window, or pass `template` and `task` to start an agent template via the session server. |
 
 ## Operations, templates, and secrets

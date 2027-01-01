@@ -1,0 +1,55 @@
+{
+  "name": "pictures-in-the-terminal",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "pictures",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/pictures.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:reloading+0.4"
+        ],
+        [
+          "mark:restored-0.6",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "Pictures in the terminal"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "night.csv holds a website's hourly response times. I run chart.py to draw them, but it only prints \"wrote chart.png.\" <#0.2#> BeagleTerm, a desktop terminal, shows that picture right here."
+      },
+      {
+        "id": "n2",
+        "text": "I run chafa, a small free program, with -f sixel to turn the picture into something a terminal can draw. <#0.2#> BeagleTerm draws the chart right under the command."
+      },
+      {
+        "id": "n3",
+        "text": "From 18:00 to 05:00, the blue bars sit near 100 milliseconds, then three red ones spike over 600 at 2, 3, and 4 in the morning."
+      },
+      {
+        "id": "n4",
+        "text": "In an ordinary terminal, when the window goes, the picture goes with it. I open the menu and click \"Reload the window.\" <#0.2#> Does the chart come back?"
+      },
+      {
+        "id": "n5",
+        "text": "It's back. <#0.2#> The terminal runs in a session server in the background, not in the window, so the chart was kept, and I didn't rerun a thing.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}

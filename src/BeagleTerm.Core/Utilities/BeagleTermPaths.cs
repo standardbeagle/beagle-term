@@ -171,6 +171,18 @@ public static class BeagleTermPaths
     public static string ContainerStopsPath => Path.Combine(DataDirectory, "container-stops.json");
 
     /// <summary>
+    /// Whether this host's old transcripts and temporary folders are cleaned up, and how many in one pass (<c>cleanup.setting</c>). Which
+    /// folders, and after how long, is in <c>cleanup.kdl</c> beside it, which the user writes (docs/features/disk-cleanup.md).
+    /// </summary>
+    public static string DiskCleanupSettingsPath => Path.Combine(DataDirectory, "disk-cleanup.json");
+
+    /// <summary>What was cleaned up, written before it is done.</summary>
+    public static string DiskCleanupRecordsPath => Path.Combine(DataDirectory, "cleanups.json");
+
+    /// <summary>The compressed originals of trimmed transcripts, for as long as they can be put back.</summary>
+    public static string DiskCleanupOriginalsDirectory => Path.Combine(DataDirectory, "cleanup-originals");
+
+    /// <summary>
     /// The smart <c>cd</c>'s own frecency record (docs/features/smart-cd.md): the directories this host's terminals and
     /// consoles visited, ranked as zoxide ranks them, used when the host has no <c>zoxide</c>. Bounded; per instance.
     /// </summary>

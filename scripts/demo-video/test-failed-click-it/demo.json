@@ -1,0 +1,55 @@
+{
+  "name": "test-failed-click-it",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "checks",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/checks.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "The test failed. Click it."
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "I run pytest on my shop's ratings: one test fails, two pass. <#0.2#> I don't have to open the file by hand. BeagleTerm, a desktop terminal, lets me click straight to the bug."
+      },
+      {
+        "id": "n2",
+        "text": "The Checks button counts one failure, so I click it. The panel shows two rows: a product without ratings failed, and the error's at ratings.py line 4."
+      },
+      {
+        "id": "n3",
+        "text": "I click the ratings.py line 4 row, <#0.2#> and an editor opens there in this window. There's the bug: it divides by the number of ratings, and that's zero."
+      },
+      {
+        "id": "n4",
+        "text": "A new product should show 0, so I add two lines to return 0 when there aren't any ratings, then save with Ctrl+S."
+      },
+      {
+        "id": "n5",
+        "text": "Did that fix it? Clicking Rerun on the panel runs the tests again, <#0.2#> and now the count reads 3 passed."
+      },
+      {
+        "id": "n6",
+        "text": "My shop's ratings are fixed. <#0.2#> Going from that failing test to the broken line took two clicks, and I never typed a file name or line number.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
