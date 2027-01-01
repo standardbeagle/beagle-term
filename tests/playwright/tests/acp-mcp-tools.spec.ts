@@ -2,7 +2,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, acpChat, acpChatHeader, acpChatMessages, acpChatInput } from '../fixtures';
-import { putAllAway } from '../fixtures/questions';
+import { openFromMarker, pressesCount, putAllAway } from '../fixtures/questions';
 
 // An /acp agent is given BeagleTerm's own MCP server (docs/features/acp-mcp-servers.md): `bctl mcp`, acting
 // as the chat. The mock agent (Fixtures/mock-acp.js, BEAGLE_ACP_COMMAND) starts the stdio server it was offered and
@@ -60,6 +60,47 @@ test.describe('/acp agents get BeagleTerm tools', () => {
       return n ? `${n.from.processId?.startsWith('acp-') ? 'chat' : n.from.processId} | ${n.from.name}` : null;
     }, title), { timeout: 30_000, message: 'the notice never reached the window, or not from the chat' })
       .toMatch(/^chat \| .+ chat$/);
+  });
+
+  /** What the chat asks is in the panel, opened from the mark in the chat's own title bar. */
+  const asked = (page: Page, text: string) => openFromMarker(page, acpChat(page).getByTestId('post-marker'), text);
+
+  test('the agent has a plan approved', async ({ localPage: page }) => {
+    test.setTimeout(150_000);
+    await openAcp(page);
+    const title = `Approve the plan ${Date.now()}?`;
+    await ask(page, `/mcp-call surface_ask ${JSON.stringify({ id: 'plan', title, markdown: '1. Move the table\n2. Drop the old one', wait_seconds: 120 })}`);
+
+    const panel = await asked(page, title);
+    await expect(panel).toContainText('Move the table');
+    await pressesCount(page);
+    await panel.getByRole('button', { name: /^Approve/ }).click();
+
+    await expect(acpChatMessages(page), 'the answer never reached the agent').toContainText('MCP-CALL: OK', { timeout: 60_000 });
+    await expect(acpChatMessages(page)).toContainText(/"answer":\s*"approve"/);
+    await expect(acpChat(page).getByTestId('post-marker'), 'an answered plan still asks').toHaveCount(0);
+  });
+
+  test('the agent asks an interview of two questions', async ({ localPage: page }) => {
+    test.setTimeout(150_000);
+    await openAcp(page);
+    const token = `${Date.now()}`;
+    const options = (best: string, other: string) => [best, other].map((label) => ({ id: label.toLowerCase(), label, recommended: label === best }));
+    const questions = [
+      { id: 'store', title: `Which database ${token}?`, kind: 'choice', options: options('Postgres', 'SQLite') },
+      { id: 'when', title: `When to move ${token}?`, kind: 'choice', options: options('Monday', 'Tonight') },
+    ];
+    await ask(page, `/mcp-call interview_ask ${JSON.stringify({ id: `iv-${token}`, title: `Move ${token}`, questions, wait_seconds: 120 })}`);
+
+    const panel = await asked(page, token);
+    await expect(panel.getByText(`Which database ${token}?`)).toBeVisible({ timeout: 15_000 });
+    await pressesCount(page);
+    await panel.getByRole('button', { name: 'Accept all recommendations' }).click();
+    await panel.getByRole('button', { name: 'Send answers' }).click();
+
+    await expect(acpChatMessages(page), 'the answers never reached the agent').toContainText('MCP-CALL: OK', { timeout: 60_000 });
+    await expect(acpChatMessages(page)).toContainText(/"choice":\s*"postgres"/);
+    await expect(acpChatMessages(page)).toContainText(/"choice":\s*"monday"/);
   });
 
   test('switched off in Settings, the agent gets no beagleterm server', async ({ localPage: page }) => {

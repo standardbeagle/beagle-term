@@ -26,17 +26,19 @@ const noteKey = (s: Pick<Surface, 'sessionManagerId' | 'ownerProcessId' | 'id'>)
 
 /**
  * The cards for a terminal whose daemon process ids are `owners`, in display order.
- * `routeOf` says where a surface goes on this window (`surfaceRoute`); a test passes its own.
+ * `routeOf` says where a surface goes on this window (`surfaceRoute`); a test passes its own. `panels`: whatever placement it asked
+ * for, for a chat, which has no pane whose tabs would show it.
  */
 export function carouselItems(
   surfaces: readonly Surface[],
   owners: readonly (string | null | undefined)[],
-  routeOf: (s: Surface) => SurfaceRoute = (s) => routeSurface(s, false)
+  routeOf: (s: Surface) => SurfaceRoute = (s) => routeSurface(s, false),
+  panels = false
 ): CarouselItem[] {
   const ids = new Set(owners.filter((o): o is string => !!o));
   const items = new Map<string, CarouselItem>();
   for (const s of surfaces) {
-    if (!ids.has(s.ownerProcessId) || s.state === 'closed' || s.placement !== 'pinned' || routeOf(s) !== 'display') continue;
+    if (!ids.has(s.ownerProcessId) || s.state === 'closed' || (!panels && s.placement !== 'pinned') || routeOf(s) !== 'display') continue;
     const key = noteKey(s);
     if (!items.has(key)) items.set(key, { key, at: time(s.updatedAt) || s.seq, surface: s });
   }
@@ -71,5 +73,6 @@ export function stepIndex(index: number, delta: number, length: number): number 
 
 /** The collapsed strip's words. */
 export function carouselStripText(items: readonly CarouselItem[]): string {
-  return items.length === 1 ? '1 pinned note' : `${items.length} pinned notes`;
+  const noun = items.every((i) => i.surface.placement === 'pinned') ? 'pinned note' : 'card';
+  return `${items.length} ${noun}${items.length === 1 ? '' : 's'}`;
 }

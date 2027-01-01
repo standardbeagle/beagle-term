@@ -4,13 +4,17 @@
  * once, with a line in the log. Every other error is the test's, and so is this one the second time.
  *
  * playwright.config.ts turns it on, which every worker loads, so it also holds for the specs that take `test` from Playwright itself.
- * It covers `page.goto`, `page.reload`, and the first page of a tab that a link or a script opened.
+ * It covers `page.goto`, `page.reload`, and the first page of a tab that a link or a script opened. A page that came without one of its
+ * scripts or stylesheets for the same reason counts as lost too: its navigation succeeds, and the page stays empty.
  */
 import { chromium, type BrowserContext, type Page, type Request } from '@playwright/test';
 
 const LOST = 'net::ERR_NETWORK_CHANGED';
 /** What Chromium shows in place of a page that did not load. It commits a moment after the error, and would end a navigation begun before. */
 const ERROR_PAGE = 'chrome-error://chromewebdata/';
+
+/** What a page does not work without. */
+const PARTS = new Set(['script', 'stylesheet']);
 
 const turnedOn = Symbol.for('beagle-e2e-network-loss');
 
@@ -66,13 +70,22 @@ export function repeatIn(context: Pick<BrowserContext, 'on'>, log: (line: string
     });
     const twice = <A extends unknown[], R>(name: string, go: (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
       begun.add(page);
+      let part: string | undefined;
+      const partLost = (request: Request) => {
+        if (request.failure()?.errorText === LOST && PARTS.has(request.resourceType())) part ??= request.url();
+      };
+      page.on('requestfailed', partLost);
       try {
-        return await go(...args);
+        const response = await go(...args);
+        if (!part) return response;
+        log(`[network-loss] page.${name} came without ${part}, which ended with ${LOST}: the computer's network changed. Made again, once.`);
       } catch (error) {
         if (!(error instanceof Error) || !error.message.includes(LOST)) throw error;
         await again(page, `page.${name}`);
-        return go(...args);
+      } finally {
+        page.off('requestfailed', partLost);
       }
+      return go(...args);
     };
     const goto = page.goto.bind(page);
     gotos.set(page, goto);

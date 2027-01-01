@@ -1,0 +1,106 @@
+// Whose a worktree is, from before it is made until after it is gone (Lifetimes/LifetimeKeeper, LifetimeStore, Branches/WorktreeCreation;
+// docs/features/lifetimes.md). Clearing up used to guess from names, ages and processes, and could take a folder from under an agent
+// that was still in it, or leave one behind that nobody knew.
+//
+// One worktree of a backlog item, and one terminal that works in it. The record is written first, then git runs. A server that is killed in
+// between leaves a record without a worktree, which a later sweep removes. When the disk takes no record, nothing is made.
+//
+// Safety: a worktree never stands without a record of whose it is, and is never taken away while a terminal needs it.
+// Progress: a worktree nobody needs has a way to its end, and so does a record without a worktree.
+model "lifetime-record"
+fixture "a-worktree-and-a-terminal-in-it"
+
+actor "daemon" role="daemon"
+actor "user" role="user"
+
+machine "Worktree" {
+    state "Absent" initial=#true terminal=#true observe="its folder is not there"
+    state "Present" terminal=#true observe="its folder is there"
+    instance "tree"
+
+    action "make" environment=#true description="an item starts: the record is written, then git makes the worktree" {
+        move from="Absent" to="Present"
+        roles "daemon"
+        effect instance="record" from="None" to="Written"
+        effect instance="record" from="Written" to="Written"
+    }
+    action "makeCutShort" environment=#true description="the server is killed after the record is written and before git has made anything" {
+        move from="Absent" to="Absent"
+        roles "daemon"
+        effect instance="record" from="None" to="Written"
+        effect instance="record" from="Written" to="Written"
+    }
+    action "makeOnAFullDisk" environment=#true description="the record cannot be written, so nothing is made" {
+        move from="Absent" to="Absent"
+        roles "daemon"
+        requires "record is None"
+    }
+    action "cleanUp" environment=#true description="its work is over and nothing needs it: it is removed, and its record with it" {
+        move from="Present" to="Absent"
+        roles "daemon"
+        requires "terminal is Closed"
+        effect instance="record" from="Written" to="None"
+    }
+    action "cleanUpMeanwhile" environment=#true description="the same while a terminal works in it: refused" {
+        move from="Present" to="Present"
+        roles "daemon"
+        requires "terminal is Running"
+    }
+}
+
+machine "Record" {
+    state "None" initial=#true terminal=#true observe="nothing is on record for the worktree"
+    state "Written" terminal=#true observe="its owner and its end are on record"
+    instance "record"
+
+    action "sweepsTheStale" environment=#true description="a sweep, later: the record of a worktree that is not there goes" {
+        move from="Written" to="None"
+        roles "daemon"
+        requires "tree is Absent"
+    }
+    action "sweeps" environment=#true description="a sweep, later: the record of a worktree that is there stays" {
+        move from="Written" to="Written"
+        roles "daemon"
+        requires "tree is Present"
+    }
+}
+
+machine "Terminal" {
+    state "Closed" initial=#true terminal=#true observe="no terminal works in the worktree"
+    state "Running" terminal=#true observe="one does, and its record says that it needs the worktree"
+    instance "terminal"
+
+    action "opens" environment=#true description="an agent starts in the worktree" {
+        move from="Closed" to="Running"
+        roles "user"
+        requires "tree is Present"
+    }
+    action "ends" environment=#true description="it ends" {
+        move from="Running" to="Closed"
+        roles "user"
+    }
+}
+
+invariant "nothing-without-an-owner" "tree is Present => record is Written"
+invariant "nothing-others-need-is-ended" "terminal is Running => tree is Present"
+
+variant "made-unrecorded" expect="nothing-without-an-owner" description="a maker that goes on when the record cannot be written" {
+    add "Worktree" {
+        action "makesAnyway" environment=#true description="the disk takes no record, and git runs all the same" {
+            move from="Absent" to="Present"
+            roles "daemon"
+            requires "record is None"
+        }
+    }
+}
+
+variant "record-not-asked" expect="nothing-others-need-is-ended" description="a clean-up that does not ask what still needs the worktree" {
+    add "Worktree" {
+        action "cleansUpAnyway" environment=#true description="the folder goes while a terminal works in it" {
+            move from="Present" to="Absent"
+            roles "daemon"
+            requires "terminal is Running"
+            effect instance="record" from="Written" to="None"
+        }
+    }
+}

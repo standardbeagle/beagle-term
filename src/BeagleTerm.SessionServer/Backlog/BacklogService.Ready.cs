@@ -670,7 +670,7 @@ internal sealed partial class BacklogService
             foreach (var gone in _workReadAt.Keys.Except(concerned.Select(i => i.Id), StringComparer.Ordinal).ToList()) _workReadAt.Remove(gone);
             var (git, began, folders) = (RepositoryGit.Count(), Stopwatch.GetTimestamp(), 0);
             var refs = new GitRefs();
-            foreach (var item in concerned.Where(i => i.IsActive || i.Landing == BacklogLanding.Waiting))
+            foreach (var item in concerned.Where(i => i.IsActive || i.Landing == BacklogLanding.Waiting || IsLeftOnRecord(i)))
             {
                 if (IsAtWork(item) && _workReadAt.TryGetValue(item.Id, out var last) && IsWithin(last, workEvery)) continue;
                 _workReadAt[item.Id] = Now;
@@ -727,6 +727,12 @@ internal sealed partial class BacklogService
 
     /// <summary>Its agent goes on and nobody said that its work is over: what is read of it now decides nothing but which files it holds.</summary>
     private bool IsAtWork(BacklogItem item) => item is { IsActive: true, Landing: null, LandingSaid: null } && RestOf(item) is null;
+
+    /// <summary>
+    /// It waits for its start with files on record: a start that came to nothing was looked at, maybe while its folder was still being made. Nobody works
+    /// on them, and they count against everyone else's until a look finds that no commit off main has them.
+    /// </summary>
+    private static bool IsLeftOnRecord(BacklogItem item) => item is { IsWaiting: true, ChangedPaths.Count: > 0 };
 
     /// <summary>
     /// Marks an item's work as landed when all of it is on main: what its record names, and nothing newer is there. That of an open
@@ -823,7 +829,7 @@ internal sealed partial class BacklogService
                 Touch(id, i => i is { IsActive: false, Landing: BacklogLanding.Waiting } && (ownBranch ? i.LandingSaid : BacklogClosingWord.On(i)) is { } word && i.Worktree?.Path == wt.Path ? i with { Landing = word } : i);
                 Settle();
             }
-            if (_store.Get(id) is not { Tip: not null } still || !(still.HoldsFiles || still.IsActive) || FolderOf(still) is not { } checkout) return;
+            if (_store.Get(id) is not { Tip: not null } still || !(still.HoldsFiles || still.IsActive || IsLeftOnRecord(still)) || FolderOf(still) is not { } checkout) return;
             (before, folder) = (still, checkout);
         }
         // Its turn was over before the folder is read: what is found there is all that turn did.
@@ -875,7 +881,7 @@ internal sealed partial class BacklogService
             (was?.Count ?? 0) == (tips?.Count ?? 0) && (tips ?? []).All(t => was!.GetValueOrDefault(t.Key) == t.Value);
         Touch(id, i =>
         {
-            if (i.Worktree?.Path != wt.Path || !(i.HoldsFiles || i.IsActive)) return i;
+            if (i.Worktree?.Path != wt.Path || !(i.HoldsFiles || i.IsActive || IsLeftOnRecord(i))) return i;
             var same = i.Tip == work.Tip && SameTips(i.BranchTips);
             // Git did not say which files: no sign that a freed agent did anything.
             var unread = work.Paths.Contains(BacklogMain.Everything[0]);

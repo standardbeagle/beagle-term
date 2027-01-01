@@ -246,7 +246,7 @@ internal static class LeftoverRules
             if (own.Kind == LeftoverKind.Live || (own.Kind == LeftoverKind.NotOurs && (root.Unread || HasOtherOwner(m, ctx))))
                 return new(TreeStanding.Live, $"live work is in it (pid {m.Pid}: {own.Reason})");
             if (own.Kind == LeftoverKind.Unproven) unproven ??= own.Reason;
-            if (UntilOf(m) is { } t && (until is null || t > until)) until = t;
+            if (UntilOf(m.Get(UntilVar)) is { } t && (until is null || t > until)) until = t;
             if (!IsFollower(m) && (m.Session == m.Pid || FromNohup(m))) detached ??= m;
         }
         if (unproven is not null) return new(TreeStanding.Unproven, unproven);
@@ -262,8 +262,8 @@ internal static class LeftoverRules
         p.Uid != ctx.Uid || p.Get(TerminalVar) is not null || OwnedElsewhere(p, ctx) is not null;
 
     /// <summary>A date and a time, both: "08:00" alone would be read as today's, and be over when tomorrow's was meant.</summary>
-    private static DateTimeOffset? UntilOf(ProcFacts p) =>
-        p.Get(UntilVar) is { Length: >= 16 } text && text[4] == '-' && text[10] == 'T' && DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture,
+    internal static DateTimeOffset? UntilOf(string? said) =>
+        said is { Length: >= 16 } text && text[4] == '-' && text[10] == 'T' && DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.AssumeUniversal, out var at) ? at : null;
 
     /// <summary>

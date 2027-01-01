@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -428,7 +429,7 @@ func TestCodexAppendsItsTableOnceAndKeepsTheRestOfTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(file)
-	want := orig + "\n\n[mcp_servers.beagleterm]\ncommand = \"bctl\"\nargs = [\"mcp\"]\n"
+	want := orig + "\n\n[mcp_servers.beagleterm]\ncommand = \"bctl\"\nargs = [\"mcp\"]\n" + codexVars() + "\n"
 	if string(got) != want {
 		t.Fatalf("config.toml =\n%s\nwant\n%s", got, want)
 	}
@@ -571,5 +572,73 @@ func TestClaudePluginValidateAcceptsBothMarketplaces(t *testing.T) {
 		if err != nil {
 			t.Errorf("claude plugin validate %s: %v\n%s", target, err, out)
 		}
+	}
+}
+
+// Appending the table to these would make a file Codex refuses to start with.
+func TestCodexSettingsThatNameTheServerOtherwiseAreLeftAlone(t *testing.T) {
+	for _, text := range []string{
+		"[mcp_servers]\nbeagleterm = { command = \"x\" }\n", "mcp_servers = { other = { command = \"x\" } }\n",
+		"mcp_servers.beagleterm.command = \"x\"\n", "[mcp_servers.\"beagleterm\"]\ncommand = \"x\"\n",
+	} {
+		if !codexNamesItOtherwise.MatchString(text) {
+			t.Errorf("not seen: %s", text)
+		}
+	}
+	for _, text := range []string{"", "[mcp_servers]\n[mcp_servers.other]\ncommand = \"beagleterm = 1\"\n", "# beagleterm = 1\nmodel = \"x\"\n"} {
+		if codexNamesItOtherwise.MatchString(text) {
+			t.Errorf("wrongly refused: %s", text)
+		}
+	}
+}
+
+// What Settings > Add-ons and the card go by: no offer that can't be kept, and the reason where a failure's last line is shown.
+func TestCodexSettingsInAnotherFormAreReportedAsSuch(t *testing.T) {
+	a, _, _ := newTestSetup(t, nil, false)
+	file := a.codexUserFile()
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("[mcp_servers]\nbeagleterm = { command = \"x\" }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s := statusOf(t, a, "codex"); s.Problem != codexFormProblem || s.SetUp {
+		t.Errorf("status: %+v", s)
+	}
+	err := a.setupCodex("user")
+	if err == nil {
+		t.Fatal("the file was changed")
+	}
+	lines := strings.Split(err.Error(), "\n")
+	if last := lines[len(lines)-1]; !strings.HasSuffix(last, codexFormProblem) {
+		t.Errorf("last line: %s", last)
+	}
+}
+
+func TestAShimIsNotTheAgent(t *testing.T) {
+	root := t.TempDir()
+	name := "goose"
+	file := name
+	if runtime.GOOS == "windows" {
+		file += ".exe"
+	}
+	for _, dir := range []string{filepath.Join(root, "agent-shim", name), filepath.Join(root, "bin")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "agent-shim", name, file), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Join(root, "agent-shim", name)+string(os.PathListSeparator)+filepath.Join(root, "bin"))
+	if got, err := lookPastShims(name); err == nil {
+		t.Errorf("not installed, but found %s", got)
+	}
+	real := filepath.Join(root, "bin", file)
+	if err := os.WriteFile(real, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := lookPastShims(name); err != nil || got != real {
+		t.Errorf("%s, %v", got, err)
 	}
 }

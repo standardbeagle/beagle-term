@@ -98,6 +98,21 @@ function Build-BctlAndShim {
     Build-Bctl -Goos $Goos -Output (Join-Path $Directory "beaglectl$Exe") -Package './cmd/beaglectl'
 }
 
+# Builds the agents' shim (tools/bctl/cmd/agentshim) into <Directory>\agent-shim, as one copy per agent that takes
+# BeagleTerm's tools only on its command line, each in a folder of its own: the daemon puts those first on a terminal's
+# PATH (AgentPluginEnvironment.Shimmed, which names the same agents).
+function Build-AgentShims {
+    param([Parameter(Mandatory)][string]$Goos, [Parameter(Mandatory)][string]$Directory, [string]$Exe = '')
+    $shims = Join-Path $Directory 'agent-shim'
+    if (Test-Path $shims) { Remove-Item -Recurse -Force $shims }
+    $first = Join-Path $shims "codex\codex$Exe"
+    Build-Bctl -Goos $Goos -Output $first -Package './cmd/agentshim'
+    foreach ($agent in 'copilot', 'goose', 'pi') {
+        New-Item -ItemType Directory -Force -Path (Join-Path $shims $agent) | Out-Null
+        Copy-Item -Force $first (Join-Path $shims "$agent\$agent$Exe")
+    }
+}
+
 # Copies bctl's agent plugin (tools/bctl/agent-plugin: a Claude Code marketplace holding
 # the beagleterm plugin) into <Destination>\agent-plugin. The daemon names its beagleterm\ in every
 # terminal's CLAUDE_CODE_PLUGIN_DIRS (AgentPluginEnvironment); bctl embeds the same files.
@@ -239,6 +254,7 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
     # Built BEFORE the hash below, which covers every file in the directory.
     Write-Host "==> Building bctl (linux) into session-server/$variant" -ForegroundColor Cyan
     Build-BctlAndShim -Goos 'linux' -Directory $dst
+    Build-AgentShims -Goos 'linux' -Directory $dst
     # ...and again as tmux-shim/tmux: started under that name it answers tmux's commands from the
     # daemon's pane.* RPCs, and the daemon puts the directory FIRST on a terminal's PATH
     # (FakeTmuxEnvironment). A copy, not a symlink: the archive and the hash stay plain files.
@@ -350,6 +366,7 @@ if (-not $NoWeb) {
 # (PtyEnvironment.AppendToolDirectory), so the tool is found with no PATH edit and no install step.
 Write-Host "==> Building bctl (windows)" -ForegroundColor Cyan
 Build-BctlAndShim -Goos 'windows' -Directory $publishDir -Exe '.exe'
+Build-AgentShims -Goos 'windows' -Directory $publishDir -Exe '.exe'
 # The local daemon's tmux shim (FakeTmuxEnvironment): the same binary under the name tmux.exe.
 New-Item -ItemType Directory -Force -Path (Join-Path $publishDir 'tmux-shim') | Out-Null
 Copy-Item -Force (Join-Path $publishDir 'bctl.exe') (Join-Path $publishDir 'tmux-shim\tmux.exe')

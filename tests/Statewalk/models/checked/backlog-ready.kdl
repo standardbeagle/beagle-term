@@ -29,7 +29,8 @@
 //
 // An agent may change files its plan did not name. The daemon puts those on record ("Listed"), and the item holds them beside its plan's.
 // Each look reads anew what of its work is not on main, and takes the rest off the record: what was merged holds nobody up, though its agent works on,
-// has ended, or its folder is gone. How long ago the last look was is "Look back": something may change only after it is over. A look that
+// has ended, or its folder and branch are gone: then the last commit seen says what is open. A start may also come to nothing after a look met its folder
+// while that was still being made ("misread"): git could not say which files, so all of them went on record. That item waits again, and is read like the others. How long ago the last look was is "Look back": something may change only after it is over. A look that
 // finds the record as it should be is no step.
 // Not modelled: which item waits for those files. A ready item in them goes back to Entered; until the daemon has looked, both stand.
 //
@@ -42,7 +43,7 @@
 // the write does not mind that the item was put back meanwhile (`held`); an agent's files are freed though it went on while git was
 // read (`freed-late`); one that rests is taken for finished whatever it left off main (`off-main`); a start goes by an older look at the
 // agents (`old-look`); one common file is enough to wait (`any-common-file`); its terminal is closed before it was seen to go on, and what was said before that stands (`word-kept`);
-// files are only ever added to the record (`only-added`).
+// files are only ever added to the record (`only-added`); an item that waits for its start again is not read (`waiting-unread`).
 model "backlog-ready"
 fixture "two-entered-items"
 
@@ -255,6 +256,12 @@ machine "Record" {
     state "Empty" initial=#true terminal=#true observe="no file beside its plan's is on record as changed"
     state "Listed" terminal=#true observe="files it changed are on record, and it holds them beside its plan's"
     instance "r"
+
+    action "misread" description="a look meets the folder of a start while it is being made: git can't say which files changed, and all go on record" {
+        move from="Empty" to="Listed"
+        roles "daemon"
+        requires "a is Taken and v is Past" bound=#true
+    }
 }
 
 machine "LookBack" {
@@ -499,4 +506,15 @@ variant "old-look" expect="nothing-starts-beside-work" description="a start goes
 
 variant "only-added" expect="the-record-is-the-open-work" description="a look adds the files it finds to the record, and takes none off it" {
     remove "LookBack.let-go-of-files" "effect" instance="r" from="Listed"
+}
+
+variant "waiting-unread" expect="the-record-is-the-open-work" description="a look passes over an item that waits for its start again, whatever is on record" {
+    change "LookBack.let-go-of-files" "requires" from="not (w is OffMain) and r is Listed" to="not (w is OffMain) and r is Listed and not (a is Entered)"
+    add "LookBack" {
+        action "pass-over" description="the look is over, and the item was not read" {
+            move from="Past" to="Just"
+            roles "daemon"
+            requires "a is Entered and r is Listed" bound=#true
+        }
+    }
 }

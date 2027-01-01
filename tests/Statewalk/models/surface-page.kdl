@@ -1,0 +1,118 @@
+// Where the text of a surface's large page is (PageShelf, SurfaceStore.Shelve; docs/features/surfaces.md, Pages). It is written to
+// posts.db, read back, and only then dropped from memory; where that fails nothing of it stays in the file and the text stays in
+// memory. A surface is not in the file itself, so it holds its page there. During a live upgrade two daemons have the file open, each
+// with its own copy of the surface and its own hold, and the older build's clean-up knows of posts only.
+//
+// Safety: what shows a page can read it, wherever its text is (`a-shown-page-can-be-read`). That nothing is left in the file once
+// nothing shows the page is part of what is observed: a surface that is gone with its page still there is not `None`.
+// Without holds (variant `unheld`) statewalk check finds the donor's clean-up that takes the page from the successor's surface.
+//
+// Driven: surface.post with an uploaded page, surface.waitEvent, surface.action, surface.close and page.read, over one posts.db.
+// Not modelled: a handover that falls back, two surfaces with one page, and a page replaced by another (SurfacePagesOnDiskTests).
+model "surface-page"
+fixture "a-surface-with-a-large-page"
+
+actor "user" role="user"
+actor "claude" role="asker"
+actor "host" role="host"
+
+machine "File" {
+    state "Takes" initial=#true terminal=#true observe="a page can be saved"
+    state "Refuses" terminal=#true observe="saving a page fails, as on a full disk"
+    instance "file"
+
+    action "fills" environment=#true description="the disk is full" {
+        move from="Takes" to="Refuses"
+        roles "host"
+    }
+    action "frees" environment=#true description="the disk has room again" {
+        move from="Refuses" to="Takes"
+        roles "host"
+    }
+}
+
+machine "Daemons" {
+    state "One" initial=#true terminal=#true observe="one daemon has the file"
+    state "Two" observe="the successor serves, and the one before it still has the file open"
+    instance "daemons"
+
+    action "upgrade" environment=#true description="a successor takes the surface over and puts its page in the file, or finds it there" {
+        move from="One" to="Two"
+        roles "host"
+        requires "file is Takes and not (surface is None)" bound=#true
+        effect instance="surface" from="InMemory" to="OnDisk"
+    }
+    action "upgradeUnsaved" environment=#true description="the same when the file takes no page: the successor keeps the text" {
+        move from="One" to="Two"
+        roles "host"
+        requires "file is Refuses and not (surface is None)" bound=#true
+        effect instance="surface" from="OnDisk" to="InMemory"
+    }
+    action "donorCleansUp" environment=#true description="the daemon before lets its copy go, and runs an older build's clean-up" {
+        move from="Two" to="Two"
+        roles "host"
+    }
+    action "settles" environment=#true description="the daemon before has ended: what it held is let go" {
+        move from="Two" to="One"
+        roles "host"
+    }
+    action "dies" environment=#true description="the daemon dies and another starts: surfaces are gone, posts are read back, what it held is let go" {
+        move from="One" to="One"
+        roles "host"
+        effect instance="surface" from="InMemory" to="None"
+        effect instance="surface" from="OnDisk" to="None"
+    }
+}
+
+machine "Surface" {
+    state "None" initial=#true terminal=#true observe="surface.list has none, and the file has its page only if a post shows it"
+    state "InMemory" terminal=#true observe="page.read gives its page, which is in memory"
+    state "OnDisk" terminal=#true observe="page.read gives its page, which is only in the file"
+    state "Unreadable" terminal=#true observe="it names a page that is nowhere"
+    instance "surface"
+
+    action "show" environment=#true description="surface.post {page: an upload}, also again with the same page" {
+        move from="None" to="OnDisk"
+        move from="InMemory" to="OnDisk"
+        roles "asker"
+        requires "file is Takes and question is Unasked" bound=#true
+    }
+    action "showUnsaved" environment=#true description="the same when the file takes no page" {
+        move from="None" to="InMemory"
+        roles "asker"
+        requires "file is Refuses and question is Unasked" bound=#true
+    }
+    action "withdraw" environment=#true description="surface.close by its terminal" {
+        move from="InMemory" to="None"
+        move from="OnDisk" to="None"
+        roles "asker"
+        effect instance="question" from="Open" to="Withdrawn"
+    }
+}
+
+machine "Question" {
+    state "Unasked" initial=#true terminal=#true observe="no post"
+    state "Open" terminal=#true observe="an open post, whose page is read whole"
+    state "Answered" terminal=#true observe="an answered post, whose page is read whole"
+    state "Withdrawn" terminal=#true observe="a withdrawn post, whose page is read whole"
+    instance "question"
+
+    action "ask" environment=#true description="its terminal waits for the answer (surface.waitEvent): the surface is a post too" {
+        move from="Unasked" to="Open"
+        roles "asker"
+        requires "file is Takes and not (surface is None)" bound=#true
+    }
+    action "answer" environment=#true description="the user presses a button of the surface" {
+        move from="Open" to="Answered"
+        roles "user"
+        requires "file is Takes and not (surface is None)" bound=#true
+    }
+}
+
+invariant "a-shown-page-can-be-read" "count(Surface, Unreadable) == 0"
+
+variant "unheld" expect="a-shown-page-can-be-read" description="a surface does not hold its page: a clean-up that knows of posts only takes it" {
+    add "Daemons.donorCleansUp" {
+        effect instance="surface" from="OnDisk" to="Unreadable"
+    }
+}

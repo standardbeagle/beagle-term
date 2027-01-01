@@ -83,8 +83,10 @@ internal sealed partial class SessionManagerInstance
             _spawnsInFlight++;
         }
         MoshPtyConnection? connection = null;
+        ManagedProcess? managed = null;
         try
         {
+            RecordTerminal(processId, null, folder: null);
             if (start is not null)
                 connection = await MoshPtyConnection.OpenAsync(mosh.HostLabel, start, cols, rows, SmRpcHandler.MoshAnswersWithin, ct).ConfigureAwait(false)
                     ?? throw new RemoteTerminalRefusedException(nameof(HostSetupKind.MoshUdpBlocked),
@@ -99,7 +101,7 @@ internal sealed partial class SessionManagerInstance
             try
             {
                 lock (_processAdmission) ThrowIfStopping();
-                var managed = PublishRemote(connection, command ?? "shell", args ?? [], cols, rows, processId, onExited);
+                managed = PublishRemote(connection, command ?? "shell", args ?? [], cols, rows, processId, onExited);
                 connection = null;
                 return managed;
             }
@@ -108,6 +110,7 @@ internal sealed partial class SessionManagerInstance
         finally
         {
             connection?.Dispose();
+            if (managed is null) Lifetimes?.Forget(BeagleTerm.Lifetimes.Thing.Terminal(processId));
             lock (_processAdmission) _spawnsInFlight--;
         }
     }

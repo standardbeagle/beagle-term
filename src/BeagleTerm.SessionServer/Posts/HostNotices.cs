@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer.Shutdown;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Posts;
 
@@ -43,6 +44,8 @@ internal sealed class HostNotices
     internal const string ActNewId = "new-id";
     internal const string ActKeepId = "keep-id";
 
+    internal const string AgentSetupKeyPrefix = "beagleterm.server.agent-setup.";
+    internal const string ActSetUp = "set-up", ActNotNow = "not-now", ActNever = "never";
 
     internal const string ActNow = "now";
     internal const string ActIdle = "idle";
@@ -340,6 +343,35 @@ internal sealed class HostNotices
             [new PostAction(ActNewId, $"Give {Trim(_hostName, 40)} its own id", "event"), new PostAction(ActKeepId, "Not here", "event")]);
     }
 
+    /// <summary>What a button on an agent's setup card does (the agent, the action): <see cref="Addons.AgentSetupOffer"/>.</summary>
+    public Func<string, string, Task>? AgentSetupChoice { get; set; }
+
+    /// <summary>
+    /// An agent that reads BeagleTerm's tools only from its own settings runs here for the first time: may they be written there?
+    /// The card shows the file and every word that goes into it. False when it could not be posted.
+    /// </summary>
+    public bool AskAgentSetup(Addons.AgentIntegration agent) =>
+        Write(AgentSetupKeyPrefix + agent.Agent, "info", "decide", $"Give {agent.Title} BeagleTerm's tools?",
+            $"With them {agent.Title} can ask you questions on cards like this one, show charts and reports, and use the browser panel. "
+            + $"It reads them only from its own settings, so BeagleTerm would change a file on {_hostName}.\n\n"
+            + $"**Yes** adds this to `{agent.File}`:\n\n```\n{agent.Adds?.TrimEnd()}\n```\n\n"
+            + "and puts BeagleTerm's skills in `~/.agents/skills`. A file that was there is kept beside the new one. "
+            + $"{agent.Title} has the tools from its next start. Settings > Add-ons takes them out again.",
+            [new PostAction(ActSetUp, "Yes", "event"), new PostAction(ActNotNow, "Not now", "event"), new PostAction(ActNever, $"Never for {Trim(agent.Title, 40)}", "event")]);
+
+    /// <summary>It was answered somewhere else, or there is nothing left to ask.</summary>
+    public void AgentSetupSettled(string agent) => Withdraw(AgentSetupKeyPrefix + agent);
+
+    public void AgentSetupFailed(string agent, string why) =>
+        Write(PressFailedKey, "error", "outcome", $"{AgentCatalog.Find(agent)?.Name ?? agent} was not set up",
+            $"BeagleTerm could not add its tools on {_hostName}: {why}\n\nTo try again, run `{CliTool.Name} agents setup --agent {agent}` there.", []);
+
+    /// <summary>A change to an agent's own settings is agreed to at the computer, never from a phone: as the same switch in Settings > Add-ons.</summary>
+    internal static string? OnlyOnThisComputer(Post post, string action, Caller caller) =>
+        IsOurs(post) && action == ActSetUp && post.Key?.StartsWith(AgentSetupKeyPrefix, StringComparison.Ordinal) == true
+            && caller is not { IsLocalWindow: true, ProcessId: null }
+            ? "This changes a settings file, so say yes in the BeagleTerm window on your computer." : null;
+
     /// <summary>A button on one of these notices was pressed. True when it was this daemon's own notice.</summary>
     public bool OnPressed(Post post)
     {
@@ -350,6 +382,16 @@ internal sealed class HostNotices
                 Write(SameIdKey, "error", "decide", "The new BeagleTerm id could not be saved",
                     $"{_hostName} still has the same id as another machine, and messages between hosts wait. The session server's log says why it could not be saved.",
                     [new PostAction(ActNewId, "Try again", "event"), new PostAction(ActKeepId, "Not here", "event")]);
+            return true;
+        }
+        if (IsOurs(post) && post.Pressed is { } setup && post.Key?.StartsWith(AgentSetupKeyPrefix, StringComparison.Ordinal) == true)
+        {
+            if (AgentSetupChoice is { } decide)
+                _ = Task.Run(async () =>
+                {
+                    try { await decide(post.Key[AgentSetupKeyPrefix.Length..], setup.ActionId).ConfigureAwait(false); }
+                    catch (Exception ex) { PressFailed(post, setup.ActionId, ex); }
+                });
             return true;
         }
         if (IsOurs(post) && post.Key == LeftoversFoundKey && post.Pressed is not null) { WithdrawLeftoverQuestion(); return true; }

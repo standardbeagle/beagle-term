@@ -1310,12 +1310,14 @@ internal sealed partial class BacklogService : IDisposable
     private readonly Dictionary<string, (int Times, DateTime At)> _unreadCleanups = new(StringComparer.Ordinal);
     private const int MaxUnreadCleanups = 5;
 
-    /// <summary>One nobody has looked at yet, or whose look got no answer from git: that one is asked again, a few times.</summary>
+    /// <summary>One nobody has looked at yet, or that stays for a reason that passes (<see cref="GitBacklogWorktrees.IsKeptForNow"/>): that one is asked again.</summary>
     private bool IsToBeCleanedUp(BacklogItem item)
     {
-        if (item.WorktreeState != GitBacklogWorktrees.BranchUnread) return item.WorktreeState == "active";
+        if (!GitBacklogWorktrees.IsKeptForNow(item.WorktreeState)) return item.WorktreeState == "active";
+        // What needs it may run for days; a git that gives no answer is given up on.
+        var most = item.WorktreeState == GitBacklogWorktrees.BranchUnread ? MaxUnreadCleanups : int.MaxValue;
         // Each time a minute later than the last: a git that is busy now is still busy at the next tick.
-        lock (_cleanups) return !_unreadCleanups.TryGetValue(item.Id, out var last) || last.Times < MaxUnreadCleanups && !IsWithin(last.At, TimeSpan.FromMinutes(last.Times));
+        lock (_cleanups) return !_unreadCleanups.TryGetValue(item.Id, out var last) || last.Times < most && !IsWithin(last.At, TimeSpan.FromMinutes(last.Times));
     }
 
     /// <summary>
@@ -1357,7 +1359,7 @@ internal sealed partial class BacklogService : IDisposable
                 lock (_cleanups)
                 {
                     _cleaning.Remove(item.Id);
-                    if (state == GitBacklogWorktrees.BranchUnread) _unreadCleanups[item.Id] = (_unreadCleanups.GetValueOrDefault(item.Id).Times + 1, Now);
+                    if (GitBacklogWorktrees.IsKeptForNow(state)) _unreadCleanups[item.Id] = (_unreadCleanups.GetValueOrDefault(item.Id).Times + 1, Now);
                     else _unreadCleanups.Remove(item.Id);
                 }
                 if (updated is not null) Changed?.Invoke(updated);
