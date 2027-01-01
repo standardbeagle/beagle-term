@@ -6,74 +6,95 @@ head:
     content: BeagleTerm vs tmux and Zellij - tmux alternative for Windows
 ---
 
-BeagleTerm is a tmux alternative for Windows 11 x64 and Linux x64. BeagleTerm, tmux, and Zellij all keep programs running when you close the window, as long as the session server or multiplexer stays up (in BeagleTerm, raw `/ssh` and `/docker` commands run a client in the current tab's session server, so they survive window close but end when that client exits). With tmux or Zellij, you install a multiplexer on each host and can keep your existing terminal. BeagleTerm is a desktop terminal with the session server built in, and it deploys that server to Linux x64 WSL and SSH hosts for you.
+BeagleTerm, tmux, and Zellij all keep your programs running when you close the window, as long as the background process holding them stays up. With tmux or Zellij, you install a multiplexer on each host and attach from the terminal you already use. BeagleTerm is a desktop terminal for Windows 11 x64 and Linux x64 with that background process, the **session server**, built in. When you connect to a Linux x64 host with `/wsl` or `/workspace user@host`, BeagleTerm uploads the session server for you.
 
 :::note[Choose tmux or Zellij instead if...]
-- Your remote hosts are macOS or ARM Linux. BeagleTerm remote hosts must be Linux x64; tmux and Zellij install on the host, so check their builds for your CPU.
-- Your daily machine is a Mac. BeagleTerm on macOS is an untested, unsigned preview.
-- You want to keep your existing terminal emulator, or use `mosh` when you switch networks.
-- You want a long-established multiplexer (tmux), or one with native Windows support and a browser client (Zellij), in the terminal you already use.
+- Your remote hosts run macOS or ARM64 Linux. BeagleTerm only puts its session server on Linux x64, though a plain `/ssh user@host` terminal still works there. tmux and Zellij run on macOS, Zellij ships ARM64 Linux builds, and tmux leaves CPU architectures to distro packages.
+- Your daily machine is a Mac. BeagleTerm on macOS is an unsigned preview.
+- You want to keep your existing terminal emulator, or you need `mosh` in the current release. [Mosh terminals](https://github.com/standardbeagle/beagle-term/blob/main/docs/features/mosh.md) come in BeagleTerm's next beta (and can be built from source now).
+- You want a long-established multiplexer like tmux, or Zellij's native Windows support, browser client with read-only tokens, HTTPS remote attach, KDL layout files, WebAssembly plugins, floating and stacked panes, or inbox with live previews.
 :::
 
-**Last verified** (re-checked quarterly):
-
-- **Checked `2026-12-12`:** tmux 3.8a, released 2026-12-09 ([release notes](https://github.com/tmux/tmux/releases/tag/3.8a), [README platform list](https://github.com/tmux/tmux/blob/3.8a/README)); Zellij 0.46.1, released 2026-11-24 ([release notes](https://github.com/zellij-org/zellij/releases/tag/v0.46.1), [FAQ](https://zellij.dev/documentation/faq), [session resurrection](https://zellij.dev/documentation/session-resurrection.html)). Zellij's native Windows support came in [0.44.0](https://github.com/zellij-org/zellij/releases/tag/v0.44.0) (2026-03-23), its browser client in [0.43.0](https://github.com/zellij-org/zellij/releases/tag/v0.43.0) (2025-08-05), and its inbox and built-in desktop terminal in [0.46.0](https://github.com/zellij-org/zellij/releases/tag/v0.46.0) (2026-11-11).
-- **Checked `2026-11-06`:** the remaining tmux and Zellij cells, from each project's documentation.
-
-## Side-by-side comparison
-
-BeagleTerm's limits sit in the same table as its strengths. For local Windows sessions, start with **Native Windows local sessions**. For SSH work, compare **Remote host platforms** and **Host setup**.
-
-| Area | BeagleTerm | tmux (3.8a) | Zellij (0.46.1) |
-| --- | --- | --- | --- |
-| What it is | Desktop terminal with a built-in session server | Terminal multiplexer that runs on the host; you attach from any terminal, locally or over SSH | Terminal multiplexer on the host with session resurrection, a browser client, an inbox of panes that need you, and (since 0.46) its own desktop terminal |
-| Client platforms | Windows 11 x64 (self-updating installer, portable zip); Linux x64 (self-contained archive, needs WebKitGTK 4.1, no self-update); macOS is an unsigned, untested preview with archives in the current beta | Any terminal emulator, locally or over SSH | Any terminal emulator, locally or over SSH; browser client since 0.43; built-in desktop terminal (`zellij terminal`) on Linux, macOS, and Windows since 0.46 (`2026-12-12`) |
-| Remote host platforms | Linux x64 only (ARM64 detected, no payload; no macOS hosts) | Linux, macOS, the BSDs, and Solaris (`2026-12-12`); CPU architectures not checked | Linux, macOS, and native Windows (`2026-12-12`); CPU architectures not checked |
-| Host setup | `/wsl` and `/workspace user@host` upload the session server to `~/.beagle-term`; you install neither .NET nor a multiplexer yourself | You install and update tmux on each host | You install and update Zellij on each host |
-| Closing the window | In local, `/wsl`, and `/workspace` sessions, running processes, layout, history, and screen state (including Sixel and iTerm2 inline images while on screen) survive; raw `/ssh` and `/docker` clients run in the current tab's session server, so they survive window close too, but end when the client exits or that session server stops | Running processes and screen state survive on the host | Detach leaves the session running on the host; the docs list no Windows exception (`2026-12-12`) |
-| Server restart or upgrade | Processes stop; history, transcripts, and layout stay on disk (see [What survives](#what-survives)). On Linux, a live server upgrade keeps terminals running; a Windows app update restarts the local session server | Not documented in the sources checked <!-- VERIFY: tmux behaviour when its server exits; no source in the compare research --> | Sessions persist across Zellij upgrades while the IPC contract version is unchanged. After a quit or crash, session resurrection rebuilds the layout and re-runs each pane's command behind a "Press ENTER to run" prompt; the live process is not kept (`2026-12-12`) |
-| Native Windows local sessions | Built-in local session server on Windows 11 x64 | Windows is not in tmux's platform list (OpenBSD, FreeBSD, NetBSD, Linux, macOS, Solaris) (`2026-12-12`) | Native since 0.44; without a newer `conpty.dll`, nested sessions, Sixel images, and color queries do not work in panes (`2026-12-12`) |
-| Ports and file transfer | SSH workspaces detect listening TCP ports and offer to forward them (forwarding stops when the window closes); drag-and-drop upload (no size limit, no SFTP browser, no mounted share) | Not documented in the sources checked; pair with SSH `-L`, `scp`, or `sftp` | Not documented in the sources checked; pair with SSH `-L`, `scp`, or `sftp` |
-| Network roaming | Reconnects to the session server after drops; not `mosh` (no UDP roaming or input prediction) | Pair with `mosh` | Pair with `mosh` |
-| Coding-agent visibility | Five terminal states (`disconnected`, `needs-input`, `stalled`, `working`, `ready`), permission-prompt detection, one Inbox, optional Tailscale phone client, and `bctl mcp` | Not documented in the sources checked | An inbox of panes that need you across sessions (since 0.46), with status reported by Claude Code, Codex CLI, GitHub Copilot CLI, and others (`2026-12-12`) |
-| Maturity and signing | Beta; Apache-2.0; Windows installer not Authenticode-signed yet (SmartScreen warns); not yet on winget | Signing and package managers not documented in the sources checked <!-- VERIFY: tmux signing and package-manager availability; no source in the compare research --> | Not documented in the sources checked <!-- VERIFY: Zellij release status and package-manager availability; no source in the compare research --> |
+To try BeagleTerm on a remote host, [install BeagleTerm](../../guide/install/) and type `/workspace user@host` in the command bar, or type `/ssh user@host` and `tmux attach` if tmux is already running there.
 
 ## What survives
 
-BeagleTerm follows the tmux model: a session server owns every local, `/wsl`, and `/workspace` terminal, agent chat, desktop layout, and command history, and the window attaches and detaches. Raw `/ssh` and `/docker` commands run an `ssh` or `docker exec` client on the current tab's host. They survive window close but deploy no session server at the destination. The terminal ends when the client exits or the session server running it stops.
+In BeagleTerm, a session server owns local, `/wsl`, and `/workspace` sessions, so closing the window only detaches it:
 
-- **Close the window or close a tab (`Ctrl+W`):** the process keeps running. Reopen BeagleTerm, or pick the tab from the sidebar's **Closed here** list, and the session server repaints the current screen instead of replaying the whole output history.
-- **Upgrade the session server on Linux:** the old server hands live terminals to the new one, so programs in them keep running. Agent chats (`/claude`, `/acp`) and PowerShell consoles restart, and their transcripts stay.
-- **Restart the session server:** its running processes end. History, transcripts, and layout stay on disk. On Windows, an app update restarts the local session server.
-- **Reopen an agent chat after a restart:** the transcript opens read-only. Choose **Resume** where the provider supports it (Claude Code, or an ACP agent that advertises `loadSession`), or **Start over** for a new conversation.
-- **Transcripts:** never deleted by age or size. When the live file reaches 8 MB, older lines move to `.archive`.
-- **Zellij, for comparison:** sessions persist across compatible Zellij upgrades; after a quit or crash, session resurrection re-runs commands rather than keeping the live process (`2026-12-12`).
+- **Closing the window:** Everything keeps running.
+- **Live upgrade:** A live upgrade hands running terminals to the new session server on Linux and Windows, not macOS yet. On Windows, this is the local session server on your own PC.
+- **BeagleTerm's own in-app update on Windows:** In v1.2.0-beta.3, the in-app Windows update doesn't use live upgrade and stops the local session server, so local programs end. In the next beta, the server normally keeps running.
+- **Planned server stop:** In both releases, shells reopen in their folders and chats that can resume open again. In the current release, builds, tests, and dev servers start again from the beginning. In the next beta, those builds, tests, and dev servers stay ended and offer **Run again**.
+- **Reboot:** Running processes end. Only chats that can resume open again, and nothing is sent to them.
 
-See [Session persistence](../../guide/features/persistence/) for the full breakdown.
+See [Session persistence](../../guide/features/persistence/) for everything else, including `/claude` and `/acp` upgrades, turning off automatic restarts (`BEAGLE_AUTO_RESTART=off`), and crash recovery.
+
+**tmux** holds sessions in a server process on the host:
+
+- **Closing the window or disconnecting:** Running processes and screen state survive on the host.
+- **Server stop, upgrade, or reboot:** If a tmux server ends, its sessions are destroyed. The man page documents no built-in restore.
+
+**Zellij** runs sessions on the host and saves layouts for recovery:
+
+- **Closing the window:** Closing a window detaches by default and leaves the session running on the host ([Zellij docs](https://zellij.dev/documentation/print.html), checked 2026-12-31).
+- **Upgrade:** Sessions persist across upgrades while the internal protocol contract version hasn't changed ([upgrade FAQ](https://zellij.dev/documentation/faq#can-i-upgrade-zellij-without-losing-my-running-sessions), checked 2026-12-31).
+- **Quit, crash, or reboot:** Running processes end. After a quit or crash, session resurrection rebuilds the layout and re-runs each pane's command behind a "Press ENTER to run" prompt ([session resurrection docs](https://zellij.dev/documentation/session-resurrection.html), checked 2026-12-31).
+
+## Side-by-side comparison
+
+Survival across closes, upgrades, and reboots is under [What survives](#what-survives). Each Zellij cell carries its source links and check date. Competitor versions, check dates, and links are also in [Sources and dates](#sources-and-dates); "Not documented" means the sources checked didn't cover it.
+
+| Area | BeagleTerm | tmux | Zellij |
+| --- | --- | --- | --- |
+| What it is | It's a desktop terminal with a built-in session server for terminals, coding-agent chats, layout, and command history. | It's a terminal multiplexer on the host, and you attach from any terminal emulator locally or over SSH. | It's a host multiplexer with KDL layout files, WebAssembly plugins, floating and stacked panes, session resurrection, a web client, a pane inbox, and its own desktop terminal. ([features](https://zellij.dev/features/), [layouts](https://zellij.dev/documentation/creating-a-layout.html), [plugins](https://zellij.dev/documentation/plugins.html), [session resurrection](https://zellij.dev/documentation/session-resurrection.html), 2026-12-31) |
+| Client platforms | BeagleTerm runs on Windows 11 x64 and Linux x64, with an unsigned macOS preview. See [Install](../../guide/install/) for package and update details. | You can attach from any terminal emulator, locally or over SSH. | You can attach from any terminal emulator or a browser (which switches to a mobile interface on phones). Its desktop app (`zellij terminal`) runs on Linux GNU builds (not musl), macOS, and Windows, adding a tray icon and desktop notifications. ([mobile web client](https://zellij.dev/documentation/web-client.html#mobile-support), [tray icon](https://zellij.dev/documentation/zellij-terminal.html#the-tray-icon), [desktop notifications](https://zellij.dev/documentation/zellij-terminal.html#desktop-notifications), [v0.46.2 release](https://github.com/zellij-org/zellij/releases/tag/v0.46.2), 2026-12-31) |
+| Remote host platforms | The session server runs on Linux x64 only, and ARM64 hosts are refused. Plain `/ssh user@host` terminals still work on ARM64 and macOS hosts. | tmux supports OpenBSD, FreeBSD, NetBSD, Linux, macOS, and Solaris. It ships as source, so distro packages decide CPU architectures. | Zellij publishes Linux and macOS builds for x86_64 and aarch64, plus native Windows builds for x86_64. ([installation](https://zellij.dev/documentation/installation), [v0.46.2 release](https://github.com/zellij-org/zellij/releases/tag/v0.46.2), 2026-12-31) |
+| Host setup | Nothing needs installing on the host: `/wsl` and `/workspace user@host` upload the session server automatically. See [Host setup](#host-setup). | You install and update tmux on each host. | You install and update Zellij on each host. ([installation](https://zellij.dev/documentation/installation), 2026-12-31) |
+| Native Windows local sessions | BeagleTerm runs its local session server natively on Windows 11 x64. | Windows isn't in tmux's supported platforms, so Windows users run tmux in WSL instead. | Zellij runs natively on Windows. With Windows's built-in ConPTY, nested sessions, Sixel inline images, and color queries don't work until you install a newer `conpty.dll`. ([Windows FAQ](https://zellij.dev/documentation/faq#does-zellij-run-on-windows), 2026-12-31) |
+| Ports and file transfer | SSH workspaces detect listening TCP ports and offer to forward them, and drag-and-drop uploads and downloads have no size limit. Forwarded ports end with the window, and a port you forwarded by hand or marked **Always** is forwarded again when BeagleTerm detects it again. | The man page documents neither feature. Pair tmux with SSH `-L`, `scp`, or `sftp`. | Not documented: Zellij's docs mention no port forwarding or `scp`/`sftp` file transfer. Pair Zellij with SSH `-L`, `scp`, or `sftp`. ([Zellij docs](https://zellij.dev/documentation/print.html), 2026-12-31) |
+| Network roaming | In v1.2.0-beta.3, there's no Mosh: `/workspace user@host` reconnects after drops but doesn't roam like Mosh. [Mosh terminals](https://github.com/standardbeagle/beagle-term/blob/main/docs/features/mosh.md) (`mosh://user@host`, needing `mosh-server` 1.4 on the host) come in the next beta and can be built from source now; they survive sleep, network changes, and packet loss, and show typed letters before the host confirms them. | Pair tmux with `mosh` for roaming across networks. | Zellij's docs don't mention `mosh`; pairing with `mosh` is our suggestion. Over HTTPS (with a login token and a server certificate), you can attach from a browser, phone, another terminal (`zellij attach https://host:8082/session`), or `zellij terminal <url>`, and share read-only tokens so observers can view without typing. ([Zellij docs](https://zellij.dev/documentation/print.html), [remote attach](https://zellij.dev/documentation/web-client.html#remote-terminal-attach), [Zellij terminal attach](https://zellij.dev/documentation/web-client.html#attaching-from-the-zellij-terminal), [read-only tokens](https://zellij.dev/documentation/web-client.html#read-only-tokens), 2026-12-31) |
+| Coding-agent visibility | Terminals show five states: `disconnected`, `needs-input`, `stalled`, `working`, and `ready`. Approval prompts from Claude Code, Codex CLI, and Gemini CLI appear in the beta Inbox, and you can check them from a phone over Tailscale; the project runs no relay server. | tmux offers window alerts for bell, activity, and silence through `monitor-bell`, `monitor-activity`, and `monitor-silence`. The man page documents no agent states. | Zellij includes an inbox across all running sessions with live pane previews you can type into without switching sessions, plus a desktop-app tray badge and notifications when something needs you, a command fails, or a long command finishes. Agents that report status include Claude Code, Codex CLI, GitHub Copilot CLI, and OpenCode. ([inbox](https://zellij.dev/documentation/inbox.html), [features](https://zellij.dev/features/), [tray icon](https://zellij.dev/documentation/zellij-terminal.html#the-tray-icon), [desktop notifications](https://zellij.dev/documentation/zellij-terminal.html#desktop-notifications), 2026-12-31) |
+| Maturity and signing | BeagleTerm is beta software under Apache-2.0 and isn't on winget yet. Its Windows installer isn't Authenticode-signed, so SmartScreen can warn. | tmux ships a source tarball with a GitHub SHA-256 digest and no attached signature file. Major Linux distros, Homebrew, and MacPorts package it. | Zellij ships stable GitHub releases with `.sha256sum` files and no code-signing statement. Community packages are available on winget, Cargo, and Linux distros. ([v0.46.2 release](https://github.com/zellij-org/zellij/releases/tag/v0.46.2), [installation](https://zellij.dev/documentation/installation), 2026-12-31) |
+
+## What Zellij has that BeagleTerm doesn't
+
+Checked against Zellij 0.46.2 on 2026-12-31. For each feature below, BeagleTerm has no equal:
+
+- **Attach from another terminal over HTTPS:** Zellij lets you attach to a remote session with `zellij attach https://host:8082/session` or open it in Zellij's own window with `zellij terminal <url>`, using a login token and a server certificate ([remote terminal attach](https://zellij.dev/documentation/web-client.html#remote-terminal-attach), [Zellij terminal attach](https://zellij.dev/documentation/web-client.html#attaching-from-the-zellij-terminal)).
+- **Read-only access tokens:** Zellij can issue read-only tokens so observers can view a session without typing ([read-only tokens](https://zellij.dev/documentation/web-client.html#read-only-tokens)). In BeagleTerm, a paired phone can type into agents' terminals by default.
+- **Tray icon with an inbox count:** Zellij's desktop app (Linux, macOS, Windows) shows a tray icon with a badge counting inbox items, and clicking it opens the inbox and session list ([tray icon](https://zellij.dev/documentation/zellij-terminal.html#the-tray-icon)). BeagleTerm's Windows tray icon only offers Show, Close all, and Exit.
+- **Interactive inbox previews:** Zellij's inbox spans all running sessions with live pane previews you can type into without switching sessions ([inbox](https://zellij.dev/documentation/inbox.html), [features](https://zellij.dev/features/)). In BeagleTerm, an Inbox row opens the terminal instead.
+- **Layout files:** Zellij defines panes, tabs, commands, and plugins in a KDL file you can keep in version control ([creating a layout](https://zellij.dev/documentation/creating-a-layout.html)).
+- **WebAssembly plugins:** Zellij runs plugins compiled to WebAssembly from any language that targets it ([plugins](https://zellij.dev/documentation/plugins.html)).
+- **Floating and stacked panes:** Zellij supports floating panes that can be pinned on top, as well as stacked panes ([features](https://zellij.dev/features/)).
+
+BeagleTerm does have its own counterparts for a few other Zellij features. Where Zellij's desktop app sends [desktop notifications](https://zellij.dev/documentation/zellij-terminal.html#desktop-notifications) when something needs you, a command fails, or a long command finishes, BeagleTerm sends system notifications when the window is in the background. Where Zellij's web client switches to a [mobile interface](https://zellij.dev/documentation/web-client.html#mobile-support) on phones (with touch scroll, pane and tab pickers, and an on-screen keyboard), BeagleTerm has its [phone client](../../guide/features/phone-access/). And for scripting, Zellij's [`zellij events`](https://zellij.dev/documentation/zellij-events.html) (session changes as JSON lines), [`zellij subscribe`](https://zellij.dev/documentation/zellij-subscribe.html) (streaming a pane's rendered output), and [`zellij prompt`](https://zellij.dev/documentation/zellij-prompt.html) (asking the user in a popup and printing the answer) match BeagleTerm's `bctl events watch`, `bctl term watch`, and `bctl ask` in the [`bctl` reference](../../guide/reference/bctl/).
+
+:::note[Background Claude checks]
+By default, where `claude` is installed, BeagleTerm sends text from quiet agent terminals and from waiting `/claude` messages to Claude on your account, using some of its quota. See [Privacy](../../privacy/#background-claude-checks).
+:::
 
 ## Host setup
 
-With tmux or Zellij, you install the multiplexer on each WSL distro or SSH host before you start work.
+When you connect to a Linux x64 host with `/wsl` or `/workspace user@host`, BeagleTerm probes the host and uploads the session server to `~/.beagle-term`:
 
-With BeagleTerm, `/wsl` and `/workspace user@host` probe the host on first connect and upload the session server to `~/.beagle-term`:
+- If `dotnet --list-runtimes` shows `Microsoft.NETCore.App 10`, BeagleTerm uploads the smaller build that uses the host's .NET 10 runtime.
+- Otherwise it uploads a self-contained build, so you don't install .NET yourself.
 
-- If the host already has the .NET 10 runtime (`dotnet --list-runtimes` shows `Microsoft.NETCore.App 10`), BeagleTerm uploads the smaller framework-dependent payload.
-- Otherwise, it uploads the self-contained payload, so you do not install .NET yourself.
-
-Raw `/ssh user@host` and `/docker` commands run an `ssh` or `docker exec` client on the current tab's host. They survive window close but deploy no session server at the destination. The terminal ends when the client exits or the session server running it stops. See [Remoting](../../guide/features/remoting/).
+Raw `/ssh user@host` and `/docker` commands run an ordinary `ssh` or `docker exec` client inside your current tab's session server and install nothing at the destination. That terminal survives closing the window, then ends when the client exits or that session server stops. See [Remoting](../../guide/features/remoting/) for remote connection options.
 
 ## Using tmux inside BeagleTerm
 
-You can still run real tmux on hosts that already use it:
+You can keep using real tmux on hosts that already run it:
 
 - `/ssh user@host` opens a raw SSH terminal where you attach to tmux as usual.
-- Inside a normal BeagleTerm terminal, bare `tmux`, `tmux attach`, an attached `tmux new-session`, and `tmux -L` or `tmux -S` skip BeagleTerm's built-in tmux shim (below) and pass through to a real `tmux` binary when one is installed. Sessions started that way are real tmux sessions, not BeagleTerm tiles.
+- Inside a BeagleTerm terminal, bare `tmux`, `tmux attach`, and `tmux new-session` without `-d` skip the [built-in tmux shim](#built-in-tmux-commands-for-agent-teams) and run a real `tmux` binary when installed. So do `tmux -L` and `tmux -S` when they name another server's socket; sessions started that way are real tmux sessions, not BeagleTerm's side-by-side tiles.
 
 ## Built-in tmux commands for agent teams
 
-Tools such as Claude Code agent teams expect a tmux pane to spawn teammates into. Inside a packaged BeagleTerm terminal, `TMUX` and `TMUX_PANE` are already set and a `tmux-shim/` directory sits first on `PATH`, backed by `bctl tmux`.
+Tools such as Claude Code agent teams run a lead agent that spawns teammates into tmux panes. Inside a packaged BeagleTerm terminal, `TMUX` and `TMUX_PANE` are already set. A `tmux-shim/` directory sits first on `PATH`, backed by `bctl tmux`, and translates supported tmux commands into BeagleTerm layout actions.
 
-Supported commands open panes as visible BeagleTerm tiles (up to 12 tiled panes per desktop; extra panes become taskbar tabs) and tmux windows as BeagleTerm desktops. To turn the shim off for one terminal or command, set `BEAGLE_FAKE_TMUX=off`. Every release payload includes the shim, including the WSL and SSH payloads.
+Supported commands open tmux panes as visible **tiles** arranged side by side in the current **desktop** (sidebar tab), and tmux windows as separate desktops. A desktop holds up to 12 tiled panes, and extra panes open as taskbar tabs. To turn the shim off for one terminal or command, set `BEAGLE_FAKE_TMUX=off`. Every release payload includes the shim, including the WSL and SSH payloads.
 
 - **Sessions and windows:** `new-session -d`, `has-session`, `new-window`, `rename-window`, `list-windows`
 - **Panes and layout:** `split-window`, `select-layout`, `select-pane`, `resize-pane`, `swap-pane`, `break-pane`, `join-pane` / `move-pane`, `list-panes`, `respawn-pane`, `kill-pane`
@@ -81,8 +102,16 @@ Supported commands open panes as visible BeagleTerm tiles (up to 12 tiled panes 
 
 Limits of the built-in tmux shim:
 
-- It is not a full tmux replacement. Unsupported flags (such as custom layout strings, `select-pane -m/-M/-e/-d`, `resize-pane -M/-T`, `split-window -I`, and marked panes) return an error rather than being ignored.
-- `kill-pane`, `respawn-pane -k`, and `join-pane` are scoped to the team's own session and cannot close another desktop's terminals or the session's leader pane.
+- It isn't a full tmux replacement, and tmux control mode is refused. Unsupported flags return an error instead of being ignored, including custom layout strings, `select-pane -m/-M/-e/-d`, `resize-pane -M/-T`, `split-window -I`, and marked panes.
+- `kill-pane`, `respawn-pane -k`, and `join-pane` stay inside that team's session and can't close another desktop's terminals or the lead agent's pane.
+
+## Sources and dates
+
+- **tmux 3.8b**, released `2026-12-30`, checked `2026-12-31`: [release notes](https://github.com/tmux/tmux/releases/tag/3.8b), [README platform list](https://github.com/tmux/tmux/blob/3.8b/README), [man page](https://raw.githubusercontent.com/tmux/tmux/3.8b/tmux.1), and [Installing wiki](https://github.com/tmux/tmux/wiki/Installing).
+- **Zellij 0.46.2**, released `2026-12-23`, checked `2026-12-31`: [release notes](https://github.com/zellij-org/zellij/releases/tag/v0.46.2), [features](https://zellij.dev/features/), [FAQ](https://zellij.dev/documentation/faq), [session resurrection](https://zellij.dev/documentation/session-resurrection.html), [installation](https://zellij.dev/documentation/installation), [web client](https://zellij.dev/documentation/web-client.html), [tray icon](https://zellij.dev/documentation/zellij-terminal.html#the-tray-icon), [desktop notifications](https://zellij.dev/documentation/zellij-terminal.html#desktop-notifications), [inbox](https://zellij.dev/documentation/inbox.html), [creating a layout](https://zellij.dev/documentation/creating-a-layout.html), [plugins](https://zellij.dev/documentation/plugins.html), [`zellij events`](https://zellij.dev/documentation/zellij-events.html), [`zellij subscribe`](https://zellij.dev/documentation/zellij-subscribe.html), [`zellij prompt`](https://zellij.dev/documentation/zellij-prompt.html), [documentation](https://zellij.dev/documentation/print.html), and [inbox announcement](https://zellij.dev/news/terminal-inbox-session-previews/). Feature milestones: browser client in [0.43.0](https://github.com/zellij-org/zellij/releases/tag/v0.43.0) on `2025-08-05`, native Windows in [0.44.0](https://github.com/zellij-org/zellij/releases/tag/v0.44.0) on `2026-03-23`, and inbox plus `zellij terminal` in [0.46.0](https://github.com/zellij-org/zellij/releases/tag/v0.46.0) on `2026-11-11`. Port forwarding and file transfer were checked `2026-12-31` too.
+- **mosh 1.4.0**, checked `2026-12-31`: [mosh.org](https://mosh.org/).
+
+If a fact on this page is out of date, use **Edit this page** below or [open an issue on GitHub](https://github.com/standardbeagle/beagle-term/issues).
 
 ## Related pages
 
@@ -91,5 +120,3 @@ Limits of the built-in tmux shim:
 - [Session persistence](../../guide/features/persistence/): what survives closing the window or restarting the session server.
 - [BeagleTerm limitations](../../guide/reference/limitations/): full list of current limits.
 - [Install BeagleTerm](../../guide/install/): Windows installer, portable zip, and Linux archive.
-
-If a fact on this page is out of date, use **Edit this page** below. <!-- NEEDS SOURCE: comparison-correction GitHub issue template URL -->
