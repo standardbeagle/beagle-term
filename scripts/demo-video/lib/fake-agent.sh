@@ -229,9 +229,11 @@ EOF2
     say "Measuring both, from 10 to 30,000 entries."
     node "$here/measure-search.mjs" "$state_dir/measured.json" | while IFS= read -r line; do sub "$line"; done
     [ "${PIPESTATUS[0]}" = 0 ] || { say "The measuring failed."; exit 1; }
-    say "I was wrong. The index is slower at every size."
-    say "It is built again for every request."
-    step "Writing a plan" "Thinking" 9      # time to read the chart before the card comes
+    busy "Thinking"; cued verdict
+    say "I was wrong. The new search is slower at every size."
+    say "It rebuilds the index for every request."
+    busy "Thinking"; cued plan
+    sub "Writing a plan"
     verdict=$(bctl surface ask plan --title "Fix the new search?" --wait 600 - <<'EOF2'
 1. Build the index **once**, when the list is loaded
 2. Keep it for every request after that

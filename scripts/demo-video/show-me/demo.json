@@ -6,7 +6,7 @@
       "id": "hook",
       "type": "coldopen",
       "from": "show",
-      "at": "mark:beside",
+      "at": "mark:end-2",
       "dur": 2.4
     },
     {
@@ -32,30 +32,30 @@
     "segments": [
       {
         "id": "n1",
-        "text": "I'm in BeagleTerm, a desktop terminal. I asked Claude, \"Is the new search really faster?\" It answered, \"Yes. It uses an index, so it is much faster.\" <#0.2#> But there's no number."
+        "text": "I asked Claude in BeagleTerm, a desktop terminal, about searching a list: \"Is the new search really faster?\" Claude said \"it is much faster.\" <#0.2#> There's no number."
       },
       {
         "id": "n2",
-        "text": "I'd rather see real numbers than take Claude's word for it, so I type two words: \"Show me.\""
+        "text": "Claude's part is scripted for this film; the measuring and what BeagleTerm shows are real. I'd rather see numbers than take Claude's word for it, so I type two words: \"Show me.\""
       },
       {
         "id": "n3",
-        "text": "A chart opens by itself as Claude measures both searches, and I move it beside the terminal. Lower is faster. Claude's scripted for this film; the measuring and what BeagleTerm shows are real.",
+        "text": "As Claude measures and prints a row per size, BeagleTerm opens a chart. To watch the numbers and lines together, I move it beside the terminal. Lower is faster.",
         "minimax": {
           "emotion": "calm"
         }
       },
       {
         "id": "n4",
-        "text": "The new search sits above the old one: slower at every size, more than twice as slow at thirty thousand entries. <#0.2#> Claude writes, \"I was wrong.\" The index gets rebuilt for every request."
+        "text": "The new search is slower than the old search at every size, more than twice as slow at thirty thousand entries. <#0.2#> Claude writes, \"I was wrong.\" The index gets rebuilt for every request."
       },
       {
         "id": "n5",
-        "text": "A card shows Claude's plan: build the index once, keep it, and measure again. That fixes the cause and won't leave me guessing, so I press Approve, and Claude makes the change."
+        "text": "A card shows Claude's plan: build the index once, keep it, and measure again. That last step's what I want to see, so I press Approve, and Claude makes the change."
       },
       {
         "id": "n6",
-        "text": "It measures again: the kept index hugs the bottom, more than a hundred times faster than the old one at thirty thousand. <#0.2#> With a chart beside the terminal, I'll always say, \"Show me.\"",
+        "text": "At thirty thousand entries, the kept index is more than a hundred times faster than the old search; it hugs the bottom. <#0.2#> Real numbers caught Claude's mistake, so I'll type \"Show me\" again.",
         "minimax": {
           "emotion": "happy"
         }

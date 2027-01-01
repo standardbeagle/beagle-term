@@ -43,7 +43,7 @@ for (let warm = 0; warm < 2; warm++) lists.forEach((l, i) => micros(l, asked[i],
 
 const rows = [];
 sizes.forEach((n, i) => {
-  rows.push({n: n.toLocaleString('en-US'), t: micros(lists[i], asked[i], indexes[i], 1000)});
+  rows.push({n: n.toLocaleString('en-US'), t: micros(lists[i], asked[i], indexes[i], kept ? 400 : 1000)});
   if (i > 1) post('speed', 'chart', 'Time per search', {
     type: 'line', x: {label: 'entries in the list'}, y: {label: 'microseconds'},
     series: ways.map(([name], k) => ({name, points: rows.map((r) => [r.n, Number(r.t[k].toFixed(2))])})),

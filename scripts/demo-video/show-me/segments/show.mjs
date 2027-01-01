@@ -1,7 +1,8 @@
 // "Much faster" turned into numbers: the assistant measures the old and the new search, draws them in a chart beside its text
 // while it measures, finds that it was wrong, and measures its repair in the same chart. It is lib/fake-agent.sh (role
 // `measure`), but every number is measured during the take (lib/measure-search.mjs), which ends the take when they tell another story.
-import {installCursor, openApp, runCommand, waitForPty, clickOn, dragBy, glide, focusPty, typeSlow, moveIn, spotlight, waitAnyPty, sel, voice} from '../../lib/beagle.mjs';
+import {installCursor, openApp, runCommand, waitForPty, clickOn, dragBy, glide, focusPty, typeSlow, moveIn, spotlight, waitAnyPty, sel, spotlightRows, voice} from '../../lib/beagle.mjs';
+import {cue} from '../../lib/stack.mjs';
 
 export default async (d) => {
   const {page} = d;
@@ -46,24 +47,31 @@ export default async (d) => {
   if (!text || !drawn || text.x + text.width > drawn.x + 1) throw new Error('the chart is not beside the terminal');
   await d.mark('beside');
   await n3;
-  const table = await waitAnyPty(page, /Measuring both[\s\S]*slower at every size/, 60_000);
+  const table = await waitAnyPty(page, /Measuring both[\s\S]*\s30,000\s+old [\d,.]+\s+new [\d,]+/, 60_000);
   for (const n of ['10', '30', '100', '300', '1,000', '3,000', '10,000', '30,000']) {
     if (!new RegExp(`\\s${n}\\s+old `).test(table[0])) throw new Error(`the terminal lost the row of ${n} entries:\n${table[0]}`);
   }
-  await d.mark('wrong');
   const n4 = v.say('n4');
+  await spotlightRows(page, /\s10\s+old /, /\s30,000\s+old /, {ms: 3000});                     // slower at every size: the rows say it, the chart cannot
+  await d.mark('rows');
+  await v.until('n4', 'more than twice', 1100);
   const c = await chart.boundingBox();
   const chartOut = await moveIn(page, {x: c.x + c.width, y: c.y}, {scale: 1.45, ms: 1200});
   await d.sleep(1300);
   await d.mark('slower');
-  await n4;
+  await v.until('n4', 'Claude writes', 900);
   await chartOut();
+  await cue('verdict');
+  await waitAnyPty(page, /I was wrong/, 15_000);
+  await d.mark('wrong');
+  await n4;
+  await cue('plan');
 
   await column.getByTestId('surface-plan').waitFor({state: 'visible', timeout: 30_000});
   await d.mark('plan');
   const n5 = v.say('n5');
   await v.until('n5', 'I press Approve');
-  await clickOn(page, column.getByRole('button', {name: /^Approve$/}).first());
+  await clickOn(page, column.getByRole('button', {name: /^Approve$/}).first(), {position: {x: 6, y: 15}});   // its edge: the word can be read
   await waitAnyPty(page, /Plan: /);
   await d.mark('approved');
   await d.sleep(900);
@@ -71,19 +79,22 @@ export default async (d) => {
   const open = await chart.boundingBox();
   await glide(page, open.x + open.width / 2, open.y + open.height * 0.8);        // below the chart, on nothing
   await n5;
-  const n6 = v.say('n6');
   await waitAnyPty(page, /the chart shows it/, 90_000);
   await chart.getByText('kept index').first().waitFor({state: 'visible', timeout: 10_000});
   await d.mark('again');
+  const n6 = v.say('n6');
   const t = await page.locator(sel.activePty).last().boundingBox();
   const rowsOut = await moveIn(page, {x: t.x, y: t.y + t.height}, {scale: 1.5, ms: 1100});      // the last row: old, new, kept
-  await d.sleep(3200);
+  await d.sleep(1200);
+  await spotlightRows(page, /30,000\s+old .*kept/, /30,000\s+old .*kept/, {ms: 3000});
   await d.mark('numbers');
+  await v.until('n6', 'it hugs the bottom', 1900);
   await rowsOut();
   const e = await chart.boundingBox();
   await moveIn(page, {x: e.x + e.width, y: e.y}, {scale: 1.45, ms: 1100});                      // and the line along the bottom
-  await d.sleep(1300);
-  await spotlight(page, chart.locator('figure').first(), {ms: 2400, pad: 2});
-  await n6;
+  await d.sleep(1200);
+  if (!(await spotlight(page, chart.locator('path[fill="none"]').nth(2), {ms: 4000, pad: 7}))) throw new Error('the chart has no line for the kept index');
+  await d.sleep(400);
   await d.mark('end');
+  await n6;
 };
