@@ -1,4 +1,4 @@
-// A file open in the window's editor, left for another file (overlay-manager.svelte.ts `leaveEditedFile`).
+// A file open in the window's editor, left for another file (overlay-files.svelte.ts `leaveEditedFile`).
 //
 // One editor per desktop. Two ways it leaves a file are here: the user closes it, or opens another file in its place. Closing kept
 // unsaved edits for the next open, and answered the program that had asked for the edit. Opening another file did neither: what
