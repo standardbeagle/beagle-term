@@ -247,8 +247,11 @@
     for (const text of counts) {
       const waits = waitsForUser(text);
       const tone = waits ? (saidBelow ? undefined : 'needs') : / (failed|lost)$/.test(text) ? 'err' : undefined;
+      // The key without the number: "3 running" becomes "2 running" in its place. Swapped for another phrase, the new one
+      // can be lost (DesktopRow.counts.mounted.svelte.test.ts).
+      const key = waits ? 'needs' : text.replace(/^\d+ /, '');
       // Where a line holds fewer than eleven letters (`ownNameLines`), the words come before the count, which the hover has.
-      out.push(ownLines === 2 ? { key: text, text: waits ? 'needs you' : text, title: text, tone, elide: true } : { key: text, text, tone });
+      out.push(ownLines === 2 ? { key, text: waits ? 'needs you' : text, title: text, tone, elide: true } : { key, text, tone });
     }
     if (several) return out;
     if (gitBranch) out.push({ key: 'branch', text: gitBranch, title: gitBranch, elide: true });

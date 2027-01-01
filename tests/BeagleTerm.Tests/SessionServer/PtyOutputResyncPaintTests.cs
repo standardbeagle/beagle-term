@@ -110,4 +110,53 @@ public class PtyOutputResyncPaintTests
         Assert.Equal(Prompt.TrimEnd(), Row(window, 0));
         Assert.Equal(Prompt.Length, window.Buffer.X);
     }
+
+    /// <summary>
+    /// The window as repaint-size.ts makes it: a repaint is drawn at the size it says, then the terminal takes its own again.
+    /// </summary>
+    private static void WriteAsTheWindowDoes(XTermTerminal window, byte[] frame)
+    {
+        var text = Encoding.UTF8.GetString(frame);
+        var said = System.Text.RegularExpressions.Regex.Match(text, $"^{Esc}c{Esc}]7748;([0-9]+);([0-9]+){Esc}\\\\");
+        var (cols, rows) = (window.Cols, window.Rows);
+        if (said.Success) window.Resize(int.Parse(said.Groups[1].Value), int.Parse(said.Groups[2].Value));
+        window.Write(text);
+        if (said.Success) window.Resize(cols, rows);
+    }
+
+    private static string[] Shown(XTermTerminal t) =>
+        [.. Enumerable.Range(0, t.Buffer.YBase + t.Rows).Select(y => t.Buffer.Lines[y]?.TranslateToString(trimRight: true) ?? "").Where(l => l != "")];
+
+    /// <summary>
+    /// A pane that has just been opened is still moving: its terminal attaches with one size and has another when the repaint
+    /// comes. The cursor then landed on the wrong row, and the next output was written over lines that were on the screen.
+    /// </summary>
+    [Theory]
+    [InlineData(40, 6, 40, 14)] // taller: three lines were overwritten in a real window
+    [InlineData(40, 14, 40, 6)]
+    [InlineData(20, 6, 40, 14)]
+    [InlineData(40, 6, 20, 14)]
+    [InlineData(40, 6, 40, 6)]
+    public async Task APaneThatMovedWhileItsTerminalAttached_LosesNoLine(int cols, int rows, int windowCols, int windowRows)
+    {
+        var pump = new PtyOutputPump("t", hasScreen: true, 80, 24, ringMaxBytes: 1 << 20, ringMaxChunks: 1024,
+            new OutputNotificationFrame("process.output", "processId", "t"));
+        var (client, sink) = NewClient();
+        await using var clientScope = client;
+        void Print(string text) { var b = Encoding.UTF8.GetBytes(text); pump.Append(b, b.Length); }
+
+        for (var i = 1; i <= 9; i++) Print($"line {i} of the measurement\r\n");
+        Assert.True(pump.TryClaim(client, takeover: null, holdForPaint: true, admit: null, out _));
+        pump.ResizeScreen(cols, rows);
+        await pump.ResumeAsync().WaitAsync(Bound);
+        for (var i = 10; i <= 12; i++) Print($"line {i} of the measurement\r\n");
+        await pump.DeliverAsync().WaitAsync(Bound);
+
+        var window = new XTermTerminal(new TerminalOptions { Scrollback = 50 });
+        window.Resize(windowCols, windowRows);
+        foreach (var frame in Frames(sink)) WriteAsTheWindowDoes(window, frame);
+
+        Assert.Equal(Enumerable.Range(1, 12).Select(i => $"line {i} of the measurement"),
+            string.Concat(Shown(window)).Split("line ", StringSplitOptions.RemoveEmptyEntries).Select(l => $"line {l}"));
+    }
 }

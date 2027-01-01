@@ -104,7 +104,18 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
     onData(listener: (data: string) => void) { this.type = listener; return { dispose() {} }; }
     focus() {}
     blur() { this.blurred++; }
-    resize(cols: number, rows: number) { this.cols = cols; this.rows = rows; }
+    resizeListeners = new Set<() => void>();
+    onResize(listener: () => void) {
+      this.resizeListeners.add(listener);
+      return { dispose: () => { this.resizeListeners.delete(listener); } };
+    }
+    /** As xterm: told only of a size that changed. */
+    resize(cols: number, rows: number) {
+      if (cols === this.cols && rows === this.rows) return;
+      this.cols = cols;
+      this.rows = rows;
+      for (const l of [...this.resizeListeners]) l();
+    }
     refresh() {}
     scrollToTop() {}
     dispose() { this.disposed = true; }

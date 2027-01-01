@@ -1958,7 +1958,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
             // the caller; this is a location, not a containment boundary, like every file.* path.
             var cwd = cwdOverride ?? Cwd;
             var agent = Secrets.AgentStart.Agent(command, args) is not null;
-            var env = BuildProcessEnvironment(cols, rows, autoSecrets: usePty, agent: agent);
+            var env = BuildProcessEnvironment(cols, rows, autoSecrets: usePty, agent: agent, terminal: usePty);
             // Lets an agent's own hook say "I am waiting for you" without guessing which process it is
             // (bctl activity report). Set after the session's overlay so a user variable cannot shadow it.
             if (extraEnv is not null)
@@ -2070,7 +2070,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
                         Rows = rows,
                         Cwd = cwd,
                         Name = $"beagle-process-{processId[..Math.Min(8, processId.Length)]}",
-                        Environment = env
+                        Environment = env,
+                        InheritEnvironment = false, // env is all of it: what PtyEnvironment left out must not come back
                     }, cancellationToken);
                 }
                 else
@@ -2501,12 +2502,12 @@ internal sealed partial class SessionManagerInstance : IDisposable
     /// process env, overlays the session manager's env variables, and sets
     /// terminal-specific vars.
     /// </summary>
-    private Dictionary<string, string> BuildProcessEnvironment(int cols, int rows, bool autoSecrets = true, bool agent = false) =>
+    private Dictionary<string, string> BuildProcessEnvironment(int cols, int rows, bool autoSecrets = true, bool agent = false, bool terminal = true) =>
         // From the session's store, never the runspace: a spawn must not fail because a command
         // is running, and the store is exactly what that command's $env: sees. A pipes process (an
         // agent) gets no `auto` secrets; one named in process.spawn {secrets} still reaches it.
         PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay(), autoSecrets: autoSecrets, agent: agent,
-            claudeTui: ClaudeTuiSetting);
+            claudeTui: ClaudeTuiSetting, terminal: terminal);
 
     /// <summary>Whether a Claude started in a terminal of this session now would report its hooks (<see cref="AgentPluginEnvironment"/>).</summary>
     internal bool GivesAgentPlugin => AgentPluginEnvironment.IsIn(BuildProcessEnvironment(80, 24, autoSecrets: false), ServerImage.ToolDirectory);
