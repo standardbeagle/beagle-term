@@ -31,45 +31,45 @@
     "segments": [
       {
         "id": "n1",
-        "text": "If tests fail in another tab, I don't know until I happen to look. <#0.2#> In BeagleTerm, a desktop terminal, I'm starting npm test."
+        "text": "I hate when tests fail in another tab and you don't notice until you look. <#0.2#> In BeagleTerm, a desktop terminal, I'm starting npm test."
       },
       {
         "id": "n2",
-        "text": "To move it out of the way, I click Dock. It's a small live card in the dock on the right."
+        "text": "Hit Dock to get it out of the way, and it becomes a small live card in the dock on the right."
       },
       {
         "id": "n3",
-        "text": "While it runs, I switch to my docs desktop, a tab in the sidebar. I run ls there."
+        "text": "Meanwhile, I'll look away on purpose. I'm over on my docs desktop, a tab in the sidebar, running ls."
       },
       {
         "id": "n4",
-        "text": "The tests failed. In the sidebar, the npm test line under the first desktop reads exit 1."
+        "text": "Turns out the tests failed. In the sidebar, npm test under the first desktop now says exit 1."
       },
       {
         "id": "n5",
-        "text": "A while later on docs, that exit 1 mark is still there."
+        "text": "A while later, I'm still on docs, and that exit 1 hasn't cleared."
       },
       {
         "id": "n6",
-        "text": "Back on the first desktop, the card's still in the dock. It says exit 1 and test failed."
+        "text": "Once I'm back on the first desktop, the card's still in the dock, saying exit 1 and test failed."
       },
       {
         "id": "n7",
-        "text": "One click on the card brings the terminal to the front. <#0.2#> Two failed, forty-six passed, and both failing tests are named right there.",
+        "text": "One click on the card opens the terminal right up, <#0.2#> and there's what broke: two failed, forty-six passed, with both failing tests named.",
         "minimax": {
           "emotion": "happy"
         }
       },
       {
         "id": "n8",
-        "text": "A failed card you don't open leaves after eight seconds with its desktop in view. A terminal you opened stays while it's on screen.",
+        "text": "If you don't open a failed card, it leaves eight seconds after its desktop is in view. A terminal you opened stays while it's on screen.",
         "minimax": {
           "emotion": "calm"
         }
       },
       {
         "id": "n9",
-        "text": "The failure waited for me, <#0.2#> and this time I didn't have to happen to look.",
+        "text": "I looked away on purpose, <#0.2#> and this time the failure waited until I came back.",
         "minimax": {
           "emotion": "happy"
         }

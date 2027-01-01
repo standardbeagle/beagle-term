@@ -18,53 +18,53 @@
     },
     {
       "id": "card-outro",
-      "title": "A desktop terminal that keeps your prompt free when you start a command with /x"
+      "title": "A desktop terminal where starting with /x keeps your prompt free"
     }
   ],
   "narration": {
     "segments": [
       {
         "id": "n1",
-        "text": "In BeagleTerm, a desktop terminal, deploy-docs.ps1 holds my prompt. Background looks like the fix, <#0.2#> but only makes room. Another way frees the prompt."
+        "text": "I'm stuck waiting on deploy-docs.ps1 in BeagleTerm, a desktop terminal. Background looks tempting, <#0.2#> but it only makes room; something else frees my prompt."
       },
       {
         "id": "n2",
-        "text": "I click Background to tuck the deploy away. The block steps aside and reads backgrounded."
+        "text": "So I try Background, and the block steps aside, marked backgrounded. It's still in the window, though."
       },
       {
         "id": "n3",
-        "text": "When I type ls, the command bar just queues it. Background only moves the block, so the shell's still busy with the deploy.",
+        "text": "Then I type ls, and it just queues up. Turns out Background only moves the block, so the shell's still busy with the deploy.",
         "minimax": {
           "emotion": "calm"
         }
       },
       {
         "id": "n4",
-        "text": "Once the script ends, that queued ls finally runs."
+        "text": "Finally, the script ends, and my queued ls runs."
       },
       {
         "id": "n5",
-        "text": "For a free prompt, I run slash x npm run build. Because it gets its own terminal, the command bar's free at once."
+        "text": "Here's what actually frees my prompt: slash x npm run build. It gets its own terminal, so the command bar's free at once."
       },
       {
         "id": "n6",
-        "text": "I'll park the build with the Dock button. It moves to the dock on the right as a live miniature."
+        "text": "I still want room, so the Dock button moves the build to the dock on the right as a small live miniature."
       },
       {
         "id": "n7",
-        "text": "At the free prompt, I run cat package.json to check the build script. It shows ./build.sh right away while the miniature keeps moving."
+        "text": "Now I'll test that prompt with cat package.json. It answers right away, showing ./build.sh as the build script while the miniature keeps moving."
       },
       {
         "id": "n8",
-        "text": "Did Background drop any output? I open the deploy block. <#0.2#> No, every line's there up to docs deployed, even what printed after the click."
+        "text": "Let's open the deploy block to see if we lost any output. <#0.2#> Nope, every line's there up to docs deployed, even what printed after the click."
       },
       {
         "id": "n9",
-        "text": "One click on its miniature brings the build back to full size, already on a later step."
+        "text": "Click the miniature once, and the build's right back to full size, already on a later step."
       },
       {
         "id": "n10",
-        "text": "With Background, ls had to wait for the deploy. <#0.2#> With slash x, cat package.json answered at once.",
+        "text": "So Background left ls waiting on the deploy. <#0.2#> With slash x, though, cat package.json answered at once.",
         "minimax": {
           "emotion": "happy"
         }
