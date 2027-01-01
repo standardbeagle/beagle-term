@@ -1543,7 +1543,8 @@ func interviewMCPTools() []mcpTool {
 	}
 	return []mcpTool{
 		{
-			Name: "interview_ask",
+			Name:        "interview_ask",
+			Annotations: toTheUser,
 			Description: "Ask the user a round of questions in a page beside your terminal and wait for the answers, which " +
 				"come straight back to you, from any host. The form for any update that needs two or more decisions: one card " +
 				"per decision (a yes/no is kind confirm), the title the question itself (under ~80 characters), recommended set, " +
@@ -1628,7 +1629,8 @@ func interviewMCPTools() []mcpTool {
 			},
 		},
 		{
-			Name: "interview_done",
+			Name:        "interview_done",
+			Annotations: toTheUser,
 			Description: "End the interview page: it shows your closing line (\"Continuing in the terminal\" by default) and " +
 				"keeps the decision log visible. Call it when you stop asking, so no stale question is left up.",
 			InputSchema: schema(map[string]map[string]any{

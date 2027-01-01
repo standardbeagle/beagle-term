@@ -10,11 +10,12 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// </summary>
 /// <remarks>
 /// <para>
-/// With a vault (the local daemon) it stores at once: the daemon socket is owner-only, so the caller
-/// is a process of this user on this computer, the same boundary <c>secret.put</c> already has.
+/// With a vault (the local daemon) it stores at once for the window and for a program that shows no process token: the
+/// daemon socket is owner-only, so the caller is a process of this user on this computer. For a terminal it is a request
+/// to the user, by the same exchange as below; what the vault would refuse is refused before anybody is asked.
 /// </para>
 /// <para>
-/// Without one (a WSL or SSH host) it is a REQUEST to the user, never a write: such a host is
+/// Without one (a WSL or SSH host) it is always a REQUEST to the user, never a write: such a host is
 /// exactly what SPEC §3 assumes may be compromised, and a silent write from it would let any
 /// process there plant or overwrite a key in the vault. The daemon holds the values in memory and
 /// tells every attached window <c>secret.storeRequested</c> — names and metadata, no values. The
@@ -28,7 +29,7 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// </remarks>
 internal sealed partial class SecretRpcHandler
 {
-    /// <summary>How long a host without a vault waits for the user to answer in the window.</summary>
+    /// <summary>How long a request waits for the user to answer in the window.</summary>
     internal static TimeSpan StoreAnswerTimeout = TimeSpan.FromMinutes(4);
 
     /// <summary>
@@ -43,14 +44,15 @@ internal sealed partial class SecretRpcHandler
     private readonly ConcurrentDictionary<string, ServerClient>? _clients;
     private readonly ConcurrentDictionary<string, PendingStore> _pendingStores = new(StringComparer.Ordinal);
 
-    /// <param name="Aliases">Normalised, the legacy <c>envName</c> folded in (<see cref="SecretVariables"/>).</param>
-    private sealed record StoreItem(string Name, string Value, IReadOnlyList<string> Aliases, string? Description, string? Delivery,
+    /// <param name="Aliases">Normalised, the legacy <c>envName</c> folded in (<see cref="SecretVariables"/>); null when the request names none, which keeps those of a replaced secret.</param>
+    private sealed record StoreItem(string Name, string Value, IReadOnlyList<string>? Aliases, string? Description, string? Delivery,
         IReadOnlyList<string>? Scopes);
 
-    /// <summary>One request that waits for the user: a store (this file) or a delivery change (<c>.Delivery.cs</c>).</summary>
+    /// <summary>One request that waits for the user: a store (this file), a delivery change (<c>.Delivery.cs</c>), a backup folder or command, or a restore (<c>.Backup.cs</c>).</summary>
     /// <param name="taken">What <c>secret.takeStore</c> hands the window the user approved in.</param>
-    /// <param name="doneKey">The answer's field that says it was done: <c>stored</c> or <c>changed</c>.</param>
-    private sealed class PendingStore(object taken, string doneKey, string callerId)
+    /// <param name="doneKey">The answer's field that says it was done: <c>stored</c>, <c>changed</c> or <c>restored</c>.</param>
+    /// <param name="oneVault">The windows all look in this computer's vault, so what one says without its user holds for all.</param>
+    private sealed class PendingStore(object taken, string doneKey, string callerId, bool oneVault)
     {
         public object Taken { get; } = taken;
         public string DoneKey { get; } = doneKey;
@@ -70,6 +72,7 @@ internal sealed partial class SecretRpcHandler
         /// <summary>
         /// Answers a window gives without its user, least telling first. Each window looks in the vault of its own computer, so
         /// one of these says nothing about the others: the request ends with the most telling one when every window gave one.
+        /// With <c>oneVault</c> the first one ends it.
         /// </summary>
         private static readonly string[] Unasked = ["not-found", "unchanged", "exists", "failed"];
 
@@ -90,6 +93,7 @@ internal sealed partial class SecretRpcHandler
             lock (_asked)
             {
                 if (!_asked.Remove(windowId)) return;
+                if (oneVault) _asked.Clear();
                 if (Array.IndexOf(Unasked, reason) is var rank && rank > _best) (_best, _bestAnswer) = (rank, answer);
                 EndIfAllPassed();
             }
@@ -117,10 +121,10 @@ internal sealed partial class SecretRpcHandler
 
     private void RegisterStore()
     {
-        Register("secret.store", RpcWork.Plumbing, HandleStore);
-        Register("secret.takeStore", RpcWork.Plumbing, HandleTakeStore);
-        Register("secret.answerStore", RpcWork.Plumbing, HandleAnswerStore);
-        Register("secret.setDelivery", RpcWork.Plumbing, HandleSetDelivery);
+        Register("secret.store", HandleStore);
+        Register("secret.takeStore", HandleTakeStore);
+        Register("secret.answerStore", HandleAnswerStore);
+        Register("secret.setDelivery", HandleSetDelivery);
     }
 
     private async Task HandleStore(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -131,6 +135,7 @@ internal sealed partial class SecretRpcHandler
             return;
         }
         var replace = request.GetParam("replace") is { ValueKind: JsonValueKind.True };
+        var asks = AsksUser(client, request);
 
         if (_vault is { } vault)
         {
@@ -143,7 +148,7 @@ internal sealed partial class SecretRpcHandler
                 // All or nothing: a refusal on the third item must not leave the first two stored
                 // behind an error that says nothing was.
                 vault.PutAll(items.Select(i => new SecretVault.PutItem(i.Name, i.Value, i.Aliases, i.Description,
-                    i.Delivery, i.Scopes)).ToList(), mayReplace);
+                    i.Delivery, i.Scopes)).ToList(), mayReplace, checkOnly: asks);
             }
             catch (SecretVault.SecretsExistException ex)
             {
@@ -157,17 +162,25 @@ internal sealed partial class SecretRpcHandler
                 await BadAsync(client, request, ex.Message, ct);
                 return;
             }
-            VaultChanged();
-            await client.ReplyAsync(request, new { stored = items.Select(i => i.Name), replaced = existing, via = "vault" }, ct);
-            return;
+            if (!asks)
+            {
+                VaultChanged();
+                await client.ReplyAsync(request, new { stored = items.Select(i => i.Name), replaced = existing, via = "vault" }, ct);
+                return;
+            }
         }
 
         await AskWindowToStoreAsync(client, request, items, replace, ct);
     }
 
-    /// <summary>Where there is no vault these ask the user in the window, and the answer is this connection's. With one they are changes to it.</summary>
+    /// <summary>
+    /// Where there is no vault, and for a terminal, a <see cref="SecretCallerRule.TerminalAsksUser"/> method asks the user in the
+    /// window, and the answer is this connection's. Otherwise it is a change to the vault.
+    /// </summary>
     internal override LiveUpgrade.HandoverRule? HandoverRuleOf(JsonRpcRequest request) =>
-        request.Method is "secret.restore" or "secret.store" or "secret.setDelivery" && _vault is null ? LiveUpgrade.HandoverRule.AskAgain : null;
+        SecretCallerRules.All.TryGetValue(request.Method, out var rule) && rule is SecretCallerRule.TerminalAsksUser
+        && (_vault is null || request.GetStringParam(ProcessTokens.Param) is { Length: > 0 })
+            ? LiveUpgrade.HandoverRule.AskAgain : null;
 
     private Task AskWindowToStoreAsync(ServerClient client, JsonRpcRequest request, IReadOnlyList<StoreItem> items,
         bool replace, CancellationToken ct) =>
@@ -176,11 +189,12 @@ internal sealed partial class SecretRpcHandler
             replace,
             // `envName` for a GUI from before aliases, which relays only that.
             secrets = items.Select(i => new { name = i.Name, value = i.Value, aliases = i.Aliases,
-                envName = i.Aliases.Count > 0 ? i.Aliases[0] : null, description = i.Description,
+                envName = i.Aliases is { Count: > 0 } a ? a[0] : null, description = i.Description,
                 delivery = i.Delivery, scopes = i.Scopes }),
-        }, "stored", client.Id), "secret.storeRequested", id => new
+        }, "stored", client.Id, _vault is not null), "secret.storeRequested", id => new
         {
             storeId = id,
+            processId = CallerIdentity.Of(client, request).ProcessId,
             replace,
             secrets = items.Select(i => new { name = i.Name, aliases = i.Aliases, description = i.Description,
                 delivery = i.Delivery, scopes = i.Scopes }),
@@ -253,7 +267,7 @@ internal sealed partial class SecretRpcHandler
             var message = reason switch
             {
                 "exists" => "Already in the vault (pass replace to overwrite)",
-                "not-found" => $"Not in the vault, or not allowed on this host; {words.Nothing}",
+                "not-found" => _vault is null ? $"Not in the vault, or not allowed on this host; {words.Nothing}" : $"Not in the vault; {words.Nothing}",
                 "failed" => $"The window could not {words.Do}",
                 "window-gone" or "unconfirmed" => TakerSilent,
                 _ => $"Declined in the BeagleTerm window; {words.Nothing}",
@@ -309,22 +323,24 @@ internal sealed partial class SecretRpcHandler
         }
     }
 
-    /// <summary>The window the user approved in takes the values — once, and only that window, never a terminal.</summary>
+    private static Task NoSuchRequestAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);
+
+    /// <summary>The window the user approved in takes the values — once, and only that window.</summary>
     private async Task HandleTakeStore(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (await RefusedTerminalAsync(client, request, ct)) return;
         var id = request.GetStringParam("storeId");
-        if (id is null || !client.IsLocalWindow || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id
+        if (id is null || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id
             || !pending.TryClaim(client.Id))
         {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);
+            await NoSuchRequestAsync(client, request, ct);
             return;
         }
         await client.ReplyAsync(request, pending.Taken, ct);
     }
 
     /// <summary>
-    /// What became of a request: <c>{stored, replaced}</c> or <c>{changed, unchanged}</c> from the window
+    /// What became of a request: <c>{stored, replaced}</c>, <c>{changed, unchanged}</c> or <c>{restored, ...}</c> from the window
     /// that took it, or <c>{reason}</c>. Before one took it, a user's refusal in any window ends it, and closes it to the others in the
     /// same step; what a window says without its user (not-found / unchanged / exists / failed) ends it only when all of them did.
     /// Once taken, only the taker answers.
@@ -332,10 +348,10 @@ internal sealed partial class SecretRpcHandler
     private async Task HandleAnswerStore(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         var id = request.GetStringParam("storeId");
-        if (id is null || !client.IsLocalWindow || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id
+        if (id is null || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id
             || (Volatile.Read(ref pending.TakenBy) is { } taker && taker != client.Id))
         {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);
+            await NoSuchRequestAsync(client, request, ct);
             return;
         }
         var done = request.GetParam(pending.DoneKey) is { ValueKind: JsonValueKind.Array };
@@ -359,7 +375,7 @@ internal sealed partial class SecretRpcHandler
         // too late, and the caller must not be told that nothing was stored.
         if ((!pending.TryClaim(client.Id) && pending.TakenBy != client.Id) || !pending.Answer.TrySetResult(answer))
         {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);
+            await NoSuchRequestAsync(client, request, ct);
             return;
         }
         await client.ReplyAsync(request, new { ok = true }, ct);
@@ -408,13 +424,14 @@ internal sealed partial class SecretRpcHandler
                 return null;
             }
             // `aliases`, plus an older bctl's single `envName` (`--env VAR`).
-            IReadOnlyList<string> aliases;
+            IReadOnlyList<string>? aliases;
             try
             {
                 var given = el.TryGetProperty("aliases", out var al) && al.ValueKind == JsonValueKind.Array
                     ? al.EnumerateArray().Select(a => a.ValueKind == JsonValueKind.String ? a.GetString() : null).ToList()
-                    : [];
-                aliases = SecretVariables.Normalize(name!, [.. given, .. SecretVariables.FromLegacyEnvName(name!, envName)]);
+                    : null;
+                aliases = given is null && envName is null ? null
+                    : SecretVariables.Normalize(name!, [.. given ?? [], .. SecretVariables.FromLegacyEnvName(name!, envName)]);
             }
             catch (ArgumentException ex)
             {

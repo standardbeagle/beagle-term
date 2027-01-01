@@ -211,6 +211,34 @@ public sealed partial class SessionStore
         }
     }
 
+    /// <summary>Removes one plain preference, as if it had never been set. A stamped one is deleted with its rule.</summary>
+    public void DeleteUiPreference(string key)
+    {
+        if (IsStampedUiPreferenceKey(key))
+            throw new InvalidOperationException("A stamped preference key is deleted with WriteUiPreferenceRow.");
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "DELETE FROM ui_preferences WHERE key = @key";
+            cmd.Parameters.AddWithValue("@key", key);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>Removes the plain preferences under <paramref name="prefix"/> not written for <paramref name="retention"/>.</summary>
+    public int PruneUiPreferences(string prefix, TimeSpan retention, DateTime? now = null)
+    {
+        if (prefix.Length == 0 || IsStampedUiPreferenceKey(prefix)) throw new ArgumentException("A plain, non-empty prefix is required.", nameof(prefix));
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "DELETE FROM ui_preferences WHERE substr(key, 1, length(@prefix)) = @prefix AND updated_at < @cutoff";
+            cmd.Parameters.AddWithValue("@prefix", prefix);
+            cmd.Parameters.AddWithValue("@cutoff", ((now ?? DateTime.UtcNow).ToUniversalTime() - retention).ToString("o"));
+            return cmd.ExecuteNonQuery();
+        }
+    }
+
     /// <summary>
     /// Removes every preference row, plain and stamped, tombstones included: the store as a fresh
     /// install has it. For a test instance only (<c>BEAGLE_E2E_RESET_UI_PREFS</c>, see

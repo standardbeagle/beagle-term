@@ -326,6 +326,34 @@ public class CheckOutputParserTests
         Assert.Equal(("tests/test_math.py", 7), (p.Diagnostics[0].File, p.Diagnostics[0].Line));
     }
 
+    /// <summary><c>pytest -q --tb=short</c>: totals without "=", and the place on a line before the error.</summary>
+    [Fact]
+    public void Pytest_QuietWithShortTraceback()
+    {
+        var p = Parse(CheckParserFamilies.Python, """
+            ..F                                                                      [100%]
+            =================================== FAILURES ===================================
+            _________________________ test_product_without_ratings _________________________
+            test_ratings.py:13: in test_product_without_ratings
+                assert average([]) == 0
+            ratings.py:4: in average
+                return round(total / len(ratings), 1)
+            E   ZeroDivisionError: division by zero
+            E   and a second line of the same error
+            =========================== short test summary info ============================
+            FAILED test_ratings.py::test_product_without_ratings - ZeroDivisionError: division by zero
+            1 failed, 2 passed in 0.02s
+            """);
+        Assert.Equal((2, 1, 0), (p.Counts.Passed, p.Counts.Failed, p.Counts.Errors));
+        var d = Assert.Single(p.Diagnostics);
+        Assert.Equal(("ratings.py", 4, "ZeroDivisionError: division by zero"), (d.File, d.Line, d.Message));
+        Assert.Single(p.FailedTests);
+    }
+
+    [Fact]
+    public void Pytest_QuietAndPassing_IsCounted()
+        => Assert.Equal(3, Parse(CheckParserFamilies.Python, "3 passed in 0.01s").Counts.Passed);
+
     [Fact]
     public void Diagnostics_AreCapped_CountsAreNot()
     {

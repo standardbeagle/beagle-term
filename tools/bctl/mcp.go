@@ -71,6 +71,7 @@ func cmdMCP(args []string) {
 			"Tools take an optional host (wsl://… | ssh://…); BEAGLE_HOST sets the default.")
 		return
 	}
+	dropUnfilledVars()
 	noteStartExe() // which build this long-lived server is, so a later upgrade can be named (stale_binary.go)
 	s := newMCPServer(func(host string) (*Client, error) {
 		if host == "" {
@@ -80,6 +81,16 @@ func cmdMCP(args []string) {
 	}, os.Stdout)
 	s.getenv = os.Getenv
 	s.serve(os.Stdin)
+}
+
+// dropUnfilledVars unsets a terminal variable that holds the agent's own placeholder (${env:NAME}): outside a BeagleTerm terminal
+// some agents hand over the text of the entry (agent_clis.go) as it stands, which is no id, token or socket.
+func dropUnfilledVars() {
+	for _, n := range terminalVars {
+		if v, set := os.LookupEnv(n); set && (v == "" || strings.HasPrefix(v, "${")) {
+			_ = os.Unsetenv(n)
+		}
+	}
 }
 
 func newMCPServer(dial dialFunc, out io.Writer) *mcpServer {
@@ -394,6 +405,11 @@ func num(desc string) map[string]any  { return map[string]any{"type": "number", 
 
 var readOnly = map[string]any{"readOnlyHint": true}
 var destructive = map[string]any{"destructiveHint": true}
+
+// toTheUser marks a tool that only shows the user something or asks them: it changes nothing else and reaches nobody else. Said
+// because an agent takes a tool that says nothing for one that may do both, and Codex then refuses the question, or asks the
+// user whether it may ask them.
+var toTheUser = map[string]any{"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
 
 func mcpTools() []mcpTool {
 	return append(append(append(append(append(append(baseMCPTools(), noticeMCPTools()...), append(backlogMCPTools(), branchesMCPTools()...)...), shutdownMCPTools()...), append(procsMCPTools(), containersMCPTools()...)...), append(append(provenanceMCPTools(), serviceMCPTools()...), formatsMCPTool())...), append(append(append(statusMCPTools(), serveMCPTools()...), append(append(actionMCPTools(), historyMCPTools()...), append(append(projectMCPTools(), machinesMCPTools()...), accountsMCPTools()...)...)...), capabilitiesMCPTool())...)

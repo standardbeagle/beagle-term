@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.SessionServer.Secrets;
@@ -89,8 +90,8 @@ internal sealed partial class ProcessRpcHandler
         + (place.Uncommitted > 0 ? $" The project folder has {place.Uncommitted} uncommitted files that are not in your copy." : "");
 
     /// <summary>
-    /// The thread's command line: the flags its chat was started with (never the chat's conversation), at the model and
-    /// permission level the chat has NOW, which only the window's <paramref name="asked"/> says, and the note.
+    /// The thread's command line: the flags its chat was started with (never the chat's conversation), at the model, effort and
+    /// permission level the chat has NOW, which only the window's <paramref name="asked"/> says, and the note. The effort <c>default</c> is none: the CLI's own.
     /// </summary>
     internal static IReadOnlyList<string> ThreadArgv(IReadOnlyList<string> chat, IReadOnlyList<string> asked, string note)
     {
@@ -102,20 +103,24 @@ internal sealed partial class ProcessRpcHandler
         }
         var model = Asked("--model");
         var mode = Asked("--permission-mode");
+        var effort = Asked("--effort");
         var argv = new List<string>();
         for (var i = 0; i < from.Count; i++)
         {
             var a = from[i];
             if (model is not null && a.StartsWith("--model=", StringComparison.Ordinal)) continue;
+            if (effort is not null && a.StartsWith("--effort=", StringComparison.Ordinal)) continue;
             // The level the chat is at now replaces the one it was started with, in either spelling.
             if (mode is not null && (a == "--dangerously-skip-permissions" || a.StartsWith("--permission-mode=", StringComparison.Ordinal))) continue;
-            if ((model is not null && a == "--model") || (mode is not null && a == "--permission-mode")) { i++; continue; }
+            if ((model is not null && a == "--model") || (mode is not null && a == "--permission-mode")
+                || (effort is not null && a == "--effort")) { i++; continue; }
             // The user's own addition to the prompt stays: the CLI takes the option once.
             if (a == "--append-system-prompt" && i + 1 < from.Count) { note = from[++i] + "\n\n" + note; continue; }
             argv.Add(a);
         }
         if (model is not null) argv.AddRange(["--model", model]);
         if (mode is not null) argv.AddRange(["--permission-mode", mode]);
+        if (effort is not null and not "default") argv.AddRange(["--effort", effort]);
         argv.AddRange(["--append-system-prompt", note]);
         return argv;
     }
@@ -203,22 +208,26 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>Makes and removes threads' folders, and stops their agents.</summary>
     private sealed class ClaudeThreadHost(ProcessRpcHandler handler) : IChatThreadHost
     {
-        private readonly GitBacklogWorktrees _worktrees = new(GitBacklogWorktrees.ThreadPrefix);
+        /// <summary>A thread's folder outlives its chat while it has work that is not on main.</summary>
+        private GitBacklogWorktrees Worktrees(LifetimeOwner owner) => new(GitBacklogWorktrees.ThreadPrefix) { Lifetimes = handler.Lifetimes, Owner = owner };
 
         public async Task<ChatThreadPlace> CreateAsync(string chatId)
         {
             if (!handler.TryGetLiveProcess(chatId, out var chat) || chat.LaunchCwd is not { Length: > 0 } cwd)
                 throw new ChatQueueRefusedException("The chat is not running, so its folder is not known. The prompt is still here.");
-            return await CreateInAsync(cwd).ConfigureAwait(false);
+            return await CreateForAsync(LifetimeOwner.Terminal(chatId), cwd).ConfigureAwait(false);
         }
 
         /// <summary>A new worktree of the project <paramref name="cwd"/> is in, and the same place in it.</summary>
-        public async Task<ChatThreadPlace> CreateInAsync(string cwd)
+        /// <param name="conversation">The conversation a copy of which goes on there.</param>
+        public Task<ChatThreadPlace> CreateInAsync(string cwd, string conversation) => CreateForAsync(LifetimeOwner.Session(conversation), cwd);
+
+        private async Task<ChatThreadPlace> CreateForAsync(LifetimeOwner owner, string cwd)
         {
             BacklogWorktree? made;
             // A name of its own: the folder of an undone request, or one a restart left behind, may still be there.
-            try { made = await _worktrees.CreateAsync(cwd, Guid.NewGuid().ToString("N")[..10], CancellationToken.None, handler.KeepNewThreadFolder).ConfigureAwait(false); }
-            catch (InvalidOperationException ex)
+            try { made = await Worktrees(owner).CreateAsync(cwd, Guid.NewGuid().ToString("N")[..10], CancellationToken.None, handler.KeepNewThreadFolder).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is InvalidOperationException or BacklogWorktreeNotRecordedException or IOException)
             {
                 // git's own first line names paths: for the log, not the reply.
                 ServerLog.Log($"thread folder in {cwd}: {ex.Message}");
@@ -252,7 +261,7 @@ internal sealed partial class ProcessRpcHandler
 
         public async Task DiscardAsync(ChatThreadPlace place)
         {
-            var outcome = await _worktrees.CleanupAsync(
+            var outcome = await Worktrees(LifetimeOwner.Server).CleanupAsync(
                 new BacklogWorktree(place.Root, place.Branch, place.BaseSha, place.Checkout), CancellationToken.None).ConfigureAwait(false);
             if (outcome != "removed") ServerLog.Log($"thread folder on {place.Branch} {outcome}");
         }

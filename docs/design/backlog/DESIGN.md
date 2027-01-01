@@ -962,5 +962,28 @@ Decided by the user on 2026-12-27: every branch of a project ends as merged, or 
   The refusal names the branch and both ways on. Force is no way around it.
 - **Followed**: the projects the backlog has items or sources for, and those the user pinned; looked at every five minutes, when an
   item ends, and when somebody asks.
+- **What a look costs**: the references are read once for all worktrees of a repository, together with the backlog's watch (`Branches/RefsReading.cs`), and again when one moved. The
+  files of a worktree are read again when its commit or index moved, when an agent was at work in it, and when somebody asks for the list; else the last answer
+  stands, with its time (`BranchFacts.FilesAt`). So a file that a person changed by hand shows when somebody asks. Tidying, dropping, closing a session and removing a worktree always read them
+  then, and so does a look for what would end an item or count as left over. Each look writes a line in the server's log: folders, git processes, milliseconds.
 - **Surfaces**: "Not on main" ("Not merged" where one belongs elsewhere) in a project's page, a line in All projects, one notice when a branch becomes left over (never again for the same
   commit), `bctl branches`, and the MCP tools `branch_list`, `branch_merge` and `branch_drop`. A paired device can look, and not merge or drop.
+
+## 12. How main gets here
+
+What a plan was written for, what has landed and what a worktree starts from are read from this host's copy of the remote's branches. `BacklogFetch` keeps
+that up to date in the background, at most once a minute for each branch. How it lives: [backlog-fetch](../../states/backlog-fetch.md), a model that is driven
+against it.
+
+- **One fetch for a repository.** A second caller joins it, or waits for its turn with another branch.
+- **An answer after 25 seconds, and the fetch goes on.** Ended by that clock, the fetch of a folder far behind would begin from nothing each time and never
+  be done. Until it is, its branch counts as "still being fetched".
+- **What ends it**: git has written nothing for 5 minutes, or 2 hours have passed. It is asked to stop first (SIGTERM, its children too), and killed after 3 seconds.
+  On Windows it is killed at once: a console's break event does not reach a git with a console of its own, and one it does reach dies without cleaning up.
+- **Nothing of a failed try stays.** Git leaves `objects/pack/tmp_pack_*` behind however it ends: asked, killed, or cut off by the remote. `GitTempPacks` notes what is there
+  before a try, and removes the packs that came since and nobody has open. Not while another git packs there: that closes its files before it names them. Files older than a day that nobody has open are removed once a day, before a fetch.
+- **After a failure** the next try waits 1, 2, 4 … minutes, at most an hour. It does not wait when the user starts, retries or plans an item there, when somebody
+  else fetched, or when a merge was heard of.
+- **Shown**: a branch that failed twice in a row, on the project's page (`fetchTroubles` of `backlog.list` and `backlog.state`).
+
+The Git panel's fetch and pull are asked to stop and cleaned up after in the same way (`GitServiceBase`). They still end after 120 seconds.

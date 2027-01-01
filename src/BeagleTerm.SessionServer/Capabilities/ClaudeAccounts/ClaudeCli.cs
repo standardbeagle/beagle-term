@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Capabilities.AiUsage;
 using BeagleTerm.Utilities;
 
@@ -7,7 +8,15 @@ namespace BeagleTerm.SessionServer.Capabilities.ClaudeAccounts;
 
 /// <summary>A Claude Code config folder on this host. The default one is reached with <c>CLAUDE_CONFIG_DIR</c> unset: Claude
 /// Code then keeps its state file beside <c>~/.claude</c>, not in it.</summary>
-internal sealed record ClaudeFolder(string Dir, string Name, bool IsDefault);
+/// <param name="Dir">Where it really is: two names for a folder are one folder.</param>
+internal sealed record ClaudeFolder(string Dir, string Name, bool IsDefault)
+{
+    /// <summary>
+    /// What Claude Code is told, where a chat runs on the folder under another name (through a link): it may keep the
+    /// sign-in under the name it was given, and the chat looks there.
+    /// </summary>
+    public string? NamedAs { get; init; }
+}
 
 /// <summary>Who a folder is signed in as. <paramref name="Read"/> false: Claude Code could not say, which is not "signed out".</summary>
 internal sealed record ClaudeWho(string? Email, bool Read)
@@ -63,7 +72,7 @@ internal sealed class ClaudeCli(Func<string, string?>? find = null) : IClaudeCli
         var psi = HostTool.StartInfo(file, args);
         foreach (var name in NotTheFolders) psi.Environment.Remove(name);
         if (folder.IsDefault) psi.Environment.Remove("CLAUDE_CONFIG_DIR");
-        else psi.Environment["CLAUDE_CONFIG_DIR"] = folder.Dir;
+        else psi.Environment["CLAUDE_CONFIG_DIR"] = folder.NamedAs ?? folder.Dir;
         return psi;
     }
 
@@ -95,17 +104,17 @@ internal sealed class ClaudeCli(Func<string, string?>? find = null) : IClaudeCli
     {
         if (_find("claude") is not { } claude) throw new ClaudeLoginRefused("no-claude");
         var psi = StartInfo(claude, folder, ["auth", "login", "--claudeai", .. email is null ? Array.Empty<string>() : ["--email", email]]);
-        var scratch = Directory.CreateTempSubdirectory("beagle-login-").FullName;
-        var link = Path.Combine(scratch, "link");
+        var scratch = new TempFolder("login");
+        var link = Path.Combine(scratch.FullName, "link");
         try
         {
-            psi.Environment["BROWSER"] = LinkTaker(scratch, link);
+            psi.Environment["BROWSER"] = LinkTaker(scratch.FullName, link);
             psi.Environment[LinkFileVariable] = link;
             return new LoginProcess(Process.Start(psi) ?? throw new ClaudeLoginRefused("not-started"), scratch, link);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException or ClaudeLoginRefused)
         {
-            Directory.Delete(scratch, recursive: true);
+            scratch.Dispose();
             throw ex as ClaudeLoginRefused ?? new ClaudeLoginRefused("not-started");
         }
     }
@@ -131,10 +140,10 @@ internal sealed class ClaudeCli(Func<string, string?>? find = null) : IClaudeCli
     private sealed class LoginProcess : IClaudeLoginProcess
     {
         private readonly Process _process;
-        private readonly string _scratch;
+        private readonly TempFolder _scratch;
         private readonly string _link;
 
-        public LoginProcess(Process process, string scratch, string link)
+        public LoginProcess(Process process, TempFolder scratch, string link)
         {
             (_process, _scratch, _link) = (process, scratch, link);
             // Its output holds the link and nothing we need; drained so it never blocks on a full pipe, and never logged.
@@ -176,8 +185,7 @@ internal sealed class ClaudeCli(Func<string, string?>? find = null) : IClaudeCli
         {
             Kill();
             _process.Dispose();
-            try { Directory.Delete(_scratch, recursive: true); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            _scratch.Dispose();
         }
     }
 }

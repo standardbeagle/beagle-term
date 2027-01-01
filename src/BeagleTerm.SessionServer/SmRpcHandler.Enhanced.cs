@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Git;
+using BeagleTerm.PowerShell.Types;
 using BeagleTerm.SessionServer.Enhanced;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
@@ -79,8 +80,8 @@ internal sealed partial class SmRpcHandler
     }
 
     /// <summary>One line of the server's own in the command's block, kept in its transcript like the command's output.</summary>
-    private static void ReportOutput(SessionManagerInstance sm, string sessionId, string executionId, SmExecutionRecord record, string output) =>
-        record.TryReport((sm, sessionId, executionId, record, output), static s =>
+    private static void ReportOutput(SessionManagerInstance sm, string sessionId, string executionId, SmExecutionRecord record, string text) =>
+        record.TryReport((sm, sessionId, executionId, record, output: new OutputBlock { Content = text, Stream = OutputStream.Information }), static s =>
         {
             s.record.FlushHeldLocked();
             s.sm.Console.AppendOutput(s.output, s.executionId);

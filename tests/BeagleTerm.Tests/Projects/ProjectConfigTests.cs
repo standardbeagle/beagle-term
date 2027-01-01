@@ -493,7 +493,7 @@ public sealed class ProjectConfigTrustTests : IDisposable
         var first = Result(await ConfigAsync(rig, Path.Combine(repo, ".beagleterm")));
         Assert.Equal("untrusted", first.GetProperty("trust").GetString());
         Assert.False(first.GetProperty("config").GetProperty("applies").GetBoolean());
-        Assert.Equal(repo, first.GetProperty("repoRoot").GetString());
+        Assert.Equal(BeagleTerm.SessionServer.Capabilities.RepoPaths.RealPath(repo), first.GetProperty("repoRoot").GetString());
 
         var q = Assert.Single(Questions(rig));
         Assert.Equal("action", q.Kind);

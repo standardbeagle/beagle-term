@@ -506,7 +506,12 @@ func (h *agentHere) newAgent(pathArg, rootArg string) int {
 		if err := os.MkdirAll(root, 0o755); err != nil {
 			return h.toast("New agent here: could not make "+root+": "+err.Error(), "bad")
 		}
+		if err := recordWorktree(h.c, main, where, f.Branch); err != nil {
+			problem = "nothing was made, because it could not be put down whose the worktree is: " + err.Error()
+			continue
+		}
 		if _, err := git(main, "worktree", "add", "-b", f.Branch, "--", where, f.Base); err != nil {
+			forgetWorktree(h.c, where)
 			problem = "git could not make the worktree: " + err.Error()
 			continue
 		}
@@ -694,15 +699,28 @@ func (h *agentHere) removeWorktree(pathArg string) int {
 	if err != nil {
 		return h.toast("Could not read "+top+": "+err.Error(), "bad")
 	}
+	needed, err := worktreeNeededBy(h.c, top, h.getenv("BEAGLE_PROCESS_ID"))
+	if err != nil {
+		return h.toast("Kept worktree "+top+": what still needs it could not be read", "bad")
+	}
 	force := false
-	if loss := work.loss(); loss != "" {
+	if loss := work.loss(); loss != "" || len(needed) > 0 {
 		on := ""
 		if branch != "" {
 			on = " on " + branch
 		}
+		title := fmt.Sprintf("Remove worktree %s? It has %s", filepath.Base(top), loss)
+		body := fmt.Sprintf("`%s`%s has %s. Removing it deletes them; keeping it changes nothing.", top, on, loss)
+		if len(needed) > 0 {
+			body = "Still needed by: " + thingsText(needed) + ".\n\n" + body
+			if loss == "" {
+				title = fmt.Sprintf("Remove worktree %s? Something still works in it", filepath.Base(top))
+				body = fmt.Sprintf("`%s`%s is still needed by: %s. Removing it takes the folder away from under it; keeping it changes nothing.", top, on, thingsText(needed))
+			}
+		}
 		choice, err := h.ask(top, noticePost{
-			Title: fmt.Sprintf("Remove worktree %s? It has %s", filepath.Base(top), loss),
-			Body:  fmt.Sprintf("`%s`%s has %s. Removing it deletes them; keeping it changes nothing.", top, on, loss),
+			Title: title,
+			Body:  body,
 			Question: &noticeQuestion{FreeText: new(bool), Options: []noticeOption{ // a command asks: nobody reads words
 				{ID: "keep", Label: "Keep it", Detail: "Nothing is removed."},
 				{ID: "remove", Label: "Remove anyway", Detail: "Deletes the folder, its branch and the work named above."},
@@ -714,7 +732,8 @@ func (h *agentHere) removeWorktree(pathArg string) int {
 		if choice != "remove" {
 			return h.toast("Kept worktree "+top, "info")
 		}
-		force = true
+		// With nothing to lose git keeps its own guard: what was written since is not lost.
+		force = loss != ""
 	}
 
 	args := []string{"worktree", "remove"}
@@ -724,6 +743,7 @@ func (h *agentHere) removeWorktree(pathArg string) int {
 	if _, err := git(main, append(args, "--", top)...); err != nil {
 		return h.toast("Could not remove "+top+": "+err.Error(), "bad")
 	}
+	forgetWorktree(h.c, top)
 	if branch == "" {
 		return h.toast("Removed worktree "+top, "ok")
 	}

@@ -49,7 +49,9 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
   /** Claude may answer with another model than the chat runs (in plan mode, or when one is overloaded): said in words. */
   function noteAnsweringModel(model: string) {
     const chosen = parts.controls.runningModel;
-    if (!chosen || sameModel(chosen, model)) { toldModel = null; return; }
+    const other = !!chosen && !sameModel(chosen, model);
+    parts.controls.noteAnswering(other ? modelName(model) : null);
+    if (!other) { toldModel = null; return; }
     if (toldModel === model) return;
     toldModel = model;
     const planning = parts.controls.cliPermissionMode === 'plan' ? ' in plan mode' : '';
@@ -70,7 +72,7 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
     // A refused API call arrives as Claude's own message and again as the reason.
     const said = session.messages.findLast((m) => m.role === 'assistant')?.content.trim();
     const short = reason.length > MAX_FAILURE_CHARS ? `${reason.slice(0, MAX_FAILURE_CHARS - 1)}…` : reason;
-    systemNote(session, reason && reason !== said ? `This turn failed: ${short}` : 'This turn failed.');
+    systemNote(session, reason && reason !== said ? `This turn failed: ${short}` : 'This turn failed.', true);
   }
 
   function processClaudeJson(msg: ClaudeStreamMessage) {
@@ -272,7 +274,8 @@ function pastOnly(): Omit<ClaudeChatParts, 'stream'> {
     controls: {
       get runningModel() { return runningModel; },
       cliPermissionMode: 'default', applyCliPermissionMode: nothing, answered: nothing,
-      noteModel: (model: string) => { runningModel = model; }
+      noteModel: (model: string) => { runningModel = model; },
+      noteAnswering: nothing
     },
     recovery: { noteConversation: nothing }
   } as unknown as Omit<ClaudeChatParts, 'stream'>;

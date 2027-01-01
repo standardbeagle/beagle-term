@@ -46,7 +46,7 @@ internal sealed class HttpClientRpcHandler : CapabilityHandler, IDisposable
         Register(HttpCapabilityMethods.Format, RpcWork.Plumbing, HandleFormat);
         Register(HttpCapabilityMethods.Request, RpcWork.Plumbing, HandleRequest);
         Register(HttpCapabilityMethods.CollectionsList, RpcWork.Plumbing, (c, r, ct) => c.ReplyAsync(r, Listed(_store.ListCollections()), ct));
-        Register(HttpCapabilityMethods.EnvironmentsList, RpcWork.Plumbing, (c, r, ct) => c.ReplyAsync(r, Listed(_store.ListEnvironments()), ct));
+        Register(HttpCapabilityMethods.EnvironmentsList, RpcWork.Plumbing, HandleEnvironments);
         Register(HttpCapabilityMethods.CollectionsSave, RpcWork.Plumbing, (c, r, ct) => SaveAsync<HttpCollection>(c, r, "collection", _store.SaveCollection, ct));
         Register(HttpCapabilityMethods.CollectionsSaveRequest, RpcWork.Plumbing, SaveRequestAsync);
         Register(HttpCapabilityMethods.EnvironmentsSave, RpcWork.Plumbing, (c, r, ct) => SaveAsync<HttpEnvironment>(c, r, "environment", _store.SaveEnvironment, ct));
@@ -250,16 +250,16 @@ internal sealed class HttpClientRpcHandler : CapabilityHandler, IDisposable
 
     /// <summary>
     /// <c>http.history {limit?}</c>, or <c>{id, includeCredentials?}</c> for one entry with its request.
-    /// Typed credentials are for the user's window: a terminal (<see cref="CallerIdentity.IsTerminal"/>,
-    /// the caller rule of <c>secret.credential</c>) gets the entry with them redacted, whatever it asks.
+    /// What was typed is for the user's window: a terminal (<see cref="CallerIdentity.IsTerminal"/>, the caller
+    /// rule of <c>secret.credential</c>) gets names only, whatever it asks (<see cref="HttpCredentials.NamesOnly"/>).
     /// </summary>
     private async Task HandleHistory(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
+        var terminal = CallerIdentity.IsTerminal(client, request);
         if (request.GetParam("id") is { ValueKind: JsonValueKind.Number } idEl && idEl.TryGetInt32(out var id))
         {
-            var include = request.GetParam("includeCredentials") is { ValueKind: JsonValueKind.True }
-                && !CallerIdentity.IsTerminal(client, request);
-            var entry = Runner.HistoryEntry(id, include);
+            var include = request.GetParam("includeCredentials") is { ValueKind: JsonValueKind.True };
+            var entry = Runner.HistoryEntry(id, include, terminal);
             if (entry is null)
             {
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such history entry", ct);
@@ -269,7 +269,20 @@ internal sealed class HttpClientRpcHandler : CapabilityHandler, IDisposable
             return;
         }
         var limit = request.GetParam("limit") is { ValueKind: JsonValueKind.Number } l && l.TryGetInt32(out var n) ? n : 50;
-        await client.ReplyAsync(request, new { entries = Runner.History(limit) }, ct);
+        await client.ReplyAsync(request, new { entries = Runner.History(limit, terminal) }, ct);
+    }
+
+    /// <summary>
+    /// <c>http.environments.list</c>, with the caller rule of <see cref="HandleHistory"/>: a terminal gets names
+    /// and references, the window every value but a typed credential. What is withheld is blank and marked, and
+    /// keeps its saved value when it is saved back so.
+    /// </summary>
+    private Task HandleEnvironments(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var list = _store.ListEnvironments();
+        Func<HttpEnvironment, HttpEnvironment> shown =
+            CallerIdentity.IsTerminal(client, request) ? HttpCredentials.NamesOnly : HttpCredentials.ForPersistence;
+        return client.ReplyAsync(request, Listed(list with { Items = list.Items.Where(e => e is not null).Select(shown).ToList() }), ct);
     }
 
     private static async Task HandleParse(ServerClient client, JsonRpcRequest request, CancellationToken ct)

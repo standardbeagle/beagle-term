@@ -69,6 +69,18 @@ export const PREF_KEY_OTHER_TERMINALS_OPEN = 'rail.otherTerminalsOpen';
 export const IDENTIFY_TTL_MS = 10 * 60_000;
 /** How long after a failed (or unanswered) read the host is asked again. */
 export const IDENTIFY_RETRY_MS = 60_000;
+
+/**
+ * The repository a path is in: of those known, the one with the deepest root around it; else what the host `said` of exactly this
+ * path (a repository, none, or a failure). A root it said that is not around the path means the path leads through a link: then a
+ * repository around the link is not the one it leads to.
+ */
+export function identityOf(path: string, known: readonly { root: string; repo: RepoIdentity }[], said: RepoIdentity | undefined): RepoIdentity | undefined {
+  if (said?.state === 'repo' && said.root && !within(path, normalizePath(said.root))) return said;
+  let best: { root: string; repo: RepoIdentity } | undefined;
+  for (const k of known) if (within(path, k.root) && (!best || k.root.length > best.root.length)) best = k;
+  return best?.repo ?? said;
+}
 /** The most paths one `project:identify` carries (the daemon's bound). */
 const IDENTIFY_BATCH = 64;
 
@@ -170,13 +182,7 @@ function createProjectsStore() {
     if (!path) return undefined;
     const p = normalizePath(path);
     const h = host || 'local';
-    let best: { root: string; repo: RepoIdentity } | undefined;
-    for (const k of known.values()) {
-      if (k.host !== h || !within(p, k.root)) continue;
-      if (!best || k.root.length > best.root.length) best = k;
-    }
-    // What the host said about exactly this path: a repository (learned above), none, or a failure.
-    return best?.repo ?? identified.get(hostPath(h, p))?.repo;
+    return identityOf(p, [...known.values()].filter((k) => k.host === h), identified.get(hostPath(h, p))?.repo);
   }
 
   /** A launch-bound node's identity: resolved now if anything vouches for it, and asked of its host. */

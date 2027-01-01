@@ -48,6 +48,8 @@ internal static class AgentStart
         {
             if (AgentProcessDetector.Match(new AgentProcessDetector.ProcInfo(0, 0, words[at], [.. words.Skip(at + 1)])) is { } agent) return agent;
             var name = ActivityClassifier.ProgramName(words[at]) ?? "";
+            // A name other programs have too counts here: no process shows yet which one it is, and a secret can't be taken back.
+            if (AgentCatalog.Find(name) is { } named) return named.Program;
             if (PackageRunners.Contains(name)) return OfPackage(words, at + 1);
             if (Runners.Contains(name))
             {
@@ -82,8 +84,7 @@ internal static class AgentStart
         if (at >= words.Count) return null;
         // Without a version: "codex@latest", but not the scope's own "@openai".
         var parts = words[at].Split('/', '\\').Select(p => (p.IndexOf('@', Math.Min(1, p.Length)) is var v && v > 0) ? p[..v] : p).ToList();
-        foreach (var part in parts)
-            if (AgentCatalog.OfPackage(part) is { } agent) return agent.Program;
+        if (AgentCatalog.OfPackage(parts) is { } agent) return agent.Program;
         return ActivityClassifier.IsAgentProgram(parts[^1]) ? parts[^1] : null;
     }
 

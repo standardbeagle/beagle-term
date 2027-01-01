@@ -149,11 +149,58 @@ public sealed class HttpClientRpcHandlerTests : IDisposable
             // A terminal gets the entry, not an error.
             var request = reply.GetProperty("result").GetProperty("entry").GetProperty("request");
             Assert.Equal(given ? "https://user:typed-url-pw@echo.test/a" : "https://user@echo.test/a", request.GetProperty("url").GetString());
-            Assert.Equal(given ? "Bearer typed-token" : CurlFormatter.Redacted, request.GetProperty("headers")[0].GetProperty("value").GetString());
+            Assert.Equal(given ? "Bearer typed-token" : HttpCredentials.Placeholder, request.GetProperty("headers")[0].GetProperty("value").GetString());
             if (!given) Assert.DoesNotContain("typed-", reply.GetRawText());
 
             parameters.Remove("id");
             Assert.DoesNotContain("typed-", (await Dispatch(HttpCapabilityMethods.History, parameters)).GetRawText());
+        }
+        finally
+        {
+            ProcessTokens.Revoke(terminal);
+        }
+    }
+
+    /// <summary>A terminal needs no value from the history, so none has to be recognised: it gets names and references.</summary>
+    [Fact]
+    public async Task History_GivesATerminalNames_AndNoValues()
+    {
+        var terminal = "terminal-" + Guid.NewGuid().ToString("N");
+        var token = ProcessTokens.Issue(terminal);
+        try
+        {
+            object Row(string name, string value) => new { name, value, enabled = true };
+            foreach (var body in new object[]
+                     {
+                         new { mode = "raw", contentType = "text/plain", text = "typed-body" },
+                         new { mode = "form", fields = new[] { Row("colour", "typed-field") } },
+                     })
+            {
+                await Dispatch(HttpCapabilityMethods.Send, new
+                {
+                    request = new
+                    {
+                        method = "POST",
+                        url = "https://echo.test/a?colour=typed-url&typed-bare#typed-end",
+                        query = new[] { Row("shape", "a&typed-query"), Row("typed-word", "") },
+                        headers = new[] { Row("X-Unlisted", "typed-header"), Row("X-Ref", "{{secret:TOKEN}}") },
+                        body,
+                    },
+                });
+                var id = _handler.Runner.History(1)[0].Id;
+
+                var entry = (await Dispatch(HttpCapabilityMethods.History, new Dictionary<string, object>
+                    { ["id"] = id, ["includeCredentials"] = true, [ProcessTokens.Param] = token })).GetRawText();
+                var list = (await Dispatch(HttpCapabilityMethods.History, new Dictionary<string, object> { [ProcessTokens.Param] = token })).GetRawText();
+                Assert.DoesNotContain("typed-", entry);
+                Assert.DoesNotContain("typed-", list);
+                Assert.Contains("echo.test/a?colour=", list);
+                Assert.Contains("X-Unlisted", entry);
+                Assert.Contains("{{secret:TOKEN}}", entry);
+
+                // The window's own list names what is no credential as it was typed.
+                Assert.Contains("colour=typed-url", (await Dispatch(HttpCapabilityMethods.History, new { })).GetRawText());
+            }
         }
         finally
         {
@@ -284,6 +331,130 @@ public sealed class HttpClientRpcHandlerTests : IDisposable
         Assert.DoesNotContain("typed-token", file);
         Assert.Contains("{{secret:PW}}", file);
     }
+
+    // ---- http.environments: the rule of HttpCredentials, as for a saved request -----------------
+
+    private string EnvironmentsPath => Path.Combine(_root, HttpClientStore.EnvironmentsFile);
+
+    private static object Variable(string name, string value) => new { name, value, enabled = true };
+
+    /// <summary>As the user writes it by hand, or an earlier version saved it.</summary>
+    private void WriteEnvironment(params object[] variables) =>
+        File.WriteAllText(EnvironmentsPath, JsonSerializer.Serialize(new { version = 1, items = new[] { new { name = "dev", variables } } }));
+
+    private static Dictionary<string, string?> Values(JsonElement listed) =>
+        listed.GetProperty("result").GetProperty("items")[0].GetProperty("variables").EnumerateArray()
+            .ToDictionary(v => v.GetProperty("name").GetString()!, v => v.GetProperty("value").GetString());
+
+    private static string[] Marked(JsonElement listed) =>
+        listed.GetProperty("result").GetProperty("items")[0].GetProperty("variables").EnumerateArray()
+            .Where(v => v.TryGetProperty("redacted", out var r) && r.GetBoolean()).Select(v => v.GetProperty("name").GetString()!).ToArray();
+
+    private async Task AsCaller(bool terminal, Func<Func<string, Dictionary<string, object>, Task<JsonElement>>, Task> act)
+    {
+        var id = "terminal-" + Guid.NewGuid().ToString("N");
+        var token = terminal ? ProcessTokens.Issue(id) : null;
+        try
+        {
+            await act((method, parameters) =>
+            {
+                if (token is not null) parameters[ProcessTokens.Param] = token;
+                return Dispatch(method, parameters);
+            });
+        }
+        finally
+        {
+            ProcessTokens.Revoke(id);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EnvironmentSave_BlanksTypedCredentials_SaysWhich_AndASendSaysWhatToDo(bool terminal) =>
+        await AsCaller(terminal, async call =>
+        {
+            var saved = await call(HttpCapabilityMethods.EnvironmentsSave, new()
+            {
+                ["environment"] = new
+                {
+                    name = "dev",
+                    variables = new[]
+                    {
+                        Variable("base", "https://echo.test"), Variable("token", "typed-token"),
+                        Variable("db", "https://me:typed-url-pw@echo.test"), Variable("auth", "Bearer {{secret:TOKEN}}"),
+                    },
+                },
+            });
+
+            Assert.Equal(["token", "db"], saved.GetProperty("result").GetProperty("redacted").EnumerateArray().Select(e => e.GetString()));
+            var file = File.ReadAllText(EnvironmentsPath);
+            Assert.DoesNotContain("typed-", file);
+            Assert.Contains("{{secret:TOKEN}}", file);
+            Assert.Contains("https://echo.test", file);
+
+            // What needs no blanked variable is sent.
+            var sent = await call(HttpCapabilityMethods.Send, new() { ["request"] = new { url = "{{base}}" }, ["environment"] = "dev" });
+            Assert.Equal(200, sent.GetProperty("result").GetProperty("response").GetProperty("status").GetInt32());
+
+            var failed = await call(HttpCapabilityMethods.Send, new()
+            {
+                ["request"] = new { url = "{{base}}", headers = new[] { Variable("Authorization", "Bearer {{token}}") } },
+                ["environment"] = "dev",
+            });
+            var response = failed.GetProperty("result").GetProperty("response");
+            Assert.Equal(0, response.GetProperty("status").GetInt32());
+            Assert.Contains("token", response.GetProperty("error").GetString());
+            Assert.Contains("{{secret:NAME}}", response.GetProperty("error").GetString());
+        });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EnvironmentsList_GivesTheWindowNoCredential_AndATerminalNamesAndReferences(bool terminal) =>
+        await AsCaller(terminal, async call =>
+        {
+            WriteEnvironment(Variable("base", "https://echo.test"), Variable("token", "typed-token"),
+                Variable("site", "https://me:typed-url-pw@echo.test"), Variable("auth", "Bearer {{secret:TOKEN}}"));
+
+            var listed = await call(HttpCapabilityMethods.EnvironmentsList, new());
+
+            Assert.DoesNotContain("typed-", listed.GetRawText());
+            var values = Values(listed);
+            Assert.Equal(["base", "token", "site", "auth"], values.Keys);
+            Assert.Equal("Bearer {{secret:TOKEN}}", values["auth"]);
+            Assert.Equal(terminal ? "" : "https://echo.test", values["base"]);
+            Assert.Equal(terminal ? ["base", "token", "site"] : ["token", "site"], Marked(listed));
+        });
+
+    /// <summary>A value that stands in the file already is the user's: it stays there and works, and is not shown.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEarlierValue_StaysInTheFile_IsSent_AndIsMaskedInTheResponse(bool terminal) =>
+        await AsCaller(terminal, async call =>
+        {
+            WriteEnvironment(Variable("base", "https://echo.test"), Variable("token", "typed-token"));
+
+            var sent = await call(HttpCapabilityMethods.Send, new()
+            {
+                ["request"] = new { url = "{{base}}", headers = new[] { Variable("Authorization", "Bearer {{token}}") } },
+                ["environment"] = "dev",
+            });
+            Assert.DoesNotContain("typed-", sent.GetRawText());
+            Assert.Equal("auth=Bearer [secret]", sent.GetProperty("result").GetProperty("response").GetProperty("body").GetString());
+
+            // Another environment comes and goes; then what was listed is saved back.
+            await call(HttpCapabilityMethods.EnvironmentsSave, new() { ["environment"] = new { name = "other", variables = Array.Empty<object>() } });
+            await call(HttpCapabilityMethods.EnvironmentsDelete, new() { ["name"] = "other" });
+            var listed = await call(HttpCapabilityMethods.EnvironmentsList, new());
+            var back = await call(HttpCapabilityMethods.EnvironmentsSave, new() { ["environment"] = listed.GetProperty("result").GetProperty("items")[0] });
+            Assert.True(back.GetProperty("result").GetProperty("saved").GetBoolean());
+
+            var file = File.ReadAllText(EnvironmentsPath);
+            Assert.Contains("typed-token", file);
+            Assert.Contains("https://echo.test", file);
+        });
 
     private Task<JsonElement> Dispatch(string method, object parameters) => DispatchRaw(method, JsonSerializer.Serialize(parameters));
 

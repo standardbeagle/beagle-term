@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
+using BeagleTerm.Lifetimes;
 
 namespace BeagleTerm.PowerShell.Git;
 
@@ -457,7 +458,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
         var written = differ.Select(d => d.Path).ToHashSet(StringComparer.Ordinal);
         string[] files = [.. changes.Where(c => c.New.StartsWith("100", StringComparison.Ordinal) && written.Contains(c.Path)).Select(c => c.Path)];
         if (files.Length == 0) return [];
-        var folder = Directory.CreateTempSubdirectory("beagle-history-");
+        var folder = new TempFolder("history");
         try
         {
             var own = new Dictionary<string, string>(StringComparer.Ordinal) { ["GIT_INDEX_FILE"] = Path.Combine(folder.FullName, "index") };
@@ -473,8 +474,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
         }
         finally
         {
-            try { folder.Delete(recursive: true); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            folder.Dispose();
         }
     }
 

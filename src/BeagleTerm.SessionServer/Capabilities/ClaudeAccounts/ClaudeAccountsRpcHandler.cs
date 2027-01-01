@@ -84,7 +84,7 @@ internal sealed class ClaudeAccountsRpcHandler : CapabilityHandler, IDisposable
     private (List<ClaudeFolder> Folders, List<ClaudeRunning> Running) Look(bool fresh = false)
     {
         var running = ClaudeHost.Sessions(Processes(fresh), Terminals(),
-            pid => ClaudeHost.RealPath((ConfigDirOf ?? (p => ClaudeTerminalToChat.ConfigDirOf(ClaudeTerminalToChat.EnvironmentOf(p), Home)))(pid)));
+            pid => RepoPaths.RealPath((ConfigDirOf ?? (p => ClaudeTerminalToChat.ConfigDirOf(ClaudeTerminalToChat.EnvironmentOf(p), Home)))(pid)));
         return (ClaudeHost.Folders(Home, running.Select(r => r.Dir)), running);
     }
 
@@ -142,8 +142,8 @@ internal sealed class ClaudeAccountsRpcHandler : CapabilityHandler, IDisposable
         {
             // The chat's own folder, looked up here: the window names a chat, never a folder.
             if (ChatFolder(chat) is not { } at) { await Refuse(client, request, "unknown-chat", ct); return; }
-            var real = ClaudeHost.RealPath(at);
-            await LoginIn(ClaudeHost.Folders(Home, [real]).First(f => ClaudeHost.Paths.Equals(f.Dir, real)), null);
+            var real = RepoPaths.RealPath(at);
+            await LoginIn(ClaudeHost.Folders(Home, [real]).First(f => ClaudeHost.Paths.Equals(f.Dir, real)) with { NamedAs = at }, null);
             return;
         }
         var email = request.GetStringParam("email");

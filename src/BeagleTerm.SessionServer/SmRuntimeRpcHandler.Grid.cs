@@ -17,6 +17,9 @@ namespace BeagleTerm.SessionServer;
 /// <item><c>sm.grid.editPlan { sessionManagerId, rowId, property, value }</c> → <c>{ editable, command?, reason? }</c>.
 /// Runs nothing: the client shows the command in a confirm card and runs it with <c>sm.exec</c>, so it is recorded
 /// like anything typed.</item>
+/// <item><c>sm.grid.details { sessionManagerId, rowId, path? }</c> → <c>{ properties }</c>: every member of the row's
+/// object, for the info panel of a row that left some out (<c>ObjectData.Partial</c>). <c>path</c> names the file again
+/// when the row is no longer retained.</item>
 /// </list>
 /// </summary>
 internal sealed partial class SmRuntimeRpcHandler
@@ -30,6 +33,7 @@ internal sealed partial class SmRuntimeRpcHandler
         Register("sm.grid.editable", RpcWork.Plumbing, HandleGridEditable);
         Register("sm.grid.editPlan", RpcWork.Plumbing, HandleGridEditPlan);
         Register("sm.grid.styled", RpcWork.Plumbing, HandleGridStyled);
+        Register("sm.grid.details", RpcWork.Plumbing, HandleGridDetails);
     }
 
     /// <summary>The most columns a styled render may name.</summary>
@@ -101,6 +105,26 @@ internal sealed partial class SmRuntimeRpcHandler
                 return;
             }
             await client.WriteResponseAsync(request.Id, new { cells = sm.GetEditableCells(rowIds) }, ct);
+        });
+
+    /// <summary>The longest path a details request may name (Windows' own limit).</summary>
+    internal const int MaxDetailsPath = 32_767;
+
+    private Task HandleGridDetails(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            var path = request.GetStringParam("path");
+            if (request.GetStringParam("rowId") is not { Length: > 0 and <= 128 } rowId || path?.Length > MaxDetailsPath)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "'rowId' must be a row id, and 'path' a path", ct);
+                return;
+            }
+            if (sm.GetRowDetails(rowId, path) is not { } row)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "That item is no longer there", ct);
+                return;
+            }
+            await client.WriteResponseAsync(request.Id, new { properties = Secrets.SecretText.Redact(row).Properties }, ct);
         });
 
     private Task HandleGridEditPlan(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>

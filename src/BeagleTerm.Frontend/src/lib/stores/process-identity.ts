@@ -449,6 +449,8 @@ export const INTERRUPTION_LABEL: Record<string, string> = {
 /** The agent's latest words, or the screen's last line the daemon last described. */
 function lastLineOf(process: DesktopProcess, chat?: AgentChatSlot): string | undefined {
   if (chat) return lastNonBlank((chat.session.lastResponse || '').split('\n'));
+  // The screen is not read any more once the program has ended, so what is known is a line from before its end.
+  if (process.state === 'exited') return undefined;
   const preview = processPreview.get(activityIdOf(process));
   return lastNonBlank(preview?.screen?.lines ?? preview?.lines);
 }

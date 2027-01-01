@@ -1,0 +1,52 @@
+// The arrows in a chat's message box, which walk through earlier prompts (chat-prompt-history.ts, ChatComposer.svelte). Two prompts
+// were sent before.
+//
+// Safety: what the user wrote is never replaced by an earlier prompt (`own-words-stay`), and a prompt from the walk that was
+// changed is the user's own from then on. The variant `overwrites` walks from any text.
+//
+// Driven by the window driver. Not modelled: the caret, which keeps an arrow within a text of several lines, and the search
+// (AiChat.writing.mounted.test.ts).
+model "chat-prompt-history"
+fixture "two-earlier-prompts-and-an-empty-box"
+
+actor "daemon" role="daemon"
+
+machine "Box" {
+    state "Empty" initial=#true terminal=#true observe="nothing in the box"
+    state "Newest" terminal=#true observe="the last prompt sent"
+    state "Oldest" terminal=#true observe="the prompt before it"
+    state "Own" terminal=#true observe="what the user wrote"
+    state "Overwritten" terminal=#true observe="an earlier prompt, where the user had written"
+    instance "box"
+
+    action "up" environment=#true description="arrow up" {
+        move from="Empty" to="Newest"
+        move from="Newest" to="Oldest"
+        move from="Oldest" to="Oldest"
+        move from="Own" to="Own"
+        roles "daemon"
+    }
+    action "down" environment=#true description="arrow down" {
+        move from="Oldest" to="Newest"
+        move from="Newest" to="Empty"
+        move from="Own" to="Own"
+        roles "daemon"
+    }
+    action "write" environment=#true description="the user writes, or changes the prompt from the walk" {
+        move from="Empty" to="Own"
+        move from="Newest" to="Own"
+        move from="Oldest" to="Own"
+        roles "daemon"
+    }
+    action "clear" environment=#true description="the user deletes the text" {
+        move from="Own" to="Empty"
+        move from="Oldest" to="Empty"
+        roles "daemon"
+    }
+}
+
+invariant "own-words-stay" "count(Box, Overwritten) == 0"
+
+variant "overwrites" expect="own-words-stay" description="the arrow walks from any text" {
+    change "Box.up" "move" from="Own" to="Overwritten"
+}

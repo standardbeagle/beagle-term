@@ -12,11 +12,11 @@ namespace BeagleTerm.Tests.Surfaces;
 /// <summary>A page too large for one request: sent in parts, named to a window, read back in parts (docs/features/surfaces.md, Pages).</summary>
 public partial class SurfaceRpcTests
 {
-    private static string BigPage(int bytes) => "<p title=\"q\">" + new string('x', bytes - 17) + "</p>";
-    private static string Sha(string s) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s))).ToLowerInvariant();
+    internal static string BigPage(int bytes) => "<p title=\"q\">" + new string('x', bytes - 17) + "</p>";
+    internal static string Sha(string s) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s))).ToLowerInvariant();
 
     /// <summary>What bctl does with <c>--html-file</c>: begin, the parts in order. The finished upload's id.</summary>
-    private static async Task<string> UploadAsync(Rig rig, Peer peer, string html)
+    internal static async Task<string> UploadAsync(Rig rig, Peer peer, string html)
     {
         var utf8 = Encoding.UTF8.GetBytes(html);
         var begun = Result(await CallAsync(rig, peer, "page.begin", new { bytes = utf8.Length, sha256 = Sha(html) }));
@@ -31,7 +31,7 @@ public partial class SurfaceRpcTests
         return id;
     }
 
-    private static async Task<string> ReadPageAsync(Rig rig, Peer peer, string hash)
+    internal static async Task<string> ReadPageAsync(Rig rig, Peer peer, string hash)
     {
         var all = new List<byte>();
         int total;

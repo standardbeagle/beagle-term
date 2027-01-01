@@ -128,7 +128,7 @@ shape and never re-parse the escape sequence:
   "title": "EU West",         // decoded, control-free, disarmed; untrusted text
   "msg": "Which region?",     // ditto
   "at": 1764400000150,        // epoch ms of the report (daemon clock)
-  "source": "osc7501"         // or the alias that made it: beagle-state | beagle-status | osc9-4
+  "source": "osc7501"         // or the alias that made it: beagle-state | beagle-status | osc9-4 | notification | bell
 }
 ```
 
@@ -188,7 +188,9 @@ One function writes the precedence: `ProgramStatusActivity` (called from
    `idle`, `done` and `error` decide only while fresh, meaning there has been no output more than 1s
    after them. A `done` record survives the next prompt by design, and it must not call the next
    command idle.
-3. The screen classifier (`ActivityClassifier`).
+3. The notification or bell of an agent CLI that has not reported its state: `needs-input`
+   ([below](#notifications-and-the-bell-of-an-agent-that-does-not-report)).
+4. The screen classifier (`ActivityClassifier`).
 
 Among the records, any `blocked` outranks any `working`, and `working` outranks a fresh result. A
 worker waiting on the user is the user's turn, even while the root record says `working`.
@@ -218,6 +220,22 @@ The spec says that a mapped OSC 9;4 would wipe the `kind` and `msg` of a real re
 should stop mapping it once an OSC 7501 report arrives. BeagleTerm applies that rule to all three
 aliases: after the first OSC 7501 report they stop mapping until the next RIS. The status line
 (`status`, `progress`, `progressState`) that older windows read is still updated from them.
+
+### Notifications and the bell of an agent that does not report
+
+An agent CLI that never reports its state may still send a desktop notification (`OSC 9;text`, `OSC 777;notify;…`,
+`OSC 99`) or ring the bell. It wants the user, so this is a `blocked` record with id `notification`, no kind, and the
+notification's words. It is never `done`, whatever the words say: they are the agent's own, in any language, and a finished
+turn is the user's move as well.
+
+- **Only until the agent speaks for itself.** Its first own report (OSC 7501, a hook, `process.reportActivity`) removes the
+  record, and from then on its notifications and bell make none, until another run of an agent starts in the terminal.
+  A report with another program's `app` is not the agent's.
+- **It ends like `BeagleState`**: a key that can answer it, or output more than 1s after it. A live upgrade keeps it.
+- **A bell within 1s of a key** makes none: it says that the key does nothing there.
+- Any other program's notification or bell is only a notification. `bctl notify` is one too.
+
+What each agent sends, and how that was found out, is in [agent-states](agent-states.md).
 
 ## What the user sees
 

@@ -7,6 +7,7 @@ import { postItemKey } from '$lib/stores/notice-column.svelte';
 import { INTERVIEW_APP, readInterview } from '$lib/components/surfaces/interview/interview-model';
 import type { Surface } from '$lib/stores/surfaces.svelte';
 import type { QuestionItem } from './questions';
+import { isChatCaller } from './chat-caller';
 import { askedAs } from './question-hold.svelte';
 
 interface Row {
@@ -50,12 +51,19 @@ function postItem(p: Post, asks: boolean): PanelItem {
   };
 }
 
+const IN_TERMINAL = 'asked in its terminal';
+const IN_CHAT = 'asked in its chat';
+
 /** Where an item that is no card here is dealt with. */
 function dealtWith(q: Extract<QuestionItem, { kind: 'request' | 'thread' | 'listed' }>): string | null {
-  if (q.kind === 'listed') return q.item.noticeId === null && q.item.surfaceId === null && q.item.owner ? 'asked in its terminal' : null;
+  if (q.kind === 'listed') {
+    const { noticeId, surfaceId, owner } = q.item;
+    return noticeId === null && surfaceId === null && owner ? (isChatCaller(owner.processId) ? IN_CHAT : IN_TERMINAL) : null;
+  }
   if (q.kind === 'request') return 'asked in a dialog';
-  const it = q.entry.item.kind;
-  return it === 'thread' || it === 'unplaced' || it === 'outcome' ? 'asked in its terminal' : null;
+  const it = q.entry.item;
+  if (it.kind === 'thread' && it.node.kind === 'agent') return IN_CHAT;
+  return it.kind === 'thread' || it.kind === 'unplaced' || it.kind === 'outcome' ? IN_TERMINAL : null;
 }
 
 /**

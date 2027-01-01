@@ -12,9 +12,16 @@
  * with one (each record was its own `<pre>`, so a trailing newline showed nothing); a record carrying an SGR sequence
  * is closed with a reset first, because each record used to start with fresh colours.
  */
-import type { TerminalOutput } from '$lib/types';
+import type { OutputBlock, TerminalOutput } from '$lib/types';
 
 export const MAX_MERGED_CHARS = 64 * 1024;
+
+/**
+ * A daemon's text record. Daemons before 2027-01 sent, and kept in their transcripts, a note of their own ("Commit graph
+ * could not open: …") as the bare text; drawn as a block it had no content, which took the whole desktop down.
+ */
+export const textRecord = (block: OutputBlock | string, timestamp = ''): TerminalOutput =>
+  ({ type: 'text', block: typeof block === 'string' ? { content: block, stream: 'information', timestamp } : block });
 
 type TextOutput = TerminalOutput & { type: 'text' };
 

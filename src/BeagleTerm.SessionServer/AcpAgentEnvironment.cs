@@ -39,7 +39,7 @@ internal static class AcpAgentEnvironment
         Secrets.SecretLeaseCache? secrets = null)
     {
         var env = PtyEnvironment.Build(Cols, Rows, overlay: null, parent: parent, toolDir: toolDir ?? ServerImage.ToolDirectory,
-            secrets: secrets, autoSecrets: false, refresh: refresh);
+            secrets: secrets, autoSecrets: false, refresh: refresh, terminal: false, acp: true);
         // Never an identity the daemon itself inherited (one started from a BeagleTerm terminal carries that
         // terminal's): the agent is the chat, or nobody. A terminal overwrites these; a chat with no identity must drop them.
         foreach (var name in new[] { ProcessTokens.EnvVar, SessionManagerInstance.ProcessIdEnvVar })

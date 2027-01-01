@@ -35,6 +35,15 @@ internal interface ILeftoverHost
 
     /// <summary>Whether any of them has an established network connection, or may have one that cannot be seen. Listening is not being connected.</summary>
     bool MayBeConnected(IReadOnlyCollection<int> pids);
+
+    /// <summary>Whether its standard output is a pipe that no process holds open for reading. False when that cannot be told.</summary>
+    bool OutputIsUnread(int pid);
+
+    /// <summary>
+    /// Answers, for one look at the host, which processes can write into the pipe that is a process's standard input: none when its input
+    /// is no pipe or nobody writes, null when that cannot be told.
+    /// </summary>
+    Func<int, IReadOnlyCollection<int>?> InputWriters();
 }
 
 /// <summary>One leftover as the RPC, the CLI and the MCP tool show it.</summary>
@@ -69,28 +78,44 @@ internal sealed record HandedLeftovers(List<string> EndedTerminals, List<ReapedE
 /// <item>Leftovers are judged and ended as whole trees (<see cref="LeftoverRules.JudgeTree"/>). A tree with a running agent, an open
 /// terminal or other live work in it is refused on every path, a named pid too.</item>
 /// <item>A clear tree must have been one for <see cref="Grace"/> before it is ended — except one whose
-/// terminal ended just now (<see cref="OnTerminalEnded"/>), which is swept at once with no grace.</item>
+/// terminal ended just now (<see cref="OnTerminalEnded"/>), which is swept at once with no grace, and a follower that nobody
+/// reads, whose grace is <see cref="UnreadGrace"/>.</item>
 /// <item>A detached tree becomes clear after <see cref="IdleFor"/> without processor time and without an established connection.</item>
 /// <item>Ending is SIGTERM, then SIGKILL after <see cref="KillAfter"/>. The tree is judged again on a fresh table first, and each signal
 /// goes through a pidfd opened and checked against the process's start time, so a reused pid is never signalled. Each is logged
 /// with its owner, the proof and the command's name, and kept (<see cref="Ended"/>); one quiet notice says what was done.</item>
+/// <item>A terminal that runs <see cref="ManyEqual"/> processes with one command line is told so (<see cref="Tell"/>), at most every
+/// <see cref="TellAgainAfter"/>. Nothing is ended for being many.</item>
 /// <item>Nobody is asked. What cannot be proven is a fault of BeagleTerm's: it is left alone and handed to <see cref="Unproven"/>.</item>
 /// </list>
 /// </summary>
 internal sealed class LeftoverWatch : IDisposable
 {
     internal const string EnvVar = "BEAGLE_LEFTOVERS";
-    internal static readonly TimeSpan Interval = TimeSpan.FromSeconds(60);
+    /// <summary>Short enough for <see cref="UnreadGrace"/>. The table is the one the activity poll takes anyway, every few seconds.</summary>
+    internal static readonly TimeSpan Interval = TimeSpan.FromSeconds(10);
     internal static readonly TimeSpan Grace = TimeSpan.FromMinutes(2);
+    /// <summary>
+    /// A healthy pipeline that is hung up can have a follower without parent and reader for a moment. Measured on 31 Dec 2026, 300
+    /// shutdowns on 8 cores at a load above 50: 88 ms at most, and 183 ms for the whole shutdown. Shorter than
+    /// <see cref="Interval"/>, so what one sweep finds the next one ends.
+    /// </summary>
+    internal static readonly TimeSpan UnreadGrace = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan IdleFor = TimeSpan.FromMinutes(30);
     /// <summary>The most one look adds to a tree's idle time: a computer that slept saw nothing in between.</summary>
-    internal static readonly TimeSpan MaxIdleStep = Interval * 2;
+    internal static readonly TimeSpan MaxIdleStep = TimeSpan.FromMinutes(2);
     /// <summary>How old the look at a tree may be when it is signalled: many trees that go together share one.</summary>
     internal static readonly TimeSpan FreshFor = TimeSpan.FromSeconds(1);
     /// <summary>When an unproven tree that still runs is handed on again: the list it goes to forgets.</summary>
     internal static readonly TimeSpan SayAgainAfter = TimeSpan.FromHours(12);
     internal static readonly TimeSpan KillAfter = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan EndedSweepDelay = TimeSpan.FromSeconds(2);
+    /// <summary>For how long what an ended terminal left is ended without the grace.</summary>
+    internal static readonly TimeSpan JustEndedFor = TimeSpan.FromMinutes(1) + EndedSweepDelay;
+    /// <summary>How many processes with one command line are too many for one terminal. The most any agent of a busy computer had in ten
+    /// minutes on 31 Dec 2026 was 20 (looked at every 3 seconds); the shell that overloaded it left 169.</summary>
+    internal const int ManyEqual = 50;
+    internal static readonly TimeSpan TellAgainAfter = TimeSpan.FromHours(1);
     internal const int MaxEnded = 4096;
     internal const int MaxKept = 1024;
     internal const int MaxHistory = 200;
@@ -117,6 +142,9 @@ internal sealed class LeftoverWatch : IDisposable
     private readonly Queue<string> _seenOrder = new();
     private readonly Dictionary<((int Pid, ulong Start) Root, TreeStanding Standing), DateTimeOffset> _said = [];
     private readonly Queue<ReapedEntry> _history = new();
+    /// <summary>The equal processes of one terminal at the last look, where there are many.</summary>
+    private List<EqualProcesses> _many = [];
+    private readonly Dictionary<(string Terminal, string CommandLine), DateTimeOffset> _told = [];
     private bool _questionWithdrawn;
 
     public LeftoverWatch(ILeftoverHost host, Func<IReadOnlySet<string>> liveTerminals, Func<IReadOnlySet<int>> liveTerminalPids,
@@ -142,8 +170,20 @@ internal sealed class LeftoverWatch : IDisposable
     /// <summary>Whether a tman run or hold has ended (<see cref="LeftoverContext.RunOver"/>). Default: not known to.</summary>
     public Func<string, string?, bool>? RunOver { get; set; }
 
+    /// <summary>
+    /// Reads what is on record, once for each look, and answers from it why the processes a terminal left may not be ended
+    /// (<see cref="Lifetimes.LifetimeKeeper.WhyKeptNow"/>). Default: nothing is on record.
+    /// </summary>
+    public Func<Func<string?, IReadOnlyCollection<int>, string?>>? RecordsNow { get; set; }
+
+    /// <summary>Terminals that ran under a server before this one, as far as others know of them.</summary>
+    public void NoteFound(string processId) { lock (_terminals) NoteSeen(processId); }
+
     /// <summary>Told of each tree whose owner could not be proven, and again every <see cref="SayAgainAfter"/> while it runs, for whoever looks after BeagleTerm: never a question to the user.</summary>
     public Action<LeftoverEntry>? Unproven { get; set; }
+
+    /// <summary>Sends a terminal of this server a message from BeagleTerm: its id, the text. True when it landed. Default: nobody is told.</summary>
+    public Func<string, string, CancellationToken, Task<bool>>? Tell { get; set; }
 
     /// <summary>What this server and those before it in its live upgrades ended, newest last.</summary>
     public IReadOnlyList<ReapedEntry> Ended { get { lock (_gate) return [.. _history]; } }
@@ -286,6 +326,7 @@ internal sealed class LeftoverWatch : IDisposable
         }
         await SaveSeenAsync(ct).ConfigureAwait(false);
         SayNew(trees);
+        await TellOfManyAsync(ct).ConfigureAwait(false);
         if (Mode != HostDutyMode.Auto) return [];
         return await ReapAsync(trees.Where(Due), Due, null, ct).ConfigureAwait(false);
     }, ct);
@@ -312,11 +353,14 @@ internal sealed class LeftoverWatch : IDisposable
     /// <summary>A leftover and everything under it, the topmost first.</summary>
     private sealed record Tree((int Pid, ulong Start) Key, IReadOnlyList<ProcFacts> Members, LeftoverVerdict Owner, TreeVerdict Verdict, DateTimeOffset Since);
 
+    /// <summary>Processes of one terminal with the same command line.</summary>
+    private sealed record EqualProcesses(string Terminal, string CommandLine, IReadOnlyList<ProcFacts> Processes);
+
     /// <summary>How long a detached tree has done nothing, as far as this server saw.</summary>
     private sealed record Idling(long Cpu, HashSet<int> Pids, DateTimeOffset At, TimeSpan For);
 
     private bool Due(Tree t) => t.Verdict.Standing == TreeStanding.Clear
-        && (t.Since + Grace <= _time.GetUtcNow() || TerminalJustEnded(t.Owner.Terminal));
+        && (t.Since + (t.Owner.Unread ? UnreadGrace : Grace) <= _time.GetUtcNow() || TerminalJustEnded(t.Owner.Terminal));
 
     /// <summary>The leftover trees without live work in them, oldest first; none while the server is not settled.</summary>
     private List<Tree> Evaluate(bool fresh = false)
@@ -325,6 +369,7 @@ internal sealed class LeftoverWatch : IDisposable
         var table = _host.Snapshot(fresh);
         var byPid = new Dictionary<int, AgentProcessDetector.ProcInfo>(table.Count);
         foreach (var p in table) byPid[p.Pid] = p;
+        var whyKept = RecordsNow?.Invoke(); // files: not under the lock
 
         lock (_gate)
         {
@@ -347,16 +392,19 @@ internal sealed class LeftoverWatch : IDisposable
             HashSet<string> endedHere;
             lock (_terminals) endedHere = new(_ended, StringComparer.Ordinal);
             var fates = new Dictionary<string, TerminalFate>(StringComparer.Ordinal);
+            var liveTerminals = _liveTerminals();
             var ctx = new LeftoverContext
             {
                 Uid = _host.Uid,
                 OwnCgroup = _host.OwnCgroup,
                 Instance = _instance,
-                LiveTerminals = _liveTerminals(),
+                LiveTerminals = liveTerminals,
                 LiveTerminalPids = _liveTerminalPids(),
                 EndedTerminals = endedHere,
                 Lookup = pid => _facts.TryGetValue(pid, out var f) ? f : null,
                 RunOver = RunOver ?? (static (_, _) => false),
+                OutputIsUnread = _host.OutputIsUnread,
+                InputWriters = _host.InputWriters(),
                 Unreadable = pid => _facts.TryGetValue(pid, out var f) && f is null,
                 FateOf = id =>
                 {
@@ -367,16 +415,24 @@ internal sealed class LeftoverWatch : IDisposable
             };
             // Asked after the terminals were read: a server that has handed them over, or has not taken them yet, knows none, so
             // every session would look left over. Nothing seen meanwhile counts towards a grace.
+            _many = [];
             if (!_duty.Settled) return [];
 
             var children = table.ToLookup(p => p.ParentPid, p => p.Pid);
             var trees = new List<Tree>();
             var seen = new HashSet<(int, ulong)>();
             var roots = new HashSet<int>();
+            var equal = new Dictionary<(string Terminal, string CommandLine), List<ProcFacts>>();
             foreach (var facts in _facts.Values)
             {
                 if (facts is null || facts.Pid == Environment.ProcessId) continue;
                 var verdict = LeftoverRules.Judge(facts, ctx);
+                if (verdict is { Kind: not LeftoverKind.NotOurs, Terminal: { } terminal } && liveTerminals.Contains(terminal))
+                {
+                    var line = (terminal, string.Join('\0', facts.Args.Prepend(facts.Name)));
+                    if (!equal.TryGetValue(line, out var same)) equal[line] = same = [];
+                    same.Add(facts);
+                }
                 // One that has exited stays in the table until its parent collects it; it is nobody's leftover any more.
                 if (!verdict.IsLeftover || !_host.IsAlive(facts.Pid, facts.StartTicks)) continue;
                 var root = verdict.Root ?? facts.Pid;
@@ -385,6 +441,8 @@ internal sealed class LeftoverWatch : IDisposable
                 var owner = LeftoverRules.Judge(members[0], ctx) is { IsLeftover: true } own ? own : verdict;
                 var tree = LeftoverRules.JudgeTree(owner, members, ctx, now);
                 if (tree.Standing == TreeStanding.Live) continue;
+                // What is on record comes before what the processes look like.
+                if (whyKept?.Invoke(owner.Terminal, [.. members.Select(m => m.Pid)]) is not null) continue;
                 var key = KeyOf(members[0]);
                 if (tree is { Standing: TreeStanding.Detached, Until: null } && IdleTime(key, members, byPid, now) >= IdleFor)
                     tree = new(TreeStanding.Clear, $"{tree.Reason}, and has done nothing for {IdleFor.TotalMinutes:0} minutes");
@@ -400,6 +458,9 @@ internal sealed class LeftoverWatch : IDisposable
             bool Gone((int Pid, ulong Start) k) => !_facts.TryGetValue(k.Pid, out var f) || (f is not null && f.StartTicks != k.Start);
             _kept.RemoveWhere(Gone);
             foreach (var gone in _said.Keys.Where(k => Gone(k.Root)).ToList()) _said.Remove(gone);
+            _many = [.. equal.Where(e => e.Value.Count >= ManyEqual)
+                .Select(e => new EqualProcesses(e.Key.Terminal, e.Key.CommandLine, e.Value.Where(p => _host.IsAlive(p.Pid, p.StartTicks)).ToList()))
+                .Where(e => e.Processes.Count >= ManyEqual)];
             trees.Sort((a, b) => a.Since.CompareTo(b.Since));
             return trees;
         }
@@ -449,7 +510,7 @@ internal sealed class LeftoverWatch : IDisposable
     private bool TerminalJustEnded(string? terminal)
     {
         if (terminal is null) return false;
-        lock (_terminals) return _endedAt.TryGetValue(terminal, out var at) && _time.GetUtcNow() - at <= Interval + EndedSweepDelay;
+        lock (_terminals) return _endedAt.TryGetValue(terminal, out var at) && _time.GetUtcNow() - at <= JustEndedFor;
     }
 
     /// <summary>
@@ -505,6 +566,38 @@ internal sealed class LeftoverWatch : IDisposable
             Notices?.LeftoversReaped(reaped.Count, reaped.Sum(r => r.RssBytes), reaped.Select(r => $"pid {r.Pid} `{r.Command}` — {r.Reason}").ToList());
         }
         return reaped;
+    }
+
+    /// <summary>Tells each terminal with a great number of equal processes, before the host is overloaded, and again while it lasts. One that did not land is sent again at the next sweep.</summary>
+    private async Task TellOfManyAsync(CancellationToken ct)
+    {
+        if (Tell is not { } tell) return;
+        var now = _time.GetUtcNow();
+        List<EqualProcesses> untold;
+        lock (_gate)
+        {
+            foreach (var old in _told.Where(t => now - t.Value >= TellAgainAfter).Select(t => t.Key).ToList()) _told.Remove(old);
+            untold = _many.Where(m => !_told.ContainsKey((m.Terminal, m.CommandLine))).ToList();
+        }
+        foreach (var many in untold)
+        {
+            // The name only: arguments can hold a secret, and mail is kept.
+            var name = CommandLog.Program(many.Processes[0].Command);
+            try
+            {
+                if (!await tell(many.Terminal, $"{many.Processes.Count} `{name}` processes with the same arguments run from this terminal. If you did not "
+                    + "mean to have that many, stop what starts them and end those you started, by pid, before this computer is overloaded. "
+                    + "BeagleTerm ends only the ones that are left over (`bctl procs leftover` lists them).", ct).ConfigureAwait(false)) continue;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // What is left over is ended all the same.
+                ServerLog.Log($"leftover: terminal={many.Terminal} was not told of its equal processes: {ex.GetType().Name}", "leftover");
+                continue;
+            }
+            lock (_gate) _told[(many.Terminal, many.CommandLine)] = now;
+            ServerLog.Log($"leftover: told terminal={many.Terminal} of {many.Processes.Count} equal processes cmd=\"{name}\"", "leftover");
+        }
     }
 
     /// <summary>Logs each tree once per standing, and hands on the ones that stayed unproven, twice a day while they run.</summary>

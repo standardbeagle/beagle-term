@@ -128,6 +128,21 @@ public sealed class HttpRequestRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task ATypedValueAroundASecret_IsMaskedWhole()
+    {
+        _handler.Respond = req => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(req.Headers.GetValues("X").Single()) };
+        var env = new HttpEnvironment { Name = "e", Variables = [new HttpKeyValue { Name = "token", Value = "typed-{{secret:API_TOKEN}}" }] };
+
+        var result = await _runner.SendAsync(new HttpRequestSpec
+        {
+            Url = "https://echo.test",
+            Headers = [new HttpKeyValue { Name = "X", Value = "{{secret:API_TOKEN}} {{token}}" }],
+        }, env, CancellationToken.None);
+
+        Assert.Equal("[secret] [secret]", result.Response.Body);
+    }
+
+    [Fact]
     public async Task MissingVariablesAndSecrets_FailByName_AndSendNothing()
     {
         var env = new HttpEnvironment { Name = "e" };
@@ -167,6 +182,60 @@ public sealed class HttpRequestRunnerTests : IDisposable
         var entry = _runner.HistoryEntry(history[0].Id, includeCredentials: true)!;
         Assert.Equal("{{secret:API_TOKEN}}", entry.Request!.Auth.Token);
         Assert.DoesNotContain(SecretValue, AllText(entry));
+    }
+
+    [Theory]
+    [InlineData("u", "{{secret:API_TOKEN}}")]
+    [InlineData("{{secret:API_TOKEN}}", "")]
+    [InlineData("~~~???", "{{secret:API_TOKEN}}")] // has a + and a /
+    public async Task AnEchoedBasicSignIn_MadeFromASecret_IsRedacted(string username, string password)
+    {
+        string V(string s) => s.Replace("{{secret:API_TOKEN}}", SecretValue);
+        var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(V(username) + ":" + V(password)));
+        _handler.Respond = req => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent($"{req.Headers.Authorization} {encoded.TrimEnd('=')} {Uri.EscapeDataString(encoded)} {JsonSerializer.Serialize(encoded)}"),
+            Headers = { { "X-Echo", req.Headers.Authorization!.ToString() } },
+        };
+
+        var result = await _runner.SendAsync(new HttpRequestSpec
+        {
+            Url = "https://echo.test",
+            Auth = new HttpAuthSpec { Type = HttpAuthTypes.Basic, Username = username, Password = password },
+        }, null, CancellationToken.None);
+
+        Assert.Equal("Basic " + encoded, _handler.Last!.Headers.Authorization!.ToString());
+        Assert.StartsWith("Basic [secret]", result.Response.Body);
+        Assert.DoesNotContain(encoded.TrimEnd('='), result.Response.Body);
+        Assert.DoesNotContain(Uri.EscapeDataString(encoded.TrimEnd('=')), result.Response.Body);
+        Assert.DoesNotContain(JsonSerializer.Serialize(encoded.TrimEnd('=')).Trim('"'), result.Response.Body);
+        Assert.StartsWith("Basic [secret]", result.Response.Headers.Single(h => h.Name == "X-Echo").Value);
+    }
+
+    [Fact]
+    public async Task AnEchoedBasicSignIn_TypedByTheUser_IsShown()
+    {
+        _handler.Respond = req => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(req.Headers.Authorization!.ToString()) };
+        var result = await _runner.SendAsync(new HttpRequestSpec
+        {
+            Url = "https://echo.test",
+            Auth = new HttpAuthSpec { Type = HttpAuthTypes.Basic, Username = "u", Password = "p" },
+        }, null, CancellationToken.None);
+        Assert.Equal("Basic dTpw", result.Response.Body);
+    }
+
+    [Fact]
+    public async Task TheHistoryList_ShowsAUrlWithoutTheCredentialsInItsQuery()
+    {
+        await _runner.SendAsync(new HttpRequestSpec
+        {
+            Url = "https://x.test/a?token=made-up-1",
+            Query = [new HttpKeyValue { Name = "api_key", Value = "made-up-2" }, new HttpKeyValue { Name = "page", Value = "2" }],
+        }, null, CancellationToken.None);
+        var listed = _runner.History(1)[0];
+        Assert.DoesNotContain("made-up", listed.Url);
+        Assert.Contains("page=2", listed.Url);
+        Assert.Contains("made-up-2", AllText(_runner.HistoryEntry(listed.Id, includeCredentials: true)!));
     }
 
     [Fact]

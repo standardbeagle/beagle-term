@@ -480,7 +480,8 @@ public sealed class PowerShellHost : IDisposable
         Action<string> onError,
         CancellationToken cancellationToken = default,
         Action<Xray.XrayReport>? onXray = null,
-        Prompts.IConsolePromptHandler? prompts = null)
+        Prompts.IConsolePromptHandler? prompts = null,
+        bool listingRows = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         // What the host holds now: a lease that arrived, rotated or expired since the last command.
@@ -488,7 +489,7 @@ public sealed class PowerShellHost : IDisposable
         // Prompts belong to the command's own turn: installed with the turn's token, so a cancel ends an open prompt,
         // and removed when it ends, so a later pipeline (a completion, a read) can never be answered by this caller.
         // A remote runspace's prompts go to ITS host on the other machine, not to this one.
-        return _executionEngine.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray: onXray,
+        return _executionEngine.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray: onXray, listingRows: listingRows,
             beginTurn: _remoteRunspace ? null : token => _beagleHost.Prompts.Begin(prompts, token,
                 line => onOutput(new OutputBlock { Content = line, Stream = OutputStream.Information })));
     }
@@ -646,10 +647,17 @@ public sealed class PowerShellHost : IDisposable
     /// <summary>
     /// Get children of a directory path
     /// </summary>
-    public List<ObjectData> GetChildren(string directoryPath)
+    public List<ObjectData> GetChildren(string directoryPath, bool listingRows = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return _executionEngine.GetChildren(directoryPath);
+        return _executionEngine.GetChildren(directoryPath, listingRows);
+    }
+
+    /// <summary>Every member of the object behind a row (<see cref="PowerShellExecutionEngine.GetRowDetails"/>).</summary>
+    public ObjectData? GetRowDetails(string rowId, string? path)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _executionEngine.GetRowDetails(rowId, path);
     }
 
     /// <summary>
