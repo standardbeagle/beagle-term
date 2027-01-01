@@ -13,7 +13,7 @@
  * Next.js is no dependency here: with BEAGLE_E2E_NEXT_APP (a directory of its own with next, react and react-dom installed) its page
  * is opened and changed too.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { devices, request, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
@@ -113,9 +113,10 @@ async function linkSheet(phone: Page, port: number, picture?: string) {
 test('a Vite page opens on the phone, reloads itself, and stays apart from the app', async ({ localPage: desktop, browser }, testInfo) => {
   test.setTimeout(300_000);
   const port = await freePort();
-  const root = files.file('vite');
   const asked = files.file('asked.jsonl');
-  mkdirSync(root);
+  mkdirSync(files.file('vite'));
+  // A runner's work folder can be a link. Vite takes the files by their real path, and serves those outside its root without hot reload.
+  const root = realpathSync(files.file('vite'));
   writeFileSync(asked, '');
   writeFileSync(path.join(root, 'index.html'), `<!doctype html><meta name="viewport" content="width=device-width"><title>Shop</title>
 <body style="font:20px system-ui;margin:2rem"><h1>My shop</h1><p id="message"></p><script type="module" src="/main.js"></script>`);
