@@ -287,7 +287,7 @@
     session.isProcessing && !openDuringTurn
       ? 'Waiting for response...'
       : session.isProcessing && onQueueMessage
-        ? 'Enter queues · Ctrl+Enter interrupts and sends'
+        ? 'Enter queues \u00b7\u00a0Ctrl+Enter interrupts and sends'   // a narrow box breaks before the dot and shows "Enter queues"
         : `Type a message...`
   );
 
@@ -419,7 +419,6 @@
     min-height: 40px;
     max-height: 200px;
     line-height: 1.4;
-    text-overflow: ellipsis;   /* for the hint: Chromium draws it only when the box and ::placeholder both ask for it */
   }
 
   .input-area textarea:focus {
@@ -438,12 +437,11 @@
     cursor: not-allowed;
   }
 
-  /* One line, ended with an ellipsis: the box is one line high while it is empty, so a second line would be cut through. */
+  /* Only its first line: the empty box is one line high, so a second one would be cut through. */
   .input-area textarea::placeholder {
     color: var(--fg-muted);
-    white-space: nowrap;
+    max-height: 1.4em;
     overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .attach-btn {
