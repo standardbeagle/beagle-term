@@ -47,7 +47,8 @@ public sealed class JobEndingsTests : IAsyncLifetime
 
     /// <summary>Writes one declared file, one that nobody asked for and one outside its folder, says so, then does what the case is about.</summary>
     private static string[] Script(string then) => OperatingSystem.IsWindows()
-        ? ["/d", "/c", $"echo wanted>\"%TEMP%\\result.txt\"& echo junk>\"%TEMP%\\junk.bin\"& echo extra>extra.tmp& echo ready& {then}"]
+        // Without quotes: they reach cmd escaped, which it does not read. 'cd' takes a path with spaces as it is, and %CD% is read before the line runs.
+        ? ["/d", "/c", $"cd /d %TEMP%& echo wanted>result.txt& echo junk>junk.bin& cd /d %CD%& echo extra>extra.tmp& echo ready& {then}"]
         : ["-c", $"echo wanted > \"$TMPDIR/result.txt\"; echo junk > \"$TMPDIR/junk.bin\"; echo extra > extra.tmp; echo ready; {then}"];
 
     /// <summary>Goes on until it is ended from outside.</summary>
