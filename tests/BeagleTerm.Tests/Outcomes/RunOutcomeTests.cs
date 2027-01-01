@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Checks;
+using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Utilities;
 using Xunit;
 
@@ -118,6 +119,55 @@ public class RunOutcomeTests
     {
         var run = new CheckRun { Id = "c", Kind = CheckKinds.Test, Tool = tool, State = CheckStates.Failed, ExitCode = exit, Counts = new(errors, 0, 0, failed, 0) };
         Assert.Equal((outcome, cause), (run.Outcome!.Outcome, run.Outcome.Cause));
+    }
+
+    /// <summary>Real last lines of tools whose tests we do not read: no test seen says nothing there.</summary>
+    [Theory]
+    [InlineData("npx playwright test", "  3 failed\n    [chromium] › a.spec.ts:3:1 › adds\n  40 passed (12.3s)")]
+    [InlineData("npx mocha", "  12 passing (34ms)\n  1 failing\n\n  1) adds:")]
+    [InlineData("ctest", "95% tests passed, 1 tests failed out of 20")]
+    [InlineData("gradle test", "20 tests completed, 1 failed")]
+    [InlineData("mvn test", "[ERROR] Tests run: 20, Failures: 1, Errors: 0, Skipped: 0")]
+    [InlineData("make test", "1 of 20 checks failed")]
+    public async Task Where_we_cannot_read_the_tests_a_failing_exit_stays_a_verdict(string command, string output)
+    {
+        var store = new CheckStore();
+        var tracker = new CheckTracker(store, _ => "/repo");
+        var words = command.Split(' ');
+        var live = tracker.Start("p1", null, words[0], words[1..], "/repo")!;
+        live.Feed(System.Text.Encoding.UTF8.GetBytes(output + "\n"));
+        await tracker.OnExited("p1", 1, null)!.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(RunOutcome.FailedVerdict, store.Get(live.RunId)!.Outcome!.Outcome);
+    }
+
+    [Theory]
+    [InlineData(CheckSources.Reported, 1)]
+    [InlineData(CheckSources.Adapter, 0)]
+    [InlineData(CheckSources.Report, 1)]
+    public void Who_says_that_it_failed_is_believed(string source, int exit)
+    {
+        var run = new CheckRun { Id = "c", Kind = CheckKinds.Test, Tool = "vitest", State = CheckStates.Failed, ExitCode = exit, Source = source };
+        Assert.Equal(RunOutcome.FailedVerdict, run.Outcome!.Outcome);
+        run.Source = CheckSources.Output;
+        run.FailedTests = [new CheckFailedTest("adds", null, null)];
+        Assert.Equal(RunOutcome.FailedVerdict, run.Outcome!.Outcome);
+    }
+
+    /// <summary>tman leaves with these itself where nothing ran or a limit ended it, and the program behind it can too: the number names neither.</summary>
+    [Theory]
+    [InlineData(75, RunOutcome.Unknown)]
+    [InlineData(124, RunOutcome.Unknown)]
+    [InlineData(126, RunOutcome.Unknown)]
+    [InlineData(127, RunOutcome.Unknown)]
+    [InlineData(1, RunOutcome.FailedVerdict)]
+    public void Under_tman_its_own_exits_are_no_verdict_of_the_program(int code, string outcome)
+    {
+        Assert.Equal(outcome, ProcessRpcHandler.ExitOutcome(code, true, false, "/usr/local/bin/tman").Outcome);
+        var store = new OperationStore();
+        store.Begin("process", "p1", "sm", "npm test");
+        store.Complete("p1", code, null, underTman: true);
+        Assert.Equal(outcome, store.Get(OperationStore.IdForProcess("p1"))!.Outcome!.Outcome);
+        Assert.Equal(RunOutcome.FailedVerdict, ProcessRpcHandler.ExitOutcome(code, true, false, "npm test").Outcome);
     }
 
     [Fact]

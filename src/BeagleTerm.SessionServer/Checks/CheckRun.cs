@@ -33,7 +33,7 @@ internal static class CheckOutcomes
     /// diagnostics is a verdict whatever odd exit it had. Null while it runs. One <paramref name="stopped"/> on request
     /// is a cancel also where it took a kill to end it; who killed any other is not known.
     /// </summary>
-    /// <param name="noTestSeen">It is a test run, and nothing it said names a test that ran: its tool may have broken before the first.</param>
+    /// <param name="noTestSeen">It is a test run whose output we can read, and nothing in it names a test that ran: its tool may have broken before the first.</param>
     public static RunOutcome? For(string state, int? exitCode, string? tool, int failedTests = 0, int errors = 0,
         bool stopped = false, bool noTestSeen = false)
     {
@@ -54,8 +54,8 @@ internal static class CheckOutcomes
         if (o.Outcome is RunOutcome.FailedVerdict or RunOutcome.Unknown && (failedTests > 0 || errors > 0))
             return new(RunOutcome.FailedVerdict, failedTests > 0 ? "tests-failed" : "errors");
         // testwalk's own exits say whether its tests ran, and a crash is a verdict of its own.
-        // Without an exit code somebody said that it failed, and is believed.
-        if (noTestSeen && exitCode is not null && o is { Outcome: RunOutcome.FailedVerdict, Cause: not RunOutcome.Crashed } && !RunOutcome.IsTestwalk(tool))
+        // Without a failing exit somebody said that it failed, and is believed.
+        if (noTestSeen && exitCode is not (null or 0) && o is { Outcome: RunOutcome.FailedVerdict, Cause: not RunOutcome.Crashed } && !RunOutcome.IsTestwalk(tool))
             return new(RunOutcome.Unknown, RunOutcome.NoTestSeen);
         return o;
     }
@@ -196,7 +196,8 @@ internal sealed class CheckRun
     /// run is a verdict — a finding about the code, not a failure of the terminal — unless the machinery failed.
     /// </summary>
     public RunOutcome? Outcome => CheckOutcomes.For(State, ExitCode, Tool, Counts.Failed, Counts.Errors, Stopped,
-        noTestSeen: Kind == CheckKinds.Test && Counts is { Passed: 0, Failed: 0, Skipped: 0 });
+        noTestSeen: Kind == CheckKinds.Test && Source == CheckSources.Output && CheckOutputParser.ReadsTestsOf(Tool)
+            && FailedTests.Count == 0 && Counts is { Passed: 0, Failed: 0, Skipped: 0 });
 
     public CheckRun Copy() => new()
     {

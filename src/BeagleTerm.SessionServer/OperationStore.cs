@@ -55,7 +55,7 @@ internal sealed class OperationStore
     /// off would have ended; otherwise how it ended decides (<see cref="JobEnd"/>).
     /// </summary>
     internal static RunOutcome? OutcomeOf(string state, int? exitCode, string? command, bool neverRan = false,
-        bool stopped = false, string? unknownExit = null, Cut? cut = null, bool lostWithHost = false) => state switch
+        bool stopped = false, string? unknownExit = null, Cut? cut = null, bool lostWithHost = false, bool underTman = false) => state switch
     {
         States.Running or States.Pending => null,
         States.Cancelled => new JobEnd(command) { Cancelled = true }.Outcome,
@@ -64,7 +64,7 @@ internal sealed class OperationStore
         {
             Unseen = cut is { MayStillRun: true } ? "cut-off-restart-unsure" : "cut-off-not-run-again",
         }.Outcome,
-        _ => new JobEnd(command) { ExitCode = exitCode, NeverRan = neverRan, Stopped = stopped, UnknownExit = unknownExit, LostWithHost = lostWithHost }.Outcome,
+        _ => new JobEnd(command) { ExitCode = exitCode, NeverRan = neverRan, Stopped = stopped, UnknownExit = unknownExit, LostWithHost = lostWithHost, UnderTman = underTman }.Outcome,
     };
 
     /// <summary>The most characters of end-of-output kept per operation.</summary>
@@ -128,6 +128,9 @@ internal sealed class OperationStore
         /// <summary>It went with the PTY host that held it.</summary>
         public bool LostWithHost { get; internal set; }
 
+        /// <summary>The session server started it under tman (<see cref="JobEnd.UnderTman"/>).</summary>
+        public bool UnderTman { get; internal set; }
+
         /// <summary>Why it has no <see cref="ExitCode"/> although it is done (<see cref="ManagedProcess.UnknownExitCause"/>); null otherwise.</summary>
         public string? UnknownExit { get; internal set; }
 
@@ -136,7 +139,7 @@ internal sealed class OperationStore
         /// exited non-zero delivered its result (failing tests are a finding, not a failed operation); a cancel is its
         /// owner's; a record evicted while the process may still run is not known.
         /// </summary>
-        public RunOutcome? Outcome => OutcomeOf(State, ExitCode, Command, NeverRan, Stopped, UnknownExit, Cut, LostWithHost);
+        public RunOutcome? Outcome => OutcomeOf(State, ExitCode, Command, NeverRan, Stopped, UnknownExit, Cut, LostWithHost, UnderTman);
 
         /// <summary>Set for <see cref="States.CutOff"/> only.</summary>
         public Cut? Cut { get; internal set; }
@@ -203,7 +206,7 @@ internal sealed class OperationStore
 
     /// <summary>Records that the operation ended. A second call for the same id changes nothing.</summary>
     public void Complete(string resourceId, int? exitCode, string? tail, string? endedWithParent = null, bool neverRan = false,
-        bool stopped = false, string? unknownExit = null, bool lostWithHost = false)
+        bool stopped = false, string? unknownExit = null, bool lostWithHost = false, bool underTman = false)
     {
         if (!_operations.TryGetValue(IdForProcess(resourceId), out var op)) return;
 
@@ -217,6 +220,7 @@ internal sealed class OperationStore
             op.Stopped = stopped;
             op.UnknownExit = unknownExit;
             op.LostWithHost = lostWithHost;
+            op.UnderTman = underTman;
             op.FinishedAt = _time.GetUtcNow().UtcDateTime;
             op.State = op.CancelRequested ? States.Cancelled : States.Exited;
         }
