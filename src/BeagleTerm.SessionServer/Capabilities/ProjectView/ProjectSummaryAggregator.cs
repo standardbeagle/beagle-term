@@ -5,7 +5,9 @@ using BeagleTerm.Utilities;
 namespace BeagleTerm.SessionServer.Capabilities.ProjectView;
 
 /// <summary>A project's identity as the daemon's registry spells it (<see cref="Projects.ProjectRegistry"/>).</summary>
-internal sealed record ProjectRef(string Key, string Name, string Kind);
+/// <param name="ListedByRuns">Whether a check or operation is enough to list it (<see cref="Projects.ProjectOffer.ListedByRuns"/>);
+/// false for a throwaway copy, which only a terminal lists.</param>
+internal sealed record ProjectRef(string Key, string Name, string Kind, bool ListedByRuns = true);
 
 /// <summary>One live terminal, with the project it stands in now and what its tree costs.</summary>
 internal sealed record TerminalFact(
@@ -57,7 +59,8 @@ internal sealed record SummaryFacts(
 ///
 /// <list type="bullet">
 /// <item>Which projects are listed: one with a live terminal, a running check or operation, or a check or
-/// operation that finished within <see cref="ActiveWindow"/>. At most <see cref="MaxProjects"/>, the ones that
+/// operation that finished within <see cref="ActiveWindow"/>. Runs alone do not list a throwaway copy
+/// (<see cref="ProjectRef.ListedByRuns"/>). At most <see cref="MaxProjects"/>, the ones that
 /// need the user first.</item>
 /// <item>A project's state: needs-input if any terminal waits on the user, else working if any terminal works or a
 /// check or operation runs, else idle if anything is classified, else unknown.</item>
@@ -81,7 +84,8 @@ internal static class ProjectSummaryAggregator
     public static IReadOnlyList<ProjectSummary> Build(SummaryFacts f)
     {
         var refs = new Dictionary<string, ProjectRef>(StringComparer.Ordinal);
-        void Note(ProjectRef p) => refs.TryAdd(p.Key, p);
+        // One real folder is enough, whichever of the project's folders was looked at first.
+        void Note(ProjectRef p) { if (!refs.TryAdd(p.Key, p) && p.ListedByRuns) refs[p.Key] = p; }
         foreach (var t in f.Terminals) Note(t.Project);
         foreach (var o in f.Operations) Note(o.Project);
         foreach (var c in f.Checks) Note(c.Project);
@@ -93,7 +97,7 @@ internal static class ProjectSummaryAggregator
             var terminals = f.Terminals.Where(t => t.Project.Key == p.Key).ToList();
             var ops = f.Operations.Where(o => o.Project.Key == p.Key).ToList();
             var runs = f.Checks.Where(c => c.Project.Key == p.Key).Select(c => c.Run).ToList();
-            if (f.OnlyKey is null && terminals.Count == 0 && !RecentlyActive(ops, runs, f.Now)) continue;
+            if (f.OnlyKey is null && terminals.Count == 0 && !(p.ListedByRuns && RecentlyActive(ops, runs, f.Now))) continue;
             summaries.Add(One(p, terminals, ops, runs, f));
         }
         return summaries
