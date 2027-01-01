@@ -312,6 +312,36 @@ public sealed class DiskCleanupTests : IDisposable
     }
 
     [SkippableFact]
+    public async Task AFolderMovedAside_ThatWasWrittenToSince_GetsItsNameBack()
+    {
+        var folder = _rig.Leave("old/file");
+        var record = await CutOffAsync(folder);
+        var trash = TemporaryFolders.TrashOf(folder, record.Id);
+        Directory.Move(folder, trash);
+        var result = Path.Combine(trash, "result");
+        File.WriteAllText(result, "x");
+        File.SetLastWriteTimeUtc(result, _rig.Time.GetUtcNow().AddMinutes(1).UtcDateTime);
+        _rig.Restart();
+        await _rig.PassAsync();
+        Assert.True(File.Exists(Path.Combine(folder, "result")));
+        Assert.Equal(0, _rig.Duty.Total);
+    }
+
+    /// <summary>A pass leaves what did not work alone for some hours. A person who mended it does not wait.</summary>
+    [SkippableFact]
+    public async Task WhatDidNotWork_IsTriedAgainByHand()
+    {
+        var folder = _rig.Leave("old/file");
+        var asked = 0;
+        _rig.Asked = () => { if (++asked == 2) throw new IOException("made up"); };
+        Assert.Empty(await _rig.PassAsync());
+        _rig.Asked = null;
+        Assert.Empty(await _rig.PassAsync(2));
+        Assert.True(Directory.Exists(folder));
+        Assert.Equal(folder, Assert.Single(await _rig.Duty.RunNowAsync(CancellationToken.None)).Path);
+    }
+
+    [SkippableFact]
     public async Task Undo_OfATranscriptThatIsGone_BringsItBack()
     {
         var path = _rig.Transcript(_thread);

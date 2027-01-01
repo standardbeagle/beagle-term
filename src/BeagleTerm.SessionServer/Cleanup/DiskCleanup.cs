@@ -129,7 +129,7 @@ internal sealed class DiskCleanup : IDisposable
         }
         var began = Stopwatch.GetTimestamp();
         // One that was begun and did not work is settled by the next pass, and not begun a second time.
-        foreach (var item in due.Where(d => !Records.Any(r => r.State == CleanupState.Planned && r.Path == d.Path) && !_failed.ContainsKey(d.Path)).Take(Limit))
+        foreach (var item in due.Where(d => !Records.Any(r => r.State == CleanupState.Planned && r.Path == d.Path) && (byHand || !_failed.ContainsKey(d.Path))).Take(Limit))
         {
             if (!Acts() || Stopwatch.GetElapsedTime(began) > ActWithin) break;
             if (await TakeAsync(item, ct).ConfigureAwait(false) is { } record) done.Add(record);
@@ -190,9 +190,9 @@ internal sealed class DiskCleanup : IDisposable
                 await Transcripts.SettleAsync(record, around, ct).ConfigureAwait(false);
                 return;
             }
-            // Whoever moved it aside had found that it may go, and may have ended before it looked who has it open.
+            // Whoever moved it aside had found that it may go, and may have ended before it looked who uses it.
             var begun = FileFacts.Of(TemporaryFolders.TrashOf(record.Path, record.Id)) is not null;
-            var why = begun ? _folders.Settle(record.Path, record.Id) : null;
+            var why = begun ? _folders.Settle(record.Path, record.Id, record.ChangedAt) : null;
             var done = begun ? why is null : record.Kind == CleanupKind.Folder && FileFacts.Of(record.Path) is null;
             await _log.WriteAsync(record.To(done ? CleanupState.Freed : CleanupState.TakenBack, _time.GetUtcNow()) with { Problem = why }, ct, freed: done ? record.Bytes : 0).ConfigureAwait(false);
         }
@@ -233,7 +233,7 @@ internal sealed class DiskCleanup : IDisposable
     {
         _log.Read();
         if (_log.Problem is { } problem) throw new CleanupRefusedException("failed", problem);
-        var real = what.StartsWith('/') ? Capabilities.RepoPaths.RealPath(what) : what;
+        var real = what.StartsWith('/') ? CleanupSettings.RealPath(what) : what;
         CleanupRecord? Named(params CleanupState[] states) => Records.LastOrDefault(r => r.Kind == CleanupKind.Transcript && states.Contains(r.State)
             && (r.Id == what || r.Path == real || Path.GetFileNameWithoutExtension(r.Path) == what));
         // The pass that trimmed it leaves the end of that to the next one, and there may be none: the mode is off.

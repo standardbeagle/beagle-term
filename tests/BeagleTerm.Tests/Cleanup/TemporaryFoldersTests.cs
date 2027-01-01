@@ -225,6 +225,59 @@ public sealed class TemporaryFoldersTests : IDisposable
         Assert.False(Path.Exists(Of(old)));
     }
 
+    /// <summary>A folder nobody may enter, as the system's own are, must not end the look at the others.</summary>
+    [SkippableFact]
+    public async Task AFolderThatCantBeEntered_StopsNothing()
+    {
+        var (closed, other) = (_rig.Leave("closed/file"), _rig.Leave("other/file"));
+        File.SetUnixFileMode(closed, UnixFileMode.None);
+        try
+        {
+            await GoesAsync(other);
+            Assert.Equal(CleanupVerdict.Unproven, (await _rig.VerdictAsync(closed))!.Verdict);
+        }
+        finally { File.SetUnixFileMode(closed, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+    }
+
+    /// <summary>Everything else knows a session's folder by its real path, so it is not judged by one that goes through a link.</summary>
+    [SkippableFact]
+    public async Task ALinkToWhereClaudesFolderIs_IsNotGoneThrough()
+    {
+        var session = Path.Combine(_rig.Data, "scratch", $"claude-{FileFacts.Me}", "s", "1");
+        Directory.CreateDirectory(session);
+        var file = Path.Combine(session, "file");
+        File.WriteAllText(file, "x");
+        var link = Path.Combine(_rig.Temporary, "cs");
+        Directory.CreateSymbolicLink(link, Path.Combine(_rig.Data, "scratch"));
+        _rig.Opened.Add(file);
+        await StaysAsync(link);
+        _rig.Opened.Clear();
+        await GoesAsync(link);
+        Assert.True(File.Exists(file));
+    }
+
+    /// <summary>What says whose a folder is speaks for all in it, Claude's sessions too.</summary>
+    [SkippableFact]
+    public async Task ClaudesFolderInOneWithAnOwner_StaysAndGoesWithIt()
+    {
+        var run = _rig.Leave($"run/claude-{FileFacts.Me}/-work-app/{CleanupRig.NewThread()}/1.output");
+        File.WriteAllText(Path.Combine(run, "owner"), "pid=7\nstart=100\n");
+        _rig.Processes[7] = new(100, null);
+        await StaysAsync(run);
+        Assert.Single(Directory.GetFiles(run, "1.output", SearchOption.AllDirectories));
+        _rig.Processes.Clear();
+        await GoesAsync(run);
+    }
+
+    [SkippableFact]
+    public async Task AKeptPathWithASpace_BehindALink_Stays()
+    {
+        var path = _rig.Leave("my notes/file");
+        var link = _rig.LinkTo(_rig.Temporary, "elsewhere/linked");
+        _rig.Settings = CleanupSettings.Set(_rig.Settings, "keep", $"{link}/my notes matter");
+        await StaysAsync(path);
+    }
+
     private string ClaudeFolder(string rest) => Path.Combine(_rig.Temporary, $"claude-{FileFacts.Me}", rest);
 
     [SkippableFact]

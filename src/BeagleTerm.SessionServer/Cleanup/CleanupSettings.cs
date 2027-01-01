@@ -67,16 +67,32 @@ internal sealed record CleanupSettings
     /// </summary>
     public CleanupSettings OnRealPaths() => this with
     {
-        Folders = [.. Folders.Select(f => f with { Path = RepoPaths.RealPath(f.Path) }).Distinct()],
-        Keep = [.. Keep.SelectMany(k => k.What.StartsWith('/') ? [k, k with { What = Real(k.What) }] : new[] { k }).Distinct()],
+        Folders = [.. Folders.Select(f => f with { Path = RealPath(f.Path) }).Distinct()],
+        Keep = [.. Keep.SelectMany(k => k.What.StartsWith('/') ? [k, k with { What = Real(k.What) }, .. Longer(k)] : new[] { k }).Distinct()],
     };
+
+    /// <summary>The path with every link in it followed; of one that is not there, in the part that is.</summary>
+    public static string RealPath(string path)
+    {
+        var there = path;
+        while (!Path.Exists(there) && Path.GetDirectoryName(there) is { } parent) there = parent;
+        return there.Length == path.Length ? RepoPaths.RealPath(path) : Path.Combine(RepoPaths.RealPath(there), path[there.Length..].TrimStart('/'));
+    }
+
+    /// <summary>What is there by a longer reading of the line (<see cref="CleanupKeep.MayName"/>), by its real path.</summary>
+    private static IEnumerable<CleanupKeep> Longer(CleanupKeep keep)
+    {
+        var line = $"{keep.What} {keep.Why}";
+        for (var end = line.IndexOf(' ', keep.What.Length + 1); end > 0; end = end < line.Length ? line.IndexOf(' ', end + 1) is var next and > 0 ? next : line.Length : -1)
+            if (Path.Exists(line[..end])) yield return keep with { What = RealPath(line[..end]) };
+    }
 
     private static string Real(string path)
     {
         var wild = path.IndexOfAny(['*', '?']);
-        if (wild < 0) return RepoPaths.RealPath(path);
+        if (wild < 0) return RealPath(path);
         var sure = path.LastIndexOf('/', wild);
-        return sure <= 0 ? path : RepoPaths.RealPath(path[..sure]) + path[sure..];
+        return sure <= 0 ? path : RealPath(path[..sure]) + path[sure..];
     }
 
     /// <summary>Why a path stays by the keep list; null when it does not.</summary>

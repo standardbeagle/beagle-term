@@ -8,6 +8,7 @@ namespace BeagleTerm.SessionServer.Cleanup;
 internal readonly record struct FileFacts(ulong Inode, ulong Device, uint Uid, uint Links, ushort Mode, long Size, long Allocated, long ModifiedNs, DateTimeOffset ChangedAt)
 {
     public bool IsFolder => (Mode & 0xF000) == 0x4000;
+    public bool IsLink => (Mode & 0xF000) == 0xA000;
     public bool IsFile => (Mode & 0xF000) == 0x8000;
 
     /// <summary>The same file with the same content, as far as its facts tell.</summary>

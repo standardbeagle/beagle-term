@@ -1,5 +1,4 @@
 using System.Text.Json;
-using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.HostDuties;
 using BeagleTerm.Terminal;
 
@@ -46,7 +45,7 @@ internal sealed class CleanupRpcHandler : RpcHandlerBase
         var look = await WithinAsync(looking, ct).ConfigureAwait(false) ? await looking.ConfigureAwait(false) : null;
         var (items, settings) = (look?.Items ?? [], _duty.Settings);
         // For one path: what is made of it, or of what is in it or around it.
-        if (request.GetStringParam("path") is { Length: > 0 and <= MaxName } named && RepoPaths.RealPath(named) is var path)
+        if (request.GetStringParam("path") is { Length: > 0 and <= MaxName } named && CleanupSettings.RealPath(named) is var path)
             items = [.. items.Where(i => i.Path == path || i.Path.StartsWith(path + "/", StringComparison.Ordinal) || path.StartsWith(i.Path + "/", StringComparison.Ordinal))];
         await client.ReplyAsync(request, new
         {
