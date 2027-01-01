@@ -335,6 +335,8 @@ type hookPayload struct {
 	// process. A Bash command Claude is about to ask about goes to this host's session server, to be judged and not kept
 	// (answerPermission); no report carries it.
 	ToolInput json.RawMessage `json:"tool_input"`
+	// PermissionMode is Claude Code's own: default, acceptEdits, plan and so on.
+	PermissionMode string `json:"permission_mode"`
 }
 
 // maxTodoSteps bounds a task list the hook will count; a longer one is not reported.
@@ -443,9 +445,11 @@ func init() { callerTokenMethods = append(callerTokenMethods, "commandPolicy.jud
 // the session server is too old, or there was no answer at all. The server decides; the CLI only passes it on.
 func answerPermission(c hookCaller, h hookPayload, out io.Writer) bool {
 	var in struct {
-		Command string `json:"command"`
+		Command   string `json:"command"`
+		NoSandbox bool   `json:"dangerouslyDisableSandbox"`
 	}
-	if h.ToolName != "Bash" || json.Unmarshal(h.ToolInput, &in) != nil || in.Command == "" {
+	// To leave Claude's sandbox, or plan mode, is more than the command: that stays the user's to answer.
+	if h.PermissionMode == "plan" || h.ToolName != "Bash" || json.Unmarshal(h.ToolInput, &in) != nil || in.Command == "" || in.NoSandbox {
 		return false
 	}
 	raw, err := c.Call("commandPolicy.judge", map[string]any{"command": in.Command})

@@ -410,6 +410,8 @@ func TestPermissionRequest_IsAnsweredByCommandApproval_OrLeftToClaudesDialog(t *
 		{"not an answer", bash, `[]`, nil, "", "", []string{judge, report}},
 		{"an older server", bash, ``, errors.New("method not found"), "", "", []string{judge, report}},
 		{"another tool", `{"tool_name":"PowerShell","tool_input":{"command":"ls"}}`, `{"verdict":"allow"}`, nil, "", "", []string{report}},
+		{"out of the sandbox", `{"tool_name":"Bash","tool_input":{"command":"ls","dangerouslyDisableSandbox":true}}`, `{"verdict":"allow"}`, nil, "", "", []string{report}},
+		{"in plan mode", `{"permission_mode":"plan","tool_name":"Bash","tool_input":{"command":"ls"}}`, `{"verdict":"allow"}`, nil, "", "", []string{report}},
 		{"no command", `{"tool_name":"Bash","tool_input":{}}`, `{"verdict":"allow"}`, nil, "", "", []string{report}},
 	}
 	for _, c := range cases {
