@@ -20,6 +20,9 @@ internal sealed class ChatTotals
 
     private readonly HashSet<string> _tools = new(StringComparer.Ordinal);
 
+    /// <summary>When the turn ended that the page read before this one (the newer one) saw only the end of.</summary>
+    private DateTimeOffset? _laterEnd;
+
     internal void AddPage(bool claude, IReadOnlyList<string> lines)
     {
         if (claude) AddStream(lines);
@@ -72,17 +75,39 @@ internal sealed class ChatTotals
     {
         double? cost = null;
         var inPrompt = false;
+        DateTimeOffset? began = null, end = null;
+        var turns = false;
         foreach (var line in lines)
         {
             // An agent that tells its conversation again says a prompt in pieces.
             var prompt = ChatPage.StartsTurn(line);
             if (prompt && !inPrompt) Turns++;
             inPrompt = prompt;
+            if (line.Contains("\"acp.turnBegan\"", StringComparison.Ordinal) || line.Contains("\"acp.idle\"", StringComparison.Ordinal))
+                Read(Encoding.UTF8.GetBytes(line), root =>
+                {
+                    if (TimeOf(root) is not { } at) return;
+                    if (Text(root, "method") == "acp.turnBegan") began = at;
+                    else if (Text(root, "method") != "acp.idle") return;
+                    else if (began is { } since) { AddWork(since, at); began = null; }
+                    else if (!turns) end = at;
+                    turns = true;
+                });
             if (line.Contains("\"acp.toolStart\"", StringComparison.Ordinal) || line.Contains("usage", StringComparison.Ordinal))
                 Read(Encoding.UTF8.GetBytes(line), root => cost = AddAcp(root) ?? cost);
         }
         CostUsd ??= cost;
+        if (began is { } open && _laterEnd is { } later) AddWork(open, later);
+        if (turns) _laterEnd = end;
     }
+
+    private void AddWork(DateTimeOffset from, DateTimeOffset to) => WorkingMs += Math.Max(0, (to - from).TotalMilliseconds);
+
+    /// <summary>When the host recorded the notification.</summary>
+    private static DateTimeOffset? TimeOf(JsonElement line)
+        => Child(line, "params") is { } told && Child(told, "entry") is { } entry
+            && DateTimeOffset.TryParse(Text(entry, "at"), System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal, out var at) ? at : null;
 
     private double? AddAcp(JsonElement line)
     {

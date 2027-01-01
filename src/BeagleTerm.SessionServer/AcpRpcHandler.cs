@@ -1357,6 +1357,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
                 agentSessionId = v.Summary.AgentSessionId,
                 // The resume record, when the chat has one: Resume runs it, its absence is Start over.
                 resume,
+                // An age, not a time: the window's clock is another computer's.
+                ageMs = Math.Max(0, (long)(DateTime.UtcNow - v.Summary.Created).TotalMilliseconds),
                 busy = _acp.IsTurnInFlight(sessionId),
                 // The agent's terminals as they stand now (running or exited, not yet released): the
                 // replayed acp.terminal history says how each got here, this says where it is.

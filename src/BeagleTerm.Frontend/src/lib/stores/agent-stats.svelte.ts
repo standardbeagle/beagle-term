@@ -92,12 +92,18 @@ export class AgentStats {
   private measuredWorkingMs = $state(0);
   private measuredBlockedMs = $state(0);
   private reportedWorkingMs = $state(0);
+  /** Of the part of the record that was not read here. */
+  private pastWorkingMs = $state(0);
   workingSince: number | null = $state(null);
   blockedSince: number | null = $state(null);
   // Plain: the last processing value observe() saw — a rising edge is a turn.
   private processing = false;
   // Plain: tool ids already counted (Claude re-sends an assistant record as it streams).
   private seenTools = new Set<string>();
+  // Plain: when what is being read of the record was. The clocks go by it until the reading is over.
+  private moment: number | null = null;
+  // Plain: the record is about to be read again, so what the clocks hold will be counted anew.
+  private again = false;
 
   constructor(private readonly now: () => number = Date.now) {
     this.startedAt = now();
@@ -114,9 +120,10 @@ export class AgentStats {
     this.contextTokens = this.contextLimit = undefined;
     this.model = undefined;
     this.quotas = [];
-    this.measuredWorkingMs = this.measuredBlockedMs = this.reportedWorkingMs = 0;
+    this.measuredWorkingMs = this.measuredBlockedMs = this.reportedWorkingMs = this.pastWorkingMs = 0;
     this.workingSince = this.blockedSince = null;
-    this.processing = false;
+    this.processing = this.again = false;
+    this.moment = null;
     this.seenTools.clear();
   }
 
@@ -126,7 +133,7 @@ export class AgentStats {
    * mistake the activity ring refuses to make. Idle → processing is a new turn.
    */
   observe(processing: boolean, blocked: boolean): void {
-    const t = this.now();
+    const t = this.moment ?? this.now();
     if (processing && !this.processing) this.turns++;
     this.processing = processing;
     const working = processing && !blocked;
@@ -134,13 +141,13 @@ export class AgentStats {
     if (working && this.workingSince === null) {
       this.workingSince = t;
     } else if (!working && this.workingSince !== null) {
-      this.measuredWorkingMs += t - this.workingSince;
+      this.measuredWorkingMs += Math.max(0, t - this.workingSince);
       this.workingSince = null;
     }
     if (isBlocked && this.blockedSince === null) {
       this.blockedSince = t;
     } else if (!isBlocked && this.blockedSince !== null) {
-      this.measuredBlockedMs += t - this.blockedSince;
+      this.measuredBlockedMs += Math.max(0, t - this.blockedSince);
       this.blockedSince = null;
     }
     if (!processing) this.toolsRunning = 0;
@@ -176,18 +183,42 @@ export class AgentStats {
   recordPast(past: PastTotals): void {
     this.turns += past.turns ?? 0;
     this.toolCalls += past.toolCalls ?? 0;
-    this.recordTurnDuration(past.workingMs);
+    if (past.workingMs && Number.isFinite(past.workingMs) && past.workingMs > 0) this.pastWorkingMs += past.workingMs;
     // Nothing reported any: unknown, not zero.
     if (past.inputTokens || past.outputTokens) this.recordUsage(past);
     // A running total: the newer one stands.
     if (this.costUsd === undefined) this.recordCost(past.costUsd ?? undefined, 'total');
   }
 
-  /** The chat's record is read again from its start: what it told is counted anew. The clocks go on. */
+  /** The chat's record is read again from its start: what it told is counted anew. So are the clocks, once it tells times. */
   recordAgain(): void {
-    this.turns = this.toolCalls = this.toolsRunning = this.reportedWorkingMs = 0;
+    this.turns = this.toolCalls = this.toolsRunning = this.reportedWorkingMs = this.pastWorkingMs = 0;
     this.inputTokens = this.outputTokens = this.cacheReadTokens = this.cacheWriteTokens = undefined;
     this.seenTools.clear();
+    this.moment = null;
+    this.again = true;
+  }
+
+  /** What is read of the record now was then (epoch ms, the host's clock). */
+  readingAt(at: number): void {
+    if (this.again) this.measuredWorkingMs = this.measuredBlockedMs = 0;
+    this.again = false;
+    this.moment = at;
+  }
+
+  /**
+   * The record is read: the clocks go by this window's time again. A turn that does not go on ended with the last thing on record.
+   * @param ageMs How long ago the chat began, by its host.
+   */
+  recordRead(ageMs: unknown, goesOn: boolean): void {
+    if (!goesOn) this.observe(false, false);
+    this.moment = null;
+    this.again = false;
+    this.recordAge(ageMs);
+  }
+
+  private recordAge(ms: unknown): void {
+    if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) this.startedAt = this.now() - ms;
   }
 
   recordToolEnd(): void {
@@ -228,7 +259,7 @@ export class AgentStats {
   /** Working time to `at`, the open stretch included. */
   workingMs(at: number = this.now()): number {
     const live = this.measuredWorkingMs + (this.workingSince !== null ? at - this.workingSince : 0);
-    return Math.max(live, this.reportedWorkingMs);
+    return this.pastWorkingMs + Math.max(live, this.reportedWorkingMs);
   }
 
   blockedMs(at: number = this.now()): number {
