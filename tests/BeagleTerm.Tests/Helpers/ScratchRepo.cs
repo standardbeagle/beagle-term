@@ -72,6 +72,9 @@ internal sealed class ScratchRepo : IDisposable
         return $"powershell -NoProfile -ExecutionPolicy Bypass -File '{script.Replace('\\', '/')}' \"$(git for-each-ref '--format=%(objectname)' {GitHistoryApplyService.ApplyingRefs})\"";
     }
 
+    /// <summary>Where a branch is, for what a test hands in. What it checks it asks git.</summary>
+    public string TipOf(string branch) => File.ReadAllText(System.IO.Path.Combine(Path, ".git", "refs", "heads", branch)).Trim();
+
     public string Git(params string[] args)
     {
         var (code, output) = Run(args);

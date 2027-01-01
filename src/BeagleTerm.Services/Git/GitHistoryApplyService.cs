@@ -809,7 +809,8 @@ public sealed class GitHistoryApplyService : GitServiceBase
     /// that the stash the user was told to make, for as long as it is there.
     /// </summary>
     /// <remarks>Once the files are in order the first part is over: the same files edited later are the user's own work.</remarks>
-    public async Task<HistoryUnfinished?> UnfinishedAsync(string cwd, CancellationToken ct = default)
+    /// <param name="theirs">A commit that is known not to be one of ours, as <see cref="HistoryPreview.TheirHead"/>.</param>
+    public async Task<HistoryUnfinished?> UnfinishedAsync(string cwd, CancellationToken ct = default, string? theirs = null)
     {
         // Before the refs: one that ends after this was still at work when they were read.
         HashSet<string> running = [.. Running.Keys];
@@ -847,7 +848,7 @@ public sealed class GitHistoryApplyService : GitServiceBase
             foreach (var along in refs.Below($"{StackRefs}{id}/heads/"))
                 await Refs(cwd, ct, $"delete {along.Name} {along.Hash}").ConfigureAwait(false);
         }
-        if (!AtWork(now) && await UnderOnTop(cwd, now, ct).ConfigureAwait(false) is not null)
+        if (now != theirs && !AtWork(now) && await UnderOnTop(cwd, now, ct).ConfigureAwait(false) is not null)
             return new HistoryUnfinished(name, "", 0, [], "", null) { OnTop = now };
         foreach (var (id, stash) in stashes)
         {

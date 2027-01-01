@@ -102,6 +102,12 @@ public sealed record HistoryResultFiles(string Tree, IReadOnlyList<string> From)
 /// </summary>
 public sealed record HistoryPreview
 {
+    /// <summary>No remote has a branch of this name. False also when it is not known. Not for the window.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool NoRemoteCopy { get; init; }
+    /// <summary><see cref="Head"/>, when it is known not to be a commit of ours that holds changed files. Not for the window.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? TheirHead { get; init; }
     public string? Refusal { get; init; }
     public string? Branch { get; init; }
     public string? Head { get; init; }
@@ -376,6 +382,8 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         foreach (var split in plan.Splits) if (branches.Remove(split.Hash, out var there)) branches[split.Names[^1]] = there;
         preview = preview with
         {
+            NoRemoteCopy = !refs.Below(HistoryRefs.Remotes).Any(r => r.Name.EndsWith("/" + branch, StringComparison.Ordinal)),
+            TheirHead = commits.Exists(c => c.Hash == head && !c.Message.EndsWith(GitHistoryApplyService.OnTopMark, StringComparison.Ordinal)) ? head : null,
             Steps = plan.Steps,
             Messages = plan.Messages,
             Splits = plan.Splits,

@@ -1139,14 +1139,14 @@ internal sealed class GitRpcHandler : CapabilityHandler
             if (result.Head is { } now && _drafts.Proposal(p.Cwd, result.Branch) is { } waiting
                 && await _history.IsAboutAsync(p.Cwd, waiting, now, ct).ConfigureAwait(false))
                 result = result with { Proposal = await _history.OfferAsync(p.Cwd, waiting, now, shown: false, ct).ConfigureAwait(false) };
-            if (result is { Branch: { } branch, Head: { } head, Draft.At: 0 })
+            if (result is { Branch: { } branch, Head: { } head, Draft.At: 0, NoRemoteCopy: false })
                 result = result with { RemoteCopy = await _push.CopyAsync(p.Cwd, branch, head, ct).ConfigureAwait(false) };
         }
         _ = Tests?.Tidy();
         // Not for a proposal: a run is about the user's own draft.
         if (p.Proposal is null && result is { ResultCommits: { } commits, OntoHash: { } ontoHash })
             Tests?.Wants(p.Cwd, result.Branch, new(ontoHash, result.Draft?.Version ?? 0), commits.Select(c => c.Tree));
-        return result with { CanApply = true, CanTest = Tests is not null, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
+        return result with { CanApply = true, CanTest = Tests is not null, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct, result.TheirHead).ConfigureAwait(false) };
     }
 
     /// <summary>A plan that is nobody's draft.</summary>
