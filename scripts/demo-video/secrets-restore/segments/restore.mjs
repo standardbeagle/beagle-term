@@ -92,8 +92,7 @@ export default async (d, {slate: words}) => {
   d.mark('restored');
   await n7();
   const n8 = during(d, 'n8');
-  await closeSettings(page);
-  await shell(page);
+  await n8.skip(async () => { await closeSettings(page); await shell(page); });
   await closeUp(page);
   await line(page, `bctl secret run ${NAME} -- node forecast.mjs`);
   await waitShown(page, /Tomorrow in Chicago/);
