@@ -10,7 +10,7 @@
    * (the event `surface_ask` reads, or the poster's mailbox). A post that is closed shows how it ended.
    *
    * Every card says who asked — the agent and terminal, the project, the host — with a link that brings
-   * that terminal forward; the answer goes to that owner, whatever terminal has focus. A post that is a
+   * that terminal or chat forward; the answer goes to that owner, whatever terminal has focus. A post that is a
    * live surface (a form, an interview round) draws the surface itself here, in the column, and earlier
    * posts of its thread (an interview's answered rounds) follow it as the record. Nothing here takes focus
    * on its own.
@@ -25,7 +25,7 @@
   import { surfaces } from '$lib/stores/surfaces.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { surfaceHostKey } from '$lib/utils/post-open';
-  import { goLabel, goToTerminal, offersTerminal, terminalOf } from '$lib/utils/post-owner';
+  import { goLabel, goToTerminal, isChatCaller, leadsToChat, offersTerminal, terminalOf } from '$lib/utils/post-owner';
   import SurfaceCard from '$lib/components/surfaces/SurfaceCard.svelte';
   import { railClock } from '$lib/stores/rail.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';
@@ -268,10 +268,10 @@
     <span class="when">{' '}·{' '}<When at={post.updatedAt}>{ago(post.updatedAt, railClock.now)}</When>{#if post.updatedAt !== post.createdAt}{' (updated)'}{/if}{#if noticeStateWord(post)}{` \u00b7 ${noticeStateWord(post)}`}{/if}</span>
     {#if offersTerminal(leadsTo)}
       <button type="button" class="link" data-testid="post-owner-link"
-        title={leadsTo.name === null ? 'Bring the terminal that asked forward' : 'Bring the terminal this is about forward'}
+        title={leadsTo.name !== null ? 'Bring the terminal this is about forward' : leadsToChat(leadsTo) ? 'Bring the chat that asked forward' : 'Bring the terminal that asked forward'}
         onclick={() => void goToTerminal(leadsTo).then(onError)}>{goLabel(leadsTo)}</button>
     {:else if leadsTo && !fromActionRun}
-      <span class="muted">its terminal is not on a desktop</span>
+      <span class="muted">{isChatCaller(post.from.processId ?? '') ? 'its chat is not open in this window' : 'its terminal is not on a desktop'}</span>
     {/if}
   </p>
   {#if refusal}<p class="refusal" role="alert" data-testid="post-refusal">{refusal}</p>{/if}
