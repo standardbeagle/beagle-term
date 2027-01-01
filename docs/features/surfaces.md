@@ -181,6 +181,8 @@ finds it shut (a finger, or a pointer that rested there) leads in and is handed 
 a box and a field do what they would have done, and one let go over something else presses neither. A swipe is no press. That press does not come from the browser, so what needs one of those (opening a list of
 choices, dragging a slider) takes a second one. Turning the wheel over it opens it for scrolling. A page that then takes the focus
 again is shut again.
+A press on the browser's own controls of a film or a sound counts as a press in the page, although the browser does not show it to the page; a click on
+the picture plays and pauses.
 
 A page that only calls `focus()` or `select()` is as a rule not shut at all, and costs the user no key: once they have pressed in it,
 such a call does nothing while they are elsewhere in the window, except in the half second after a press in the page. Unless they had just pressed in it, it does nothing either in the half second after they left the page or the
