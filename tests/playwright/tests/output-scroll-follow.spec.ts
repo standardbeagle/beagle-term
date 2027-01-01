@@ -164,7 +164,8 @@ test.describe('a terminal shown again with fewer rows', () => {
       const terminal = page.locator('.desktop-content:not(.hidden) .inline-pty:not(.exited)', { hasText: token });
       await expect(terminal).toBeVisible({ timeout: 30_000 });
       // Full screen, its rows follow the window's height; inline it keeps the height it started with.
-      const size = page.locator('.desktop-content:not(.hidden) .execution-block', { has: terminal }).locator('[data-action="fullscreen"]').first();
+      const size = page.locator('.desktop-content:not(.hidden) .execution-block', { has: page.locator('.inline-pty', { hasText: token }) })
+        .locator('[data-action="fullscreen"]').first();
       await size.click();
       await expect(size).toHaveText(/Standard/, { timeout: 5_000 });
       await grownTo(page, token, 60);
