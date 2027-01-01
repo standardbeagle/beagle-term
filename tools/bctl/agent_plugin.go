@@ -12,7 +12,9 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -28,9 +30,9 @@ import (
 // (AgentPluginEnvironment.cs). One copy of every skill; skill.go's skillText is one of these files.
 //
 // `plugin install` registers it with Claude Code. `agents setup` does the equivalent for every agent
-// CLI: Claude Code gets the plugin; Codex, opencode, Gemini CLI and Copilot CLI get the MCP server in
-// their own config and the skills in the cross-tool ~/.agents/skills directory, which all four read.
-// Nothing here runs unless the user types it: the daemon never writes agent config.
+// CLI: Claude Code gets the plugin; the others (agentCLIs) get the MCP server in their own config and the
+// skills in the cross-tool ~/.agents/skills directory.
+// Nothing here runs unless the user types it or says yes to it in the window (Settings > Add-ons, the card of AgentSetupOffer).
 
 //go:embed all:agent-plugin
 var agentPluginFS embed.FS
@@ -54,6 +56,28 @@ type agentSetup struct {
 	out       io.Writer
 }
 
+// lookPastShims is exec.LookPath, but an agent shim (cmd/agentshim), which stands first on a terminal's PATH whether the agent
+// is installed or not, is not the agent.
+func lookPastShims(name string) (string, error) {
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		// A relative folder joined with the name can lose its separator ("."), and LookPath then searches all of PATH.
+		if !filepath.IsAbs(dir) || strings.EqualFold(filepath.Base(filepath.Dir(dir)), "agent-shim") {
+			continue
+		}
+		if file, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+			return file, nil
+		}
+	}
+	return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
+}
+
+// codexNamesItOtherwise finds BeagleTerm's server, or the whole list, in a form the plain table cannot stand beside: TOML refuses
+// a file that says the same table twice, and Codex then does not start.
+var codexNamesItOtherwise = regexp.MustCompile(`(?m)^\s*(?:mcp_servers\s*=|(?:mcp_servers\s*\.\s*)?["']?` + mcpServerName +
+	`["']?\s*[.=]|\[\s*["']?mcp_servers["']?\s*\.\s*["']?` + mcpServerName + `["']?\s*\])`)
+
+const codexFormProblem = "it lists its MCP servers in a form BeagleTerm does not change"
+
 func newAgentSetup(dry bool) *agentSetup {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -64,7 +88,7 @@ func newAgentSetup(dry bool) *agentSetup {
 		fatal(err.Error())
 	}
 	return &agentSetup{
-		home: home, cwd: cwd, getenv: os.Getenv, lookPath: exec.LookPath, now: time.Now(), dry: dry, out: os.Stdout,
+		home: home, cwd: cwd, getenv: os.Getenv, lookPath: lookPastShims, now: time.Now(), dry: dry, out: os.Stdout,
 		run: func(name string, args ...string) (string, error) {
 			b, err := exec.Command(name, args...).CombinedOutput()
 			return string(b), err
@@ -271,9 +295,9 @@ func lastLine(s string) string {
 type jsonEntry struct {
 	keys  []string
 	value any
-	// legacy is the same entry as an older release wrote it (naming beaglectl), or nil. A key holding
-	// exactly that is ours, not the user's, and is rewritten to value.
-	legacy any
+	// older are the same entry as earlier releases wrote it. A key holding exactly one of them is ours, not
+	// the user's, and is rewritten to value.
+	older []any
 }
 
 // mergeJSONFile sets each entry's nested key in a JSON file when it is absent. A key that is already
@@ -310,9 +334,13 @@ func (a *agentSetup) mergeJSONFile(agent, file string, entries []jsonEntry) erro
 		last := e.keys[len(e.keys)-1]
 		if cur, present := parent[last]; present {
 			ok = false
-			if e.legacy != nil && jsonEqual(cur, e.legacy) {
+			if slices.ContainsFunc(e.older, func(o any) bool { return jsonEqual(cur, o) }) {
 				parent[last] = e.value
-				added = append(added, name+" ("+legacyCLIName+" -> "+cliName+")")
+				how := " (brought up to date)"
+				if was, _ := json.Marshal(cur); bytes.Contains(was, []byte(`"`+legacyCLIName+`"`)) {
+					how = " (" + legacyCLIName + " -> " + cliName + ")"
+				}
+				added = append(added, name+how)
 				continue
 			}
 			if jsonEqual(cur, e.value) {
@@ -454,22 +482,26 @@ func (a *agentSetup) setupCodex(scope string) error {
 		return err
 	}
 	if strings.Contains(string(existing), "[mcp_servers."+mcpServerName+"]") {
-		renamed, changed := renameLegacyCodexCommand(string(existing))
+		renamed, changed := updateCodexTable(string(existing))
 		if !changed {
 			a.say("codex: %s already has [mcp_servers.%s].", file, mcpServerName)
 			return nil
 		}
 		if a.dry {
-			a.say("# dry run: would rename %s to %s in %s's [mcp_servers.%s]", legacyCLIName, cliName, file, mcpServerName)
+			a.say("# dry run: would bring [mcp_servers.%s] in %s up to date", mcpServerName, file)
 			return nil
 		}
 		if err := a.writeWithBackup(file, existing, []byte(renamed)); err != nil {
 			return err
 		}
-		a.say("codex: [mcp_servers.%s] in %s now runs %s (was %s)", mcpServerName, file, cliName, legacyCLIName)
+		a.say("codex: brought [mcp_servers.%s] in %s up to date; it now runs %s", mcpServerName, file, cliName)
 		return nil
 	}
-	block := "[mcp_servers." + mcpServerName + "]\ncommand = \"" + cliName + "\"\nargs = [\"mcp\"]\n"
+	if codexNamesItOtherwise.Match(existing) {
+		// The reason is the last line: that is the one Settings > Add-ons shows.
+		return fmt.Errorf("to add it yourself:\n%s\n%s: %s", codexBlock(), file, codexFormProblem)
+	}
+	block := codexBlock()
 	// A table may follow anything, so appending never changes what the file already says.
 	merged := string(existing)
 	if merged != "" {
@@ -490,22 +522,43 @@ func (a *agentSetup) setupCodex(scope string) error {
 	return nil
 }
 
-// renameLegacyCodexCommand rewrites `command = "beaglectl"` to bctl inside the [mcp_servers.beagleterm]
-// table only, the line an older release appended. Anything else in the file, and a command the user
-// changed to something else, is left as it is.
-func renameLegacyCodexCommand(toml string) (string, bool) {
+// codexVars is the line that has Codex pass the terminal's variables on: it starts a server with few of its own choice.
+func codexVars() string { return `env_vars = ["` + strings.Join(terminalVars, `", "`) + `"]` }
+
+// codexBlock is the table setup appends.
+func codexBlock() string {
+	return "[mcp_servers." + mcpServerName + "]\ncommand = \"" + cliName + "\"\nargs = [\"mcp\"]\n" + codexVars() + "\n"
+}
+
+// updateCodexTable brings the [mcp_servers.beagleterm] table an older release appended up to date: the tool's old name, and a
+// table that is only its two lines gets codexVars. Anything else in the file, and a table the user changed, is left as it is.
+func updateCodexTable(toml string) (string, bool) {
 	lines := strings.Split(toml, "\n")
-	inTable, changed := false, false
-	for i, l := range lines {
-		t := strings.TrimSpace(l)
-		if strings.HasPrefix(t, "[") {
-			inTable = t == "[mcp_servers."+mcpServerName+"]"
+	start := slices.IndexFunc(lines, func(l string) bool { return strings.TrimSpace(l) == "[mcp_servers."+mcpServerName+"]" })
+	if start < 0 {
+		return toml, false
+	}
+	end := len(lines)
+	if next := slices.IndexFunc(lines[start+1:], func(l string) bool { return strings.HasPrefix(strings.TrimSpace(l), "[") }); next >= 0 {
+		end = start + 1 + next
+	}
+	changed, args, other, last := false, false, false, start
+	for i := start + 1; i < end; i++ {
+		switch t := strings.ReplaceAll(strings.TrimSpace(lines[i]), " ", ""); t {
+		case "":
 			continue
+		case `command="` + legacyCLIName + `"`:
+			lines[i], changed = `command = "`+cliName+`"`, true
+		case `command="` + cliName + `"`:
+		case `args=["mcp"]`:
+			args = true
+		default:
+			other = true
 		}
-		if inTable && strings.ReplaceAll(t, " ", "") == `command="`+legacyCLIName+`"` {
-			lines[i] = `command = "` + cliName + `"`
-			changed = true
-		}
+		last = i
+	}
+	if args && !other {
+		lines, changed = slices.Insert(lines, last+1, codexVars()), true
 	}
 	return strings.Join(lines, "\n"), changed
 }
@@ -530,23 +583,15 @@ func (a *agentSetup) setupOpencode(scope string) error {
 			}
 		}
 	}
-	entries := []jsonEntry{{keys: keys, value: entry(cliName), legacy: entry(legacyCLIName)}}
+	entries := []jsonEntry{{keys: keys, value: entry(cliName), older: []any{entry(legacyCLIName)}}}
 	if _, err := os.Stat(file); os.IsNotExist(err) {
 		entries = append([]jsonEntry{{keys: []string{"$schema"}, value: "https://opencode.ai/config.json"}}, entries...)
 	}
 	return a.mergeJSONFile("opencode", file, entries)
 }
 
-func (a *agentSetup) setupGemini(scope string) error {
-	base := a.cwd
-	if scope == "user" {
-		base = a.home
-	}
-	return a.mergeJSONFile("gemini", geminiFile(base), []jsonEntry{
-		{keys: []string{"mcpServers", mcpServerName},
-			value:  map[string]any{"command": cliName, "args": []any{"mcp"}},
-			legacy: map[string]any{"command": legacyCLIName, "args": []any{"mcp"}}},
-	})
+func copilotEntry() map[string]any {
+	return map[string]any{"type": "local", "command": cliName, "args": []any{"mcp"}, "tools": []any{"*"}}
 }
 
 func (a *agentSetup) setupCopilot(scope string) error {
@@ -558,8 +603,8 @@ func (a *agentSetup) setupCopilot(scope string) error {
 	}
 	return a.mergeJSONFile("copilot", file, []jsonEntry{
 		{keys: []string{"mcpServers", mcpServerName},
-			value:  map[string]any{"type": "local", "command": cliName, "args": []any{"mcp"}, "tools": []any{"*"}},
-			legacy: map[string]any{"type": "local", "command": legacyCLIName, "args": []any{"mcp"}, "tools": []any{"*"}}},
+			value: copilotEntry(),
+			older: []any{map[string]any{"type": "local", "command": legacyCLIName, "args": []any{"mcp"}, "tools": []any{"*"}}}},
 	})
 }
 
@@ -581,7 +626,7 @@ func (a *agentSetup) setupAgents(agents []string, scope, dir string) error {
 		if known {
 			err = c.setup(a, scope, dir)
 		}
-		if err == nil && agent != "claude" && !skillsDone {
+		if err == nil && agent != "claude" && c.userFile != nil && !skillsDone {
 			base := a.cwd
 			if scope == "user" {
 				base = a.home
@@ -663,8 +708,8 @@ func cmdPlugin(args []string) {
 }
 
 func cmdAgents(args []string) {
-	const usage = "Usage: bctl agents setup --agent <claude|codex|opencode|gemini|copilot|all>[,...] [--scope user|project] [--dry-run]\n" +
-		"       bctl agents remove --agent <claude|codex|opencode|gemini|copilot>[,...] [--dry-run]\n" +
+	usage := "Usage: bctl agents setup --agent <" + strings.Join(knownAgents, "|") + "|all>[,...] [--scope user|project] [--dry-run]\n" +
+		"       bctl agents remove --agent <" + strings.Join(knownAgents, "|") + ">[,...] [--dry-run]\n" +
 		"       bctl agents status [--json]"
 	if len(args) == 0 {
 		fatal(usage)

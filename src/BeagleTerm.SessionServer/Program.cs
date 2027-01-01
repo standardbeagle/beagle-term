@@ -289,6 +289,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     // Outside every user project (LaunchDirectory.ForDaemon): the launch already put it there; this
     // covers a launcher that did not.
     LaunchDirectory.EnterDaemonDirectory();
+    BeagleTerm.SessionServer.AgentPluginEnvironment.RemoveShimsFromProcess();
     // Before the first await, so the main thread does it (see ProcessTitle): a low-memory killer
     // matching `dotnet` — what builds are called — must be able to tell this process apart.
     ProcessTitle.Set(ProcessTitle.Daemon);
@@ -532,6 +533,7 @@ static async Task<int> RunLocalAsync(string[] args)
     // Before anything reads the temp directory or starts a child: the socket directory is named after the user's
     // TMPDIR where there is no XDG_RUNTIME_DIR, and the terminals inherit it. See RunDaemonAsync.
     RuntimeTempAdoption.AtStartup(PathSettings.Current);
+    BeagleTerm.SessionServer.AgentPluginEnvironment.RemoveShimsFromProcess();
     LaunchDirectory.EnterDaemonDirectory(); // as RunDaemonAsync
     BeagleTerm.Core.Utilities.CoreLog.Sink = (category, message) => ServerLog.Log(message, category); // as RunDaemonAsync
     ProcessTitle.Set(ProcessTitle.Daemon); // before the first await, on the main thread: see RunDaemonAsync

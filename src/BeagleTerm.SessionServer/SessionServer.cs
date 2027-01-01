@@ -232,6 +232,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Shutdown.ShutdownPlanner _shutdown = null!;
     /// <summary>The daemon's own notices about this host (shutdown, upgrade, busy), in the host's post queue.</summary>
     private Posts.HostNotices _hostNotices = null!;
+    private Addons.AgentSetupOffer? _agentSetupOffer;
     private readonly UnsavedChoices _unsavedChoices = new();
     private Shutdown.ShutdownRpcHandler _shutdownHandler = null!;
 
@@ -617,6 +618,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _messageHandler.StartDeliveries();
             _messageHandler.MailUnheardAnswers(_noticeHandler.Delivery);
             _noticeHandler.Store.PutAwayReadQuestions();
+            _noticeHandler.Store.SettlePages();
             // A terminal that ended while no daemon ran, or before this rule: what it asked is told so now.
             foreach (var pid in _noticeHandler.Store.GonePosters()) PosterGone(pid);
             // What the user put off until a time that passed while no daemon ran.
@@ -1220,6 +1222,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // One window acts on it: the page must open once. NotifyOneWindow finds the local one, never a phone's.
         _hostNotices.ClaudeSwitch = () => _desktopHandler.Feed.NotifyOneWindow(BeagleTerm.Capabilities.ClaudeAccountMethods.SwitchRequested, new { }) is not null;
         _noticeHandler.Pressed = _hostNotices.OnPressed;
+        _noticeHandler.RefusesPress = Posts.HostNotices.OnlyOnThisComputer;
         _shutdown = new Shutdown.ShutdownPlanner(new Shutdown.DaemonShutdownHost(_processHandler, _messageHandler, _events,
             () => _clients.Values.ToArray(), FinalStopAsync,
             // Not terminals, cut off all the same: PowerShell commands still running, and agent chats.
@@ -1372,7 +1375,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             // The environment of every terminal this process starts is built in one static place; a test daemon leaves it be.
             if (_isolatedStateRoot is null)
             {
-                AgentPluginEnvironment.OffHere = off.Contains(Addons.HookedItems.AgentPrefix + Addons.AddonRpcHandler.ClaudeAgent);
+                AgentPluginEnvironment.OffHere = off.Where(id => id.StartsWith(Addons.HookedItems.AgentPrefix, StringComparison.Ordinal))
+                    .Select(id => id[Addons.HookedItems.AgentPrefix.Length..]).ToHashSet(StringComparer.Ordinal);
                 PromptTable.OffHere = off.Contains(Addons.HookedItems.PromptTableId);
             }
         };
@@ -1380,6 +1384,13 @@ public sealed partial class SessionServer : IAsyncDisposable
         var offers = _isolatedStateRoot is { } root3
             ? Path.Combine(root3, Addons.AddonCatalog.OffersDirectoryName)
             : Path.Combine(BeagleTermPaths.PluginsDirectory(settings), Addons.AddonCatalog.OffersDirectoryName);
+        var agents = _isolatedStateRoot is null ? new Addons.AgentIntegrations(AcpMcpOffer.BctlPath(ServerImage.ToolDirectory)) : null;
+        if (agents is not null)
+        {
+            _agentSetupOffer = new Addons.AgentSetupOffer(agents, _hostNotices, Path.Combine(BeagleTermPaths.DataDirectory, "agent-setup.json"),
+                () => AcpMcpOffer.SwitchedOff(Environment.GetEnvironmentVariable) ? null : _addons.Off, unsaved: _unsavedChoices);
+            _hostNotices.AgentSetupChoice = _agentSetupOffer.Pressed;
+        }
         _addonHandler = new Addons.AddonRpcHandler(_addons, new Addons.HookedSources
         {
             StatusItems = _statusHandler.Store.List,
@@ -1394,7 +1405,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                 ? (m.Preview(), m.LastOutputAt is { } at ? new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)) : null) : (null, null),
             HostName = ShownHostName(),
             HasPromptTable = () => _isolatedStateRoot is null && PromptTable.Shipped(ServerImage.ToolDirectory),
-            Agents = _isolatedStateRoot is null ? new Addons.AgentIntegrations(AcpMcpOffer.BctlPath(ServerImage.ToolDirectory)) : null,
+            Agents = agents,
+            AgentAnswered = (agent, on) => _agentSetupOffer?.Switched(agent, on),
             AgentPluginSwitchedOff = () => AcpMcpOffer.SwitchedOff(Environment.GetEnvironmentVariable),
             Offers = () => Addons.AddonCatalog.List(offers, [Path.Combine(home, ".local", "bin"), Path.Combine(home, "bin")], host.Resolve),
             AskUser = (clientId, pid, title, md, ct) =>
@@ -1970,6 +1982,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Ledger = _projectSummaryHandler.Activity,
             ReadOnArrival = (pid, outcome) => _inboxFollow?.ReadsAsItAppears(pid, outcome) ?? false,
             Summarizer = _stateSummarizer,
+            AgentSeen = (agent, pastShim) => _agentSetupOffer?.Seen(agent, pastShim),
         };
         _processHandler.TurnStartedAt = publisher.TurnStartedAt;
         _processHandler.StateSince = publisher.StateSince;

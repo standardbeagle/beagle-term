@@ -343,7 +343,8 @@ func statusRefusalText(err error) string {
 func statusMCPTools() []mcpTool {
 	return []mcpTool{
 		{
-			Name: "status_set",
+			Name:        "status_set",
+			Annotations: toTheUser,
 			Description: "Put one short line on the user's BeagleTerm status bar (or replace it in place — call it again with the same " +
 				"key to update it, e.g. every few seconds). The item is this terminal's and goes when the terminal ends or status_clear " +
 				"removes it. text is cut at 80 characters; title is the tooltip; tone colours it; click is a command run in a new " +
@@ -382,6 +383,7 @@ func statusMCPTools() []mcpTool {
 		},
 		{
 			Name:        "status_clear",
+			Annotations: toTheUser,
 			Description: "Remove this terminal's status-bar item key (set with status_set).",
 			InputSchema: schema(map[string]map[string]any{"key": str("The item's key.")}, "key"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {

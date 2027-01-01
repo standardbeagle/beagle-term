@@ -13,7 +13,7 @@ set -euo pipefail
 if [ -n "${AGNT_ENGINE_DIR:-}" ]; then echo "$AGNT_ENGINE_DIR"; exit 0; fi
 
 # Pinned: a recording should not change because the engine moved on. Bump on purpose.
-ref="${AGNT_ENGINE_REF:-d984d0b85812e53b321eddba174adeebb16a12e3}"
+ref="${AGNT_ENGINE_REF:-1646c71033465a6021030b5dd79f302b3d512907}"
 pw_version="${AGNT_ENGINE_PLAYWRIGHT:-1.65.2}"
 ready=.ready; [ "${1:-}" = --source ] && ready=.source
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/bt-demo-engine"

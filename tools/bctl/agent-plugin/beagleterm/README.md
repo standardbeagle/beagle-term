@@ -17,7 +17,7 @@ Turn that off with `BEAGLE_AGENT_PLUGIN=off`, or `"enabledPlugins": {"beagleterm
 To install it permanently, on this machine or any WSL/SSH host that has `bctl`:
 
     bctl plugin install                       # Claude Code, user scope (--scope project|local)
-    bctl agents setup --agent codex,opencode  # or claude, gemini, copilot, all; --scope project
+    bctl agents setup --agent codex,opencode  # or all; `bctl agents status` lists them; --scope project
     bctl agents setup --agent all --dry-run   # show what would change, write nothing
 
 Both are idempotent, leave your own entries alone, and save `<file>.beagle-bak-<time>` before

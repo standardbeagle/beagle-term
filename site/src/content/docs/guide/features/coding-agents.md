@@ -118,12 +118,14 @@ In `/claude` chats and BeagleTerm terminals, Claude Code `2.1.280` or later load
 
 For `/acp` chats, the session server offers BeagleTerm's MCP server automatically. Turn it off in **Settings > Add-ons** or with `BEAGLE_AGENT_PLUGIN=off`. `enabledPlugins` is for Claude Code only. Because an `/acp` chat isn't in a terminal, terminal-only tools like panels return `no-identity`, while notices, questions, and messages work.
 
-For Codex, opencode, Gemini CLI, and Copilot CLI at a prompt, run `bctl agents setup --agent <name>` once to add the MCP server to that CLI's config and copy 17 skills into `~/.agents/skills/`. Running that command a second time reports everything is current. Without `--agent`, `bctl agents setup` writes nothing and lists CLIs on `PATH`.
+Codex, opencode, Copilot CLI, Qwen Code, goose, and Pi get BeagleTerm's tools or skills in its terminals with no setup. For Gemini CLI, Crush, Factory Droid, and Cursor CLI, a card asks once before BeagleTerm adds them to the agent's settings; see [what each agent can do](../../agents/plugin/#other-agents-in-a-terminal).
+
+To use them outside BeagleTerm, run `bctl agents setup --agent <name>` once to add the MCP server to that CLI's config and copy 17 skills into `~/.agents/skills/`. Running that command a second time reports everything is current. Without `--agent`, `bctl agents setup` writes nothing and lists CLIs on `PATH`.
 
 ```bash
 bctl agents setup                          # list CLIs on PATH without writing anything
 bctl agents setup --agent codex --dry-run  # preview what would be written
-bctl agents setup --agent codex            # also accepts opencode, gemini, copilot, or all
+bctl agents setup --agent codex            # also accepts opencode, gemini, copilot, qwen, crush, droid, cursor-agent, or all
 bctl agents status                         # show what is configured
 ```
 

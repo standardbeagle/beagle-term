@@ -20,7 +20,8 @@ internal sealed record SurfaceEmitter(string ProcessId, string Name, string? Pan
 /// validated and rebuilt by the daemon, only a republish changes it, and it outlives its owner as an
 /// ended record the way a pin does.</para>
 /// <para><see cref="PageHash"/>: SHA-256 of a frame's page (<c>data.html</c>), so a window fetches a large one once and in
-/// parts instead of with every change (<c>page.read</c>).</para>
+/// parts instead of with every change (<c>page.read</c>). <see cref="PageOnShelf"/>: a large one is not in <see cref="Data"/> but on
+/// disk (<see cref="Pages.PageShelf"/>), and <see cref="SurfaceStore.Whole"/> puts it back for whoever needs all of it.</para>
 /// <para><see cref="AnsweredAt"/>: since when it has its answer and asks nothing more (<see cref="IsAnswered"/>); it then closes itself
 /// (<see cref="ClosesAt"/>) unless its emitter keeps it, and says why (<see cref="Keep"/>).</para>
 /// </summary>
@@ -81,11 +82,19 @@ internal sealed record SurfaceRecord(
     /// <summary>The terminal it is about, when its emitter named one; null: the emitter's own.</summary>
     public Posts.PostTerminal? Terminal { get; init; }
 
+    /// <summary>It has a page, and the page's text is not in its data: it is on disk, or gone from there.</summary>
+    internal bool PageOnShelf => PageHash is not null && !Data.TryGetProperty("html", out _);
+
     /// <summary>Whether <paramref name="other"/> asks the same: a redrawn surface keeps its id and may ask something else.</summary>
     internal bool StillAsks(SurfaceRecord other) => ReferenceEquals(this, other)
         // By what the data says, not by how it is spelled: an update that keeps its values writes the JSON anew.
         || (Kind == other.Kind && Title == other.Title && PageHash == other.PageHash && Actions.SequenceEqual(other.Actions)
-            && JsonElement.DeepEquals(Data, other.Data));
+            && SameData(other));
+
+    /// <summary>Whether both show the same values and page, wherever the page's text is.</summary>
+    internal bool SameData(SurfaceRecord other) => PageHash == other.PageHash && (PageOnShelf == other.PageOnShelf
+        ? JsonElement.DeepEquals(Data, other.Data)
+        : JsonElement.DeepEquals(Pages.PageJson.WithoutHtml(Data), Pages.PageJson.WithoutHtml(other.Data)));
 
     /// <summary>bctl's interview app (<c>bctl interview</c>, the <c>interview_*</c> MCP tools).</summary>
     internal const string InterviewApp = "beagle-interview/1";
@@ -171,7 +180,7 @@ internal sealed record HeldValue(SurfaceEvent Act, DateTime Since);
 /// emitter-chosen id, the events users raise on them, and the clients that watch them.
 ///
 /// <para>
-/// In memory and bounded, the way <see cref="ProcessMailboxes"/> is: every limit is checked before
+/// In memory (a large page's text on disk, held by its surface) and bounded, the way <see cref="ProcessMailboxes"/> is: every limit is checked before
 /// anything is stored, and a post over a limit is REFUSED with a reason — the emitter learns its
 /// surface did not land rather than an older one silently vanishing. A surface lives as long as its
 /// owner process, except a pinned one or a published widget, which outlives it as a closed, read-only record until the
@@ -211,7 +220,7 @@ internal sealed partial class SurfaceStore
     /// <summary>Most such values kept for one owner; the oldest goes first.</summary>
     internal const int MaxHeldValues = 8;
 
-    internal enum PutResult { Ok, TooLarge, TooMany, StoreFull, RateLimited, Closed }
+    internal enum PutResult { Ok, TooLarge, TooMany, StoreFull, RateLimited, Closed, PageGone }
 
     private sealed class Owner
     {
@@ -245,6 +254,32 @@ internal sealed partial class SurfaceStore
 
     /// <summary>The acts on disk that no terminal has acknowledged (<see cref="Posts.AnswerDelivery"/> sets it).</summary>
     internal Posts.UnheardAnswers Unheard { get; set; } = new(null);
+
+    /// <summary>Where the text of a large page is while its surface is up (<see cref="Posts.AnswerDelivery"/> sets it).</summary>
+    internal Pages.PageShelf Shelf { get; set; } = new(null);
+
+    /// <summary>
+    /// The record as it is stored: a large page's text on the shelf, held for it, when it could be saved there. Every record stored has
+    /// one hold, which <see cref="LetPageGo"/> ends when it is replaced, removed or was refused. Outside the lock: it writes the page.
+    /// </summary>
+    private SurfaceRecord Shelve(SurfaceRecord r)
+    {
+        if (r.PageHash is not { } hash) return r;
+        if (r.PageOnShelf) Shelf.Hold(hash);
+        else if (r.PageBytes > Pages.PageShelf.MaxInMemory && r.Data.GetProperty("html").GetString() is { } text && Shelf.Hold(hash, text))
+            return r with { Data = Pages.PageJson.WithoutHtml(r.Data) };
+        return r;
+    }
+
+    private void LetPageGo(SurfaceRecord? r)
+    {
+        if (r is { PageOnShelf: true }) Shelf.LetGo(r.PageHash!);
+    }
+
+    /// <summary>The record with its page in its data, read from the disk when it is there; without one when it is gone.</summary>
+    internal SurfaceRecord Whole(SurfaceRecord r) =>
+        r.PageOnShelf && Shelf.Read(r.PageHash!) is { } html
+            ? r with { Data = Pages.PageJson.WithHtml(System.Text.Json.Nodes.JsonNode.Parse(r.Data.GetRawText())!.AsObject(), html) } : r;
 
     /// <summary>
     /// Whether an ended process ran an agent that can be resumed (<see cref="ConversationFollow.AwaitsResume"/>): an act for
@@ -288,10 +323,21 @@ internal sealed partial class SurfaceStore
         List<SurfaceRecord> expired = [];
         PutResult result;
         lock (_lock)
+            // Before its page is written, which one that is refused again and again would do each time. PutLocked decides.
+            if (_owners.TryGetValue(record.OwnerProcessId, out var known) && ((RefusedLocked(known, record.Id, byUser)
+                ?? (byUser || Refilled(known) >= 1 ? null : PutResult.RateLimited)) is { } refused)) return (refused, record);
+        // An update that leaves the page where it is: only while the surface still shows it is the page sure to be there.
+        var leaves = record.PageOnShelf ? record.PageHash : null;
+        record = Shelve(record);
+        SurfaceRecord? replaced;
+        lock (_lock)
         {
-            result = PutLocked(ref record, byUser, update, expired);
+            replaced = null;
+            result = leaves is not null && PageLocked(record) != leaves ? PutResult.PageGone
+                : PutLocked(ref record, byUser, update, expired, out replaced);
             ArmAnsweredLocked();
         }
+        LetPageGo(result == PutResult.Ok ? replaced : record);
         Expired(expired, "store full or aged out");
         if (result == PutResult.Ok) Changed?.Invoke(record);
         return (result, record);
@@ -310,12 +356,12 @@ internal sealed partial class SurfaceStore
         lock (_lock) return _owners.Values.Any(o => o.Surfaces.Values.Any(r => r.PageHash == hash));
     }
 
-    /// <summary>The page of a surface up now, by its hash (<c>page.read</c>).</summary>
+    /// <summary>The page of a surface up now, by its hash (<c>page.read</c>); null when none shows it, or it is gone from the disk.</summary>
     internal string? PageOf(string hash)
     {
-        lock (_lock)
-            return _owners.Values.SelectMany(o => o.Surfaces.Values).FirstOrDefault(r => r.PageHash == hash) is { } r
-                && r.Data.TryGetProperty("html", out var h) ? h.GetString() : null;
+        SurfaceRecord? shows;
+        lock (_lock) shows = _owners.Values.SelectMany(o => o.Surfaces.Values).FirstOrDefault(r => r.PageHash == hash);
+        return shows is null ? null : shows.PageOnShelf ? Shelf.Read(hash) : shows.Data.GetProperty("html").GetString();
     }
 
     /// <summary>
@@ -349,17 +395,25 @@ internal sealed partial class SurfaceStore
     /// <summary>Tells the windows a surface changed. Never under a lock: it sends.</summary>
     internal void Announce(SurfaceRecord changed) => Changed?.Invoke(changed);
 
-    private PutResult PutLocked(ref SurfaceRecord record, bool byUser, bool update, List<SurfaceRecord> expired)
+    private string? PageLocked(SurfaceRecord r) =>
+        _owners.TryGetValue(r.OwnerProcessId, out var owner) && owner.Surfaces.TryGetValue(r.Id, out var up) ? up.PageHash : null;
+
+    private static PutResult? RefusedLocked(Owner owner, string id, bool byUser) =>
+        owner.Gone && !byUser ? PutResult.Closed
+        : owner.Surfaces.Count >= MaxPerOwner && !owner.Surfaces.ContainsKey(id) ? PutResult.TooMany : null;
+
+    /// <param name="replaced">What <paramref name="record"/> took the place of, for the caller to let its page go outside the lock.</param>
+    private PutResult PutLocked(ref SurfaceRecord record, bool byUser, bool update, List<SurfaceRecord> expired, out SurfaceRecord? replaced)
     {
+        replaced = null;
         PruneEndedLocked(expired);
         if (!_owners.TryGetValue(record.OwnerProcessId, out var owner))
         {
             owner = new Owner();
             _owners[record.OwnerProcessId] = owner;
         }
-        if (owner.Gone && !byUser) return PutResult.Closed;
+        if (RefusedLocked(owner, record.Id, byUser) is { } refused) return refused;
         owner.Surfaces.TryGetValue(record.Id, out var prior);
-        if (prior is null && owner.Surfaces.Count >= MaxPerOwner) return PutResult.TooMany;
         // A live owner's surface outranks an ended one: make room from the ended records first.
         var bytes = record.Bytes;
         if (_totalBytes - (prior?.Bytes ?? 0) + bytes > MaxTotalBytes)
@@ -390,6 +444,7 @@ internal sealed partial class SurfaceStore
         // Every redraw of an interview that asks nothing starts its time again: its agent is at work, or has just said its last words.
         record = record with { AnsweredAt = record.IsAnswered ? record.AnsweredAt ?? _now() : null };
         owner.Surfaces[record.Id] = record;
+        replaced = prior;
         PickStoredLocked(record, prior);
         _closedAnswered.Remove(record.Key);
         _totalBytes += record.Bytes - (prior?.Bytes ?? 0);
@@ -469,10 +524,21 @@ internal sealed partial class SurfaceStore
     {
         if (expired.Count == 0) return;
         ServerLog.Log($"surface: removed {expired.Count} ended surface(s) of gone owners ({why}, keep {MaxEnded} for {EndedTtl.TotalHours:0}h)");
-        foreach (var r in expired) Removed?.Invoke(r.OwnerProcessId, r.Id, "expired");
+        foreach (var r in expired)
+        {
+            LetPageGo(r);
+            Removed?.Invoke(r.OwnerProcessId, r.Id, "expired");
+        }
     }
 
     private bool TakeToken(Owner owner)
+    {
+        if (Refilled(owner) < 1) return false;
+        owner.Tokens -= 1;
+        return true;
+    }
+
+    private double Refilled(Owner owner)
     {
         var now = _now();
         var elapsed = (now - owner.Refilled).TotalSeconds;
@@ -481,9 +547,7 @@ internal sealed partial class SurfaceStore
             owner.Tokens = Math.Min(RateBurst, owner.Tokens + elapsed * RatePerSecond);
             owner.Refilled = now;
         }
-        if (owner.Tokens < 1) return false;
-        owner.Tokens -= 1;
-        return true;
+        return owner.Tokens;
     }
 
     public SurfaceRecord? Get(string ownerProcessId, string id)
@@ -507,13 +571,15 @@ internal sealed partial class SurfaceStore
     /// <summary>Removes one surface. False when there was none.</summary>
     public bool Remove(string ownerProcessId, string id, string reason)
     {
+        SurfaceRecord? r;
         lock (_lock)
         {
-            if (!_owners.TryGetValue(ownerProcessId, out var owner) || !owner.Surfaces.Remove(id, out var r)) return false;
+            if (!_owners.TryGetValue(ownerProcessId, out var owner) || !owner.Surfaces.Remove(id, out r)) return false;
             _totalBytes -= r.Bytes;
             PickEndedLocked(r, new(PickClosed, Reason: reason));
             if (owner.Gone && owner.Surfaces.Count == 0) _owners.Remove(ownerProcessId);
         }
+        LetPageGo(r);
         Removed?.Invoke(ownerProcessId, id, reason);
         return true;
     }
@@ -597,7 +663,12 @@ internal sealed partial class SurfaceStore
             }
         }
         try { record(); }
-        finally { Removed?.Invoke(seen.OwnerProcessId, seen.Id, "answered"); }
+        finally
+        {
+            // After its answer is filed: that post shows the same page.
+            LetPageGo(seen);
+            Removed?.Invoke(seen.OwnerProcessId, seen.Id, "answered");
+        }
         return true;
     }
 
@@ -640,7 +711,11 @@ internal sealed partial class SurfaceStore
             PruneEndedLocked(expired);
         }
         wake.TrySetResult();
-        foreach (var r in removed) Removed?.Invoke(ownerProcessId, r.Id, "owner-exited");
+        foreach (var r in removed)
+        {
+            LetPageGo(r);
+            Removed?.Invoke(ownerProcessId, r.Id, "owner-exited");
+        }
         foreach (var c in closed.Where(c => !expired.Contains(c))) Changed?.Invoke(c);
         Expired(expired, "over the cap");
     }
@@ -1232,9 +1307,13 @@ internal sealed partial class SurfaceStore
 
     /// <summary>
     /// A live upgrade's copy of one owner's surfaces and the acts queued for it, or null when it has none. The donor
-    /// keeps its own: until the successor serves, the handover can still fall back.
+    /// keeps its own: until the successor serves, the handover can still fall back. Pages go along whole, as an older successor
+    /// expects them; one that has a shelf puts them there again.
     /// </summary>
-    internal LiveUpgrade.HandedSurfaceOwner? ExportOwner(string ownerProcessId)
+    internal LiveUpgrade.HandedSurfaceOwner? ExportOwner(string ownerProcessId) =>
+        DescribeOwner(ownerProcessId) is { } owner ? owner with { Records = [.. owner.Records.Select(Whole)] } : null;
+
+    private LiveUpgrade.HandedSurfaceOwner? DescribeOwner(string ownerProcessId)
     {
         lock (_lock)
         {
@@ -1257,27 +1336,30 @@ internal sealed partial class SurfaceStore
     internal int ImportOwner(LiveUpgrade.HandedSurfaceOwner handed)
     {
         var stored = new List<SurfaceRecord>();
-        List<SurfaceRecord> expired = [];
+        List<SurfaceRecord> expired = [], left = [];
+        // Whoever waited for the answer to a consent question was connected to the donor, so here nobody could take it.
+        List<SurfaceRecord> records = [.. handed.Records.Where(r => r is not null && r.OwnerProcessId == handed.OwnerProcessId && !UserConsent.IsConsent(r))
+            .Select(Shelve)];
         lock (_lock)
         {
             foreach (var p in handed.EndedPicks ?? []) RememberEndLocked(handed.OwnerProcessId, p.Id, p.End);
-            foreach (var r in handed.Records)
+            foreach (var r in records)
             {
-                if (r is null || r.OwnerProcessId != handed.OwnerProcessId) continue;
-                // Whoever waited for the answer was connected to the donor, so here nobody could take it.
-                if (UserConsent.IsConsent(r)) continue;
                 var record = r with { Seq = NextSeq() };
                 // An older donor does not say so, but what was submitted is on its post.
                 if (record is { Review.State: SurfaceReview.Submitted, Chosen: { Filed: false } given }) record = record with { Chosen = given with { Filed = true } };
-                if (IsTooLarge(record) || PutLocked(ref record, byUser: true, update: false, expired) != PutResult.Ok)
+                if (IsTooLarge(record) || PutLocked(ref record, byUser: true, update: false, expired, out var replaced) != PutResult.Ok)
                 {
+                    left.Add(r);
                     ServerLog.Log($"live-upgrade: surface {r.Id} of {handed.OwnerProcessId} did not fit; not carried");
                     continue;
                 }
                 stored.Add(record);
+                if (replaced is not null) left.Add(replaced);
             }
             ArmAnsweredLocked();
         }
+        foreach (var r in left) LetPageGo(r);
         ImportEvents(handed);
         Expired(expired, "store full or aged out");
         foreach (var r in stored) Changed?.Invoke(r);

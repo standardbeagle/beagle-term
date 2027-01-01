@@ -202,6 +202,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "restarting an add-on or service that is on, which runs what the user already chose; a client that is neither a window nor a terminal does nothing"),
         [Ss + "Addons/ServiceRpcHandler.cs::if (caller.ProcessId is null && !caller.IsLocalWindow)"] =
             (Needs.Local, "saying that any terminal at all is a service's: a terminal may name only itself or one it started, and nobody does this from a phone"),
+        [Ss + "Posts/HostNotices.cs::&& caller is not { IsLocalWindow: true, ProcessId: null }"] =
+            (Needs.Local, "Yes on the card that writes into an agent's own settings file, as the same switch in Settings > Add-ons: only at the computer, never a terminal's token"),
         [Ss + "Posts/PostRpcHandler.cs::var all = request.GetParam(\"all\") is { ValueKind: JsonValueKind.True } || client.IsWindow;"] =
             (Needs.Any, "the user reads every project's notices"),
         [Ss + "Posts/PostRpcHandler.cs::if (client.IsWindow) return true;"] =

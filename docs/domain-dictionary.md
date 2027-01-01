@@ -169,6 +169,11 @@ Several **questions** from one agent, asked in rounds and closed by a summary th
 Something a program shows beside its terminal: a note, table, chart, form, plan or page, with buttons that report back to it.
 - Avoid: panel (one of the places a surface can be shown), popup.
 
+**Page shelf**
+Where the **session server** keeps the text of the large pages that **surfaces**, **notices** and **questions** show: in `posts.db`, read
+when somebody opens one. A surface **holds** its page there while it is up. The code's type is `PageShelf`.
+- Avoid: page cache (nothing else has the text).
+
 **Permission request**
 An agent's question whether it may use a tool or change a file, asked in its chat or terminal.
 - Avoid: approval prompt, consent (another client asking to act on a terminal).
@@ -324,6 +329,15 @@ A finished item goes on in the conversation and the folder it had, in a new term
 **Prompt hold**
 The word of a terminal's **agent** that it needs something only the user can do at its prompt. It stands until the user has typed there, and keeps the terminal from its close.
 - Avoid: block, wait.
+
+**Agent setup**
+BeagleTerm's tools written into an **agent**'s own settings, with the user's yes: on the card that asks once, by the agent's switch in
+Settings > Add-ons, or with `bctl agents setup`. An agent that gets the tools for one start needs none.
+- Avoid: install, registration, integration (the code's `AgentIntegration` is one agent and whether it is set up).
+
+**Agent shim**
+The small program with an **agent**'s name that stands first on a **terminal**'s PATH and starts the real one with BeagleTerm's tools.
+- Avoid: wrapper, proxy.
 
 ## Runs and long-lived programs
 
