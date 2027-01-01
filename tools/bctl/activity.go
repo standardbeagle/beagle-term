@@ -23,7 +23,8 @@ import (
 //	                                      stop-failure, interrupt):
 //	                                      reads the hook's JSON on stdin and reports where the turn is — the
 //	                                      daemon holds it until the next hook — plus, for stop, the background
-//	                                      work still running behind the turn
+//	                                      work still running behind the turn. For permission-request on a Bash command it
+//	                                      also answers Claude, when this host's command approval has an answer
 //
 // `report` is for hooks (Claude Code's Notification and Stop, say). The daemon puts the process's own
 // id in BEAGLE_PROCESS_ID, so a hook needs no arguments beyond the state.
@@ -38,7 +39,7 @@ func cmdActivity(args []string) {
 	}
 	if sub == "hook" {
 		// A hook must never fail the agent's turn: whatever happens, it exits 0.
-		os.Exit(activityHook(rest, os.Stdin, os.Stderr, func() (hookCaller, error) { return ConnectDaemon() }))
+		os.Exit(activityHook(rest, os.Stdin, os.Stdout, os.Stderr, func() (hookCaller, error) { return ConnectDaemon() }))
 	}
 	host, rest := takeHostFlag(rest)
 	remaining, pretty, _ := parseFlagsAndArgs(rest)
@@ -330,9 +331,12 @@ type hookPayload struct {
 	// Cwd is where the agent works when the hook fires (Claude Code's common input field cwd): the daemon's first
 	// source for the terminal's place while the agent is in front.
 	Cwd string `json:"cwd"`
-	// ToolInput is the tool call's arguments. Only TodoWrite's is read, and only for counts (todoSteps): no item's text
-	// leaves this process.
+	// ToolInput is the tool call's arguments. TodoWrite's is read for counts only (todoSteps): no item's text leaves this
+	// process. A Bash command Claude is about to ask about goes to this host's session server, to be judged and not kept
+	// (answerPermission); no report carries it.
 	ToolInput json.RawMessage `json:"tool_input"`
+	// PermissionMode is Claude Code's own: default, acceptEdits, plan and so on.
+	PermissionMode string `json:"permission_mode"`
 }
 
 // maxTodoSteps bounds a task list the hook will count; a longer one is not reported.
@@ -432,10 +436,56 @@ func hookFacts(params map[string]any, hookName string, h hookPayload) {
 	}
 }
 
+// The daemon must know an /acp chat's agent when it asks: what may run there is the chat's own permission level.
+func init() { callerTokenMethods = append(callerTokenMethods, "commandPolicy.judge") }
+
+// answerPermission asks the session server whether the Bash command Claude is about to ask about may run
+// (docs/features/command-approval.md), and answers Claude when it may, or when it is refused with what to do instead.
+// False leaves it to Claude's own dialog: command approval is off, the command is on the blocklist or could not be read,
+// the session server is too old, or there was no answer at all. The server decides; the CLI only passes it on.
+func answerPermission(c hookCaller, h hookPayload, out io.Writer) bool {
+	var in struct {
+		Command   string `json:"command"`
+		NoSandbox bool   `json:"dangerouslyDisableSandbox"`
+	}
+	// To leave Claude's sandbox, or plan mode, is more than the command: that stays the user's to answer.
+	if h.PermissionMode == "plan" || h.ToolName != "Bash" || json.Unmarshal(h.ToolInput, &in) != nil || in.Command == "" || in.NoSandbox {
+		return false
+	}
+	raw, err := c.Call("commandPolicy.judge", map[string]any{"command": in.Command})
+	if err != nil {
+		return false
+	}
+	var judged struct {
+		Verdict string `json:"verdict"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &judged) != nil {
+		return false
+	}
+	decision := map[string]any{}
+	switch {
+	case judged.Verdict == "allow":
+		decision["behavior"] = "allow"
+	case judged.Verdict == "refuse" && judged.Message != "":
+		decision["behavior"] = "deny"
+		decision["message"] = judged.Message
+	default:
+		return false
+	}
+	answer, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PermissionRequest", "decision": decision}})
+	if err != nil {
+		return false
+	}
+	_, err = fmt.Fprintln(out, string(answer))
+	return err == nil
+}
+
 // activityHook runs `bctl activity hook <event>`; it returns the exit code, which is always 0.
 // It reports the agent's lifecycle state (lifecycleState) and, for Stop / SubagentStop, the background work still
-// running behind the turn. Outside a BeagleTerm terminal (no BEAGLE_PROCESS_ID / token) it does nothing.
-func activityHook(args []string, in io.Reader, errOut io.Writer, connect func() (hookCaller, error)) int {
+// running behind the turn. A Bash command Claude is about to ask about is answered first, on out, when command approval
+// has an answer (answerPermission): then nobody is asked, and nothing is reported. Outside a BeagleTerm terminal (no BEAGLE_PROCESS_ID / token) it does nothing.
+func activityHook(args []string, in io.Reader, out, errOut io.Writer, connect func() (hookCaller, error)) int {
 	hookName := ""
 	if len(args) == 1 {
 		hookName = hookEvents[args[0]]
@@ -509,6 +559,9 @@ func activityHook(args []string, in io.Reader, errOut io.Writer, connect func() 
 		return 0
 	}
 	defer c.Close()
+	if event == "permission-request" && answerPermission(c, h, out) {
+		return 0
+	}
 	if _, err := c.Call("process.reportActivity", params); err != nil {
 		fmt.Fprintf(errOut, "bctl: activity hook: %v\n", err)
 	}

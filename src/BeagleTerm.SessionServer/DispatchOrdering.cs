@@ -226,6 +226,9 @@ internal static class DispatchOrdering
         // What answering a paused agent costs: a read of what is kept in memory; the threshold keeps the order it was set in.
         Add(Unordered, PromptCache.PromptCacheRpcHandler.ListMethod);
         Add((_, _) => "prompt-cache", PromptCache.PromptCacheRpcHandler.SetMethod);
+        // Command approval: a judgement and a read are of what is in memory, and a command waits on the first; the changes keep their order.
+        Add(Unordered, CommandPolicy.CommandPolicyRpcHandler.JudgeMethod, CommandPolicy.CommandPolicyRpcHandler.GetMethod);
+        Add((_, _) => "commandPolicy", CommandPolicy.CommandPolicyRpcHandler.SetMethod);
         // Leftover processes: a list reads the process table; ending them and the setting keep the order they were sent in.
         Add(Unordered, Leftovers.LeftoverRpcHandler.ListMethod);
         Add((_, _) => "leftover", Leftovers.LeftoverRpcHandler.ReapMethod, Leftovers.LeftoverRpcHandler.ModeMethod);

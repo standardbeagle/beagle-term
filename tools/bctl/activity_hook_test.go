@@ -70,7 +70,7 @@ func TestActivityHook_OutsideBeagleTerm_DoesNothing(t *testing.T) {
 	t.Setenv("BEAGLE_PROCESS_ID", "")
 	t.Setenv(ProcessTokenEnv, "")
 	connected := false
-	code := activityHook([]string{"stop"}, strings.NewReader(stopPayload), io.Discard,
+	code := activityHook([]string{"stop"}, strings.NewReader(stopPayload), io.Discard, io.Discard,
 		func() (hookCaller, error) { connected = true; return &fakeHookCaller{}, nil })
 	if code != 0 || connected {
 		t.Fatalf("code=%d connected=%v", code, connected)
@@ -81,7 +81,7 @@ func TestActivityHook_ReportsToTheDaemon_AndNeverFailsTheTurn(t *testing.T) {
 	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
 	t.Setenv(ProcessTokenEnv, "tok")
 	f := &fakeHookCaller{}
-	if code := activityHook([]string{"subagent-stop"}, strings.NewReader(stopPayload), io.Discard,
+	if code := activityHook([]string{"subagent-stop"}, strings.NewReader(stopPayload), io.Discard, io.Discard,
 		func() (hookCaller, error) { return f, nil }); code != 0 {
 		t.Fatalf("code = %d", code)
 	}
@@ -95,7 +95,7 @@ func TestActivityHook_ReportsToTheDaemon_AndNeverFailsTheTurn(t *testing.T) {
 
 	// A daemon that cannot be reached is a note on stderr, never a failed hook.
 	var errOut strings.Builder
-	if code := activityHook([]string{"stop"}, strings.NewReader(stopPayload), &errOut,
+	if code := activityHook([]string{"stop"}, strings.NewReader(stopPayload), io.Discard, &errOut,
 		func() (hookCaller, error) { return nil, errors.New("no daemon") }); code != 0 {
 		t.Fatalf("code = %d", code)
 	}
@@ -126,7 +126,7 @@ func TestActivityHook_ReportsTheLifecycleStateOfEachHook(t *testing.T) {
 	}
 	for _, c := range cases {
 		f := &fakeHookCaller{}
-		activityHook([]string{c.event}, strings.NewReader(c.payload), io.Discard, func() (hookCaller, error) { return f, nil })
+		activityHook([]string{c.event}, strings.NewReader(c.payload), io.Discard, io.Discard, func() (hookCaller, error) { return f, nil })
 		p, _ := f.params.(map[string]any)
 		if p == nil || p["state"] != c.state || p["lifecycle"] != c.source {
 			t.Errorf("%s %s: params = %v", c.event, c.payload, p)
@@ -142,20 +142,20 @@ func TestActivityHook_StopCarriesTheBackgroundWithItsState_SubagentStopOnlyTheBa
 	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
 	t.Setenv(ProcessTokenEnv, "tok")
 	f := &fakeHookCaller{}
-	activityHook([]string{"stop"}, strings.NewReader(stopPayload), io.Discard, func() (hookCaller, error) { return f, nil })
+	activityHook([]string{"stop"}, strings.NewReader(stopPayload), io.Discard, io.Discard, func() (hookCaller, error) { return f, nil })
 	p := f.params.(map[string]any)
 	if p["state"] != "idle" || p["background"] == nil {
 		t.Fatalf("stop params = %v", p)
 	}
 	f = &fakeHookCaller{}
-	activityHook([]string{"subagent-stop"}, strings.NewReader(stopPayload), io.Discard, func() (hookCaller, error) { return f, nil })
+	activityHook([]string{"subagent-stop"}, strings.NewReader(stopPayload), io.Discard, io.Discard, func() (hookCaller, error) { return f, nil })
 	p = f.params.(map[string]any)
 	if _, has := p["state"]; has || p["background"] == nil {
 		t.Fatalf("subagent-stop params = %v", p)
 	}
 	// A Notification that is neither an input request nor the idle reminder says nothing: no call at all.
 	f = &fakeHookCaller{}
-	activityHook([]string{"notification"}, strings.NewReader(`{"notification_type":"auth_success","message":"ok"}`), io.Discard,
+	activityHook([]string{"notification"}, strings.NewReader(`{"notification_type":"auth_success","message":"ok"}`), io.Discard, io.Discard,
 		func() (hookCaller, error) { return f, nil })
 	if f.method != "" {
 		t.Fatalf("an unrelated notification was reported: %v", f.params)
@@ -168,7 +168,7 @@ func TestActivityHook_ASubagentsToolCalls_AreNotTheTerminalsTurn_ItsPermissionPr
 	for _, event := range []string{"pre-tool-use", "post-tool-use"} {
 		f := &fakeHookCaller{}
 		activityHook([]string{event}, strings.NewReader(`{"tool_name":"Bash","tool_use_id":"toolu_1","agent_id":"agent-abc123","agent_type":"general-purpose"}`),
-			io.Discard, func() (hookCaller, error) { return f, nil })
+			io.Discard, io.Discard, func() (hookCaller, error) { return f, nil })
 		p, _ := f.params.(map[string]any)
 		if _, has := p["state"]; has {
 			t.Errorf("%s inside a subagent was reported as the terminal's turn: %v", event, p)
@@ -183,7 +183,7 @@ func TestActivityHook_ASubagentsToolCalls_AreNotTheTerminalsTurn_ItsPermissionPr
 	f := &fakeHookCaller{}
 	activityHook([]string{"notification"}, strings.NewReader(
 		`{"agent_id":"agent-abc123","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}`),
-		io.Discard, func() (hookCaller, error) { return f, nil })
+		io.Discard, io.Discard, func() (hookCaller, error) { return f, nil })
 	if p, _ := f.params.(map[string]any); p == nil || p["state"] != "needs-input" {
 		t.Fatalf("a subagent's permission prompt must still stop the terminal: %v", f.params)
 	}
@@ -195,7 +195,7 @@ func TestActivityHook_StopSaysWhatItScheduledAndHowItClosed_WithoutThePrompts(t 
 	background := func(event, payload string) map[string]any {
 		t.Helper()
 		f := &fakeHookCaller{}
-		activityHook([]string{event}, strings.NewReader(payload), io.Discard, func() (hookCaller, error) { return f, nil })
+		activityHook([]string{event}, strings.NewReader(payload), io.Discard, io.Discard, func() (hookCaller, error) { return f, nil })
 		params, _ := f.params.(map[string]any)
 		if raw, _ := json.Marshal(params); strings.Contains(string(raw), "SECRET") {
 			t.Errorf("a wake-up's prompt was sent: %s", raw)
@@ -254,12 +254,12 @@ func TestActivityHook_NamesTheSessionItFiredIn(t *testing.T) {
 	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
 	t.Setenv(ProcessTokenEnv, "tok")
 	f := &fakeHookCaller{}
-	activityHook([]string{"stop"}, strings.NewReader(`{"session_id":"s-1"}`), io.Discard, func() (hookCaller, error) { return f, nil })
+	activityHook([]string{"stop"}, strings.NewReader(`{"session_id":"s-1"}`), io.Discard, io.Discard, func() (hookCaller, error) { return f, nil })
 	if params, _ := f.params.(map[string]any); params["session"] != "s-1" {
 		t.Errorf("sent %v", params)
 	}
 	// What started it tells a session the user cleared to from one a tool call runs.
-	activityHook([]string{"session-start"}, strings.NewReader(`{"session_id":"s-2","source":"clear"}`), io.Discard, func() (hookCaller, error) { return f, nil })
+	activityHook([]string{"session-start"}, strings.NewReader(`{"session_id":"s-2","source":"clear"}`), io.Discard, io.Discard, func() (hookCaller, error) { return f, nil })
 	if params, _ := f.params.(map[string]any); params["session"] != "s-2" || params["sessionSource"] != "clear" {
 		t.Errorf("sent %v", params)
 	}
@@ -299,7 +299,7 @@ func TestActivityHook_RelaysTheToolCallAndSubagentItNames(t *testing.T) {
 	}
 	for _, c := range cases {
 		f := &fakeHookCaller{}
-		activityHook([]string{c.event}, strings.NewReader(c.payload), io.Discard, func() (hookCaller, error) { return f, nil })
+		activityHook([]string{c.event}, strings.NewReader(c.payload), io.Discard, io.Discard, func() (hookCaller, error) { return f, nil })
 		p, _ := f.params.(map[string]any)
 		if p == nil {
 			t.Errorf("%s: nothing reported", c.event)
@@ -329,7 +329,7 @@ func TestActivityHook_SaysWhenItFired(t *testing.T) {
 	t.Setenv(ProcessTokenEnv, "tok")
 	before := time.Now().UnixMilli()
 	f := &fakeHookCaller{}
-	activityHook([]string{"post-tool-use"}, strings.NewReader(`{"tool_name":"Bash","tool_use_id":"toolu_1"}`), io.Discard,
+	activityHook([]string{"post-tool-use"}, strings.NewReader(`{"tool_name":"Bash","tool_use_id":"toolu_1"}`), io.Discard, io.Discard,
 		func() (hookCaller, error) { return f, nil })
 	p, _ := f.params.(map[string]any)
 	at, ok := p["at"].(int64)
@@ -344,13 +344,13 @@ func TestActivityHook_RelaysTheAgentsCwd(t *testing.T) {
 	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
 	t.Setenv(ProcessTokenEnv, "tok")
 	f := &fakeHookCaller{}
-	activityHook([]string{"post-tool-use"}, strings.NewReader(`{"cwd":"/home/u/work/repo","tool_name":"Bash"}`), io.Discard,
+	activityHook([]string{"post-tool-use"}, strings.NewReader(`{"cwd":"/home/u/work/repo","tool_name":"Bash"}`), io.Discard, io.Discard,
 		func() (hookCaller, error) { return f, nil })
 	if p := f.params.(map[string]any); p["cwd"] != "/home/u/work/repo" {
 		t.Fatalf("params = %v", p)
 	}
 	f = &fakeHookCaller{}
-	activityHook([]string{"post-tool-use"}, strings.NewReader(`{"cwd":"relative/dir","tool_name":"Bash"}`), io.Discard,
+	activityHook([]string{"post-tool-use"}, strings.NewReader(`{"cwd":"relative/dir","tool_name":"Bash"}`), io.Discard, io.Discard,
 		func() (hookCaller, error) { return f, nil })
 	if _, has := f.params.(map[string]any)["cwd"]; has {
 		t.Fatalf("a relative cwd was sent: %v", f.params)
@@ -368,5 +368,90 @@ func TestTodoSteps_CountsTheListAndSendsNoText(t *testing.T) {
 	}
 	if _, _, ok := todoSteps(hookPayload{ToolName: "TodoWrite", ToolInput: json.RawMessage(`{"todos":[]}`)}); ok {
 		t.Fatal("an empty list counted")
+	}
+}
+
+// judgingCaller is a daemon with command approval: it gives one judgement and keeps what it was asked.
+type judgingCaller struct {
+	judgement string
+	err       error
+	calls     []string
+	asked     any
+}
+
+func (j *judgingCaller) Call(method string, params any) (json.RawMessage, error) {
+	j.calls = append(j.calls, method)
+	if method == "commandPolicy.judge" {
+		j.asked = params
+		return json.RawMessage(j.judgement), j.err
+	}
+	return json.RawMessage(`{}`), nil
+}
+func (j *judgingCaller) Close() error { return nil }
+
+func TestPermissionRequest_IsAnsweredByCommandApproval_OrLeftToClaudesDialog(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
+	t.Setenv(ProcessTokenEnv, "tok")
+	const judge, report = "commandPolicy.judge", "process.reportActivity"
+	const bash = `{"tool_name":"Bash","tool_input":{"command":"make all && ls"}}`
+	cases := []struct {
+		name, payload, judgement string
+		err                      error
+		behavior, message        string
+		calls                    []string
+	}{
+		// An answered request asked nobody: the terminal is not reported as needing input.
+		{"allowed", bash, `{"verdict":"allow"}`, nil, "allow", "", []string{judge}},
+		{"refused with advice", bash, `{"verdict":"refuse","message":"Instead: read it first."}`, nil, "deny", "Instead: read it first.", []string{judge}},
+		{"on the blocklist", bash, `{"verdict":"ask"}`, nil, "", "", []string{judge, report}},
+		{"switched off", bash, `{"verdict":"off"}`, nil, "", "", []string{judge, report}},
+		{"a refusal without words", bash, `{"verdict":"refuse"}`, nil, "", "", []string{judge, report}},
+		{"a word of a newer server", bash, `{"verdict":"later"}`, nil, "", "", []string{judge, report}},
+		{"not an answer", bash, `[]`, nil, "", "", []string{judge, report}},
+		{"an older server", bash, ``, errors.New("method not found"), "", "", []string{judge, report}},
+		{"another tool", `{"tool_name":"PowerShell","tool_input":{"command":"ls"}}`, `{"verdict":"allow"}`, nil, "", "", []string{report}},
+		{"out of the sandbox", `{"tool_name":"Bash","tool_input":{"command":"ls","dangerouslyDisableSandbox":true}}`, `{"verdict":"allow"}`, nil, "", "", []string{report}},
+		{"in plan mode", `{"permission_mode":"plan","tool_name":"Bash","tool_input":{"command":"ls"}}`, `{"verdict":"allow"}`, nil, "", "", []string{report}},
+		{"no command", `{"tool_name":"Bash","tool_input":{}}`, `{"verdict":"allow"}`, nil, "", "", []string{report}},
+	}
+	for _, c := range cases {
+		j := &judgingCaller{judgement: c.judgement, err: c.err}
+		var out strings.Builder
+		if code := activityHook([]string{"permission-request"}, strings.NewReader(c.payload), &out, io.Discard, func() (hookCaller, error) { return j, nil }); code != 0 {
+			t.Errorf("%s: code = %d", c.name, code)
+		}
+		if strings.Join(j.calls, " ") != strings.Join(c.calls, " ") {
+			t.Errorf("%s: calls %v, want %v", c.name, j.calls, c.calls)
+		}
+		if len(c.calls) > 0 && c.calls[0] == judge && j.asked.(map[string]any)["command"] != "make all && ls" {
+			t.Errorf("%s: asked about %v", c.name, j.asked)
+		}
+		if c.behavior == "" {
+			if out.Len() != 0 {
+				t.Errorf("%s: answered Claude with %s", c.name, out.String())
+			}
+			continue
+		}
+		var answer struct {
+			Hook struct {
+				Event    string `json:"hookEventName"`
+				Decision struct{ Behavior, Message string }
+			} `json:"hookSpecificOutput"`
+		}
+		if err := json.Unmarshal([]byte(out.String()), &answer); err != nil || answer.Hook.Event != "PermissionRequest" ||
+			answer.Hook.Decision.Behavior != c.behavior || answer.Hook.Decision.Message != c.message {
+			t.Errorf("%s: answer %s (%v)", c.name, out.String(), err)
+		}
+	}
+}
+
+func TestPermissionRequest_WithoutASessionServer_IsLeftToClaude(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
+	t.Setenv(ProcessTokenEnv, "tok")
+	var out strings.Builder
+	code := activityHook([]string{"permission-request"}, strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"ls"}}`), &out, io.Discard,
+		func() (hookCaller, error) { return nil, errors.New("no daemon") })
+	if code != 0 || out.Len() != 0 {
+		t.Fatalf("code=%d out=%q", code, out.String())
 	}
 }
