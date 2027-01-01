@@ -80,7 +80,7 @@ Each model is one state space, kept small enough to go through completely: every
 A page under `docs/states` gives its own space's size. Half the spaces have at most 17 states, and all but nine at most 1,000. A driver of a space up to about 3,000
 states runs all of it: the largest that is driven, `follow-resumed-agent`, has 2,700 states and 52,006 requests.
 
-Two are too large for that, and hold most of the requests of what is not driven: `backlog-ready` (11,740 states, 536,771 requests) and `backlog-rehost`
+Two are too large for that, and hold most of the requests of what is not driven: `backlog-ready` (50,760 states) and `backlog-rehost`
 (6,356 and 201,294). They follow two items or two hosts at once. Until they are split where the parts are independent, statewalk's search and TLC prove the
 design, which says nothing about the code; the runs that drive the code are the ordinary tests their headers name. These pick orders by hand, so the other orders of a plan, a start and a landing are not covered.
 
