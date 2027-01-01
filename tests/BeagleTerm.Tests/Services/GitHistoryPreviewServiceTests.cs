@@ -13,8 +13,23 @@ namespace BeagleTerm.Tests.Services;
 public sealed class GitHistoryPreviewServiceTests : IDisposable
 {
     private readonly TestTempDir _temp = TestTempDir.Create("history-preview");
-    private string _repo = "repo";
-    private string Repo => Path.Combine(_temp.Path, _repo);
+    /// <summary>The commits a test begins with, until something looks at the repository: git then makes them all in one go.</summary>
+    private List<PreparedCommit>? _begun;
+    private readonly Dictionary<string, string> _hashes = new(StringComparer.Ordinal);
+
+    private string Repo
+    {
+        get
+        {
+            var folder = Path.Combine(_temp.Path, "repo");
+            if (_begun is not { } commits) return folder;
+            _begun = null;
+            // Maintenance goes on in the background after a commit, and its lock comes and goes while files are compared.
+            var hashes = PreparedRepo.Copy(folder, "feature", [("maintenance.auto", "false")], [.. commits]);
+            foreach (var (commit, hash) in commits.Zip(hashes)) _hashes[commit.Subject] = hash;
+            return folder;
+        }
+    }
 
     public void Dispose()
     {
@@ -74,7 +89,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     {
         StartFeature();
         Commit("Same change", ("a.txt", "a\n"));
-        Git("commit", "-q", "--allow-empty", "-m", "Empty on purpose");
+        Commit("Empty on purpose");
         Commit("Add b", ("b.txt", "b\n"));
         OnMain("Picked already", ("a.txt", "a\n"));
 
@@ -340,7 +355,6 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     public async Task FromAFolderBelow_ItIsTheFileThatWasChosen_NotOneOfThatNameThere()
     {
         StartFeature();
-        Directory.CreateDirectory(Path.Combine(Repo, "below"));
         Commit("Add both", ("a.txt", "a\n"), ("below/a.txt", "a\n"));
         Commit("Add gone", ("gone.txt", "g\n"));
         Write("a.txt", "top\n");
@@ -361,7 +375,6 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     public async Task AFileOutsideASparseCheckout_CannotGoIn_BecauseGitWouldTakeItOffTheDisk()
     {
         StartFeature();
-        foreach (var folder in new[] { "in", "out" }) Directory.CreateDirectory(Path.Combine(Repo, folder));
         Commit("Add both", ("in/a.txt", "a\n"), ("out/a.txt", "a\n"));
         Git("sparse-checkout", "set", "--cone", "in");
         Directory.CreateDirectory(Path.Combine(Repo, "out"));
@@ -622,40 +635,44 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     /// afterwards, and which files on disk differ.
     /// </summary>
     [SkippableTheory]
-    [InlineData("b a c d", "")]
-    [InlineData("a+c b d", "")]
-    [InlineData("a b", "c d")]
-    [InlineData("d b+a", "c")]
-    [InlineData("a b c+d", "")]
-    public async Task AnEditedDraft_GivesTheFilesARealRebaseGives(string steps, string dropped)
+    [InlineData("b a c d", "", "feature~4")]
+    [InlineData("a+c b d", "", "feature~4")]
+    [InlineData("a b", "c d", "feature~4")]
+    [InlineData("d b+a", "c", "feature~4")]
+    [InlineData("a b c+d", "", "feature~4")]
+    [InlineData("b a c d", "", "main")]
+    [InlineData("a+c b d", "", "main")]
+    [InlineData("a b", "c d", "main")]
+    [InlineData("d b+a", "c", "main")]
+    [InlineData("a b c+d", "", "main")]
+    public async Task AnEditedDraft_GivesTheFilesARealRebaseGives(string steps, string dropped, string onto)
     {
-        foreach (var onto in new[] { "feature~4", "main" })
+        StartFeature();
+        foreach (var name in new[] { "a", "b", "c", "d" })
+            Commit(name, ($"{name}.txt", name + "\n"), ("shared.txt", SharedAfter(name)));
+        OnMain("Upstream", ("shared.txt", Lines(20, (1, "main"))), ("main.txt", "main\n"));
+        var plan = Plan(steps, dropped);
+        var before = Snapshot();
+
+        var previews = new List<HistoryPreview>();
+        foreach (var replayAs in new[] { "2.38", "2.45", "2.49" }) previews.Add(await Preview(onto, replayAs, plan));
+
+        Assert.Equal(before, Snapshot());
+        // What git does with the same list is the same for all three.
+        RealRebase(onto, plan);
+        var made = Git("rev-list", $"{previews[0].OntoHash}..HEAD").Split('\n');
+        var files = Git("diff", "--no-renames", "--name-only", _hashes["d"], "HEAD");
+        foreach (var preview in previews)
         {
-            foreach (var replayAs in new[] { "2.38", "2.45", "2.49" })
-            {
-                _repo = $"repo-{onto.Length}-{replayAs}";
-                StartFeature();
-                foreach (var name in new[] { "a", "b", "c", "d" })
-                    Commit(name, ($"{name}.txt", name + "\n"), ("shared.txt", SharedAfter(name)));
-                OnMain("Upstream", ("shared.txt", Lines(20, (1, "main"))), ("main.txt", "main\n"));
-                var plan = Plan(steps, dropped);
-                var before = Snapshot();
-
-                var preview = await Preview(onto, replayAs, plan);
-
-                Assert.Equal(before, Snapshot());
-                Assert.Null(preview.Refusal);
-                Assert.Equal(plan.Steps, preview.Steps);
-                Assert.DoesNotContain(preview.Rows, r => r.Outcome == HistoryRowOutcome.Conflict);
-                var head = Git("rev-parse", "HEAD");
-                RealRebase(onto, plan);
-                Assert.Equal(plan.Steps.Count, int.Parse(Git("rev-list", "--count", $"{preview.OntoHash}..HEAD")));
-                Assert.Equal(Git("diff", "--no-renames", "--name-only", head, "HEAD"), string.Join('\n', preview.Files!.Select(f => f.Path)));
-                // On its own base, what is below the first edit is the same commit, not a copy.
-                if (onto != "main")
-                    foreach (var row in preview.Rows)
-                        Assert.Equal(row.Outcome == HistoryRowOutcome.Same, Run("merge-base", "--is-ancestor", row.Hash, "HEAD").Code == 0);
-            }
+            Assert.Null(preview.Refusal);
+            Assert.Equal(plan.Steps, preview.Steps);
+            Assert.DoesNotContain(preview.Rows, r => r.Outcome == HistoryRowOutcome.Conflict);
+            Assert.Equal(plan.Steps.Count, made.Length);
+            Assert.Equal(files, string.Join('\n', preview.Files!.Select(f => f.Path)));
+            // On its own base, what is below the first edit is the same commit, not a copy.
+            if (onto != "main")
+                foreach (var row in preview.Rows)
+                    Assert.Equal(row.Outcome == HistoryRowOutcome.Same, made.Contains(row.Hash));
         }
     }
 
@@ -733,9 +750,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         StartFeature();
         Commit("a", ("shared.txt", Lines(20, (3, "changed"))));
         Commit("b", ("shared.txt", Lines(20, (3, later), (17, "b"))));
-        Git("checkout", "-q", "main");
-        Commit("Upstream", ("main.txt", "m\n"));
-        Git("checkout", "-q", "feature");
+        OnMain("Upstream", ("main.txt", "m\n"));
 
         var preview = await Preview(plan: Plan("b+a", ""));
 
@@ -842,10 +857,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         StartFeature();
         Commit("a", ("shared.txt", Lines(20, (3, "a"))), ("a.txt", "a\n"));
         OnMain("Upstream", ("main.txt", "main\n"));
-        Git("checkout", "-q", "main");
-        Git("rm", "-q", "shared.txt");
-        Git("commit", "-q", "-m", "Gone");
-        Git("checkout", "-q", "feature");
+        OnMain("Gone", ("shared.txt", null));
 
         var question = Assert.Single((await Preview()).Rows[0].Questions);
         var (_, result) = await Answered("main", null, Plan("a", "") with { Answers = [Answer(question, take)] });
@@ -878,13 +890,9 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     public async Task AFileRenamedTwoWays_CannotBeAnsweredHere()
     {
         StartFeature();
-        Git("mv", "shared.txt", "mine.txt");
-        Git("commit", "-q", "-m", "a");
+        Commit("a", ("shared.txt", null), ("mine.txt", Lines(20)));
         OnMain("Upstream", ("main.txt", "main\n"));
-        Git("checkout", "-q", "main");
-        Git("mv", "shared.txt", "theirs.txt");
-        Git("commit", "-q", "-m", "Renamed");
-        Git("checkout", "-q", "feature");
+        OnMain("Renamed", ("shared.txt", null), ("theirs.txt", Lines(20)));
 
         var asked = await Preview();
         var (preview, result) = await Answered("main", null,
@@ -902,18 +910,9 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     public async Task AFileWhereTheOtherSideHasAFolder_CannotBeAnsweredHere(bool folderOnMain)
     {
         StartFeature();
-        void Folder()
-        {
-            Git("rm", "-q", "shared.txt");
-            Directory.CreateDirectory(Path.Combine(Repo, "shared.txt"));
-            File.WriteAllText(Path.Combine(Repo, "shared.txt", "x"), "x\n");
-            Git("add", "-A");
-            Git("commit", "-q", "-m", "Folder");
-        }
-        if (folderOnMain) Commit("a", ("shared.txt", Lines(20, (3, "a")))); else Folder();
-        Git("checkout", "-q", "main");
-        if (folderOnMain) Folder(); else Commit("Upstream", ("shared.txt", Lines(20, (3, "main"))));
-        Git("checkout", "-q", "feature");
+        (string, string?)[] folder = [("shared.txt", null), ("shared.txt/x", "x\n")];
+        if (folderOnMain) Commit("a", ("shared.txt", Lines(20, (3, "a")))); else Commit("Folder", folder);
+        if (folderOnMain) OnMain("Folder", folder); else OnMain("Upstream", ("shared.txt", Lines(20, (3, "main"))));
 
         await NothingToAnswer();
     }
@@ -1184,8 +1183,8 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Empty(preview.Files!);
         Assert.Equal(plan.Messages, preview.Messages);
         RealRebase("feature~3", plan);
-        foreach (var row in preview.Rows)
-            Assert.Equal(row.Outcome == HistoryRowOutcome.Same, Run("merge-base", "--is-ancestor", row.Hash, "HEAD").Code == 0);
+        var made = Git("rev-list", "HEAD").Split('\n');
+        foreach (var row in preview.Rows) Assert.Equal(row.Outcome == HistoryRowOutcome.Same, made.Contains(row.Hash));
     }
 
     [SkippableTheory]
@@ -1209,7 +1208,8 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
 
     private HistoryPlan Plan(string steps, string dropped)
     {
-        string Hash(string subject) => Git("log", "-1", "--format=%H", $"--grep=^{subject}$");
+        _ = Repo;
+        string Hash(string subject) => _hashes[subject];
         string[] Words(string text) => text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         return new([.. Words(steps).Select(s => (IReadOnlyList<string>)[.. s.Split('+').Select(Hash)])], [.. Words(dropped).Select(Hash)]);
     }
@@ -1247,24 +1247,30 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     private void StartFeature()
     {
         InstalledGit.SkipUnlessItPreviews();
-        // Maintenance goes on in the background after a commit, and its lock comes and goes while files are compared.
-        PreparedRepo.Copy(Repo, Lines(20), [("maintenance.auto", "false")]);
+        _begun = [PreparedCommit.Base(Lines(20))];
     }
 
-    private void OnMain(string subject, params (string Path, string Text)[] files)
+    private void OnMain(string subject, params (string Path, string? Text)[] files)
     {
+        if (_begun is not null)
+        {
+            _begun.Add(new("main", subject, files));
+            return;
+        }
         Git("checkout", "-q", "main");
         Commit(subject, files);
         Git("checkout", "-q", "feature");
     }
 
-    private void Commit(string subject, params (string Path, string Text)[] files)
+    private void Commit(string subject, params (string Path, string? Text)[] files)
     {
-        foreach (var (path, text) in files)
+        if (_begun is not null)
         {
-            Write(path, text);
-            Git("--literal-pathspecs", "add", "--", path);
+            _begun.Add(new("feature", subject, files));
+            return;
         }
+        foreach (var (path, text) in files) Write(path, text!);
+        Git(["--literal-pathspecs", "add", "--", .. files.Select(f => f.Path)]);
         Git("commit", "-q", "-m", subject);
     }
 
