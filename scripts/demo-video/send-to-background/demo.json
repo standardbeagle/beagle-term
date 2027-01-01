@@ -1,0 +1,74 @@
+{
+  "name": "send-to-background",
+  "poster": 40,
+  "segments": [
+    {
+      "id": "background",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/background.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "A desktop terminal that keeps your prompt free when you start a command with /x"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "In BeagleTerm, a desktop terminal, deploy-docs.ps1 holds my prompt. Background looks like the fix, <#0.2#> but only makes room. Another way frees the prompt."
+      },
+      {
+        "id": "n2",
+        "text": "I click Background to tuck the deploy away. The block steps aside and reads backgrounded."
+      },
+      {
+        "id": "n3",
+        "text": "When I type ls, the command bar just queues it. Background only moves the block, so the shell's still busy with the deploy.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n4",
+        "text": "Once the script ends, that queued ls finally runs."
+      },
+      {
+        "id": "n5",
+        "text": "For a free prompt, I run slash x npm run build. Because it gets its own terminal, the command bar's free at once."
+      },
+      {
+        "id": "n6",
+        "text": "I'll park the build with the Dock button. It moves to the dock on the right as a live miniature."
+      },
+      {
+        "id": "n7",
+        "text": "At the free prompt, I run cat package.json to check the build script. It shows ./build.sh right away while the miniature keeps moving."
+      },
+      {
+        "id": "n8",
+        "text": "Did Background drop any output? I open the deploy block. <#0.2#> No, every line's there up to docs deployed, even what printed after the click."
+      },
+      {
+        "id": "n9",
+        "text": "One click on its miniature brings the build back to full size, already on a later step."
+      },
+      {
+        "id": "n10",
+        "text": "With Background, ls had to wait for the deploy. <#0.2#> With slash x, cat package.json answered at once.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
