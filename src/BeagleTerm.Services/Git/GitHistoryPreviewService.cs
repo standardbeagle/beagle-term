@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Globalization;
 using System.Text.RegularExpressions;
+using BeagleTerm.Lifetimes;
 
 namespace BeagleTerm.PowerShell.Git;
 
@@ -379,7 +380,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         if (await ObjectsOf(cwd, ct).ConfigureAwait(false) is not { } objects) return preview with { Refusal = HistoryPreviewRefusal.Failed };
 
         // Owner-only by construction: what git writes here is the user's source.
-        var folder = Directory.CreateTempSubdirectory("beagle-history-");
+        var folder = new TempFolder("history");
         try
         {
             var env = await OwnObjects(folder, objects, ct).ConfigureAwait(false);
@@ -565,7 +566,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         }
         finally
         {
-            DeleteObjects(folder);
+            folder.Dispose();
         }
     }
 
@@ -597,7 +598,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         Line(cwd, ct, "rev-parse", "--path-format=absolute", "--git-path", "objects");
 
     /// <summary>What makes git write its objects to <paramref name="folder"/>, and read those of the repository too.</summary>
-    private static async Task<Dictionary<string, string>> OwnObjects(DirectoryInfo folder, string objects, CancellationToken ct)
+    private static async Task<Dictionary<string, string>> OwnObjects(TempFolder folder, string objects, CancellationToken ct)
     {
         // The alternates FILE, not the environment variable: that one splits a path at ':'.
         Directory.CreateDirectory(Path.Combine(folder.FullName, "info"));
@@ -616,7 +617,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             || await Resolve(cwd, "HEAD", ct).ConfigureAwait(false) is not { } head
             || await Line(cwd, ct, "rev-parse", "--show-toplevel").ConfigureAwait(false) is not { } top
             || await ObjectsOf(cwd, ct).ConfigureAwait(false) is not { } objects) return no;
-        var folder = Directory.CreateTempSubdirectory("beagle-history-");
+        var folder = new TempFolder("history");
         try
         {
             var env = await OwnObjects(folder, objects, ct).ConfigureAwait(false);
@@ -624,7 +625,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                 && await ReadChanges(top, Path.Combine(folder.FullName, "open.diff"), head, tree, env, ct).ConfigureAwait(false) is [{ } change]
                 ? new(null, HistoryChanges.Shown([change], MaxShownChanges)) { Diff = change.Diff } : no;
         }
-        finally { DeleteObjects(folder); }
+        finally { folder.Dispose(); }
     }
 
     /// <summary>What a commit changes, to choose from. Not for a merge or a first commit, which no plan can split.</summary>
@@ -633,13 +634,13 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         var family = (await Line(cwd, ct, "rev-list", "--no-walk", "--parents", commit).ConfigureAwait(false))?.Split(' ');
         if (family is not { Length: 2 } || await Line(cwd, ct, "rev-parse", "--show-toplevel").ConfigureAwait(false) is not { } top)
             return new(HistoryPreviewRefusal.CannotSplit, []);
-        var folder = Directory.CreateTempSubdirectory("beagle-history-");
+        var folder = new TempFolder("history");
         try
         {
             return await ReadChanges(top, Path.Combine(folder.FullName, "split.diff"), family[1], family[0], ReadOnlyEnvironment, ct).ConfigureAwait(false) is { } files
                 ? new(null, HistoryChanges.Shown(files, MaxShownChanges)) : new(HistoryPreviewRefusal.CannotSplit, []);
         }
-        finally { DeleteObjects(folder); }
+        finally { folder.Dispose(); }
     }
 
     /// <summary>
@@ -1096,20 +1097,4 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
 
     [GeneratedRegex(@"(\d{1,4})\.(\d{1,4})")]
     private static partial Regex VersionPattern();
-
-    /// <summary>git writes loose objects read-only, which Windows refuses to delete.</summary>
-    private static void DeleteObjects(DirectoryInfo folder)
-    {
-        try
-        {
-            if (OperatingSystem.IsWindows())
-                foreach (var file in folder.EnumerateFiles("*", SearchOption.AllDirectories))
-                    file.Attributes = FileAttributes.Normal;
-            folder.Delete(recursive: true);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // A copy left in the temp folder is not worth failing a finished preview for.
-        }
-    }
 }

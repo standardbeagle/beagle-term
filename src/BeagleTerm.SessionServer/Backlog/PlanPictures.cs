@@ -1,4 +1,5 @@
 using System.Text;
+using BeagleTerm.Lifetimes;
 
 namespace BeagleTerm.SessionServer.Backlog;
 
@@ -14,9 +15,11 @@ internal sealed class PlanPictures : IDisposable
     // What both planners can look at. Any other kind is left out by name.
     private static readonly HashSet<string> Kinds = new(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".gif", ".webp" };
 
-    private PlanPictures(string folder, IReadOnlyList<string> paths) => (Folder, Paths) = (folder, paths);
+    private readonly TempFolder _folder;
 
-    public string Folder { get; }
+    private PlanPictures(TempFolder folder, IReadOnlyList<string> paths) => (_folder, Paths) = (folder, paths);
+
+    public string Folder => _folder.FullName;
     public IReadOnlyList<string> Paths { get; }
 
     internal static bool IsPicture(string name) => Kinds.Contains(Path.GetExtension(name));
@@ -31,7 +34,7 @@ internal sealed class PlanPictures : IDisposable
     internal static async Task<PlanPictures?> CopyAsync(IReadOnlyList<BacklogFile>? pictures, CancellationToken ct)
     {
         if (pictures is not { Count: > 0 }) return null;
-        var copies = new PlanPictures(Directory.CreateTempSubdirectory("beagle-plan-pictures-").FullName, // for this user only
+        var copies = new PlanPictures(new TempFolder("plan-pictures"),
             pictures.Select(p => p.Name).ToList());
         try
         {
@@ -53,7 +56,7 @@ internal sealed class PlanPictures : IDisposable
                 }
                 paths.Add(to);
             }
-            return new PlanPictures(copies.Folder, paths);
+            return new PlanPictures(copies._folder, paths);
         }
         catch
         {
@@ -66,12 +69,5 @@ internal sealed class PlanPictures : IDisposable
     internal void Tell(StringBuilder question) =>
         question.Append("\nThese pictures are attached to the task. Read each one with your file reading tool before you plan: ").AppendJoin(", ", Paths).Append('\n');
 
-    public void Dispose()
-    {
-        try { Directory.Delete(Folder, recursive: true); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            ServerLog.Log($"backlog plan: the copies of the pictures were not removed ({ex.GetType().Name})");
-        }
-    }
+    public void Dispose() => _folder.Dispose();
 }

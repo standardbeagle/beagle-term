@@ -1,3 +1,4 @@
+using BeagleTerm.Lifetimes;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Remoting;
@@ -57,6 +58,7 @@ internal sealed partial class SessionManagerInstance
         string processId, Action<string, string, int>? onExited, CancellationToken ct)
     {
         lock (_processAdmission) ThrowIfStopping();
+        RecordTerminal(processId, null, folder: null);
         IPtyConnection connection;
         try
         {
@@ -66,7 +68,14 @@ internal sealed partial class SessionManagerInstance
                 Name = $"beagle-process-{processId[..Math.Min(8, processId.Length)]}", Environment = new Dictionary<string, string>(),
             }, ct, ownEnvironment: false).ConfigureAwait(false);
         }
-        catch (PtyHostRequestException ex) when (ex.Reason is { } reason) { throw new RemoteTerminalRefusedException(reason, ex.Message); }
+        catch (Exception ex)
+        {
+            // One that may have started keeps its record.
+            if (ex is PtyHostSpawnUnsureException) Lifetimes?.NoteUnsure(Thing.Terminal(processId));
+            else Lifetimes?.Forget(Thing.Terminal(processId));
+            if (ex is PtyHostRequestException { Reason: { } reason }) throw new RemoteTerminalRefusedException(reason, ex.Message);
+            throw;
+        }
 
         return PublishRemote(connection, program, args, cols, rows, processId, onExited);
     }

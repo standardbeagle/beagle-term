@@ -109,6 +109,26 @@ public class LeftoverWatchTests
     }
 
     [Fact]
+    public async Task WhatIsStillNeededByTheRecords_IsNeitherListedNorEnded()
+    {
+        var (watch, host, time) = Make(live: ["t1"]);
+        string? needed = "the worktree one still needs it";
+        IReadOnlyCollection<int>? asked = null;
+        watch.RecordsNow = () => (terminal, pids) => { Assert.Equal("t1", terminal); asked = pids; return needed; };
+        host.Add(Tail(70, "t1", agentPid: 50));
+        await watch.SweepAsync(CancellationToken.None);
+        time.Advance(LeftoverWatch.Grace);
+        Assert.Empty(await watch.SweepAsync(CancellationToken.None));
+        Assert.Empty(watch.List());
+        Assert.Equal([70], asked);
+
+        needed = null;
+        await watch.SweepAsync(CancellationToken.None);
+        time.Advance(LeftoverWatch.Grace);
+        Assert.Equal(70, Assert.Single(await watch.SweepAsync(CancellationToken.None)).Pid);
+    }
+
+    [Fact]
     public async Task AProcessThatDetachesItselfAfterItWasSeen_IsLeftAloneWhileItWorks()
     {
         var (watch, host, time) = Make(live: ["t1"]);

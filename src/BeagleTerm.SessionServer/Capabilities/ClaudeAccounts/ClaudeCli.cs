@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Capabilities.AiUsage;
 using BeagleTerm.Utilities;
 
@@ -103,17 +104,17 @@ internal sealed class ClaudeCli(Func<string, string?>? find = null) : IClaudeCli
     {
         if (_find("claude") is not { } claude) throw new ClaudeLoginRefused("no-claude");
         var psi = StartInfo(claude, folder, ["auth", "login", "--claudeai", .. email is null ? Array.Empty<string>() : ["--email", email]]);
-        var scratch = Directory.CreateTempSubdirectory("beagle-login-").FullName;
-        var link = Path.Combine(scratch, "link");
+        var scratch = new TempFolder("login");
+        var link = Path.Combine(scratch.FullName, "link");
         try
         {
-            psi.Environment["BROWSER"] = LinkTaker(scratch, link);
+            psi.Environment["BROWSER"] = LinkTaker(scratch.FullName, link);
             psi.Environment[LinkFileVariable] = link;
             return new LoginProcess(Process.Start(psi) ?? throw new ClaudeLoginRefused("not-started"), scratch, link);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException or ClaudeLoginRefused)
         {
-            Directory.Delete(scratch, recursive: true);
+            scratch.Dispose();
             throw ex as ClaudeLoginRefused ?? new ClaudeLoginRefused("not-started");
         }
     }
@@ -139,10 +140,10 @@ internal sealed class ClaudeCli(Func<string, string?>? find = null) : IClaudeCli
     private sealed class LoginProcess : IClaudeLoginProcess
     {
         private readonly Process _process;
-        private readonly string _scratch;
+        private readonly TempFolder _scratch;
         private readonly string _link;
 
-        public LoginProcess(Process process, string scratch, string link)
+        public LoginProcess(Process process, TempFolder scratch, string link)
         {
             (_process, _scratch, _link) = (process, scratch, link);
             // Its output holds the link and nothing we need; drained so it never blocks on a full pipe, and never logged.
@@ -184,8 +185,7 @@ internal sealed class ClaudeCli(Func<string, string?>? find = null) : IClaudeCli
         {
             Kill();
             _process.Dispose();
-            try { Directory.Delete(_scratch, recursive: true); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            _scratch.Dispose();
         }
     }
 }
