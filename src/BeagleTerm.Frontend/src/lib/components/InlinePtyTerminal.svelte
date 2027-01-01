@@ -723,6 +723,12 @@
     // in the desktop window is a bare WebView or nothing, so a URL in a finished block was dead.
     pty = createPtyInstance(xterm, containerRef, undefined, linkContext(), false);
     pty.terminal.options.disableStdin = true;
+    drawScreen(screen, shrinkToContent);
+  }
+
+  /** Writes a kept screen into the terminal; `drawn` once it is parsed. */
+  function drawScreen(screen: NonNullable<ExecutionRenderState['screen']>, drawn?: () => void) {
+    if (!pty) return;
     // The width it was drawn at, so nothing re-wraps; shrinkToContent sets the rows.
     if (screen.cols > 1) pty.terminal.resize(screen.cols, Math.max(pty.terminal.rows, screen.rows ?? 0));
     // What was kept is all the terminal held: its scrollback and the rows below it. This terminal can have fewer rows
@@ -733,7 +739,7 @@
       pendingWrites--;
       if (destroyed || !pty) return;
       if (screen.marks?.length) pty.restorePromptMarks(screen.marks);
-      shrinkToContent();
+      drawn?.();
     });
   }
 
@@ -1129,6 +1135,11 @@
     /** Reads the keys held for a process not yet bound (set where the buffer lives). */
     let heldInput: () => string = () => '';
 
+    /** Its program had ended when the block was mounted. */
+    const endedBefore = completed;
+    /** What is kept of such a block when it is older than the end: drawn if the daemon has no last screen. */
+    let olderScreen: ExecutionRenderState['screen'];
+
     const teardown = () => {
       // Unmounting mid-start (the execution re-keyed, the output regrouped): the block that
       // replaces this one for the same process carries on with the claim and the held keys.
@@ -1201,8 +1212,11 @@
       // removed (Ctrl+L, a close) still in its process state and copy it back in — a live block
       // resurrected from nothing. A microtask runs once the flush has committed, when a removed
       // block is really gone and the write finds nothing to update.
-      if (!screenSaved) {
-        const screen = captureScreen();
+      // A block that had ended before it was mounted and still waits for its last screen has nothing to save: what is
+      // kept is better than its empty terminal.
+      if (!screenSaved && (exited || !endedBefore)) {
+        const taken = captureScreen();
+        const screen: ExecutionRenderState['screen'] = taken && !exited ? { ...taken, midRun: true } : taken;
         const executionId = _executionId;
         if (screen) queueMicrotask(() => desktopStore.updateExecutionRenderState(executionId, { screen }));
       }
@@ -1222,15 +1236,19 @@
 
     if (completed) {
       const renderState = desktopStore.getExecutionRenderState(_executionId);
-      if (renderState?.shrunkHeight && wrapperRef) {
+      const screen = renderState?.screen;
+      // Its program ended while the block was off the screen: what is kept is older than its end, so the daemon is asked
+      // for the last screen, as for a block nothing was kept of. The older one is drawn when the daemon has none.
+      const outdated = !!screen?.midRun && !!attachSessionId;
+      if (outdated) olderScreen = screen;
+      if (!outdated && renderState?.shrunkHeight && wrapperRef) {
         wrapperRef.style.height = renderState.shrunkHeight;
         wrapperRef.style.minHeight = 'auto';
         exited = true;
       }
       // The process is gone, so there is nothing to attach to: the block's contents are the
       // screen it was left with. Replayed read-only; the store already holds it.
-      const screen = renderState?.screen;
-      if (screen) {
+      if (screen && !outdated) {
         exited = true;
         screenSaved = true;
         loadXterm().then(
@@ -1240,10 +1258,10 @@
       }
       // Its program ended before the block was drawn (a quick one, a busy window): nothing was ever kept here, and the
       // daemon still has the last screen (EndedScreens). It is asked for below, by the attach any block makes.
-      if (screen || renderState?.shrunkHeight || !attachSessionId) return teardown;
+      if (!outdated && (screen || renderState?.shrunkHeight || !attachSessionId)) return teardown;
     }
     /** The block had ended when it was mounted: it asks for its last screen, and has nothing to report. */
-    const record = completed;
+    const record = endedBefore;
 
     if (!sessionManagerId && !attachSessionId) {
       throw new Error('InlinePtyTerminal requires sessionManagerId or attachSessionId');
@@ -1800,8 +1818,11 @@
         if (attachTarget && !exited) {
           const verdict = classifyAttachError(payload, { processId: attachTarget, correlationId: attachCorrelationId });
           if (record) {
-            // Its last screen is not kept any more, or cannot be had: the block stays the empty record it was.
-            if (verdict !== 'ignore') handleExit(null);
+            // Its last screen is not kept any more, or cannot be had: the block shows the older one, or stays the empty
+            // record it was.
+            if (verdict === 'ignore') return;
+            if (olderScreen) drawScreen(olderScreen);
+            handleExit(null);
             return;
           }
           if (verdict === 'restarted') {
