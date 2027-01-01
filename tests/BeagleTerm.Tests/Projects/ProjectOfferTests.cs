@@ -440,6 +440,49 @@ public sealed class ProjectOfferTests : IDisposable
             f => Assert.Equal(FolderPlace.Real, places.ByPath(Path.Combine(_home, f))));
     }
 
+    private const string TaskId = "01mb5jzjvt7qvck859vfx1zgny";
+
+    [Fact]
+    public void A_tools_copies_are_its_work_wherever_they_are_and_a_folder_with_a_similar_name_is_not()
+    {
+        var places = new FolderPlaces([_tmp], _home);
+        Assert.All(new[] { "/mnt/c/Users/dev/.tman", "/mnt/c/Users/dev/.tman/jobs/1/app", "/work/app/.tman/x", @"C:\Users\dev\.tman\x",
+                $"/work/app.tasks/{TaskId}", $"/work/app.tasks/{TaskId}/src", Path.Combine(_home, "work", "app.tasks", TaskId) },
+            f => Assert.Equal(FolderPlace.AgentWork, places.ByPath(f)));
+        Assert.All(new[] { "/work/.tman-notes", "/work/tman", "/work/my.tasks", "/work/my.tasks/app", $"/work/.tasks/{TaskId}", $"/work/{TaskId}" },
+            f => Assert.Equal(FolderPlace.Real, places.ByPath(f)));
+    }
+
+    [Fact]
+    public void Runs_list_a_real_or_pinned_project_and_no_throwaway_copy()
+    {
+        var reg = NewRegistry();
+        bool Listed(string root, string? main = null, bool record = true)
+        {
+            var repo = new RepoIdentity(RepoIdentityStates.Repo, root, main ?? root, null, main is not null, null);
+            var key = record ? reg.Record(root, repo, opened: true) : null;
+            return reg.Offer!.ListedByRuns(key is null ? null : reg.Get(key), repo, root);
+        }
+
+        // Known to the registry or not, the answer is the same.
+        foreach (var record in new[] { true, false })
+        {
+            Assert.True(Listed(Path.Combine(_home, "work/app"), record: record));
+            Assert.False(Listed(Path.Combine(_tmp, "clone"), record: record));
+            Assert.False(Listed(Path.Combine(_home, "work/scratch/app/gate"), Path.Combine(_home, "work/scratch/app/.shared.git"), record));
+            Assert.False(Listed(Path.Combine(_home, "work/app/.tman/gate"), Path.Combine(_home, "work/app/.tman/.shared.git"), record));
+            // A task's copy of a repository that is a real folder is that project.
+            Assert.True(Listed(Path.Combine(_home, "work/lib.tasks", TaskId), Path.Combine(_home, "work/lib"), record));
+        }
+
+        // The copy of a task that has ended is no repository any more, only a folder.
+        var ended = Path.Combine(_home, "work/lib.tasks", TaskId);
+        var folder = reg.Record(ended, RepoIdentity.NoRepo, opened: true)!;
+        Assert.False(reg.Offer!.ListedByRuns(reg.Get(folder), RepoIdentity.NoRepo, ended));
+        Assert.True(reg.SetPinned(folder, true) is not null);
+        Assert.True(reg.Offer!.ListedByRuns(reg.Get(folder), RepoIdentity.NoRepo, ended));
+    }
+
     [Fact]
     public void A_repository_that_gains_an_origin_is_offered_once_and_what_is_filed_under_the_old_key_stays_listed()
     {
