@@ -110,6 +110,6 @@ export default async (d) => {
   await clickOn(page, entry('Count TODOs').first());
   await toast.last().waitFor({timeout: 10_000});
   await n9();
-  await d.sleep(1200);   // the message of the last run stays in the picture, however late it came
+  await d.sleep(300);   // the message of the last run stays in the picture, however late it came
   d.mark('end');
 };
