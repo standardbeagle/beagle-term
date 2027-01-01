@@ -28,13 +28,15 @@
     owners: readonly (string | null | undefined)[];
     /** The desktop whose collapse choice it reads and writes; none: not persisted. */
     desktopId?: string | null;
+    /** Its panels are cards here too: a chat has no pane whose tabs would show them. */
+    panels?: boolean;
   }
 
-  let { owners, desktopId = null }: Props = $props();
+  let { owners, desktopId = null, panels = false }: Props = $props();
 
   const ownerIds = $derived(owners.filter((o): o is string => !!o));
   const mine = $derived(ownerIds.length ? surfaces.forProcess(null, undefined, ownerIds, { includeAnswered: true }) : []);
-  const pinned = $derived(carouselItems(mine, ownerIds, surfaceRoute));
+  const pinned = $derived(carouselItems(mine, ownerIds, surfaceRoute, panels));
   const items = $derived(pinned.filter((i) => i.surface.kind !== 'frame'));
   /** A pinned page: a button that opens it in the panel. */
   const pages = $derived(pinned.filter((i) => i.surface.kind === 'frame'));
@@ -78,6 +80,8 @@
     for (const i of list) known.add(i.key);
     const keys = new Set(list.map((i) => i.key));
     if ([...shownKeys].some((k) => !keys.has(k))) tallest = 0;
+    // The last height measured is that of the card that left; the next card brings its own.
+    if (prior && !keys.has(prior)) slideHeight = 0;
     shownKeys = keys;
     if (next !== prior) {
       direction = 1;
@@ -143,7 +147,7 @@
   </div>
 {:else}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <section class="carousel" data-testid="agent-carousel" aria-roledescription="carousel" aria-label="Notes this agent pinned"
+  <section class="carousel" data-testid="agent-carousel" aria-roledescription="carousel" aria-label={panels ? 'What this agent shows' : 'Notes this agent pinned'}
     onkeydown={onKeydown}
     onfocusin={() => (focusWithin = true)}
     onfocusout={(e) => { if (!(e.relatedTarget instanceof Node && (e.currentTarget as HTMLElement).contains(e.relatedTarget))) focusWithin = false; }}
