@@ -18,6 +18,8 @@ export interface ConsentProcess {
 
 export function consentEvidence(q: Pick<SecretConsentQuestion, 'names' | 'kind'>): string {
   if (q.kind === 'hook') return 'Asking whether to set the command that runs after each backup';
+  if (q.kind === 'folder') return 'Asking whether to change the folder backups go to';
+  if (q.kind === 'restore') return 'Asking whether to restore a backup of your secrets';
   const names = q.names.length <= 3 ? q.names.join(', ') : `${q.names.slice(0, 3).join(', ')} and ${q.names.length - 3} more`;
   if (q.kind === 'store') return `Asking whether to store ${names}`;
   if (q.kind === 'delivery') return `Asking whether to change how new terminals get ${names}`;

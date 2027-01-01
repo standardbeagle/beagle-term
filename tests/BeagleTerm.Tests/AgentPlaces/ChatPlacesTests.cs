@@ -313,7 +313,7 @@ public sealed class ChatPlacesTests : IDisposable
 
     private static GitCommandResult Ok(string stdout) => new() { ExitCode = 0, Stdout = stdout, Stderr = "" };
 
-    private static string Canonical(string path) => Path.GetFullPath(path).TrimEnd('/', '\\');
+    private static string Canonical(string path) => RepoPaths.RealPath(path).TrimEnd('/', '\\');
 
     private string NewRepo(string name)
     {

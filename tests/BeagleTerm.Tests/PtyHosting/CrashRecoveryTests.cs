@@ -522,14 +522,16 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             server.StopCrashNotesForTests();
             await TellAsync(client, chatId, "stop");
             await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => s.Contains("\"result\"", StringComparison.Ordinal), "the chat rests");
-            Assert.DoesNotContain(name, (await NoteChatAsync(server, chatId)).Process!.PipeState!.Secrets ?? []);
+            // The note there is, which the chat's rest may have brought up to date already: nothing more has to change in it.
+            using var limit = new CancellationTokenSource(TestTimeouts.Hang);
+            await server.WriteCrashNotesAsync();
+            Assert.DoesNotContain(name, (await ListedAsync(chatId, limit.Token))?.Note.Process!.PipeState!.Secrets ?? []);
 
             LiveUpgradeTests.Result(await client.RequestAsync("secret.lease", new
             {
                 leases = new[] { new { name, value = "sk-" + Guid.NewGuid().ToString("N"), delivery = "auto" } },
             }), "secret.lease");
 
-            using var limit = new CancellationTokenSource(TestTimeouts.Hang);
             Assert.Contains(name, (await ListedAsync(chatId, limit.Token))!.Value.Note.Process!.PipeState!.Secrets ?? []);
             await client.RequestAsync("process.kill", new { processId = chatId });
             await AssertEndsAsync(pid, "process.kill reaches the chat");

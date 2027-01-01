@@ -54,6 +54,33 @@ public sealed class RepoIdentityResolverTests : IDisposable
         File.WriteAllText(Path.Combine(gitDir, "config"), config);
     }
 
+    /// <summary>Where a folder really is: the temp directory itself may be named through a link.</summary>
+    private static string Real(string folder) => RepoPaths.Canonicalize(RepoPaths.RealPath(folder));
+
+    /// <summary>A shell in the folder it was sent to says the link; <c>/proc</c> and git say where it really is.</summary>
+    [SkippableFact]
+    public void A_repository_reached_through_a_link_is_the_same_project_as_by_its_own_name()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a symbolic link needs a privilege there");
+        var real = Real(MakeRepo("disk/app"));
+        var gitDir = Path.Combine(real, ".git", "worktrees", "wt");
+        MakeGitDir(gitDir, "ref: refs/heads/task");
+        File.WriteAllText(Path.Combine(gitDir, "commondir"), "../..\n");
+        var link = Path.Combine(_root, "app");
+        Directory.CreateSymbolicLink(link, real);
+        var deep = Directory.CreateDirectory(Path.Combine(real, "src")).FullName;
+        var worktree = Directory.CreateDirectory(Path.Combine(_root, "wt")).FullName;
+        // A worktree made from a shell that was in the link.
+        File.WriteAllText(Path.Combine(worktree, ".git"), $"gitdir: {Path.Combine(link, ".git", "worktrees", "wt")}\n");
+
+        var byName = RepoIdentityResolver.Resolve(real);
+        Assert.Equal("repo:" + real, byName.ProjectKey);
+        Assert.Equal(byName, RepoIdentityResolver.Resolve(link));
+        Assert.Equal(byName, RepoIdentityResolver.Resolve(Path.Combine(link, "src")));
+        Assert.Equal(byName, RepoIdentityResolver.Resolve(deep));
+        Assert.Equal(byName.ProjectKey, RepoIdentityResolver.Resolve(worktree).ProjectKey);
+    }
+
     private string MakeRepo(string name, string head = "ref: refs/heads/main", string? originUrl = null)
     {
         var repo = Path.Combine(_root, name);
@@ -69,7 +96,7 @@ public sealed class RepoIdentityResolverTests : IDisposable
         var id = RepoIdentityResolver.Resolve(repo);
 
         Assert.Equal(RepoIdentityStates.Repo, id.State);
-        Assert.Equal(RepoPaths.Canonicalize(repo), id.Root);
+        Assert.Equal(Real(repo), id.Root);
         Assert.Equal(id.Root, id.MainRoot);
         Assert.Equal("main", id.Branch);
         Assert.False(id.IsLinkedWorktree);
@@ -87,7 +114,7 @@ public sealed class RepoIdentityResolverTests : IDisposable
         var id = RepoIdentityResolver.Resolve(deep);
 
         Assert.Equal(RepoIdentityStates.Repo, id.State);
-        Assert.Equal(RepoPaths.Canonicalize(repo), id.Root);
+        Assert.Equal(Real(repo), id.Root);
         Assert.Equal("feature/rail", id.Branch);
         Assert.Null(id.OriginUrl);
     }
@@ -121,8 +148,8 @@ public sealed class RepoIdentityResolverTests : IDisposable
 
         Assert.Equal(RepoIdentityStates.Repo, id.State);
         Assert.True(id.IsLinkedWorktree);
-        Assert.Equal(RepoPaths.Canonicalize(wt), id.Root);
-        Assert.Equal(RepoPaths.Canonicalize(main), id.MainRoot);
+        Assert.Equal(Real(wt), id.Root);
+        Assert.Equal(Real(main), id.MainRoot);
         Assert.Equal("task", id.Branch);
         Assert.Equal("github.com/Acme/Repo", id.OriginUrl);
     }
@@ -141,7 +168,7 @@ public sealed class RepoIdentityResolverTests : IDisposable
 
         Assert.Equal(RepoIdentityStates.Repo, id.State);
         Assert.False(id.IsLinkedWorktree);
-        Assert.Equal(RepoPaths.Canonicalize(sub), id.Root);
+        Assert.Equal(Real(sub), id.Root);
         Assert.Equal(id.Root, id.MainRoot);
     }
 

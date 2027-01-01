@@ -40,11 +40,13 @@ public sealed class ServiceUnderTmanTests : IDisposable
         return await ViewAsync(s);
     }
 
-    /// <summary>A pass once the end of the service's terminal was seen.</summary>
+    /// <summary>A pass once the end of the service's own terminal was seen: that of a copy it replaced may still be pending.</summary>
     private static async Task<AddonView> SeenAsync(AddonSupervisor s)
     {
+        var ended = (await ViewAsync(s)).ProcessId;
+        Assert.NotNull(ended);
         var deadline = DateTime.UtcNow + TestTimeouts.Hang;
-        while (s.PendingExitsForTests == 0)
+        while (!s.IsExitPendingForTests(ended))
         {
             Assert.True(DateTime.UtcNow < deadline, "the exit was not seen");
             await Task.Delay(10);
@@ -380,6 +382,30 @@ public sealed class ServiceUnderTmanTests : IDisposable
         _tman.End("r2", 1, "crash-looping", loop: true);
         Assert.Equal(AddonStates.Backoff, (await SeenAsync(s)).State);
         Assert.Equal(0, Raised);
+    }
+
+    /// <summary>The end of the replaced copy is heard of late, and that of the copy after it later still.</summary>
+    [Fact]
+    public async Task The_late_exit_of_a_replaced_copy_is_not_taken_for_that_of_the_one_that_ended()
+    {
+        using var s = NewServer();
+        await s.AddAsync(Lane(), replace: false);
+        var replaced = (await ViewAsync(s)).ProcessId!;
+        _host.HoldExit(replaced);
+        _tman.Set("r1", r => r with { Supervised = new SupervisedRun("waiting-to-restart", _time.GetUtcNow() + TimeSpan.FromMinutes(5), 2, _time.GetUtcNow(), 3, "boom") });
+        await PassAsync(s);
+        await s.AddAsync(Lane() with { Args = ["--fixed"] }, replace: true);
+        var current = (await PassAsync(s)).ProcessId!;
+        Assert.NotEqual(replaced, current);
+        _host.HoldExit(current);
+        await s.AddAsync(Lane() with { Args = ["--again"] }, replace: true);
+
+        _host.ReleaseExit(replaced);
+        await EventWaiters.WaitForConditionAsync(() => s.IsExitPendingForTests(replaced), TestTimeouts.Hang, "the exit of the replaced copy");
+        _tman.End("r2", 1, "crash-looping", loop: true);
+        var seen = SeenAsync(s);
+        _host.ReleaseExit(current);
+        Assert.Equal(AddonStates.Backoff, (await seen).State);
     }
 
     [Fact]
