@@ -71,11 +71,21 @@ export async function glide(page, x, y, {steps = 22} = {}) {
 export async function clickOn(page, locator, {position, pause = 220} = {}) {
   const loc = typeof locator === 'string' ? page.locator(locator) : locator;
   await loc.waitFor({state: 'visible', timeout: 15_000});
-  const box = await loc.boundingBox();
-  const x = box.x + (position ? position.x : box.width / 2);
-  const y = box.y + (position ? position.y : box.height / 2);
-  await glide(page, x, y);
+  const target = async () => {
+    const box = await loc.boundingBox();
+    return {x: box.x + (position ? position.x : box.width / 2), y: box.y + (position ? position.y : box.height / 2)};
+  };
+  let at = await target();
+  await glide(page, at.x, at.y);
   await sleep(page, pause);
+  // The page may have scrolled under the pointer on its way: follow, instead of clicking where it was.
+  for (let i = 0; i < 3; i++) {
+    const now = await target();
+    if (Math.hypot(now.x - at.x, now.y - at.y) < 3) break;
+    at = now;
+    await glide(page, at.x, at.y);
+    await sleep(page, pause);
+  }
   await page.mouse.down();
   await sleep(page, 90);
   await page.mouse.up();
@@ -91,6 +101,19 @@ export async function waitReady(page, timeout = 90_000) {
 }
 
 /**
+ * Settings → Appearance → Motion → Always animate. On Auto the window stops all motion while its computer is overloaded,
+ * and a build runner often is: the camera then jumped to its target, and every indicator stood still.
+ */
+async function keepMotion(page) {
+  await page.evaluate(async () => {
+    const {settingsStore} = await import('/src/lib/stores/settings.svelte.ts');
+    while (!settingsStore.loaded) await new Promise((r) => setTimeout(r, 50));   // a change before that is refused
+    if (settingsStore.motionPreference !== 'always') settingsStore.setMotionPreference('always');
+  });
+  await page.waitForFunction(() => document.documentElement.dataset.motion === 'full', null, {timeout: 30_000});
+}
+
+/**
  * Open the app (a reload, or the first visit) and wait for a ready session. If the auto-session
  * did not fire (a connection picker instead of a command bar), navigate once more, as the E2E
  * fixture does.
@@ -101,6 +124,7 @@ export async function openApp(page, url, {timeout = 90_000, ready = true, colorS
   // A cold Vite (fresh node_modules) pre-bundles every dependency on the first load: minutes on a
   // busy runner, not the default 30 s.
   await load(page, url, {waitUntil: 'load', timeout: 180_000});
+  await keepMotion(page);
   if (ready === 'app') {
     // The restored desktop may have a terminal in front, which hides the command bar: the app is up
     // when the desktops list is (its + New), whatever is in front.
@@ -423,7 +447,10 @@ export async function waitAnyPty(page, re, timeout = 30_000) {
 export function say(d, id, {wait = true, fallbackMs = 2500} = {}) {
   let hold;
   try { hold = d.say(id, {wait: false}); } catch { hold = d.sleep(fallbackMs); }
-  return wait ? hold : Promise.resolve(hold).then(() => {});
+  if (wait) return hold;
+  const line = Promise.resolve(hold).then(() => {});
+  line.catch(() => {});       // a take that fails closes the page under a playing line: its own error is the one to report
+  return line;
 }
 
 /**
@@ -494,6 +521,19 @@ export async function moveIn(page, {x, y}, {scale = 1.7, ms = 2400, ease = 'cubi
     await sleep(page, back + 60);
     await page.evaluate(() => { window.__moveIn.cancel(); document.body.style.transformOrigin = ''; });
   };
+}
+
+/** Open a block that folded when a newer command started, with the arrow in its header, and wait until `shown` inside it is visible. */
+export async function unfoldBlock(page, block, shown) {
+  const arrow = block.locator('.collapse-toggle').first();
+  if (await arrow.getAttribute('aria-expanded') === 'false') await clickOn(page, arrow);
+  await shown.waitFor({state: 'visible', timeout: 5_000});
+}
+
+/** Open a film on something: the camera moves in on it from the first frame, by default on the command bar. `top` keeps its upper left corner in place, for a terminal. */
+export async function openOn(page, locator = page.locator(sel.textarea).first(), {scale = 1.6, ms = 2700, top = false} = {}) {
+  const box = await locator.boundingBox();
+  return moveIn(page, {x: box.x, y: box.y + (top ? 0 : box.height)}, {scale, ms, ease: 'cubic-bezier(.3,0,.8,.9)'});
 }
 
 /**
@@ -570,7 +610,7 @@ export async function keycap(page, text, {ms = 1800} = {}) {
       padding: '10px 22px', borderRadius: '10px', background: 'rgba(20,24,32,.92)', color: '#fff',
       font: '600 26px system-ui, sans-serif', border: '1px solid rgba(255,255,255,.35)',
       boxShadow: '0 6px 24px rgba(0,0,0,.5)', zIndex: 2147483646, pointerEvents: 'none'});
-    document.body.appendChild(k);
+    document.documentElement.appendChild(k);   // as the ring: moveIn scales the body, and would push it out of the picture
     setTimeout(() => k.remove(), ms);
   }, {text, ms});
 }
