@@ -38,6 +38,10 @@ Unsaved editor drafts stay with their editor and return on reload, and built-in 
 
 On Linux and Windows, a live upgrade hands open terminals to a newer session server with their processes running; macOS has no live upgrade. Running console commands (`sleep 600` in the console, not under `/x`) and `/acp` chats aren't carried by default; BeagleTerm asks first. `/claude` chats keep running by default on Windows and on Linux with .NET 10+, and otherwise restart with `--resume`.
 
+Below, a live upgrade replaces the session server while `htop` and a build run in two terminals, and `htop`'s process ID stays the same.
+
+![BeagleTerm session server replaced while a build runs and htop keeps its process ID](film:server-upgraded)
+
 An in-app update of the Windows app is separate from a live upgrade. **In the current release, applying one stops the local session server and ends your local programs.** Finish that work before clicking **Restart now? Local sessions end**. Newer, unreleased builds usually upgrade it live, stopping it only when it runs from the install folder. Linux and macOS builds don't self-update; they notify you of a newer release, and running the install command upgrades them.
 
 A plain stop, restart, or reboot ends every running process, leaving what's saved on the owning host:
