@@ -1,10 +1,12 @@
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Lifetimes;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
@@ -32,6 +34,10 @@ public sealed class BacklogBranchesTests : IDisposable
     private Task _mayLook = Task.CompletedTask;
     private bool _finished;
 
+    private readonly LifetimeStore _records;
+
+    public BacklogBranchesTests() => _records = new LifetimeStore(Path.Combine(_temp.Path, "records"), _time);
+
     public void Dispose() => _temp.Dispose();
 
     private string Remote => Path.Combine(_temp.Path, "remote.git");
@@ -58,9 +64,11 @@ public sealed class BacklogBranchesTests : IDisposable
         }
         var main = new BacklogMain(_time);
         BacklogService service = null!;
+        var merged = new MergedCleanup(time: _time);
+        var lifetimes = new LifetimeKeeper(_records, _time);
         var ledger = new BranchLedger(main, new BranchDrops(Path.Combine(_temp.Path, "drops"), _time), _time)
         {
-            FoldersOf = _ => [Checkout],
+            FoldersOf = _ => [Checkout], Merged = merged, Lifetimes = lifetimes,
             RequestsOf = async (_, ct) => { await _mayLook.WaitAsync(ct); return _requests; },
             WorkersOf = (_, b) => service.List().FirstOrDefault(i => i.IsActive && i.RanIn == b.Worktree && _live.Contains(i.ProcessId ?? "")) is { } i
                 ? new([i.ProcessId!], true, i.Title) : BranchWorkers.None with { LastAt = service.LastWorkOn(b.Name) },
@@ -69,7 +77,7 @@ public sealed class BacklogBranchesTests : IDisposable
         {
             NudgeOnChange = false, InstanceId = "d1", ProjectRoot = _ => Checkout, IsLive = _live.Contains,
             AgentFolders = () => [Checkout], // so that each item gets a branch of its own
-            Worktrees = new GitBacklogWorktrees(), Main = main, Branches = ledger, Told = told, FollowedProjects = () => [(Project, "app")],
+            Worktrees = new GitBacklogWorktrees { Merged = merged, Lifetimes = lifetimes }, Main = main, Branches = ledger, Told = told, FollowedProjects = () => [(Project, "app")],
             FactsOf = pid => _live.Contains(pid) ? new BacklogAgentFacts(_finished ? "ready" : "working", OwnWord: true, TurnEnded: _finished, WakeUps: 0, Asked: false) : null,
             AskAgent = (_, text, _) => { _asked.Add(text); return Task.FromResult(true); },
             BranchesSeen = (now, _) => _seen.Add(now),
@@ -401,6 +409,52 @@ public sealed class BacklogBranchesTests : IDisposable
         Assert.False(Directory.Exists(item.Worktree.Path));
         Assert.Equal("main", await Git(Remote, "for-each-ref", "--format=%(refname:short)", "refs/heads"));
         Assert.Equal((BacklogLanding.Landed, "removed"), (s.Store.Get(item.Id)!.Landing, s.Store.Get(item.Id)!.WorktreeState));
+    }
+
+    /// <summary>The names an agent chose itself go with its item too; a branch that was there before, and one nobody put down the owner of, do not.</summary>
+    [Fact]
+    public async Task Every_branch_its_agent_made_goes_with_a_merged_item_and_none_of_anybody_elses()
+    {
+        using var s = await NewService();
+        await Git(Checkout, "branch", "-q", "mine");
+        // Named like an item's: of another BeagleTerm's in the same repository, or of somebody who likes the name.
+        await Git(Checkout, "branch", "-q", "bl/0123456789");
+        await Git(Checkout, "branch", "-q", "visited");
+        var id = Queue(s);
+        await s.TickAsync(CancellationToken.None);
+        var item = s.Store.Get(id)!;
+        var tree = item.Worktree!.Path;
+        foreach (var branch in new[] { "first-part", "second-part" })
+        {
+            await Git(tree, "checkout", "-q", "-b", branch);
+            await File.WriteAllTextAsync(Path.Combine(tree, branch + ".txt"), "work\n");
+            await Git(tree, "add", branch + ".txt");
+            await Git(tree, "commit", "-q", "-m", branch);
+            await Git(tree, "push", "-q", "origin", branch);
+            await Look(s);
+        }
+        // Made since by somebody else, and only looked at here.
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        await Git(Checkout, "branch", "-q", "theirs", "second-part");
+        await Task.Delay(TimeSpan.FromSeconds(3));
+        foreach (var branch in new[] { "visited", "theirs" })
+        {
+            await Git(tree, "checkout", "-q", branch);
+            await Look(s);
+        }
+        await Git(tree, "checkout", "-q", "second-part");
+        await Git(tree, "branch", "-q", "-m", "last-part");
+        await Git(tree, "push", "-q", "origin", "last-part", ":second-part");
+        await Git(Checkout, "merge", "-q", "--no-ff", "last-part", "-m", "merge");
+        await Git(Checkout, "push", "-q", "origin", "main");
+        await Look(s);
+        Assert.True(Directory.Exists(tree)); // its item goes on
+
+        await End(s, item);
+        await Look(s, TimeSpan.FromMinutes(15));
+        Assert.Equal("bl/0123456789\nmain\nmine\ntheirs\nvisited", await Git(Checkout, "for-each-ref", "--format=%(refname:short)", "refs/heads"));
+        Assert.Equal("main", await Git(Remote, "for-each-ref", "--format=%(refname:short)", "refs/heads"));
+        Assert.False(Directory.Exists(tree));
     }
 
     [Fact]

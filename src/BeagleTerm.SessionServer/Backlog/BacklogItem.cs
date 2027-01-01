@@ -126,6 +126,8 @@ internal sealed record BacklogItem
     internal const string ByProgram = "program";
     public DateTime? StartedAt { get; init; }
     public DateTime? EndedAt { get; init; }
+    /// <summary>When it last went on after it had ended; what was done in its folder in between is not its agent's.</summary>
+    public DateTime? ReopenedAt { get; init; }
     /// <summary>Its start failed without an answer, so an agent may be at work for it that nothing here can name. Until it is queued again.</summary>
     public bool MayBeRunning { get; init; }
     public int? ExitCode { get; init; }
