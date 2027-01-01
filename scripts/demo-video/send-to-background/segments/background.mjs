@@ -45,7 +45,7 @@ export default async (d) => {
   d.mark('released');
   await say(d, 'n4');
   const n5 = say(d, 'n5', {wait: false});
-  await d.sleep(500);
+  await d.sleep(1700);
   await runCommand(page, '/x npm run build', {wait: 'started'});
   await waitForPty(page);
   d.mark('terminal');

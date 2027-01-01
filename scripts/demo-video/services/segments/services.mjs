@@ -23,11 +23,11 @@ export default async (d, {labels}) => {
   d.mark('go');
   const moveOut = await openOn(page, page.locator('.desktop-content:not(.hidden) .execution-block').last(), {top: true});
   const n1 = say(d, 'n1', {wait: false});
-  await d.sleep(1600);
+  await d.sleep(700);
   await stackSh(`kill -9 ${await pid()}`);          // run by hand, it stays dead
   await waitAnyPty(page, /Killed/);
   d.mark('dead');
-  await d.sleep(2300);
+  await d.sleep(3200);
   await typeSlow(page, 'bctl service add web --cwd ~/shop', {delay: 90});
   await n1;
   const n2 = say(d, 'n2', {wait: false});
@@ -62,7 +62,7 @@ export default async (d, {labels}) => {
   await typeSlow(page, 'pgrep dev-server\n', {delay: 60});
   await waitAnyPty(page, new RegExp(`^\\s*${before}\\s*$`, 'm'));
   d.mark('process-id');
-  await d.sleep(3300);   // it restarts six seconds after the kill, and "just now" lasts five: n7 has to start within those
+  await d.sleep(4000);   // it restarts six seconds after the kill, and "just now" lasts five: n7 has to start within those
   await typeSlow(page, `kill -9 ${before}\n`, {delay: 80});
   const unmark = await note(page, `${labels.pid_before} ${before}`);
   await row.filter({hasText: /Crashed, restarting/}).waitFor({timeout: 15_000});
