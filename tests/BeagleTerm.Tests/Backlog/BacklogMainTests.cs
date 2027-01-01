@@ -1,3 +1,4 @@
+using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.Tests.Helpers;
@@ -1051,6 +1052,56 @@ public sealed class BacklogMainTests : IDisposable
         var more = await Save(work, "src/more.cs", "1");
         Assert.Equal(["src/more.cs"], (await _main.BranchAsync(Checkout, "trial", CancellationToken.None))!.Paths);
         Assert.False(await _main.HasLandedAsync(Checkout, more, CancellationToken.None, filesOnly: true));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // the user's own settings, which change what git prints
+    public async Task What_somebody_wrote_in_a_merge_is_open_work(bool settings)
+    {
+        var first = await NewRepos();
+        if (settings)
+        {
+            foreach (var (name, value) in new[] { ("log.diffMerges", "off"), ("log.follow", "true"), ("color.ui", "always"), ("diff.relative", "true"), ("log.showSignature", "true") })
+                await Git(Checkout, "config", name, value);
+        }
+        var wt = (await new GitBacklogWorktrees().CreateAsync(Checkout, "bl_one", CancellationToken.None, at: first))!;
+        var one = await Save(wt.Path, "src/three/c.cs", "3");
+        await Save(Other, "src/two/b.cs", "2");
+        await Git(Other, "push", "-q", "origin", "main");
+        await Git(wt.Path, "fetch", "-q");
+        await Git(wt.Path, "merge", "-q", "--no-commit", "origin/main");
+        await File.WriteAllTextAsync(Path.Combine(wt.Path, "src/one/a.cs"), "adapted");
+        // No file of Windows has a quote in its name.
+        string[] quoted = OperatingSystem.IsWindows() ? [] : ["src/one/\"new\".cs"];
+        foreach (var name in quoted) await File.WriteAllTextAsync(Path.Combine(wt.Path, name), "1");
+        var tip = await Save(wt.Path, "src/one/new ü.cs", "1");
+        await Merge(wt.Path, one, squash: false);
+        await Git(Checkout, "fetch", "-q");
+
+        Assert.Equal([.. quoted, "src/one/a.cs", "src/one/new ü.cs"], (await _main.WorkAsync(wt.Path, CancellationToken.None))!.Paths);
+        Assert.False(await _main.HasLandedAsync(Checkout, tip, CancellationToken.None, filesOnly: true));
+    }
+
+    [Fact]
+    public async Task A_merged_pull_request_frees_its_files_though_main_has_them_otherwise_and_the_folder_still_stands_on_its_branch()
+    {
+        var first = await NewRepos();
+        var (s, id, folder) = await OneAtWork(first, () => new("working", OwnWord: true), "own");
+        await Git(folder, "switch", "-q", "-c", "own");
+        var tip = await Save(folder, "src/one/a.cs", "better");
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(["src/one/a.cs"], s.Store.Get(id)!.ChangedPaths);
+        // Put together with what main had: that version was never on the branch.
+        await Save(Other, "src/one/a.cs", "better, and more");
+        await Git(Other, "push", "-q", "origin", "main");
+        _main.Merged.Hear(await Git(Checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"), new GitHubWork(GitHubWorkStates.Ok, DefaultBranch: "main")
+        {
+            Merged = [new(7, "Own", "own", null, 0, _time.GetUtcNow().ToUnixTimeMilliseconds(), false) { Base = "main", HeadCommit = tip }],
+        }, new HashSet<string> { "own" });
+        await Look(s, BacklogMain.FetchEvery);
+        await Look(s, TimeSpan.Zero);
+        Assert.Empty(s.Store.Get(id)!.ChangedPaths!);
     }
 
     [Fact]

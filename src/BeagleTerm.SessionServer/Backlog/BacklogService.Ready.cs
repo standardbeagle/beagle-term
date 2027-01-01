@@ -830,6 +830,8 @@ internal sealed partial class BacklogService
         var rested = RestOf(before) is { } rest && RestsFor(rest, IdleGrace) ? rest : null;
         WorkDone? work;
         Dictionary<string, string>? tips = null;
+        // Its folder may stand on any branch of its own, and what was merged of one is finished wherever it is seen.
+        var owns = new Lazy<Func<string, bool>>(() => Owns(before));
         try
         {
             var refs = shared is not null && IsAtWork(before) ? shared : new();
@@ -856,7 +858,7 @@ internal sealed partial class BacklogService
                     work = work with { OffMain = work.OffMain || other.OffMain, Paths = [.. work.Paths.Concat(other.Paths).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)] };
                 }
 
-            Task<WorkDone?> ReadAsync() => folder == wt.Path ? main.WorkAsync(folder, ct, wt.BaseBranch, refs, b => b == wt.Branch) : LastAsync(before.Tip!, b => b == wt.Branch);
+            Task<WorkDone?> ReadAsync() => folder == wt.Path ? main.WorkAsync(folder, ct, wt.BaseBranch, refs, b => owns.Value(b)) : LastAsync(before.Tip!, b => owns.Value(b));
 
             // When git has thrown the commit away too, what it changed is still on record.
             async Task<WorkDone?> LastAsync(string last, Func<string, bool> of) => await main.ChangedByAsync(folder, last, ct, wt.BaseBranch, refs, of).ConfigureAwait(false) is var known

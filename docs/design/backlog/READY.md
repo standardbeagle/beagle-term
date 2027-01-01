@@ -120,8 +120,8 @@ put the smaller ones back.
 
 **What an item holds** is what its plan names and its open work, read anew at each look and never only added to: of the files its commits changed since they left
 main, those that main never had exactly as the item left them (`BacklogMain.OpenAsync`), and every file that is not committed. So a squash merge frees its files, also when
-main has changed them again, and work that came in several merges has landed when the last one has. A file that only a merge made as it is, such as in a trial of
-several branches that have all landed, is nobody's open work; only whoever deletes branches still counts it. `bctl backlog show` names the files an item
+main has changed them again, and work that came in several merges has landed when the last one has. A file that git alone put together in a merge, such as in a trial of
+several branches that have all landed, is nobody's open work, but what somebody wrote in a merge is; only whoever deletes branches still counts it. `bctl backlog show` names the files an item
 waits for, and whether the plan or the branch of each item brings them.
 
 An item's work is on main when its last commit is, or when none of its files is open. An agent may also work on a branch it made itself, in another folder: every branch its

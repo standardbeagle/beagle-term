@@ -135,26 +135,66 @@ internal static class RepositoryGit
 
     /// <summary>
     /// Every version of <paramref name="paths"/> that <paramref name="main"/>'s own line had after <paramref name="fork"/>, a merge with all it brought. Null when
-    /// that cannot be told; <c>All</c> is false when it is too much to read.
+    /// that cannot be told.
     /// </summary>
-    public static async Task<(HashSet<FileVersion> Versions, bool All)?> VersionsSinceAsync(string folder, string fork, string main, IReadOnlyCollection<string> paths, CancellationToken ct)
+    public static async Task<IReadOnlySet<FileVersion>?> VersionsSinceAsync(string folder, string fork, string main, IReadOnlyCollection<string> paths, CancellationToken ct)
     {
-        // More do not go on a command line: then all of main's are read.
-        string[] only = paths.Count <= MaxNamedPaths && paths.Sum(p => p.Length) <= MaxNamedChars ? [.. paths.Select(p => ":(top,literal)" + p)] : [];
-        var r = await AboutCommitsAsync(folder, [fork, main], ["log", "--no-follow", "--first-parent", "-m", .. Raw, "--format=", $"{fork}..{main}", "--", .. only], ct).ConfigureAwait(false);
-        return r.ExitCode != 0 && !r.Truncated || r.TimedOut ? null : r.Truncated ? ([], false) : ([.. ParseVersions(r.Stdout)], true);
+        var versions = new HashSet<FileVersion>();
+        foreach (var some in Named(paths))
+        {
+            if (await LogAsync(folder, [fork, main], ["--first-parent", "--diff-merges=first-parent", .. Raw, $"{fork}..{main}", "--", .. some], ct).ConfigureAwait(false) is not { } log) return null;
+            versions.UnionWith(ParseVersions(log));
+        }
+        return versions;
     }
 
-    /// <summary>The files that commits up to <paramref name="tip"/> changed which none of <paramref name="held"/> has, those of merges left out; null when that cannot be told.</summary>
-    public static async Task<IReadOnlySet<string>?> TouchedAsync(string folder, string tip, IReadOnlyList<string> held, CancellationToken ct)
+    /// <summary>
+    /// Which of <paramref name="paths"/> the commits up to <paramref name="tip"/> changed themselves that none of <paramref name="held"/> has: a merge only what somebody
+    /// wrote in it, which is in none of its sides, and not what git put together. Null when that cannot be told.
+    /// </summary>
+    public static async Task<IReadOnlySet<string>?> ChangedByCommitsAsync(string folder, string tip, IReadOnlyList<string> held, IReadOnlyCollection<string> paths, CancellationToken ct)
     {
-        var r = await AboutCommitsAsync(folder, [tip, .. held], ["log", "--no-merges", .. Raw, "--format=", tip, "--not", .. held, "--"], ct).ConfigureAwait(false);
-        return r is { ExitCode: 0, TimedOut: false, Truncated: false } ? ParseVersions(r.Stdout).Select(v => v.Path).ToHashSet(StringComparer.Ordinal) : null;
+        string[] commits = [tip, .. held];
+        if (await LogAsync(folder, commits, ["--no-merges", .. Raw, tip, "--not", .. held, "--"], ct).ConfigureAwait(false) is not { } log) return null;
+        var own = ParseVersions(log).Select(v => v.Path).ToHashSet(StringComparer.Ordinal);
+        foreach (var some in Named([.. paths.Where(p => !own.Contains(p))]))
+        {
+            // Only as a patch does git leave out what it put together by itself. Every line of the files in it begins with a blank, a plus or a minus.
+            if (await LogAsync(folder, commits, ["--merges", "--full-history", "--cc", "-p", "-U0", "--no-color", "--no-textconv", "--no-renames", "--no-ext-diff", "--no-relative", "-z",
+                tip, "--not", .. held, "--", .. some], ct).ConfigureAwait(false) is not { } merges) return null;
+            var named = merges.Split('\n', '\0').Where(l => l.StartsWith(Combined, StringComparison.Ordinal)).Select(l => l[Combined.Length..]).ToList();
+            own.UnionWith(named);
+            // A name with a quote, a backslash or a control character is written otherwise here: each of those counts as changed.
+            if (named.Exists(n => n[0] == '"')) own.UnionWith(paths.Where(p => p.Any(c => c is '"' or '\\' || char.IsControl(c))));
+        }
+        return own;
     }
 
-    /// <summary>More than these do not go on a command line, which Windows ends at 32,767 characters.</summary>
-    private const int MaxNamedPaths = 500, MaxNamedChars = 16_000;
-    private static readonly string[] Raw = ["--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "-z"];
+    private const string Combined = "diff --cc ";
+
+    /// <summary>A log of commits alone, without what the user's own settings would add to it; null when it cannot be told in full.</summary>
+    private static async Task<string?> LogAsync(string folder, IReadOnlyList<string> commits, IReadOnlyList<string> args, CancellationToken ct) =>
+        await AboutCommitsAsync(folder, commits, ["-c", "core.quotePath=false", "log", "--no-follow", "--no-show-signature", "--format=", .. args], ct).ConfigureAwait(false) is { ExitCode: 0, TimedOut: false, Truncated: false } r ? r.Stdout : null;
+
+    /// <summary>The paths as arguments, as many at a time as go on a command line, which Windows ends at 32,767 characters.</summary>
+    private static IEnumerable<IReadOnlyList<string>> Named(IReadOnlyCollection<string> paths)
+    {
+        const int most = 500, mostChars = 16_000;
+        var (some, chars) = (new List<string>(), 0);
+        foreach (var path in paths)
+        {
+            if (some.Count == most || some.Count > 0 && chars + path.Length > mostChars)
+            {
+                yield return some;
+                (some, chars) = ([], 0);
+            }
+            some.Add(":(top,literal)" + path);
+            chars += path.Length;
+        }
+        if (some.Count > 0) yield return some;
+    }
+
+    private static readonly string[] Raw = ["--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-relative", "-z"];
 
     /// <summary>Reads <c>--raw -z</c>: for each file ":mode mode content content letter", and then its path.</summary>
     private static List<FileVersion> ParseVersions(string raw)

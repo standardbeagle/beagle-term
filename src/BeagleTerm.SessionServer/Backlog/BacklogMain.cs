@@ -183,7 +183,7 @@ internal sealed class BacklogMain
     /// </summary>
     /// <param name="of">The branches it is the work of (<see cref="MergedBranches.HeadsOf"/>).</param>
     /// <param name="refs">What was read for this very decision; null: main is read now.</param>
-    /// <param name="filesOnly">It decides which files are free, and deletes nothing: what only a merge made, of commits that have all landed, is nobody's open work.</param>
+    /// <param name="filesOnly">It decides which files are free, and deletes nothing: what git put together in a merge, of commits that have all landed, is nobody's open work.</param>
     public async Task<bool> HasLandedAsync(string folder, string tip, CancellationToken ct, string? baseBranch = null, Func<string, bool>? of = null, GitRefs? refs = null, bool filesOnly = false)
     {
         var (_, _, main) = await (refs ?? new()).MainAsync(folder, ct, baseBranch).ConfigureAwait(false);
@@ -194,7 +194,7 @@ internal sealed class BacklogMain
 
     /// <summary>What of some work is not on main.</summary>
     /// <param name="Paths">The files that its own commits changed.</param>
-    /// <param name="Merged">Those that only a merge of it made as they are, out of commits that have all landed.</param>
+    /// <param name="Merged">Those that git alone put together as they are, in a merge, out of commits that have all landed.</param>
     private sealed record OpenWork(IReadOnlyList<string> Paths, IReadOnlyList<string> Merged, bool OffMain);
 
     /// <summary>
@@ -210,13 +210,13 @@ internal sealed class BacklogMain
         if (fork != main && changed.Count > 0)
         {
             if (await RepositoryGit.VersionsSinceAsync(folder, fork, main, [.. changed.Select(c => c.Path)], ct).ConfigureAwait(false) is not { } had) return null;
-            changed = [.. changed.Where(c => !had.Versions.Contains(c))];
+            changed = [.. changed.Where(c => !had.Contains(c))];
         }
         if (changed.Count == 0) return new([], [], true);
         // Work that took over main and other branches leaves main at several commits, and git names one of them: what came from the others is none of its own.
         var merged = await MergedHeadsAsync(folder, tip, of, ct).ConfigureAwait(false);
-        var own = await RepositoryGit.TouchedAsync(folder, tip, [main, .. merged], ct).ConfigureAwait(false);
-        var paths = changed.Select(c => c.Path).ToLookup(p => own is null || own.Contains(p));
+        if (await RepositoryGit.ChangedByCommitsAsync(folder, tip, [main, .. merged], [.. changed.Select(c => c.Path)], ct).ConfigureAwait(false) is not { } own) return null;
+        var paths = changed.Select(c => c.Path).ToLookup(own.Contains);
         return new([.. paths[true]], [.. paths[false]], true);
     }
 
