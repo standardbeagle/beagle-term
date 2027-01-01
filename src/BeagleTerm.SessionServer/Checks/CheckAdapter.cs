@@ -69,8 +69,10 @@ internal static class CheckAdapter
         using (process)
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var stdout = ReadBoundedAsync(process.StandardOutput.BaseStream, MaxStdoutBytes, () => Kill(process));
-            var stderr = ReadBoundedAsync(process.StandardError.BaseStream, MaxStderrBytes, onOverflow: null);
+            var stdout = new BoundedOutput(MaxStdoutBytes);
+            var stderr = new BoundedOutput(MaxStderrBytes);
+            var readOut = stdout.ReadAsync(process.StandardOutput.BaseStream, () => Kill(process));
+            var readErr = stderr.ReadAsync(process.StandardError.BaseStream, onOverflow: null);
             var feed = FeedAsync(process.StandardInput.BaseStream, input);
             cts.CancelAfter(limit);
             var timedOut = false;
@@ -80,14 +82,14 @@ internal static class CheckAdapter
                 timedOut = !ct.IsCancellationRequested;
                 Kill(process);
             }
-            // The pipes close when the tree is gone; bounded anyway, a grandchild may hold them.
-            var drained = Task.WhenAll(stdout, stderr, feed);
+            // The pipes close when the tree is gone; bounded anyway, a grandchild may hold them. What was read by then counts.
+            var drained = Task.WhenAll(readOut, readErr, feed);
             await Task.WhenAny(drained, Task.Delay(TimeSpan.FromSeconds(2), CancellationToken.None)).ConfigureAwait(false);
             if (ct.IsCancellationRequested) return new(null, null, "cancelled");
             if (timedOut) return new(null, null, $"timed out after {limit.TotalSeconds:0.#}s and was stopped");
 
-            var (outBytes, outOverflow) = stdout.IsCompletedSuccessfully ? stdout.Result : ([], false);
-            var (errBytes, _) = stderr.IsCompletedSuccessfully ? stderr.Result : ([], false);
+            var (outBytes, outOverflow) = stdout.SoFar();
+            var (errBytes, _) = stderr.SoFar();
             if (outOverflow) return new(null, null, $"wrote more than {MaxStdoutBytes} bytes and was stopped");
             int exit;
             try { exit = process.ExitCode; }
@@ -131,31 +133,46 @@ internal static class CheckAdapter
         }
     }
 
-    /// <summary>Reads up to <paramref name="max"/> bytes; past it, <paramref name="onOverflow"/> (else the rest is drained and dropped).</summary>
-    private static async Task<(byte[] Bytes, bool Overflow)> ReadBoundedAsync(Stream stream, int max, Action? onOverflow)
+    /// <summary>The first <paramref name="max"/> bytes of a stream, readable while the stream is still open.</summary>
+    private sealed class BoundedOutput(int max)
     {
-        var ms = new MemoryStream();
-        var buffer = new byte[16 * 1024];
-        var overflow = false;
-        try
+        private readonly MemoryStream _bytes = new();
+        private bool _overflow;
+
+        public (byte[] Bytes, bool Overflow) SoFar()
         {
-            int n;
-            while ((n = await stream.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+            lock (_bytes) return (_bytes.ToArray(), _overflow);
+        }
+
+        /// <summary>Past the limit it ends with <paramref name="onOverflow"/>, else the rest is drained and dropped.</summary>
+        public async Task ReadAsync(Stream stream, Action? onOverflow)
+        {
+            var buffer = new byte[16 * 1024];
+            try
             {
-                if (overflow) continue;
-                var room = max - (int)ms.Length;
-                if (n > room)
+                int n;
+                while ((n = await stream.ReadAsync(buffer).ConfigureAwait(false)) > 0)
                 {
-                    ms.Write(buffer, 0, Math.Max(0, room));
-                    overflow = true;
-                    if (onOverflow is not null) { onOverflow(); break; }
-                    continue;
+                    if (!Add(buffer.AsSpan(0, n)) || onOverflow is null) continue;
+                    onOverflow();
+                    break;
                 }
-                ms.Write(buffer, 0, n);
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
+        }
+
+        /// <summary>Whether these bytes are the ones that went past the limit.</summary>
+        private bool Add(ReadOnlySpan<byte> read)
+        {
+            lock (_bytes)
+            {
+                if (_overflow) return false;
+                var room = max - (int)_bytes.Length;
+                _overflow = read.Length > room;
+                _bytes.Write(_overflow ? read[..room] : read);
+                return _overflow;
             }
         }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
-        return (ms.ToArray(), overflow);
     }
 
     private static void Kill(Process p)

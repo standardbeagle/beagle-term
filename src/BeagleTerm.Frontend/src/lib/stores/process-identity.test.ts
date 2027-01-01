@@ -16,6 +16,7 @@ import { processHoverRows, processIdentity, processLineOf, processListName, proc
 import { activityFlow } from './activity-flow.svelte';
 import { motion } from './motion.svelte';
 import { processActivity } from './process-activity.svelte';
+import { processPreview } from './process-preview.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 
 const tile = (over: Partial<DesktopProcess>): DesktopProcess => ({
@@ -107,6 +108,16 @@ describe('processRingFlow: a working ring turns for as long as the turn is open'
     processActivity.apply({ processId: 'dp-rest', state: 'idle', agent: 'claude' });
     expect(processRingFlow(p, 'ready')).toBeUndefined();
     expect(processRingFlow(p, 'working')).toBeUndefined();
+  });
+});
+
+describe('processHoverRows: the last line', () => {
+  it('is the screen\'s while the program runs, and gone once it has ended: the line known then is from before the end', () => {
+    vi.spyOn(processPreview, 'get').mockReturnValue({ lines: ['ok 31 - cart: total', ''] } as unknown as ReturnType<typeof processPreview.get>);
+    const last = (p: DesktopProcess) => processHoverRows(p, { identity: processIdentity(p), state: 'ready' }).find((r) => r.key === 'last')?.value;
+    expect(last(tile({ command: 'npm test' }))).toBe('ok 31 - cart: total');
+    expect(last(tile({ command: 'npm test', state: 'exited', exitCode: 1 }))).toBeUndefined();
+    vi.restoreAllMocks();
   });
 });
 

@@ -90,6 +90,8 @@ internal sealed class PtyScreen
         _terminal.Resize(cols, rows);
         _feed = new XTerm.TerminalByteFeed(_terminal);
         _terminal.OscReceived += payload => OscObserver?.Invoke(payload);
+        EventHandler rang = (_, _) => BellObserver?.Invoke();
+        _subscriptions.Track(() => _terminal.BellRang += rang, () => _terminal.BellRang -= rang);
         EventHandler<XTerm.Events.TerminalEvents.DataEventArgs> answered = (_, e) => AnswerObserver?.Invoke(e.Data);
         _subscriptions.Track(() => _terminal.DataReceived += answered, () => _terminal.DataReceived -= answered);
         _terminal.FullReset += () =>
@@ -133,6 +135,12 @@ internal sealed class PtyScreen
     /// owner's lock, so it must only record and return.
     /// </summary>
     public Action<string>? OscObserver { get; set; }
+
+    /// <summary>
+    /// Told each bell (BEL) in the stream, not the one that ends an OSC sequence. Runs on the feeding thread under the
+    /// owner's lock, so it must only record and return.
+    /// </summary>
+    public Action? BellObserver { get; set; }
 
     /// <summary>
     /// Told what this screen would reply to a question in the stream (<see cref="TerminalQuestions"/>), at the point of the question.

@@ -128,16 +128,28 @@ public abstract class GitServiceBase
                 };
             }
 
-            var outcome = await ProcessRunner.RunCappedAsync("git", args, ct, new ProcessRunner.Options
+            // What a download that fails leaves is a file as large as what came, and the next try begins from nothing.
+            var packs = args is ["fetch" or "pull", ..] && await CommonGitDirAsync(workDir, ct).ConfigureAwait(false) is { } gitDir ? GitTempPacks.Before(gitDir) : null;
+            ProcessRunner.BoundedResult outcome = default;
+            try
             {
-                WorkingDirectory = workDir,
-                Timeout = timeout,
-                OutputEncoding = Encoding.UTF8,
-                MaxOutputBytes = MaxCapturedOutputBytes,
-                Environment = environment is null ? GitEnvironment : WithGitEnvironment(environment),
-                NullStandardInput = true,
-                StandardInput = standardInput,
-            }).ConfigureAwait(false);
+                outcome = await ProcessRunner.RunCappedAsync("git", args, ct, new ProcessRunner.Options
+                {
+                    WorkingDirectory = workDir,
+                    Timeout = timeout,
+                    AskToStop = true,
+                    OutputEncoding = Encoding.UTF8,
+                    MaxOutputBytes = MaxCapturedOutputBytes,
+                    Environment = environment is null ? GitEnvironment : WithGitEnvironment(environment),
+                    NullStandardInput = true,
+                    StandardInput = standardInput,
+                }).ConfigureAwait(false);
+            }
+            finally
+            {
+                // Cancelled, there is no outcome: it was ended all the same.
+                if (packs is not null && outcome is not { Stdout: not null, ExitCode: 0, TimedOut: false }) await packs.RemoveNewAsync().ConfigureAwait(false);
+            }
 
             return new GitCommandResult
             {
@@ -189,6 +201,13 @@ public abstract class GitServiceBase
         if (result.ExitCode != 0) return null;
         var path = result.Stdout.Trim();
         return path.Length > 0 ? path : null;
+    }
+
+    /// <summary>The git directory that all worktrees of the repository share, which is where its objects are.</summary>
+    private async Task<string?> CommonGitDirAsync(string dir, CancellationToken ct)
+    {
+        var result = await RunGitAsync(["rev-parse", "--path-format=absolute", "--git-common-dir"], dir, ct).ConfigureAwait(false);
+        return result.ExitCode == 0 && result.Stdout.Trim() is { Length: > 0 } path ? path : null;
     }
 
     /// <summary>

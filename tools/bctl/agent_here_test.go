@@ -567,3 +567,64 @@ func TestAgentHereRemoveNamesIgnoredFilesThatAreTheUsers(t *testing.T) {
 		t.Fatal("Keep it removed something")
 	}
 }
+
+// ---- whose the worktree is (worktree.go) --------------------------------------------------------------------
+
+func TestAgentHereNewPutsTheWorktreeOnRecordBeforeItMakesIt(t *testing.T) {
+	root, clone := newClone(t, "app")
+	wt := filepath.Join(root, "src", "app-wt", "one")
+	start := formAnswer("start", map[string]any{"branch": "agent/one", "base": "origin/main", "agent": "claude", "open": "A tile beside me", "prompt": ""})
+	c := &fakeCaller{answers: map[string][]string{
+		"surface.post":      {`{}`},
+		"surface.waitEvent": {noEvents, start, noEvents, formAnswer("cancel", nil)},
+		"lifetime.record":   {"ERR:The record could not be written, so nothing may be made"},
+	}}
+	h, _, _ := newAgentHereT(t, c, map[string]string{"BEAGLE_ACTION_PATH": clone})
+	h.newAgent("", "")
+	if _, err := os.Lstat(wt); !os.IsNotExist(err) || branchExists(t, clone, "agent/one") {
+		t.Fatal("made, though it is on nobody's record")
+	}
+	sent := c.last("lifetime.record")
+	if sent["path"] != wt || sent["branch"] != "agent/one" || sent["repository"] != clone {
+		t.Fatalf("sent %v", sent)
+	}
+
+	// A session server from before the records keeps none, and the worktree is made as ever.
+	older := &fakeCaller{answers: map[string][]string{"surface.post": {`{}`}, "surface.waitEvent": {noEvents, start}, "action.result": {`{"runId":"r1","run":{}}`}}}
+	h, _, errOut := newAgentHereT(t, olderCaller{older}, map[string]string{"BEAGLE_ACTION_PATH": clone})
+	h.newAgent("", "")
+	if !branchExists(t, clone, "agent/one") {
+		t.Fatalf("an older session server stopped it: %s", errOut)
+	}
+}
+
+func TestAgentHereRemoveAsksWhenSomethingStillNeedsTheWorktree(t *testing.T) {
+	root, clone := newClone(t, "app")
+	wt := addWorktree(t, root, clone, "used")
+	needed := `{"path":"x","exists":true,"record":null,"neededBy":[{"kind":"terminal","name":"t-other"},{"kind":"terminal","name":"t-own"}]}`
+	c := &fakeCaller{answers: map[string][]string{
+		"lifetime.show":     {needed},
+		"notice.post":       {`{"notice":{"id":"n1"}}`},
+		"notice.waitAction": {`{"answer":{"choices":["keep"]}}`},
+		"action.result":     {`{"runId":"r1","run":{}}`},
+	}}
+	h, _, _ := newAgentHereT(t, c, map[string]string{"BEAGLE_ACTION_PATH": wt, "BEAGLE_PROCESS_ID": "t-own"})
+	h.removeWorktree("")
+	body, _ := c.last("notice.post")["body"].(string)
+	if !strings.Contains(body, "t-other") || strings.Contains(body, "t-own") {
+		t.Fatalf("question %q", body)
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatal("Keep it removed the worktree")
+	}
+	// Nothing but the command's own terminal is in it: no question, and its record goes with it.
+	c = &fakeCaller{answers: map[string][]string{
+		"lifetime.show": {`{"path":"x","exists":true,"record":null,"neededBy":[{"kind":"terminal","name":"t-own"}]}`},
+		"action.result": {`{"runId":"r1","run":{}}`},
+	}}
+	h, _, _ = newAgentHereT(t, c, map[string]string{"BEAGLE_ACTION_PATH": wt, "BEAGLE_PROCESS_ID": "t-own"})
+	h.removeWorktree("")
+	if _, err := os.Stat(wt); !os.IsNotExist(err) || c.last("lifetime.forget")["path"] != wt || c.last("notice.post") != nil {
+		t.Fatalf("there %v, calls %v", err == nil, c.calls)
+	}
+}

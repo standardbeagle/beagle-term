@@ -436,7 +436,7 @@ with no rule fails `HandoverGateTests`:
 | `Here` | other reads, subscriptions, the courier's claims and the list of what waits (the outbox is a file read on every call; who watches it is known by connection), sessions and chats that are rebuilt anyway | never waits: the donor serves it throughout |
 | `PassOn` | what changes handed-over state (the table above) | sent to the adopter; the client gets its answer |
 | `PassOnUnwaited` | a `msg.send` that is typed or goes to another host, `leftover.reap`, `secret.backup.configure` | the same, but one under way does not delay the upgrade |
-| `AskAgain` | `msg.recv`, `fleet.lease`, `fleet.reserve`, `secret.store`, `secret.setDelivery` and `secret.restore` on a host without a vault, and anything with `force: "user"` | refused as `upgrading`, nothing done: the answer belongs to the client's own connection |
+| `AskAgain` | `msg.recv`, `fleet.lease`, `fleet.reserve`, `secret.store`, `secret.setDelivery` and `secret.restore` on a host without a vault, `secret.store`, `secret.setDelivery`, `secret.restore`, `secret.backup.configure` and `secret.backup.hook.set` from a terminal, and anything with `force: "user"` | refused as `upgrading`, nothing done: the answer belongs to the client's own connection |
 | `HangUp` | `surface.waitEvent`, `fleet.renew` | no answer: the connection ends and its clients ask the adopter |
 | `StartThere` | new work (`RpcWork.NewWork`) | refused as a draining daemon does (with `upgrading: true`): the window starts it on the new server |
 
@@ -477,8 +477,8 @@ What can take that long, and why it is waited for or not:
 | Request | How long | Rule |
 |---|---|---|
 | any with `force: "user"` (`process.kill`, `pane.kill`, `pane.join`, `operation.cancel`, `process.queue`, `msg.send`) | up to 10 minutes for the user's answer, before anything is done | `AskAgain` |
-| `secret.restore`, `secret.store`, `secret.setDelivery` without a vault | until the user answers | `AskAgain` |
-| `secret.backup.configure` | saves the folder, then runs a backup and the user's command after it | `PassOnUnwaited` |
+| `secret.restore`, `secret.store`, `secret.setDelivery` without a vault; `secret.store`, `secret.setDelivery`, `secret.restore`, `secret.backup.configure`, `secret.backup.hook.set` from a terminal | until the user answers | `AskAgain` |
+| `secret.backup.configure` from the window | saves the folder, then runs a backup and the user's command after it | `PassOnUnwaited` |
 | `msg.send` typed, or to another host; `leftover.reap` | until the terminal is idle, the other host answers, the processes end | `PassOnUnwaited` |
 | `action.register`, `action.remove` by a terminal, of what is or becomes the user's own | up to 10 minutes for the user's answer, before anything is done | `AskAgain` |
 | `process.kill`, `pane.kill`, `operation.cancel` | 2 s of grace, then a kill. Over 5 s only if the kernel does not let a program go (7 s, then given up), or several in one `pane.kill` do not stop when asked | `PassOn`: what follows the stop is handed over (the check marked cancelled, the chat's queue forgotten) |
@@ -1027,14 +1027,19 @@ daemon that listed `reply-parts` in `hello {accepts}`; past that bound, or to a 
 parts, the call is answered with the error `too-large`. A reply that could not be framed used to be
 dropped, and the daemon waited out its deadline and reported the host as lost.
 
-**A file tree asks for trimmed rows.** A listing row is about 2 KB, and more than half of that is
-members that repeat another or that no listing view reads: every timestamp's UTC twin, the path four
-more times (ResolvedTarget, Parent, Directory, DirectoryName) and stat bookkeeping (UnixStat,
-UnixFileMode, VersionInfo). `children {path, rows: "listing"}`, which `sm.getChildren` passes on for
-the viewer's file tree, drops them from FileInfo / DirectoryInfo rows (`ListingRows`), keeping every
-member the listing views read and any member a row action names. The host trims, and
-`SessionManagerInstance.GetChildren` trims again (idempotent), so an older host's answer is the same.
-A `Get-ChildItem` block's rows and their expansions stay whole: their info panel shows every member.
+**A listing asks for partial rows.** A file's whole row is about 2 KB, and more than half of that is
+members that repeat another or that no listing view shows: every timestamp's UTC twin, the path five
+more times (ResolvedTarget, Target, Parent, Directory, DirectoryName) and stat bookkeeping (UnixStat,
+UnixFileMode, VersionInfo). On Windows they are also most of the time a row takes, as several of them
+open the file. `exec` and `children` with `rows: "listing"` leave them out of FileInfo / DirectoryInfo
+rows before they are read (`ListingRows`), and mark the row `partial`. Every member the listing views
+read, a row action names, or someone added to the object itself stays. `sm.exec` passes `rows` on for
+the window, `sm.getChildren` for the viewer's file tree; a caller that does not ask (`ps.execute`,
+`bctl`, an older window) gets whole rows. `SessionManagerInstance.GetChildren` also trims, so an older
+host's answer is the same; an older host's `exec` sends whole rows, which are not `partial`.
+The info panel shows every member, so for a `partial` row it asks when it opens: `sm.grid.details`,
+`grid.details` here. The host reads the live object, or the file at the row's path when it has let go
+of the object.
 
 *Not done yet: the metadata a listing repeats.* About 700 bytes of each row are the same on every row
 of a kind: its `columns` (~240) and its `actions` (~450-500). Sending them once per answer, or once
@@ -1070,14 +1075,14 @@ an unbounded queue.
 
 | method | what it is |
 |---|---|
-| `exec {executionId, command, syncCwd?, xray?}` / `exec.cancel {executionId}` / `cancel` | `ExecuteAsync`; stop one execution; `Cancel()` |
+| `exec {executionId, command, syncCwd?, xray?, rows?}` / `exec.cancel {executionId}` / `cancel` | `ExecuteAsync`; stop one execution; `Cancel()` |
 | `internal {script, waitMs}` | `RunInternalAsync`: outputs and errors collected into the reply |
 | `completions`, `children`, `help`, `explain` | the command bar's reads |
 | `form.read`, `form.forLine`, `form.build` | parameter forms; the schema cache stays in the host, beside the runspace that read it |
 | `var.get`, `screen.objects` | `bt var` and widgets |
 | `pty.resolve`, `launch.resolve`, `transpile`, `cwd.sync` | routing, transpile, cwd |
 | `env.snapshot`, `env.overlay`, `env.set`, `env.delete`, `env.get` | the session environment. It lives in the host, beside the `Env:` drive that writes it, and the daemon asks for the overlay when it spawns one of the session's PTYs |
-| `grid.select`, `grid.editable`, `grid.render`, `grid.plan` | X-ray grids and Strata. The live objects never leave the host |
+| `grid.select`, `grid.editable`, `grid.render`, `grid.plan`, `grid.details` | X-ray grids, Strata, and every member of one row for its info panel. The live objects never leave the host |
 | `jobs.list`, `jobs.output`, `jobs.stop`, `jobs.remove` | background jobs (`BeagleJobManager` lives in the host) |
 | `stop` | end the session: the reply comes before the host exits |
 

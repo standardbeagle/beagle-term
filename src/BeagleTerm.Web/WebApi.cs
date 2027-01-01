@@ -175,7 +175,7 @@ internal sealed class WebApi
             await JsonAsync(context, 200, new
             {
                 available = pages is not null && session.Scopes.Contains(DeviceGate.Terminal),
-                pages = (pages?.Of(session.DeviceId) ?? []).Select(m => new { id = m.Id, computer = m.Target.Computer, port = m.Target.Port }),
+                pages = (pages?.Of(session.DeviceId) ?? []).Select(m => new { id = m.Id, computer = m.Target.Computer, port = m.Target.Port, loaded = m.Loaded }),
             });
             return;
         }

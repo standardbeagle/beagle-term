@@ -75,7 +75,7 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "who is told that the vault changed (without a name): the windows on this computer lend its secrets to the other hosts"),
         [Ss + "Secrets/SecretRpcHandler.Store.cs::var windows = _clients?.Values.Where(c => c.Id != client.Id && c.IsLocalWindow).ToArray() ?? [];"] =
             (Needs.Local, "who is asked to approve a secret store: a secret is approved at the computer"),
-        [Ss + "Secrets/SecretRpcHandler.Store.cs::if (id is null || !client.IsLocalWindow || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id"] =
+        [Ss + "Secrets/SecretRpcHandler.cs::if (client.IsLocalWindow) await handler(client, request, ct);"] =
             (Needs.Local, "secret.takeStore / secret.answerStore: only a local window takes the values or answers"),
         [Ss + "Fleet/FleetRpcHandler.cs::if (!client.IsLocalWindow) return (null, \"no-identity\");"] =
             (Needs.Local, "onBehalfOf: the desktop window relays for a remote host's process; a phone speaks for no process"),
@@ -202,6 +202,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "restarting an add-on or service that is on, which runs what the user already chose; a client that is neither a window nor a terminal does nothing"),
         [Ss + "Addons/ServiceRpcHandler.cs::if (caller.ProcessId is null && !caller.IsLocalWindow)"] =
             (Needs.Local, "saying that any terminal at all is a service's: a terminal may name only itself or one it started, and nobody does this from a phone"),
+        [Ss + "Posts/HostNotices.cs::&& caller is not { IsLocalWindow: true, ProcessId: null }"] =
+            (Needs.Local, "Yes on the card that writes into an agent's own settings file, as the same switch in Settings > Add-ons: only at the computer, never a terminal's token"),
         [Ss + "Posts/PostRpcHandler.cs::var all = request.GetParam(\"all\") is { ValueKind: JsonValueKind.True } || client.IsWindow;"] =
             (Needs.Any, "the user reads every project's notices"),
         [Ss + "Posts/PostRpcHandler.cs::if (client.IsWindow) return true;"] =

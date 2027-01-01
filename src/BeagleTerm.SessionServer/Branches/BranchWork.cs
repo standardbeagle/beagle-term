@@ -35,6 +35,8 @@ internal sealed record BranchRequest(int Number, string State, string? Url, Date
 internal sealed record BranchFacts(string Name, string Tip, bool Local, string? Remote, string? Worktree, int? Commits, int? Uncommitted, DateTime ChangedAt, string By)
 {
     public bool Detached { get; init; }
+    /// <summary>When git was asked for <see cref="Uncommitted"/>; null: there is no worktree, or nobody asked.</summary>
+    public DateTime? FilesAt { get; init; }
     /// <summary>The branch its work ends on, which <see cref="Commits"/> is counted against: its pull request's, else its item's; null: the repository's default.</summary>
     public string? Target { get; init; }
     /// <summary>The target as a sentence names it.</summary>

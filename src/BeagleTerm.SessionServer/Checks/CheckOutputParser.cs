@@ -113,9 +113,12 @@ internal sealed class CheckOutputParser(CheckParserFamilies families, IReadOnlyD
     private static readonly Pattern GoTestOutcome = R(@"^--- (?<what>FAIL|PASS|SKIP): (?<name>\S+)");
 
     // --- python
-    private static readonly Pattern PytestSummary = R(@"^=+\s+(?<body>\d+ [\w ,]+?)\s+in\s+[\d.]+s");
+    private static readonly Pattern PytestSummary = R(@"^(?:=+\s+)?(?<body>\d+ (?:failed|passed|skipped|deselected|xfailed|xpassed|warnings?|errors?)\b[\w ,]*?)\s+in\s+[\d.]+s");
     private static readonly Pattern PytestFailed = R(@"^(?:FAILED|ERROR)\s+(?<loc>\S+?)(?:\s+-\s+(?<msg>.*))?\s*$");
     private static readonly Pattern PytestLocation = R(@"^(?<file>[^\s:]+\.py):(?<line>\d+):\s+(?<msg>\w*(?:Error|Exception|Failed)\b.*)$");
+    // --tb=short names the place on a line of its own, and what went wrong on the "E" line after the last one.
+    private static readonly Pattern PytestFrame = R(@"^(?<file>[^\s:]+\.py):(?<line>\d+):\s+in\s+\S");
+    private static readonly Pattern PytestError = R(@"^E\s+(?<msg>\S.*)$");
     private static readonly Pattern Ruff = R(@"^(?<file>(?:[A-Za-z]:)?[^:\s][^:]*?):(?<line>\d+):(?<col>\d+):\s+(?<code>[A-Z]{1,4}\d{2,4})\s+(?:\[\*\]\s+)?(?<msg>.+)$");
 
     // --- generic: gcc/clang/mypy
@@ -128,6 +131,8 @@ internal sealed class CheckOutputParser(CheckParserFamilies families, IReadOnlyD
     private readonly List<CheckDiagnostic> _diagnostics = [];
     private readonly List<CheckFailedTest> _failedTests = [];
     private int _diagErrors, _diagWarnings;
+    /// <summary>Of <see cref="_diagErrors"/>, the places where tests failed: pytest's totals count those tests as failed.</summary>
+    private int _testErrors;
     private int? _sumErrors, _sumWarnings;
     private int _passed, _failed, _skipped;
     private bool _sawTestSummary;
@@ -137,6 +142,7 @@ internal sealed class CheckOutputParser(CheckParserFamilies families, IReadOnlyD
     private string? _eslintFile;
     private (string File, int Line, int Col)? _location;
     private (string Sev, string? Code, string Msg)? _cargoPending;
+    private (string File, int? Line)? _pytestFrame;
 
     /// <summary>Bumped whenever something a reader would show changed: the trigger for a throttled update.</summary>
     public int Version { get; private set; }
@@ -289,7 +295,14 @@ internal sealed class CheckOutputParser(CheckParserFamilies families, IReadOnlyD
                 AddFailedTest(loc, Group(m, "msg"), sep > 0 ? loc[..sep] : null);
                 return;
             }
-            if ((m = PytestLocation.Match(line)).Success) { AddDiag(m.Groups["file"].Value, Int(m, "line"), null, CheckSeverities.Error, null, m.Groups["msg"].Value); return; }
+            if ((m = PytestLocation.Match(line)).Success) { AddTestError(m.Groups["file"].Value, Int(m, "line"), m.Groups["msg"].Value); return; }
+            if ((m = PytestFrame.Match(line)).Success) { _pytestFrame = (m.Groups["file"].Value, Int(m, "line")); return; }
+            if (_pytestFrame is { } frame && (m = PytestError.Match(line)).Success)
+            {
+                _pytestFrame = null;
+                AddTestError(frame.File, frame.Line, m.Groups["msg"].Value);
+                return;
+            }
             if ((m = Ruff.Match(line)).Success) { AddDiag(m.Groups["file"].Value, Int(m, "line"), Int(m, "col"), CheckSeverities.Error, m.Groups["code"].Value, m.Groups["msg"].Value); return; }
         }
 
@@ -392,6 +405,14 @@ internal sealed class CheckOutputParser(CheckParserFamilies families, IReadOnlyD
         Version++;
     }
 
+    /// <summary>The place where a test failed. Once the totals are in, it is no error beside the failed test.</summary>
+    private void AddTestError(string file, int? line, string msg)
+    {
+        var before = _diagErrors;
+        AddDiag(file, line, null, CheckSeverities.Error, null, msg);
+        _testErrors += _diagErrors - before;
+    }
+
     private void AddFailedTest(string name, string? message = null, string? file = null)
     {
         var n = CheckLimits.Clip(name, CheckLimits.MaxNameChars);
@@ -449,7 +470,7 @@ internal sealed class CheckOutputParser(CheckParserFamilies families, IReadOnlyD
     {
         get
         {
-            var errors = _sumErrors ?? _diagErrors;
+            var errors = _sumErrors ?? (_sawTestSummary ? _diagErrors - _testErrors : _diagErrors);
             var warnings = _sumWarnings ?? _diagWarnings;
             int passed, failed, skipped;
             if (_sawTestSummary) (passed, failed, skipped) = (_passed, _failed, _skipped);

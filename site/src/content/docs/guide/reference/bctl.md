@@ -45,7 +45,7 @@ In the syntax lines below, `<value>` is a placeholder you replace, `[...]` is op
 | [Web host](#web-host) | `web` |
 | [Fleet and backlog (beta)](#fleet-provenance-and-backlog) | `fleet`, `provenance`, `backlog`, `machines` |
 | [Secrets](#secrets) | `secret` |
-| [Session and diagnostics](#session-diagnostics-and-utility-commands) | `exec`, `var`, `list`, `status`, `send`, `report`, `feedback`, `project` (beta), `events`, `formats`, `shutdown`, `paths`, `capabilities`, `version`, `help`; in the next beta: `branches` |
+| [Session and diagnostics](#session-diagnostics-and-utility-commands) | `exec`, `var`, `list`, `status`, `send`, `report`, `feedback`, `project` (beta), `events`, `formats`, `shutdown`, `paths`, `capabilities`, `version`, `help`; in the next beta: `branches`, `worktree` |
 | [Remote hosts](#targeting-another-host---host) | `--host`, `BEAGLE_HOST` |
 | [Exit codes](#bctl-exit-codes) | `0`–`4`, `64`, `69`, `75`, `122` (in the next beta), `124`, `125`, `127`, `130`, child exit codes |
 
@@ -488,8 +488,8 @@ Register, check, or remove `bctl mcp` and the bundled skills across your install
 
 | Command | Effect |
 | --- | --- |
-| `bctl agents setup --agent <claude\|codex\|opencode\|gemini\|copilot\|all>[,...] [--scope user\|project\|local] [--dir <path>] [--dry-run]` | Update the selected CLIs while keeping existing config and saving backups. `--scope local` applies to `claude` only; without `--agent`, it prints which CLIs are on `PATH`, writes nothing, and exits `1`. |
-| `bctl agents status [--json]` | Show what is configured for each CLI. |
+| `bctl agents setup --agent <claude\|codex\|opencode\|gemini\|copilot\|qwen\|crush\|droid\|cursor-agent\|goose\|pi\|all>[,...] [--scope user\|project\|local] [--dir <path>] [--dry-run]` | Update the selected CLIs while keeping existing config and saving backups. `--scope local` applies to `claude` only; without `--agent`, it prints which CLIs are on `PATH`, writes nothing, and exits `1`. |
+| `bctl agents status [--json]` | Show what is configured for each CLI. In a BeagleTerm terminal, some get the tools [with nothing configured](../../agents/plugin/#other-agents-in-a-terminal). |
 | `bctl agents remove --agent <list> [--dry-run]` | Uninstall `bctl mcp` and skill entries from the selected CLIs. |
 
 ### `skill`
@@ -592,7 +592,7 @@ In the next beta, `backlog` adds model/branch controls and item-lifecycle verbs:
 
 ### `secret`
 
-Use and manage secrets stored in **Settings > Secrets**. There is no command that prints a secret value.
+Use and manage secrets stored in **Settings > Secrets**. There is no command that prints a secret value. From a terminal, `set`, `import`, `delivery` and `backup-hook set` wait until you approve them in the BeagleTerm window.
 
 | Command | Effect |
 | --- | --- |
@@ -655,6 +655,10 @@ Projects are in beta.
 - `bctl project attention [PROJECT [--refresh]] [--json]` shows what's waiting for the user.
 - In the next beta: `project overview [--refresh]`, `project goals [PROJECT]`, and `project suggest-goal TITLE | --goal ID [--project P] [--piece ID]`.
 
+### `worktree`
+
+In the next beta, `bctl worktree show [PATH] [--json]` tells whom BeagleTerm made a worktree for, when it ends, and what still needs it. Without a path it takes the worktree you are in. A worktree BeagleTerm did not make has no record. Usage errors exit `2`.
+
 ### `branches`
 
 In the next beta, `bctl branches` manages unmerged work for a project (beta). Run `bctl branches [list] [--project P] [--json]`, `merge <branch>`, or `drop <branch> --reason <why> [--tip <commit>]`; usage errors exit `2`.
@@ -702,7 +706,7 @@ A command that runs another program passes on its exit code (`0`–`255`). `op w
 | `1` | General error, refusal, or invalid usage (`activity status` and next-beta `branches` exit `2` instead).<br>Secret not held on `secret has`, or conflicting secret aliases on `secret run`.<br>Failed delivery on `msg deliver`.<br>Question dismissed on `ask`, or edit failed on `edit --wait`. | Most commands, including `ask` and `edit`. |
 | `2` | Missing named secret on `secret run` or next-beta `secret delivery`.<br>Unset environment variable on `secret set`, `secret import`, or `secret restore`.<br>Failing backups on `secret backup-status`, or failed hook on `secret backup-hook test`.<br>Invalid arguments on `activity status` or next-beta `branches`.<br>Dismissed by the user on `surface ask`, `interview`, or `docs review`; expired on `ask`. | `secret`, `activity status`, next-beta `branches`, `surface`, `interview`, `docs`, `ask`. |
 | `3` | Secret already stored without `--replace`, or undecided restore conflicts.<br>Changes requested on `docs review`, or nothing withdrawn on `notice withdraw`.<br>Notice ended without an answer to you on `notice wait`: dismissed, withdrawn, replaced, expired, `poster-gone` when its terminal ended, or answered to another terminal.<br>Question withdrawn or asker gone on `ask`. | `secret set`, `secret import`, `secret restore`, `docs review`, `notice withdraw`, `notice wait`, `ask`. |
-| `4` | User declined or didn't answer the window approval prompt on `secret`.<br>`--timeout` ran out on `ask`. | `secret set`, `secret import`, `secret restore`, next-beta `secret delivery`, `ask`. |
+| `4` | User declined or didn't answer the window approval prompt on `secret`.<br>`--timeout` ran out on `ask`. | `secret set`, `secret import`, `secret restore`, next-beta `secret delivery`, `secret backup-hook set`, `ask`. |
 | `64` | Usage error or refusal. | `ask` (`program-ask`), `edit`. |
 | `69` | Program Question Protocol isn't available here. On `edit`, exits `69` when it can't fall back, such as without `--wait` or for a diff. | `ask` (`program-ask`), `edit`. |
 | `75` | The session server was busy or full, so nothing was done; try again. For `op wait`, retry the wait, not `op start`. | Most session-server commands. |

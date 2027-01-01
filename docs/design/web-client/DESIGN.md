@@ -472,6 +472,11 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   connections. The browser clears the cache and storage of an address before another server's page loads there, or when nothing is known
   of it, and no page can install a service worker. The list (device, address, computer, port) is in `web.pages.seen.json`, and a
   removed device's lines go with it.
+- **A first request that is lost**, as when the phone changes from Wi-Fi to mobile: the new tab shows the browser's own error, and cannot
+  help itself. Nothing of ours is in it, and once the host has read the ticket a reload says "This link was used already". So the app
+  offers "Open it again" beside a page that has not loaded 5 seconds after it was opened (`phone-page.svelte.ts`). That opens the same
+  link once more: a new ticket, at the same address, and the page before it closes. What to open again is known to this visit of the app
+  only. A ticket nobody used ends after its minute, and the page's line with it; then the link in the terminal opens it.
 - **Whose a cookie is** (`PageCookies`, `docs/states/page-cookies.md`): a cookie does not say which port set it, so those of every other
   program on this computer's name come along. The page's own are the ones its server set, and those whose name first came with one of
   its requests. Only these go to its server, and only these are expired when another server's page takes the address. A name that was there when this or an earlier page opened is

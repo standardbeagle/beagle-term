@@ -12,8 +12,9 @@ internal static partial class SavedLines
 {
     internal const string LeftOut = "[not saved: this line may hold a password or a key]";
 
-    [GeneratedRegex(@"(?i)\b(password|passwd|passphrase|passcode|pin|(one-time|verification|security) code)\b[^:]{0,80}:\s*\S", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
-    private static partial Regex AnsweredPrompt();
+    /// <summary>No time limit: one thread kept waiting on a busy machine would decide the answer. What a match may cost is bounded by its shape.</summary>
+    [GeneratedRegex(@"(?i)\b(password|passwd|passphrase|passcode|pin|(one-time|verification|security) code)\b[^:]{0,80}:\s*\S", RegexOptions.CultureInvariant)]
+    internal static partial Regex AnsweredPrompt();
 
     [GeneratedRegex("\u001b\\[[0-9;:]*m", RegexOptions.CultureInvariant)]
     private static partial Regex Colour();
@@ -56,7 +57,7 @@ internal static partial class SavedLines
     {
         line = TakenOut().Replace(line, " ");
         try { return ScreenRedactor.HoldsCredential(line) || AnsweredPrompt().IsMatch(line); }
-        // Nobody knows, so it is not kept.
+        // No pattern here has a limit of its own, but a process can set one for all. Nobody knows then, so it is not kept.
         catch (RegexMatchTimeoutException) { return true; }
     }
 }

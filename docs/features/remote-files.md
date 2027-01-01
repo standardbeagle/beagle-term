@@ -177,7 +177,7 @@ for a moment. Nothing is written if a name can't be used there or if a link is i
 whole new one is there. If you cancel in the middle, the files that have arrived stay. Files that can be run lose that mark: use `/sync up`
 to keep it.
 
-No transfer has a size limit. A folder sent with `/sync up` or the **Upload folder** button is copied as a tree:
+No transfer has a size limit, but a folder sent to a WSL distro with `/sync up` or the button may take 30 minutes at most. A folder sent with `/sync up` or the **Upload folder** button is copied as a tree:
 
 | Session | How the folder is copied |
 | --- | --- |

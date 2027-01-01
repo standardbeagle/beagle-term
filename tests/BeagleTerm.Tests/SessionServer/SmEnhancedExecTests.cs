@@ -115,7 +115,7 @@ public sealed class SmEnhancedExecTests : IAsyncLifetime
 
         var (_, frames) = await Run(Typed("git status", true));
 
-        Assert.Contains(frames, f => f.GetRawText().Contains("Git status view could not open: this folder is not in a git repository. The standard command ran."));
+        Assert.Contains(frames, f => f.GetRawText().Contains("\"content\":\"Git status view could not open: this folder is not in a git repository. The standard command ran."));
         Assert.False((await LastCommand()).TryGetProperty("enhanced", out var kept) && kept.ValueKind != JsonValueKind.Null);
     }
 

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using BeagleTerm.Acp;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Secrets;
 using BeagleTerm.Utilities;
 
@@ -132,7 +133,8 @@ internal sealed class ClaudeCliStateModel : IStateModel
     internal async Task<string?> AskInAsync(string? folder, string tools, string system, string prompt, CancellationToken ct, string format = "text", bool restricted = false, string? account = null, string? alsoReads = null)
     {
         var key = _apiKey();
-        var dir = folder ?? Directory.CreateTempSubdirectory("beagle-state-summary-").FullName;
+        using var own = folder is null ? new TempFolder("state-summary") : null;
+        var dir = folder ?? own!.FullName;
         var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(_executable))
         {
             RedirectStandardInput = true,
@@ -187,7 +189,6 @@ internal sealed class ClaudeCliStateModel : IStateModel
         {
             if (proc is { HasExited: false }) { try { proc.Kill(entireProcessTree: true); } catch { /* already gone */ } }
             proc?.Dispose();
-            if (folder is null) { try { Directory.Delete(dir, recursive: true); } catch { /* temp; the OS sweeps it */ } }
         }
     }
 

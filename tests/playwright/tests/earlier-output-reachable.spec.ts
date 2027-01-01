@@ -254,14 +254,125 @@ test.describe('output above a terminal stays reachable', () => {
     expect(cut, 'the terminal grew under the bottom edge of the pane').toBeLessThanOrEqual(1);
   });
 
+  /** Docks the terminal that has the keyboard, once its program drew `text`, and brings it back by its card. */
+  async function dockAndBack(page: Page, block: Locator, text: string) {
+    // It has the keyboard before its program runs, and there is nothing to dock until then.
+    await expect.poll(() => block.locator('.xterm').first().evaluate((el, text) => {
+      const b = (el as HTMLElement & { __beagleXterm?: { buffer: { active: { length: number; getLine(i: number): { translateToString(trim: boolean): string } | undefined } } } }).__beagleXterm?.buffer.active;
+      for (let i = 0; b && i < b.length; i++) if (b.getLine(i)?.translateToString(true).includes(text)) return true;
+      return false;
+    }, text), { timeout: 30_000, message: 'the program has not drawn its lines' }).toBe(true);
+    await page.keyboard.press('Control+Shift+D');
+    const card = page.locator('aside.dock-sidebar [data-testid="dock-card"]');
+    await expect(card).toHaveCount(1, { timeout: 15_000 });
+    await expect(card).toContainText(text, { timeout: 30_000 });
+    await card.click();
+    await expect(card).toHaveCount(0);
+  }
+
+  /** Drags the terminal's bottom edge down: its height is the user's, also past the pane. */
+  async function dragTaller(page: Page, block: Locator) {
+    const handle = (await block.locator('.pty-resize-handle').boundingBox())!;
+    await page.mouse.move(handle.x + 40, handle.y + handle.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(handle.x + 40, handle.y + 300, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(() => block.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(520);
+  }
+
+  // The label was drawn on the terminal's own title bar once the top of the terminal had scrolled under it.
+  async function expectLabelBelowTitleBar(page: Page, block: Locator, shot: string) {
+    const label = block.locator('.earlier-fade-label');
+    await expect(label).toBeVisible({ timeout: 30_000 });
+    await page.waitForTimeout(1000);
+    await shoot(page, shot);
+    const at = await block.evaluate((el) => {
+      const box = (q: string) => el.querySelector(q)!.getBoundingClientRect();
+      const [bar, fade, words] = [box('[data-block-header]'), box('.earlier-fade'), box('.earlier-fade-label')];
+      const hit = document.elementFromPoint(words.left + words.width / 2, words.top + words.height / 2);
+      return { bar: bar.bottom, fade: fade.top, words: words.top, onTop: !!hit?.closest('.earlier-fade-label') };
+    });
+    expect(at.fade, 'the fade is drawn on the title bar').toBeGreaterThanOrEqual(at.bar - 0.5);
+    expect(at.words, 'the words are drawn on the title bar').toBeGreaterThanOrEqual(at.bar - 0.5);
+    expect(at.onTop, 'something is drawn over the words').toBe(true);
+    await label.click();
+    await expect.poll(() => seen(page, 'early-200'), { message: 'the words do not go to the earlier output' }).toBe(true);
+  }
+
+  test('an agent terminal brought back from the dock: "earlier output" is below its title bar', async ({ page }) => {
+    await open(page, 520);
+    await print(page, 'early', 200);
+    await start(page, writeProgram('claude', 60, 10));
+    await dockAndBack(page, blockOf(page, 'claude'), 'claude-row-60');
+    await expectLabelBelowTitleBar(page, blockOf(page, 'claude'), 'label-below-title-bar-agent');
+  });
+
+  test('a terminal the user made taller than the pane: "earlier output" is below its title bar', async ({ page }) => {
+    await open(page, 520);
+    await print(page, 'early', 200);
+    await start(page, writeProgram('builder', 60, 10));
+    const block = blockOf(page, 'builder');
+    await page.waitForTimeout(1500);
+    await dragTaller(page, block);
+    await wheelOver(page, block.locator('[data-block-header]'), 20_000);
+    await expectLabelBelowTitleBar(page, block, 'label-below-title-bar-sized');
+  });
+
+  // The block had one height, whatever the pane's: in a shorter pane its top rows were under the title bar.
+  for (const [name, back] of [['started in the console', false], ['brought back from the dock', true]] as const) {
+    test(`a full-screen program ${name} shows its first row below its title bar`, async ({ page }) => {
+      await open(page, 520);
+      await print(page, 'early', 200);
+      const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-earlier-output-'));
+      const js = join(dir, 'pager.js');
+      writeFileSync(js, `const draw = () => { let s = '\\x1b[H\\x1b[2J'; const n = process.stdout.rows;
+        for (let i = 1; i <= n; i++) s += '\\x1b[' + i + ';1H' + (i === n ? 'pager-last-row' : 'pager-row-' + i); process.stdout.write(s); };
+        process.stdout.write('\\x1b[?1049h'); draw(); process.stdout.on('resize', draw); setInterval(() => {}, 60000);\n`);
+      await start(page, launcher(dir, 'pager', `"${js}"`));
+      if (back) await dockAndBack(page, blockOf(page, 'pager'), 'pager-last-row');
+      const block = blockOf(page, 'pager');
+      await expect(block.locator('.xterm-screen')).toBeVisible({ timeout: 30_000 });
+      await page.waitForTimeout(1500);
+      const look = () => block.evaluate((el) => {
+        const t = (el.querySelector('.xterm') as HTMLElement & { __beagleXterm: { rows: number; buffer: { active: { getLine(y: number): { translateToString(trim: boolean): string } } } } }).__beagleXterm;
+        const bar = el.querySelector('[data-block-header]')!.getBoundingClientRect();
+        const screen = el.querySelector('.xterm-screen')!.getBoundingClientRect();
+        const view = el.closest('.pane, .output-container')!.getBoundingClientRect();
+        const row = screen.height / t.rows;
+        // Along the whole row: the words of a label would lie on its middle.
+        const over = [4, screen.width / 4, screen.width / 2, screen.width * 3 / 4]
+          .map((x) => document.elementFromPoint(screen.left + x, screen.top + row / 2)).filter((e) => !e?.closest('.xterm')).length;
+        return { first: t.buffer.active.getLine(0).translateToString(true), last: t.buffer.active.getLine(t.rows - 1).translateToString(true),
+          underBar: bar.bottom - screen.top, belowView: screen.bottom - view.bottom, over, faded: el.querySelectorAll('.earlier-fade').length, rows: t.rows };
+      });
+      await shoot(page, `first-row-${back ? 'back' : 'started'}`);
+      const at = await look();
+      expect(at).toMatchObject({ first: 'pager-row-1', last: 'pager-last-row', over: 0, faded: 0 });
+      expect(at.underBar, 'the first row is under the title bar').toBeLessThanOrEqual(0.5);
+      expect(at.belowView, 'the last row is under the bottom of the pane').toBeLessThanOrEqual(0.5);
+      // A taller window gives the program its rows back, a shorter one takes them again.
+      await page.setViewportSize({ width: 1400, height: 820 });
+      await expect.poll(async () => (await look()).rows).toBeGreaterThan(at.rows + 3);
+      await page.setViewportSize({ width: 1400, height: 520 });
+      await expect.poll(look).toMatchObject({ rows: at.rows, first: 'pager-row-1', last: 'pager-last-row', over: 0 });
+      // Nothing lies on the program's rows, and the title bar still goes to the output above.
+      await block.getByTestId('earlier-output').click();
+      await expect.poll(() => seen(page, 'early-200'), { message: 'the output above cannot be reached' }).toBe(true);
+    });
+  }
+
   test('a full-screen program taller than the pane does not trap the view', async ({ page }) => {
     await open(page, 520);
     await print(page, 'early', 200);
     const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-earlier-output-'));
     await start(page, launcher(dir, 'monitor', `"${SCROLL_TUI}" ${randomUUID().slice(0, 8)} mouse`));
     const block = blockOf(page, 'monitor');
-    await expect.poll(() => block.evaluate((el) => el.getBoundingClientRect().height), { timeout: 30_000 }).toBeGreaterThan(400);
+    await expect(block.locator('.xterm-screen')).toBeVisible({ timeout: 30_000 });
     await page.waitForTimeout(1500);
+    // By itself it is as tall as the pane: taller only when the user made it so.
+    await dragTaller(page, block);
+    await wheelOver(page, block.locator('[data-block-header]'), 20_000);
+    await page.waitForTimeout(600);
     await shoot(page, 'fullscreen-covering');
     expect(await cutOff(block), 'the program is cut off by the bottom of the pane').toBeLessThanOrEqual(1);
     const before = await size(block);
@@ -623,12 +734,14 @@ test.describe('output above a terminal stays reachable', () => {
         let last = b.cursorY;
         for (let i = 0; i < t.rows; i++) if (b.getLine(b.viewportY + i)?.translateToString(true)) last = Math.max(last, i);
         const drawnBottom = screen.top + (last + 1) * (screen.height / t.rows);
-        return { drawn: last + 1, cut: Math.max(shown.top - screen.top, drawnBottom - shown.bottom), height: shown.height };
+        return { drawn: last + 1, rows: t.rows, cut: Math.max(shown.top - screen.top, drawnBottom - shown.bottom), height: shown.height };
       });
-      await expect.poll(async () => (await card()).drawn, { message: 'the program has not drawn its lines' }).toBeGreaterThanOrEqual(20);
+      // Twenty lines, or every row it has where the window is too short for twenty.
+      await expect.poll(async () => { const c = await card(); return c.drawn >= Math.min(20, c.rows); }, { message: 'the program has not drawn its lines' }).toBe(true);
+      expect((await card()).rows, 'the program has too few rows for its window').toBeGreaterThanOrEqual(shape === 'short' ? 15 : 20);
       await expect.poll(async () => (await card()).cut, { message: "part of the program's screen is cut off" }).toBeLessThanOrEqual(1);
-      // The standard terminal is 500 px (InlinePtyTerminal's .inline-pty) whatever the window, so only the short window's
-      // view is smaller than it. Full size follows the view instead.
+      // The standard terminal is 500 px (InlinePtyTerminal's .inline-pty), or its pane's height where that is less, as in
+      // the short window. Full size follows the view instead.
       expect((await card()).height, 'a terminal started after the agents is taller than the standard one').toBeLessThanOrEqual(502);
       if (shape !== 'short')
         expect((await share()).share, 'a terminal started after the agents is drawn full size').toBeLessThan(0.9);

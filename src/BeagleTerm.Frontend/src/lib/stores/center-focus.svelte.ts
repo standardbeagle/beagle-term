@@ -323,17 +323,19 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
    * The user asked: take the keyboard there, from wherever it is. `executionId` names one terminal of a console that
    * shows several (the agent that asks): the keyboard goes there or nowhere. Until it is on screen what had the
    * keyboard gives it up, so the answer is held for the asking terminal instead of typed into another one.
+   * `input` names the command input, also when a program in the console would take the keyboard.
    */
   function request(
     desktopId: string | null | undefined,
-    opts: { restore?: boolean; executionId?: string } = {}
+    opts: { restore?: boolean; executionId?: string; input?: boolean } = {}
   ): CenterFocusRequest | null {
     if (!desktopId) return null;
     userAsked++;
-    const spec = opts.executionId ? ({ kind: 'xterm', executionId: opts.executionId } as const) : null;
+    const spec = opts.executionId ? ({ kind: 'xterm', executionId: opts.executionId } as const)
+      : opts.input ? ({ kind: 'input' } as const) : null;
     const req = makeRequest(desktopId, opts.restore === true, false, spec);
     const active = deps.doc()?.activeElement;
-    if (spec && current === req && active instanceof HTMLElement && !modalOf(active)) active.blur();
+    if (opts.executionId && current === req && active instanceof HTMLElement && !modalOf(active)) active.blur();
     return req;
   }
 

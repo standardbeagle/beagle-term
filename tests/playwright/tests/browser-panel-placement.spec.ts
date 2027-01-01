@@ -113,6 +113,29 @@ test.describe('a browser panel is placed like a terminal tile', () => {
     }
   });
 
+  test('a narrow page keeps an address that can be read, and its close button inside', async ({ page }) => {
+    try {
+      await closeAllSessions();
+      await page.goto('/?auto-session');
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      const id = await openPanel(page, `http://127.0.0.1:${port}/`);
+      const panel = slot(page, id).getByTestId('browser-panel');
+      await expect(panel).toBeVisible({ timeout: 15_000 });
+      for (const width of [400, 320, 295]) {
+        await panel.evaluate((e, w) => { (e as HTMLElement).style.width = `${w}px`; }, width);
+        const [box, address, close] = await Promise.all([panel, panel.getByLabel('Address'), panel.getByTestId('browser-panel-close')]
+          .map(async (l) => (await l.boundingBox())!));
+        expect(address.width, `the address at ${width} px`).toBeGreaterThan(110);
+        expect(address.y, `a row of its own, under the buttons, at ${width} px`).toBeGreaterThanOrEqual(close.y + close.height);
+        const gap = box.x + box.width - (close.x + close.width);
+        expect(gap, `the close button ends the row at ${width} px`).toBeGreaterThanOrEqual(0);
+        expect(gap, `the close button ends the row at ${width} px`).toBeLessThan(12);
+      }
+    } finally {
+      await closeAllSessions();
+    }
+  });
+
   test('pane, dock, modal and another desktop, each surviving a reload, drivable throughout', async ({ page }) => {
     const url = `http://127.0.0.1:${port}/`;
     try {

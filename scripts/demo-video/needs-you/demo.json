@@ -1,0 +1,22 @@
+{
+  "name": "needs-you",
+  "poster": 12,
+  "segments": [
+    {
+      "id": "window", "type": "browser", "raw": true, "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/window.mjs",
+      "keep": [["mark:go-0.1", "mark:end"]]
+    },
+    {"id": "card-outro", "title": "See which coding assistant waits for you"}
+  ],
+  "narration": {
+    "segments": [
+      {"id": "n1", "text": "Two coding assistants are working here while I read my notes. They're stand-ins; the first plays back a real opencode session."},
+      {"id": "n2", "text": "The second one never says how it's doing. It only rings the bell, and now BeagleTerm marks its tab as waiting for me."},
+      {"id": "n3", "text": "Now opencode wants a permission. It doesn't report that either, so BeagleTerm reads the question off its screen."},
+      {"id": "n4", "text": "I open the tab, and there's the question, still waiting."},
+      {"id": "n5", "text": "Nothing had to be set up for either of them."}
+    ]
+  }
+}

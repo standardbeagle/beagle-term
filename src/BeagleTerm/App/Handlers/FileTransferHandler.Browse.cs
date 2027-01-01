@@ -18,6 +18,8 @@ namespace BeagleTerm.App.Handlers;
 /// <item><c>files:write {path, content, expectedVersion, textEncoding?, newline?}</c> → <c>file.write</c>: a save
 /// that the daemon refuses with a <c>conflict</c> when the file is no longer the version that was read. A phone's
 /// save always names that version: an unconditional write is not offered on this road.</item>
+/// <item><c>files:complete {cwd, query}</c> → <c>file.complete</c>: the files under an agent's folder that a half-typed
+/// name can mean, without what git ignores. The message box of a chat offers them after <c>@</c>.</item>
 /// </list>
 ///
 /// <para>
@@ -37,6 +39,7 @@ internal sealed partial class FileTransferHandler
         register("files:list", HandleListAsync);
         register("files:read", HandleReadAsync);
         register("files:write", HandleWriteAsync);
+        register("files:complete", HandleCompleteAsync);
     }
 
     private async Task HandleLocateAsync(JsonElement payload)
@@ -91,6 +94,29 @@ internal sealed partial class FileTransferHandler
             ["path"] = path,
             ["entries"] = result.TryGetProperty("entries", out var entries) && entries.ValueKind == JsonValueKind.Array ? entries.Clone() : null,
             ["truncated"] = result.TryGetProperty("truncated", out var t) && t.ValueKind == JsonValueKind.True,
+        });
+    }
+
+    private async Task HandleCompleteAsync(JsonElement payload)
+    {
+        var (sm, scope) = Begin("files:complete", payload);
+        if (Str(payload, "cwd", MaxPathChars) is not { } cwd)
+        {
+            scope.Error("Missing 'cwd'", "bad-request");
+            return;
+        }
+        var args = new Dictionary<string, object?> { ["cwd"] = cwd, ["query"] = Str(payload, "query", MaxPathChars) ?? "" };
+        var reply = await _pipeline.SendHostWorkAsync(sm, "file.complete", args, scope);
+        if (Refused(reply, scope, "file.complete")) return;
+        if (!reply.TryGetResult(out var r))
+        {
+            scope.Error(BridgeRefusals.NoResult("file.complete"));
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["files"] = r.TryGetProperty("files", out var files) && files.ValueKind == JsonValueKind.Array ? files.Clone() : null,
+            ["truncated"] = r.TryGetProperty("truncated", out var t) && t.ValueKind == JsonValueKind.True,
         });
     }
 

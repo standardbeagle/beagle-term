@@ -43,19 +43,19 @@
     <dl class="fl-details">
       {#if !entry.isDir}
         <dt>size</dt>
-        <dd>{@render fileSize(entry)}{#if entry.sizeBytes !== null && entry.sizeUnit} <span class="unit">{count(entry.sizeBytes)} bytes</span>{/if}</dd>
+        <dd>{@render fileSize(entry)}{#if entry.sizeBytes !== null && entry.sizeUnit}{' '}<span class="unit">{count(entry.sizeBytes)} bytes</span>{/if}</dd>
       {/if}
       {#if entry.dateLabel}
         <dt>modified</dt>
-        <dd>{@render fileDate(entry)}{#if when && entry.mtime !== null} <span class="unit">{when === 'now' ? 'just now' : when}</span>{/if}</dd>
+        <dd>{@render fileDate(entry)}{#if when && entry.mtime !== null}{' '}<span class="unit">{when === 'now' ? 'just now' : when}</span>{/if}</dd>
       {/if}
       {#if entry.perms}
         <dt>mode</dt>
-        <dd>{@render filePerms(entry)}{#if octal} <span class="unit">{octal}</span>{/if}</dd>
+        <dd>{@render filePerms(entry)}{#if octal}{' '}<span class="unit">{octal}</span>{/if}</dd>
       {/if}
       {#if entry.owner}
         <dt>owner</dt>
-        <dd><span class="owner">{entry.owner}</span>{#if entry.group} <span class="group">{entry.group}</span>{/if}</dd>
+        <dd><span class="owner">{entry.owner}</span>{#if entry.group}{' '}<span class="group">{entry.group}</span>{/if}</dd>
       {/if}
       {#if linkTarget}
         <dt>target</dt>

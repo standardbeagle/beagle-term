@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Layout;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Services.Diagnostics;
@@ -329,6 +330,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // This GUI reads rows in batches (sm.objects → sm:objects); a daemon that does not know the flag ignores it
         // and sends sm.object per row, which is still forwarded.
         rpcParams["objectBatches"] = true;
+        // Its info panels ask for the members a listing does not show (ListingRows, sm.grid.details), so file rows come
+        // without them; an older daemon ignores this too and sends whole rows.
+        rpcParams["rows"] = ListingRows.Listing;
         // And its text in batches (sm.outputs → sm:outputs, OutputLineBatch); likewise ignored by an older daemon.
         rpcParams["outputBatches"] = true;
         // This window draws a command's prompts in its block and answers them (sm.promptOpened → sm:prompt-opened,

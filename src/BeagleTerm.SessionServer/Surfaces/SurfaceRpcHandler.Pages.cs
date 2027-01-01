@@ -14,7 +14,7 @@ namespace BeagleTerm.SessionServer.Surfaces;
 internal sealed partial class SurfaceRpcHandler
 {
     /// <summary>A page up to this size travels with its surface; a larger one is named and fetched.</summary>
-    internal const int MaxCarriedPageBytes = 64 * 1024;
+    internal const int MaxCarriedPageBytes = PageShelf.MaxInMemory;
 
     /// <summary>Pages being sent to this host. The post handler reads the same one (<c>post.post</c>'s <c>page</c>).</summary>
     internal PageUploads Pages { get; } = new();
@@ -24,10 +24,11 @@ internal sealed partial class SurfaceRpcHandler
 
     /// <summary>
     /// Pages being read, as bytes: a window reads one in many parts, and encoding 16 MB for each would cost as many copies. One goes
-    /// with its last part; one whose reader left goes when the room is needed.
+    /// with its last part; one whose reader left goes when the room is needed, or when none was asked for in <see cref="PageUploads.IdleLimit"/>.
     /// </summary>
     private readonly List<(string Hash, byte[] Utf8)> _reading = [];
     private const int MaxReading = 3;
+    private Timer? _readingOver;
 
     private void RegisterPages()
     {
@@ -85,7 +86,12 @@ internal sealed partial class SurfaceRpcHandler
         // Asked each time, so a page nothing shows any more is not readable from the last read's copy.
         if (!Delivery.Posts.ShowsPage(hash) && !Store.ShowsPage(hash)) return null;
         lock (_reading)
+        {
+            _readingOver ??= new Timer(BeagleTerm.Utilities.CallbackGuard.ForTimer("pages being read", m => ServerLog.Log(m), () => { lock (_reading) _reading.Clear(); }),
+                null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            _readingOver.Change(PageUploads.IdleLimit, Timeout.InfiniteTimeSpan);
             if (_reading.FirstOrDefault(r => r.Hash == hash).Utf8 is { } held) return held;
+        }
         if ((Store.PageOf(hash) ?? Delivery.Posts.PageOf(hash)) is not { } html) return null;
         var utf8 = Encoding.UTF8.GetBytes(html);
         lock (_reading)
@@ -104,7 +110,7 @@ internal sealed partial class SurfaceRpcHandler
         {
             var line = r.PageBytes > MaxCarriedPageBytes && _pageReaders.ContainsKey(c.Id)
                 ? light ??= JsonRpcProtocol.SerializeNotification("surface.changed", new { surface = Wire(r, light: true) })
-                : whole ??= JsonRpcProtocol.SerializeNotification("surface.changed", new { surface = Wire(r) });
+                : whole ??= JsonRpcProtocol.SerializeNotification("surface.changed", new { surface = Wire(Store.Whole(r)) });
             _ = c.WriteLineAsync(line, CancellationToken.None);
         }
     }
@@ -122,7 +128,7 @@ internal sealed partial class SurfaceRpcHandler
 
     /// <summary>
     /// The request's <c>data</c> with its page in place: an uploaded one (<c>page</c>), the one it carries, or — an update that
-    /// sends only new values — the one already up. A page over the one-request limit is refused, with how to send it.
+    /// sends only new values — the one already up (left where it is when that is on disk: <see cref="Build"/> names it). A page over the one-request limit is refused, with how to send it.
     /// </summary>
     private (JsonElement? Data, Refusal? Refused) WithPage(ServerClient client, JsonRpcRequest request, string? kind, SurfaceRecord? prior)
     {
@@ -150,7 +156,7 @@ internal sealed partial class SurfaceRpcHandler
                 html = carried;
             }
             else html = prior is null ? null : Str(prior.Data, "html");
-            if (html is null) return (data, null);
+            if (html is null && prior is not { PageOnShelf: true }) return (data, null);
         }
         var obj = new JsonObject();
         if (keep)
@@ -160,7 +166,7 @@ internal sealed partial class SurfaceRpcHandler
             foreach (var p in d.EnumerateObject())
                 if (p.Name != "html") obj[p.Name] = JsonNode.Parse(p.Value.GetRawText());
         obj.Remove("page");
-        return (PageJson.WithHtml(obj, html!), null);
+        return (html is null ? JsonSerializer.SerializeToElement(obj) : PageJson.WithHtml(obj, html), null);
     }
 
     /// <summary>What <c>data</c> weighs: a page by its own size, not by how JSON spells it (an escaped quote or bracket is up to six bytes).</summary>

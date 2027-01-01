@@ -33,11 +33,19 @@ answering the round instead of leaving it open with nobody to close it.
 
 **Agent skills have one source: `tools/bctl/agent-plugin/`** — a Claude Code marketplace
 holding the `beagleterm` plugin (skills + `bctl mcp`). `bctl` embeds it (`skill`, `plugin
-install`, `agents setup` for claude/codex/opencode/gemini/copilot), the repo-root
+install`, `agents setup` for every agent in `agentCLIs`, `tools/bctl/agent_clis.go`), the repo-root
 `.claude-plugin/marketplace.json` points at it, and packages ship it as `agent-plugin/` beside
 `bctl` so the daemon can name it in each terminal's `CLAUDE_CODE_PLUGIN_DIRS`
 (`AgentPluginEnvironment`; session-only, writes no config, `BEAGLE_AGENT_PLUGIN=off`). Edit the
 SKILL.md files, never a Go string; `agent_plugin_test.go` fails on drift or a verb main.go lacks.
+
+**Every other agent gets the tools for one start too, or its user is asked once.** `AgentPluginEnvironment` gives opencode and Qwen
+Code a variable, and puts a shim first on PATH (`agent-shim/<agent>/<agent>`, `tools/bctl/cmd/agentshim`) for those that take them only on
+their command line (`Shimmed`; the packaging scripts and the shim name the same agents, and a test holds them together). An agent that
+reads only its own settings is asked about on a card (`AgentSetupOffer`; `perStart` in `agentCLIs` says which is which). Nothing is
+ever written to an agent's settings without that yes, from the local window, or the command typed. An /acp agent gets none of it
+(`claudeOnly`): its chat offers the server, and a second one would act as somebody else. The shim names the terminal's variables,
+never their values. Table and behaviour: `docs/features/addons.md`, "Agents".
 
 **The CLI is `bctl`; `beaglectl` is a shim for its old name** (`tools/bctl/cmd/beaglectl`): it runs the
 `bctl` beside it with the same arguments and exit code, prints one deprecation line a day on stderr and

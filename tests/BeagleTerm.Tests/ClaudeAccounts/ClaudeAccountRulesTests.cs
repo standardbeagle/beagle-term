@@ -1,5 +1,6 @@
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.Capabilities.ClaudeAccounts;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
@@ -166,10 +167,10 @@ public sealed class ClaudeAccountRulesTests
     {
         if (OperatingSystem.IsWindows()) return; // a symbolic link needs a privilege there
         using var dir = TestTempDir.Create("claude-link");
-        var home = ClaudeHost.RealPath(dir.Path);
+        var home = RepoPaths.RealPath(dir.Path);
         Directory.CreateDirectory(Path.Combine(home, ".claude"));
         Directory.CreateSymbolicLink(Path.Combine(home, "other"), home);
-        Assert.Equal(Path.Combine(home, ".claude"), ClaudeHost.RealPath(Path.Combine(home, "other", "x", "..", ".claude") + "/"));
-        Assert.Equal(Path.Combine(home, "not-there"), ClaudeHost.RealPath(Path.Combine(home, "not-there")));
+        Assert.Equal(Path.Combine(home, ".claude"), RepoPaths.RealPath(Path.Combine(home, "other", "x", "..", ".claude") + "/"));
+        Assert.Equal(Path.Combine(home, "not-there"), RepoPaths.RealPath(Path.Combine(home, "not-there")));
     }
 }

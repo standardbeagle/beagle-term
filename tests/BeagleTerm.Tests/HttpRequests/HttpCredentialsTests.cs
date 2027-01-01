@@ -46,6 +46,39 @@ public sealed class HttpCredentialsTests
         Assert.Null(safe.RedactedFields);
     }
 
+    [Theory]
+    [InlineData("token", "typed", "typed")]
+    [InlineData("auth", "Bearer typed", "Bearer typed|typed")]
+    [InlineData("cookie", "sid=typed-sid; csrf={{csrf}}; x=1", "sid=typed-sid; csrf={{csrf}}; x=1|typed-sid")]
+    [InlineData("base", "me:typed@x.test", "typed")]
+    [InlineData("contact", "mailto:bob@x.test", "")]
+    [InlineData("note", "12:30 call bob@x.test", "")]
+    [InlineData("payload", "{\"email\":\"a@x.test\"}", "")]
+    [InlineData("base", "https://me:p%40ss@x.test/a", "p%40ss|p@ss")]
+    [InlineData("base", "https://x.test/a?sig=typed&page=2", "typed")]
+    [InlineData("token", "{{secret:T}}", "")]
+    [InlineData("auth", "Bearer {{secret:T}}", "")]
+    [InlineData("cookie", "sid={{secret:S}}", "")]
+    [InlineData("base", "https://me:{{secret:PW}}@x.test", "")]
+    [InlineData("base", "http://localhost:3000", "")]
+    [InlineData("max_tokens", "100", "")]
+    [InlineData("token", "", "")]
+    public void EnvironmentVariable_HoldsATypedCredential(string name, string value, string typed)
+    {
+        Assert.Equal(typed.Split('|', StringSplitOptions.RemoveEmptyEntries), HttpCredentials.TypedCredentials(name, value));
+
+        var safe = HttpCredentials.ForPersistence(new HttpEnvironment { Name = "e", Variables = [new HttpKeyValue { Name = name, Value = value }] }).Variables[0];
+        Assert.Equal((typed.Length == 0 ? value : "", typed.Length > 0), (safe.Value, safe.Redacted));
+    }
+
+    [Fact]
+    public void Environment_WrittenByHand_MayHoldNulls()
+    {
+        var environment = JsonSerializer.Deserialize<HttpEnvironment>("""{"name":"e","variables":[null,{"name":"a","value":null},{"name":null,"value":"b"}]}""", Json)!;
+        Assert.Equal([("a", ""), ("", "b")], HttpCredentials.ForPersistence(environment).Variables.Select(v => (v.Name, v.Value)));
+        Assert.Empty(HttpCredentials.NamesOnly(JsonSerializer.Deserialize<HttpEnvironment>("""{"name":"e","variables":null}""", Json)!).Variables);
+    }
+
     [Fact]
     public void Cookie_WithOneTypedValueAmongReferences_IsBlanked()
     {
@@ -161,6 +194,132 @@ public sealed class HttpCredentialsTests
     {
         var json = JsonSerializer.Serialize(HttpCredentials.ForPersistence(WithHeader("Accept", "x")), Json);
         Assert.DoesNotContain("redacted", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // ---- names that say a value is a credential -------------------------------------------------
+
+    [Theory]
+    [InlineData("X-Demo-Token", true)]
+    [InlineData("DemoApiKey", true)]
+    [InlineData("X-Client-Secret", true)]
+    [InlineData("X-Hub-Signature-256", true)]
+    [InlineData("X-Demo-Auth", true)]
+    [InlineData("X-Session-Id", true)]
+    [InlineData("dbpass", true)]
+    [InlineData("X-Author", false)]
+    [InlineData("X-Keyword", false)]
+    [InlineData("X-Request-Id", false)]
+    public void AHeader_IsACredentialByItsName(string name, bool blanked)
+    {
+        var safe = HttpCredentials.ForPersistence(WithHeader(name, "made-up"));
+        Assert.Equal(blanked ? "" : "made-up", safe.Headers[0].Value);
+        Assert.Equal(blanked ? $"{name} header" : null, safe.RedactedFields?.Single());
+    }
+
+    [Theory]
+    [InlineData("https://x.test/a?page=2&access_token=made-up&q=x#top", "https://x.test/a?page=2&access_token=&q=x#top", "access_token query parameter")]
+    [InlineData("https://x.test/a?api%5Fkey=made-up", "https://x.test/a?api%5Fkey=", "api_key query parameter")]
+    [InlineData("https://x.test/a#id_token=made-up&state=1", "https://x.test/a#id_token=&state=1", "id_token query parameter")]
+    [InlineData("https://x.test/a?sig={{secret:S}}&page=2", "https://x.test/a?sig={{secret:S}}&page=2", null)]
+    [InlineData("https://x.test/a?auth=Bearer%20{{secret:S}}&{{secret:P}}=2", "https://x.test/a?auth=Bearer%20{{secret:S}}&{{secret:P}}=2", null)]
+    [InlineData("https://x.test/a?max_tokens=100&author=me", "https://x.test/a?max_tokens=100&author=me", null)]
+    public void AUrlsQuery_KeepsWhatIsNoCredential(string url, string expected, string? field)
+    {
+        var safe = HttpCredentials.ForPersistence(new HttpRequestSpec { Url = url });
+        Assert.Equal(expected, safe.Url);
+        Assert.Equal(field, safe.RedactedFields?.Single());
+    }
+
+    [Fact]
+    public void QueryRowsAndFormFields_AreBlankedByName_AndMarked()
+    {
+        var safe = HttpCredentials.ForPersistence(new HttpRequestSpec
+        {
+            Url = "https://x.test",
+            Query = [new HttpKeyValue { Name = "page", Value = "2" }, new HttpKeyValue { Name = "token", Value = "made-up", Enabled = false }],
+            Body = new HttpBodySpec
+            {
+                Mode = HttpBodyModes.Form,
+                Fields = [new HttpKeyValue { Name = "user", Value = "me" }, new HttpKeyValue { Name = "password", Value = "made-up" }, new HttpKeyValue { Name = "client_secret", Value = "{{secret:C}}" }],
+            },
+        });
+        Assert.Equal([("2", false), ("", true)], safe.Query.Select(q => (q.Value, q.Redacted)));
+        Assert.Equal([("me", false), ("", true), ("{{secret:C}}", false)], safe.Body.Fields.Select(f => (f.Value, f.Redacted)));
+        Assert.Equal(["token query parameter", "password body field"], safe.RedactedFields!);
+    }
+
+    [Theory]
+    // JSON keeps its layout, and references without quotes, which are no JSON.
+    [InlineData("json", null, "{ \"user\": \"me\",\n  \"password\": \"made\\\"-up\", \"n\": {{count}} }", "{ \"user\": \"me\",\n  \"password\": \"\", \"n\": {{count}} }")]
+    [InlineData("json", null, "{\"auth\":{\"a\":\"made-up\",\"b\":[\"made-up\",7,true]},\"c\":\"d\"}", "{\"auth\":{\"a\":\"\",\"b\":[\"\",\"\",true]},\"c\":\"d\"}")]
+    [InlineData("json", null, "{\"apiKey\":\"{{secret:K}}\",\"max_tokens\":100,\"pin_token\":1234}", "{\"apiKey\":\"{{secret:K}}\",\"max_tokens\":100,\"pin_token\":\"\"}")]
+    [InlineData("json", null, "{\"secret\":\"made-up", "{\"secret\":\"\"")]
+    // curl -d sends JSON under the form type unless told otherwise.
+    [InlineData("raw", null, "{\"token\":\"made-up\"}", "{\"token\":\"\"}")]
+    [InlineData("raw", "application/problem+json", "\n[{\"token\":\"made-up\"}]", "\n[{\"token\":\"\"}]")]
+    [InlineData("raw", null, "user=me&password=made%2Dup", "user=me&password=")]
+    [InlineData("raw", null, "{{first}}&password=made-up", "{{first}}&password=")]
+    [InlineData("raw", null, "[user]=me&password=made-up", "[user]=me&password=")]
+    [InlineData("raw", null, "<a token=\"word\">b</a>", "<a token=\"word\">b</a>")]
+    [InlineData("raw", "text/plain", "the token=word stays", "the token=word stays")]
+    public void ABodysCredentials_AreBlankedWhereTheyStand(string mode, string? contentType, string text, string expected)
+    {
+        var request = new HttpRequestSpec { Url = "https://x.test", Body = new HttpBodySpec { Mode = mode, ContentType = contentType, Text = text } };
+        var safe = HttpCredentials.ForPersistence(request);
+        Assert.Equal(expected, safe.Body.Text);
+        Assert.Equal(text != expected, safe.RedactedFields is not null);
+        Assert.Equal(expected, HttpCredentials.ForPersistence(safe).Body.Text);
+    }
+
+    /// <summary>A URL is split at '?' and '&amp;' only, by the importer and the URL box alike.</summary>
+    [Fact]
+    public void AQueryRow_CanHoldMorePairsAndTheFragment()
+    {
+        var request = new HttpRequestSpec
+        {
+            Url = "https://x.test/a",
+            Query = [new HttpKeyValue { Name = "page", Value = "2#access_token=made-up&state=1" }, new HttpKeyValue { Name = "q", Value = "a&sig=made-up" }],
+        };
+        Assert.Equal(["2#access_token=&state=1", "a&sig="], HttpCredentials.ForPersistence(request).Query.Select(q => q.Value));
+    }
+
+    [Fact]
+    public void TheApiKeysOwnName_CountsInTheQueryToo()
+    {
+        var safe = HttpCredentials.ForPersistence(new HttpRequestSpec
+        {
+            Url = "https://x.test/a?appid=made-up",
+            Query = [new HttpKeyValue { Name = "appid", Value = "made-up" }],
+            Auth = new HttpAuthSpec { Type = HttpAuthTypes.ApiKey, KeyName = "appid", KeyIn = "query", KeyValue = "{{secret:A}}" },
+        });
+        Assert.Equal(("https://x.test/a?appid=", ""), (safe.Url, safe.Query[0].Value));
+    }
+
+    [Fact]
+    public void RowsThatAreNull_AreLeftOut()
+    {
+        var request = JsonSerializer.Deserialize<HttpRequestSpec>("""{"url":"https://x.test","query":[null,{"name":null,"value":null}],"headers":[null],"body":{"fields":[null]}}""", Json)!;
+        var safe = HttpCredentials.ForPersistence(request);
+        Assert.Equal(("", ""), (safe.Query.Single().Name, safe.Query.Single().Value));
+        Assert.Empty(safe.Headers);
+        Assert.Empty(safe.Body.Fields);
+    }
+
+    /// <summary>The work grows with the text: a long name is read once, not for each value under it.</summary>
+    [Fact]
+    public void ALongNameOverManyValues_IsNamedShort()
+    {
+        var text = "{\"" + new string('a', 400_000) + "token\":[" + string.Join(',', Enumerable.Repeat("1", 200_000)) + "]}";
+        var safe = HttpCredentials.ForPersistence(new HttpRequestSpec { Url = "https://x.test", Body = new HttpBodySpec { Mode = HttpBodyModes.Json, Text = text } });
+        Assert.DoesNotContain('1', safe.Body.Text!);
+        Assert.True(Assert.Single(safe.RedactedFields!).Length < 150);
+    }
+
+    [Fact]
+    public void AContentTypeHeader_SaysWhatARawBodyIs()
+    {
+        var request = WithHeader("content-type", "text/plain") with { Body = new HttpBodySpec { Mode = HttpBodyModes.Raw, Text = "token=word" } };
+        Assert.Equal("token=word", HttpCredentials.ForPersistence(request).Body.Text);
     }
 
     // ---- the httpRequest panel's attachment payload ---------------------------------------------

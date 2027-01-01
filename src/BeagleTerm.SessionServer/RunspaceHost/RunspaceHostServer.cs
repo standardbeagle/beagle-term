@@ -525,7 +525,7 @@ internal sealed class RunspaceHostServer
         {
             case "exec":
                 return StartExecution(sm, S(a, "executionId"), S(a, "command"), O(a, "syncCwd"), a["xray"]?.GetValue<bool>() == true,
-                    a["bashMode"]?.GetValue<bool>() == true);
+                    a["bashMode"]?.GetValue<bool>() == true, O(a, "rows") == ListingRows.Listing);
             case "exec.cancel":
             {
                 var running = _executions.TryGetValue(S(a, "executionId"), out var cts);
@@ -615,6 +615,8 @@ internal sealed class RunspaceHostServer
             }
             case "grid.plan":
                 return N(sm.PlanCellEdit(S(a, "rowId"), S(a, "property"), O(a, "value")));
+            case "grid.details":
+                return N(sm.GetRowDetails(S(a, "rowId"), O(a, "path")));
             case "jobs.list":
                 return N(sm.JobManager.GetJobs().Select(JobSnapshot.Of).ToList());
             case "jobs.output":
@@ -677,7 +679,7 @@ internal sealed class RunspaceHostServer
     /// mid-command — an upgrade — finds them in the ring when it, or its successor, comes back.
     /// </summary>
     private JsonNode? StartExecution(SessionManagerInstance sm, string executionId, string command, string? syncCwd, bool xray,
-        bool bashMode = false)
+        bool bashMode = false, bool listingRows = false)
     {
         var cts = new CancellationTokenSource();
         if (!_executions.TryAdd(executionId, cts))
@@ -699,7 +701,7 @@ internal sealed class RunspaceHostServer
                     error => Emit(executionId, RunspaceHostProtocol.Events.Error, error),
                     cts.Token, syncCwd,
                     xray ? report => Emit(executionId, RunspaceHostProtocol.Events.Xray, report) : null,
-                    bashMode: bashMode).ConfigureAwait(false);
+                    bashMode: bashMode, listingRows: listingRows).ConfigureAwait(false);
                 Emit(executionId, RunspaceHostProtocol.Events.Complete, new { exitCode = sm.LastExitCode, cwd = sm.Cwd });
             }
             catch (Exception ex)

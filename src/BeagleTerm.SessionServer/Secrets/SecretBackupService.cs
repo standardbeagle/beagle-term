@@ -108,15 +108,7 @@ internal sealed class SecretBackupService : IDisposable
     /// <summary>Sets (or, with null, clears) the folder. Throws <see cref="ArgumentException"/> with a message for the user.</summary>
     public void Configure(string? folder)
     {
-        if (!string.IsNullOrWhiteSpace(folder))
-        {
-            folder = folder.Trim();
-            if (folder.Length > 1024 || !Path.IsPathFullyQualified(folder))
-                throw new ArgumentException("Choose a folder by its full path");
-            if (!Directory.Exists(folder)) throw new ArgumentException("That folder does not exist");
-            folder = Path.GetFullPath(folder);
-        }
-        else folder = null;
+        folder = FolderOf(folder);
         lock (_gate)
         {
             _settings.Folder = folder;
@@ -131,7 +123,25 @@ internal sealed class SecretBackupService : IDisposable
         else SweepStaging();
     }
 
-    public void SetHook(string command, IReadOnlyList<string> secrets, TimeSpan? timeout)
+    /// <summary>The folder this names, or null for none. Throws <see cref="ArgumentException"/> for what no backup folder may be.</summary>
+    public static string? FolderOf(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder)) return null;
+        folder = folder.Trim();
+        if (folder.Length > 1024 || !Path.IsPathFullyQualified(folder))
+            throw new ArgumentException("Choose a folder by its full path");
+        if (folder.Any(char.IsControl)) throw new ArgumentException("The folder's path has a line break or another control character in it");
+        folder = Path.GetFullPath(folder);
+        // What this returns is a folder this returns unchanged.
+        if (folder != folder.Trim()) throw new ArgumentException("The folder's name ends in a space");
+        if (!Directory.Exists(folder)) throw new ArgumentException("That folder does not exist");
+        return folder;
+    }
+
+    public void SetHook(string command, IReadOnlyList<string> secrets, TimeSpan? timeout) => SetHook(HookOf(command, secrets, timeout));
+
+    /// <summary>The hook these describe. Throws <see cref="ArgumentException"/> for what no hook may be.</summary>
+    public static SecretBackupHookSettings HookOf(string command, IReadOnlyList<string> secrets, TimeSpan? timeout)
     {
         command = command.Trim();
         if (command.Length == 0) throw new ArgumentException("Enter the command to run");
@@ -139,18 +149,22 @@ internal sealed class SecretBackupService : IDisposable
         if (secrets.Count > 32) throw new ArgumentException("A hook may name at most 32 secrets");
         foreach (var s in secrets)
             if (!SecretRules.IsValidName(s)) throw new ArgumentException("Each secret must be a valid environment variable name");
-        var t = SecretBackupHook.Clamp(timeout ?? SecretBackupHook.DefaultTimeout);
+        return new SecretBackupHookSettings
+        {
+            Command = command,
+            Secrets = secrets.Distinct(StringComparer.Ordinal).ToList(),
+            TimeoutSeconds = (int)SecretBackupHook.Clamp(timeout ?? SecretBackupHook.DefaultTimeout).TotalSeconds,
+        };
+    }
+
+    public void SetHook(SecretBackupHookSettings hook)
+    {
         lock (_gate)
         {
-            _settings.Hook = new SecretBackupHookSettings
-            {
-                Command = command,
-                Secrets = secrets.Distinct(StringComparer.Ordinal).ToList(),
-                TimeoutSeconds = (int)t.TotalSeconds,
-            };
+            _settings.Hook = hook;
             SaveLocked();
         }
-        ServerLog.Log($"[secrets] backup hook set ({secrets.Count} secret(s), timeout {SecretBackupHook.Describe(t)})");
+        ServerLog.Log($"[secrets] backup hook set ({hook.Secrets.Count} secret(s), timeout {SecretBackupHook.Describe(TimeSpan.FromSeconds(hook.TimeoutSeconds))})");
     }
 
     public void ClearHook()

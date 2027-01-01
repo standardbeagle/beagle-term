@@ -442,17 +442,17 @@ export async function frontConsole(page, {timeout = 15_000} = {}) {
  * once it moves, to a function that moves it back out. Keep the pointer still meanwhile: it is drawn unscaled.
  */
 export async function moveIn(page, {x, y}, {scale = 1.7, ms = 2400, ease = 'cubic-bezier(.3,0,.2,1)'} = {}) {
-  const move = (to, dur) => page.evaluate(({to, dur, x, y, ease}) => {
-    const s = document.body.style;
-    s.transformOrigin = `${x}px ${y}px`;
-    s.transition = `transform ${dur}ms ${ease}`;
-    s.transform = to === 1 ? 'none' : `scale(${to})`;
-  }, {to, dur, x, y, ease});
-  await move(scale, ms);
+  // An animation from script: on a busy machine the app is in its static motion tier, where a CSS transition jumps.
+  const move = (from, to, dur) => page.evaluate(({from, to, dur, x, y, ease}) => {
+    document.body.style.transformOrigin = `${x}px ${y}px`;
+    window.__moveIn?.cancel();
+    window.__moveIn = document.body.animate([{transform: `scale(${from})`}, {transform: `scale(${to})`}], {duration: dur, easing: ease, fill: 'forwards'});
+  }, {from, to, dur, x, y, ease});
+  await move(1, scale, ms);
   return async (back = 700) => {
-    await move(1, back);
+    await move(scale, 1, back);
     await sleep(page, back + 60);
-    await page.evaluate(() => { for (const k of ['transform', 'transition', 'transformOrigin']) document.body.style[k] = ''; });
+    await page.evaluate(() => { window.__moveIn.cancel(); document.body.style.transformOrigin = ''; });
   };
 }
 
@@ -471,7 +471,7 @@ export async function spotlight(page, locator, {ms = 2200, pad = 6} = {}) {
       height: `${h + pad * 2}px`, border: '3px solid #ffcc33', borderRadius: '8px', pointerEvents: 'none',
       boxShadow: '0 0 0 4px rgba(255,204,51,.25), 0 0 18px rgba(255,204,51,.55)', zIndex: 2147483646,
       opacity: '0', transition: 'opacity .25s ease'});
-    document.body.appendChild(r);
+    document.documentElement.appendChild(r);   // not in the body: moveIn scales that, and the ring with it
     requestAnimationFrame(() => { r.style.opacity = '1'; });
     setTimeout(() => { r.style.opacity = '0'; setTimeout(() => r.remove(), 300); }, ms);
   }, {x: box.x, y: box.y, w: box.width, h: box.height, ms, pad});

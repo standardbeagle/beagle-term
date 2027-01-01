@@ -303,9 +303,15 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             capacity = new { provider, state, text },
             plans = PlansWire(null),
             branches = BranchCountsWire(),
+            fetchTroubles = FetchTroublesWire(),
             choices = ChoicesWire(),
         };
     }
+
+    private object[] FetchTroublesWire() => [.. Service.FetchTroubles.Select(t => (object)new
+    {
+        project = t.Project, branch = t.Trouble.Branch, since = t.Trouble.Since.ToUnixTimeMilliseconds(), failures = t.Trouble.Failures, nextAt = t.Trouble.NextAt.ToUnixTimeMilliseconds(),
+    })];
 
     private object ChoicesWire()
     {
@@ -609,6 +615,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             daemonInstanceId = SessionServer.InstanceId,
             plans = PlansWire(null),
             branches = BranchCountsWire(),
+            fetchTroubles = FetchTroublesWire(),
         }, ct);
     }
 

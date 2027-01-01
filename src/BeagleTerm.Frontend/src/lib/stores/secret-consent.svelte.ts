@@ -28,8 +28,30 @@ export type SecretConsentAnswer = 'allow-host' | 'allow-once' | 'deny' | 'not-no
  * (`bctl secret set` / `import`) asked to ADD secrets to the vault — answered `store`, `deny`
  * or `not-now`. `delivery`: a program there (`bctl secret delivery`) asked to change how secrets
  * already in the vault are handed to new terminals — answered `change`, `deny` or `not-now`.
+ * `hook`: a terminal on this computer (`bctl secret backup-hook set`) asked to set the command that
+ * runs after each backup, with the named secrets — answered as `delivery` is.
+ * `folder`: a terminal here asked to set the folder the backups go to, and `restore`: to restore a
+ * backup (`bctl secret restore`), with the names it would add or replace — both answered as `delivery` is.
  */
-export type SecretConsentKind = 'lend' | 'store' | 'delivery';
+export type SecretConsentKind = 'lend' | 'store' | 'delivery' | 'hook' | 'folder' | 'restore';
+
+const KINDS: readonly unknown[] = ['lend', 'store', 'delivery', 'hook', 'folder', 'restore'] satisfies SecretConsentKind[];
+
+/** What a terminal on this computer asks; a host's question has none. */
+export interface SecretTerminalAsk {
+  /** The terminal, when it is still there. */
+  processId: string | null;
+  /** For a store or a restore: each secret as it would be in the vault. */
+  stores: { name: string; aliases: string[]; scopes: string[]; delivery: SecretDelivery; description: string }[];
+  /** For a hook: the command, and how long it may run. */
+  command: string;
+  timeoutSeconds: number | null;
+  /** For a folder: where backups would go, or null for no more backups; and where they go now. */
+  folder: string | null;
+  currentFolder: string | null;
+  /** For a restore: the backup's recovery key would become this computer's. */
+  adoptsRecoveryKey: boolean;
+}
 
 export interface SecretConsentQuestion {
   correlationId: string;
@@ -38,30 +60,70 @@ export interface SecretConsentQuestion {
   /** Secret names (never values). */
   names: string[];
   kind: SecretConsentKind;
-  /** For a store: the names already in the vault, which storing would replace. */
+  /** For a store or a restore: the names already in the vault, which it would replace. */
   replacing: string[];
   /** For a delivery change: what the secrets would become. */
   delivery: SecretDelivery;
+  /** Set when a terminal on this computer asks, and not a host. */
+  terminal: SecretTerminalAsk | null;
   /** How long the backend waits, in ms; the dialog counts down from this. */
   timeoutMs: number;
   /** When the backend stops waiting (ms since epoch), stamped on arrival. */
   deadline: number;
 }
 
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+
+function normalizeTerminal(value: unknown): SecretTerminalAsk | null {
+  if (!value || typeof value !== 'object') return null;
+  const t = value as Record<string, unknown>;
+  return {
+    processId: typeof t.processId === 'string' ? t.processId : null,
+    stores: (Array.isArray(t.stores) ? t.stores : []).flatMap((s: Record<string, unknown> | null) =>
+      typeof s?.name === 'string'
+        ? [{ name: s.name, aliases: strings(s.aliases), scopes: strings(s.scopes),
+            delivery: s.delivery === 'auto-agents' || s.delivery === 'on-request' ? s.delivery : 'auto',
+            description: typeof s.description === 'string' ? s.description : '' }]
+        : []),
+    command: typeof t.command === 'string' ? t.command : '',
+    timeoutSeconds: typeof t.timeoutSeconds === 'number' ? t.timeoutSeconds : null,
+    folder: typeof t.folder === 'string' ? t.folder : null,
+    currentFolder: typeof t.currentFolder === 'string' ? t.currentFolder : null,
+    adoptsRecoveryKey: t.adoptsRecoveryKey === true
+  };
+}
+
+/** Whether there is something to ask: a backup's command, folder or recovery key may come without a secret's name. */
+function isComplete(kind: SecretConsentKind, names: string[], terminal: SecretTerminalAsk | null): boolean {
+  switch (kind) {
+    case 'hook':
+      return !!terminal?.command;
+    case 'folder':
+      return terminal !== null;
+    case 'restore':
+      return terminal !== null && (names.length > 0 || terminal.adoptsRecoveryKey);
+    default:
+      return names.length > 0;
+  }
+}
+
 function normalize(payload: unknown, now: number): SecretConsentQuestion | null {
   if (!payload || typeof payload !== 'object') return null;
   const p = payload as Record<string, unknown>;
   if (typeof p.correlationId !== 'string' || p.correlationId === '') return null;
-  const names = Array.isArray(p.names) ? p.names.filter((n): n is string => typeof n === 'string') : [];
-  if (names.length === 0) return null;
+  const names = strings(p.names);
+  const terminal = normalizeTerminal(p.terminal);
+  const kind = KINDS.includes(p.kind) ? (p.kind as SecretConsentKind) : 'lend';
+  if (!isComplete(kind, names, terminal)) return null;
   const timeoutMs = typeof p.timeoutMs === 'number' && p.timeoutMs > 0 ? p.timeoutMs : 180_000;
   return {
     correlationId: p.correlationId,
     connectionKey: typeof p.connectionKey === 'string' ? p.connectionKey : '',
     names,
-    kind: p.kind === 'store' || p.kind === 'delivery' ? p.kind : 'lend',
-    replacing: Array.isArray(p.replacing) ? p.replacing.filter((n): n is string => typeof n === 'string') : [],
+    kind,
+    replacing: strings(p.replacing),
     delivery: p.delivery === 'auto' || p.delivery === 'auto-agents' ? p.delivery : 'on-request',
+    terminal,
     timeoutMs,
     deadline: now + timeoutMs
   };

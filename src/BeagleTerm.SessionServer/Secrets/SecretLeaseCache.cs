@@ -7,6 +7,11 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// </summary>
 /// <remarks>
 /// <para>
+/// Held and masked are two things. A value that is replaced, revoked or ran out is no longer held: nothing
+/// is given it or finds it here. A program that was started with it has it still, so output is redacted for
+/// it (<see cref="Redaction"/>) as long as this process lives.
+/// </para>
+/// <para>
 /// Process-wide (<see cref="Process"/>): a lease is a fact about this daemon process, and the two
 /// consumers that need it — <see cref="PtyEnvironment.Build"/> for a new terminal and the output
 /// redactor in <see cref="PtyOutputPump"/> — sit far below any handler that could be handed an
@@ -25,6 +30,8 @@ internal sealed class SecretLeaseCache
     private readonly object _gate = new();
     private readonly TimeProvider _time;
     private Dictionary<string, SecretLease> _leases = new(StringComparer.Ordinal);
+    /// <summary>Every value this process was ever lent, by value, with the lease that brought it last.</summary>
+    private readonly Dictionary<string, SecretLease> _everLent = new(StringComparer.Ordinal);
     private RedactionSet _redaction = RedactionSet.Empty;
     private IReadOnlyDictionary<string, SecretLease> _byVariable = new Dictionary<string, SecretLease>(StringComparer.Ordinal);
     private IReadOnlyList<SecretVariableConflict> _conflicts = [];
@@ -34,7 +41,9 @@ internal sealed class SecretLeaseCache
 
     public SecretLeaseCache(TimeProvider? time = null) => _time = time ?? TimeProvider.System;
 
-    /// <summary>The patterns output is redacted with; a new instance whenever the held values change.</summary>
+    /// <summary>
+    /// The patterns output is redacted with: every value held now or before. A new instance whenever the held values change.
+    /// </summary>
     public RedactionSet Redaction
     {
         get
@@ -49,7 +58,7 @@ internal sealed class SecretLeaseCache
 
     /// <summary>
     /// Takes <paramref name="leases"/>. With <paramref name="replace"/>, what this daemon held before
-    /// and is not in the set is forgotten — what a broker sends when it knows the whole answer.
+    /// and is not in the set is held no longer — what a broker sends when it knows the whole answer.
     /// </summary>
     public void Lease(IEnumerable<SecretLease> leases, bool replace)
     {
@@ -58,7 +67,11 @@ internal sealed class SecretLeaseCache
             var next = replace
                 ? new Dictionary<string, SecretLease>(StringComparer.Ordinal)
                 : new Dictionary<string, SecretLease>(_leases, StringComparer.Ordinal);
-            foreach (var lease in leases) next[lease.Name] = lease;
+            foreach (var lease in leases)
+            {
+                next[lease.Name] = lease;
+                if (lease.Value.Length >= SecretRules.MinRedactedLength) _everLent[lease.Value] = lease;
+            }
             _leases = next;
             PruneLocked(force: true);
             _changed.TrySetResult();
@@ -86,7 +99,7 @@ internal sealed class SecretLeaseCache
         }
     }
 
-    /// <summary>Forgets the named secrets, or every one with null. Returns how many were held.</summary>
+    /// <summary>Holds the named secrets no longer, or none at all with null. Returns how many were held.</summary>
     public int Revoke(IReadOnlyCollection<string>? names)
     {
         lock (_gate)
@@ -219,7 +232,7 @@ internal sealed class SecretLeaseCache
         }
         if (force)
         {
-            _redaction = RedactionSet.From(_leases.Values);
+            _redaction = RedactionSet.From(_everLent.Values);
             var (byVariable, conflicts) = SecretVariables.Plan(_leases.Values);
             _byVariable = byVariable;
             // Said once per change of the held set, not per terminal: names and the variable, no value.

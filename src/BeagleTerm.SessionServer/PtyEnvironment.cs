@@ -21,10 +21,14 @@ internal static class PtyEnvironment
     /// <param name="overlay">
     /// The owning session manager's own variables (<c>ps.setEnvVar</c>), INCLUDING deletion
     /// tombstones (null values), or null when the PTY belongs to no session manager. A tombstone is
-    /// skipped when copying — removing a key from this dictionary cannot unset it in the child (see
-    /// the NO_COLOR note below) — but still counts as the session having expressed a colour
-    /// preference.
+    /// skipped when copying, so the inherited value stays, but still counts as the session having
+    /// expressed a colour preference.
     /// </param>
+    /// <param name="terminal">
+    /// False for a program on pipes: it has no terminal to ask for its size, so it is told
+    /// <paramref name="cols"/> and <paramref name="rows"/> in COLUMNS and LINES.
+    /// </param>
+    /// <param name="acp">For an /acp agent, whose chat offers it BeagleTerm's tools (<see cref="AgentPluginEnvironment.Apply"/>).</param>
     public static Dictionary<string, string> Build(int cols, int rows,
         IReadOnlyDictionary<string, string?>? overlay = null,
         System.Collections.IDictionary? parent = null,
@@ -33,9 +37,13 @@ internal static class PtyEnvironment
         bool autoSecrets = true,
         bool agent = false,
         IEnvironmentRefresh? refresh = null,
-        string? claudeTui = null)
+        string? claudeTui = null,
+        bool terminal = true,
+        bool acp = false)
     {
-        var env = new Dictionary<string, string>();
+        // Named as the host names them: on Windows a second spelling of a name would be a second definition,
+        // which Porta.Pty refuses in an environment that is all the program gets.
+        var env = new Dictionary<string, string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (System.Collections.DictionaryEntry entry in parent ?? Environment.GetEnvironmentVariables())
         {
             if (entry.Key is string key && entry.Value is string value)
@@ -47,6 +55,15 @@ internal static class PtyEnvironment
         // inherited block and under everything after it, so a session's own value and the daemon's
         // per-terminal variables still win.
         ApplyRefresh(env, (refresh ?? EnvironmentRefresh.Current).Changes());
+
+        // A terminal's size is the terminal's to say: it follows a resize and a variable cannot. ncurses believes
+        // COLUMNS and LINES over the terminal, so htop kept drawing for the size it was started at. An inherited
+        // pair describes another terminal; one the session sets, below, is the user's choice.
+        if (terminal)
+        {
+            env.Remove("COLUMNS");
+            env.Remove("LINES");
+        }
 
         // The `auto` secrets this daemon holds for its host (docs/design/secrets/SPEC.md §5.3), from
         // its in-memory lease cache — never from the spawn request and never from this process's own
@@ -81,8 +98,11 @@ internal static class PtyEnvironment
 
         // PTY-specific vars
         TerminalIdentity.Apply(env, overlay);
-        env["COLUMNS"] = cols.ToString();
-        env["LINES"] = rows.ToString();
+        if (!terminal)
+        {
+            env["COLUMNS"] = cols.ToString();
+            env["LINES"] = rows.ToString();
+        }
 
         // ...and do not contradict them. The whole parent environment is copied in above, so a
         // NO_COLOR exported globally (a common developer setting, and present on CI boxes)
@@ -93,12 +113,10 @@ internal static class PtyEnvironment
         // Only an INHERITED suppression is overridden. A colour preference set explicitly for
         // THIS session (via ps.setEnvVar → the overlay) is a deliberate choice and wins.
         //
-        // FORCE_COLOR rather than unsetting NO_COLOR, because unsetting is not possible here:
-        // the PTY layer merges this dictionary OVER the parent environment rather than
-        // replacing it, so Remove() leaves the parent's NO_COLOR=1 intact, and assigning ""
-        // does not help either — an empty value is dropped when the Windows environment block
-        // is built, so the parent's value survives again. (TERM proves the dictionary IS
-        // applied: it is unset in the parent and does arrive.) FORCE_COLOR is ranked above
+        // FORCE_COLOR rather than unsetting NO_COLOR, because unsetting does not reach every
+        // child: a terminal gets exactly this dictionary (PtyOptions.InheritEnvironment is false
+        // at both spawns), but for a program on pipes it is laid OVER the parent environment, so
+        // Remove() leaves the parent's NO_COLOR=1 intact there. FORCE_COLOR is ranked above
         // NO_COLOR by chalk/supports-color, which is what the affected CLIs use, and setting
         // it to 3 is a true statement — this PTY is the truecolor terminal it advertises.
         // A user who wants monochrome here can set FORCE_COLOR=0 on the session.
@@ -117,7 +135,7 @@ internal static class PtyEnvironment
         SetBrowser(env, overlay, toolDir ?? ServerImage.ToolDirectory, posix: !OperatingSystem.IsWindows());
         SetDaemonSocket(env, DaemonSocketPath);
         SetViewerFormats(env, ViewerFormats?.Now.Formats);
-        AgentPluginEnvironment.Apply(env, overlay, toolDir ?? ServerImage.ToolDirectory);
+        AgentPluginEnvironment.Apply(env, overlay, toolDir ?? ServerImage.ToolDirectory, claudeOnly: acp);
         // Where tman holds runs small: an agent's build and test steps go through the daemon first (HubGuard/HubStepGuard).
         HubGuard.HubStepGuard.ApplyEnvironment(env, overlay, toolDir ?? ServerImage.ToolDirectory);
         ClaudeRendererEnvironment.Apply(env, overlay, claudeTui);
@@ -158,7 +176,8 @@ internal static class PtyEnvironment
         if (OperatingSystem.IsWindows() || string.IsNullOrEmpty(directory)) return 0;
         var changed = 0;
         foreach (var tool in new[] { Path.Combine(directory, CliTool.Name), Path.Combine(directory, CliTool.LegacyName),
-                     FakeTmuxEnvironment.ShimPath(directory), Path.Combine(directory, ProgramAskName) })
+                     FakeTmuxEnvironment.ShimPath(directory), Path.Combine(directory, ProgramAskName) }
+                     .Concat(AgentPluginEnvironment.Shimmed.Select(a => AgentPluginEnvironment.ShimPath(directory, a))))
         {
             try
             {

@@ -53,8 +53,8 @@ internal sealed partial class PostStore
     internal const int MaxPosts = 3000;
     internal const long MaxBytes = 192L * 1024 * 1024;
     internal const int SchemaVersion = 1;
-    /// <summary>A notice page up to this size is in its row, as every build wrote it; a larger one is in <c>pages</c>.</summary>
-    internal const int MaxPageInRow = 1024 * 1024;
+    /// <summary>A notice page up to this size is in its row; a larger one is on the shelf.</summary>
+    internal const int MaxPageInRow = PageShelf.MaxInMemory;
     private const string ImportedMarker = "imported-legacy";
     /// <summary>In a file whose questions in words were read under the rule that they stay (<see cref="PutAwayReadQuestions"/>).</summary>
     private const string QuestionsStayMarker = "questions-in-words-stay";
@@ -84,6 +84,8 @@ internal sealed partial class PostStore
     internal UnheardAnswers Answers { get; private set; } = new(null);
     /// <summary>Opens <c>posts.db</c>, for the tables beside the posts; null when the store runs in memory.</summary>
     internal Func<SqliteConnection>? OpenFile { get; }
+    /// <summary>The pages in the file; an empty shelf while the store runs in memory or over the old notices.db.</summary>
+    internal PageShelf Pages { get; } = new(null);
     /// <summary>Where an HTML post's page is written for the viewer to open; null in memory mode.</summary>
     private readonly string? _pagesDir;
 
@@ -215,10 +217,10 @@ internal sealed partial class PostStore
                     if (version > SchemaVersion)
                         throw new InvalidOperationException($"posts.db is schema {version}; this daemon reads {SchemaVersion}");
                 }
-                Exec(db, """
+                Exec(db, $"""
                     CREATE TABLE IF NOT EXISTS posts(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
                       post_json TEXT NOT NULL, page_hash TEXT);
-                    CREATE TABLE IF NOT EXISTS pages(hash TEXT PRIMARY KEY, body TEXT NOT NULL);
+                    {PageShelf.CreateTable}
                     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
                     """);
                 UnheardAnswers.CreateTable(db);
@@ -236,6 +238,7 @@ internal sealed partial class PostStore
             _persistent = _dbPath is not null;
             // Always posts.db, also while the rows still go to the old notices.db.
             OpenFile = () => Open(path);
+            if (_table == "posts") Pages = new PageShelf(OpenFile, () => HasRoom("a page"));
             Answers = new UnheardAnswers(OpenFile) { Taken = AnnounceTaken };
             Answers.Recount();
         }
@@ -293,14 +296,7 @@ internal sealed partial class PostStore
     {
         _loadedAt = Now;
         using var db = Open();
-        var pages = new Dictionary<string, SavedPage>(StringComparer.Ordinal);
-        using (var sizes = db.CreateCommand())
-        {
-            // octet_length asks the row's header: no page is read.
-            sizes.CommandText = "SELECT hash, octet_length(body) FROM pages";
-            using var r = sizes.ExecuteReader();
-            while (r.Read()) pages[r.GetString(0)] = new SavedPage(r.GetString(0), r.GetInt32(1));
-        }
+        var pages = PageShelf.Sizes(db);
         using (var read = db.CreateCommand())
         {
             read.CommandText = "SELECT post_json, page_hash FROM posts ORDER BY seq";
@@ -382,6 +378,16 @@ internal sealed partial class PostStore
         foreach (var (_, n) in away) Changed?.Invoke(n);
     }
 
+    /// <summary>
+    /// Once this daemon has the file to itself: pages that only an ended daemon held go, and a notice's page that an older build kept
+    /// in its row goes on the shelf. Not at the start: the daemon before this one may still write the same rows.
+    /// </summary>
+    internal void SettlePages()
+    {
+        Pages.LetGoOthers();
+        foreach (var n in List(filter: n => n.Html is not null && KeepsPageApart(n))) Persist(n);
+    }
+
     private static bool HasMarker(SqliteConnection db, string marker = ImportedMarker)
     {
         using var cmd = db.CreateCommand();
@@ -406,15 +412,7 @@ internal sealed partial class PostStore
                 .GroupBy(p => p.Id).Select(g => g.First()).OrderBy(p => p.CreatedAt).ToList();
             using var tx = db.BeginTransaction();
             Exec(db, "DELETE FROM posts; DELETE FROM pages;", tx);
-            foreach (var (hash, body) in pages)
-            {
-                using var p = db.CreateCommand();
-                p.Transaction = tx;
-                p.CommandText = "INSERT OR IGNORE INTO pages(hash, body) VALUES($h, $b)";
-                p.Parameters.AddWithValue("$h", hash);
-                p.Parameters.AddWithValue("$b", body);
-                p.ExecuteNonQuery();
-            }
+            foreach (var (hash, body) in pages) PageShelf.Write(db, tx, hash, body);
             foreach (var post in posts)
             {
                 using var ins = db.CreateCommand();
@@ -541,13 +539,11 @@ internal sealed partial class PostStore
     {
         if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("html", out var h) || h.ValueKind != JsonValueKind.String)
             return new PostSurface(id, kind, placement, data.Clone(), actions.Clone());
-        var obj = JsonNode.Parse(data.GetRawText())!.AsObject();
-        obj.Remove("html");
         var html = h.GetString()!;
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(html))).ToLowerInvariant();
         lock (_lock)
             html = _posts.Find(p => p.Surface is { UnsavedPage: not null } s && s.PageHash == hash)?.Surface!.UnsavedPage ?? html;
-        return new PostSurface(id, kind, placement, JsonSerializer.SerializeToElement(obj), actions.Clone(), hash)
+        return new PostSurface(id, kind, placement, PageJson.WithoutHtml(data), actions.Clone(), hash)
         {
             UnsavedPage = html, PageBytes = Encoding.UTF8.GetByteCount(html),
         };
@@ -556,19 +552,19 @@ internal sealed partial class PostStore
     /// <summary>A surface post's data with its page put back (<c>data.html</c>), for a client that renders it whole.</summary>
     public JsonElement DataWithPage(PostSurface s)
     {
-        if ((s.UnsavedPage ?? (s.PageHash is { } hash ? ReadSaved(hash) : null)) is not { } html || JsonNode.Parse(s.Data.GetRawText()) is not JsonObject obj) return s.Data;
+        if ((s.UnsavedPage ?? (s.PageHash is { } hash ? Pages.Read(hash) : null)) is not { } html || JsonNode.Parse(s.Data.GetRawText()) is not JsonObject obj) return s.Data;
         return PageJson.WithHtml(obj, html);
     }
 
     /// <summary>A notice's own page, from the file when that holds it; null when it has none, or was removed since <paramref name="n"/> was read.</summary>
-    internal string? HtmlOf(Post n) => n.Html ?? (n.SavedPage is { } saved ? ReadSaved(saved.Hash) : null);
+    internal string? HtmlOf(Post n) => n.Html ?? (n.SavedPage is { } saved ? Pages.Read(saved.Hash) : null);
 
     /// <summary>Whether a post shows the page with this hash: a surface's, or a notice's own.</summary>
     internal bool ShowsPage(string hash) => Showing(hash) is not null;
 
     /// <summary>The page with this hash, when a post shows it (<c>page.read</c>).</summary>
     internal string? PageOf(string hash) =>
-        Showing(hash) is not { } p ? null : p.Surface?.PageHash == hash ? p.Surface.UnsavedPage ?? ReadSaved(hash) : HtmlOf(p);
+        Showing(hash) is not { } p ? null : p.Surface?.PageHash == hash ? p.Surface.UnsavedPage ?? Pages.Read(hash) : HtmlOf(p);
 
     /// <summary>One that has the text before one that has it in the file.</summary>
     private Post? Showing(string hash)
@@ -576,28 +572,6 @@ internal sealed partial class PostStore
         lock (_lock)
             return _posts.Find(p => p.Surface is { UnsavedPage: not null } s && s.PageHash == hash)
                 ?? _posts.Find(p => p.Surface?.PageHash == hash || p.HtmlHash == hash);
-    }
-
-    /// <summary>
-    /// A page's text from the file. Not under the lock, for a large page takes a while: one statement reads one state of the file, so a
-    /// page that is removed meanwhile comes whole or not at all.
-    /// </summary>
-    private string? ReadSaved(string hash)
-    {
-        if (!_persistent || _table != "posts") return null;
-        try
-        {
-            using var db = Open();
-            using var cmd = db.CreateCommand();
-            cmd.CommandText = "SELECT body FROM pages WHERE hash = $h";
-            cmd.Parameters.AddWithValue("$h", hash);
-            return cmd.ExecuteScalar() as string;
-        }
-        catch (Exception ex)
-        {
-            ServerLog.Log($"post store: a page was not read ({ex.GetType().Name})");
-            return null;
-        }
     }
 
     // ---- writes ----------------------------------------------------------------------------------
@@ -1270,7 +1244,7 @@ internal sealed partial class PostStore
         // written there: a surface's question or a closed one would come back to it as a notice. The rest is
         // memory-only until the import succeeds.
         if (_table == "notices" && !(n.Surface is null && n.InQueue)) { DeleteRow(n.Id); return; }
-        if (!HasRoom(n.Id)) return;
+        if (!HasRoom(n.Id)) { KeepPageLocked(n); return; }
         try
         {
             using var db = Open();
@@ -1282,7 +1256,29 @@ internal sealed partial class PostStore
         catch (Exception ex)
         {
             ServerLog.Log($"post store: {n.Id} not saved ({ex.GetType().Name}); kept in memory");
+            KeepPageLocked(n);
         }
+    }
+
+    /// <summary>
+    /// A post without a row shows nothing to the file, and its page goes when the surface it came from does: its text stays on the post
+    /// until the row is written (<see cref="InFile"/>).
+    /// </summary>
+    private void KeepPageLocked(Post n)
+    {
+        if (n.Surface is not { PageHash: { } hash, UnsavedPage: null } s) return;
+        try
+        {
+            using var db = Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = $"SELECT 1 FROM {_table} WHERE id = $i AND page_hash = $h";
+            cmd.Parameters.AddWithValue("$i", n.Id);
+            cmd.Parameters.AddWithValue("$h", hash);
+            if (cmd.ExecuteScalar() is not null) return;
+        }
+        catch (SqliteException) { } // not known: the text is kept
+        if (Pages.Read(hash) is { } html)
+            _posts[_posts.FindIndex(p => p.Id == n.Id)] = n with { Surface = s with { UnsavedPage = html } };
     }
 
     /// <summary>Whether a notice's page is in <c>pages</c>, or goes there, and not in its row.</summary>
@@ -1301,14 +1297,7 @@ internal sealed partial class PostStore
         var ownPage = _table == "posts" && KeepsPageApart(n);
         var pageHash = ownPage ? n.HtmlHash : n.Surface?.PageHash;
         if (_table == "posts" && pageHash is { } hash && (ownPage ? n.Html : n.Surface?.UnsavedPage) is { } page)
-        {
-            using var p = db.CreateCommand();
-            p.Transaction = tx;
-            p.CommandText = "INSERT OR IGNORE INTO pages(hash, body) VALUES($h, $b)";
-            p.Parameters.AddWithValue("$h", hash);
-            p.Parameters.AddWithValue("$b", page);
-            p.ExecuteNonQuery();
-        }
+            PageShelf.Write(db, tx, hash, page);
         using (var cmd = db.CreateCommand())
         {
             cmd.Transaction = tx;
@@ -1320,8 +1309,7 @@ internal sealed partial class PostStore
             if (_table == "posts") cmd.Parameters.AddWithValue("$h", (object?)pageHash ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
-        if (_table == "posts")
-            Exec(db, "DELETE FROM pages WHERE hash NOT IN (SELECT page_hash FROM posts WHERE page_hash IS NOT NULL)", tx);
+        if (_table == "posts") PageShelf.DeleteUnshown(db, tx);
     }
 
     private void DeleteRow(string id)
@@ -1334,7 +1322,7 @@ internal sealed partial class PostStore
             cmd.CommandText = $"DELETE FROM {_table} WHERE id = $i";
             cmd.Parameters.AddWithValue("$i", id);
             cmd.ExecuteNonQuery();
-            if (_table == "posts") Exec(db, "DELETE FROM pages WHERE hash NOT IN (SELECT page_hash FROM posts WHERE page_hash IS NOT NULL)");
+            if (_table == "posts") PageShelf.DeleteUnshown(db);
         }
         catch (Exception ex)
         {

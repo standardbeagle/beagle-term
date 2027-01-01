@@ -25,7 +25,8 @@ internal static class SpawnCommandResolver
     /// The executable for <paramref name="command"/>: an absolute path when one is found, else
     /// the command unchanged. Searched, in order: the child's own PATH (the session's environment,
     /// which carries the user's <c>$env:PATH</c> edits), then the daemon's PATH and the user's
-    /// shell / User+Machine PATH via <see cref="AgentExecutableResolver"/>.
+    /// shell / User+Machine PATH via <see cref="AgentExecutableResolver"/>. An agent's shim counts only with its agent
+    /// (<see cref="BehindShim"/>, which may add that one's folder to the child's PATH).
     /// </summary>
     /// <remarks>
     /// A name found nowhere is passed through, so whatever the OS loader can find that this search
@@ -33,7 +34,7 @@ internal static class SpawnCommandResolver
     /// starts. A start that then fails is translated by <see cref="TranslateStartFailure"/>. The one
     /// refusal is E2E's: a real agent CLI (<see cref="AgentStandInMissingException"/>).
     /// </remarks>
-    public static string Resolve(string command, IReadOnlyDictionary<string, string>? childEnvironment,
+    public static string Resolve(string command, Dictionary<string, string>? childEnvironment,
         Action<string>? log = null, string? cwd = null) =>
         Resolve(OperatingSystem.IsWindows() ? InFolder(command, cwd) : command, childEnvironment, log, AgentStandIns.Current);
 
@@ -47,7 +48,7 @@ internal static class SpawnCommandResolver
             ? command
             : Path.GetFullPath(command, cwd);
 
-    internal static string Resolve(string command, IReadOnlyDictionary<string, string>? childEnvironment,
+    internal static string Resolve(string command, Dictionary<string, string>? childEnvironment,
         Action<string>? log, AgentStandIns standIns)
     {
         var executable = Find(command, childEnvironment, log);
@@ -56,7 +57,7 @@ internal static class SpawnCommandResolver
             : executable;
     }
 
-    private static string Find(string command, IReadOnlyDictionary<string, string>? childEnvironment, Action<string>? log)
+    private static string Find(string command, Dictionary<string, string>? childEnvironment, Action<string>? log)
     {
         if (!IsBareName(command)) return command;
 
@@ -64,10 +65,24 @@ internal static class SpawnCommandResolver
             && SearchPathOf(childEnvironment) is { } childPath
             && AgentExecutableResolver.FindOnPath(command, AgentExecutableResolver.SplitPath(childPath)) is { } onChildPath)
         {
-            return onChildPath;
+            return AgentPluginEnvironment.IsShim(onChildPath) ? BehindShim(command, onChildPath, childPath, childEnvironment, log) : onChildPath;
         }
 
         return AgentExecutableResolver.Resolve(command, log);
+    }
+
+    /// <summary>
+    /// The shim, when the agent it stands for is there to be started. One found only on the user's shell PATH has its folder put
+    /// last on the child's, where the shim looks; one found nowhere is the command unchanged, as any other program.
+    /// </summary>
+    private static string BehindShim(string command, string shim, string childPath, Dictionary<string, string> childEnvironment, Action<string>? log)
+    {
+        if (AgentExecutableResolver.FindOnPath(command, AgentExecutableResolver.SplitPath(AgentPluginEnvironment.WithoutShims(childPath))) is not null) return shim;
+        var real = AgentExecutableResolver.Resolve(command, log);
+        if (!Path.IsPathRooted(real) || AgentPluginEnvironment.IsShim(real)) return command;
+        var key = childEnvironment.Keys.First(k => string.Equals(k, "PATH", OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
+        childEnvironment[key] = childPath + Path.PathSeparator + Path.GetDirectoryName(real);
+        return shim;
     }
 
     /// <summary>

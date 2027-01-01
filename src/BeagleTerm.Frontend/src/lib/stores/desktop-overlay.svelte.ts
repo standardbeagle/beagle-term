@@ -15,6 +15,7 @@
  * Map<desktopId, DesktopOverlayState> and provides it via Svelte context.
  */
 
+import { focusMovedSince } from '$lib/utils/center-focus';
 import { tick } from 'svelte';
 import { createAiChatSession, type AiChatInit, type AiChatSession } from './ai-chat.svelte';
 import { agentProcesses } from './agent-processes.svelte';
@@ -124,7 +125,7 @@ export interface DesktopOverlayState {
   // Database browser overlay (/db command, a listing's "Database" action)
   database: DatabaseOverlayTarget | null;
   // Terminal ref for focus management
-  terminalRef: { focusInput: () => void; jumpToLive?: () => boolean; openLiveList?: () => boolean; movePaneFocusToward?: (arrowKey: string) => boolean; toggleZoom?: () => boolean; frontTerminal?: () => string | null; openMoveMenu?: (executionId?: string) => boolean } | undefined;
+  terminalRef: { focusInput: () => void; goToCommandInput?: () => void; jumpToLive?: () => boolean; openLiveList?: () => boolean; movePaneFocusToward?: (arrowKey: string) => boolean; toggleZoom?: () => boolean; frontTerminal?: () => string | null; openMoveMenu?: (executionId?: string) => boolean } | undefined;
   /** Every open chat of a kind, in the order they were opened. */
   chatsOf(kind: AgentChatKind): readonly AgentChatSlot[];
   /**
@@ -178,10 +179,11 @@ export interface DesktopOverlayState {
    * chat stays the only copy until the user closes it. A replacement that never starts (agent binary missing, bridge
    * down) therefore costs nothing; closing it is what finally discards the old conversation.
    *
-   * `quiet`: nobody pressed Restart. The same chat is only read again from its host, so what the
-   * user has typed stays and the keyboard stays where it is.
+   * What the user has typed stays. `quiet`: nobody pressed Restart. The same chat is only read again from its host, so the
+   * keyboard stays where it is. `from`: where the keyboard was when the user asked; if they have gone elsewhere since, it
+   * stays there too.
    */
-  restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit, how?: { quiet?: boolean }): Promise<void>;
+  restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit, how?: { quiet?: boolean; from?: Element | null }): Promise<void>;
   /** Close every chat of every kind (the desktop is gone). */
   closeAllChats(): void;
   /**
@@ -278,7 +280,7 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
   let viewerBack: ViewerReturn[] = [];
   let editorReturnsTo: ViewerReturn[] | null = null;
   let _database = $state<DatabaseOverlayTarget | null>(null);
-  let _terminalRef = $state<{ focusInput: () => void; jumpToLive?: () => boolean; openLiveList?: () => boolean; movePaneFocusToward?: (arrowKey: string) => boolean; toggleZoom?: () => boolean; frontTerminal?: () => string | null; openMoveMenu?: (executionId?: string) => boolean } | undefined>(undefined);
+  let _terminalRef = $state<{ focusInput: () => void; goToCommandInput?: () => void; jumpToLive?: () => boolean; openLiveList?: () => boolean; movePaneFocusToward?: (arrowKey: string) => boolean; toggleZoom?: () => boolean; frontTerminal?: () => string | null; openMoveMenu?: (executionId?: string) => boolean } | undefined>(undefined);
 
   // `$state.raw`, replaced rather than mutated: a deep `$state` proxy would wrap each session
   // object, whose fields are accessors over their own signals.
@@ -391,7 +393,7 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     return about;
   }
 
-  async function restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit, how: { quiet?: boolean } = {}): Promise<void> {
+  async function restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit, how: { quiet?: boolean; from?: Element | null } = {}): Promise<void> {
     const slot = findSlot(kind, slotId);
     if (!slot) return;
     // Read before close() clears it: the session this restart replaces. The reopened chat is
@@ -399,10 +401,12 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     // instead of the old chat's teardown discarding it up front — the stored transcript is the
     // only copy until the replacement is known to have started.
     const replaced = slot.session.sessionId;
-    const typed = how.quiet ? slot.session.inputValue : '';
+    const typed = slot.session.inputValue;
     const opened = how.quiet ? Object.entries(slot.session.openFolds).filter(([, open]) => open).map(([turn]) => turn) : [];
     const about = how.quiet ? withoutItsStart(slot.session.init) : {};
     const { attachments } = slot.session;
+    // Asked now: closing the chat takes away what the keyboard was on.
+    const went = how.from != null && focusMovedSince(how.from, document.activeElement, how.from.closest('.chat-slot'));
     slot.restarting = true;
     // Not only a quiet one: an agent cut off by an upgrade, or a resting thread, restarts without the user asking for it.
     attachments.kept = true;
@@ -420,7 +424,7 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     if (typed) slot.session.inputValue = typed;
     for (const turn of opened) slot.session.toggleFold(turn);
     // The user pressed Restart in this chat: the restarted one has the keyboard.
-    if (!how.quiet) slot.session.requestFocus();
+    if (!how.quiet && !went) slot.session.requestFocus();
   }
 
   function closeAllChats(): void {

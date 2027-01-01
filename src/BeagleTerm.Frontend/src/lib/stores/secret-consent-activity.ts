@@ -16,8 +16,13 @@ export interface ConsentProcess {
   source?: { kind?: string; uri?: string };
 }
 
-export function consentEvidence(q: Pick<SecretConsentQuestion, 'names'>): string {
+export function consentEvidence(q: Pick<SecretConsentQuestion, 'names' | 'kind'>): string {
+  if (q.kind === 'hook') return 'Asking whether to set the command that runs after each backup';
+  if (q.kind === 'folder') return 'Asking whether to change the folder backups go to';
+  if (q.kind === 'restore') return 'Asking whether to restore a backup of your secrets';
   const names = q.names.length <= 3 ? q.names.join(', ') : `${q.names.slice(0, 3).join(', ')} and ${q.names.length - 3} more`;
+  if (q.kind === 'store') return `Asking whether to store ${names}`;
+  if (q.kind === 'delivery') return `Asking whether to change how new terminals get ${names}`;
   return `Asking whether ${names} may be used on this host`;
 }
 
@@ -28,8 +33,9 @@ export interface ConsentHold {
 }
 
 /**
- * Activity id (the daemon's process id when known) → its hold, for every process on an asked host. A host with several
- * questions shows the first the user has not cleared: one put away must not hide the next.
+ * Activity id (the daemon's process id when known) → its hold, for every process on an asked host, or for the one terminal on this
+ * computer that asks. A host or a terminal with several questions shows the first the user has not cleared: one put away must not
+ * hide the next.
  */
 export function consentHolds(
   questions: readonly SecretConsentQuestion[],
@@ -38,16 +44,19 @@ export function consentHolds(
   cleared: (ask: string) => boolean
 ): Map<string, ConsentHold> {
   const byHost = new Map<string, ConsentHold>();
+  const byTerminal = new Map<string, ConsentHold>();
   for (const q of questions) {
-    if (!q.connectionKey) continue;
-    const shown = byHost.get(q.connectionKey);
-    if (!shown || (cleared(shown.ask) && !cleared(q.correlationId))) byHost.set(q.connectionKey, { evidence: consentEvidence(q), ask: q.correlationId });
+    const [asked, key] = q.terminal ? [byTerminal, q.terminal.processId] : [byHost, q.connectionKey];
+    if (!key) continue;
+    const shown = asked.get(key);
+    if (!shown || (cleared(shown.ask) && !cleared(q.correlationId))) asked.set(key, { evidence: consentEvidence(q), ask: q.correlationId });
   }
   const holds = new Map<string, ConsentHold>();
-  if (byHost.size === 0) return holds;
+  if (byHost.size === 0 && byTerminal.size === 0) return holds;
   for (const p of processes) {
-    const hold = byHost.get(keyOf(p));
-    if (hold) holds.set(p.daemonProcessId ?? p.id, hold);
+    const id = p.daemonProcessId ?? p.id;
+    const hold = byTerminal.get(id) ?? byHost.get(keyOf(p));
+    if (hold) holds.set(id, hold);
   }
   return holds;
 }

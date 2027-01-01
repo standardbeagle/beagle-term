@@ -10,6 +10,11 @@ namespace BeagleTerm.Terminal;
 /// App-level Unix domain socket providing JSON-RPC 2.0 access for CLI tools (bctl).
 /// One for the entire BeagleTerm instance.
 /// Methods: auth, exec, var.get, session.list, job.list, status, widget.get, send, browser, window
+/// <para>
+/// Two windows of one instance share the path, and the one that started last has it. When that one goes, nobody answers
+/// there: its file stays behind after a crash, and is gone after a clean close. So each window looks every few seconds
+/// (<see cref="CheckAsync"/>) and binds the path again when nobody answers, or bctl could not reach it any more.
+/// </para>
 /// </summary>
 public sealed class ControlSocket : IAsyncDisposable
 {
@@ -18,7 +23,16 @@ public sealed class ControlSocket : IAsyncDisposable
     private Socket? _listener;
     private CancellationTokenSource? _acceptCts;
     private Task? _acceptTask;
+    private readonly CancellationTokenSource _lifetime = new();
+    private Task? _watchTask;
+    private bool _refusedBefore;
     private int _disposed;
+
+    /// <summary>How often a window looks whether the path still answers.</summary>
+    internal TimeSpan CheckEvery { get; init; } = TimeSpan.FromSeconds(3);
+
+    /// <summary>How long a connect may take. One that neither connects nor is refused by then is a busy window, not a gone one.</summary>
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(2);
 
     // Handler delegates wired by MessageRouter
     public Func<string, string?, Task<ControlExecResult>>? ExecHandler { get; set; }
@@ -88,7 +102,13 @@ public sealed class ControlSocket : IAsyncDisposable
     /// mirroring <c>SessionServer.StartAsync</c> — and success/failure is reported through
     /// <see cref="IsListening"/> so the caller can decline to advertise a dead socket.
     /// </summary>
-    public async Task StartAsync()
+    public Task StartAsync()
+    {
+        if (Bind()) _watchTask = WatchAsync(_lifetime.Token);
+        return Task.CompletedTask;
+    }
+
+    private bool Bind()
     {
         var step = "init";
         try
@@ -131,10 +151,11 @@ public sealed class ControlSocket : IAsyncDisposable
             }
 
             step = "accept-loop";
-            _acceptCts = new CancellationTokenSource();
-            _acceptTask = AcceptLoopAsync(_acceptCts.Token);
+            _acceptCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            _acceptTask = AcceptLoopAsync(_listener, _acceptCts.Token);
 
             Volatile.Write(ref _listening, 1);
+            return true;
         }
         catch (Exception ex)
         {
@@ -148,18 +169,71 @@ public sealed class ControlSocket : IAsyncDisposable
             Console.Error.WriteLine(
                 $"[beagle] control socket unavailable (step '{step}'): {ex.Message} — " +
                 "the bctl CLI and control-socket features will not work this session.");
+            return false;
         }
-
-        await Task.CompletedTask;
     }
 
-    private Task AcceptLoopAsync(CancellationToken cancellationToken) =>
-        SocketAcceptLoop.RunAsync(ct => _listener!.AcceptAsync(ct), async clientSocket =>
+    private async Task WatchAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(CheckEvery, ct).ConfigureAwait(false);
+                await CheckAsync(ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { /* the window closes */ }
+    }
+
+    /// <summary>
+    /// Binds the path again when nobody answers on it, and says whether it did. A missing file is enough. A refusal counts
+    /// the second time in a row: on Windows a window with a full queue refuses too.
+    /// </summary>
+    internal async Task<bool> CheckAsync(CancellationToken ct = default)
+    {
+        if (File.Exists(SocketPath))
+        {
+            var refused = !await AnswersAsync(ct).ConfigureAwait(false);
+            (var again, _refusedBefore) = (refused && _refusedBefore, refused);
+            if (!again) return false;
+        }
+        _refusedBefore = false;
+        ct.ThrowIfCancellationRequested();
+
+        // The old listener first: closing it deletes the file at the path, whoever's that is by then.
+        _acceptCts?.Cancel();
+        _listener?.Dispose();
+        _acceptCts?.Dispose();
+        _acceptCts = null;
+        if (!Bind()) return false;
+        CoreLog.Note("ControlSocket", "Nobody answered on the control socket's path any more; this window bound it again");
+        return true;
+    }
+
+    private async Task<bool> AnswersAsync(CancellationToken ct)
+    {
+        using var probe = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(ProbeTimeout);
+        try
+        {
+            await probe.ConnectAsync(new UnixDomainSocketEndPoint(SocketPath), limit.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) { ct.ThrowIfCancellationRequested(); return true; }
+        // Linux: the queue is full.
+        catch (SocketException ex) when (ex.SocketErrorCode is SocketError.WouldBlock or SocketError.TryAgain) { return true; }
+        catch (SocketException) { return false; }
+    }
+
+    private Task AcceptLoopAsync(Socket listener, CancellationToken cancellationToken) =>
+        SocketAcceptLoop.RunAsync(ct => listener.AcceptAsync(ct), async clientSocket =>
         {
             var client = new TerminalSocketClient(clientSocket);
             if (_clients.TryAdd(client.ConnectionId, client))
             {
-                _ = HandleClientAsync(client, cancellationToken).ContinueWith(t =>
+                _ = HandleClientAsync(client, _lifetime.Token).ContinueWith(t =>
                 {
                     if (t.IsFaulted)
                     {
@@ -572,7 +646,9 @@ public sealed class ControlSocket : IAsyncDisposable
         if (Interlocked.Exchange(ref _disposed, 1) == 1)
             return;
 
-        _acceptCts?.Cancel();
+        _lifetime.Cancel();
+        // First, so that it cannot bind the path again behind this.
+        if (_watchTask is not null) await _watchTask.ConfigureAwait(false);
 
         var disconnectTasks = new List<ValueTask>();
         foreach (var (_, client) in _clients)
@@ -604,8 +680,8 @@ public sealed class ControlSocket : IAsyncDisposable
         }
         catch { /* Best-effort cleanup */ }
 
-        // Delete info file
-        ControlSocketInfo.Delete(_paths);
+        // Delete the info file, unless another window of this instance has written its own since.
+        if (ControlSocketInfo.Read(_paths) is not { } info || info.AuthKey == AuthKey) ControlSocketInfo.Delete(_paths);
     }
 }
 

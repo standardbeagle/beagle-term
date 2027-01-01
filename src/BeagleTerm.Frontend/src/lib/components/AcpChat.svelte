@@ -1,17 +1,16 @@
 <script lang="ts">
+  import { chatPlaces } from '$lib/stores/chat-places.svelte';
   import { untrack } from 'svelte';
+  import AcpAsks, { asksInWords } from './AcpAsks.svelte';
   import AcpSettingControls from './AcpSettingControls.svelte';
-  import AskGuard from './AskGuard.svelte';
-  import AcpPermissionCard from './AcpPermissionCard.svelte';
   import AcpPermissionControl from './AcpPermissionControl.svelte';
   import AcpActivity from './AcpActivity.svelte';
   import AcpSignInCard from './AcpSignInCard.svelte';
-  import AgentCacheNote from './AgentCacheNote.svelte';
-  import AcpQuestionCard from './AcpQuestionCard.svelte';
   import AiChat from '$lib/components/AiChat.svelte';
   import { putBackUnsent } from '$lib/utils/put-back-unsent';
   import type { AiChatProviderConfig } from '$lib/components/AiChat.svelte';
   import { acpAgent, agentFace } from '$lib/utils/dock-identity';
+  import { acpCallerId } from '$lib/utils/chat-caller';
   import ChatQueue from '$lib/components/ai/ChatQueue.svelte';
   import type { ChatQueueOp } from '$lib/stores/chat-queue';
   import type { AcpTerminalState } from '$lib/stores/acp-terminals.svelte';
@@ -43,6 +42,8 @@
      * Setting this derives a side session rather than moving the parent.
      */
     cwd?: string;
+    /** The agent's folder, as far as the window knows it: whose files `@` offers. */
+    folder?: string | null;
     sessionManagerId?: string;
     /**
      * Desktop this chat belongs to. Recorded with the session so a reload knows which desktop
@@ -87,7 +88,7 @@
     onInsertCommand?: (command: string) => void;
   }
 
-  let { session, command, initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId,
+  let { session, command, initialPrompt, cwd, folder = null, sessionManagerId, desktopId, ownerProcessId,
         attachSessionId, resumeAgentSessionId, permission, openedByCaller,
         onRestart, onContinueInClaude, onClose, onEnd, onBackground, onInsertCommand }: Props = $props();
 
@@ -135,6 +136,9 @@
   // a user cannot otherwise tell — every ACP agent renders through this same panel.
   const agent = $derived(acpAgent(command || link.attachedCommand));
   const agentWord = $derived(command || link.attachedCommand ? agentFace(agent).label : '');
+  /** What its agent posts, asks and waits as. */
+  const callerId = $derived(session.sessionId ? acpCallerId(session.sessionId) : null);
+
   const providerConfig: AiChatProviderConfig = $derived({
     title: agentWord ? `${agentWord} (ACP)` : 'Agent (ACP)',
     agent,
@@ -226,10 +230,12 @@
   reattachFailure={link.reattachFailure}
   recoveredNotice={link.recoveredNotice}
   {session}
-  promptCacheId={session.sessionId ? `acp-${session.sessionId}` : null}
+  surfaceOwner={callerId}
   {desktopId}
   provider={providerConfig}
   onSetup={link.setup}
+  asks={asksInWords(kept.pendingPermission)}
+  folder={chatPlaces.get(session.sessionId)?.cwd ?? session.agentCwd ?? folder}
   onLoadOlder={() => addOlderPage(session, { chat: 'acp', id: session.sessionId ?? '', sessionManagerId }, showOlderAcp)}
   onSendMessage={handleSendMessage}
   {sessionManagerId}
@@ -307,28 +313,7 @@
     {#if kept.signedOut}
       <AcpSignInCard signIn={kept.signedOut} onRetry={link.retrySignIn} />
     {/if}
-    <AskGuard asked={kept.pendingPermission?.requestId ?? null}>
-      {#if kept.pendingPermission?.elicitation}
-        <div class="acp-permission">
-          {#key kept.pendingPermission.requestId}
-            <AcpQuestionCard
-              elicitation={kept.pendingPermission.elicitation}
-              failure={kept.pendingPermission.failure}
-              draft={kept.pendingPermission.draft}
-              onAnswer={prompts.answerQuestion}
-              onCancel={() => prompts.respondPermission(null)}
-              onDismiss={prompts.dismissPermission}
-            >
-              {#snippet cost()}<AgentCacheNote agentId={`acp-${session.sessionId}`} />{/snippet}
-            </AcpQuestionCard>
-          {/key}
-        </div>
-      {:else if kept.pendingPermission}
-        <div class="acp-permission">
-          <AcpPermissionCard asked={kept.pendingPermission} {prompts} />
-        </div>
-      {/if}
-    </AskGuard>
+    <AcpAsks asked={kept.pendingPermission} {prompts} agentId={callerId} />
   {/snippet}
 </AiChat>
 
@@ -349,7 +334,7 @@
     background: color-mix(in srgb, var(--category-accent) 15%, var(--bg-secondary));
     border: 1px solid color-mix(in srgb, var(--category-accent) 30%, var(--border-color));
     border-radius: 4px;
-    color: var(--category-accent);
+    color: var(--tx-category);
     font-size: 0.75em;
     cursor: pointer;
     flex-shrink: 0;
@@ -372,14 +357,7 @@
     font-style: italic;
   }
 
-  .acp-mode-warning { font-size: 0.75rem; color: var(--intent-warning); white-space: nowrap; }
-  .acp-permission {
-    display: flex;
-    justify-content: center;
-    padding: var(--spacing-sm);
-    background: color-mix(in srgb, var(--intent-warning) 12%, var(--bg-secondary));
-    border-top: 1px solid var(--intent-warning);
-  }
+  .acp-mode-warning { font-size: 0.75rem; color: var(--tx-warn); white-space: nowrap; }
   .acp-last-allowed { display: flex; align-items: center; gap: var(--spacing-sm); font-size: 0.8em; color: var(--fg-secondary); padding: 0 var(--spacing-sm); }
   .acp-last-allowed span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

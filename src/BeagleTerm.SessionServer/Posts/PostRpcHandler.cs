@@ -85,6 +85,12 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     /// </summary>
     internal Func<Post, string, PressOutcome?>? Carries { get; set; }
 
+    /// <summary>
+    /// Why a press is not taken from this window, before anything is recorded; null when it is. Whether the window is the one on the
+    /// user's own computer is the daemon's to know (<see cref="Caller.IsLocalWindow"/>).
+    /// </summary>
+    internal Func<Post, string, Caller, string?>? RefusesPress { get; set; }
+
     /// <summary>A post that came from a surface left the store (over the cap): an older window's review archive hears it.</summary>
     internal Action<IReadOnlyList<string>, string>? SurfacePostsRemoved { get; set; }
 
@@ -839,6 +845,11 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, "This notice changed since you saw it. Read it again, then press again.", new { reason = Superseded }, ct);
             return;
         }
+        if (asked is not null && actionId is not null && RefusesPress?.Invoke(asked, actionId, CallerIdentity.Of(client, request)) is { } notFromHere)
+        {
+            await RefuseAsync(client, request, notFromHere, new { reason = "local-window-only" }, ct);
+            return;
+        }
         var outcome = asked is null || actionId is null ? null : Carry(asked, actionId);
         if (outcome?.Refused is { } why)
         {
@@ -1000,10 +1011,10 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var tcs = new TaskCompletionSource<WaitEnd>(TaskCreationOptions.RunContinuationsAsynchronously);
         var list = _waiters.GetOrAdd(id, _ => []);
         lock (list) list.Add(tcs);
-        // Waiting on the user's answer is waiting on the user: the terminal says so (needs-input), as it does while
+        // Waiting on the user's answer is waiting on the user: the terminal or chat says so (needs-input), as it does while
         // it waits on one of its surfaces.
         // Not while the user has put it off.
-        var endUserWait = InboxRule.IsQuestion(post) && !Store.IsPutOff(pid, post.AnswerThread) ? WaitOnUser?.Invoke(pid, post.AnswerThread, $"Waiting for your answer: {post.Title ?? post.Summary ?? "a notice"}") : null;
+        var endUserWait = InboxRule.IsQuestion(post) && !Store.IsPutOff(pid, post.AnswerThread) ? WaitOnUser?.Invoke(pid, post.AnswerThread, post.Title ?? post.Summary ?? "a notice", client.ReadLoopOver) : null;
         if (endUserWait is not null && Store.IsPutOff(pid, post.AnswerThread)) Delivery.Settle(pid, post.AnswerThread);
         var answered = false;
         try

@@ -19,7 +19,8 @@ import (
 // The vault and its backups belong to the local daemon (the computer that runs BeagleTerm). On a WSL or
 // SSH host, `restore` decrypts there and the secrets go to the window for approval exactly like
 // `secret set`; `backup-status` and `backup-hook` answer "not here", because a hook runs commands on the
-// user's own computer and a host may not even ask for one.
+// user's own computer and a host may not even ask for one. A restore from a terminal of the local daemon is
+// approved in the window too.
 
 // maxBackupBytes mirrors SecretBackupFile.MaxBytes: a bigger file is refused before it is read.
 const maxBackupBytes = 16 * 1024 * 1024
@@ -207,11 +208,10 @@ func runSecretRestore(c caller, args []string, in backupInput, out, errOut io.Wr
 	}
 	content := base64.StdEncoding.EncodeToString(data)
 
-	hasVault := false
+	var st secretStatus
 	if raw, err := c.Call("secret.status", map[string]any{}); err == nil {
-		var st secretStatus
-		if json.Unmarshal(raw, &st) == nil {
-			hasVault = st.HasVault
+		if json.Unmarshal(raw, &st) != nil {
+			st = secretStatus{}
 		}
 	}
 
@@ -223,7 +223,7 @@ func runSecretRestore(c caller, args []string, in backupInput, out, errOut io.Wr
 		}
 		key = v
 	} else {
-		if !hasVault {
+		if !st.HasVault {
 			fmt.Fprintln(errOut, "bctl: this host keeps no vault. The backup is opened HERE, so you are typing your recovery key on this host;\n"+
 				"  the secrets then go to the BeagleTerm window for you to approve, allowed on that computer and this host.")
 		}
@@ -232,7 +232,7 @@ func runSecretRestore(c caller, args []string, in backupInput, out, errOut io.Wr
 		}
 	}
 
-	if !hasVault {
+	if !st.HasVault {
 		fmt.Fprintln(errOut, "bctl: approve storing them in the BeagleTerm window…")
 		params := map[string]any{"content": content, "recoveryKey": key}
 		if replace {
@@ -327,11 +327,19 @@ func runSecretRestore(c caller, args []string, in backupInput, out, errOut io.Wr
 	if len(choices) > 0 {
 		params["choices"] = choices
 	}
+	if st.AsksUser {
+		fmt.Fprintln(errOut, "bctl: approve the restore in the BeagleTerm window…")
+	}
 	raw, err = c.Call("secret.restore", params)
 	if err != nil {
 		var rpcErr *RPCError
-		if errors.As(err, &rpcErr) && rpcErr.Reason() == "conflicts" {
-			return rpcFail(errOut, err, 3)
+		if errors.As(err, &rpcErr) {
+			switch rpcErr.Reason() {
+			case "conflicts":
+				return rpcFail(errOut, err, 3)
+			case "declined", "dismissed", "unanswered":
+				return rpcFail(errOut, err, 4)
+			}
 		}
 		return rpcFail(errOut, err, 1)
 	}
@@ -394,7 +402,19 @@ func runBackupHook(c caller, args []string, out, errOut io.Writer) int {
 			}
 			params["timeoutSeconds"] = int(d.Seconds())
 		}
+		sayTheUserIsAsked(c, "the command", true, errOut)
 		if _, err := c.Call("secret.backup.hook.set", params); err != nil {
+			var rpcErr *RPCError
+			if errors.As(err, &rpcErr) {
+				var d struct {
+					Reason string `json:"reason"`
+				}
+				_ = json.Unmarshal(rpcErr.Data, &d)
+				switch d.Reason {
+				case "declined", "dismissed", "unanswered":
+					return rpcFail(errOut, err, 4)
+				}
+			}
 			return rpcFail(errOut, err, 1)
 		}
 		fmt.Fprintf(out, "after each backup: %s\n", params["command"])

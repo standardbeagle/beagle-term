@@ -134,6 +134,7 @@
   import { portForwardStore } from '$lib/stores/port-forward.svelte';
   import { transferStore } from '$lib/stores/transfer.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { runTypedLine } from '$lib/stores/pty-route';
   import { openPageOnHost } from '$lib/stores/console-add';
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { ptyStore } from '$lib/stores/pty.svelte';
@@ -444,7 +445,6 @@
 
     // Run it when THAT tab's session is up (see the pendingLaunches effect) — not after a fixed
     // delay, which fired long before a cold connect finished and dropped the command.
-    // PTY routing is not consulted here: this dispatches the same plain execute it always did.
     pendingLaunches = [...pendingLaunches, { target, command }];
   }
 
@@ -478,7 +478,7 @@
       // and the stub was removed, or the tab was closed): executeOn reports the dropped command.
       // Untracked — executing writes process state this effect must not subscribe to.
       untrack(() => {
-        const sent = desktopStore.executeOn(launch.target, launch.command);
+        const sent = runTypedLine(launch.target, launch.command);
         // A tab that exists but takes no commands (a terminal tile in front): say so too.
         if (!sent && proc) desktopStore.reportDroppedCommand(launch.command);
       });
@@ -584,7 +584,7 @@
       }
       case 'desktop:kill-all': desktopStore.killAllProcesses(); break;
       case 'sidebar:toggle-collapse': sidebarRef?.toggleCollapse(); break;
-      case 'command:focus': terminalRef?.focusInput(); break;
+      case 'command:focus': terminalRef?.goToCommandInput?.(); break;
       case 'rail:focus-toggle': toggleRailFocus(); break;
       case 'help:toggle': showKeybindingsHelp = !showKeybindingsHelp; break;
       case 'questions:open': {
@@ -1039,7 +1039,7 @@
         event.preventDefault();
         event.stopPropagation();
         (document.activeElement as HTMLElement | null)?.blur?.();
-        terminalRef.focusInput();
+        terminalRef.goToCommandInput?.();
         return;
       }
 
