@@ -97,7 +97,7 @@ internal static class HandoverPolicy
         // The other stores of a host.
         "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.limit", "backlog.retry",
         "backlog.clear", "backlog.choseHost", "backlog.takeHere", "backlog.addSource", "backlog.updateSource", "backlog.removeSource",
-        "backlog.setPlan", "backlog.planNow", "backlog.start", "backlog.hold", "backlog.finish", "backlog.stayOpen", "backlog.reopen", "backlog.planSettings", "backlog.mergeBranch", "backlog.settleBranches", "backlog.dropBranch",
+        "backlog.setPlan", "backlog.releaseFiles", "backlog.planNow", "backlog.start", "backlog.hold", "backlog.finish", "backlog.stayOpen", "backlog.reopen", "backlog.planSettings", "backlog.mergeBranch", "backlog.settleBranches", "backlog.dropBranch",
         BeagleTerm.Capabilities.ClaudeConversationMethods.Rename,
         "project.pin", "project.forget", "check.report", "turn.report", "events.emit",
         // A terminal's status-bar items (in memory; in the manifest).
