@@ -116,6 +116,11 @@ describe('the long listing fits its container, not the window', { timeout: 20_00
     expect(el.querySelector('[data-tree-row="f-3"] button[title="View"]')).not.toBeNull();
   });
 
+  it('owner and group are two words', async () => {
+    const el = await mountAt(1400);
+    expect(el.querySelector('[data-tree-row="f-3"] .col-owner')?.textContent).toBe('beagle beagle');
+  });
+
   it('a ~620px tile folds the actions into ⋯ and drops owner, and the name keeps its room', async () => {
     const el = await mountAt(620);
     expect(columns(el)).toBe('name menu size date mode');

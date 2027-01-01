@@ -14,7 +14,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { devices, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { devices, type Browser, type BrowserContext, type Page, type Request } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
 import { freePort, phoneNetwork, type PhoneNetwork } from '../fixtures/phone-network';
@@ -90,12 +90,30 @@ async function openOnPhone(phone: Page, port: number, picture?: string): Promise
   return openLink(phone, port, picture);
 }
 
-/** The same in the terminal that is shown. */
+/** What the browser says of a request it gave up because the machine's network changed: another job's container came or went. */
+const LOST = 'net::ERR_NETWORK_CHANGED';
+
+/**
+ * The same in the terminal that is shown. A page whose request the browser gave up ({@link LOST}) stays blank, so its tab is
+ * closed and the link tapped again, as its user would: the port gets the same address again.
+ */
 async function openLink(phone: Page, port: number, picture?: string): Promise<Page> {
-  const open = await linkSheet(phone, port, picture);
-  const opening = phone.context().waitForEvent('page');
-  await open.tap();
-  return opening;
+  const context = phone.context();
+  for (let tries = 1; ; tries++) {
+    const open = await linkSheet(phone, port, picture);
+    let lost = false;
+    const failed = (request: Request) => {
+      lost ||= request.isNavigationRequest() && request.failure()?.errorText === LOST;
+    };
+    context.on('requestfailed', failed);
+    const opening = context.waitForEvent('page');
+    await open.tap();
+    const page = await opening;
+    await page.waitForLoadState('domcontentloaded');
+    context.off('requestfailed', failed);
+    if (!lost || tries === 3) return page;
+    await page.close();
+  }
 }
 
 /** Taps the link to `port`; the result is the button that opens it on the phone. */

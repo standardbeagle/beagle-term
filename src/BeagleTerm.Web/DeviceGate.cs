@@ -200,9 +200,9 @@ internal static partial class DeviceGate
 
     /// <summary>
     /// The phone's file browser and viewer (the <see cref="Files"/> scope): where a terminal stands, one directory's
-    /// entries, and a file's text (capped, its cut said). No more than <c>files:download</c> already reads.
+    /// entries, the files a half-typed name can mean, and a file's text (capped, its cut said). No more than <c>files:download</c> already reads.
     /// </summary>
-    internal static readonly string[] FileBrowse = ["files:locate", "files:list", "files:read"];
+    internal static readonly string[] FileBrowse = ["files:locate", "files:list", "files:read", "files:complete"];
 
     /// <summary>
     /// A phone's save of a file it opened (<c>files:write</c>, always against the version it read). Writing any file the

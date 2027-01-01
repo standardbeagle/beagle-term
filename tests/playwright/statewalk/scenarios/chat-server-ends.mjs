@@ -12,7 +12,7 @@ export async function start({ chat, agents }) {
   let count = 0;
   /** How often the agent said that it is still at the last message. */
   let still = 0;
-  /** What is typed and not sent. */
+  /** What is typed and not sent: it stays through a reload, a new server and a start over, until it is sent. */
   let draft = '';
   const works = () => !agent.ended && said.length > 0 && !said[said.length - 1].answered;
   const speaksIfAtWork = async () => {
@@ -46,7 +46,6 @@ export async function start({ chat, agents }) {
     await nothingToResume();
     await chat.layoutKept();
     await chat.page.goto('/');
-    draft = '';
     await chat.restored();
     await speaksIfAtWork();
   };
@@ -89,7 +88,6 @@ export async function start({ chat, agents }) {
       },
       'start-over': async () => {
         await chat.resume();
-        draft = '';
         agent = await agents.only();
         said.length = 0;
       },

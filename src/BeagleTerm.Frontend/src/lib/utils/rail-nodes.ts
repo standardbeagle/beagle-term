@@ -15,6 +15,7 @@
  *     process) — there is no casualty node.
  */
 import type { Quiet } from './activity-state';
+import { acpCallerId } from './chat-caller';
 import { hostLabelOf, sameComputer } from './host-name';
 import type { DaemonActivity } from '$lib/stores/process-activity.svelte';
 import type { InterruptionReason } from '$lib/stores/interruptions.svelte';
@@ -124,6 +125,8 @@ export type RailNode =
       processId?: string;
       /** What it is asking right now, for a clear to name; absent when it asks nothing. */
       askKey?: string;
+      /** Who its agent posts as, while it waits for the answer to its own card and for nothing else: that card is the question. */
+      cardAskerId?: string;
     })
   | (RailNodeBase & { kind: 'task'; taskId: string; worker: 'none' | 'live' | 'ended' | 'unknown'; changed?: number;
       /** The daemon id of the terminal its worker runs in, while it runs: what the row's state is about. */
@@ -158,6 +161,8 @@ export interface ChatFacts {
   processing: boolean;
   blockedOnUser: boolean;
   askKey?: string | null;
+  /** What it waits for is the answer to a card its agent posted, and nothing else. */
+  waitsOnCard?: boolean;
   blockedSince?: number;
 }
 
@@ -328,7 +333,8 @@ export function buildDesktopNodes(
       provider: c.provider,
       ownerProcessId: c.ownerProcessId,
       ...(c.processId ? { processId: c.processId } : {}),
-      ...(c.blockedOnUser && c.askKey ? { askKey: c.askKey } : {})
+      ...(c.blockedOnUser && c.askKey ? { askKey: c.askKey } : {}),
+      ...(c.waitsOnCard && c.provider === 'acp' && c.sessionId ? { cardAskerId: acpCallerId(c.sessionId) } : {})
     };
   };
 

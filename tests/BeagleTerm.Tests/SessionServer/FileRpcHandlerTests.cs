@@ -108,6 +108,119 @@ public sealed class FileRpcHandlerTests : IDisposable
         Assert.True(result.GetProperty("isDirectory").GetBoolean());
     }
 
+    // --- file.complete --------------------------------------------------------
+
+    private void Put(params string[] files)
+    {
+        foreach (var file in files)
+        {
+            var path = Path.Combine(_root, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "x");
+        }
+    }
+
+    private async Task<string[]> CompleteAsync(string query, string? cwd = null) =>
+        [.. (await ResultAsync("file.complete", new { cwd = cwd ?? _root, query })).GetProperty("files").EnumerateArray().Select(f => f.GetString()!)];
+
+    [Fact]
+    public async Task FileComplete_InARepository_NamesTrackedAndNewFiles_AndNotIgnoredOrDeletedOnes()
+    {
+        Assert.Equal(0, InstalledGit.Run(_root, ["init", "-q"]).Code);
+        Put("src/app.ts", "src/app old.ts", "src/gone-app.ts", "build/app.js", ".gitignore");
+        File.WriteAllText(Path.Combine(_root, ".gitignore"), "build/\n");
+        Assert.Equal(0, InstalledGit.Run(_root, ["add", "-A"]).Code);
+        File.Delete(Path.Combine(_root, "src/gone-app.ts"));
+        Put("src/new-app.ts", "build/new-app.js");
+
+        Assert.Equal(["src/app.ts", "src/app old.ts", "src/new-app.ts"], await CompleteAsync("app"));
+        // From a folder of the project: what is in it, named from it.
+        Assert.Equal(["app.ts", "app old.ts", "new-app.ts"], await CompleteAsync("app", Path.Combine(_root, "src")));
+    }
+
+    [Fact]
+    public async Task FileComplete_InARepositoryGitCannotRead_SaysSo_InsteadOfNamingWhatItIgnores()
+    {
+        Assert.Equal(0, InstalledGit.Run(_root, ["init", "-q"]).Code);
+        Put("build/secret-app.js");
+        File.WriteAllText(Path.Combine(_root, ".git", "config"), "[core\n");
+
+        var response = await DispatchAsync("file.complete", new { cwd = _root, query = "app" });
+
+        Assert.Equal(FileRpcHandler.GitListMessage, response.GetProperty("error").GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task FileComplete_OutsideGit_WalksTheFolder_WithoutHiddenFoldersPackagesAndLinks()
+    {
+        Put("notes/app.md", ".cache/app.md", "node_modules/app/app.js");
+        Directory.CreateDirectory(_temp.File("elsewhere"));
+        File.WriteAllText(Path.Combine(_temp.File("elsewhere"), "app.txt"), "x");
+        TryLink(Path.Combine(_root, "link"), _temp.File("elsewhere"), directory: true);
+
+        Assert.Equal(["notes/app.md"], await CompleteAsync("app"));
+    }
+
+    [Fact]
+    public async Task FileComplete_ReadsAFolderOnce_ForAllWhoAskMeanwhile_AndAgainAfterAFailure()
+    {
+        var gate = new TaskCompletionSource<FileRpcHandler.FileListing?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        var handler = new FileRpcHandler();
+        Task<FileRpcHandler.FileListing?> Ask() => handler.ListingOf(_root, () => { Interlocked.Increment(ref reads); return gate.Task; });
+
+        var asked = new[] { Ask(), Ask(), Ask() };
+        gate.SetResult(null);
+        await Task.WhenAll(asked).WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(1, reads);
+
+        gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        gate.SetResult(new FileRpcHandler.FileListing(["a"], false));
+        Assert.Equal(["a"], (await Ask().WaitAsync(TestTimeouts.Hang))!.Files);
+        await Ask().WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(2, reads);
+    }
+
+    [Fact]
+    public void FileComplete_StopsAWalkAtItsBound_NearestFirst_AndSaysSo()
+    {
+        Put("a/b/deep.txt", "one.txt", "two.txt");
+
+        var cut = FileRpcHandler.Walk(_root, CancellationToken.None, maxEntries: 3);
+
+        Assert.True(cut.Truncated);
+        Assert.Equal(["one.txt", "two.txt"], cut.Files.Order(StringComparer.Ordinal));
+        Assert.False(FileRpcHandler.Walk(_root, CancellationToken.None).Truncated);
+    }
+
+    [Theory]
+    [InlineData("app", new[] { "lib/app.ts", "app/x.ts", "lib/my-app.ts", "lib/app/y/z.ts", "a/p/p.ts" })]
+    [InlineData("LIB/APP", new[] { "lib/app.ts", "lib/app/y/z.ts", "lib/my-app.ts" })]
+    [InlineData(@".\lib\app.", new[] { "lib/app.ts", "lib/my-app.ts", "lib/app/y/z.ts" })]
+    [InlineData("zzz", new string[0])]
+    public void FileComplete_PutsTheLikeliestFirst(string query, string[] want)
+    {
+        string[] files = ["lib/app/y/z.ts", "a/p/p.ts", "lib/my-app.ts", "app/x.ts", "lib/app.ts", "readme.md"];
+        Assert.Equal(want, FileRpcHandler.Rank(files, query));
+    }
+
+    [Theory]
+    [InlineData("relative/folder", "")]
+    [InlineData("", "")]
+    [InlineData(null, "")]
+    public async Task FileComplete_RefusesAFolderThatIsNotAbsolute(string? cwd, string query)
+    {
+        var response = await DispatchAsync("file.complete", new { cwd, query });
+        Assert.True(response.TryGetProperty("error", out _));
+    }
+
+    [Fact]
+    public async Task FileComplete_OfAFolderThatIsGone_SaysThatAndNotWhere()
+    {
+        var response = await DispatchAsync("file.complete", new { cwd = Path.Combine(_root, "gone"), query = "" });
+        Assert.Equal(FileRpcHandler.NoSuchFolderMessage, response.GetProperty("error").GetProperty("message").GetString());
+    }
+
     // --- file.read bounds ---------------------------------------------------
 
     [Fact]

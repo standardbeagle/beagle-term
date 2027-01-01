@@ -148,6 +148,24 @@ public sealed class AcpMcpHandlerTests : IAsyncLifetime
         await Call(client, 2, "acp.close", new { sessionId });
     }
 
+    /// <summary>Stop ends the turn and the agent lets go of its call; the connection that waits is its MCP server's, and stays.</summary>
+    [SkippableFact]
+    public async Task ATurnThatIsOver_WaitsOnNoCard()
+    {
+        var command = MockCommand("", Path.Combine(_root, "record-turn.json"));
+        Skip.If(command is null, "node or a space-free fixture path unavailable");
+        var sessionId = Guid.NewGuid().ToString();
+        var (client, output) = Client();
+        await Call(client, 1, "acp.create", new { sessionId, command, cwd = _root });
+        Assert.NotNull(_handler.BeginUserWait(AgentChatCallers.CallerIdOf(sessionId), "t", "Push it?", Task.Delay(Timeout.Infinite)));
+        Assert.Equal("Push it?", _handler.WaitingOn(sessionId));
+
+        await Call(client, 2, "acp.input", new { sessionId, content = "hello" });
+
+        Assert.True(SpinWait.SpinUntil(() => _handler.WaitingOn(sessionId) is null, Bound), "the turn's end left the wait");
+        await Call(client, 3, "acp.close", new { sessionId });
+    }
+
     [SkippableTheory]
     [InlineData("", false)]
     [InlineData("http", true)]

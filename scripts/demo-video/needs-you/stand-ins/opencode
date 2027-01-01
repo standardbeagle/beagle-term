@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""Plays back what opencode 1.19.6 wrote (AgentRecordings/opencode-permission.jsonl): up to its work, then, once
+/tmp/needs-you-ask exists, up to the permission it asks for, and the rest after a key."""
+import json, os, sys, termios, time, tty
+steps = [json.loads(l) for l in open('/opt/beagleterm/tests/BeagleTerm.Tests/Fixtures/AgentRecordings/opencode-permission.jsonl')]
+old = termios.tcgetattr(0); tty.setraw(0)
+def until_enter():
+    """The terminal's answers to what opencode asked it are on their way too: only Enter counts."""
+    while b'\r' not in os.read(0, 4096): pass
+try:
+    for step in steps:
+        if 'o' in step:
+            sys.stdout.write(step['o']); sys.stdout.flush(); time.sleep(.3)
+        elif step.get('expect') == 'working' and not os.path.exists('/tmp/needs-you-ask'):
+            while not os.path.exists('/tmp/needs-you-ask'): time.sleep(.1)
+        elif step.get('expect') == 'needs-input':
+            until_enter()
+    until_enter()
+finally:
+    termios.tcsetattr(0, termios.TCSADRAIN, old)

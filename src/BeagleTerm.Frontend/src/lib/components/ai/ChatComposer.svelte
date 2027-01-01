@@ -3,17 +3,26 @@
    * Where the user writes to an agent: the message box with its attached files and "/" suggestions, and the chat's keys
    * (Enter, Escape, Ctrl+C), which the whole chat hands here because the box is disabled while a turn runs.
    */
-  import { flushSync, onMount, tick, untrack } from 'svelte';
+  import { flushSync, tick, untrack } from 'svelte';
   import { getChatPaneControls } from '../chat-pane-context';
   import { expandOneShot, oneShotCommands } from '$lib/utils/chat-one-shots';
+  import { isComposing } from '$lib/utils/approval-keyboard';
   import { resolveChatEscapeAction, resolveChatCtrlC, SECOND_PRESS_MS } from '$lib/utils/chat-escape';
-  import { focusIsIdle } from '$lib/utils/center-focus';
+  import { messageBoxKeyboard } from '$lib/utils/message-box-keyboard';
   import { composerSendAction } from '$lib/stores/chat-queue';
   import ChatAttachmentList from './ChatAttachmentList.svelte';
   import ComposerSuggestions, { type Suggestion } from './ComposerSuggestions.svelte';
   import { attachToChat, messageWithFiles } from '$lib/stores/chat-attachments.svelte';
+  import { completeFiles, fileMention, nameFile } from '$lib/stores/chat-file-complete';
+  import { chatDraft, hostDrafts, MAX_DRAFT_CHARS, type ChatDraft } from '$lib/stores/chat-drafts';
+  import { createPromptHistory, promptWalk, searchPrompts, type PromptHistory } from '$lib/stores/chat-prompt-history';
+  import { hostKeyOfRoute } from '$lib/stores/host-links.svelte';
+  import { count } from '$lib/utils/formats.svelte';
   import AgentCacheNote from '../AgentCacheNote.svelte';
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
+
+  /** A word typed fast is one question. */
+  const FILES_AFTER_MS = 80;
 
   interface Props {
     session: AiChatSession;
@@ -38,19 +47,24 @@
     onEnd?: () => void;
     onBackground?: () => void;
     onLocalCommand?: (content: string) => boolean;
+    sessionManagerId?: string;
+    /** The agent's folder: `@` offers its files. Null while it is not known. */
+    folder: string | null;
+    /** Nothing can be written in this chat, ever. */
+    readOnly: boolean;
     slashCommands: { name: string; description?: string; input?: { hint?: string } | null }[];
   }
 
   let {
     session, title, chatRoot, onStop, onUserHere, canCompact, promptCacheId,
     onSendMessage, onAbortRequest, onQueueMessage, onNewThread,
-    onClose, onEnd, onBackground, onLocalCommand, slashCommands
+    onClose, onEnd, onBackground, onLocalCommand, slashCommands, sessionManagerId, folder, readOnly
   }: Props = $props();
 
   // Set when the chat is a desktop process's pane (ChatPaneSlot); absent in any other host.
   const pane = getChatPaneControls();
 
-  let inputRef: HTMLTextAreaElement;
+  let inputRef = $state<HTMLTextAreaElement>();
 
   /** Puts the keyboard in the box. False when it cannot take it: mid-turn it is disabled. */
   export function focusInput(): boolean {
@@ -88,6 +102,89 @@
   }
 
   const attachments = $derived(session.attachments);
+
+  // --- what is written and not sent (chat-drafts) -------------------------------------------------
+  let draft: ChatDraft | null = null;
+  /** The id this box's text was last kept under: a chat that is bound anew takes it along. Plain: read by the next binding. */
+  let keptAs: string | null = null;
+  $effect(() => {
+    const id = session.sessionId;
+    if (!id || readOnly) return;
+    const from = [keptAs, untrack(() => session.init?.restartOf)].find((f) => typeof f === 'string' && f !== id) as string | undefined;
+    keptAs = id;
+    const mine = draft = chatDraft(hostDrafts, id, { text: untrack(() => session.inputValue), from }, (text) => {
+      session.inputValue = text;
+      flushSync();
+    });
+    return () => {
+      // A restart closes the session too, and keeps what the user has in it (restartChat).
+      mine.stop(session.closing && !session.attachments.kept);
+      draft = null;
+    };
+  });
+  $effect(() => { const text = session.inputValue; draft?.holds(text); });
+
+  // --- earlier prompts (chat-prompt-history) ------------------------------------------------------
+  const host = $derived(hostKeyOfRoute(sessionManagerId));
+  let history: PromptHistory | null = null;
+  const walk = promptWalk(() => history?.list ?? []);
+  $effect(() => {
+    if (!host || !folder) return;
+    const reading = new AbortController();
+    history = createPromptHistory(host, folder);
+    void history.load(reading.signal);
+    return () => { reading.abort(); history = null; };
+  });
+
+  /** The earlier prompt in the box, as it was: nobody is typing a command or a file name in it, so no list takes the arrows. */
+  let recalled = $state<string | null>(null);
+  const untouched = $derived(recalled !== null && session.inputValue === recalled);
+
+  /** The prompts searched while the search is open: the box's text is what they are searched for. */
+  let searched = $state.raw<readonly string[] | null>(null);
+
+  async function openSearch() {
+    if (!history) return;
+    const from = history;
+    searched = from.list;
+    await from.load(new AbortController().signal);
+    if (searched && history === from) searched = from.list;
+  }
+
+  /** The arrows and Ctrl+R. True when the key was one for the earlier prompts. */
+  function historyKey(e: KeyboardEvent): boolean {
+    if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'r') {
+      e.preventDefault(); // the browser's reload
+      if (searched) searched = null; else void openSearch();
+      return true;
+    }
+    if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !inputRef) return false;
+    const older = e.key === 'ArrowUp';
+    // Where the walk left the caret, or on the edge: anywhere else the arrow moves within the text.
+    const { selectionStart: from, selectionEnd: to, value } = inputRef;
+    if (from !== to || (to !== value.length && (!older || value.slice(0, to).includes('\n')))) return false;
+    const shown = older ? walk.older(session.inputValue) : walk.newer(session.inputValue);
+    if (shown === null) return false;
+    e.preventDefault();
+    recalled = shown;
+    void put(shown);
+    return true;
+  }
+
+  /** Puts a text in the box, with the caret behind it. */
+  async function put(text: string, at = text.length) {
+    session.inputValue = text;
+    inputRef?.focus();
+    await tick();
+    inputRef?.setSelectionRange(at, at);
+    handleInput();
+  }
+
+  function sent(prompt: string) {
+    searched = null;
+    walk.reset();
+    if (prompt) void history?.add(prompt);
+  }
   let filePicker: HTMLInputElement;
 
   /**
@@ -105,16 +202,20 @@
       attachments.note = attachments.blocked;
       return;
     }
+    // What the shell sends itself is not the user's to walk back to.
+    const prompt = withFiles ? typed : '';
     const content = hasFiles ? messageWithFiles(typed, attachments.take() ?? []) : typed;
     if (onQueueMessage) {
       const action = composerSendAction(session.isProcessing, modifier, newThread && onNewThread != null);
       if (action === 'thread') {
         session.inputValue = '';
+        sent(prompt);
         onNewThread!(session, content);
         return;
       }
       if (action !== 'send') {
         session.inputValue = '';
+        sent(prompt);
         onQueueMessage(session, content, action === 'interrupt');
         return;
       }
@@ -138,6 +239,7 @@
     }];
 
     session.inputValue = '';
+    sent(prompt);
     session.isProcessing = true;
     session.updateStatus('Thinking...', session.lastResponse);
     // A one-shot template (/summarize, /explain, ...) is shown as typed and sent expanded.
@@ -242,39 +344,29 @@
     if (event.key === 'Escape' && event.target !== inputRef) handleKeyDownInner(event);
   }
 
-  // A turn disables the input, and a disabled element drops focus to the page: keep it in the
-  // chat so Ctrl+C and Escape still reach this panel mid-turn.
-  /** The composer had the keyboard and lost it only to being disabled (a turn starting). */
-  let composerHadFocus = false;
+  const keyboard = $derived(inputRef && chatRoot ? messageBoxKeyboard(inputRef, chatRoot) : null);
   $effect(() => {
-    if (!inputDisabled || !chatRoot || !inputRef) return;
-    // Only when the composer HAD the keyboard. From the body it took focus for any turn that
-    // started — an agent's own turn, or a restore replaying a conversation — which made the
-    // startup focus land on whichever chat replayed last.
-    const active = document.activeElement;
-    if (active === inputRef || (focusIsIdle(active) && composerHadFocus)) {
-      untrack(() => chatRoot?.focus({ preventScroll: true }));
-    }
+    const [now, closed] = [keyboard, inputDisabled];
+    untrack(() => (closed ? now?.closed() : now?.opened()));
   });
 
   function handleInput() {
-    if (inputRef) {
-      inputRef.style.height = 'auto';
-      inputRef.style.height = Math.min(inputRef.scrollHeight, 200) + 'px';
-    }
+    noteCaret();
+    if (plainAt !== null && session.inputValue[plainAt] !== '@') plainAt = null;
   }
 
-  onMount(() => {
-    tick().then(() => {
-      if (inputRef && session.inputValue) {
-        inputRef.style.height = 'auto';
-        inputRef.style.height = Math.min(inputRef.scrollHeight, 200) + 'px';
-      }
-      // No focus here: every mount used to take the keyboard — each chat a restore brought back,
-      // and a chat an agent opened while the user typed in a terminal. Focus comes only from a
-      // request (the effect above), which only the user's own actions make.
-    });
+  // As high as its text, whoever put it there or took it away: the user, a sent message, a kept draft.
+  $effect(() => {
+    const empty = !session.inputValue;
+    if (!inputRef) return;
+    inputRef.style.height = 'auto';
+    // Empty is one line (`rows`), never measured: the browser can report two lines for an empty box.
+    if (!empty) inputRef.style.height = Math.min(inputRef.scrollHeight, 200) + 'px';
   });
+
+  // No focus on mount: every mount used to take the keyboard — each chat a restore brought back,
+  // and a chat an agent opened while the user typed in a terminal. Focus comes only from a
+  // request, which only the user's own actions make.
 
   /** The composer stays open during a turn: the provider queues what is sent. */
   const openDuringTurn = $derived(onQueueMessage != null);
@@ -300,7 +392,7 @@
   // argument the command is chosen, and a popover that keeps interrupting is worse than none.
   const slashQuery = $derived.by(() => {
     const v = session.inputValue ?? '';
-    const m = /^\/([\w:-]*)$/.exec(v);
+    const m = untouched ? null : /^\/([\w:-]*)$/.exec(v);
     return m ? m[1].toLowerCase() : null;
   });
 
@@ -325,16 +417,70 @@
     label: '/' + c.name, hint: c.input?.hint, description: c.description, text: '/' + c.name + (c.input ? ' ' : '')
   })));
 
-  let suggestions: ComposerSuggestions;
+  let suggestions = $state<ComposerSuggestions>();
 
-  function takeSuggestion(item: Suggestion) {
+  // --- @file ------------------------------------------------------------------------------------
+  let caret = $state(0);
+  const noteCaret = () => { caret = inputRef?.selectionEnd ?? 0; };
+  /** Where the user said Escape to the files: that `@` stays a plain one. */
+  let plainAt = $state<number | null>(null);
+  const mention = $derived.by(() => {
+    const found = folder && !untouched ? fileMention(session.inputValue, caret) : null;
+    return found && found.at !== plainAt ? found : null;
+  });
+  const query = $derived(mention?.query ?? null);
+  let found = $state.raw<{ query: string; files: string[]; note: string | null } | null>(null);
+  $effect(() => {
+    const [name, cwd] = [query, folder];
+    if (name === null || !cwd) { found = null; return; }
+    const asking = new AbortController();
+    const timer = setTimeout(async () => {
+      const answer = await completeFiles({ sessionManagerId, cwd }, name, asking.signal);
+      if (asking.signal.aborted) return;
+      found = answer.ok
+        ? { query: name, files: answer.value.files ?? [], note: answer.value.truncated ? 'This folder has more files than are looked at here' : null }
+        : { query: name, files: [], note: `The files cannot be listed: ${answer.error.message}` };
+      flushSync();
+    }, FILES_AFTER_MS);
+    return () => { clearTimeout(timer); asking.abort(); };
+  });
+  // While the answer to the next letter is on its way, what it cannot mean any more is not offered: Enter would take it.
+  const files = $derived.by((): Suggestion[] => {
+    if (!mention || !found) return [];
+    const typed = mention.query.toLowerCase();
+    // Named in full: nothing is left to offer.
+    if (found.files.includes(mention.query)) return [];
+    return found.files.map((file) => ({ file, guess: !file.toLowerCase().includes(typed.replace(/^\.\//, '')) }))
+      .filter(({ guess }) => !guess || found!.query === mention!.query)
+      .map(({ file, guess }) => ({ label: file, guess, text: nameFile(session.inputValue, caret, mention!, file).text }));
+  });
+
+  async function takeFile(item: Suggestion) {
+    const named = nameFile(session.inputValue, caret, mention!, item.label);
+    await put(named.text, named.caret);
+  }
+
+  const earlier = $derived(searched ? searchPrompts(searched, session.inputValue).slice(0, 8) : []);
+
+  function takeCommand(item: Suggestion) {
     session.inputValue = item.text;
     inputRef?.focus();
   }
 </script>
 
-<ComposerSuggestions bind:this={suggestions} name="Agent commands" items={slashSuggestions} typed={session.inputValue}
-  onTake={takeSuggestion} onDismiss={() => { session.inputValue = ''; }} />
+<svelte:window onpagehide={() => draft?.flush()} />
+{#if searched}
+  <ComposerSuggestions bind:this={suggestions} name="Earlier prompts" search typed={session.inputValue}
+    items={earlier.map((prompt) => ({ label: prompt.replace(/\s+/g, ' ').slice(0, 200), text: prompt }))}
+    note={earlier.length ? 'Earlier prompts in this folder · type to search · Escape closes' : 'No earlier prompt in this folder has these words'}
+    onTake={(item) => { searched = null; recalled = item.text; void put(item.text); }} onDismiss={() => { searched = null; }} />
+{:else if mention}
+  <ComposerSuggestions bind:this={suggestions} name="Files" items={files} note={found?.note} typed={session.inputValue}
+    onTake={takeFile} onDismiss={() => { plainAt = mention.at; }} />
+{:else}
+  <ComposerSuggestions bind:this={suggestions} name="Agent commands" items={slashSuggestions} typed={session.inputValue}
+    onTake={takeCommand} onDismiss={() => { session.inputValue = ''; }} />
+{/if}
 
 {#if asked}
   <div class="again-hint" data-testid={asked === 'Escape' ? 'chat-escape-hint' : 'chat-ctrl-c-hint'} role="status">
@@ -345,6 +491,9 @@
   <AgentCacheNote agentId={promptCacheId} forMessage inset onCompact={canCompact ? compact : undefined} />
 {/if}
 <ChatAttachmentList {attachments} />
+{#if session.inputValue.length > MAX_DRAFT_CHARS}
+  <div class="again-hint" role="status">Long message: only its first {count(MAX_DRAFT_CHARS)} characters are kept if you close the window before you send it</div>
+{/if}
 <div class="input-area">
   <input bind:this={filePicker} type="file" multiple hidden data-testid="chat-attach-input"
     onchange={() => { attachToChat(session, [...(filePicker.files ?? [])], 0); filePicker.value = ''; inputRef?.focus(); }} />
@@ -365,9 +514,12 @@
     bind:this={inputRef}
     bind:value={session.inputValue}
     oninput={handleInput}
-    onfocus={() => { composerHadFocus = true; onUserHere(); }}
-    onblur={(e) => { if (e.relatedTarget || !inputRef?.disabled) composerHadFocus = false; }}
-    onkeydown={(e) => { if (!suggestions.handleKey(e)) handleKeyDownInner(e); }}
+    onselect={noteCaret}
+    onkeyup={noteCaret}
+    onclick={noteCaret}
+    onfocus={() => { keyboard?.focused(); onUserHere(); }}
+    onblur={(e) => { draft?.flush(); keyboard?.blurred(e.relatedTarget); }}
+    onkeydown={(e) => { if (!isComposing(e) && !suggestions?.handleKey(e) && !historyKey(e)) handleKeyDownInner(e); }}
     placeholder={placeholder}
     aria-label="Message {title}"
     disabled={inputDisabled}

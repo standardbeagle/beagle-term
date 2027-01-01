@@ -51,6 +51,13 @@
       "want": ["claude", "--add-dir", "/a", "/b", "--allowedTools", "Bash", "Edit", "--verbose", "--resume", "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b"]
     },
     {
+      "name": "the start options of a chat come back, each with its value",
+      "argv": ["claude", "--print", "--model", "opus", "--effort", "high", "--permission-mode", "plan", "--add-dir", "/a", "--add-dir", "/b"],
+      "sessionId": "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+      "keepPrint": true,
+      "want": ["claude", "--print", "--model", "opus", "--effort", "high", "--permission-mode", "plan", "--add-dir", "/a", "--add-dir", "/b", "--resume", "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b"]
+    },
+    {
       "name": "words after -- are operands",
       "argv": ["claude", "--verbose", "--", "--not-a-flag"],
       "sessionId": "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b",

@@ -334,6 +334,18 @@ public sealed class FileTransferHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task Complete_IsTheHostsAnswer_ForTheAgentsFolder()
+    {
+        var rig = new Rig(_root);
+        rig.Bridge.On("file.complete", """{"files":["src/app.ts"],"truncated":true}""");
+        var (type, payload) = await rig.SendAsync("files:complete", new { correlationId = "c1", cwd = "/w", query = "app" });
+        Assert.Equal("files:complete:result", type);
+        Assert.Equal("src/app.ts", payload.GetProperty("files")[0].GetString());
+        Assert.True(payload.GetProperty("truncated").GetBoolean());
+        Assert.Contains("\"query\":\"app\"", Assert.Single(rig.Bridge.Requests).Params);
+    }
+
+    [Fact]
     public async Task Read_OfALargeFile_IsCutOnTheHost_AndSaysSoWithTheRealSize()
     {
         var rig = new Rig(_root);

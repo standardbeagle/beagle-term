@@ -1000,10 +1000,10 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var tcs = new TaskCompletionSource<WaitEnd>(TaskCreationOptions.RunContinuationsAsynchronously);
         var list = _waiters.GetOrAdd(id, _ => []);
         lock (list) list.Add(tcs);
-        // Waiting on the user's answer is waiting on the user: the terminal says so (needs-input), as it does while
+        // Waiting on the user's answer is waiting on the user: the terminal or chat says so (needs-input), as it does while
         // it waits on one of its surfaces.
         // Not while the user has put it off.
-        var endUserWait = InboxRule.IsQuestion(post) && !Store.IsPutOff(pid, post.AnswerThread) ? WaitOnUser?.Invoke(pid, post.AnswerThread, $"Waiting for your answer: {post.Title ?? post.Summary ?? "a notice"}") : null;
+        var endUserWait = InboxRule.IsQuestion(post) && !Store.IsPutOff(pid, post.AnswerThread) ? WaitOnUser?.Invoke(pid, post.AnswerThread, post.Title ?? post.Summary ?? "a notice", client.ReadLoopOver) : null;
         if (endUserWait is not null && Store.IsPutOff(pid, post.AnswerThread)) Delivery.Settle(pid, post.AnswerThread);
         var answered = false;
         try
