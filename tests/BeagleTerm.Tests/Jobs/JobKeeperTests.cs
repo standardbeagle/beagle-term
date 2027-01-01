@@ -81,7 +81,8 @@ public sealed class JobKeeperTests : IDisposable
         File.WriteAllBytes(Path.Combine(job.Folder, "x.log"), log);
         await _rig.EndAsync(job, exit: 1);
         var now = _rig.Keeper.Find(job.ProcessId)!;
-        Assert.Equal((1, ["screen.txt", "tmp/x.log"]), (now.LeftOut, _rig.KeptOf(job)));
+        Assert.Equal(1, now.LeftOut);
+        Assert.Equal(["screen.txt", "tmp/x.log"], _rig.KeptOf(job));
         Assert.True(now.KeptBytes <= JobOutput.MostKept);
         Assert.EndsWith("the end", File.ReadAllText(Path.Combine(_rig.Keeper.KeptOf(job), "tmp", "x.log")));
         Assert.False(Path.Exists(job.Folder));

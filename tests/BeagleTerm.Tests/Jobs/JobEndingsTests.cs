@@ -71,8 +71,8 @@ public sealed class JobEndingsTests : IAsyncLifetime
         for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until; await Task.Delay(50))
         {
             last = await (client ?? _client).RequestAsync("operation.get", new { operationId = Op(job) });
-            if (last.TryGetProperty("result", out var op) && op.GetProperty("job") is { ValueKind: JsonValueKind.Object } j
-                && j.GetProperty("output").GetString() is "settled" or "stuck") return op.GetProperty("job").Clone();
+            if (last.TryGetProperty("result", out var op) && op.TryGetProperty("job", out var j)
+                && j.ValueKind == JsonValueKind.Object && j.GetProperty("output").GetString() is "settled" or "stuck") return j.Clone();
         }
         throw new TimeoutException($"the handler did not end: {last}");
     }
@@ -206,6 +206,7 @@ public sealed class JobEndingsTests : IAsyncLifetime
         // Of a server that is gone: this process is both of them.
         store.Write(left with { By = new ProcessIdentity(int.MaxValue, 1) });
         var next = Daemon.CreateSuccessorForTests(_server);
+        next.AdoptsFromDonor = false; // it takes nothing over from a live one, so it need not wait for that
         try
         {
             await next.StartLocalAsync();
