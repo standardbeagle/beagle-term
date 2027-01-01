@@ -1,9 +1,10 @@
 <script lang="ts">
   import When from '$lib/components/When.svelte';
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
   import { nextRead, type OnPanelData } from '$lib/utils/read-order';
-  import type { RpcOutcome } from '$lib/stores/rpc';
+  import { formatElapsed } from '$lib/utils/live-shelf';
+  import { gitTransferOf } from './git-transfer.svelte';
   import {
     extractGitStatusData,
     formatRelativeTime,
@@ -68,10 +69,7 @@
   let committing = $state(false);
 
   // Action state
-  let pushing = $state(false);
-  let pulling = $state(false);
-  let fetching = $state(false);
-  let actionFeedback = $state<{ message: string; type: 'success' | 'error' } | null>(null);
+  let actionFeedback = $state<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
   let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Log panel state
@@ -172,7 +170,7 @@
     return true;
   }
 
-  function showFeedback(message: string, type: 'success' | 'error') {
+  function showFeedback(message: string, type: 'success' | 'error' | 'info') {
     actionFeedback = { message, type };
     if (feedbackTimer) clearTimeout(feedbackTimer);
     feedbackTimer = setTimeout(() => { actionFeedback = null; }, 4000);
@@ -278,43 +276,41 @@
       .finally(() => { committing = false; });
   }
 
-  // Push / pull / fetch. Each reports its own outcome, then re-reads the repository so the
-  // ahead/behind counters reflect what just happened.
-  async function remoteAction(
-    method: string,
-    params: Record<string, unknown>,
-    verb: string,
-    setBusy: (busy: boolean) => void
-  ): Promise<void> {
-    setBusy(true);
-    let outcome: RpcOutcome<{ success: boolean; error?: string }>;
-    try {
-      outcome = await client.call<{ success: boolean; error?: string }>(method, params);
-    } finally {
-      setBusy(false);
-    }
-    if (!outcome.ok) {
-      if (outcome.error.code !== 'aborted') showFeedback(outcome.error.message, 'error');
-      return;
-    }
-    if (!outcome.value.success) {
-      showFeedback(outcome.value.error ?? `${verb} failed`, 'error');
-      return;
-    }
-    showFeedback(`${verb} successfully`, 'success');
-    await refreshStatus();
-  }
+  // Push / pull / fetch. It outlives this component, so how it ended is read from there, and the repository is then
+  // re-read so the ahead/behind counters reflect what just happened.
+  const transfer = $derived(gitTransferOf(client));
+  let now = $state(Date.now());
+  const transferTime = $derived(transfer.running ? formatElapsed(now - transfer.running.startedAt) : '');
+
+  $effect(() => {
+    if (!transfer.running) return;
+    now = Date.now();
+    const timer = setInterval(() => { now = Date.now(); }, 1000);
+    return () => clearInterval(timer);
+  });
+
+  $effect(() => {
+    if (!transfer.ended) return;
+    untrack(() => {
+      const ended = transfer.takeEnded()!;
+      showFeedback(ended.message, ended.type);
+      if (ended.type === 'success') void refreshStatus();
+    });
+  });
+
+  // A push beside a commit or rebase that is on its way would send the branch as it was before.
+  const pushMustWait = $derived(committing || operating);
 
   function handlePush() {
-    void remoteAction('git:push', {}, 'Pushed', (b) => (pushing = b));
+    if (!pushMustWait) void transfer.start('push');
   }
 
   function handlePull() {
-    void remoteAction('git:pull', {}, 'Pulled', (b) => (pulling = b));
+    void transfer.start('pull');
   }
 
   function handleFetch() {
-    void remoteAction('git:fetch', { prune: true }, 'Fetched', (b) => (fetching = b));
+    void transfer.start('fetch');
   }
 
   // Tab switching
@@ -580,29 +576,32 @@
         type="button"
         class="action-btn"
         onclick={handleFetch}
-        disabled={fetching || !connected}
+        disabled={!!transfer.running || !connected}
         title="Fetch (git fetch --prune)"
       >
-        {fetching ? '...' : '\u21BB'} Fetch
+        {'\u21BB'} Fetch{transfer.running?.kind === 'fetch' ? ` ${transferTime}` : ''}
       </button>
       <button
         type="button"
         class="action-btn"
         onclick={handlePull}
-        disabled={pulling || !connected}
+        disabled={!!transfer.running || !connected}
         title="Pull (git pull)"
       >
-        {pulling ? '...' : '\u2193'} Pull
+        {'\u2193'} Pull{transfer.running?.kind === 'pull' ? ` ${transferTime}` : ''}
       </button>
       <button
         type="button"
         class="action-btn push-btn"
         onclick={handlePush}
-        disabled={pushing || !connected || branch.ahead === 0}
+        disabled={!!transfer.running || pushMustWait || !connected || branch.ahead === 0}
         title={branch.ahead === 0 ? 'Nothing to push' : `Push ${branch.ahead} commit(s)`}
       >
-        {pushing ? '...' : '\u2191'} Push
+        {'\u2191'} Push{transfer.running?.kind === 'push' ? ` ${transferTime}` : ''}
       </button>
+      {#if transfer.running?.cancellable}
+        <button type="button" class="action-btn" onclick={() => transfer.cancel()} title={`Cancel the ${transfer.running.kind}`}>Cancel</button>
+      {/if}
     </div>
   </div>
 
