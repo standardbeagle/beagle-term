@@ -18,7 +18,7 @@ public static class ProcessRunner
     /// <summary>
     /// Outcome of a bounded process run. <see cref="Truncated"/> means stdout hit the
     /// requested cap (the tail was drained and discarded so the process could still exit);
-    /// <see cref="TimedOut"/> means the process was killed at the deadline.
+    /// <see cref="TimedOut"/> means the process was ended at a deadline.
     /// </summary>
     public readonly record struct BoundedResult(
         string Stdout, string Stderr, int ExitCode, bool Truncated, bool TimedOut);
@@ -28,6 +28,16 @@ public static class ProcessRunner
     {
         public string? WorkingDirectory { get; init; }
         public TimeSpan? Timeout { get; init; }
+        /// <summary>The process is ended once it has written nothing for this long, however long it may run in all. Not with <see cref="StandardInput"/>.</summary>
+        public TimeSpan? QuietTimeout { get; init; }
+        /// <summary>
+        /// Before it is killed, the process is asked to stop (SIGTERM, its children too) and has <see cref="StopGrace"/> for it: git then removes
+        /// its lock files and a worktree it had only begun. Not on Windows: git there cleans nothing up on a console's break event, and a
+        /// process with a console of its own is not reached by one.
+        /// </summary>
+        public bool AskToStop { get; init; }
+        /// <summary>Told once when a deadline has passed, before the process is ended.</summary>
+        public Action? Ending { get; init; }
         public Encoding? OutputEncoding { get; init; }
         /// <summary>Approximate character cap on captured stdout and stderr (UTF-8 bytes are never fewer than characters, so memory stays bounded).</summary>
         public long? MaxOutputBytes { get; init; }
@@ -171,8 +181,10 @@ public static class ProcessRunner
         // reader has not observed EOF when the drain deadline passes.
         var stdoutCapture = new CappedCapture(options.MaxOutputBytes);
         var stderrCapture = new CappedCapture(options.MaxOutputBytes);
-        var stdoutTask = StartReader(process.StandardOutput, stdoutCapture);
-        var stderrTask = StartReader(process.StandardError, stderrCapture);
+        var lastOutput = Stopwatch.GetTimestamp();
+        void Heard() => Volatile.Write(ref lastOutput, Stopwatch.GetTimestamp());
+        var stdoutTask = StartReader(process.StandardOutput, stdoutCapture, Heard);
+        var stderrTask = StartReader(process.StandardError, stderrCapture, Heard);
 
         var timedOut = false;
         try
@@ -181,7 +193,11 @@ public static class ProcessRunner
             // fill its stdout pipe and stall against this write.
             if (options.StandardInput is { } input)
                 await WriteStandardInputAsync(process, input, effectiveCt).ConfigureAwait(false);
-            await process.WaitForExitAsync(effectiveCt).ConfigureAwait(false);
+            var exit = process.WaitForExitAsync(effectiveCt);
+            if (options.QuietTimeout is { } quiet)
+                timedOut = !await ExitsBeforeQuietAsync(exit, quiet, () => Stopwatch.GetElapsedTime(Volatile.Read(ref lastOutput))).ConfigureAwait(false);
+            else
+                await exit.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && options.Timeout.HasValue)
         {
@@ -189,15 +205,15 @@ public static class ProcessRunner
         }
         catch (OperationCanceledException)
         {
-            try { process.Kill(entireProcessTree: true); } catch { /* best effort; preserve cancellation */ }
+            await EndAsync(process, options.AskToStop).ConfigureAwait(false);
             await DrainAsync(stdoutTask, stderrTask, CancellationToken.None).ConfigureAwait(false);
             throw;
         }
 
         if (timedOut)
         {
-            try { process.Kill(entireProcessTree: true); }
-            catch { /* best effort */ }
+            options.Ending?.Invoke();
+            await EndAsync(process, options.AskToStop).ConfigureAwait(false);
         }
 
         // A killed tree does not guarantee EOF. A descendant that escaped the kill — or an
@@ -208,6 +224,68 @@ public static class ProcessRunner
         return new BoundedResult(
             stdoutCapture.Text, stderrCapture.Text, timedOut ? -1 : process.ExitCode,
             stdoutCapture.Truncated, timedOut);
+    }
+
+    /// <summary>False once the process has written nothing for <paramref name="quiet"/>. Ends with <paramref name="exit"/>, a cancelled one too.</summary>
+    private static async Task<bool> ExitsBeforeQuietAsync(Task exit, TimeSpan quiet, Func<TimeSpan> sinceOutput)
+    {
+        while (quiet - sinceOutput() is var left && left > TimeSpan.Zero)
+            if (await Task.WhenAny(exit, Task.Delay(left)).ConfigureAwait(false) == exit)
+            {
+                await exit.ConfigureAwait(false);
+                return true;
+            }
+        return exit.IsCompletedSuccessfully;
+    }
+
+    /// <summary>How long a process that was asked to stop has before it is killed.</summary>
+    internal static readonly TimeSpan StopGrace = TimeSpan.FromSeconds(3);
+
+    /// <summary>Ends a process and its children. Best effort: whoever calls goes on with what it has.</summary>
+    private static async Task EndAsync(Process process, bool ask)
+    {
+        if (ask && !OperatingSystem.IsWindows())
+        {
+            // Read before the first one goes: its children are nobody's then, and killing the tree would miss them.
+            var children = ChildrenOf(process.Id);
+            // Ended meanwhile, its number may be another program's, and so may what was read.
+            if (process.HasExited) children = [];
+            else UnixSignal.Send(process.Id, UnixSignal.SIGTERM);
+            foreach (var child in children.Where(IsThere)) UnixSignal.Send(child.Pid, UnixSignal.SIGTERM);
+            for (var began = Stopwatch.GetTimestamp(); Stopwatch.GetElapsedTime(began) < StopGrace && (!process.HasExited || children.Any(IsThere));)
+                await Task.Delay(50).ConfigureAwait(false);
+            foreach (var child in children.Where(IsThere)) UnixSignal.Send(child.Pid, UnixSignal.SIGKILL);
+        }
+        try { process.Kill(entireProcessTree: true); }
+        catch { /* it has ended, or may not be killed */ }
+    }
+
+    /// <summary>A process below another. A number is given out again, so when it began says which one it is.</summary>
+    private readonly record struct Child(int Pid, int Parent, ulong Began);
+
+    private static bool IsThere(Child child) => Read(child.Pid) is { } now && now.Began == child.Began;
+
+    /// <summary>All processes below one. Only Linux says so; elsewhere none, and they end when the pipes to their parent close.</summary>
+    private static List<Child> ChildrenOf(int pid)
+    {
+        if (!OperatingSystem.IsLinux()) return [];
+        var all = Directory.EnumerateDirectories("/proc").Select(d => int.TryParse(Path.GetFileName(d), out var p) ? Read(p) : null).OfType<Child>().ToLookup(c => c.Parent);
+        List<Child> found = [.. all[pid]];
+        for (var i = 0; i < found.Count; i++) found.AddRange(all[found[i].Pid]);
+        return found;
+    }
+
+    /// <summary>Null when there is no such process, or only its exit code is left.</summary>
+    private static Child? Read(int pid)
+    {
+        try
+        {
+            var stat = File.ReadAllText($"/proc/{pid}/stat");
+            // Its name comes second, in brackets, and may hold blanks and brackets itself. After it: state, parent, … and when it began, as the 20th.
+            var rest = stat[(stat.LastIndexOf(')') + 2)..].Split(' ');
+            return rest[0] is "Z" or "X" ? null : new Child(pid, int.Parse(rest[1], System.Globalization.CultureInfo.InvariantCulture), ulong.Parse(rest[19], System.Globalization.CultureInfo.InvariantCulture));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     private static async Task WriteStandardInputAsync(Process process, string input, CancellationToken ct)
@@ -250,9 +328,9 @@ public static class ProcessRunner
     /// that had already written all of its output — a git read that answered ExitCode 0 with no
     /// stdout, so its caller parsed an empty commit list from a valid repository.
     /// </summary>
-    private static Task StartReader(StreamReader reader, CappedCapture capture)
+    private static Task StartReader(StreamReader reader, CappedCapture capture, Action heard)
         => Task.Factory.StartNew(
-            () => Read(reader, capture),
+            () => Read(reader, capture, heard),
             CancellationToken.None,
             TaskCreationOptions.LongRunning,
             TaskScheduler.Default);
@@ -263,14 +341,17 @@ public static class ProcessRunner
     /// producing more output than the buffer would block forever. A stream torn down when the
     /// process is killed ends the read with an exception, which is the normal stop path.
     /// </summary>
-    private static void Read(StreamReader reader, CappedCapture capture)
+    private static void Read(StreamReader reader, CappedCapture capture, Action heard)
     {
         var buffer = new char[16 * 1024];
         try
         {
             int read;
             while ((read = reader.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                heard();
                 capture.Append(buffer, read);
+            }
         }
         catch (Exception)
         {

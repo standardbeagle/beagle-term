@@ -11,6 +11,8 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// <item><c>secret.backup.hook.set</c> / <c>clear</c> / <c>test</c> / <c>log</c> — the command run after each backup.</item>
 /// <item><c>secret.restore.inspect</c> / <c>secret.restore</c> — open a backup with its recovery key and merge it.</item>
 /// </list>
+/// A terminal's <c>configure</c>, <c>hook.set</c> and <c>restore</c> are requests to the user, over the question <c>secret.store</c>
+/// asks (<c>secret.folderRequested</c>, <c>secret.hookRequested</c>, <c>secret.restoreRequested</c>).
 /// Only the local daemon (the vault's) does any of it, except a restore on a host without a vault, which
 /// is relayed to the window exactly as <c>secret.store</c> is. The recovery key goes out once, in the
 /// reply to <c>create</c>, never to a terminal; nothing logs it, and no error carries it or a value.
@@ -24,18 +26,18 @@ internal sealed partial class SecretRpcHandler
 
     private void RegisterBackup()
     {
-        Register("secret.recovery.create", RpcWork.Plumbing, HandleRecoveryCreate);
-        Register("secret.recovery.confirm", RpcWork.Plumbing, HandleRecoveryConfirm);
-        Register("secret.recovery.cancel", RpcWork.Plumbing, HandleRecoveryCancel);
-        Register("secret.backup.status", RpcWork.Plumbing, HandleBackupStatus);
-        Register("secret.backup.configure", RpcWork.Plumbing, HandleBackupConfigure);
-        Register("secret.backup.now", RpcWork.Plumbing, HandleBackupNow);
-        Register("secret.backup.hook.set", RpcWork.Plumbing, HandleHookSet);
-        Register("secret.backup.hook.clear", RpcWork.Plumbing, HandleHookClear);
-        Register("secret.backup.hook.test", RpcWork.Plumbing, HandleHookTest);
-        Register("secret.backup.hook.log", RpcWork.Plumbing, HandleHookLog);
-        Register("secret.restore.inspect", RpcWork.Plumbing, HandleRestoreInspect);
-        Register("secret.restore", RpcWork.Plumbing, HandleRestore);
+        Register("secret.recovery.create", HandleRecoveryCreate);
+        Register("secret.recovery.confirm", HandleRecoveryConfirm);
+        Register("secret.recovery.cancel", HandleRecoveryCancel);
+        Register("secret.backup.status", HandleBackupStatus);
+        Register("secret.backup.configure", HandleBackupConfigure);
+        Register("secret.backup.now", HandleBackupNow);
+        Register("secret.backup.hook.set", HandleHookSet);
+        Register("secret.backup.hook.clear", HandleHookClear);
+        Register("secret.backup.hook.test", HandleHookTest);
+        Register("secret.backup.hook.log", HandleHookLog);
+        Register("secret.restore.inspect", HandleRestoreInspect);
+        Register("secret.restore", HandleRestore);
     }
 
     /// <summary>
@@ -55,7 +57,6 @@ internal sealed partial class SecretRpcHandler
 
     private async Task HandleRecoveryCreate(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (await RefusedTerminalAsync(client, request, ct)) return;
         if (await BackupHereAsync(client, request, ct) is not { } here) return;
         var (vault, _) = (here.Vault, here.Service);
         var replaces = vault.Recovery is not null;
@@ -108,17 +109,28 @@ internal sealed partial class SecretRpcHandler
     {
         if (await BackupHereAsync(client, request, ct) is not { } here) return;
         var (vault, backup) = (here.Vault, here.Service);
+        string? folder;
         try
         {
-            backup.Configure(request.GetStringParam("folder"));
+            folder = SecretBackupService.FolderOf(request.GetStringParam("folder"));
         }
         catch (ArgumentException ex)
         {
             await BadAsync(client, request, ex.Message, ct);
             return;
         }
+        if (AsksUser(client, request))
+        {
+            // Without a folder: no more backups.
+            await AskWindowsAsync(client, request, new PendingStore(new { folder }, "changed", client.Id, oneVault: true), "secret.folderRequested",
+                id => new { storeId = id, processId = CallerIdentity.Of(client, request).ProcessId, folder, currentFolder = backup.Snapshot().Folder },
+                new AskWords("approve the backup folder", "set the backup folder", "nothing was changed"),
+                (_, answer) => new { result = answer.TryGetProperty("result", out var r) ? r : default(JsonElement?), status = Status(vault, backup) }, ct);
+            return;
+        }
+        backup.Configure(folder);
         // A folder that is set gets its first backup now, so Settings shows at once whether it works.
-        SecretBackupResult? result = backup.Snapshot().Folder is null ? null : await backup.RunAsync("manual");
+        SecretBackupResult? result = folder is null ? null : await backup.RunAsync("manual");
         await client.ReplyAsync(request, new { result = Wire(result), status = Status(vault, backup) }, ct);
     }
 
@@ -135,9 +147,10 @@ internal sealed partial class SecretRpcHandler
         if (await BackupHereAsync(client, request, ct) is not { } here) return;
         var (vault, backup) = (here.Vault, here.Service);
         var seconds = GetIntParam(request, "timeoutSeconds");
+        SecretBackupHookSettings hook;
         try
         {
-            backup.SetHook(request.GetStringParam("command") ?? "", StringList(request, "secrets") ?? [],
+            hook = SecretBackupService.HookOf(request.GetStringParam("command") ?? "", StringList(request, "secrets") ?? [],
                 seconds is > 0 ? TimeSpan.FromSeconds(seconds.Value) : null);
         }
         catch (ArgumentException ex)
@@ -145,7 +158,17 @@ internal sealed partial class SecretRpcHandler
             await BadAsync(client, request, ex.Message, ct);
             return;
         }
-        await client.ReplyAsync(request, Status(vault, backup), ct);
+        if (!AsksUser(client, request))
+        {
+            backup.SetHook(hook);
+            await client.ReplyAsync(request, Status(vault, backup), ct);
+            return;
+        }
+        var asked = new { command = hook.Command, secrets = hook.Secrets, timeoutSeconds = hook.TimeoutSeconds };
+        await AskWindowsAsync(client, request, new PendingStore(asked, "changed", client.Id, oneVault: true), "secret.hookRequested",
+            id => new { storeId = id, processId = CallerIdentity.Of(client, request).ProcessId, asked.command, asked.secrets, asked.timeoutSeconds },
+            new AskWords("approve the backup command", "set the backup command", "nothing was changed"),
+            (_, _) => Status(vault, backup), ct);
     }
 
     private async Task HandleHookClear(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -232,7 +255,7 @@ internal sealed partial class SecretRpcHandler
 
     private async Task HandleRestoreInspect(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (await ReadBackupAsync(client, request, ct) is not { } opened) return;
+        if (await ReadBackupAsync(client, request, ct) is not (_, { } opened)) return;
         try
         {
             var plan = _vault?.PlanRestore(opened);
@@ -263,13 +286,13 @@ internal sealed partial class SecretRpcHandler
 
     private async Task HandleRestore(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (await ReadBackupAsync(client, request, ct) is not { } opened) return;
+        if (await ReadBackupAsync(client, request, ct) is not ({ } bytes, { } opened)) return;
         try
         {
             if (_vault is not { } vault)
             {
                 // No vault here (a WSL/SSH host): the window approves, exactly as for `secret set`, and the
-                // store relay narrows scopes to this computer and that host.
+                // store relay narrows scopes to this computer and that host. `choices` and `names` are for a vault.
                 var items = opened.Secrets.Select(s => new StoreItem(s.Name, s.Value, s.Aliases, s.Description, s.Delivery, s.Scopes)).ToList();
                 if (items.Count == 0)
                 {
@@ -293,8 +316,16 @@ internal sealed partial class SecretRpcHandler
                     if (p.Value.ValueKind == JsonValueKind.String && p.Value.GetString() is "backup" or "local")
                         choices[p.Name] = p.Value.GetString()!;
             }
-            var outcome = vault.Restore(opened, request.GetStringParam("onConflict"), choices);
-            if (outcome.Added.Count + outcome.Replaced.Count > 0 || outcome.Recovery == "adopted") VaultChanged();
+            var asks = AsksUser(client, request);
+            var outcome = vault.Restore(opened, request.GetStringParam("onConflict"), choices,
+                request.GetParam("names") is null ? null : StringList(request, "names") ?? [], checkOnly: asks);
+            var changes = outcome.Added.Count + outcome.Replaced.Count > 0 || outcome.Recovery == "adopted";
+            if (asks && changes)
+            {
+                await AskWindowToRestoreAsync(client, request, bytes, opened, outcome, ct);
+                return;
+            }
+            if (changes) VaultChanged();
             await client.ReplyAsync(request, new
             {
                 added = outcome.Added,
@@ -321,10 +352,41 @@ internal sealed partial class SecretRpcHandler
     }
 
     /// <summary>
-    /// The file (by <c>path</c> on this host, or its bytes as base64 <c>content</c>), bounded before it is
-    /// read, opened with <c>recoveryKey</c>. Replies the refusal itself and returns null.
+    /// The windows are told what the restore would do (<paramref name="would"/>), each secret as it would be stored, and never a
+    /// value or the recovery key. The one the user approves in takes the backup with its key, and restores what it showed.
     /// </summary>
-    private async Task<SecretVault.OpenedBackup?> ReadBackupAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    private Task AskWindowToRestoreAsync(ServerClient client, JsonRpcRequest request, byte[] bytes, SecretVault.OpenedBackup opened,
+        SecretVault.RestoreOutcome would, CancellationToken ct)
+    {
+        var taking = would.Added.Concat(would.Replaced).ToHashSet(StringComparer.Ordinal);
+        return AskWindowsAsync(client, request,
+            new PendingStore(new { content = Convert.ToBase64String(bytes), recoveryKey = request.GetStringParam("recoveryKey") },
+                "restored", client.Id, oneVault: true),
+            "secret.restoreRequested", id => new
+            {
+                storeId = id,
+                processId = CallerIdentity.Of(client, request).ProcessId,
+                secrets = opened.Secrets.Where(s => taking.Contains(s.Name)).OrderBy(s => s.Name, StringComparer.Ordinal)
+                    .Select(s => new { name = s.Name, aliases = s.Aliases, description = s.Description, delivery = s.Delivery, scopes = s.Scopes }),
+                replaced = would.Replaced,
+                keptLocal = would.KeptLocal,
+                same = would.Same,
+                adoptsRecoveryKey = would.Recovery == "adopted",
+            },
+            new AskWords("approve the restore", "restore the backup", "nothing was restored"),
+            (_, answer) =>
+            {
+                JsonElement? Said(string name) => answer.TryGetProperty(name, out var v) ? v : null;
+                return new { added = Said("added"), replaced = Said("replaced"), keptLocal = Said("keptLocal"), same = Said("same"),
+                    recovery = Said("recovery"), via = "window" };
+            }, ct);
+    }
+
+    /// <summary>
+    /// The file (by <c>path</c> on this host, or its bytes as base64 <c>content</c>), bounded before it is
+    /// read, and what it opens to with <c>recoveryKey</c>. Replies the refusal itself and returns null.
+    /// </summary>
+    private async Task<(byte[] Bytes, SecretVault.OpenedBackup Opened)?> ReadBackupAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         byte[] bytes;
         try
@@ -356,7 +418,7 @@ internal sealed partial class SecretRpcHandler
             }
             var opened = SecretVault.OpenBackup(bytes, request.GetStringParam("recoveryKey"));
             ServerLog.Log($"[secrets] opened a backup of {opened.Secrets.Count} secret(s) to restore");
-            return opened;
+            return (bytes, opened);
         }
         catch (SecretBackupException ex)
         {

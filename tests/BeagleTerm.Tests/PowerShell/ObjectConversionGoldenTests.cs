@@ -91,6 +91,75 @@ public sealed class ObjectConversionGoldenTests : IClassFixture<ObjectConversion
         Assert.Contains("\"kind\":\"fileInfo\"", current, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A listing's row is the pre-change row without the members no listing shows, in the same order with the same values,
+    /// and says it is partial. The whole conversion, which the info panel asks for, is the pre-change row.
+    /// </summary>
+    [Theory]
+    [InlineData("notes.txt")]
+    [InlineData("app.sqlite")]
+    [InlineData("sub")]
+    public void ListingRow_IsThePreChangeRowWithoutTheSkippedMembers(string name)
+    {
+        var (legacy, listing, whole) = _rs.OnRunspaceThread(() =>
+        {
+            var o = One($"Get-Item -LiteralPath {Q(name)}");
+            return (LegacyObjectConversion.Convert(o)!, PowerShellExecutionEngine.ConvertToObjectData(o, [], listingRow: true)!,
+                PowerShellExecutionEngine.ConvertToObjectData(o, [])!);
+        });
+        var kept = legacy.Properties.Where(p => !ListingRows.DroppedMembers.Contains(p.Key)).ToDictionary();
+        Assert.True(kept.Count < legacy.Properties.Count);
+        Assert.Equal(Wire(legacy with { Properties = kept, Partial = true }), Wire(listing));
+        Assert.Equal(Wire(legacy), Wire(whole));
+        Assert.DoesNotContain("partial", Wire(whole), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// <see cref="UnlinkedFile"/> answers Mode, LinkType and LinkTarget for a file that is no link. Each kind of file it must
+    /// tell apart gets what PowerShell itself says.
+    /// </summary>
+    [Fact]
+    public void LinksAndOddFiles_MatchThePreChangeConversion()
+    {
+        var windows = OperatingSystem.IsWindows();
+        var made = _rs.Invoke(
+            $"$d = Join-Path {Q("sub")} 'links'; $null = New-Item -ItemType Directory $d -Force; " +
+            "Set-Content \"$d/plain.txt\" x; Set-Content \"$d/twice.txt\" x; Set-Content \"$d/gone.txt\" x; " +
+            "$null = New-Item -ItemType HardLink -Path \"$d/hard.txt\" -Target \"$d/twice.txt\" -Force; " +
+            "Set-Content \"$d/readonly.txt\" x; (Get-Item \"$d/readonly.txt\").IsReadOnly = $true; " +
+            "$null = New-Item -ItemType Directory \"$d/dir\" -Force; " +
+            (windows
+                ? "$null = New-Item -ItemType Junction -Path \"$d/junction\" -Target \"$d/dir\" -Force; " +
+                  "(Get-Item \"$d/plain.txt\").Attributes = 'Hidden, System'; "
+                : "$null = New-Item -ItemType SymbolicLink -Path \"$d/soft.txt\" -Target \"$d/plain.txt\" -Force; ") +
+            "$all = Get-ChildItem $d -Force; Remove-Item \"$d/gone.txt\"; $all");
+        try
+        {
+            Assert.Equal(7, made.Length);
+            foreach (var o in made)
+            {
+                var (legacy, current) = Both(o);
+                Assert.Equal(legacy, current);
+            }
+            var hard = _rs.OnRunspaceThread(() => PowerShellExecutionEngine.ConvertToObjectData(made.Single(o => o.ToString().EndsWith("hard.txt", StringComparison.Ordinal)), [], listingRow: true))!;
+            Assert.Equal("HardLink", hard.Properties["LinkType"]);
+        }
+        finally { _rs.Invoke($"Get-ChildItem {Q("sub")} -Recurse -Force -File | ForEach-Object {{ $_.Attributes = 'Normal' }}"); }
+    }
+
+    /// <summary>A Mode the user's own type data gives is theirs, also for a file that is no link.</summary>
+    [Fact]
+    public void AReplacedMode_IsRead()
+    {
+        _rs.Invoke("Update-TypeData -TypeName System.IO.FileInfo -MemberType ScriptProperty -MemberName Mode -Value { 'mine' } -Force");
+        try
+        {
+            var row = _rs.OnRunspaceThread(() => PowerShellExecutionEngine.ConvertToObjectData(One($"Get-Item -LiteralPath {Q("notes.txt")}"), [], listingRow: true))!;
+            Assert.Equal("mine", row.Properties["Mode"]);
+        }
+        finally { _rs.Invoke("Remove-TypeData -TypeName System.IO.FileInfo; Update-TypeData"); }
+    }
+
     /// <summary>The SQLite row gets the extra Database action — the one branch FileActionsFor has.</summary>
     [Fact]
     public void FileInfo_ForADatabaseFile_MatchesThePreChangeConversion()

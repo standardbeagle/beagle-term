@@ -22,7 +22,7 @@ public sealed class FileTransferGateTests
     {
         "files:uploadBegin", "files:uploadChunk", "files:uploadStatus", "files:uploadEnd", "files:uploadAbort", "files:download",
         // The phone's browser and viewer: reads of the kind a download already is.
-        "files:locate", "files:list", "files:read",
+        "files:locate", "files:list", "files:read", "files:complete",
     };
 
     [Theory]

@@ -83,8 +83,8 @@
   import DropZone from './DropZone.svelte';
   import { parseTransferCommand } from '$lib/utils/transfer-commands';
   import { launchAsking, programOf as launchedProgram } from '$lib/stores/launch-confirm.svelte';
-  import { parseClaudeCommand, type ResumeWanted } from '$lib/utils/claude-command';
-  import { resolveAgentStartDir } from '$lib/stores/agent-start-dir';
+  import { parseClaudeCommand, type ClaudeStart, type ResumeWanted } from '$lib/utils/claude-command';
+  import { resolveAgentStartDir, resolveClaudeStart } from '$lib/stores/agent-start-dir';
   import { parsePathArguments, parseSinglePathArgument } from '$lib/utils/path-arguments';
   import { transferStore, type TransferOutcome } from '$lib/stores/transfer.svelte';
   import { resolveHostPath } from '$lib/utils/host-path';
@@ -109,7 +109,7 @@
   import { parseTaskCommand, type TaskCommand } from '$lib/utils/task-command';
   import { taskStore, type Task } from '$lib/stores/tasks.svelte';
 import type { Execution } from '$lib/types';
-  import type { EnhanceKey, ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
+  import type { EnhanceKey, ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { queueStopControl } from '$lib/utils/execution-stop';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
@@ -125,6 +125,7 @@ import type { Execution } from '$lib/types';
   import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
   import { placeNotReady, promptPlace, type PromptPlace } from '$lib/stores/prompt-place';
+  import { openInlineTerminal, ptyRouteFor } from '$lib/stores/pty-route';
   import { addToActiveConsole } from '$lib/stores/console-add';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { consoleDispatch } from '$lib/stores/console-dispatch.svelte';
@@ -157,6 +158,7 @@ import type { Execution } from '$lib/types';
     host?: string; // Remote host URI for /ssh, /docker, /wsl
     cwd?: string; // `--cwd <path>` for /claude and /acp, as typed (the host resolves it)
     cwdError?: string; // Why a `--cwd` could not be read
+    addDirs?: string[]; // `/claude --add-dir <path>`, as typed (the host resolves them)
     resume?: ResumeWanted; // `/claude --resume` or `--continue`: the resume list, not a new chat
     refused?: string; // `/claude` with an option it does not know
   }
@@ -193,7 +195,8 @@ import type { Execution } from '$lib/types';
       return {
         type: 'claude',
         command: 'claude',
-        args: [], // No extra CLI args - use standard JSON streaming mode
+        args: claude.kind === 'error' ? [] : claude.args ?? [],
+        ...(claude.kind !== 'error' && claude.addDirs ? { addDirs: claude.addDirs } : {}),
         initialPrompt: claude.kind === 'chat' ? claude.prompt : undefined,
         label: 'Claude CLI',
         ...(claude.kind === 'error' ? { refused: claude.message } : claude.cwd ? { cwd: claude.cwd } : {}),
@@ -497,47 +500,45 @@ import type { Execution } from '$lib/types';
   }
 
   /**
-   * {@link launchPty} for `--cwd <path>`: the host of the tab the command was typed in resolves the path (captured at
+   * {@link launchPty} for `--cwd <path>` and `--add-dir <path>`: the host of the tab the command was typed in resolves the path (captured at
    * the keypress — the tab may change during the await), and the agent is started there.
    */
-  async function launchPtyAt(params: ParsedPtyCommand, typedCwd: string, line: string, target: ExecutionTarget | null): Promise<void> {
+  async function launchPtyAt(params: ParsedPtyCommand, line: string, target: ExecutionTarget | null): Promise<void> {
     const ctx = promptPlace(target);
-    const dir = await resolveAgentStartDir(ctx.sessionManagerId, typedCwd);
+    const dir = await resolveClaudeStart(ctx.sessionManagerId, params);
     if (!dir.ok) {
       // In the transcript, under the line that asked: a folder that is not there starts nothing, and says so where the
       // user is looking (a blocking alert took the keyboard from the bar).
       desktopStore.addCommandError(line, dir.error, target ?? undefined);
       return;
     }
-    // The line named the folder, so nothing is asked; it is still the session's latest launch.
+    // A line that named the folder asks nothing; it is still the session's latest launch.
     void launchAsking(ctx.sessionManagerId, programNamed(params.command, 'an agent'), () => dispatchPtyRequest({
       type: params.type,
       command: params.command,
-      args: params.args,
+      args: dir.args,
       label: params.label,
       initialPrompt: params.initialPrompt,
       host: params.host ?? ctx.host,
       psSessionId: ctx.sessionId,
       sessionManagerId: ctx.sessionManagerId,
       ...ownerOf(params.type, ctx),
-      cwd: dir.cwd
-    }), { confirmed: true });
+      ...(dir.cwd ? { cwd: dir.cwd } : {})
+    }), { confirmed: !!dir.cwd });
   }
 
   /** `/claude --resume` and `--continue`: the resume list on the project of the tab the line was typed in, or of `--cwd`. */
-  async function openEarlier(resume: ResumeWanted, typedCwd: string | undefined, line: string, target: ExecutionTarget | null): Promise<void> {
+  async function openEarlier(resume: ResumeWanted, start: ClaudeStart, line: string, target: ExecutionTarget | null): Promise<void> {
     const refuse = (why: string) => { desktopStore.addCommandError(line, why, target ?? undefined); };
     const notReady = placeNotReady(target);
     if (notReady) return refuse(notReady);
     const place = promptPlace(target);
-    let cwd = sessionManagerStore.getCwd(place.sessionManagerId);
-    if (typedCwd) {
-      const dir = await resolveAgentStartDir(place.sessionManagerId, typedCwd);
-      if (!dir.ok) return refuse(dir.error);
-      cwd = dir.cwd;
-    }
+    const here = sessionManagerStore.getCwd(place.sessionManagerId);
+    const at = await resolveClaudeStart(place.sessionManagerId, start);
+    if (!at.ok) return refuse(at.error);
+    const cwd = at.cwd ?? here;
     if (!cwd) return refuse('The folder of this terminal is not known yet, so its conversations cannot be listed. Try again in a moment.');
-    dispatchPtyRequest({ type: 'claude', args: [], resume, cwd, sessionManagerId: place.sessionManagerId, ...ownerOf('claude', place) });
+    dispatchPtyRequest({ type: 'claude', args: at.args, resume, cwd, sessionManagerId: place.sessionManagerId, ...ownerOf('claude', place) });
   }
 
   /** Whose it is: an edited file belongs to the shell whose machine it is on, a chat to the tab it was asked for in. */
@@ -561,38 +562,7 @@ import type { Execution } from '$lib/types';
     // that awaited anything must pass the target it captured before the await.
     target: ExecutionTarget | null = desktopStore.captureExecutionTarget(),
   ): string | null {
-    if (!target) return null;
-    const ctx = promptPlace(target);
-    return desktopStore.createPtyExecutionOn(target, command, {
-      ...params,
-      psSessionId: params.psSessionId ?? ctx.sessionId,
-      sessionManagerId: ctx.sessionManagerId
-    });
-  }
-
-  /**
-   * How a command the backend routed to a PTY (`sm:exec:routed`) is opened: as an inline terminal
-   * on the tab it was typed into. The routing itself is the backend's (single-source-of-truth
-   * rule), decided inside the `sm:exec` request — it used to be a separate `pty:resolveCommand`
-   * round trip awaited before every submit, which cost a PowerShell command a trip that decided
-   * nothing.
-   */
-  function ptyRouteFor(command: string, target: ExecutionTarget): PtyRouteHandler {
-    return (resolvedCommand, argv) => {
-      // The route can be decided behind a running command (up to 30s). Everything below acts on
-      // the tab the command was typed into — never on whichever is in front now. If that tab
-      // closed in the meantime the command is dropped, visibly (createPtyExecutionOn reports it),
-      // rather than run somewhere else.
-      //
-      // Spawn what the command RESOLVES to. An alias or wrapper function only exists inside the
-      // PowerShell runspace; a PTY execs the binary directly with no shell to expand it, so
-      // spawning the typed token would fail with "could not start terminal process". The label
-      // keeps the user's own text — they typed `cdsp`, not the expansion. `argv` is the host's
-      // expansion of it (`~`, `$VAR`, globs too); the line's own words only for a daemon too old
-      // to send one, or a line that needs a shell.
-      const [executable, ...args] = argv && argv.length > 0 ? argv : parseCommandLine(resolvedCommand ?? command);
-      return createInlinePtyExecution(command, { command: executable, args }, target);
-    };
+    return target ? openInlineTerminal(command, params, target) : null;
   }
 
   /**
@@ -740,7 +710,7 @@ import type { Execution } from '$lib/types';
       return true;
     }
     if (parsed.resume) {
-      void openEarlier(parsed.resume, parsed.cwd, command, target);
+      void openEarlier(parsed.resume, parsed, command, target);
       return true;
     }
 
@@ -750,8 +720,8 @@ import type { Execution } from '$lib/types';
         alert(`${parsed.cwdError}\nUsage: /${parsed.type} --cwd <directory> ${parsed.type === 'acp' ? '[agent]' : '[prompt]'}`);
         return true;
       }
-      if (parsed.cwd) {
-        void launchPtyAt(parsed, parsed.cwd, command, target);
+      if (parsed.cwd || parsed.addDirs) {
+        void launchPtyAt(parsed, command, target);
         return true;
       }
       if (parsed.type === 'edit') launchPty(parsed, target);
@@ -2185,11 +2155,16 @@ import type { Execution } from '$lib/types';
   function followEnd(node: HTMLElement, pane: string) {
     const stick = attachStickToBottom(node, ({ following }) => { if (following) settleShelf(pane); }, { watchChildren: false });
     sticks.set(node, stick);
-    stick.jumpToEnd();
     const measure = () => {
-      const id = coveringTerminal(node);
-      if (covering[pane] !== id) covering[pane] = id;
+      // How tall a terminal in it can be with its first row in sight (InlinePtyTerminal `.fits-view`). Hidden, a pane
+      // has no height: the last one stands, or a program would be resized for going out of sight.
+      if (node.clientHeight > 0) node.style.setProperty('--view-height', `${node.clientHeight}px`);
+      const now = coveringTerminal(node);
+      const was = covering[pane];
+      if (was?.id !== now?.id || was?.cut !== now?.cut) covering[pane] = now;
     };
+    measure();
+    stick.jumpToEnd();
     const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
     sizes?.observe(node);
     coverSizes.set(node, sizes);
@@ -2207,18 +2182,25 @@ import type { Execution } from '$lib/types';
     };
   }
 
-  // A running terminal of the standard size can still be taller than a small pane: at the end of the
-  // transcript it is then all the user can see, and a wheel or finger over it is its program's. Its header
-  // sticks to the top of the pane (ExecutionBlock) and offers "Earlier output", as a stretched one's does.
-  const covering: Record<string, string | null> = $state({});
+  // A running terminal of the standard size fills a small pane: at the end of the transcript it is then all
+  // the user can see, and a wheel or finger over it is its program's. Its header sticks to the top of the pane
+  // (ExecutionBlock) and offers "Earlier output", as a stretched one's does. `cut`: the user made it taller than
+  // the pane, so its own top rows are under that header.
+  interface Covering { id: string; cut: boolean }
+  const covering: Record<string, Covering | null> = $state({});
+  const coveringOf = (executionId: string) => Object.values(covering).find((c) => c?.id === executionId);
+  /** A terminal as tall as the pane starts at its top, give or take the parts of a pixel. */
+  const COVERS_WITHIN_PX = 4;
   const coverSizes = new Map<HTMLElement, ResizeObserver | null>();
-  function coveringTerminal(view: HTMLElement): string | null {
+  function coveringTerminal(view: HTMLElement): Covering | null {
     if (view.scrollTop <= 0 || view.clientHeight === 0) return null;
     const v = view.getBoundingClientRect();
     for (const block of view.querySelectorAll<HTMLElement>('.exec-slot:not(.parked) > .execution-block:not(.fullscreen)')) {
       const b = block.getBoundingClientRect();
-      if (b.top < v.top && b.bottom >= v.bottom - STICK_THRESHOLD_PX)
-        return block.querySelector('.inline-pty:not(.exited)') ? block.dataset.executionId ?? null : null;
+      if (b.top < v.top + COVERS_WITHIN_PX && b.bottom >= v.bottom - STICK_THRESHOLD_PX) {
+        const id = block.querySelector('.inline-pty:not(.exited)') ? block.dataset.executionId : undefined;
+        return id ? { id, cut: b.top < v.top - COVERS_WITHIN_PX } : null;
+      }
     }
     return null;
   }
@@ -2898,7 +2880,8 @@ import type { Execution } from '$lib/types';
         {fillsPane}
         stretched={!fillsPane && !parked && fullscreenExecutionId === null && agentBlockByExecution.get(execution.id)?.stretched === true}
         onToggleStretch={!fillsPane && agentBlockByExecution.has(execution.id) ? () => toggleStretch(execution.id) : undefined}
-        onShowEarlier={agentBlockByExecution.get(execution.id)?.hasEarlier || Object.values(covering).includes(execution.id) ? () => showEarlier(execution.id) : undefined}
+        onShowEarlier={agentBlockByExecution.get(execution.id)?.hasEarlier || coveringOf(execution.id) ? () => showEarlier(execution.id) : undefined}
+        firstRowShown={coveringOf(execution.id)?.cut === false}
         isFullscreen={fullscreenExecutionId === execution.id}
         hiddenAttention={fullscreenExecutionId === execution.id ? hiddenAttention : 0}
         refreshToken={ptyRefreshToken}

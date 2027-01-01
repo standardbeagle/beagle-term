@@ -56,7 +56,7 @@
     flex-shrink: 0;
   }
   .refusal span { flex: 1; min-width: 12rem; }
-  .refusal .problem { flex-basis: 100%; color: var(--intent-error); }
+  .refusal .problem { flex-basis: 100%; color: var(--tx-error); }
   button {
     padding: 2px 10px;
     background: var(--bg-tertiary);

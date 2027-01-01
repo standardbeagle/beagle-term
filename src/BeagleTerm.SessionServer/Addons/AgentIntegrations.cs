@@ -5,8 +5,11 @@ namespace BeagleTerm.SessionServer.Addons;
 
 /// <summary>One agent CLI on this host and whether it has BeagleTerm's tools (<c>bctl agents status --json</c>).</summary>
 /// <param name="SetUp">Its own configuration registers BeagleTerm's MCP server.</param>
-/// <param name="File">The configuration file that says so.</param>
-internal sealed record AgentIntegration(string Agent, string Title, bool Installed, bool SetUp, string? File, string? Problem);
+/// <param name="File">The configuration file that says so, or would.</param>
+/// <param name="PerStart">A terminal gives it the tools at each start (<see cref="AgentPluginEnvironment"/>), with nothing in its configuration.</param>
+/// <param name="Adds">What setting it up writes into <paramref name="File"/>.</param>
+internal sealed record AgentIntegration(string Agent, string Title, bool Installed, bool SetUp, string? File, string? Problem,
+    bool PerStart = false, string? Adds = null);
 
 /// <summary>
 /// The agent CLIs' own registrations, read and changed by <c>bctl agents</c> — the one owner of every agent's configuration

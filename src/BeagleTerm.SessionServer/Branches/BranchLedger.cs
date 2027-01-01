@@ -1,6 +1,9 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using BeagleTerm.Capabilities;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Lifetimes;
 
 namespace BeagleTerm.SessionServer.Branches;
 
@@ -22,6 +25,8 @@ internal sealed record ProjectBranches(string Project, DateTime At, IReadOnlyLis
 internal sealed record BranchWorkers(IReadOnlyList<string> AtWork, bool InUse, string? Agent, DateTime? LastAt = null)
 {
     public static readonly BranchWorkers None = new([], false, null);
+    /// <summary>Until when an agent may have changed files in its folder; null: <see cref="LastAt"/> says all there is.</summary>
+    public DateTime? WorkedUntil { get; init; }
 }
 
 /// <summary>
@@ -37,9 +42,11 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
 {
     internal const int MaxReason = 500;
     private readonly TimeProvider _time = time ?? TimeProvider.System;
-    private readonly BranchReader _reader = new(main);
+    private readonly BranchReader _reader = new(main, time);
     private readonly ConcurrentDictionary<string, ProjectBranches> _last = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
+    /// <summary>The worktrees an agent was at work in at the last look.</summary>
+    private readonly ConcurrentDictionary<string, bool> _atWork = new(StringComparer.Ordinal);
 
     /// <summary>Folders of the project's repositories on this host.</summary>
     public Func<string, IReadOnlyList<string>> FoldersOf { get; init; } = _ => [];
@@ -51,21 +58,44 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     /// <summary>How long nobody has touched a branch before its work counts as left behind.</summary>
     public TimeSpan Quiet { get; set; } = BranchRule.DefaultQuiet;
     public BranchDrops Drops => drops;
+    /// <summary>What still needs a worktree or a branch; null: nobody put that down, as in a test without a server.</summary>
+    public LifetimeKeeper? Lifetimes { get; init; }
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     /// <summary>The last look; null: there was none in this daemon's life.</summary>
     public ProjectBranches? Last(string project) => _last.GetValueOrDefault(project);
 
-    public async Task<ProjectBranches> LookAsync(string project, CancellationToken ct)
+    /// <summary>The branches as they are. Who only follows them (<paramref name="now"/> false) takes the files of a worktree as they were last read, unless something says that they changed.</summary>
+    /// <param name="decides">The branches whose files are read now all the same, since something is done about them.</param>
+    public async Task<ProjectBranches> LookAsync(string project, CancellationToken ct, bool now = true, Func<BranchFacts, bool>? decides = null)
     {
         var gate = _gates.GetOrAdd(project, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct).ConfigureAwait(false);
-        try { return _last[project] = await ReadAsync(project, ct).ConfigureAwait(false); }
+        try
+        {
+            var (git, began) = (RepositoryGit.Count(), Stopwatch.GetTimestamp());
+            var since = Now;
+            var seen = _last[project] = await ReadAsync(project, f => !now && decides?.Invoke(f) != true && IsUntouched(project, f), ct).ConfigureAwait(false);
+            var folders = seen.Branches.Where(b => b.Facts.Worktree is not null).ToList();
+            ServerLog.Log($"branches: looked at {project}: {folders.Count} folders, {folders.Count(b => b.Facts.FilesAt >= since)} of them read, {git.Started} git processes, {Stopwatch.GetElapsedTime(began).TotalMilliseconds:0} ms");
+            return seen;
+        }
         finally { gate.Release(); }
     }
 
-    private async Task<ProjectBranches> ReadAsync(string project, CancellationToken ct)
+    /// <summary>
+    /// Whether nothing says that the files of a worktree are others than when they were read. What only a person's hand changed there is seen
+    /// when somebody asks for the list. One that would count as left over for its files alone is read: an agent is sent for that.
+    /// </summary>
+    private bool IsUntouched(string project, BranchFacts facts)
+    {
+        var workers = WorkersOf(project, facts);
+        return workers.AtWork.Count == 0 && !_atWork.ContainsKey(facts.Worktree!) && !((workers.WorkedUntil ?? workers.LastAt) >= facts.FilesAt)
+            && !(facts is { Commits: 0, Uncommitted: > 0 } && Now - facts.ChangedAt >= Quiet);
+    }
+
+    private async Task<ProjectBranches> ReadAsync(string project, Func<BranchFacts, bool> mayKeep, CancellationToken ct)
     {
         var branches = new List<BranchWork>();
         var dropped = new List<string>();
@@ -82,7 +112,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
             if ((await main.ReadAsync(folder, null, ct).ConfigureAwait(false)).Error is { } stale) problem = stale;
             var (bases, unasked) = await BasesInAsync(project, folder, repository, requests, null, ct).ConfigureAwait(false);
             problem = unasked ?? problem;
-            var read = await _reader.ReadAsync(folder, ct, bases: bases).ConfigureAwait(false);
+            var read = await _reader.ReadAsync(folder, ct, bases: bases, mayKeep: mayKeep).ConfigureAwait(false);
             if (read.Error is { } error)
             {
                 problem = error;
@@ -102,6 +132,9 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
                 }
                 var (request, told) = RequestOf(requests, facts);
                 var workers = WorkersOf(project, facts);
+                if (facts.Worktree is { } tree)
+                    if (workers.AtWork.Count > 0) _atWork[tree] = true;
+                    else _atWork.TryRemove(tree, out _);
                 // An agent can be at it for a day without a commit: it is quiet from when that agent left.
                 var touched = workers.LastAt is { } at && at > facts.ChangedAt ? facts with { ChangedAt = at } : facts;
                 branches.Add(new(facts, request, told, workers.Agent, BranchRule.Weigh(touched, request, workers.AtWork.Count > 0, Now, Quiet)));
@@ -126,7 +159,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     public async Task<(IReadOnlyList<BranchFacts> Left, string? Problem)> LeftAsync(string? project, string folder, Func<string, bool> named, CancellationToken ct)
     {
         if (!IsRepository(folder)) return ([], null);
-        if (await RepositoryGit.CommonAsync(folder, ct).ConfigureAwait(false) is not { } common) return ([], "git can't read the repository");
+        if (await new GitRefs().Of(folder).RepositoryAsync(folder, ct).ConfigureAwait(false) is not { } common) return ([], "git can't read the repository");
         // One whose copy on the remote holds more than the branch here is listed twice, there as origin/name.
         var read = await ReadThemAsync(null).ConfigureAwait(false);
         // Its request may have been merged since the last look: asked only then, since GitHub can take its time.
@@ -151,14 +184,15 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
         var names = new HashSet<string>(StringComparer.Ordinal);
         if (await BranchReader.TrailAsync(folder, since, ct).ConfigureAwait(false) is not { } trail) return (names, null, true, "git can't tell what was committed in its folder");
         string? loose = null;
+        var refs = new GitRefs();
         foreach (var (tip, on) in trail.Left.Distinct())
         {
             // On no branch, git writes down the whole commit.
             var detached = on is { Length: 40 or 64 } && on.All(char.IsAsciiHexDigitLower);
             if (on is not null && !detached) names.Add(on);
-            if (await main.HasLandedAsync(folder, tip, ct, baseBranch, on is null || detached ? null : b => b == on).ConfigureAwait(false)) continue;
-            if (await BranchReader.HoldersOfAsync(folder, tip, ct).ConfigureAwait(false) is not { } holders) return (names, null, true, "git can't tell which branch has a commit");
-            names.UnionWith(holders);
+            if (await main.HasLandedAsync(folder, tip, ct, baseBranch, on is null || detached ? null : b => b == on, refs).ConfigureAwait(false)) continue;
+            if (await refs.Of(folder).HoldersAsync(folder, tip, ct).ConfigureAwait(false) is not { } holders) return (names, null, true, "git can't tell which branch has a commit");
+            names.UnionWith(holders.Select(h => h["refs/heads/".Length..]));
             // One that a branch had and has no more was amended, rebased or taken back there.
             if (detached && holders.Count == 0) loose ??= tip[..12];
         }
@@ -203,9 +237,10 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     {
         var found = new Dictionary<string, string>(StringComparer.Ordinal);
         string? closed = null;
+        var refs = new GitRefs();
         foreach (var folder in FoldersOf(project).Where(IsRepository))
         {
-            if (await RepositoryGit.CommonAsync(folder, ct).ConfigureAwait(false) is { } common) found.TryAdd(common, folder);
+            if (await refs.Of(folder).RepositoryAsync(folder, ct).ConfigureAwait(false) is { } common) found.TryAdd(common, folder);
             else closed = folder;
         }
         return ([.. found.Select(f => (f.Value, f.Key))], closed);
@@ -255,8 +290,10 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
         var gone = 0;
         foreach (var (folder, repository) in (await RepositoriesAsync(project, ct).ConfigureAwait(false)).Repositories)
         {
-            var read = await _reader.ReadAsync(folder, ct, bases: (await BasesInAsync(project, folder, repository, null, null, ct).ConfigureAwait(false)).Bases).ConfigureAwait(false);
             var pending = drops.Pending(repository);
+            // The files of those that may go, as they are now; the others stay whatever theirs are.
+            var read = await _reader.ReadAsync(folder, ct, bases: (await BasesInAsync(project, folder, repository, null, null, ct).ConfigureAwait(false)).Bases,
+                filesOf: f => pending.Any(d => IsOf(d, f)) || f is { Local: true, Commits: 0 } && ours(f)).ConfigureAwait(false);
             foreach (var facts in read.Branches)
             {
                 var drop = DropOf(pending, facts);
@@ -294,7 +331,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     {
         foreach (var (folder, repository) in (await RepositoriesAsync(project, ct).ConfigureAwait(false)).Repositories)
         {
-            var read = await _reader.ReadAsync(folder, ct, bases: (await BasesInAsync(project, folder, repository, null, null, ct).ConfigureAwait(false)).Bases).ConfigureAwait(false);
+            var read = await _reader.ReadAsync(folder, ct, n => n == branch, (await BasesInAsync(project, folder, repository, null, null, ct).ConfigureAwait(false)).Bases).ConfigureAwait(false);
             if (read.Branches.FirstOrDefault(b => b.Name == branch) is not { } facts) continue;
             if (facts.Tip != tip) return (DropOutcome.Changed, null);
             // Other work starts from it, and what was merged into it may be nowhere else.
@@ -369,13 +406,17 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     {
         // Asked now: the copy took a while to make, and somebody can have come since.
         if (WorkersOf(project, facts).InUse) return "somebody has its folder open";
+        if (facts.Local && Lifetimes is { } lifetimes && await RepositoryGit.CommonAsync(folder, CancellationToken.None).ConfigureAwait(false) is { } repository
+            && lifetimes.WhyKept(Thing.Branch(repository, facts.Name)) is { } wanted) return wanted;
         if (facts.Worktree is { } tree && Directory.Exists(tree))
         {
+            if (Lifetimes?.WhyKept(Thing.Worktree(tree)) is { } needed) return needed;
             if (!await IsLinkedAsync(tree, CancellationToken.None).ConfigureAwait(false)) return "it is checked out in the project's own folder";
             if ((await RepositoryGit.CommitAsync(tree, "HEAD", CancellationToken.None).ConfigureAwait(false)).Sha != facts.Tip) return "something was committed there since";
             // Never forced: git refuses when a file in it was changed or added since. What the repository ignores goes with the folder.
             var gone = await RepositoryGit.RunAsync(folder, ["worktree", "remove", "--", tree], CancellationToken.None).ConfigureAwait(false);
             if (gone.ExitCode != 0) return "its worktree could not be removed";
+            Lifetimes?.Store.Forget(Thing.Worktree(tree));
         }
         else if (facts.Worktree is not null) await RepositoryGit.RunAsync(folder, ["worktree", "prune"], CancellationToken.None).ConfigureAwait(false);
         if (facts.Local && (await RepositoryGit.RunAsync(folder, ["update-ref", "-d", "refs/heads/" + facts.Name, facts.Tip], CancellationToken.None).ConfigureAwait(false)).ExitCode != 0)

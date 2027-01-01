@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.Capabilities.ClaudeAccounts;
 
 namespace BeagleTerm.SessionServer.Backlog;
@@ -29,7 +30,7 @@ internal static class ClaudeAccountSetup
         var account = Path.GetDirectoryName(accountConfig)!;
         if (!Directory.Exists(account)) return new("The Claude account's folder is not there: " + account, Final: true);
         // Claude names its folder by where it really is.
-        folder = ClaudeHost.RealPath(folder);
+        folder = RepoPaths.RealPath(folder);
         // The usual case, without the lock its running sessions share.
         if (IsReady(accountConfig, folder)) return null;
 

@@ -287,7 +287,7 @@ public sealed class ProjectRegistryTests : IDisposable
         Assert.Equal(4, ids.Length);
         Assert.All(ids.Take(3), i => Assert.Equal("repo", i.GetProperty("repo").GetProperty("state").GetString()));
         Assert.Equal("origin:github.com/standardbeagle/beagle-term", ids[0].GetProperty("projectKey").GetString());
-        Assert.Equal("repo:" + RepoPaths.Canonicalize(track), ids[1].GetProperty("projectKey").GetString());
+        Assert.Equal("repo:" + RepoPaths.Canonicalize(RepoPaths.RealPath(track)), ids[1].GetProperty("projectKey").GetString());
         Assert.Equal("origin:example.com/client/widgetco", ids[2].GetProperty("projectKey").GetString());
         Assert.Equal("none", ids[3].GetProperty("repo").GetProperty("state").GetString());
         Assert.Equal("folder:" + RepoPaths.Canonicalize(plain), ids[3].GetProperty("projectKey").GetString());

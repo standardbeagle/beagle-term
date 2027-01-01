@@ -1198,6 +1198,32 @@ describe('the page of a project that only a backlog knows', () => {
   });
 });
 
+describe('a branch that can not be fetched', () => {
+  const trouble = { project: APP, branch: 'main', since: NOW - 3_600_000, failures: 4, nextAt: NOW + 480_000 };
+  async function open(fetchTroubles: unknown) {
+    await seed([wire('a')], { fetchTroubles });
+    planView.open('project', { projectKey: APP });
+    mounted.push(mount(ProjectPage, { target: host, props: { now: NOW } }) as Record<string, unknown>);
+    await settle();
+  }
+
+  it('is said on its project\'s page until it can be again', async () => {
+    await open([trouble, { ...trouble, project: WEB, branch: 'other' }]);
+    const said = words(one('project-unfetched'));
+    expect(said).toContain('The branch main could not be fetched from its remote since');
+    expect(said).toContain('4 tries failed. The next one is at');
+    expect(host.querySelectorAll('[data-testid="project-unfetched"]')).toHaveLength(1);
+    emit('backlog:state', { sessionManagerId: 'sm1', fetchTroubles: [] });
+    await settle();
+    expect(one('project-unfetched')).toBeNull();
+  });
+
+  it('is not said by a host that knows of none', async () => {
+    await open(undefined);
+    expect(one('project-unfetched')).toBeNull();
+  });
+});
+
 describe('changing work on the page of its project', () => {
   const planned = (id: string, over: Record<string, unknown> = {}) => entered(id, 'overlaps', 'It needs the same files', { plan: PLAN }, over);
   async function open(...items: unknown[]) {

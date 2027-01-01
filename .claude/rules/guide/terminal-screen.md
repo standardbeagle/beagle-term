@@ -91,6 +91,13 @@ paints the normal screen (with scrollback) under the alternate one
 (`IncludeNormalUnderAlternate`), or the window would have an empty main screen to return to when the
 outer program exits — which an attach in the middle of vim already did.
 
+**A repaint says the size it is drawn for, and the window draws it at that size.** The snapshot ends by placing the cursor on a
+row of the daemon's screen, and a pane that has just opened is still moving, so the window's terminal can have other rows by the time
+the repaint comes: the cursor landed too high, and what the program printed next went over the last lines for good, with no gap to see.
+Every repaint (attach, gap, alternate screen, ended program) therefore starts with RIS and `OSC 7748 ; COLS ; ROWS`
+(`PtyOutputPump.RepaintSize`); `repaint-size.ts` gives the terminal that size for the one write and then its own back. Any new
+sender or reader of a repaint keeps both halves (`PtyOutputResyncPaintTests`, `terminal-hidden-output.spec.ts`).
+
 **A terminal that missed bytes is repainted from the daemon's screen, never left to the next redraw.**
 Most TUIs redraw constantly, so a block that lost the start of its stream healed a moment later and
 the loss went unseen; a program that draws ONCE and waits — Antigravity's `agy` sign-in menu, a

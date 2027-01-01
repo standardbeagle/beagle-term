@@ -29,6 +29,33 @@ public class AgentProcessDetectorTests
         Assert.Null(AgentProcessDetector.Find(1, table));
     }
 
+    /// <summary>Unrelated programs are called <c>pi</c> and <c>atomic</c> too: only one that runs on node or bun, or from the agent's package, is it.</summary>
+    [Theory]
+    [InlineData("pi", "/usr/bin/node", "pi")]
+    [InlineData("atomic", "/home/dev/.bun/bin/bun", "atomic")]
+    [InlineData("pi", "/usr/local/bin/pi", null)]
+    [InlineData("atomic", "/usr/bin/python3.12", null)]
+    [InlineData("pi", null, null)]
+    public void ANameOtherProgramsHaveToo_NeedsProof(string name, string? host, string? agent) =>
+        Assert.Equal(agent, AgentProcessDetector.Match(P(2, 1, name) with { Host = host }));
+
+    [Theory]
+    [InlineData("pi", "node", "/home/dev/.local/bin/pi")]
+    [InlineData("pi", "node.exe", @"C:\npm\node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js")]
+    [InlineData("atomic", "node", "/usr/lib/node_modules/@bastani/atomic/dist/cli.js")]
+    [InlineData("kimi", "node", "/usr/lib/node_modules/@moonshot-ai/kimi-code/dist/main.mjs")]
+    [InlineData("qwen", "node", "/usr/lib/node_modules/@qwen-code/qwen-code/cli-entry.js")]
+    [InlineData("kimi", "kimi-code")]
+    [InlineData("kiro-cli", "/home/dev/.local/bin/kiro-cli-chat")]
+    [InlineData("cursor-agent", "/home/dev/.local/bin/agent", "/home/dev/.local/share/cursor-agent/versions/1/index.js")]
+    [InlineData(null, "agent", "--serve")]
+    [InlineData(null, "node", "pi.js")]
+    [InlineData(null, "node", "/home/dev/bin/pi.js")]
+    [InlineData(null, "python3", "/home/dev/bin/pi")]
+    [InlineData(null, "node", "/home/dev/src/gemini-cli/scripts/build.js")]
+    public void AnAgentUnderAnotherName_IsFoundByItsPackage(string? agent, string name, params string[] args) =>
+        Assert.Equal(agent, AgentProcessDetector.Match(P(2, 1, name, args)));
+
     [Fact]
     public void OnlyTheShellsOwnDescendantsCount()
     {

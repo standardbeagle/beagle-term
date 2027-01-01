@@ -13,10 +13,11 @@ internal static partial class LastCommand
     /// <summary>
     /// Prompts nobody prints as other text, at the start of a line with whatever follows: <c>user@host:~/dir$</c>,
     /// <c>[user@host dir]$</c>, <c>bash-5.2$</c>, PowerShell's and cmd's. A line that only starts with a sign is not one: it may be a comment.
+    /// No time limit, which a busy machine would reach: it is read at the start of a line only, and every repeat before the command is bounded.
     /// </summary>
     [GeneratedRegex(@"^(?:\([^)]{1,80}\) )?(?:PS (?:[A-Za-z]:|[~/\\])[^>]{0,300}>|[A-Za-z]:\\[^>]{0,300}>|[\w.-]{1,64}@[\w.-]{1,255}:[~/][^$#>]{0,300}[$#]|" +
-        @"\[[\w.-]{1,64}@[\w.-]{1,255} [^\]$#>]{1,300}\][$#]|(?:ba|z|k|da)?sh-\d[\d.]{0,10}[$#])(?<typed>.*)$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
-    private static partial Regex Prompt();
+        @"\[[\w.-]{1,64}@[\w.-]{1,255} [^\]$#>]{1,300}\][$#]|(?:ba|z|k|da)?sh-\d[\d.]{0,10}[$#])(?<typed>.*)$", RegexOptions.CultureInvariant)]
+    internal static partial Regex Prompt();
 
     [GeneratedRegex("\u001b\\[[0-9;:]*m", RegexOptions.CultureInvariant)]
     private static partial Regex Colour();
@@ -43,8 +44,7 @@ internal static partial class LastCommand
     private static string? Typed(string line, string? own)
     {
         if (own is not null && line.StartsWith(own, StringComparison.Ordinal)) return line[own.Length..].Trim();
-        try { return Prompt().Match(line) is { Success: true } m ? m.Groups["typed"].Value.Trim() : null; }
-        catch (RegexMatchTimeoutException) { return null; }
+        return Prompt().Match(line) is { Success: true } m ? m.Groups["typed"].Value.Trim() : null;
     }
 
     /// <summary>The prompt the shell stands at now, when it is one of the user's own making: the same text further up was one too.</summary>

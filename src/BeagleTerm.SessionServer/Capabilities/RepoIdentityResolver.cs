@@ -143,8 +143,9 @@ internal static class RepoIdentityResolver
 
         return new RepoIdentity(
             RepoIdentityStates.Repo,
-            Root: RepoPaths.Canonicalize(root),
-            MainRoot: RepoPaths.Canonicalize(mainRoot),
+            // A shell names its folder as it was typed, the system by where it really is: one repository, whichever it was.
+            Root: RepoPaths.Canonicalize(RepoPaths.RealPath(root)),
+            MainRoot: RepoPaths.Canonicalize(RepoPaths.RealPath(mainRoot)),
             Branch: branch,
             IsLinkedWorktree: linked,
             OriginUrl: origin is null ? null : RepoUrlNormalizer.Normalize(origin),
@@ -275,7 +276,7 @@ internal static class RepoPaths
     /// drive letter, no <c>.</c>/<c>..</c> segments, no doubled or trailing separator.</item>
     /// <item>POSIX (<c>/…</c>): the same rules with forward slashes; <c>/</c> stays <c>/</c>.</item>
     /// </list>
-    /// Anything else is returned trimmed of a trailing separator. Symlinks are not resolved.
+    /// Anything else is returned trimmed of a trailing separator. Symlinks are not resolved (<see cref="RealPath"/> does).
     /// </summary>
     public static string Canonicalize(string path)
     {
@@ -296,6 +297,34 @@ internal static class RepoPaths
             return "/" + string.Join('/', Segments(path, '/'));
         }
         return path.Length > 1 ? path.TrimEnd('/', '\\') : path;
+    }
+
+    /// <summary>
+    /// The folder a path leads to, with every link on the way followed: a folder is one folder whatever it is
+    /// called, so two names for it must not count as two. Reads the disk; a path that can't be followed stays as it is.
+    /// </summary>
+    internal static string RealPath(string path)
+    {
+        try
+        {
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            for (var hops = 0; hops < 40; hops++)
+            {
+                var at = Path.GetPathRoot(full) ?? "";
+                string? moved = null;
+                foreach (var part in full[at.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    at = Path.Combine(at, part);
+                    if (new DirectoryInfo(at).ResolveLinkTarget(returnFinalTarget: false) is not { } target) continue;
+                    moved = Path.GetFullPath(target.FullName + full[at.Length..]);
+                    break;
+                }
+                if (moved is null) return full;
+                full = Path.TrimEndingDirectorySeparator(moved);
+            }
+            return full;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return path; }
     }
 
     internal static bool IsWindowsDrivePath(string path)

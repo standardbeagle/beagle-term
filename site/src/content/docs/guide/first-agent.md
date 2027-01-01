@@ -116,7 +116,7 @@ The `/claude` chat in this guide already has those tools on Claude Code 2.1.280 
 
 The session server offers `/acp` chats `bctl mcp`. Using it is up to the agent. **Settings > Add-ons** and `BEAGLE_AGENT_PLUGIN=off` turn it off (`enabledPlugins` is Claude Code only). Because `/acp` chats run outside a terminal, tools needing one (such as panels) return `no-identity`, while notices, questions, and messages work.
 
-For Codex, opencode, Gemini CLI, or Copilot CLI at a prompt, run `bctl agents setup --agent <name>` once (`codex`, `opencode`, `gemini`, `copilot`, or `all`; `--dry-run` previews):
+Codex, opencode, and Copilot CLI get the tools in a BeagleTerm terminal with no setup, and a card asks once before BeagleTerm adds them to Gemini CLI ([all agents](../agents/plugin/#other-agents-in-a-terminal)). To add the skills too, or to use them outside BeagleTerm, run `bctl agents setup --agent <name>` once (`--dry-run` previews):
 
 ```bash
 bctl agents setup --agent codex

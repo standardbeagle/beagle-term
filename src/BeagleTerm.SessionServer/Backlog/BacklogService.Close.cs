@@ -212,7 +212,7 @@ internal sealed partial class BacklogService
         if (unheard) return Untold("GitHub did not say which pull requests are open");
         if (!item.SettlesBranches) return null;
         // One look serves every item of a project in one pass.
-        var all = ledger.Last(item.Project) is { } last && last.At >= _closePass ? last : await ledger.LookAsync(item.Project, ct).ConfigureAwait(false);
+        var all = ledger.Last(item.Project) is { } last && last.At >= _closePass && last.Branches.All(b => b.Facts.FilesAt is null || b.Facts.FilesAt >= _closePass) ? last : await ledger.LookAsync(item.Project, ct).ConfigureAwait(false);
         if (all.Problem is { } unread) return Untold(unread);
         return all.NotOnMain.FirstOrDefault(b => IsToSettle(item, b)) is not { } its ? null
             : its.Request is { State: "open" } request ? new(BacklogKeepsOpen.Request, $"pull request #{request.Number} is {(request.Draft ? "a draft" : "open")}")
@@ -325,7 +325,7 @@ internal sealed partial class BacklogService
                 return (Outcome.Refused, null, "Its worktree could not be made again: " + missing);
             try
             {
-                await worktrees.RemakeAsync(removed, CancellationToken.None, planned => Commit(i => i with { Worktree = planned, WorktreeState = "active" }) is not null).ConfigureAwait(false);
+                await worktrees.RemakeAsync(removed, ended.Id, CancellationToken.None, planned => Commit(i => i with { Worktree = planned, WorktreeState = "active" }) is not null).ConfigureAwait(false);
             }
             catch (BacklogWorktreeNotRecordedException) { return (Outcome.NotSaved, null, null); }
             catch (Exception ex)

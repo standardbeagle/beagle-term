@@ -72,9 +72,10 @@ print to a terminal: never run them by hand.
 
 `import` stores each variable of its environment under its own name; `set` takes `--alias VAR`
 (repeatable; `--env VAR` is the old spelling) for the other names it should also be set as, and reads the value from
-`--from-env`, a pipe, or a prompt that does not echo — never an argument, which it refuses. On a
-WSL/SSH host the user must press Store in the BeagleTerm window (exit 4 if they decline or do not
-answer); the key is then allowed on this computer and that host unless `--hosts` says otherwise.
+`--from-env`, a pipe, or a prompt that does not echo — never an argument, which it refuses. The user
+must press Store in the BeagleTerm window, on their own computer too (exit 4 if they decline or do not
+answer, exit 1 if no window is open). A key from a WSL/SSH host is then allowed on the user's computer
+and that host; one from the user's own computer stays there unless `--hosts` says otherwise.
 Exit 3 means it is already stored: pass `--replace` only if the user said to overwrite it. Never
 pipe a value from a command whose output you can see, and never add a key the user did not ask for.
 
@@ -89,7 +90,7 @@ backup was written. It exits 2 when backups are failing or not set up. If the us
 what it prints. Recovery keys, restores (`bctl secret restore`) and the after-backup hook
 (`bctl secret backup-hook`) are the user's acts:
 - never type a recovery key;
-- never set a hook unless asked;
+- never set a hook unless asked (the user then approves the command in the window; exit 4 if not);
 - never restore over their secrets.
 
 ## Commands that outlive you, and MCP

@@ -1,5 +1,5 @@
 // Plays a film on a page. The page says `![What the film shows](film:<name>)` on a line of its own, and gets a player
-// for public/films/<name>/ (scripts/fetch-films.mjs) that loads nothing but the poster until it is started.
+// for public/films/<name>/ (scripts/fetch-films.mjs) that loads only the poster and the film's length until it is started.
 // A film that is not in the pinned commit fails the build: a page never shows an empty player.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -13,7 +13,7 @@ export default function remarkFilms({ filmsDir, base }) {
   const url = `${base.replace(/\/$/, '')}/films`;
 
   const player = (name, title, vfile, node) => {
-    const files = { video: `${name}.webm`, poster: `${name}-poster.webp`, captions: `${name}.vtt` };
+    const files = { mp4: `${name}.mp4`, webm: `${name}.webm`, poster: `${name}-poster.webp`, captions: `${name}.vtt` };
     for (const file of Object.values(files)) {
       if (!existsSync(join(filmsDir, name, file))) vfile.fail(`The film "${name}" has no ${file} in the pinned films (films.json)`, node);
     }
@@ -21,9 +21,12 @@ export default function remarkFilms({ filmsDir, base }) {
     const at = (file) => `${url}/${name}/${file}`;
     return element(
       'video',
-      { controls: true, preload: 'none', playsInline: true, poster: at(files.poster), width: 1920, height: 1080, ariaLabel: title },
+      // Not preload 'none': Chromium then ignores a click on the picture, and only the small play button starts the film.
+      { controls: true, preload: 'metadata', playsInline: true, poster: at(files.poster), width: 1920, height: 1080, ariaLabel: title },
       [
-        element('source', { src: at(files.video), type: 'video/webm' }),
+        // A browser takes the first one it can play: the MP4 nearly everywhere, the WebM where there is no H.264.
+        element('source', { src: at(files.mp4), type: 'video/mp4' }),
+        element('source', { src: at(files.webm), type: 'video/webm' }),
         // Not on by itself: the films carry their captions in the picture.
         element('track', { kind: 'captions', src: at(files.captions), srcLang: 'en', label: 'English' }),
       ],

@@ -170,6 +170,19 @@ describe('rail graph: the derivation budget (§2.5)', () => {
     expect(node).toMatchObject({ kind: 'agent', ownerProcessId: 'd1-sh', processId: 'agent-1' });
   });
 
+  it('a chat that waits on its card needs the user, and names the card’s poster only while nothing else holds it up', () => {
+    const f = setup([desktop('d1')]);
+    const waits = (over: Partial<ChatSlotLike['session']>) => {
+      delta(graph!, () => f.slots.set('d1', [{ ...slot('c1', { blockedOnUser: true, pendingInputRequest: { question: 'Where?' }, ...over }), kind: 'acp' }]));
+      return graph!.nodesOf('d1').find((n) => n.key === 'agent:c1');
+    };
+    expect(waits({})).toMatchObject({ status: 'needs', cardAskerId: 'acp-s-c1' });
+    const asked = waits({ providerNeedsInput: true });
+    expect(asked).toMatchObject({ status: 'needs' });
+    expect(asked).not.toHaveProperty('cardAskerId');
+    expect(waits({ pendingInputRequest: null, providerNeedsInput: true })).not.toHaveProperty('cardAskerId');
+  });
+
   it('a task write to one desktop is one tasks pass and that desktop’s derivation', () => {
     const f = setup([desktop('d1'), desktop('d2')]);
     const t: TaskLike = { id: 't', title: 't', branch: 'b', ownerProcessId: 'd1-sh', hostKey: 'local', workerId: null, workerKey: null, status: { dirty: 0, untracked: 0 } };

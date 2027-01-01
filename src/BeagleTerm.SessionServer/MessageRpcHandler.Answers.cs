@@ -3,7 +3,7 @@ using BeagleTerm.SessionServer.Surfaces;
 
 namespace BeagleTerm.SessionServer;
 
-/// <summary>The user's acts on what a terminal asked, as messages in its mailbox (<see cref="AnswerMail"/>).</summary>
+/// <summary>The user's acts on what a terminal or a chat asked, as messages in its mailbox (<see cref="AnswerMail"/>).</summary>
 internal sealed partial class MessageRpcHandler
 {
     /// <summary>The plugin hook events that say where an agent's turn is (<c>bctl msg hook</c>, <c>msg.recv {hook}</c>).</summary>
@@ -67,13 +67,15 @@ internal sealed partial class MessageRpcHandler
         var answer = new ProcessMailboxes.AnswerRef(e.EventId, post?.Id);
         var now = Mailboxes.Time.GetUtcNow().UtcDateTime;
         Mailboxes.Remember(id, id, sender);
-        if (Resolve(processId) is { } peer && peer.Id == processId)
+        var peer = Resolve(processId) is { } p && p.Id == processId ? p : null;
+        if (peer is not null || AgentChatCallers.IsLive(processId))
         {
-            var message = new ProcessMailboxes.Message(id, id, null, sender, peer.Address, peer.Id, text, "mailbox", now, Answer: answer);
-            var delivery = DeliverMailbox(peer, message);
+            var address = peer?.Address ?? processId;
+            var message = new ProcessMailboxes.Message(id, id, null, sender, address, processId, text, "mailbox", now, Answer: answer);
+            var delivery = DeliverMailbox(address, processId, message);
             if (!delivery.Delivered)
             {
-                ServerLog.Log($"answer mail: {e.EventId} -> {peer.Address} not mailed ({delivery.Reason}); a wait still has it");
+                ServerLog.Log($"answer mail: {e.EventId} -> {address} not mailed ({delivery.Reason}); a wait still has it");
                 return;
             }
             if (delivery.Duplicate == true) return;
@@ -82,9 +84,13 @@ internal sealed partial class MessageRpcHandler
                 Mailboxes.Withdraw([e.EventId]);
                 return;
             }
-            Notify(peer, message, sender: null);
-            Arrived(peer, ping: true);
-            ServerLog.Log($"answer mail: {e.EventId} ({e.Type}) -> {peer.Address} as {id}");
+            // A chat has no prompt to be told at: its agent reads its mailbox.
+            if (peer is not null)
+            {
+                Notify(peer, message, sender: null);
+                Arrived(peer, ping: true);
+            }
+            ServerLog.Log($"answer mail: {e.EventId} ({e.Type}) -> {address} as {id}");
             return;
         }
         var kept = Mailboxes.EnqueueKept(new(id, id, null, sender, processId, processId, text, "mailbox", now, Answer: answer));

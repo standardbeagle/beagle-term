@@ -106,8 +106,8 @@ Entered again, and an agent looks at the plan again, but only when nothing else 
 per item (three times in 24 hours, 30 minutes apart, the first plan included), and the count outlives a rewritten plan. What cannot be told counts as changed.
 
 **What a look costs.** What git says about commits alone (where work left main, what differs between two commits) is asked once and kept
-(`RepositoryGit.AboutCommitsAsync`); no failed answer is. Where the branches are is read once per repository and look (`GitRefs`), and anew for each item
-that may have landed. The folder of an agent at work is read at most every 30 seconds, that of one that rests or has ended at each look.
+(`RepositoryGit.AboutCommitsAsync`); no failed answer is. Where the branches are is read once per repository for everyone who asks, and again when a file
+behind its references changed (`RefsReading`); a look goes by the one that held when it began (`GitRefs`), and each item that may have landed begins anew. The folder of an agent at work is read at most every 30 seconds, that of one that rests or has ended at each look.
 
 **No item waits for that limit.** While an agent may not look again, planning is turned off, the AI account is short, or a look gave no plan, the item is ready all the same: it starts on main
 as it is then, and its agent is told which paths changed since the plan, to compare the two before it edits. Overlaps are still checked. While an item
@@ -118,11 +118,18 @@ is going to look (no planner, or the project paused), it keeps nobody waiting. T
 Known limit: an item that needs many files can be passed by smaller ones that share only some of them and start as these come free. Make it urgent, or
 put the smaller ones back.
 
-An item's work is on main when its last commit is, or when one of main's commits has every file it changed exactly as the
-item left them (a squash merge). An agent may also work on a branch it made itself, in another folder: every branch its
+**What an item holds** is what its plan names and its open work, read anew at each look and never only added to: of the files its commits changed since they left
+main, those that main never had exactly as the item left them (`BacklogMain.OpenAsync`), and every file that is not committed. So a squash merge frees its files, also when
+main has changed them again, and work that came in several merges has landed when the last one has. A file that git alone put together in a merge, such as in a trial of
+several branches that have all landed, is nobody's open work, but what somebody wrote in a merge is; only whoever deletes branches still counts it. An item whose start
+came to nothing is read in the same way as long as files are on record for it: a look may have met its folder while that was being made, when git can't say what
+changed and all of the repository counts. `bctl backlog show` names the files an item
+waits for, and whether the plan or the branch of each item brings them.
+
+An item's work is on main when its last commit is, or when none of its files is open. An agent may also work on a branch it made itself, in another folder: every branch its
 terminal was seen on when it took a prompt or ended a turn (`WorkSightings`) counts beside its own folder, for the files
 it holds and for whether its work is on main. Not seen are files it never committed in such a folder, and a branch it never
-stood on. A branch that is gone counts with the last commit seen on it. Someone else's branch it only visited counts too, so the item may wait too long; the user can say its work is done.
+stood on. A branch or folder that is gone counts with the last commit seen on it; when git has thrown that away, with the files on record. Someone else's branch it only visited counts too, so the item may wait too long; the user can say its work is done.
 An item whose plan says that it changes nothing has nothing to land: it is over once its folder was looked at after its end and shows no change, commit or open file.
 When git gives no answer, nothing is taken for landed. A commit made while main was read keeps the item waiting.
 

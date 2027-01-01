@@ -3,6 +3,7 @@ using BeagleTerm.PtyHost;
 using BeagleTerm.SessionServer.WindowsShells;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Sessions;
@@ -209,6 +210,19 @@ internal sealed partial class SessionManagerInstance : IDisposable
     /// store. Set by <c>sm.connect</c> alongside <see cref="IndexKey"/>; null keeps them memory-only.
     /// </summary>
     public TranscriptStore? Transcripts { get; set; }
+
+    /// <summary>Where it is put down whose each terminal is, before it starts. Set where a manager is registered; null: nowhere.</summary>
+    internal LifetimeStore? Lifetimes { get; set; }
+
+    /// <summary>A terminal needs the worktree it starts in, when that is one BeagleTerm knows.</summary>
+    /// <param name="folder">Null for one on another computer.</param>
+    /// <param name="until">The time it is meant to go on to, when whoever started it named one.</param>
+    private void RecordTerminal(string processId, LifetimeOwner? owner, string? folder, DateTimeOffset? until = null)
+    {
+        if (Lifetimes is not { } records) return;
+        var tree = folder is null ? null : records.WorktreeHolding(folder);
+        records.Write(Thing.Terminal(processId), owner ?? LifetimeOwner.Session(Id), until is { } at ? LifetimeEnd.AtTime(at) : LifetimeEnd.WithOwner, needs: tree is null ? [] : [tree]);
+    }
 
     /// <summary>How OSC 7577 owners are verified (<see cref="ProgramResumeTracker"/>). A test seam.</summary>
     internal IResumeProcessInspector ResumeInspector { get; set; } = ProcResumeInspector.Instance;
@@ -877,6 +891,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
     /// "Pipelines cannot be executed concurrently" a user sees when typing a second command
     /// while the first runs.
     /// </param>
+    /// <param name="listingRows">File rows come without the members no listing shows (<see cref="ListingRows"/>).</param>
     public async Task ExecuteAsync(
         string command,
         Action<OutputBlock> onOutput,
@@ -888,7 +903,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
         string? executionId = null,
         BeagleTerm.PowerShell.Prompts.IConsolePromptHandler? prompts = null,
         bool bashMode = false,
-        string? historyLine = null)
+        string? historyLine = null,
+        bool listingRows = false)
     {
         RefuseWithoutShell();
         if (ConnectionKind is not (ConnectionKind.Local or ConnectionKind.PsRemote))
@@ -926,7 +942,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
                 try
                 {
                     var result = await hosted.ExecuteAsync(executionId ?? Guid.NewGuid().ToString("N"), command, syncCwd,
-                        onXray is not null, onOutput, onObject, onError, onXray, cancellationToken, bashMode).ConfigureAwait(false);
+                        onXray is not null, onOutput, onObject, onError, onXray, cancellationToken, bashMode, listingRows).ConfigureAwait(false);
                     LastExitCode = result.ExitCode;
                 }
                 finally
@@ -958,7 +974,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
                 // see (BashExitStatus). Only a local runspace: a remote one has no ps-bash and no transpile.
                 var bashMark = bashMode && _remote is null ? BashExitStatus.Mark(_host) : null;
                 if (await _host.RunInOwnFolderAsync(command, bashMode, () => _host.ExecuteAsync(command + ExitCaptureSuffix,
-                        onOutput, onObject, onError, cancellationToken, onXray, prompts)) is { } why)
+                        onOutput, onObject, onError, cancellationToken, onXray, prompts, listingRows)) is { } why)
                     throw new CwdSyncException(Cwd, why);
                 var snapshot = Unwrapped(_host.GetVariable(ExitCaptureVar)) as System.Collections.IDictionary;
                 LastExitCode = bashMark is not null
@@ -969,7 +985,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
             {
                 // A constrained endpoint (JEA: NoLanguage) refuses the capture suffix's script, and
                 // would refuse the user's command along with it. Success is "it did not throw".
-                await _host.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray, prompts);
+                await _host.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray, prompts, listingRows);
                 LastExitCode = 0;
             }
         }
@@ -1140,6 +1156,13 @@ internal sealed partial class SessionManagerInstance : IDisposable
         return (render, missing);
     }
 
+    /// <summary>
+    /// Every member of one row's object, for its info panel (<see cref="PowerShellExecutionEngine.GetRowDetails"/>). A read
+    /// like any other: under the gate, busy after <see cref="ReadWait"/>. Null when the item is no longer there.
+    /// </summary>
+    public ObjectData? GetRowDetails(string rowId, string? path) =>
+        _hosted is { } hosted ? hosted.GetRowDetails(rowId, path) : WithRunspace(() => _host.GetRowDetails(rowId, path), ReadWait);
+
     /// <summary>The command that would set one cell of a retained row (<see cref="ObjectEditMap"/>).</summary>
     public EditPlan PlanCellEdit(string rowId, string property, string? value)
     {
@@ -1215,13 +1238,13 @@ internal sealed partial class SessionManagerInstance : IDisposable
         => _hosted is { } hosted ? hosted.GetCompletions(input, cursorPosition, cancellationToken) : WithRunspace(() => _host.GetCompletions(input, cursorPosition, cancellationToken), ReadWait, cancellationToken);
 
     /// <summary>
-    /// A directory's entries as rows; <paramref name="rows"/> <see cref="ListingRows.Listing"/> trims file-system rows
-    /// to what a file tree reads (<see cref="ListingRows"/>). Trimmed here too, so a host older than <c>rows</c> is
-    /// answered the same.
+    /// A directory's entries as rows; <paramref name="rows"/> <see cref="ListingRows.Listing"/> leaves out of a
+    /// file-system row what no listing shows (<see cref="ListingRows"/>). Trimmed here too, so a host older than
+    /// <c>rows</c> is answered the same.
     /// </summary>
     public object GetChildren(string path, string? rows = null)
     {
-        var children = _hosted is { } hosted ? hosted.GetChildren(path, rows) : WithRunspace(() => _host.GetChildren(path), ReadWait);
+        var children = _hosted is { } hosted ? hosted.GetChildren(path, rows) : WithRunspace(() => _host.GetChildren(path, rows == ListingRows.Listing), ReadWait);
         return rows == ListingRows.Listing ? ListingRows.Trim(children) : children;
     }
 
@@ -1891,7 +1914,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
         bool jobControl = true,
         string? processId = null,
         bool continueChat = false,
-        CellPixelSize? cell = null)
+        CellPixelSize? cell = null,
+        LifetimeOwner? owner = null)
     {
         // A terminal for a remote session would start on THIS computer: refuse, naming the way to
         // run it on the host (PsRemoteTerminalPolicy). One on the host is StartRemoteTerminalAsync's, for a caller that asks for that.
@@ -1915,7 +1939,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
         try
         {
             return await SpawnProcessAdmittedAsync(command, args, cols, rows, onExited, cancellationToken,
-                usePty, cwdOverride, extraEnv, tmuxPane, jobControl, processId ?? NewProcessId(), continueChat, cell);
+                usePty, cwdOverride, extraEnv, tmuxPane, jobControl, processId ?? NewProcessId(), continueChat, cell, owner);
         }
         finally { lock (_processAdmission) _spawnsInFlight--; }
     }
@@ -1931,12 +1955,14 @@ internal sealed partial class SessionManagerInstance : IDisposable
         bool jobControl,
         string processId,
         bool continueChat,
-        CellPixelSize? cell)
+        CellPixelSize? cell,
+        LifetimeOwner? owner)
     {
         await _processGate.WaitAsync(cancellationToken);
         ManagedProcess? managed = null;
         IPtyConnection? ptyConnection = null;
         string? startingId = null;
+        var recorded = false;
         try
         {
             lock (_processAdmission)
@@ -1949,7 +1975,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
             // the caller; this is a location, not a containment boundary, like every file.* path.
             var cwd = cwdOverride ?? Cwd;
             var agent = Secrets.AgentStart.Agent(command, args) is not null;
-            var env = BuildProcessEnvironment(cols, rows, autoSecrets: usePty, agent: agent);
+            var env = BuildProcessEnvironment(cols, rows, autoSecrets: usePty, agent: agent, terminal: usePty);
             // Lets an agent's own hook say "I am waiting for you" without guessing which process it is
             // (bctl activity report). Set after the session's overlay so a user variable cannot shadow it.
             if (extraEnv is not null)
@@ -2042,6 +2068,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
             // Nor for a Windows shell: Ctrl+Z is that shell's own key, and nothing on this side can be suspended.
             var jobParent = usePty && jobControl && windows is null ? JobControlBash() : null;
 
+            RecordTerminal(processId, owner, cwd, Leftovers.LeftoverRules.UntilOf(env.GetValueOrDefault(Leftovers.LeftoverRules.UntilVar)));
+            recorded = true;
             try
             {
                 if (usePty)
@@ -2061,7 +2089,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
                         Rows = rows,
                         Cwd = cwd,
                         Name = $"beagle-process-{processId[..Math.Min(8, processId.Length)]}",
-                        Environment = env
+                        Environment = env,
+                        InheritEnvironment = false, // env is all of it: what PtyEnvironment left out must not come back
                     }, cancellationToken);
                 }
                 else
@@ -2094,6 +2123,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
             managed = new ManagedProcess(model, ptyConnection, onExited, hasScreen: usePty)
             {
                 UnderJobParent = jobParent is not null,
+                AgentShims = usePty ? AgentPluginEnvironment.ShimmedIn(env) : [],
                 ShellTitle = windows?.Title,
                 OpeningQuery = windows is not null && usePty ? new OpeningCursorQuery() : null,
                 SecretsWithheld = usePty && agent ? Secrets.SecretUsage.WithheldNamesNow(environment: env) : [],
@@ -2128,6 +2158,9 @@ internal sealed partial class SessionManagerInstance : IDisposable
         {
             // Never listed, so never retired: its token ends here.
             if (startingId is not null) ProcessTokens.Revoke(startingId);
+            // One that did start, or may have, keeps its record.
+            if (spawnError is PtyHost.PtyHostSpawnUnsureException) Lifetimes?.NoteUnsure(Thing.Terminal(processId));
+            else if (recorded && ptyConnection is null) Lifetimes?.Forget(Thing.Terminal(processId));
             if (ptyConnection is not null)
             {
                 try
@@ -2146,6 +2179,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
                         ptyConnection.Dispose();
                         _unpublishedConnections.Remove(ptyConnection);
                     }
+                    Lifetimes?.Forget(Thing.Terminal(processId));
                 }
                 catch (Exception cleanupError)
                 {
@@ -2492,12 +2526,12 @@ internal sealed partial class SessionManagerInstance : IDisposable
     /// process env, overlays the session manager's env variables, and sets
     /// terminal-specific vars.
     /// </summary>
-    private Dictionary<string, string> BuildProcessEnvironment(int cols, int rows, bool autoSecrets = true, bool agent = false) =>
+    private Dictionary<string, string> BuildProcessEnvironment(int cols, int rows, bool autoSecrets = true, bool agent = false, bool terminal = true) =>
         // From the session's store, never the runspace: a spawn must not fail because a command
         // is running, and the store is exactly what that command's $env: sees. A pipes process (an
         // agent) gets no `auto` secrets; one named in process.spawn {secrets} still reaches it.
         PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay(), autoSecrets: autoSecrets, agent: agent,
-            claudeTui: ClaudeTuiSetting);
+            claudeTui: ClaudeTuiSetting, terminal: terminal);
 
     /// <summary>Whether a Claude started in a terminal of this session now would report its hooks (<see cref="AgentPluginEnvironment"/>).</summary>
     internal bool GivesAgentPlugin => AgentPluginEnvironment.IsIn(BuildProcessEnvironment(80, 24, autoSecrets: false), ServerImage.ToolDirectory);

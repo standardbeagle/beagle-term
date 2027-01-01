@@ -198,6 +198,13 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
     activity.noteAwaitingUser();
   }
 
+  /** The question on a card the agent waits for the user on (`notice_post` with a wait), or null: it goes on, or works. */
+  function waitOnCard(question: string | null | undefined) {
+    session.pendingInputRequest = question ? { question } : null;
+    if (question) activity.noteAwaitingUser();
+    else if (!kept.pendingPermission) activity.noteUserResponded();
+  }
+
   /** Shows what the agent asks, until the returned function is called. */
   function listen(host: AgentChatLifecycle): () => void {
     const lifecycle = onRecord(session, host);
@@ -235,6 +242,12 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
       const shown = kept.pendingPermission?.requestId === payload.requestId;
       kept.settleAsk(payload.requestId);
       if (shown) flushSync(goesOn);
+    });
+
+    const unsubWaitingOn = lifecycle.on<{ sessionId: string; waitingOn?: string | null }>('acp:waitingOn', (payload) => {
+      // A wait of the turn the user stopped is nothing to them any more.
+      if (payload.sessionId !== session.sessionId || session.turnAbandoned) return;
+      flushSync(() => waitOnCard(payload.waitingOn));
     });
 
     const unsubPermission = lifecycle.on<{ sessionId: string; request: string }>('acp:permissionRequest', (payload) => {
@@ -313,6 +326,7 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
       unsubPermissionLevel();
       unsubAutoApproved();
       unsubResolved();
+      unsubWaitingOn();
       unsubPermission();
     };
   }

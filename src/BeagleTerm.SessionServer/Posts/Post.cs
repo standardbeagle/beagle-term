@@ -98,9 +98,6 @@ internal sealed record PostSurface(string Id, string Kind, string Placement, Jso
         && !(Data.TryGetProperty("report", out var report) && report.ValueKind == JsonValueKind.True));
 }
 
-/// <summary>A page the store's file holds, by what is known of it without reading its text (<see cref="Post.SavedPage"/>).</summary>
-internal sealed record SavedPage(string Hash, int Bytes);
-
 /// <summary>
 /// The user's answer: the action pressed (<c>answer</c> for a question, a surface action's id), the option ids
 /// chosen, the text written, the values sent (a form's fields, an interview round), and how it reached the poster
@@ -309,7 +306,7 @@ internal sealed record Post(
     /// and <see cref="PostStore.HtmlOf"/> reads it. An <see cref="Html"/> that is set is the page, whatever this says.
     /// </summary>
     [JsonIgnore]
-    public SavedPage? SavedPage { get; init; }
+    public Pages.SavedPage? SavedPage { get; init; }
 
     /// <summary>Whether it has a page of its own, in memory or in the file.</summary>
     [JsonIgnore]

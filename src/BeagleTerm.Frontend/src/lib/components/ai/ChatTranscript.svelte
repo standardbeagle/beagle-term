@@ -400,7 +400,7 @@
     margin-top: calc(-1 * var(--spacing-md) + 0.2rem);
     padding-left: 0.4rem;
     font-size: 0.75em;
-    color: var(--intent-warning);
+    color: var(--tx-warn);
   }
   .interrupted-mark.own { align-self: flex-end; padding: 0 0.4rem 0 0; }
 
@@ -436,7 +436,7 @@
 
   .empty-state .hint {
     font-size: 0.85em;
-    opacity: 0.7;
+    color: var(--text-muted);
   }
 
   .jump-latest-anchor {

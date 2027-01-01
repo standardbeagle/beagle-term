@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { consentHolds, syncConsentHolds, consentEvidence } from './secret-consent-activity';
 
-const q = (connectionKey: string, names = ['A']) => ({ correlationId: connectionKey, connectionKey, names, kind: 'lend' as const, delivery: 'on-request' as const, replacing: [], timeoutMs: 1, deadline: 1 });
+const q = (connectionKey: string, names = ['A']) => ({ correlationId: connectionKey, connectionKey, names, kind: 'lend' as const, delivery: 'on-request' as const, replacing: [], terminal: null, timeoutMs: 1, deadline: 1 });
 
 const none = () => false;
 
@@ -25,8 +25,15 @@ describe('consent holds (SPEC §6.2)', () => {
     expect([shown(), shown('c1'), shown('c2'), shown('c1', 'c2')]).toEqual(['c1', 'c2', 'c1', 'c1']);
   });
 
+  it('a question of a terminal on this computer holds that one alone, and none when it has gone', () => {
+    const here = (processId: string | null) => ({ ...q('local'), kind: 'store' as const, terminal: { processId, stores: [], command: '', timeoutSeconds: null, folder: null, currentFolder: null, adoptsRecoveryKey: false } });
+    const two = [{ id: 'x1', daemonProcessId: 'p1' }, { id: 'x2', daemonProcessId: 'p2' }];
+    expect([...consentHolds([here('p1')], two, () => 'local', none)]).toEqual([['p1', { evidence: 'Asking whether to store A', ask: 'local' }]]);
+    expect(consentHolds([here(null)], two, () => 'local', none).size).toBe(0);
+  });
+
   it('names at most three secrets', () => {
-    expect(consentEvidence({ names: ['A', 'B', 'C', 'D', 'E'] })).toBe('Asking whether A, B, C and 2 more may be used on this host');
+    expect(consentEvidence({ kind: 'lend', names: ['A', 'B', 'C', 'D', 'E'] })).toBe('Asking whether A, B, C and 2 more may be used on this host');
   });
 
   it('sync releases only what it held', () => {

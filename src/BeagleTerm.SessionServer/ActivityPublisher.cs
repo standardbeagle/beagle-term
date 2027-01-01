@@ -153,6 +153,9 @@ internal sealed class ActivityPublisher : IDisposable
     private Timer? _timer;
     private int _polling;
 
+    /// <summary>An agent runs in a terminal, told at each tick: its name, and whether it was started past its shim (<see cref="ManagedProcess.AgentWentPastShim"/>).</summary>
+    internal Action<string, bool>? AgentSeen { get; set; }
+
     /// <param name="pollInterval">Test seam: the regular tick (default <see cref="PollInterval"/>).</param>
     public ActivityPublisher(ProcessRpcHandler processes, TimeSpan? pollInterval = null)
     {
@@ -383,6 +386,7 @@ internal sealed class ActivityPublisher : IDisposable
                 EmitProgramStatus(process, surface.ProgramStatus);
                 // Which agent CLI runs here (claude, codex, …), decided by the daemon's own rule.
                 var agent = process.DetectedAgent;
+                if (agent is not null) AgentSeen?.Invoke(agent, process.AgentWentPastShim);
                 var outcome = TrackTurn(id, verdict, now, process.StaysOn);
                 // Whether its wait still asks for the user's attention: what they cleared or ignored (WaitAttention).
                 var attention = _waits.Observe(id, verdict, answers, now);

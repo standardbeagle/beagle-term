@@ -1,5 +1,8 @@
+using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.SessionServer.Capabilities;
+using BeagleTerm.SessionServer.Lifetimes;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Backlog;
 
@@ -61,7 +64,7 @@ internal interface IBacklogWorktrees
     /// A worktree that was removed, made again in the same folder, from the newest main that is known here. Its branch has the old name, or
     /// that with a number when somebody has made one of that name since. <paramref name="record"/> as for <see cref="CreateAsync"/>.
     /// </summary>
-    Task<BacklogWorktree> RemakeAsync(BacklogWorktree removed, CancellationToken ct, Func<BacklogWorktree, bool> record) =>
+    Task<BacklogWorktree> RemakeAsync(BacklogWorktree removed, string itemId, CancellationToken ct, Func<BacklogWorktree, bool> record) =>
         throw new NotSupportedException("these worktrees can't be made again");
 
     /// <summary>
@@ -92,10 +95,22 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
     /// <summary>Says which commits are merged.</summary>
     public BacklogMain Main { get; init; } = new();
 
+    /// <summary>Where it is put down whose each is, and read what still needs one; null: nowhere, as in a test without a server.</summary>
+    public LifetimeKeeper? Lifetimes { get; init; }
+
+    /// <summary>Whose the worktrees made here are; null: the item's each is made for.</summary>
+    public LifetimeOwner? Owner { get; init; }
+
+    /// <summary>A copy to plan in ends with the planning, the others when their work is on main.</summary>
+    private LifetimeEnd End => prefix == PlanPrefix ? LifetimeEnd.WithOwner : LifetimeEnd.Merged;
+
     /// <summary>What the copies of a chat's threads are named with.</summary>
     internal const string ThreadPrefix = "thread";
     /// <summary>What those of backlog items are named with.</summary>
     internal const string ItemPrefix = "bl";
+
+    /// <summary>What the copies that plans are written in are named with.</summary>
+    internal const string PlanPrefix = "plan";
 
     /// <summary>Names tried for one item: far more starts than anyone leaves work behind in.</summary>
     private const int MaxNames = 100;
@@ -155,12 +170,12 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
             if (taken.ExitCode != 0) planned = new BacklogWorktree(path, branch, baseSha, root);
         }
         if (record is not null && !record(planned)) throw new BacklogWorktreeNotRecordedException();
-        var add = await RepositoryGit.RunAsync(root, ["worktree", "add", "-b", planned.Branch, "--", planned.Path, baseSha], ct).ConfigureAwait(false);
+        var add = await MakeAsync(new(root, planned.Branch, Owner ?? LifetimeOwner.Item(itemId), End) { Path = planned.Path, From = baseSha }, ct).ConfigureAwait(false);
         if (add.ExitCode != 0) throw new InvalidOperationException("git worktree add failed: " + FirstLine(add.Stderr));
         return planned;
     }
 
-    public async Task<BacklogWorktree> RemakeAsync(BacklogWorktree removed, CancellationToken ct, Func<BacklogWorktree, bool> record)
+    public async Task<BacklogWorktree> RemakeAsync(BacklogWorktree removed, string itemId, CancellationToken ct, Func<BacklogWorktree, bool> record)
     {
         var root = removed.Checkout;
         if (!Directory.Exists(root)) throw new BacklogRemakeRefusedException("its repository is gone");
@@ -177,10 +192,16 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
         }
         var planned = removed with { Branch = branch, BaseSha = baseSha };
         if (!record(planned)) throw new BacklogWorktreeNotRecordedException();
-        // -f: git may still have the folder on its list, when somebody deleted it without git.
-        var add = await RepositoryGit.RunAsync(root, ["worktree", "add", "-f", "-b", branch, "--", planned.Path, baseSha], ct).ConfigureAwait(false);
+        // Listed still, when somebody deleted the folder without git.
+        var add = await MakeAsync(new(root, branch, Owner ?? LifetimeOwner.Item(itemId), End) { Path = planned.Path, From = baseSha, MayBeListed = true }, ct).ConfigureAwait(false);
         if (add.ExitCode != 0) throw new BacklogRemakeRefusedException("git refused to add it", FirstLine(add.Stderr));
         return planned;
+    }
+
+    private async Task<ProcessRunner.BoundedResult> MakeAsync(WorktreeCreation creation, CancellationToken ct)
+    {
+        try { return await creation.MakeAsync(Lifetimes?.Store, ct).ConfigureAwait(false); }
+        catch (LifetimeNotRecordedException) { throw new BacklogWorktreeNotRecordedException(); }
     }
 
     /// <summary>
@@ -199,14 +220,22 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
     /// <summary>Git gave no answer, which says nothing of the worktree: it is asked again (<see cref="BacklogService"/>).</summary>
     internal const string BranchUnread = "kept: its branch could not be read";
 
+    /// <summary>What a state begins with while something on record needs the worktree (<see cref="LifetimeKeeper"/>), or nobody can tell.</summary>
+    private const string NeededNow = "kept: for now, because ";
+
+    /// <summary>It stays for a reason that passes, and is asked again.</summary>
+    internal static bool IsKeptForNow(string? state) => state == BranchUnread || state?.StartsWith(NeededNow, StringComparison.Ordinal) == true;
+
     public async Task<string> CleanupAsync(BacklogWorktree wt, CancellationToken ct)
     {
         if (!Directory.Exists(wt.Path))
         {
             // Its branch may have been made without it (a daemon killed in between); git deletes it only where it was begun.
             await RepositoryGit.RunAsync(wt.Checkout, ["update-ref", "-d", "refs/heads/" + wt.Branch, wt.BaseSha], ct).ConfigureAwait(false);
+            Lifetimes?.Store.Forget(Thing.Worktree(wt.Path));
             return "removed";
         }
+        if (Lifetimes?.WhyKept(Thing.Worktree(wt.Path)) is { } needed) return NeededNow + needed;
         // Not through the checkout on record: that can be a linked worktree somebody has removed since.
         if (await RepositoryGit.CommonAsync(wt.Path, ct).ConfigureAwait(false) is not { } repository) return "kept: its repository could not be read";
         // Its agent can have gone on to another branch in it: the branch it was made for is looked at too, and goes only as it was then.
@@ -217,6 +246,7 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
         var named = "--git-dir=" + repository;
         var remove = await RepositoryGit.RunAsync(repository, [named, "worktree", "remove", "--", wt.Path], ct).ConfigureAwait(false);
         if (remove.ExitCode != 0) return "kept: git worktree remove failed (" + FirstLine(remove.Stderr) + ")";
+        Lifetimes?.Store.Forget(Thing.Worktree(wt.Path));
         if (tip is not null) await RepositoryGit.RunAsync(repository, [named, "update-ref", "-d", "refs/heads/" + wt.Branch, tip], ct).ConfigureAwait(false);
         return "removed";
     }

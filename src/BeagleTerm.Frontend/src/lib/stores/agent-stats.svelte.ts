@@ -196,7 +196,8 @@ export class AgentStats {
 
   /** Adds one model call's (or one turn's) token counts. */
   recordUsage(u: AgentUsage | undefined): void {
-    if (!u) return;
+    // All zero is a turn that was cut off before anybody counted, not one that cost nothing.
+    if (!u || !(u.inputTokens || u.outputTokens || u.cacheReadTokens || u.cacheWriteTokens)) return;
     this.inputTokens = add(this.inputTokens, u.inputTokens);
     this.outputTokens = add(this.outputTokens, u.outputTokens);
     this.cacheReadTokens = add(this.cacheReadTokens, u.cacheReadTokens);
@@ -210,7 +211,8 @@ export class AgentStats {
   }
 
   recordContext(tokens: number | undefined, limit?: number): void {
-    if (tokens !== undefined && Number.isFinite(tokens)) this.contextTokens = tokens;
+    // A refused call counts nothing: what fills the context is still there.
+    if (tokens !== undefined && Number.isFinite(tokens) && tokens > 0) this.contextTokens = tokens;
     if (limit !== undefined && Number.isFinite(limit) && limit > 0) this.contextLimit = limit;
   }
 

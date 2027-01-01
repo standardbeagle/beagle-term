@@ -114,6 +114,9 @@ public sealed class AcpAgentEnvironmentTests : IDisposable
         var env = launch.Process!;
 
         Assert.Equal("kept", env["USER_VAR"]);
+        // On pipes there is no terminal to ask for a size.
+        Assert.Equal("120", env["COLUMNS"]);
+        Assert.Equal("40", env["LINES"]);
         Assert.DoesNotContain("DEV_KEY", env.Keys);
         Assert.DoesNotContain(env.Values, v => v.Contains("auto-canary-value"));
         // The terminal environment: the daemon's tools on PATH, as a terminal finds them.

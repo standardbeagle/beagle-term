@@ -6,8 +6,11 @@ namespace BeagleTerm.SessionServer.Capabilities.Http;
 /// <summary>Resolves a secret name to its value on this host, or null when the host does not hold it.</summary>
 internal delegate string? SecretLookup(string name);
 
-/// <summary>The request with every reference resolved, the secret values that went into it (for redaction), and what could not be resolved.</summary>
-internal sealed record ResolvedRequest(HttpRequestSpec Request, IReadOnlyList<string> SecretValues, IReadOnlyList<string> Missing);
+/// <summary>
+/// The request with every reference resolved, the secret values and typed credentials that went into it (for
+/// redaction), and what could not be resolved: <c>Blanked</c> names variables whose typed credential was not kept.
+/// </summary>
+internal sealed record ResolvedRequest(HttpRequestSpec Request, IReadOnlyList<string> SecretValues, IReadOnlyList<string> Missing, IReadOnlyList<string> Blanked);
 
 /// <summary>
 /// <c>{{name}}</c> and <c>{{secret:NAME}}</c> in a request, resolved on the host at send time.
@@ -28,22 +31,16 @@ internal static partial class HttpVariables
     [GeneratedRegex(@"\{\{\s*(secret:)?([A-Za-z_][A-Za-z0-9_.\-]{0,127})\s*\}\}", RegexOptions.CultureInvariant)]
     private static partial Regex Reference();
 
-    /// <summary>Whether the text is nothing but secret references (so showing it shows no value).</summary>
-    public static bool IsOnlySecretReferences(string text)
-    {
-        var rest = Reference().Replace(text, m => m.Groups[1].Success ? "" : m.Value);
-        return rest.Trim().Length == 0 && text.Length > 0;
-    }
-
     public static ResolvedRequest Resolve(HttpRequestSpec request, HttpEnvironment? environment, SecretLookup secrets)
     {
-        var variables = new Dictionary<string, string>(StringComparer.Ordinal);
+        var variables = new Dictionary<string, HttpKeyValue>(StringComparer.Ordinal);
         if (environment is not null)
             foreach (var v in environment.Variables.Where(v => v.Enabled && v.Name.Length > 0))
-                variables[v.Name] = v.Value;
+                variables[v.Name] = v;
 
         var secretValues = new List<string>();
         var missing = new SortedSet<string>(StringComparer.Ordinal);
+        var blanked = new SortedSet<string>(StringComparer.Ordinal);
 
         string Sub(string? text, int depth)
         {
@@ -60,7 +57,11 @@ internal static partial class HttpVariables
                 }
                 if (environment is null) return m.Value;
                 if (!variables.TryGetValue(name, out var v)) { missing.Add(name); return m.Value; }
-                return depth == 0 ? Sub(v, 1) : v;
+                var template = v.Value ?? "";
+                if (v.Redacted && template.Length == 0) { blanked.Add(name); return m.Value; }
+                var text = depth == 0 ? Sub(template, 1) : template;
+                if (HttpCredentials.TypedCredentials(name, template).Count > 0) secretValues.AddRange(HttpCredentials.TypedCredentials(name, text));
+                return text;
             });
         }
 
@@ -86,6 +87,6 @@ internal static partial class HttpVariables
                 KeyValue = auth.KeyValue is null ? null : S(auth.KeyValue),
             },
         };
-        return new ResolvedRequest(resolved, secretValues, missing.ToList());
+        return new ResolvedRequest(resolved, secretValues, missing.ToList(), blanked.ToList());
     }
 }

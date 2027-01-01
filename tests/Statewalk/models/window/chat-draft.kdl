@@ -1,0 +1,90 @@
+// What the user has written in a chat's message box and not sent, while the window closes and opens and the chat ends
+// (chat-drafts.ts, ChatComposer.svelte). The window's host keeps it.
+//
+// Safety: a window that goes leaves nothing behind that is not kept (`kept-when-the-window-goes`); what was sent does not come
+// back (`sent-is-gone`); and what the user types after coming back is not replaced by what was kept (`newer-wins`).
+// Each has a variant without it:
+//   variant `loses`      a window that goes does not keep what was typed last
+//   variant `comes-back` a sent message stays kept
+//   variant `replaces`   the kept text takes the place of a newer one
+//
+// Driven by the window driver. Not modelled: two windows on one chat, where the last one to write is kept, and a host that gives
+// no answer, which changes nothing (chat-drafts.test.ts). Attached files are not kept.
+model "chat-draft"
+fixture "a-chat-with-an-empty-message-box"
+
+actor "daemon" role="daemon"
+
+machine "Draft" {
+    state "Blank" initial=#true terminal=#true observe="the box is empty, and nothing is kept"
+    state "Typed" observe="the box has more than what is kept"
+    state "Kept" terminal=#true observe="the box has what is kept"
+    state "Away" observe="no window, and what the user wrote is kept"
+    state "AwayBlank" observe="no window, and nothing is kept"
+    state "Returning" observe="the window is back with an empty box, and has asked for what is kept"
+    state "TypedFirst" observe="the same, and the user has begun to write"
+    state "Ended" terminal=#true observe="the chat is over, and nothing of it is kept"
+    state "Lost" terminal=#true observe="no window, and what the user wrote last is nowhere"
+    state "SentAndKept" terminal=#true observe="the box is empty, and the sent message is still kept"
+    state "Replaced" terminal=#true observe="the box has the older text"
+    instance "draft"
+
+    action "type" environment=#true description="the user writes" {
+        move from="Blank" to="Typed"
+        move from="Kept" to="Typed"
+        move from="Returning" to="TypedFirst"
+        roles "daemon"
+    }
+    action "pause" environment=#true description="the user stops for a moment" {
+        move from="Typed" to="Kept"
+        roles "daemon"
+    }
+    action "send" environment=#true description="the user sends the message, or deletes it" {
+        move from="Typed" to="Blank"
+        move from="Kept" to="Blank"
+        roles "daemon"
+    }
+    action "leave" environment=#true description="the window closes, or reloads" {
+        move from="Typed" to="Away"
+        move from="Kept" to="Away"
+        move from="Blank" to="AwayBlank"
+        move from="Returning" to="Away"
+        roles "daemon"
+    }
+    action "comeBack" environment=#true description="the chat is shown again" {
+        move from="Away" to="Returning"
+        move from="AwayBlank" to="Blank"
+        roles "daemon"
+    }
+    action "answer" environment=#true description="the host says what it kept" {
+        move from="Returning" to="Kept"
+        move from="TypedFirst" to="Typed"
+        roles "daemon"
+    }
+    action "restart" environment=#true description="the agent is started again: the chat has another id" {
+        move from="Kept" to="Kept"
+        roles "daemon"
+    }
+    action "end" environment=#true description="the user closes the chat for good" {
+        move from="Typed" to="Ended"
+        move from="Kept" to="Ended"
+        move from="Blank" to="Ended"
+        roles "daemon"
+    }
+}
+
+invariant "kept-when-the-window-goes" "count(Draft, Lost) == 0"
+invariant "sent-is-gone" "count(Draft, SentAndKept) == 0"
+invariant "newer-wins" "count(Draft, Replaced) == 0"
+
+variant "loses" expect="kept-when-the-window-goes" description="a window that goes does not keep what was typed last" {
+    change "Draft.leave" "move" from="Typed" to="Lost"
+}
+
+variant "comes-back" expect="sent-is-gone" description="a sent message stays kept" {
+    change "Draft.send" "move" from="Kept" to="SentAndKept"
+}
+
+variant "replaces" expect="newer-wins" description="the kept text takes the place of a newer one" {
+    change "Draft.answer" "move" from="TypedFirst" to="Replaced"
+}
