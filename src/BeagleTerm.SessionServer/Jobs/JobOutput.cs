@@ -25,7 +25,14 @@ internal sealed class JobOutput(JobRecord job, string kept, string temporary)
 
     private sealed record Wanted(FileInfo File, string Name, int Rank, bool Moves);
 
-    /// <param name="screen">The end of its screen, which is only in memory.</param>
+    public void KeepScreen(EndingHandler handler, string? screen)
+    {
+        if (!handler.ForRepair || screen is not { Length: > 0 }) return;
+        JobStore.MakeFolder(kept);
+        BeagleTerm.Utilities.OwnerOnlyFile.ReplaceAllText(Path.Combine(kept, ScreenName), screen);
+    }
+
+    /// <param name="screen">The end of its screen, when it is still in memory.</param>
     /// <returns>What is kept, and how many files were too large for it.</returns>
     /// <exception cref="JobOutputException"/>
     public (IReadOnlyList<KeptFile> Kept, int LeftOut) Settle(EndingHandler handler, string? screen)
@@ -36,11 +43,7 @@ internal sealed class JobOutput(JobRecord job, string kept, string temporary)
         foreach (var file in FilesIn(job.Folder))
             if (!moves.Contains(file.FullName)) TryDelete(file);
 
-        if (handler.ForRepair && screen is { Length: > 0 })
-        {
-            JobStore.MakeFolder(kept);
-            BeagleTerm.Utilities.OwnerOnlyFile.ReplaceAllText(Path.Combine(kept, ScreenName), screen);
-        }
+        KeepScreen(handler, screen);
 
         var leftOut = 0;
         var room = MostKept - KeptNow().Sum(k => k.Bytes);

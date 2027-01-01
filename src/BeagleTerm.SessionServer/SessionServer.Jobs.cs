@@ -15,6 +15,7 @@ public sealed partial class SessionServer
         {
             TmanOutcome = Fleet.TmanRunEnd.OfAsync,
             ServerStopping = () => IsEnding,
+            Left = (job, problem) => _hostNotices.JobLeft(job.ProcessId, job.Name, problem),
         };
         _processHandler.Jobs = _operationHandler.Jobs = jobs;
         var announce = _operations.Finished;

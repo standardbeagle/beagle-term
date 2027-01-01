@@ -29,11 +29,14 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
     public JobHandlers Handlers { get; init; } = JobHandlers.Default;
     public string Temporary { get; init; } = ShortTemporary();
     /// <summary>The free bytes of the disk a folder is on; null when that can't be told.</summary>
-    public Func<string, long?> FreeBytes { get; init; } = DiskFree;
+    public Func<string, long?> FreeBytes { get; set; } = DiskFree;
     /// <summary>What tman has on record of how the run with this label ended; null when it says nothing.</summary>
-    public Func<string, CancellationToken, Task<RunOutcome?>> TmanOutcome { get; init; } = static (_, _) => Task.FromResult<RunOutcome?>(null);
+    public Func<string, CancellationToken, Task<RunOutcome?>> TmanOutcome { get; set; } = static (_, _) => Task.FromResult<RunOutcome?>(null);
     /// <summary>The server is on its way out and takes its programs with it: what becomes of them is the next one's to find out.</summary>
     public Func<bool> ServerStopping { get; init; } = static () => false;
+
+    /// <summary>A handler failed for good, with what is left (<see cref="JobRecord.Problem"/>), or that is gone after all (null).</summary>
+    public Action<JobRecord, string?> Left { get; init; } = static (_, _) => { };
 
     /// <summary>Called before each step of a handler, so a test can make it fail.</summary>
     internal Action<JobRecord>? BeforeTry { get; set; }
@@ -166,7 +169,7 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
         try
         {
             var job = _jobs[processId];
-            job = job.Ending is null ? await DecideAsync(job).ConfigureAwait(false) : job;
+            job = job.Ending is null ? await DecideAsync(job, screen).ConfigureAwait(false) : job;
             var output = new JobOutput(job, store.KeptOf(processId), Temporary);
             while (job.Phase == JobPhase.Ending)
             {
@@ -183,13 +186,17 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
         finally { _handling.TryRemove(processId, out _); }
     }
 
-    private async Task<JobRecord> DecideAsync(JobRecord job)
+    private async Task<JobRecord> DecideAsync(JobRecord job, string? screen)
     {
         var outcome = job.Outcome!;
         if (job.TmanRun is { } label && outcome.Outcome is not (RunOutcome.Passed or RunOutcome.Cancelled)
             && await TmanOutcome(label, CancellationToken.None).ConfigureAwait(false) is { } proven) outcome = proven;
         var full = FreeBytes(job.Folder) < NoRoom || FreeBytes(job.Cwd) < NoRoom;
-        return TrySave(job with { Outcome = outcome, Ending = JobEndings.Of(outcome, full) });
+        job = job with { Outcome = outcome, Ending = JobEndings.Of(outcome, full) };
+        // Before its ending is on record: a server that goes on with the handler has no screen of it. A full disk may take it later.
+        try { new JobOutput(job, store.KeptOf(job.ProcessId), Temporary).KeepScreen(Handlers.For(job.Ending.Value), screen); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return TrySave(job);
     }
 
     private JobRecord TryOnce(JobRecord job, JobOutput output, string? screen)
@@ -212,7 +219,9 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
             var failed = job with { Tries = job.Tries + 1, Problem = problem };
             failed = failed.To(failed.Tries < Tries.Count ? JobPhase.Ending : JobPhase.Stuck);
             ServerLog.Log($"jobs: what {job.ProcessId} ({job.Name}, {JobEndings.Wire(job.Ending!.Value)}) left could not be cleared, try {failed.Tries} of {Tries.Count}: {problem}", "jobs");
-            return TrySave(failed);
+            failed = TrySave(failed);
+            if (failed.Phase == JobPhase.Stuck) Left(failed, problem);
+            return failed;
         }
     }
 
@@ -235,6 +244,7 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
                 return false;
             }
             lifetimes.Forget(Thing.Folder(job.Folder));
+            Left(job, null);
         }
         if (!store.Remove(processId)) return false;
         _jobs.TryRemove(processId, out _);
