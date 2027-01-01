@@ -14,8 +14,11 @@ import { testTempDir } from '../fixtures/temp';
 const CHANGED = 'net::ERR_NETWORK_CHANGED';
 const URL_ = 'https://box.example/';
 
+/** A part of a page that did not come: the page's navigation succeeds without it. */
+interface LostPart { part: string; error: string }
+
 /** A context with one page whose navigations end with each of `errors` in turn, and then succeed. */
-function scripted(...errors: string[]) {
+function scripted(...errors: (string | LostPart)[]) {
   const log: string[] = [];
   const went: string[] = [];
   const context = new EventEmitter();
@@ -24,7 +27,8 @@ function scripted(...errors: string[]) {
   const go = (verb: string) => async (url = '') => {
     went.push(`${verb} ${url}`.trim());
     const error = errors.shift();
-    if (error) throw new Error(`page.${verb}: ${error} at ${URL_}`);
+    if (typeof error === 'string') throw new Error(`page.${verb}: ${error} at ${URL_}`);
+    if (error) events.emit('requestfailed', { resourceType: () => error.part, failure: () => ({ errorText: error.error }), url: () => `${URL_}${error.part}` });
     return null;
   };
   const events = new EventEmitter();
@@ -65,6 +69,24 @@ test('goto and reload are made again once for a changed network', async () => {
     await expect(call(twice.page)).rejects.toThrow(CHANGED);
     expect(twice.went).toHaveLength(2);
     expect(twice.log).toHaveLength(1);
+  }
+});
+
+test('a page that came without a script or a stylesheet is made again once', async () => {
+  for (const part of ['script', 'stylesheet']) {
+    for (const [verb, call] of [['goto', (p: Page) => p.goto(URL_)], ['reload', (p: Page) => p.reload()]] as const) {
+      const s = scripted({ part, error: CHANGED }, { part, error: CHANGED });
+      s.show();
+      await call(s.page);
+      expect(s.went).toHaveLength(2);
+      expect(s.log).toEqual([expect.stringContaining(`page.${verb} came without ${URL_}${part}`)]);
+    }
+  }
+  for (const other of [{ part: 'image', error: CHANGED }, { part: 'fetch', error: CHANGED }, { part: 'script', error: 'net::ERR_ABORTED' }]) {
+    const s = scripted(other);
+    s.show();
+    await s.page.goto(URL_);
+    expect([s.went.length, ...s.log]).toEqual([1]);
   }
 });
 
@@ -138,11 +160,23 @@ test('a real Chromium gets its page although an interface came and went', async 
     // and an interface comes and goes: Chromium drops what is still connecting, and keeps a request that is already being answered.
     const [server, lose] = [dir.file('server.cjs'), dir.file('lose')];
     writeFileSync(server, `const { execFile } = require('node:child_process');
-const { existsSync, rmSync } = require('node:fs');
+const { existsSync, rmSync, writeFileSync } = require('node:fs');
 const net = require('node:net');
 const browser = process.ppid;
 setInterval(() => process.ppid === browser || process.exit(), 200);
+let parts = 0;
 require('node:http').createServer((req, res) => {
+  if (req.url === '/part.js') {
+    res.writeHead(200, { 'Content-Type': 'text/javascript', Connection: 'close' });
+    res.end('document.querySelector("h1").textContent = "with its script"');
+    return;
+  }
+  if (req.url === '/parts') {
+    if (!parts++) writeFileSync(${JSON.stringify(lose)}, '');
+    res.writeHead(200, { 'Content-Type': 'text/html', Connection: 'close' });
+    res.end('<link rel="icon" href="data:,"><h1>without</h1><script src="/part.js"></script>');
+    return;
+  }
   res.writeHead(200, { 'Content-Type': 'text/html', Connection: 'close' });
   res.end('<link rel="icon" href="data:,"><h1>' + req.url + '</h1><a target="_blank" rel="noopener" href="/tab">open</a>');
 }).listen(8080, '127.0.0.1');
@@ -183,7 +217,10 @@ exec unshare -Urn sh -c 'ip link set lo up; "$0" "$1" </dev/null >/dev/null 2>&1
       const opening = context.waitForEvent('page');
       await page.getByRole('link').click();
       await expect((await opening).getByRole('heading')).toHaveText('/tab', { timeout: 15_000 });
-      expect(lines).toEqual([expect.stringContaining('page.goto ended'), expect.stringContaining("a new tab's http://box.test/tab")]);
+      await page.goto('/parts');
+      await expect(page.getByRole('heading')).toHaveText('with its script');
+      expect(lines).toEqual([expect.stringContaining('page.goto ended'), expect.stringContaining("a new tab's http://box.test/tab"),
+        expect.stringContaining('page.goto came without http://box.test/part.js')]);
     } finally {
       await browser.close();
     }
