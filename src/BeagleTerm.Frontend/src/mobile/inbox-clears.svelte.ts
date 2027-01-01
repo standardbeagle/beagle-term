@@ -1,5 +1,5 @@
 import { flushSync } from 'svelte';
-import { asks, onlyInforms, versionsOf } from '$lib/stores/post-model';
+import { onlyInforms, versionsOf } from '$lib/stores/post-model';
 import type { MobileTransport } from './transport';
 import { notSentAway } from '$lib/stores/given-list.svelte';
 import { hostLabelOf } from '$lib/utils/host-name';

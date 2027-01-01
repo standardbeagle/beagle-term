@@ -390,7 +390,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       return hosts.remote;
     },
     /** Where a terminal is shown, when a desktop shows it. */
-    place(processId: string): TerminalPlace | undefined {
+    place(processId: string): ReturnType<typeof terminals.place> {
       return terminals.place(processId);
     },
     /**
@@ -780,9 +780,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         }),
         transport.on<Parameters<typeof given.apply>[0]>('delivery:givenChanged', given.apply),
         // A console pointed at another machine: its card names the new one.
-        transport.on<Pick<ListedDesktops, 'desktops'>>('desktop:changed', (p) => {
-          terminals.desktopChanged(p);
-        }),
+        transport.on('desktop:changed', terminals.desktopChanged),
         transport.on('process:activity', terminals.apply),
         transport.on<Stamped & PromptCacheList>('process:promptCache', (p) => {
           if (!fromHiddenHost(p)) promptCache.apply(p);
