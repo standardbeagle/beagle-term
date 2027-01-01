@@ -11,15 +11,20 @@ BeagleTerm alerts you to events from background processes, session server checks
 
 ## Overview
 
-Notifications reach you in three places:
+A signal shows in the places that fit where you are:
 
-- **Toast**: Appears in the window. You can dismiss it.
+- **Desktop's row**: Shows an attention mark when something on a desktop you are not looking at needs you or has news.
+- **Operating system notification**: Sent when BeagleTerm's window is in the background. On Linux this needs libnotify.
 - **Sidebar Inbox**: Collects what needs you: questions, approvals, and notices.
-- **Desktop tab**: Shows an attention mark when something on it needs you.
+- **Toast**: Appears in the window for the result of something you did there. You can dismiss it.
+- **Sound**: An optional chime, see [Notification Settings](#notification-settings).
+- **Phone**: A paired phone can get a push.
+
+A command that succeeds raises nothing by itself. A program can raise a notification with the terminal sequences OSC 9, OSC 777 or OSC 99, or from an interactive terminal with `bctl activity status`.
 
 ## Checks and Input Detection
 
-The session server's checks recognize builds, test runs, and compiler errors whether or not a window is attached. A failed check raises a notification. See [Checks](./checks.md).
+The session server's checks recognize builds, test runs, and compiler errors whether or not a window is attached. A failed check raises the desktop's attention mark and, when the window is in the background, an operating system notification. Only commands BeagleTerm starts itself are checks, not those typed inside an interactive shell. See [Checks](./checks.md).
 
 To decide whether a program waits for input, the session server uses the terminal's screen and cursor.
 
@@ -31,16 +36,13 @@ An agent or script posts a notice with `bctl notice post`. The notice appears in
 bctl notice post --title "Build complete"
 ```
 
+A notice of this kind waits in the Inbox to be read and raises no attention. One posted with `--kind action` does.
+
 Run `bctl notice --help` for posting options and the commands to list, withdraw or wait for notices.
 
 ## Notification Severities
 
-Notifications have four severities:
-
-- `info`
-- `success`
-- `warning`
-- `error`
+A notice has one of three severities: `info`, `warning` or `error`. A toast in the window can also be `success`.
 
 ## Notification Settings
 

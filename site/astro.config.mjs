@@ -103,6 +103,7 @@ export default defineConfig({
             {
               label: 'Core features',
               items: [
+                'guide/features/desktops-and-command-bar',
                 'guide/features/persistence',
                 'guide/features/remoting',
                 'guide/features/file-transfer',
@@ -110,6 +111,10 @@ export default defineConfig({
                 'guide/features/live-output',
                 'guide/features/bash',
                 'guide/features/background-and-dock',
+                'guide/features/notifications-and-status-bar',
+                'guide/features/secrets',
+                'guide/features/your-own-commands',
+                'guide/features/http-requests',
                 'guide/features/coding-agents',
                 'guide/features/agents-in-beagleterm',
                 'guide/features/phone-access',

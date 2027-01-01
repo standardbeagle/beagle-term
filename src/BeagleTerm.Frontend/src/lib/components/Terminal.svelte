@@ -1308,8 +1308,8 @@ import type { Execution } from '$lib/types';
     return out;
   });
   /** The layout as drawn: unpinned splits sized from focus and states. */
-  /** Pages: a glance parks a page and shows only its address, so they keep a live size (pane-sizing). */
-  const livePanes = $derived(new Set(paneIds.filter((id) => isBrowser(id))));
+  /** Pages and panels keep a live size (pane-sizing): a page's glance shows only its address, a panel's only its name. */
+  const livePanes = $derived(new Set(paneIds.filter((id) => isBrowser(id) || isPanel(id))));
   /** Commands beside a panel peeled out of them (pane-tabs): they keep their output, not a strip's "Idle". */
   const besidePanels = $derived(new Set(desktopStore.desktops.flatMap((d) => d.processes)
     .flatMap((p) => (p.type === 'panel' && p.panelHostProcessId ? [p.panelHostProcessId] : []))));
