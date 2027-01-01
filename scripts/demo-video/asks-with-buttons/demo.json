@@ -1,0 +1,73 @@
+{
+  "name": "asks-with-buttons",
+  "poster": 22.4,
+  "segments": [
+    {
+      "id": "hook",
+      "type": "coldopen",
+      "from": "asks",
+      "at": "mark:chosen-1",
+      "dur": 2.4
+    },
+    {
+      "id": "asks",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/asks.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "Questions as buttons, not buried in text"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "Here's Claude's release report in BeagleTerm, a desktop terminal, as one long paragraph. <#0.2#> Three questions are buried inside it, and I'll answer all three by clicking."
+      },
+      {
+        "id": "n2",
+        "text": "Right in the middle, Claude asks three things. Which region goes first? How fast do the rest follow? And do the new retries stay behind a flag?"
+      },
+      {
+        "id": "n3",
+        "text": "I don't want to miss one, so I type one sentence: \"Ask me that so I can click it.\" Claude's part is scripted for this film; what BeagleTerm shows is real.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n4",
+        "text": "Claude sends the question, and BeagleTerm shows it as a card: \"Which region gets 0.3.0 first?\" The reasons sit side by side. EU West, \"lowest traffic right now,\" is recommended and already picked."
+      },
+      {
+        "id": "n5",
+        "text": "I'd rather start where we've got \"most users, best monitoring,\" so I click US East and press Answer. The terminal shows \"You chose: US East\" and Claude goes on."
+      },
+      {
+        "id": "n6",
+        "text": "The other two share one page. An earlier rollout doubled the error rate, so starting small with retries behind a flag makes sense. I click \"Accept all recommendations\" and \"Send answers\" for the plan."
+      },
+      {
+        "id": "n7",
+        "text": "The last card's the plan: US East at 10%, a 30-minute error-rate check, 50%, then everyone, retries behind a flag. That's all three choices, so I click Approve to let Claude get 0.3.0 ready."
+      },
+      {
+        "id": "n8",
+        "text": "Claude writes the plan, 41 tests pass, and the terminal says, \"0.3.0 is ready for US East.\" Releasing stays my call. <#0.2#> That's three questions settled: one typed sentence, and clicks for the rest.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
