@@ -2,10 +2,9 @@
 // so its media queries see a phone), drawn as a handset beside an optional caption panel, with
 // real touch input dispatched through CDP (headless Chromium has no touch screen of its own).
 //
-//   import {openPhone, tap, swipe} from '../../lib/phone.mjs';
+//   import {openPhone, tap} from '../../lib/phone.mjs';
 //   const phone = await openPhone(d.page, `${d.env.UPSTREAM_URL}mobile.html`, {title: 'On your phone'});
 //   await tap(d.page, phone.locator('.card').first());
-//   await swipe(d.page, phone.locator('.card').first(), {dx: -260});
 //
 // `phone` is a Playwright FrameLocator for the app; locators inside it resolve in the iframe and
 // their boxes are page coordinates, which is what the touch helpers dispatch at.
@@ -45,14 +44,6 @@ export async function openPhone(page, url, {width = 390, height = 844, scale, ti
   return page.frameLocator(`#${FRAME_ID}`);
 }
 
-/** Change the caption beside the handset. */
-export async function phoneCaption(page, title, sub = '') {
-  await page.evaluate(([t, s]) => {
-    const h = document.getElementById('__phone_title'); if (h) h.textContent = t;
-    const p = document.getElementById('__phone_sub'); if (p) p.textContent = s;
-  }, [title, sub]);
-}
-
 async function centre(locator) {
   await locator.waitFor({state: 'visible', timeout: 15_000});
   const b = await locator.boundingBox();
@@ -71,36 +62,6 @@ export async function tap(page, locator, {hold = 90} = {}) {
   await page.waitForTimeout(hold);
   await touch(page, 'touchEnd', []);
   await page.waitForTimeout(250);
-}
-
-/** Drag a finger across an element: dx/dy in page px, over `ms`. */
-export async function swipe(page, locator, {dx = -240, dy = 0, ms = 380, steps = 14, from} = {}) {
-  const c = await centre(locator);
-  const x0 = from ? c.box.x + from.x : c.x;
-  const y0 = from ? c.box.y + from.y : c.y;
-  await glide(page, x0, y0);
-  await touch(page, 'touchStart', [[x0, y0]]);
-  for (let i = 1; i <= steps; i++) {
-    const t = i / steps;
-    await touch(page, 'touchMove', [[x0 + dx * t, y0 + dy * t]]);
-    await page.mouse.move(x0 + dx * t, y0 + dy * t);
-    await page.waitForTimeout(ms / steps);
-  }
-  await touch(page, 'touchEnd', []);
-  await page.waitForTimeout(300);
-}
-
-/** Two-finger pinch centred on an element: factor > 1 zooms in. */
-export async function pinch(page, locator, {factor = 1.6, ms = 500, steps = 12, gap = 60} = {}) {
-  const {x, y} = await centre(locator);
-  await touch(page, 'touchStart', [[x - gap / 2, y], [x + gap / 2, y]]);
-  for (let i = 1; i <= steps; i++) {
-    const g = (gap / 2) * (1 + (factor - 1) * (i / steps));
-    await touch(page, 'touchMove', [[x - g, y], [x + g, y]]);
-    await page.waitForTimeout(ms / steps);
-  }
-  await touch(page, 'touchEnd', []);
-  await page.waitForTimeout(300);
 }
 
 /** The handset's screen off (dark) or on. */

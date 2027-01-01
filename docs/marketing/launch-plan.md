@@ -78,7 +78,7 @@ The README gets one silent autoplaying hero loop and four click-to-play clips. E
 | **hero-proof** (new) | new `hero/` `a silent cut of the survival``/` segments (#109) | README hero loop | 15-18 s | Kill the window mid-build, reopen with build and htop intact, detach a desktop and bring it back. One continuous take, no splice |
 | session-survival | `survival/` (#109) | README clip 1 | 40-45 s | Kill the app process, reopen, build and htop repainted; detach and reattach a desktop |
 | talk | `talk/` (#109) | README clip 2 | 45-50 s | Option card with a recommendation, interview page, plan approval, live table and chart, teammate pane |
-| phone-control | `phone/` (#109) | README clip 3 | 35-40 s | Needs-you first, permission menu as buttons, answer a question, open a terminal |
+| phone-terminals | `phone-terminals/` | README clip 3 | 70 s | A build and an assistant on the phone, a question answered with a tap, the answer at the desk |
 | ps-grids | `powershell/ps-grids/` (#115) | README clip 4, inside a collapsed "PowerShell" block | 30 s | Filter and sort a grid, tick rows into `$sel`, Pipe to |
 | **remote-in-one-command** (new) | new `remote/` | Feature page, YouTube, Show HN comment | 40-50 s | `/workspace` to a fresh container host, server deploys itself, a real (unscripted) `claude` starts, window closed and reopened, port offered in the Ports drawer |
 | agent-fleet | `fleet/` (#109) | Agents feature page, r/ClaudeAI post | 50 s | Four agent cards with one set of states, attention follows you, server restart mid-work |
@@ -272,7 +272,7 @@ Bluesky gets the same text; every post fits in 300 characters.
 - **Tagline (60 max; this is 56):** The terminal where your coding agents outlive the window
 - **Description (260 max; this is 240):** A desktop terminal whose shells and AI coding agents keep running after you close it, on your machine, WSL or SSH hosts. Every agent's questions land in one Inbox, on desktop or phone. Claude Code, Codex, Gemini, Copilot. Free, open source.
 - **Topics:** Developer Tools, Open Source, Artificial Intelligence, Terminal.
-- **Gallery:** session-survival, agent-fleet, phone-control, talk and ps-grids posters; the 45 s survival cut as the video.
+- **Gallery:** session-survival, agent-fleet, phone-terminals, talk and ps-grids posters; the 45 s survival cut as the video.
 - **Maker comment:** the Show HN first comment, shortened, with the same limits list.
 - **Do not:** ask for upvotes anywhere, send "support us" DMs, or schedule while SmartScreen still warns.
 

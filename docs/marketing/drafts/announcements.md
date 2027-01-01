@@ -125,6 +125,6 @@ Alternates:
 - **Tagline (≤ 60 chars):** The terminal where your coding agents outlive the window (56)
 - **Description (≤ 260 chars, this is 240):** A desktop terminal whose shells and AI coding agents keep running after you close it, on your machine, WSL or SSH hosts. Every agent's questions land in one Inbox, on desktop or phone. Claude Code, Codex, Gemini, Copilot. Free, open source.
 - **Topics:** Developer Tools, Open Source, Artificial Intelligence, Terminal
-- **Gallery:** session-survival poster, agent-fleet, phone-control, talk, ps-grids posters; the 45 s survival cut as the video.
+- **Gallery:** session-survival poster, agent-fleet, phone-terminals, talk, ps-grids posters; the 45 s survival cut as the video.
 - **Maker comment:** shortened Show HN first comment; same limits list.
 - **Do not:** ask for upvotes anywhere, use "launching today, support us" DMs, or schedule while SmartScreen still warns.
