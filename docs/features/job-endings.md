@@ -39,7 +39,7 @@ bctl op start --keep 'out/*.html' --remove build-cache -- make report
 - `--keep` names files wanted with the result: a path below the folder the command starts in, or below its temporary folder, with `*`
   and `?` in the last part only. What was there before the job started is not its output.
 - `--remove` names what it writes outside its temporary folder and nobody needs after it. It must be below the folder the command starts in or
-  the temporary folder, must not be there yet, and no link may lead to it.
+  the temporary folder, must not be there yet when the job starts, and no link may lead to it. No other job that has not ended may remove the same path.
 
 A declaration that reaches further is refused, and nothing is started. At most 32 of each. MCP: `keep` and `remove` of `run_command`.
 
@@ -63,6 +63,9 @@ There are at most 200 results and 500 MB of them; the oldest make room.
   handler that had begun, and begins the handler of a job that is gone.
 - **A handler fails**, because a program still holds a file, for example. It is tried at once, after 5 seconds and after 30 more. Then it is our fault: a
   notice says what is left and why, `bctl op list --unrepaired` lists it, and `bctl op repaired <id>` tries once more.
+- **A job put a link in the place of its temporary folder.** Only the link goes: what it leads to is not the job's.
+- **Nobody can tell whether it still runs**, because its terminal does not answer. Nothing is removed until it is known to be gone.
+- **A record is damaged.** One that does not add up, or that names a folder that was not made for the job, removes nothing.
 - **The disk takes no record.** The job is not started.
 
 What no handler covers is found by the [disk clean-up](disk-cleanup.md), by its age. Each such thing counts as a missing handler, and Fleet's **Efficiency** says how

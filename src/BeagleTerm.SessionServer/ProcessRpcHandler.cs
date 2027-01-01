@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.SessionServer.Jobs;
 using BeagleTerm.Capabilities;
 using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Capabilities;
@@ -742,8 +743,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             return;
         }
 
-        // Before the wait for room: what it says of its output is refused at once, and a run that it follows is cleared away.
-        var (output, outputProblem) = await DeclareJobAsync(request, continueOf, cwd);
+        // Before the wait for room: what it says of its output is refused at once.
+        var (output, outputProblem) = DeclareJob(request, continueOf, cwd);
         if (outputProblem is not null)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, outputProblem, new { reason = "bad-output" }, cancellationToken);
@@ -785,6 +786,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
 
         try
         {
+            if (output is not null) await ClearRunBeforeAsync(continueOf);
             var folder = output is null ? null : Jobs!.Open(processId, ActivityClassifier.ProgramName(command) ?? "", cwd, output, admission.WrapToken).Folder;
             // Every terminal is a tmux pane of its own window (PaneRegistry, FakeTmuxEnvironment).
             var pane = _panes.Allocate();
@@ -914,6 +916,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             RpcErrorScrub.LogFault("process.spawn", notFound.InnerException ?? notFound);
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, notFound.Message,
                 new { command = notFound.Command, reason = notFound.Reason }, cancellationToken);
+        }
+        catch (JobOutputException refused)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refused.Message, new { reason = "bad-output" }, cancellationToken);
         }
         catch (PtyHost.PtyHostSpawnUnsureException untold)
         {

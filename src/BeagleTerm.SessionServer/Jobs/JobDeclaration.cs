@@ -12,7 +12,8 @@ internal sealed record JobDeclaration(IReadOnlyList<string> Keep, IReadOnlyList<
     internal const int Most = 32, MaxLength = 512;
 
     /// <summary>Reads it from the spawn's params; null with the <paramref name="problem"/> when it can't be done as it says.</summary>
-    public static JobDeclaration? Read(JsonElement? spawn, string cwd, string temporary, out string? problem)
+    /// <param name="runsAgain">What the run before it made may still be there: that goes first (<see cref="JobKeeper.Open"/> looks again).</param>
+    public static JobDeclaration? Read(JsonElement? spawn, string cwd, string temporary, out string? problem, bool runsAgain = false)
     {
         problem = null;
         if (Texts(spawn, "keep") is not { } keep || Texts(spawn, "remove") is not { } remove)
@@ -32,12 +33,17 @@ internal sealed record JobDeclaration(IReadOnlyList<string> Keep, IReadOnlyList<
             var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(named, cwd));
             problem = named.Split('/', '\\').Contains("..") || !MayRemove(path, cwd, temporary)
                 ? $"remove: '{named}' is not below the folder the command starts in or the temporary folder, or a link leads to it"
-                : Path.Exists(path) ? $"remove: '{named}' is there already, so it is not this command's to remove" : null;
+                : !runsAgain && Path.Exists(path) ? ThereAlready(named) : null;
             if (problem is not null) return null;
             paths.Add(path);
         }
         return new JobDeclaration(keep, paths);
     }
+
+    internal static string ThereAlready(string path) => $"remove: '{path}' is there already, so it is not this command's to remove";
+
+    /// <summary>Whether one of the paths is, holds or is in one that the other removes too.</summary>
+    internal bool Overlaps(JobDeclaration other) => Remove.Any(a => other.Remove.Any(b => Holds(a, b) || Holds(b, a)));
 
     private static List<string>? Texts(JsonElement? spawn, string name)
     {

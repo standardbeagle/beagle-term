@@ -25,6 +25,12 @@ internal sealed class JobOutput(JobRecord job, string kept, string temporary)
 
     private sealed record Wanted(FileInfo File, string Name, int Rank, bool Moves);
 
+    /// <summary>What is left of the paths it said are to go. One that is gone is not its any more: somebody else may make it anew.</summary>
+    public IReadOnlyList<string> ToRemove { get; private set; } = job.Output.Remove;
+
+    /// <summary>Copies get their name once they are whole, so what has one is never half a file.</summary>
+    private readonly string _part = Path.Combine(Path.GetDirectoryName(kept)!, "part");
+
     public void KeepScreen(EndingHandler handler, string? screen)
     {
         if (!handler.ForRepair || screen is not { Length: > 0 }) return;
@@ -40,7 +46,7 @@ internal sealed class JobOutput(JobRecord job, string kept, string temporary)
         var wanted = Find(handler);
         // Room first: on a full disk nothing could be kept otherwise.
         var moves = wanted.Where(w => w.Moves).Select(w => w.File.FullName).ToHashSet(StringComparer.Ordinal);
-        foreach (var file in FilesIn(job.Folder))
+        foreach (var file in FilesInItsFolder())
             if (!moves.Contains(file.FullName)) TryDelete(file);
 
         KeepScreen(handler, screen);
@@ -49,11 +55,13 @@ internal sealed class JobOutput(JobRecord job, string kept, string temporary)
         var room = MostKept - KeptNow().Sum(k => k.Bytes);
         foreach (var file in wanted.OrderBy(w => w.Rank).ThenByDescending(w => w.File.LastWriteTimeUtc))
         {
+            if (File.Exists(Path.Combine(kept, file.Name))) continue; // by an earlier try, and it is in the sum above
             var taken = Keep(file, room);
             if (taken is { } bytes) room -= bytes;
             else leftOut++;
         }
 
+        TryDelete(new FileInfo(_part));
         RemoveRest();
         return (KeptNow(), leftOut);
     }
@@ -62,7 +70,8 @@ internal sealed class JobOutput(JobRecord job, string kept, string temporary)
     /// <exception cref="JobOutputException"/>
     public void RemoveRest()
     {
-        var left = job.Output.Remove.Where(p => !Remove(p)).Append(TempFolder.Delete(job.Folder) ? null : job.Folder).OfType<string>().ToList();
+        ToRemove = [.. ToRemove.Where(p => !Remove(p))];
+        var left = ToRemove.Append(TempFolder.Delete(job.Folder) ? null : job.Folder).OfType<string>().ToList();
         if (left.Count > 0) throw new JobOutputException($"{string.Join(", ", left.Select(p => $"'{p}'"))} could not be removed: a program still uses it, or it may not be removed");
     }
 
@@ -97,17 +106,22 @@ internal sealed class JobOutput(JobRecord job, string kept, string temporary)
         if (handler.Declared)
             foreach (var pattern in job.Output.Keep)
             {
-                foreach (var file in Matching(job.Folder, pattern)) Add(file, job.Folder, "tmp", 0, moves: true);
+                if (!IsLink(job.Folder)) foreach (var file in Matching(job.Folder, pattern)) Add(file, job.Folder, "tmp", 0, moves: true);
                 // What was there before it started is not its output.
                 foreach (var file in Matching(job.Cwd, pattern))
                     if (file.LastWriteTimeUtc >= job.StartedAt.UtcDateTime.AddSeconds(-2)) Add(file, job.Cwd, "cwd", 0, moves: false);
             }
         if (handler.ForRepair)
-            foreach (var file in FilesIn(job.Folder))
+            foreach (var file in FilesInItsFolder())
                 if (Array.FindIndex(ForRepair, kind => kind.Any(k => FileSystemName.MatchesSimpleExpression(k, file.Name, ignoreCase: true))) is var rank and >= 0)
                     Add(file, job.Folder, "tmp", rank + 1, moves: true);
         return [.. found.Values];
     }
+
+    /// <summary>It may have put a link in the place of its folder, to a disk with more room. What that leads to is not ours: only the link goes.</summary>
+    private List<FileInfo> FilesInItsFolder() => IsLink(job.Folder) ? [] : FilesIn(job.Folder);
+
+    private static bool IsLink(string folder) => new DirectoryInfo(folder) is { Exists: true } at && at.Attributes.HasFlag(FileAttributes.ReparsePoint) || new FileInfo(folder).LinkTarget is not null;
 
     private static List<FileInfo> FilesIn(string folder) => List(folder, "*", Below);
 
@@ -140,9 +154,11 @@ internal sealed class JobOutput(JobRecord job, string kept, string temporary)
             if (bytes > room && !end) return null;
             JobStore.MakeFolder(kept);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            if (end) return CopyEnd(wanted.File, target, Math.Min(room, LogEnd));
-            if (wanted.Moves) File.Move(wanted.File.FullName, target, overwrite: true);
-            else wanted.File.CopyTo(target, overwrite: true);
+            TryDelete(new FileInfo(_part));
+            if (end) bytes = CopyEnd(wanted.File, _part, Math.Min(room, LogEnd));
+            else File.Copy(wanted.File.FullName, _part);
+            File.Move(_part, target, overwrite: true);
+            if (wanted.Moves) TryDelete(wanted.File);
             return bytes;
         }
         catch (FileNotFoundException) { return 0; } // gone since it was listed

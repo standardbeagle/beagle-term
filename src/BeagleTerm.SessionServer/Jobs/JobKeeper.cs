@@ -20,11 +20,15 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
     internal const long NoRoom = 1024 * 1024;
     /// <summary>A .NET program puts sockets in its temporary folder, and the path of one may have 104 characters on a Mac.</summary>
     private const int LongestTemporary = 40;
-    private const string FolderPrefix = "bj-";
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly ConcurrentDictionary<string, JobRecord> _jobs = new(store.List().ToDictionary(j => j.ProcessId), StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Lazy<Task>> _handling = new(StringComparer.Ordinal);
+    /// <summary>Held while two that start are compared with what the others remove.</summary>
+    private readonly object _opening = new();
+    /// <summary>Held while the record of a job is written or removed, one for several jobs: never while only the memory changes.</summary>
+    private readonly object[] _writing = [.. Enumerable.Range(0, 16).Select(_ => new object())];
+    private object WritingOf(string processId) => _writing[(uint)processId.GetHashCode() % (uint)_writing.Length];
 
     public JobHandlers Handlers { get; init; } = JobHandlers.Default;
     public string Temporary { get; init; } = ShortTemporary();
@@ -57,14 +61,23 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
     }
 
     /// <summary>Puts a job on record that is about to start, and makes its folder. When this throws, it must not start.</summary>
+    /// <exception cref="JobOutputException">What it is to remove is not its own.</exception>
     /// <exception cref="IOException"/>
     /// <param name="tmanRun">The label of the tman run it is in, which knows more of its end than its exit code says.</param>
     public JobRecord Open(string processId, string name, string cwd, JobDeclaration output, string? tmanRun = null)
     {
         string folder;
-        do folder = Path.Combine(Temporary, FolderPrefix + Guid.NewGuid().ToString("N")[..8]);
+        do folder = Path.Combine(Temporary, JobRecord.NewFolderName());
         while (Path.Exists(folder));
         var job = new JobRecord(processId, name, cwd, folder, _time.GetUtcNow(), ProcessIdentity.This) { Output = output, TmanRun = tmanRun };
+        lock (_opening)
+        {
+            // Looked at when it was asked for too, but it may have waited long for its turn since.
+            if (output.Remove.FirstOrDefault(Path.Exists) is { } there) throw new JobOutputException(JobDeclaration.ThereAlready(there));
+            if (_jobs.Values.Any(j => Claims(j, output) && Find(j.ProcessId) is { } now && Claims(now, output)))
+                throw new JobOutputException("remove: another command that has not ended, or left something, removes the same path");
+            _jobs[processId] = job;
+        }
         try
         {
             store.Write(job);
@@ -76,8 +89,10 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
             Discard(job);
             throw;
         }
-        return _jobs[processId] = job;
+        return job;
     }
+
+    private static bool Claims(JobRecord job, JobDeclaration output) => (job.Open || job.Phase == JobPhase.Stuck) && job.Output.Overlaps(output);
 
     /// <summary>Its program was not started, so there is no job.</summary>
     public void NotStarted(string processId)
@@ -87,38 +102,79 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
 
     private void Discard(JobRecord job)
     {
-        _jobs.TryRemove(job.ProcessId, out _);
         if (TempFolder.Delete(job.Folder)) lifetimes.Forget(Thing.Folder(job.Folder));
-        store.Remove(job.ProcessId);
+        if (!Drop(job.ProcessId)) _jobs.TryRemove(job.ProcessId, out _);
     }
 
     /// <summary>A job of the server before this one still runs, and is this one's now.</summary>
-    public void TakeOver(JobRecord job) => TrySave(job with { By = ProcessIdentity.This });
+    public void TakeOver(JobRecord job)
+    {
+        while (_jobs.TryGetValue(job.ProcessId, out var now) && now.Phase == JobPhase.Running)
+        {
+            if (!_jobs.TryUpdate(job.ProcessId, now with { By = ProcessIdentity.This, TmanRun = job.TmanRun }, now)) continue;
+            TryPersist(job.ProcessId);
+            return;
+        }
+    }
 
     /// <summary>What the disk does not take stays true in memory.</summary>
-    private JobRecord TrySave(JobRecord job)
+    private void TryPersist(string processId)
     {
-        try { return Save(job); }
+        try { Persist(processId); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            ServerLog.Log($"jobs: the record of {job.ProcessId} could not be written ({ex.GetType().Name})", "jobs");
-            return job;
+            ServerLog.Log($"jobs: the record of {processId} could not be written ({ex.GetType().Name})", "jobs");
         }
+    }
+
+    /// <summary>Writes what is true now, not what the caller saw: whoever writes last leaves the newest.</summary>
+    private void Persist(string processId)
+    {
+        lock (WritingOf(processId))
+            if (_jobs.TryGetValue(processId, out var now)) store.Write(now);
+    }
+
+    private JobRecord TrySave(JobRecord job)
+    {
+        _jobs[job.ProcessId] = job;
+        TryPersist(job.ProcessId);
+        return job;
     }
 
     private JobRecord Save(JobRecord job)
     {
         _jobs[job.ProcessId] = job;
-        store.Write(job);
+        Persist(job.ProcessId);
         return job;
     }
 
-    /// <summary>The job of a process; also one the server before this one wrote down after this one had started.</summary>
+    private bool Drop(string processId)
+    {
+        lock (WritingOf(processId))
+        {
+            if (!store.Remove(processId)) return false;
+            _jobs.TryRemove(processId, out _);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// The job of a process, as it is now. While another server has it, the disk says so and not what was read from it once: that one goes
+    /// on writing, also after this one has started.
+    /// </summary>
     public JobRecord? Find(string processId)
     {
-        if (_jobs.TryGetValue(processId, out var known)) return known;
-        return store.Read(processId) is { } read ? _jobs.GetOrAdd(processId, read) : null;
+        while (true)
+        {
+            var known = _jobs.GetValueOrDefault(processId);
+            if (known is not null && !IsAnothers(known)) return known;
+            var read = store.Read(processId);
+            if (known is null) return read is null ? null : _jobs.GetOrAdd(processId, read);
+            if (read is null ? _jobs.TryRemove(new(processId, known)) : _jobs.TryUpdate(processId, read, known)) return read;
+        }
     }
+
+    private static bool IsAnothers(JobRecord job) => job.Open && job.By != ProcessIdentity.This;
 
     public string KeptOf(JobRecord job) => store.KeptOf(job.ProcessId);
 
@@ -132,52 +188,56 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
     public IReadOnlyList<JobRecord> Unfinished()
     {
         foreach (var job in store.List()) _jobs.TryAdd(job.ProcessId, job);
-        return [.. _jobs.Values.Where(j => j.Open && j.By != ProcessIdentity.This)];
+        return [.. _jobs.Values.Where(IsAnothers).Select(j => Find(j.ProcessId)).OfType<JobRecord>().Where(IsAnothers)];
     }
 
     /// <summary>
     /// The operation is over: its handler begins. Returns at once; the task ends with the handler. One whose record was only dropped may
     /// still run, and one that goes with this server may run again: both are left to the next server.
     /// </summary>
-    public Task Ended(OperationStore.Operation operation)
+    /// <param name="gone">It is known not to run any more, whatever the operation says of that.</param>
+    public Task Ended(OperationStore.Operation operation, bool gone = false)
     {
-        if (!operation.IsDone || operation.State == OperationStore.States.Lost || Find(operation.ResourceId) is not { } job) return Task.CompletedTask;
+        if (!operation.IsDone || operation.State == OperationStore.States.Lost ) return Task.CompletedTask;
+        if (!gone && operation.Cut is { MayStillRun: true }) return Task.CompletedTask;
         if (operation.State != OperationStore.States.Cancelled && ServerStopping()) return Task.CompletedTask;
-        return Handle(job, j => j with
+        return Handle(operation.ResourceId, j => j with
         {
             Outcome = operation.Outcome, State = operation.State, ExitCode = operation.ExitCode, Cut = operation.Cut, EndedAt = _time.GetUtcNow(),
         }, operation.Tail);
     }
 
     /// <summary>It is about to run again under another id. Returns once nothing of this run is left to get in the way of that one.</summary>
-    public Task TakenBackAsync(string processId) => Find(processId) is { } job
-        ? Handle(job, j => j with { Outcome = new RunOutcome(RunOutcome.Cancelled, "runs-again", RunOutcome.ByRelocated), EndedAt = _time.GetUtcNow() }, null)
-        : Task.CompletedTask;
+    public Task TakenBackAsync(string processId) =>
+        Handle(processId, j => j with { Outcome = new RunOutcome(RunOutcome.Cancelled, "runs-again", RunOutcome.ByRelocated), EndedAt = _time.GetUtcNow() }, null);
 
     /// <summary>Goes on with a handler that the server before this one had begun.</summary>
-    public Task GoOn(JobRecord job) => Handle(job, static j => j, null);
+    public Task GoOn(JobRecord job) => Handle(job.ProcessId, static j => j, null);
 
-    private Task Handle(JobRecord job, Func<JobRecord, JobRecord> ended, string? screen)
+    private Task Handle(string processId, Func<JobRecord, JobRecord> ended, string? screen)
     {
-        if (!job.Open) return Task.CompletedTask;
-        // Seen by whoever asks for it from here on, before it is on disk.
-        if (job.Phase == JobPhase.Running) _jobs.TryUpdate(job.ProcessId, ended(job).To(JobPhase.Ending), job);
-        var work = new Lazy<Task>(() => Task.Run(() => HandleAsync(job.ProcessId, screen)));
-        var begun = _handling.GetOrAdd(job.ProcessId, work);
-        return begun.Value;
+        while (true)
+        {
+            if (Find(processId) is not { Open: true } job) return Task.CompletedTask;
+            // Seen by whoever asks for it from here on, before it is on disk.
+            var next = (job.Phase == JobPhase.Running ? ended(job).To(JobPhase.Ending) : job) with { By = ProcessIdentity.This };
+            if (_jobs.TryUpdate(processId, next, job)) break;
+        }
+        var work = new Lazy<Task>(() => Task.Run(() => HandleAsync(processId, screen)));
+        return _handling.GetOrAdd(processId, work).Value;
     }
 
+    /// <summary>From here on the handler alone changes the record, until it is settled or stuck.</summary>
     private async Task HandleAsync(string processId, string? screen)
     {
         try
         {
-            var job = _jobs[processId];
+            if (!_jobs.TryGetValue(processId, out var job) || job.Phase != JobPhase.Ending) return;
             job = job.Ending is null ? await DecideAsync(job, screen).ConfigureAwait(false) : job;
-            var output = new JobOutput(job, store.KeptOf(processId), Temporary);
             while (job.Phase == JobPhase.Ending)
             {
                 await Task.Delay(Hurry ? TimeSpan.Zero : Tries[job.Tries], _time).ConfigureAwait(false);
-                job = TryOnce(job, output, screen);
+                job = TryOnce(job, screen);
             }
             KeepWithin();
         }
@@ -189,11 +249,29 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
         finally { _handling.TryRemove(processId, out _); }
     }
 
+    private async Task<RunOutcome?> AskTmanAsync(string label)
+    {
+        try { return await TmanOutcome(label, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"jobs: tman did not say how {label} ended: {ex.GetType().Name}: {ex.Message}", "jobs");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Whether the folder on its record is one that was made for it: right in the temporary directory, or on record as its own where that
+    /// directory was another one then. Nothing is listed or removed for a record that says otherwise.
+    /// </summary>
+    private bool IsItsOwn(JobRecord job) =>
+        !Path.Exists(job.Folder) || Path.GetRelativePath(Temporary, Path.GetDirectoryName(job.Folder)!) == "."
+        || lifetimes.Get(Thing.Folder(job.Folder))?.Owner == LifetimeOwner.Terminal(job.ProcessId);
+
     private async Task<JobRecord> DecideAsync(JobRecord job, string? screen)
     {
         var outcome = job.Outcome!;
         if (job.TmanRun is { } label && outcome.Outcome is not (RunOutcome.Passed or RunOutcome.Cancelled)
-            && await TmanOutcome(label, CancellationToken.None).ConfigureAwait(false) is { } proven) outcome = proven;
+            && await AskTmanAsync(label).ConfigureAwait(false) is { } proven) outcome = proven;
         var full = FreeBytes(job.Folder) < NoRoom || FreeBytes(job.Cwd) < NoRoom;
         job = job with { Outcome = outcome, Ending = JobEndings.Of(outcome, full) };
         // Before its ending is on record: a server that goes on with the handler has no screen of it. A full disk may take it later.
@@ -202,24 +280,30 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
         return TrySave(job);
     }
 
-    private JobRecord TryOnce(JobRecord job, JobOutput output, string? screen)
+    private JobRecord TryOnce(JobRecord job, string? screen)
     {
+        var output = new JobOutput(job, store.KeptOf(job.ProcessId), Temporary);
         var handler = Handlers.For(job.Ending!.Value);
         try
         {
             BeforeTry?.Invoke(job);
+            if (!IsItsOwn(job)) throw new JobOutputException($"'{job.Folder}' is not on record as its folder, so nothing was removed");
             var (kept, leftOut) = output.Settle(handler, screen);
             lifetimes.Forget(Thing.Folder(job.Folder));
             var done = job.To(JobPhase.Settled) with { Kept = kept, LeftOut = Math.Max(leftOut, job.LeftOut), Problem = null };
             if (handler.ForRepair || kept.Count > 0) return Save(done);
-            _jobs.TryRemove(job.ProcessId, out _);
-            store.Remove(job.ProcessId);
+            if (!Drop(job.ProcessId)) TrySave(done);
             return done;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) // whatever it is: a job whose handler broke off would be left for good
         {
-            var problem = ex is JobOutputException ? ex.Message : $"the disk does not take it ({ex.GetType().Name})";
-            var failed = job with { Tries = job.Tries + 1, Problem = problem };
+            var problem = ex switch
+            {
+                JobOutputException => ex.Message,
+                IOException or UnauthorizedAccessException => $"the disk does not take it ({ex.GetType().Name})",
+                _ => $"a fault in BeagleTerm ({ex.GetType().Name})",
+            };
+            var failed = job with { Tries = job.Tries + 1, Problem = problem, Output = job.Output with { Remove = output.ToRemove } };
             failed = failed.To(failed.Tries < Tries.Count ? JobPhase.Ending : JobPhase.Stuck);
             ServerLog.Log($"jobs: what {job.ProcessId} ({job.Name}, {JobEndings.Wire(job.Ending!.Value)}) left could not be cleared, try {failed.Tries} of {Tries.Count}: {problem}", "jobs");
             failed = TrySave(failed);
@@ -240,18 +324,17 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
         if (job.Open) return false;
         if (job.Phase == JobPhase.Stuck)
         {
-            try { new JobOutput(job, store.KeptOf(processId), Temporary).RemoveRest(); }
+            var output = new JobOutput(job, store.KeptOf(processId), Temporary);
+            try { if (IsItsOwn(job)) output.RemoveRest(); }
             catch (JobOutputException ex)
             {
-                _jobs[processId] = job with { Problem = ex.Message };
+                TrySave(job with { Problem = ex.Message, Output = job.Output with { Remove = output.ToRemove } });
                 return false;
             }
             lifetimes.Forget(Thing.Folder(job.Folder));
             Left(job, null);
         }
-        if (!store.Remove(processId)) return false;
-        _jobs.TryRemove(processId, out _);
-        return true;
+        return Drop(processId);
     }
 
     /// <summary>The oldest results make room for the new ones. One whose handler failed stays: it says what is left.</summary>
@@ -262,8 +345,7 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
         {
             (count, bytes) = (count + 1, bytes + job.KeptBytes);
             if (count <= MostResults && bytes <= MostBytes) continue;
-            if (!store.Remove(job.ProcessId)) continue;
-            _jobs.TryRemove(job.ProcessId, out _);
+            if (!Drop(job.ProcessId)) continue;
             ServerLog.Log($"jobs: the result of {job.ProcessId} ({job.Name}) was removed to make room for newer ones", "jobs");
         }
     }

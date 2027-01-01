@@ -52,28 +52,42 @@ public sealed partial class SessionServer
 
     private void Recover(JobKeeper jobs, JobRecord job)
     {
-        if (job.Phase == JobPhase.Ending)
-        {
-            if (!job.By.Runs) _ = jobs.GoOn(job);
-            return;
-        }
         var id = job.ProcessId;
-        if (_processHandler.Runs(id) == true)
+        if (job.Phase == JobPhase.Running)
         {
-            jobs.TakeOver(job);
+            var answered = _operations.Get(OperationStore.IdForProcess(id));
+            if (_processHandler.Runs(id) == true)
+            {
+                // One that was given up while it ran is not reported again when it ends, so it is looked after here until it has.
+                if (answered is not { IsDone: true }) jobs.TakeOver(job);
+                return;
+            }
+        }
+        if (job.By.Runs) return;
+        // That server is gone, so nobody writes this any more: what it did last counts, not what was read while it still worked.
+        if (jobs.Find(id) is not { Open: true } now) return;
+        if (now.Phase == JobPhase.Ending)
+        {
+            _ = jobs.GoOn(now);
             return;
         }
         var operation = _operations.Get(OperationStore.IdForProcess(id));
-        if (operation is { IsDone: true } && operation.ResourceId == id)
+        var own = operation?.ResourceId == id ? operation : null;
+        if (own is { IsDone: true, Cut: not { MayStillRun: true } })
         {
-            _ = jobs.Ended(operation); // one that an earlier server had announced already
+            _ = jobs.Ended(own); // one that an earlier server had announced already
             return;
         }
-        // It is about to run again, or to answer; or it is another server's.
-        if (operation is { IsDone: false } || job.By.Runs || !KnowsItsTerminals() || !_heldElsewhere.IsEmpty) return;
+        // It is about to run again, or to answer; or it is another server's, or the host has not been looked at for it.
+        if (own is { IsDone: false } || _hostScanDue || !KnowsItsTerminals() || !_heldElsewhere.IsEmpty) return;
         var terminals = LeftRunning;
-        if (terminals.Unnamed || terminals.StillRunning.Contains(id)) return;
-        ServerLog.Log($"jobs: {id} ({job.Name}) ended with the server before this one, and nobody saw how", "jobs");
-        Shutdown.OperationRelaunch.SayForgotten(_operations, id, DateTimeOffset.UtcNow, job.Name, job.Cwd);
+        if (terminals.Unnamed || terminals.StillRunning.Contains(id) || _processHandler.Runs(id) == true) return;
+        if (own is not null) _ = jobs.Ended(own, gone: true);
+        else if (operation is not null) _ = jobs.TakenBackAsync(id); // it runs again under another id
+        else
+        {
+            ServerLog.Log($"jobs: {id} ({job.Name}) ended with the server before this one, and nobody saw how", "jobs");
+            Shutdown.OperationRelaunch.SayForgotten(_operations, id, DateTimeOffset.UtcNow, job.Name, job.Cwd);
+        }
     }
 }

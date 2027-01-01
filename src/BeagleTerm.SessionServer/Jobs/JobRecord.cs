@@ -57,6 +57,27 @@ internal sealed record JobRecord(string ProcessId, string Name, string Cwd, stri
         _ => throw new InvalidOperationException($"a job that is {Phase} can't become {next}"),
     };
 
+    private const string FolderPrefix = "bj-";
+
+    /// <summary>A name for the temporary folder of a job: short, for the sockets in it.</summary>
+    public static string NewFolderName() => FolderPrefix + Guid.NewGuid().ToString("N")[..8];
+
+    /// <summary>Whether it can be one that <see cref="JobKeeper"/> wrote. What is removed goes by it, so a damaged one counts as none.</summary>
+    [JsonIgnore]
+    public bool AddsUp =>
+        Name is not null && By is not null && Output is { Keep: not null, Remove: not null } && Kept is not null
+        && Cwd is not null && Path.IsPathFullyQualified(Cwd)
+        && Folder is not null && Path.IsPathFullyQualified(Folder) && Path.GetFileName(Folder) is { Length: 11 } name
+        && name.StartsWith(FolderPrefix, StringComparison.Ordinal) && name[FolderPrefix.Length..].All(char.IsAsciiHexDigitLower)
+        && (Ending is null || Enum.IsDefined(Ending.Value)) && Tries >= 0
+        && Phase switch
+        {
+            JobPhase.Running => true,
+            JobPhase.Ending => Outcome is not null && Tries < JobKeeper.Tries.Count,
+            JobPhase.Settled or JobPhase.Stuck => Outcome is not null && Ending is not null,
+            _ => false,
+        };
+
     [JsonIgnore] public bool Open => Phase is JobPhase.Running or JobPhase.Ending;
     [JsonIgnore] public long KeptBytes => Kept.Sum(f => f.Bytes);
 }

@@ -196,6 +196,167 @@ public sealed class JobKeeperTests : IDisposable
         Assert.Equal(JobPhase.Stuck, _rig.Keeper.Find(job.ProcessId)!.Phase); // it is told, not followed
     }
 
+    /// <summary>A job whose /tmp was too small puts a link to a larger disk in the place of its folder.</summary>
+    [SkippableFact]
+    public async Task ATemporaryFolderThatBecameALink_LosesOnlyTheLink()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "making a link needs a privilege on Windows");
+        var theirs = Directory.CreateDirectory(Path.Combine(_rig.Temporary, "..", "larger")).FullName;
+        foreach (var name in new[] { "build.log", "deep/file", "result.txt" }) JobRig.Write(theirs, name);
+        var job = _rig.Start(Keep("result.txt"));
+        Directory.Delete(job.Folder);
+        Directory.CreateSymbolicLink(job.Folder, theirs);
+        await _rig.EndAsync(job, exit: 1);
+        Assert.Equal(["screen.txt"], _rig.KeptOf(job));
+        Assert.All(new[] { "build.log", "deep/file", "result.txt" }, name => Assert.True(File.Exists(Path.Combine(theirs, name)), name));
+        Assert.False(Path.Exists(job.Folder));
+    }
+
+    [Fact]
+    public async Task ARecordThatNamesAFolderThatIsNotIts_RemovesNothing()
+    {
+        // By its name it could be one; it is neither in the temporary directory nor on record.
+        var theirs = JobRig.Write(Path.Combine(_rig.Cwd, "bj-0123abcd"), "file");
+        var job = _rig.Start();
+        _rig.Store.Write(job with { Folder = Path.GetDirectoryName(theirs)!, Outcome = new RunOutcome(RunOutcome.FailedVerdict, "exit-1"), Phase = JobPhase.Ending });
+        _rig.Restart();
+        var ending = _rig.Keeper.GoOn(_rig.Keeper.Find(job.ProcessId)!);
+        await _rig.PassUntilAsync(() => ending.IsCompleted);
+        Assert.Equal(JobPhase.Stuck, _rig.Keeper.Find(job.ProcessId)!.Phase);
+        Assert.True(await _rig.Keeper.RepairedAsync(job.ProcessId)); // the record goes, and nothing else
+        Assert.True(File.Exists(theirs));
+    }
+
+    [Fact]
+    public void ARecordThatDoesNotAddUp_CountsAsNone()
+    {
+        var job = _rig.Start();
+        var outcome = new RunOutcome(RunOutcome.FailedVerdict, "exit-1");
+        foreach (var damaged in new[]
+        {
+            job with { Folder = _rig.Cwd }, job with { Folder = "bj-0123abcd" }, job with { Cwd = "work" }, job with { Phase = JobPhase.Ending },
+            job with { Phase = JobPhase.Settled, Outcome = outcome }, job with { Phase = JobPhase.Ending, Outcome = outcome, Tries = JobKeeper.Tries.Count },
+        })
+        {
+            _rig.Store.Write(damaged);
+            Assert.Null(_rig.Store.Read(job.ProcessId));
+        }
+        _rig.Store.Write(job);
+        Assert.NotNull(_rig.Store.Read(job.ProcessId));
+    }
+
+    [Theory]
+    [InlineData("not-reached")]
+    [InlineData("start-unsure")]
+    public async Task OneThatMayStillRun_KeepsItsFolder_UntilItIsKnownToBeGone(string why)
+    {
+        var job = _rig.Start();
+        var given = JobRig.Over(job, OperationStore.States.CutOff, null);
+        given.Cut = new OperationStore.Cut("stop", why, DateTimeOffset.UtcNow, "");
+        await _rig.Keeper.Ended(given);
+        Assert.Equal((JobPhase.Running, true), (_rig.Keeper.Find(job.ProcessId)!.Phase, Path.Exists(job.Folder)));
+        await _rig.Keeper.Ended(given, gone: true).WaitAsync(TestTimeouts.Hang);
+        Assert.False(Path.Exists(job.Folder));
+    }
+
+    /// <summary>The next server starts while this one still works, and has read its jobs.</summary>
+    [Fact]
+    public void WhatAnotherServerDoesWithItsJobs_IsSeen()
+    {
+        var other = new ProcessIdentity(int.MaxValue, 1);
+        var (passes, fails) = (_rig.Start() with { By = other }, _rig.Start() with { By = other });
+        _rig.Store.Write(passes);
+        _rig.Store.Write(fails);
+        _rig.Restart();
+        Assert.Equal(2, _rig.Keeper.Unfinished().Count);
+
+        _rig.Store.Remove(passes.ProcessId);
+        _rig.Store.Write(fails with { Phase = JobPhase.Settled, Ending = JobEnding.Failed, Outcome = new RunOutcome(RunOutcome.FailedVerdict, "exit-1") });
+        Assert.Empty(_rig.Keeper.Unfinished());
+        Assert.Null(_rig.Keeper.Find(passes.ProcessId));
+        Assert.Equal(JobPhase.Settled, _rig.Keeper.Find(fails.ProcessId)!.Phase);
+    }
+
+    [SkippableFact]
+    public async Task APathThatIsNotItsOwnAnyMore_IsNotRemoved()
+    {
+        Skip.If(!OperatingSystem.IsWindows() && Environment.UserName == "root", "nothing can be held back from root");
+        var made = Path.Combine(_rig.Cwd, "made");
+        var first = _rig.Start(new JobDeclaration([], [made]));
+        Assert.Throws<JobOutputException>(() => _rig.Start(new JobDeclaration([], [Path.Combine(made, "below")]))); // the first one still runs
+        Assert.Single(Directory.EnumerateDirectories(_rig.Temporary));
+
+        // Its path goes and its folder does not: a later run makes the path anew, and that is not for the first one to clear.
+        JobRig.Write(made, "file");
+        using (HoldInPlace(first.Folder))
+        {
+            var ending = _rig.Keeper.Ended(JobRig.Over(first, exit: 1));
+            await _rig.PassUntilAsync(() => ending.IsCompleted);
+        }
+        Assert.False(Path.Exists(made));
+        Assert.Equal(JobPhase.Stuck, _rig.Keeper.Find(first.ProcessId)!.Phase);
+        Assert.Empty(_rig.Keeper.Find(first.ProcessId)!.Output.Remove);
+
+        JobRig.Write(made, "of the person");
+        Assert.Throws<JobOutputException>(() => _rig.Start(new JobDeclaration([], [made]))); // made while the command waited for its turn
+        Assert.True(await _rig.Keeper.RepairedAsync(first.ProcessId));
+        Assert.True(File.Exists(Path.Combine(made, "of the person")));
+    }
+
+    /// <summary>Nothing can remove the folder until this is let go.</summary>
+    private static IDisposable HoldInPlace(string folder)
+    {
+        var file = JobRig.Write(folder, "held/file");
+        if (OperatingSystem.IsWindows()) return new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None);
+        var held = Path.GetDirectoryName(file)!;
+        File.SetUnixFileMode(held, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        return new Release(() => File.SetUnixFileMode(held, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute));
+    }
+
+    private sealed class Release(Action release) : IDisposable
+    {
+        public void Dispose() => release();
+    }
+
+    /// <summary>The server sees that it runs at the moment in which it ends.</summary>
+    [Fact]
+    public async Task OneThatEndsWhileItIsTakenOver_HasEnded()
+    {
+        for (var i = 0; i < 50; i++)
+        {
+            var job = _rig.Start();
+            var ends = Task.Run(() => _rig.Keeper.Ended(JobRig.Over(job, exit: 1)));
+            _rig.Keeper.TakeOver(job);
+            await ends.WaitAsync(TestTimeouts.Hang);
+            Assert.Equal((JobPhase.Settled, JobPhase.Settled), (_rig.Keeper.Find(job.ProcessId)!.Phase, _rig.Store.Read(job.ProcessId)!.Phase));
+        }
+    }
+
+    [Fact]
+    public async Task AFaultOfOurs_IsTriedAndToldToo()
+    {
+        var job = _rig.Start();
+        _rig.Keeper.BeforeTry = static _ => throw new InvalidOperationException("its own words stay in the log");
+        var ending = _rig.Keeper.Ended(JobRig.Over(job, exit: 1));
+        await _rig.PassUntilAsync(() => ending.IsCompleted);
+        Assert.Equal((JobPhase.Stuck, "a fault in BeagleTerm (InvalidOperationException)"), (_rig.Keeper.Find(job.ProcessId)!.Phase, _rig.Keeper.Find(job.ProcessId)!.Problem));
+    }
+
+    [Fact]
+    public async Task WhatAnEarlierTryKept_IsNotJudgedAgain()
+    {
+        var job = _rig.Start(Keep("report.log"));
+        var report = Path.Combine(_rig.Cwd, "report.log");
+        using (var file = new FileStream(report, FileMode.Create)) file.SetLength(6 * 1024 * 1024);
+        // As the first try left it, when something else could not be removed then.
+        Directory.CreateDirectory(Path.Combine(_rig.Keeper.KeptOf(job), "cwd"));
+        File.Copy(report, Path.Combine(_rig.Keeper.KeptOf(job), "cwd", "report.log"));
+        await _rig.EndAsync(job, exit: 1);
+        var now = _rig.Keeper.Find(job.ProcessId)!;
+        Assert.Equal(0, now.LeftOut);
+        Assert.Equal(6 * 1024 * 1024, now.Kept.Single(k => k.Name == "cwd/report.log").Bytes);
+    }
+
     [Fact]
     public async Task TheOldestResults_MakeRoom()
     {

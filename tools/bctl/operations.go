@@ -67,6 +67,9 @@ func cmdOp(args []string) {
 		if err != nil {
 			fatal(err.Error())
 		}
+		if hasFlag(rest, "--unrepaired") && !listsUnrepaired(result) {
+			fatal("this session server is too old to tell which operations wait for a repair; bctl op list shows them all")
+		}
 		outputJSON(json.RawMessage(result), pretty)
 
 	case "get", "wait", "cancel", "repaired":
@@ -207,6 +210,14 @@ func parseOpFlags(args []string) (timeoutSec float64, force string, remaining []
 		}
 	}
 	return timeoutSec, force, remaining, nil
+}
+
+// listsUnrepaired reports whether the server answered what was asked: an older one ignores it and lists every operation.
+func listsUnrepaired(result json.RawMessage) bool {
+	var said struct {
+		Unrepaired bool `json:"unrepaired"`
+	}
+	return json.Unmarshal(result, &said) == nil && said.Unrepaired
 }
 
 func hasFlag(args []string, flag string) bool {

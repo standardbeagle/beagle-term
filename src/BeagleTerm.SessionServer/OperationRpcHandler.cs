@@ -159,9 +159,12 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
     {
         if (request.IsNotification) return;
         var runningOnly = request.GetParam("runningOnly") is { ValueKind: JsonValueKind.True };
+        var unrepaired = request.GetParam("unrepaired") is { ValueKind: JsonValueKind.True };
         await client.WriteResponseAsync(request.Id, new
         {
-            operations = (request.GetParam("unrepaired") is { ValueKind: JsonValueKind.True } ? Unrepaired() : _store.List(runningOnly)).Select(op => Project(op)).ToArray(),
+            // Said back: a server from before this was asked lists them all, and the caller must be able to tell.
+            unrepaired = unrepaired ? true : (bool?)null,
+            operations = (unrepaired ? Unrepaired() : _store.List(runningOnly)).Select(op => Project(op)).ToArray(),
             daemonInstanceId = SessionServer.InstanceId,
         }, ct);
     }

@@ -213,8 +213,9 @@ public sealed class JobEndingsTests : IAsyncLifetime
             await using var client = await DaemonWireClient.ConnectAsync(next);
             await IsKeptAsync(job, handlerBegun ? "failed" : "lost", client, next);
 
-            var unrepaired = Result(await client.RequestAsync("operation.list", new { unrepaired = true })).GetProperty("operations");
-            Assert.Equal(Op(job), Assert.Single(unrepaired.EnumerateArray()).GetProperty("operationId").GetString());
+            var unrepaired = Result(await client.RequestAsync("operation.list", new { unrepaired = true }));
+            Assert.True(unrepaired.GetProperty("unrepaired").GetBoolean());
+            Assert.Equal(Op(job), Assert.Single(unrepaired.GetProperty("operations").EnumerateArray()).GetProperty("operationId").GetString());
             Result(await client.RequestAsync("operation.repaired", new { operationId = Op(job) }));
             Assert.Empty(Directory.EnumerateFileSystemEntries(JobsFolder));
         }
@@ -248,6 +249,22 @@ public sealed class JobEndingsTests : IAsyncLifetime
             sessionManagerId = _manager, command = Program, args = Script("exit 0"), cwd = _cwd, cols = 80, rows = 24, launch = "operation", remove = new[] { ".." },
         });
         Assert.Equal("bad-output", refused.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Result(await _client.RequestAsync("operation.cancel", new { operationId = Op(job) }));
+        await UntilAsync(() => _server.JobsForTests.Find(job.ProcessId) is null);
+    }
+
+    /// <summary>A client can name any run as the one it goes on from.</summary>
+    [Fact]
+    public async Task OneThatStillRuns_IsNotClearedForAnotherThatNamesIt()
+    {
+        var job = await StartAsync(Waits);
+        await UntilItWroteAsync(job);
+        Result(await _client.RequestAsync("process.spawn", new
+        {
+            sessionManagerId = _manager, command = Program, args = Script("exit 0"), cwd = _cwd, cols = 80, rows = 24, launch = "operation", continueOf = job.ProcessId,
+        }));
+        Assert.Equal(JobPhase.Running, _server.JobsForTests.Find(job.ProcessId)!.Phase);
+        Assert.True(Directory.Exists(job.Folder));
         Result(await _client.RequestAsync("operation.cancel", new { operationId = Op(job) }));
         await UntilAsync(() => _server.JobsForTests.Find(job.ProcessId) is null);
     }

@@ -38,8 +38,7 @@ internal sealed class JobStore(string directory)
         try
         {
             using var file = new FileStream(Path.Combine(directory, id, RecordName), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            return JsonSerializer.Deserialize<JobRecord>(file) is { Name: not null, Cwd: not null, Folder: not null, By: not null, Output: { Keep: not null, Remove: not null }, Kept: not null } job
-                && job.ProcessId == id ? job : null;
+            return JsonSerializer.Deserialize<JobRecord>(file) is { AddsUp: true } job && job.ProcessId == id ? job : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
     }

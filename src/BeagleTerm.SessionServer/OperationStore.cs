@@ -62,7 +62,7 @@ internal sealed class OperationStore
         States.Lost => new JobEnd(command) { Unseen = "record-evicted" }.Outcome,
         States.CutOff => new JobEnd(command)
         {
-            Unseen = cut?.Why is Shutdown.OperationRelaunch.StartUnsure or Shutdown.OperationRelaunch.NotReached ? "cut-off-restart-unsure" : "cut-off-not-run-again",
+            Unseen = cut is { MayStillRun: true } ? "cut-off-restart-unsure" : "cut-off-not-run-again",
         }.Outcome,
         _ => new JobEnd(command) { ExitCode = exitCode, NeverRan = neverRan, Stopped = stopped, UnknownExit = unknownExit, LostWithHost = lostWithHost }.Outcome,
     };
@@ -77,7 +77,12 @@ internal sealed class OperationStore
     internal const int MaxRecords = 2000;
 
     /// <summary>How an operation was cut off (<see cref="States.CutOff"/>): what the server did, why it was not run again, when, and what to do now.</summary>
-    internal sealed record Cut(string Action, string Why, DateTimeOffset At, string Note);
+    internal sealed record Cut(string Action, string Why, DateTimeOffset At, string Note)
+    {
+        /// <summary>It was given up because nobody could tell, not because it is known to have ended.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool MayStillRun => Why is Shutdown.OperationRelaunch.StartUnsure or Shutdown.OperationRelaunch.NotReached;
+    }
 
     internal sealed class Operation
     {
