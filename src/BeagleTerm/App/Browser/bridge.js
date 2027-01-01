@@ -511,9 +511,9 @@
 
   // ---- reading the clipboard ---------------------------------------------------------------------
   // The web view refuses it to every page here. This asks the window, which answers for a site the user allowed
-  // (browser-clipboard.svelte.ts). Only the panel's own page asks: in a frame inside it the web view's refusal stands.
+  // (browser-clipboard.svelte.ts). A frame inside the page has no bridge: there the web view's refusal stands.
   // The text goes to the caller alone: never into the log or the telemetry above.
-  if (parentWin === window.top && typeof Clipboard !== 'undefined' && navigator.clipboard) {
+  if (typeof Clipboard !== 'undefined' && navigator.clipboard) {
     var reads = new Map();
     var readSeq = 0;
     var readText = function () {
