@@ -1,0 +1,65 @@
+{
+  "name": "show-me",
+  "poster": 22.4,
+  "segments": [
+    {
+      "id": "hook",
+      "type": "coldopen",
+      "from": "show",
+      "at": "mark:beside",
+      "dur": 2.4
+    },
+    {
+      "id": "show",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/show.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "A live chart beside Claude's terminal"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "I'm in BeagleTerm, a desktop terminal. I asked Claude, \"Is the new search really faster?\" It answered, \"Yes. It uses an index, so it is much faster.\" <#0.2#> But there's no number."
+      },
+      {
+        "id": "n2",
+        "text": "I'd rather see real numbers than take Claude's word for it, so I type two words: \"Show me.\""
+      },
+      {
+        "id": "n3",
+        "text": "A chart opens by itself as Claude measures both searches, and I move it beside the terminal. Lower is faster. Claude's scripted for this film; the measuring and what BeagleTerm shows are real.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n4",
+        "text": "The new search sits above the old one: slower at every size, more than twice as slow at thirty thousand entries. <#0.2#> Claude writes, \"I was wrong.\" The index gets rebuilt for every request."
+      },
+      {
+        "id": "n5",
+        "text": "A card shows Claude's plan: build the index once, keep it, and measure again. That fixes the cause and won't leave me guessing, so I press Approve, and Claude makes the change."
+      },
+      {
+        "id": "n6",
+        "text": "It measures again: the kept index hugs the bottom, more than a hundred times faster than the old one at thirty thousand. <#0.2#> With a chart beside the terminal, I'll always say, \"Show me.\"",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
