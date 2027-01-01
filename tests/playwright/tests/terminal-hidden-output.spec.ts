@@ -10,9 +10,10 @@ import { testTempDir, type TestTempDir } from '../fixtures/temp';
  * What a program prints while something else is in front of its terminal is there when the terminal comes back, and stays
  * there while the program goes on.
  *
- * A terminal that is made anew attaches with the size of its pane, and its pane is still moving: when the session server's
- * repaint came, the terminal had other rows and columns than the repaint was drawn for. Its cursor then stood on the wrong row,
- * and the next lines were written over the last ones, or below a gap (repaint-size.ts). Here the answers of the session server come late and the window
+ * Behind a tab, on another desktop and docked, a tile keeps its terminal. Moved into a pane beside something, it is made
+ * anew: it attaches with the size of its pane, and its pane is still moving. When the session server's repaint came, the
+ * terminal had other rows and columns than the repaint was drawn for. Its cursor then stood on the wrong row, and the next
+ * lines were written over the last ones (repaint-size.ts). Here the answers of the session server come late and the window
  * changes meanwhile, so that happens every time and not now and then.
  */
 const ACTIVE = '.desktop-content:not(.hidden)';
@@ -75,7 +76,8 @@ async function start(page: Page, panel: boolean) {
   await closeAllSessions();
   await page.setViewportSize({ width: 1700, height: 440 });
   await waitForSession(page, '/?auto-session');
-  await textarea(page).fill(`/x ${program}`);
+  // A tile: its terminal has as many rows as its pane holds. A block in the console keeps its height.
+  await textarea(page).fill(`/tile ${program}`);
   await textarea(page).press('Enter');
   const tell = (name: string) => writeFileSync(temp!.file(name), '');
   return {
@@ -90,7 +92,7 @@ async function start(page: Page, panel: boolean) {
       await expect.poll(async () => (await linesOf(page)).at(-1), { timeout: 20_000 }).toBe(lines(33, 33)[0]);
       await page.waitForTimeout(LATE_MS + 400); // the new size is told and answered
       tell('back');
-      await expect.poll(async () => (await linesOf(page)).at(-1), { timeout: 20_000 }).toBe(lines(36, 36)[0]);
+      await expect.poll(async () => (await linesOf(page)).some((line) => line.startsWith('line 36 ')), { timeout: 20_000 }).toBe(true);
       // None is missing, and no empty one stands between them.
       expect(await linesOf(page)).toEqual(lines(1, 36));
     },
@@ -113,7 +115,7 @@ test('a panel in front, and its own tab chosen again', async ({ page }) => {
   const program = await start(page, true);
   await expect(panelTab(page)).toHaveAttribute('aria-selected', 'true', { timeout: 60_000 });
   await program.printBehind();
-  await program.comesBack(() => page.locator(`${ACTIVE} [data-testid="pane-tab"][data-tab-kind="cli"]`).first().click(), { anew: false });
+  await program.comesBack(() => page.locator(`${ACTIVE} [data-testid="pane-tab"][data-tab-kind="cli"] .glyph.own`).click(), { anew: false });
 });
 
 test('another desktop in front', async ({ page }) => {
@@ -130,5 +132,5 @@ test('docked', async ({ page }) => {
   await page.locator(`${ACTIVE} .exec-slot:not(.parked) .execution-block`).last().getByTestId('pane-dock').click();
   await expect(dockCards(page)).toHaveCount(1);
   await program.printBehind();
-  await program.comesBack(() => dockCards(page).locator('.dock-restore').first().click(), { anew: true });
+  await program.comesBack(() => dockCards(page).locator('.dock-restore').first().click(), { anew: false });
 });
