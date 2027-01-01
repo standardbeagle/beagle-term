@@ -15,6 +15,8 @@
     query?: string;
     /** Said when there is no conversation at all; null: the caller says it above the rows. */
     none: string | null;
+    /** What the search looks in. */
+    finds: string;
     testid: string;
     /** A conversation is being opened: no other row can be pressed. */
     busy: boolean;
@@ -38,7 +40,7 @@
   }
 
   let {
-    read, query = '', none, testid, busy, says, onPick, onClose, onEscape, above, facts, actions, under,
+    read, query = '', none, finds, testid, busy, says, onPick, onClose, onEscape, above, facts, actions, under,
     items = $bindable([]), error = $bindable(null), dialog = $bindable()
   }: Props = $props();
 
@@ -123,7 +125,7 @@
     <header>
       <strong>Resume a conversation</strong>
       <input type="search" bind:this={search} bind:value={text} oninput={searched} maxlength="200"
-        placeholder="Search by title, folder or branch" aria-label="Search conversations" data-testid="resume-search" />
+        placeholder="Search by {finds}" aria-label="Search conversations" data-testid="resume-search" />
       <button data-panel-close type="button" class="close" aria-label="Close" onclick={onClose}>×</button>
     </header>
 

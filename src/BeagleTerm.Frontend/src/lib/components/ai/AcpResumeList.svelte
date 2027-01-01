@@ -54,5 +54,5 @@
   {#if failure?.id === c.id}<p class="error" role="alert" data-testid="resume-failure">{failure.message}</p>{/if}
 {/snippet}
 
-<ConversationList {read} {query} {says} {above} {facts} {under} {onClose} busy={false} onPick={pick} testid="acp-resume-list"
+<ConversationList {read} {query} {says} {above} {facts} {under} {onClose} busy={false} onPick={pick} finds="title or folder" testid="acp-resume-list"
   none={unsupported ? null : `${agentName} has no earlier conversation in this folder.`} />
