@@ -1,30 +1,66 @@
 ---
 title: Live output
-description: Commands that return objects render as interactive tables and git panels instead of text.
+description: Commands that return PowerShell objects render as interactive tables, alongside git panels, build checks, and a read-only SQLite browser.
 ---
 
-After this page you know which outputs become interactive and what you can do with them.
+When a command returns PowerShell objects, BeagleTerm shows a table you can sort, filter, tick, and act on right in place instead of flat text. You run those commands in the **command bar**, BeagleTerm's built-in shell prompt backed by PowerShell and a [bash layer](../../features/bash/). Beyond tables, `git status` opens a panel tab, a test or build run gets a chip that opens a results panel, and a SQLite file opens in a read-only browser.
 
-## Objects, not text
+## Find and stop a stuck server
 
-The shell is PowerShell with a bash layer, so many commands return objects. The daemon converts them and the window renders a widget instead of printing columns: file listings, processes, services, network listeners, code search results, and database query results each get a grid, and builds, test runs, and progress get their own cards.
+Suppose port 8000 is already taken by a test server nobody stopped. You run `python3 -m http.server 8000` in the command bar, and it fails with `Address already in use`.
 
-Interactions that exist today:
+Run `Get-Process | Select-Object Id, CommandLine` to list each process alongside the command that started it. In this example, that command line names the port. (Plain `Get-Process` gives `Id`, `CPU(s)`, and `ProcessName`.)
 
-- Expand a directory row in place and navigate by keyboard.
-- Run a row action on the item. Actions run on the session that produced the row and refuse to run if that session is gone; they are never rerouted to another host.
-- Watch a process list live, with CPU, working set, threads, and handles updating.
-- Drop files onto a listing to upload them. See [File transfer](../../features/file-transfer/).
+Sorting, filtering, and grouping all run on the rows already shown, so the command doesn't run again:
 
-The table has a filter box, group-by, and clickable sort headers. Selecting rows binds them to `$sel`. The demo below is a stand-in for the feel of an interactive table, built for this page with sample rows.
+- Click a column header to sort by it, and click again to turn the order around.
+- Type `http.server` into **Filter (text, or Column:text)**. The two rows left read `python3 -m http.server 8000` and a second forgotten one, `python3 -m http.server 8001`.
+- Search a single column with `CommandLine:8000`.
+- A count such as `2 of 8` shows beside the box so you can see how many rows matched.
+- Click **Group** when you want rows with the same column value grouped together, such as grouping a `Get-Process` table by `ProcessName`.
+
+Tick only the rows you want to stop. Both servers here are forgotten ones, so tick both. The bar above the table shows `2 in $sel`, because `$sel` is a variable in that shell session holding those PowerShell objects themselves rather than their text. Running `$sel.Id` prints their IDs.
+
+Click **Pipe to…** to put `$sel | ` in the command bar. If you'd rather check before stopping anything, finish the line with `Stop-Process -WhatIf` (`$sel | Stop-Process -WhatIf`) and press `Enter`. It prints one line per process, such as `What if: Performing the operation "Stop-Process" on target "python3 (176)".`, and stops nothing. When you're ready to stop them, click **Pipe to…** again, finish the line with `Stop-Process` (`$sel | Stop-Process`), and press `Enter`: it prints nothing, and the processes are gone. Click **Clear** to empty the ticks.
+
+That's how three of four dev servers are stopped in the film below.
+
+![BeagleTerm process grid filtered to four dev servers, with three ticked and piped into Stop-Process](film:tick-and-pipe)
+
+Run `python3 -m http.server 8000` again, and it serves.
+
+The table below uses sample rows built for this page so you can try sorting and filtering, and it isn't BeagleTerm itself.
 
 import LiveTable from '../../../../components/LiveTable.astro';
 
 <LiveTable />
 
-Ticked rows go into the `$sel` variable, and the grid's **Pipe to…** button starts the command bar with `$sel | `, so you type only the next command. Because `$sel` holds the objects and not their text, `$sel | Stop-Process` stops exactly those processes. That's how three of four dev servers are stopped in the film below.
+## Which commands become tables
 
-![BeagleTerm process grid filtered to four dev servers, with three ticked and piped into Stop-Process](film:tick-and-pipe)
+A table is the default for any command in the command bar that returns PowerShell objects: processes, file listings (`ls`, `Get-ChildItem`), services, network listeners, code search results, and objects from your own scripts (`[pscustomobject]`, `Select-Object Name, Id`). Plain strings and numbers stay text, even though PowerShell treats them as objects. Tables for script objects show at most 16 columns and 500 characters per cell; click a row's **i** button to open its details and see every property.
+
+Above each object result sits a switch with **Grid**, **Styled**, and **Text**:
+
+- **Grid** is the default table view. Change the default under **Settings > Object styles > Show results as**.
+- **Styled** formats results with style rules; see [Styling your output](../../features/styling-output/).
+- **Text** switches back to plain printed text.
+
+You get plain text instead of a table when a program prints its own output, such as `npm`, `git diff`, or `cargo`, or when the switch above the result is set to **Text**. Commands run inside a **terminal tile** (a pane running its own shell rather than the command bar; see [Background and dock](../../features/background-and-dock/)) also print text. For tables from a PowerShell terminal tile, see [Tables inside a PowerShell terminal](#tables-inside-a-powershell-terminal).
+
+## Working with processes, files, and rows
+
+Process and file tables add controls for the items they list.
+
+Plain `Get-Process` tables include a switch between **Fixed** and **Live**, where **Live** keeps the CPU figure updating in place. Each row also has a **Stop** button that runs `Stop-Process -Id` with that row's ID, so you can end one process without ticking rows.
+
+File listings from `ls` let you switch among **long**, **grid**, **tree**, **cols**, and **tiles** views, and the arrow keys move through rows. Click the arrow beside a folder to open it in place, or drop files onto a listing to upload them (see [File transfer](../../features/file-transfer/)). Each row carries action buttons too:
+
+- File rows include **view**, **edit**, and **copy path**.
+- Folder rows include **cd**, **copy**, and **get**.
+
+When PowerShell has a known `Set-` command for a property, such as a process's priority class, you can edit that cell right in the table. BeagleTerm shows the exact command first and won't run it until you confirm.
+
+Selections (`$sel`) and row actions both run in the shell session that produced the table, on that session's host, held by BeagleTerm's **session server** (the background program that holds your shell sessions). If that session is gone, BeagleTerm tells you and refuses the action rather than rerunning anything or sending it to another host. Run the command again in a live session to get a table you can act on.
 
 ## Inspecting pipeline stages
 
@@ -32,14 +68,67 @@ A plain pipeline with several stages, like `Import-Csv orders.csv | Where-Object
 
 ![BeagleTerm X-ray strip showing pipeline stage counts with dropped rows struck through](film:pipeline-lost-rows)
 
+## Build a command in a form
+
+To zip a folder without memorizing flags, type `Compress-Archive` in the command bar and press `Ctrl+Shift+F` for its options form.
+
+Each option gets a field, fixed choices like `CompressionLevel` get lists, and empty required fields are named ("Still needed"). Options every PowerShell command shares, like `-Verbose`, aren't listed; add them on the command line. Only PowerShell commands, functions, and scripts get option fields; programs like `git` or `npm` get one arguments field.
+
+With `Path` `photos`, `DestinationPath` `photos.zip`, and `CompressionLevel` `NoCompression`, the form shows the whole command:
+
+```powershell
+Compress-Archive -Path 'photos' -DestinationPath 'photos.zip' -CompressionLevel 'NoCompression'
+```
+
+**Run** runs it in the session it was opened from, **Insert** puts it in the command bar for editing, and `Esc` closes the form. Afterward, **Form** on the result reopens the form with those values.
+
 ## Git panels
 
-`git status` in a repository opens a git panel beside the terminal. Each panel is bound to the repository it was spawned from, not to the session's current directory. Running `git status`, then `cd ../web`, then `git status` yields two panels.
+Running `git status` in the command bar opens a git panel as a tab instead of printing status text (see [Background and dock](../../features/background-and-dock/)). Inside the panel, you can:
 
-- Disconnect freezes a panel. It keeps its last data, marked stale, and Reconnect resumes it.
-- Close removes it.
-- A status panel offers Fetch, Pull, staging, and commit.
+- Switch among **Changes**, **Log**, **Branches**, **Stash**, **Tags**, and **Reflog** views.
+- Stage files, write a commit message and commit, or run **Fetch**, **Pull**, and **Push**.
 
-## Read-only database browser
+Running `git log` opens the commit graph, while other git commands such as `git diff` print text as always. If you want plain git output from `git status` or `git log`, press `Ctrl+Enter` instead of `Enter`, or click **Run standard** on the result.
 
-`/db file.sqlite` opens a SQLite file read-only on the session's host, with one SELECT per query, a memory guard, and a query timeout.
+Each panel stays bound to the working tree it was opened from, not to the session's current folder. Running `git status`, `cd ../web` into a folder of another repository, and `git status` again gives you two panels, while running `git status` again in the same tree refreshes that panel. Three controls manage a panel:
+
+- **Disconnect** freezes the panel when you want to keep its last snapshot visible without refreshing it; the panel marks that data stale.
+- **Reconnect** resumes updates on a disconnected panel.
+- **Close** removes the panel.
+
+## Build, test, and lint checks
+
+When you run a known build, test, or lint tool (such as `dotnet test`, `npm test`, `pytest`, `cargo build`, `eslint`, or `tsc`), its command block gets a **Checks** chip such as `Checks · 1 failed`. The chip appears on the command's block both in the command bar's output and in terminal tiles.
+
+Click the chip to open a panel with three parts:
+
+- Problems listed as `file:line`, keeping at most 200 per run; click one to open the editor at that line.
+- Failed tests listed by name, keeping at most 100 per run.
+- **Rerun** to run the command again.
+
+Even when a run hits those caps, the summary counts include every problem and failed test.
+
+## Read-only SQLite browser
+
+Type `/db orders.db` in the command bar to open a SQLite file on the session's host in read-only mode. You can open a `.db`, `.sqlite`, or `.sqlite3` file the same way from an `ls` listing: point at its row, click the three dots, and choose **Database**. It opens SQLite files only, with tables and columns on the left beside a query box. Press `Ctrl+Enter` to run a query and `Esc` to close the viewer.
+
+You can run one `SELECT` or `WITH` statement at a time, and any other statement is refused. Queries stop after 2 seconds and return at most 1,000 rows and 256 columns. A text or blob cell over 64 KiB isn't shown whole, and an answer over 4 MiB is cut and says "Results truncated."
+
+## Tables inside a PowerShell terminal
+
+Inside a PowerShell terminal that BeagleTerm started (PowerShell 7 or Windows PowerShell 5.1 launched as plain `pwsh` or `powershell`), end a command with `| tbl` to open a table beside the terminal, such as `Get-Process | tbl`.
+
+Only text leaves the PowerShell session, while the objects themselves stay inside your shell. Add `-PassThru` when you want to pick rows and send those original objects further down a pipeline: run `Get-Service | tbl -PassThru | Stop-Service`, tick the rows you want, and press **Use ticked rows**.
+
+A `tbl` table holds at most 500 rows, 24 columns, 500 characters per cell, and 240 KiB in total. If anything gets cut, the line below the table says how much was left out.
+
+## Show pictures in a terminal tile
+
+A terminal tile draws pictures that a program prints in the Sixel or iTerm2 inline image format, so you can check a chart without leaving your shell. Once you install `chafa` (a separate tool, not part of BeagleTerm), run:
+
+```
+chafa -f sixel chart.png
+```
+
+The session server keeps the picture, so it's still there after you reload or close and reopen the window. Only pictures wholly on the screen come back, not ones scrolled out of sight or from before the terminal's width changed. A picture over 4 MiB is shown but not kept; see [limitations](../../reference/limitations/) for the rest.
