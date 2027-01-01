@@ -206,7 +206,7 @@ internal sealed partial class BacklogService : IDisposable
                 {
                     var judged = BacklogClosingWord.AtEnd(one, one with { Landing = LandingAtEnd(one) }, AskedAtEnd(was), Now);
                     if (judged != one) _store.Put(one = judged);
-                    if (one is { Succeeded: true, EndedAt: { } end }) Measure(one, end);
+                    if (one is { Succeeded: true, EndedAt: { } end }) AgentFinished(one, end);
                 }
                 changed.Add(one);
             }
@@ -1272,7 +1272,7 @@ internal sealed partial class BacklogService : IDisposable
                 _store.Put(done);
                 // An agent that failed or was closed from outside measures nothing about how long the work takes.
                 // One whose session was closed was measured when it finished.
-                if (done.Succeeded && done.Close is null) Measure(item, at);
+                if (done.Succeeded && done.Close is null) AgentFinished(item, at);
             }
         }
         if (done is null) return;
@@ -2207,7 +2207,7 @@ internal sealed partial class BacklogService : IDisposable
                 {
                     // The look that sees it may come long after the grace (a restart in between); the agent did not work then.
                     var free = slot.Since + IdleGrace;
-                    if (_store.Get(id) is { State: BacklogStates.Running } item) Measure(item, free < now ? free : now);
+                    if (_store.Get(id) is { State: BacklogStates.Running } item) AgentFinished(item, free < now ? free : now);
                     ServerLog.Log($"backlog: {id}'s agent is finished; its slot is free");
                 }
                 else if (slot is { Free: true } && was is not { Free: true })
@@ -2221,8 +2221,11 @@ internal sealed partial class BacklogService : IDisposable
         }
     }
 
-    /// <summary>Keeps how long an item held its slot, the first time it comes free. Under <c>_gate</c>.</summary>
-    private void Measure(BacklogItem item, DateTime end)
+    /// <summary>
+    /// An item's agent is finished: it rests with nothing left to do, or its terminal ended well. Told of both, so it may come twice for one start;
+    /// how long the item held its slot is kept the first time. Under <c>_gate</c>.
+    /// </summary>
+    private void AgentFinished(BacklogItem item, DateTime end)
     {
         if (item.Reopened || item.StartedAt is not { } start || end <= start) return;
         double? waited = _asked.TryGetValue(item.Id, out var asked)
