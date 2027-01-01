@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { agentFace, chosenName, cleanTitle, dockIdentity, givenName, programOf, type DockIdentityInput } from './dock-identity';
+import { agentFace, chosenName, cleanTitle, dockIdentity, givenName, isKnownAgent, KNOWN_AGENTS, programOf, type DockIdentityInput } from './dock-identity';
 import type { RepoIdentity } from '$lib/types/terminal';
 
 const repo = (root: string, branch?: string, extra: Partial<RepoIdentity> = {}): RepoIdentity =>
@@ -18,8 +18,14 @@ describe('the mark and colour say which agent runs', () => {
     expect(id.color).toBe('#d97757');
   });
 
+  it('takes a name that other programs have too for the agent only on the word of the daemon', () => {
+    expect(['pi', 'atomic'].map(isKnownAgent)).toEqual([false, false]);
+    expect(dockIdentity(pty({ command: 'pi 1000', daemonAgent: undefined })).who).not.toBe('Pi');
+    expect(dockIdentity(pty({ command: 'pi', daemonAgent: 'pi' })).who).toBe('Pi');
+  });
+
   it('gives every known agent its own mark and colour', () => {
-    const names = ['claude', 'codex', 'copilot', 'gemini', 'opencode', 'agy', 'aider', 'amp', 'goose', 'kimi', 'crush', 'cursor-agent', 'qwen'];
+    const names = [...KNOWN_AGENTS];
     const faces = names.map(agentFace);
     expect(new Set(faces.map((f) => f.mark)).size).toBe(names.length);
     expect(new Set(faces.map((f) => f.color)).size).toBe(names.length);

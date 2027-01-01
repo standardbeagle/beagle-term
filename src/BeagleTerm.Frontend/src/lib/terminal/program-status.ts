@@ -26,7 +26,7 @@ export interface ProgramStatusRecord {
   msg?: string;
   /** Epoch ms (daemon clock) of the report that made it. */
   at: number;
-  /** `osc7501`, or the alias that made it: `beagle-state`, `beagle-status`, `osc9-4`. */
+  /** `osc7501`, or the alias that made it: `beagle-state`, `beagle-status`, `osc9-4`, `notification`, `bell`. */
   source?: string;
 }
 
