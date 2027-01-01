@@ -20,6 +20,7 @@ there is generated from the same registry the commands dispatch from.
 | `/claude [options] [prompt]` | Claude chat, started that way: `--model`, `--effort`, `--permission-mode`, `--add-dir` | The same |
 | `/claude --resume [id \| words]` | An earlier conversation, from the list | The same |
 | `/claude --continue` | The newest conversation of this folder | The same |
+| `/acp --resume [agent]` | An earlier conversation of that agent, from the list | The same |
 | `/acp [agent [args]]` | ACP agent chat | An Agent Client Protocol agent CLI (`copilot`, `agy`, `opencode`, `codex`, `cursor`, or any other) |
 
 Text after `/claude` becomes the first prompt (`/claude Review my script`). There are no
@@ -32,6 +33,9 @@ The same in every agent chat, `/claude` and `/acp`:
 - **What you have not sent is kept**: through a reload, a closed window, another desktop and a restart of the agent, on the
   computer BeagleTerm's window runs from. It goes when you send or delete it, and when you close the chat. One nobody came back to
   goes after 60 days. Attached files are not kept.
+- **Attached files**: a picture is shown small in your message. An agent that takes pictures gets it with the message, up to 10 MB each;
+  any other reads the file. Reading a file you attached is not asked about for as
+  long as that agent runs; changing it is.
 - **Earlier prompts**: ↑ in an empty box brings back what you last sent to an agent in this folder on this host, ↑ and ↓ go on
   from there. Ctrl+R searches them for the words in the box; Enter puts one in the box, Escape closes the list. What you wrote yourself is
   never replaced by ↑. The last 100 are kept, none longer than 4,000 characters.
@@ -145,6 +149,13 @@ BeagleTerm puts the ACP arguments before your flags unless you already specified
 flags you type are passed verbatim and never added to (`/acp my-agent --serve`). Each agent
 uses its own sign-in; there is no API key or model setting in BeagleTerm. Gemini CLI is
 end-of-life and replaced by Antigravity: use `/acp agy`.
+
+**Earlier conversations.** `/resume` in the chat, **Resume an earlier conversation** in an empty one, or `/acp --resume agy` lists
+what the agent keeps for this folder, also from a terminal. Words after `/resume` search. The chosen conversation opens with its
+messages: in the chat's place while nothing was said there, else beside it. One that is open already is gone to. An agent that keeps no list says so.
+
+**Commands of the agent's terminal.** `/resume`, `/login` and `/artifact` are not sent to an agent that does not offer them here: the
+chat says what to do instead.
 
 **Bare `/acp` opens a picker.** It lists the built-in agents with their install hints, and the
 agent this project last started on this host is already selected, so **Enter** starts it again.

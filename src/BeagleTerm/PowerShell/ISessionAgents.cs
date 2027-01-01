@@ -18,7 +18,7 @@ public interface ISessionAgents
         string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
         CancellationToken ct = default, string? resumeAgentSessionId = null, string? adoptQueueOf = null, bool? autoContinue = null,
         string? permission = null, string? defaultPermission = null, bool remoteWindow = false, bool openedByCaller = false,
-        JsonElement? mcp = null, string? model = null, string? effort = null);
+        JsonElement? mcp = null, string? model = null, string? effort = null, bool notIfOpen = false);
 
     /// <summary>The ACP sessions the host holds, attached or detached (the raw <c>acp.list</c> result).</summary>
     Task<JsonElement?> ListAcpSessionsAsync(CancellationToken ct = default);
@@ -60,4 +60,7 @@ public interface ISessionAgents
 
     /// <summary>The ACP session's place as its host reads it now (the raw <c>acp.place</c> result).</summary>
     Task<JsonElement?> PlaceAcpAsync(string sessionId, CancellationToken ct = default);
+
+    /// <summary>The earlier conversations the chat's agent keeps (the raw <c>acp.conversations</c> result).</summary>
+    Task<JsonElement?> ListAcpConversationsAsync(string sessionId, string? query, string? cursor, CancellationToken ct = default);
 }

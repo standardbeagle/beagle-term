@@ -58,6 +58,9 @@ internal sealed partial class BacklogRpcHandler
                 writtenAt = Ms(p.WrittenAt),
             } : null,
             answers = i.PlanAnswers?.Select(a => new { question = a.Question, answer = a.Answer }).ToArray(),
+            // What a started item let go of since its start, and when.
+            released = i.ReleasedFiles?.Take(MaxWirePaths).Select(r => new { path = r.Path, at = Ms(r.At) }).ToArray(),
+            releasedTotal = i.ReleasedFiles?.Count,
             used = i.PlanUse is { } u ? UseWire(u) : null,
             landing = i.Landing,
             changesNoFile = i.ChangesNoFile,
@@ -73,7 +76,13 @@ internal sealed partial class BacklogRpcHandler
 
     /// <summary>Why "Start now" does nothing for it, and so what would help.</summary>
     private string NotReadyText(BacklogItem? item) =>
-        item is null || Service.NotReadyBecause(item) is not { Why: not null } why ? "That item is not ready to run yet" : $"That item is not ready to run yet: {NotReadyText(why, item)}";
+        item is null || Service.NotReadyBecause(item) is not { Why: not null } why ? "That item is not ready to run yet" : $"That item is not ready to run yet: {NotReadyText(why, item)}{HowToRelease(why)}";
+
+    /// <summary>What the agent in the way could do about it. Not in the row every window shows: it is for whoever asked for the start.</summary>
+    private string HowToRelease(ReadyVerdict why) => why is { Why: NotReady.Overlaps, ItemId: { } other } && Service.Store.Get(other) is { MayReleaseFiles: true }
+        ? $". Its agent can let go of files it will not change: {ReleaseCommand(other)}" : "";
+
+    private static string ReleaseCommand(string id) => $"bctl backlog release-files {id} PATH…";
 
     private string NotReadyText(ReadyVerdict why, BacklogItem i) => why.Why == NotReady.Held ? BacklogService.HeldText(i) : WhyText(why, i);
 
@@ -144,7 +153,29 @@ internal sealed partial class BacklogRpcHandler
             && !asks.MayReplaceQuestion(CallerIdentity.Of(client, request)))
             await RefuseAsync(client, request, asks.PlanAnswered ? "The user has answered, and this host writes the next plan itself"
                 : "Its plan has a question for the user, who answers it in the window", "question", ct);
-        else await AnswerAsync(client, request, () => Service.SetPlan(id, Service.Store.Get(id) is { } its ? plan with { BaseBranch = Service.BaseBranchOf(its) } : plan, revision), ct);
+        else
+        {
+            var answer = Service.SetPlan(id, Service.Store.Get(id) is { } its ? plan with { BaseBranch = Service.BaseBranchOf(its) } : plan, revision);
+            if (answer is { Outcome: BacklogService.Outcome.NotQueued, Item.MayReleaseFiles: true })
+                await RefuseAsync(client, request, $"That item has started, so its plan stays as it is. Its agent can let go of files it will not change: {ReleaseCommand(id)}", "not-queued", ct);
+            else await AnswerAsync(client, request, () => answer, ct);
+        }
+    }
+
+    private async Task HandleReleaseFiles(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        client.TryDeclareWindow(request);
+        var paths = request.GetParam("paths") is { ValueKind: JsonValueKind.Array } told && told.GetArrayLength() is > 0 and <= MaxWirePaths
+            ? told.EnumerateArray().Select(p => p.ValueKind == JsonValueKind.String ? Clean(p.GetString(), MaxPathChars) : null).ToList() : [null];
+        if (paths.Contains(null))
+        {
+            await RefuseAsync(client, request, $"Name 1 to {MaxWirePaths} files of its plan, each by its path in the repository", "bad-request", ct);
+            return;
+        }
+        var (outcome, item, why) = await Service.ReleaseFilesAsync(id, [.. paths.OfType<string>()], CallerIdentity.Of(client, request).ProcessId, client.IsWindow, ct).ConfigureAwait(false);
+        if (outcome == BacklogService.Outcome.Refused) await RefuseAsync(client, request, why!, "not-released", ct);
+        else await AnswerAsync(client, request, () => (outcome, item, null), ct);
     }
 
     private async Task HandlePlanNow(ServerClient client, JsonRpcRequest request, CancellationToken ct)

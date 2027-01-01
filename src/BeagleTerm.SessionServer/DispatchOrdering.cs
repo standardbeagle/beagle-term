@@ -226,6 +226,9 @@ internal static class DispatchOrdering
         // What answering a paused agent costs: a read of what is kept in memory; the threshold keeps the order it was set in.
         Add(Unordered, PromptCache.PromptCacheRpcHandler.ListMethod);
         Add((_, _) => "prompt-cache", PromptCache.PromptCacheRpcHandler.SetMethod);
+        // Command approval: a judgement and a read are of what is in memory, and a command waits on the first; the changes keep their order.
+        Add(Unordered, CommandPolicy.CommandPolicyRpcHandler.JudgeMethod, CommandPolicy.CommandPolicyRpcHandler.GetMethod);
+        Add((_, _) => "commandPolicy", CommandPolicy.CommandPolicyRpcHandler.SetMethod);
         // Leftover processes: a list reads the process table; ending them and the setting keep the order they were sent in.
         Add(Unordered, Leftovers.LeftoverRpcHandler.ListMethod);
         Add((_, _) => "leftover", Leftovers.LeftoverRpcHandler.ReapMethod, Leftovers.LeftoverRpcHandler.ModeMethod);
@@ -420,7 +423,7 @@ internal static class DispatchOrdering
         // backlog.*: the service locks for itself and a start runs on its own loop, never on the request (backlog.reopen: under the loop's lock). No stream.
         Add(Unordered, "backlog.add", "backlog.list", "backlog.plan", "backlog.remove", "backlog.reorder", "backlog.update",
             "backlog.pause", "backlog.resume", "backlog.limit", "backlog.retry", "backlog.clear", "backlog.choseHost", "backlog.fit", "backlog.files", "backlog.unassigned", "backlog.takeHere",
-            "backlog.setPlan", "backlog.planNow", "backlog.start", "backlog.hold", "backlog.finish", "backlog.stayOpen", "backlog.reopen", "backlog.planSettings",
+            "backlog.setPlan", "backlog.releaseFiles", "backlog.planNow", "backlog.start", "backlog.hold", "backlog.finish", "backlog.stayOpen", "backlog.reopen", "backlog.planSettings",
             "backlog.sources", "backlog.addSource", "backlog.updateSource", "backlog.removeSource",
             // Git and the ledger's own locks, and what is dropped is judged at the commit the caller names.
             "backlog.branches", "backlog.mergeBranch", "backlog.settleBranches", "backlog.dropBranch");
@@ -485,6 +488,8 @@ internal static class DispatchOrdering
         // What bare /acp offers in a project (D10): a read of the registry and the last-agent store, which locks for
         // itself. It names no conversation, so it must never queue behind one.
         Add(Unordered, "acp.agents");
+        // The agent's own earlier conversations: one question to the running agent, which answers it beside a turn.
+        Add(Unordered, "acp.conversations");
         // The legacy Copilot SDK transcript reader: one read-only file load, no stream of its own.
         Add(Unordered, "copilot.transcript");
 

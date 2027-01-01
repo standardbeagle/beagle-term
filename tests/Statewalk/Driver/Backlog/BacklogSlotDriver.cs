@@ -30,6 +30,8 @@ namespace BeagleTerm.Statewalk;
 ///   answered                  its answer
 ///   stopUnsaid                the same without background (a Claude Code that does not say)
 ///   reminder                  {state: idle, lifecycle: hook:Notification}, Claude Code's idle reminder
+///   helperBegins              {event: SubagentStart, agentId: a2}; no SubagentStop ever follows
+///   lateHelperStart           the same, fired just before the last Stop
 ///   lateStop                  stopSilent's Stop, fired just before the last prompt
 ///   minutesPass…, quarterPasses…  the test clock moves on five (fifteen) minutes, in half minutes with a tick after each;
 ///                             a job on this host uses a whole core meanwhile (ProcessRpcHandler.HostCpuOverride)
@@ -39,7 +41,7 @@ namespace BeagleTerm.Statewalk;
 ///   restart                   a second handler and service over the same backlog.db, given the terminal by its description in a manifest
 ///                             (ProcessRpcHandler.DescribeForHandover, through JSON); a question's caller asks again, as bctl does
 ///   endsWhile…                the item behind ends (BacklogService.OnExited) and another one is queued
-/// Observed: the item's slot (BacklogService.SlotOf), the reminders its agent had, the state of the item behind it, and the count both give.
+/// Observed: the item's slot (BacklogService.SlotOf), the subagents its hooks say run, the reminders its agent had, the state of the item behind it, and the count both give.
 /// </summary>
 sealed class BacklogSlotDriver : IScenarioDriver
 {
@@ -60,7 +62,7 @@ sealed class BacklogSlotDriver : IScenarioDriver
     private int _reminders;
     private readonly HashSet<string> _others = [];
     private string _item = "", _next = "";
-    private DateTimeOffset _promptedAt;
+    private DateTimeOffset _promptedAt, _stoppedAt;
     /// <summary>Whether the background job runs on this host, and what it has used of it so far.</summary>
     private bool _jobHere;
     private TimeSpan _cpu;
@@ -238,6 +240,8 @@ sealed class BacklogSlotDriver : IScenarioDriver
                 break;
             case "stopUnsaid": refused = await StopAsync(null); break;
             case "reminder": refused = await HookAsync("Notification", ActivityClassifier.Idle); break;
+            case "helperBegins": refused = await HelperBeginsAsync(_time.GetUtcNow()); break;
+            case "lateHelperStart": refused = await HelperBeginsAsync(_stoppedAt.AddMilliseconds(-5)); break;
             case "lateStop":
                 refused = await HookAsync("Stop", ActivityClassifier.Idle, Account("Merged and deployed."), _promptedAt.AddMilliseconds(-5));
                 break;
@@ -289,16 +293,23 @@ sealed class BacklogSlotDriver : IScenarioDriver
         return HookAsync("UserPromptSubmit", ActivityClassifier.Working);
     }
 
-    private Task<Reply?> StopAsync(JsonObject? background) => HookAsync("Stop", ActivityClassifier.Idle, background);
+    private Task<Reply?> StopAsync(JsonObject? background)
+    {
+        _stoppedAt = _time.GetUtcNow();
+        return HookAsync("Stop", ActivityClassifier.Idle, background);
+    }
 
-    private async Task<Reply?> HookAsync(string hook, string state, JsonObject? background = null, DateTimeOffset? fired = null, Action<JsonObject>? more = null)
+    private Task<Reply?> HelperBeginsAsync(DateTimeOffset fired) =>
+        HookAsync("SubagentStart", null, fired: fired, more: a => (a["agentId"], a["agentType"]) = ("a2", "general-purpose"));
+
+    private async Task<Reply?> HookAsync(string hook, string? state, JsonObject? background = null, DateTimeOffset? fired = null, Action<JsonObject>? more = null)
     {
         var args = new JsonObject
         {
             ["processId"] = _term.Model.Id, ["callerToken"] = _token, ["hook"] = ClaudeHookScope.Agent, ["event"] = hook,
-            ["state"] = state, ["lifecycle"] = "hook:" + hook,
             ["at"] = (fired ?? _time.GetUtcNow()).ToUnixTimeMilliseconds(),
         };
+        if (state is not null) (args["state"], args["lifecycle"]) = (state, "hook:" + hook);
         if (background is not null) args["background"] = background;
         more?.Invoke(args);
         return Rpc.Refusal(await Rpc.CallAsync(_processes, _self, "process.reportActivity", args));
@@ -323,15 +334,18 @@ sealed class BacklogSlotDriver : IScenarioDriver
             {
                 null => Reply.Ok("Working"),
                 _ when _processes.BacklogFactsOf(_term.Model.Id) is { OnlyWaitsFor: not null } waits => Reply.Ok(waits.InBackground ? "WaitsForRun" : "WaitsInTurn"),
+                _ when _processes.BacklogFactsOf(_term.Model.Id)!.Activity == "needs-input" => Reply.Ok("AsksAndBuilds"),
+                // Its Stop said nothing of its subagents: the one that began still counts.
+                _ when _processes.BacklogFactsOf(_term.Model.Id) is { Subtasks: > 0, WakeUps: null } => Reply.Ok("Unsaid"),
                 _ when _processes.BacklogFactsOf(_term.Model.Id)!.Helpers => Reply.Ok("HelperWorks"),
                 BacklogSlotKind.Done => Reply.Ok(BacklogClosingWord.IsGiven(item!) ? "Done" : "Silent"),
                 BacklogSlotKind.Unsure => Reply.Ok("Unsaid"),
-                _ when _processes.BacklogFactsOf(_term.Model.Id)!.Activity == "needs-input" => Reply.Ok("AsksAndBuilds"),
                 _ => Reply.Ok(_processes.BacklogFactsOf(_term.Model.Id)!.InBackground ? _jobHere ? "Behind" : "Elsewhere" : "Asked"),
             },
             "Slot" => Reply.Ok(held ? "Held" : "Free"),
             "Word" => item!.Silence is { } silence && silence.Reminders != _reminders ? Reply.Fault($"{silence.Reminders} reminders on record, {_reminders} sent")
                 : Reply.Ok(item.Silence?.Reminders switch { null => "None", 1 => "Once", _ => "Twice" }),
+            "Helper" => Reply.Ok(!closed && _term.RestAccount.Subagents > 0 ? "Begun" : "None"),
             "Run" => Reply.Ok(_waitsForRun ? "Goes" : "None"),
             "Work" => Reply.Ok((closed ? item!.Landing == BacklogLanding.Landed : item!.IsFreed) ? "OnMain" : "Open"),
             "Next" => Reply.Ok(started ? "Started" : "Queued"),

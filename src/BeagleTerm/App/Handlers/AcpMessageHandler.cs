@@ -144,6 +144,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         register("acp:attach", HandleAttachAsync);
         register("acp:agents", HandleAgentsAsync);
         register("acp:place", HandlePlaceAsync);
+        register("acp:conversations", HandleConversationsAsync);
     }
 
     /// <summary>
@@ -305,6 +306,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             // A restart of a recovered chat names the agent's own session id so the agent can
             // pick the conversation up (session/load) where the daemon restart cut it.
             ResumeAgentSessionId = JsonPayload.String(payload, "resumeAgentSessionId"),
+            NotIfOpen = payload.TryGetProperty("notIfOpen", out var notIfOpen) && notIfOpen.ValueKind == JsonValueKind.True,
             // ...and takes over that chat's prompt queue (the daemon moves it to the new session).
             AdoptQueueOf = JsonPayload.String(payload, "adoptQueueOf"),
             AutoContinue = payload.TryGetProperty("autoContinue", out var autoContinue)
@@ -814,6 +816,44 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         {
             DiagnosticLog.Log($"[AcpMessageHandler] acp:place failed for {sessionId}: {ex.GetType().Name}");
             _sender.ReplyError("acp:place", ids, PlaceFailedError);
+        }
+    }
+
+    /// <summary>Allowlisted <c>acp:conversations:error</c> text for a list the host did not answer.</summary>
+    internal const string ConversationsFailedError = "Could not read the agent's earlier conversations.";
+
+    /// <summary>
+    /// <c>acp:conversations {sessionId, query?, cursor?}</c> → <c>acp:conversations:result</c> with the host's answer
+    /// (<c>supported</c>, <c>items</c>, <c>nextCursor</c>).
+    /// </summary>
+    private async Task HandleConversationsAsync(JsonElement payload)
+    {
+        const string method = "acp:conversations";
+        var ids = RequestIds.From(payload);
+        if (JsonPayload.String(payload, "sessionId") is not { Length: > 0 } sessionId)
+        {
+            _sender.ReplyError(method, ids, "acp:conversations needs a sessionId");
+            return;
+        }
+        if (ChannelFor(sessionId) is not { } channel)
+        {
+            _sender.ReplyError(method, ids, UnboundSessionError);
+            return;
+        }
+        try
+        {
+            var answer = await channel.ListConversationsAsync(sessionId,
+                JsonPayload.String(payload, "query"), JsonPayload.String(payload, "cursor"), GuiRequestCancellation.Token);
+            var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["sessionId"] = sessionId };
+            if (answer is { ValueKind: JsonValueKind.Object } a)
+                foreach (var name in (string[])["supported", "items", "nextCursor"])
+                    if (a.TryGetProperty(name, out var value)) fields[name] = value.Clone();
+            _sender.Reply(method, ids, fields);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[AcpMessageHandler] acp:conversations failed for {sessionId}: {CommandLog.Fault(ex)}");
+            _sender.ReplyError(method, ids, ErrorSanitizer.IsUserFacing(ex) ? ErrorSanitizer.ForClient(ex) : ConversationsFailedError);
         }
     }
 

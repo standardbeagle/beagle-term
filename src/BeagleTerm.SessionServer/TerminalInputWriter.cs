@@ -26,6 +26,11 @@ namespace BeagleTerm.SessionServer;
 /// process (<c>exited</c>).</item>
 /// <item><b>Activity</b> (<see cref="ActivityGate"/>): any state, at its prompt with or without needs-input, or idle only
 /// (<c>busy</c>, with the state).</item>
+/// <item><b>The input box</b> (<see cref="ManagedProcess.InTheWayOfALine"/>): a line BeagleTerm types for somebody else goes into an
+/// agent's input box and nowhere else. While a dialog, a permission prompt or a question is up, or no box can be read on the
+/// screen of an agent that always draws one, its Enter would answer the choice that is preselected: it is refused
+/// (<c>no-input-box</c>, with what stands in the way). Asked again right before the line and before every Enter. Not for the
+/// user's own keys, an answer button or raw keys (<c>send-keys</c>), which are meant for whatever is there.</item>
 /// <item><b>Agent prompt</b> (<see cref="InputPolicy.RequireAgentPrompt"/>): a token, an agent CLI the
 /// classifier recognises, prompt rules that tell a question from idle, and a non-generic verdict
 /// (<c>not-an-agent</c>, <c>no-prompt-rules</c>).</item>
@@ -71,7 +76,8 @@ namespace BeagleTerm.SessionServer;
 /// that never showed it (an echo slower than the probe) proves nothing by being empty: silence is then the
 /// only signal, every retry is pressed unless the agent goes busy, and the result is unconfirmed. No box on
 /// screen at all — a shell, or an agent drawn without one — is typed but unconfirmed, and no further Enter
-/// is pressed: an Enter into something the daemon cannot see may answer a question. Each terminal takes one
+/// is pressed: an Enter into something the daemon cannot see may answer a question. A dialog that comes up after the
+/// line gets no Enter either, not even the first (<c>not-submitted</c>), until the box is back with the line in it. Each terminal takes one
 /// confirmed injection at a time (<see cref="InjectionLock"/>): two lines typed into one box at once would
 /// submit as one. A line that waited for its turn is judged by the terminal as it is then, never as it was
 /// before the wait: the line ahead of it may have set the agent to work or brought up a question, and the user
@@ -110,9 +116,10 @@ internal sealed class TerminalInputWriter
     /// <summary>Writes <paramref name="payload"/> into <paramref name="target"/> under <paramref name="policy"/>.</summary>
     /// <param name="caller">The request on whose behalf it is written; null for the daemon's own writes.</param>
     /// <param name="queued">
-    /// When-ready only: called once, when the write has to wait — the moment a caller can say "queued" and
+    /// When-ready only: called when the write has to wait — the moment a caller can say "queued" and
     /// stop waiting for the outcome — with the activity state and whether the user will be asked to allow it
-    /// once the terminal is ready (<see cref="WhenReadyQueued.AsksUser"/>).
+    /// once the terminal is ready (<see cref="WhenReadyQueued.AsksUser"/>). Once more when it waited for something else and a
+    /// dialog then came in its way (<see cref="WhenReadyQueued.InTheWay"/>).
     /// </param>
     /// <exception cref="OperationCanceledException">The draft wait or the consent question was cancelled.</exception>
     public Task<InputOutcome> WriteAsync(ManagedProcess target, InputPayload payload, InputPolicy policy,
@@ -127,6 +134,11 @@ internal sealed class TerminalInputWriter
     public Task<InputOutcome> WriteAsync(ManagedProcess target, Func<InputPayload?> payloadAtWrite, InputPolicy policy,
         InputCaller? caller, CancellationToken ct) =>
         WriteAsync(target, payloadAtWrite, submits: true, turnStart: false, policy, caller, ct, queued: null);
+
+    /// <summary>As the first, for a line that may have been read from the mailbox by the time it could be typed.</summary>
+    public Task<InputOutcome> WriteAsync(ManagedProcess target, Func<InputPayload?> payloadAtWrite, bool submits, InputPolicy policy,
+        InputCaller? caller, CancellationToken ct, Action<WhenReadyQueued>? queued) =>
+        WriteAsync(target, payloadAtWrite, submits, turnStart: false, policy, caller, ct, queued);
 
     /// <summary>The terminal, activity and agent-prompt checks alone, now: null when a write could go ahead.</summary>
     public static InputOutcome? Precheck(ManagedProcess target, InputPolicy policy) => Gate(target, policy, out _);
@@ -156,6 +168,7 @@ internal sealed class TerminalInputWriter
         var start = Time.GetTimestamp();
         var deadline = Time.GetUtcNow() + readyWait;
         var announced = false;
+        var saidInTheWay = false;
         while (true)
         {
             // Taken before the state is read, so a change between the read and the wait is not missed.
@@ -164,7 +177,7 @@ internal sealed class TerminalInputWriter
             if (!_processes.TryGetLiveProcess(target.Id, out var live) || !ReferenceEquals(live, target))
                 return Done(InputOutcome.Refused(InputOutcome.Exited));
             var gate = Gate(target, policy, out var state);
-            if (gate is { Reason: not InputOutcome.Busy }) return Done(gate);
+            if (gate is { Reason: not (InputOutcome.Busy or InputOutcome.NoInputBox) }) return Done(gate);
             // A holder the caller did not name refuses now as it would later: nothing to wait for. The
             // consent question, if one is due, is asked when the line is about to go in.
             if (policy.CheckOwnership && caller is { } c
@@ -175,19 +188,23 @@ internal sealed class TerminalInputWriter
             {
                 var outcome = await DecideAndWriteAsync(target, makePayload, submits, turnStart, policy, caller, ct).ConfigureAwait(false);
                 // Not ready after all — the user began a line, or it went busy while the user was asked: wait again.
-                if (outcome.Reason is not (InputOutcome.Busy or InputOutcome.DraftPresent) || Time.GetUtcNow() >= deadline)
+                if (outcome.Reason is not (InputOutcome.Busy or InputOutcome.DraftPresent or InputOutcome.NoInputBox) || Time.GetUtcNow() >= deadline)
                     return Done(outcome);
+                if (outcome.Reason == InputOutcome.NoInputBox) gate = outcome;
             }
             else if (Time.GetUtcNow() >= deadline)
-                return Done(InputOutcome.Refused(gate is null ? InputOutcome.DraftPresent : InputOutcome.TimedOut, state));
+                return Done(gate is { Reason: InputOutcome.NoInputBox } ? gate
+                    : InputOutcome.Refused(gate is null ? InputOutcome.DraftPresent : InputOutcome.TimedOut, state));
 
-            if (!announced)
+            var inTheWay = gate is { Reason: InputOutcome.NoInputBox } ? gate.Detail ?? "" : null;
+            if (!announced || (inTheWay is not null && !saidInTheWay))
             {
                 announced = true;
+                saidInTheWay |= inTheWay is not null;
                 // The consent question is put when the line is about to go in, never now: say so, or the
                 // user waits for a question that cannot appear until the terminal is ready.
                 var asksUser = policy.CheckOwnership && caller is { } who && WouldAskUser(target, who, policy);
-                try { queued?.Invoke(new WhenReadyQueued(state, asksUser)); }
+                try { queued?.Invoke(new WhenReadyQueued(state, asksUser, inTheWay)); }
                 catch (Exception ex) { ServerLog.Log($"input.whenReady: queued callback failed: {ex.GetType().Name}"); }
             }
             var left = deadline - Time.GetUtcNow();
@@ -328,7 +345,7 @@ internal sealed class TerminalInputWriter
         try
         {
             if (confirms && payload is { Submits: true, IsTurnStart: false, Text: { } line })
-                return await TypeAndConfirmAsync(target, line, policy, state, draft, ct).ConfigureAwait(false);
+                return await TypeAndConfirmAsync(target, line, payload.OnTyped, policy, state, draft, ct).ConfigureAwait(false);
             if (policy.Shell != ShellPromptRule.Unchecked)
             {
                 if (target.WriteInputUnless(() => ShellRefusal(target, policy, state, writing: true), payload.Base64) is { } no) return no with { Draft = draft };
@@ -374,14 +391,20 @@ internal sealed class TerminalInputWriter
     /// propagate to the caller's catch. Once the line is written the outcome is always
     /// <see cref="InputOutcome.Written"/>: nothing after this point may report it untyped.
     /// </summary>
-    private async Task<InputOutcome> TypeAndConfirmAsync(ManagedProcess target, string line, InputPolicy policy,
+    private async Task<InputOutcome> TypeAndConfirmAsync(ManagedProcess target, string line, Action? onTyped, InputPolicy policy,
         string? state, DraftWaitResult draft, CancellationToken ct)
     {
         target.WriteInput(Convert.ToBase64String(Encoding.UTF8.GetBytes(line)), policy.FromUser, fromDevice: policy.FromDevice);
         var written = new InputOutcome(true, State: state, Draft: draft);
         // From here the text is in the terminal. A cancellation, or an Enter that cannot be written (the
         // program exited under it), must not turn that into "not typed": the sender would type it again.
-        try { return await ConfirmAsync(target, line, policy, written, ct).ConfigureAwait(false); }
+        try
+        {
+            onTyped?.Invoke();
+            var outcome = await ConfirmAsync(target, line, policy, written, ct).ConfigureAwait(false);
+            if (outcome is { Submitted: false, EnterPresses: 0 }) _ = EnterOnceTheBoxIsBackAsync(target, line, policy, written);
+            return outcome;
+        }
         catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or IOException
                                        or ObjectDisposedException or InputDeliveryUncertainException)
         {
@@ -389,19 +412,57 @@ internal sealed class TerminalInputWriter
         }
     }
 
+    /// <summary>
+    /// The Enter a line did not get because a question came up: pressed once the input box is back with the line still in it.
+    /// Not when the line has left the box meanwhile (the user sent or cleared it), and not beside what the user is typing.
+    /// </summary>
+    private async Task EnterOnceTheBoxIsBackAsync(ManagedProcess target, string line, InputPolicy policy, InputOutcome written)
+    {
+        try
+        {
+            for (var until = Time.GetUtcNow() + InputPolicy.DefaultReadyWait; Time.GetUtcNow() < until;)
+            {
+                await WaitForChangeAsync(target.NextActivityChange(), target.Draft.NextChange(), ReadyRecheck, CancellationToken.None).ConfigureAwait(false);
+                if (!_processes.TryGetLiveProcess(target.Id, out var live) || !ReferenceEquals(live, target)) return;
+                if (target.Draft.Length > 0 || InTheWay(target) is not null || target.InputBoxText() is not { } box) continue;
+                if (!HoldsLine(box, line)) return;
+                var turn = InjectionLock(target);
+                await turn.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if (target.Draft.Length > 0 || target.InputBoxText() is not { } now || !HoldsLine(now, line)) continue;
+                    var outcome = await ConfirmAsync(target, line, policy, written, CancellationToken.None).ConfigureAwait(false);
+                    if (outcome.EnterPresses == 0) continue;
+                    ServerLog.Log($"input.enter: {target.Id} the question is gone: submitted={outcome.Submitted?.ToString() ?? "unconfirmed"}");
+                    return;
+                }
+                finally { turn.Release(); }
+            }
+        }
+        catch (Exception ex) { ServerLog.Log($"input.enter: {target.Id} failed: {ex.GetType().Name}"); }
+    }
+
+    /// <summary>What an Enter would answer now (<see cref="ManagedProcess.InTheWayOfALine"/>). The screen of a terminal that is being handed over stands still, so it proves nothing.</summary>
+    private static string? InTheWay(ManagedProcess target) =>
+        target.CurrentActivity(DateTime.UtcNow) is not { } looks ? null
+        : target.IsFrozen && target.DetectedAgent is not null ? ""
+        : target.InTheWayOfALine(looks);
+
     private async Task<InputOutcome> ConfirmAsync(ManagedProcess target, string line, InputPolicy policy,
         InputOutcome written, CancellationToken ct)
     {
         // The echo: never an Enter in the same burst as the line, and not before the box shows it if it will.
         var shown = false;
         var box = (string?)null;
+        var drawsBox = AgentCatalog.Find(target.DetectedAgent) is { DrawsInputBox: true };
         for (var waited = TimeSpan.Zero; ;)
         {
             await Task.Delay(EchoPoll, Time, ct).ConfigureAwait(false);
             waited += EchoPoll;
             box = target.InputBoxText();
             if (box is not null && HoldsLine(box, line)) { shown = true; break; }
-            if (box is null || waited >= EchoWait) break;
+            // An agent that draws its box all the time is between two frames: its Enter waits for the box, which the line is in.
+            if ((box is null && !drawsBox) || waited >= EchoWait) break;
         }
         // Nothing to read on this terminal (not an agent, or no box): one Enter, and nothing to confirm.
         if (box is null && target.DetectedAgent is null)
@@ -413,6 +474,11 @@ internal sealed class TerminalInputWriter
         var presses = 0;
         while (true)
         {
+            // A question may have come up since the line went in, or since the last Enter: the next one would answer it.
+            if (InTheWay(target) is { } inTheWay)
+                return presses == 0
+                    ? written with { Submitted = false, Reason = InputOutcome.NotSubmitted, Detail = inTheWay }
+                    : written with { EnterPresses = presses, Detail = inTheWay };
             target.WriteInput(Enter, policy.FromUser, fromDevice: policy.FromDevice);
             presses++;
             var wait = presses == 1 ? EnterSettle : EnterRetryDelays[Math.Min(presses - 2, EnterRetryDelays.Length - 1)];
@@ -528,6 +594,13 @@ internal sealed class TerminalInputWriter
             ActivityGate.TurnOver => AtPrompt(verdict, needsInputCounts: false),
             _ => true,
         };
+        // Being handed to another daemon: its screen stands still here, so what is on it now cannot be seen. If that is called off, a line that waits goes in.
+        if (target.IsFrozen && policy.Shell == ShellPromptRule.Unchecked && target.DetectedAgent is not null)
+            return InputOutcome.Refused(InputOutcome.Busy, state);
+        // A question is named as one, though some policies have no business at needs-input at all; an agent in its turn is busy.
+        if ((allowed || state == ActivityClassifier.NeedsInput) && policy.Shell == ShellPromptRule.Unchecked
+            && target.InTheWayOfALine(verdict) is { } inTheWay)
+            return InputOutcome.Refused(InputOutcome.NoInputBox, state) with { Detail = inTheWay };
         if (!allowed) return InputOutcome.Refused(InputOutcome.Busy, state);
         return policy.Shell == ShellPromptRule.Unchecked ? null : ShellRefusal(target, policy, state, writing: false);
     }
@@ -736,6 +809,13 @@ internal sealed record InputPolicy(
         new(true, interrupt ? ActivityGate.Any : ActivityGate.IdleOrNeedsInput, false, true, DraftRule.WaitThenType,
             EnterRetries: TerminalInputWriter.DefaultEnterRetries);
 
+    /// <summary>
+    /// <paramref name="policy"/> for a line that found a dialog in its way and lies in the mailbox meanwhile: typed under the same
+    /// guards once the input box is back, for up to <paramref name="wait"/>, and never after a line of the user's.
+    /// </summary>
+    public static InputPolicy OnceTheBoxIsBack(InputPolicy policy, TimeSpan wait) =>
+        policy with { ReadyWait = wait, Draft = DraftRule.WaitThenSkip, LogName = policy.LogName ?? "msg.whenReady" };
+
     /// <summary>A typed note from BeagleTerm itself, on the user's behalf: idle only, no holder check.</summary>
     public static readonly InputPolicy DaemonNote = new(true, ActivityGate.IdleOnly, false, false, DraftRule.WaitThenType, LogName: "input.daemonNote",
         EnterRetries: TerminalInputWriter.DefaultEnterRetries);
@@ -821,6 +901,9 @@ internal sealed record InputPayload(string Base64, bool Submits, bool IsTurnStar
     /// <summary>The turn's prompt is in the chat's record already (<see cref="ManagedProcess.RecordPrompt"/>).</summary>
     public bool PromptRecorded { get; init; }
 
+    /// <summary>Called the moment a <see cref="Line"/> that takes a confirmed Enter is in the terminal, before its Enter.</summary>
+    public Action? OnTyped { get; init; }
+
     /// <summary>The caller's bytes as given (base64). <paramref name="turnStart"/>: a /claude turn's prompt (B11).</summary>
     public static InputPayload Raw(string base64, bool turnStart = false) =>
         new(base64, !turnStart && SubmitsBytes(base64), turnStart);
@@ -842,7 +925,8 @@ internal sealed record InputPayload(string Base64, bool Submits, bool IsTurnStar
 }
 
 /// <summary>A when-ready write that has to wait: the activity state it waits in, and whether the user will be asked once it is ready.</summary>
-internal readonly record struct WhenReadyQueued(string? State, bool AsksUser);
+/// <param name="InTheWay">What stands where the agent's input box would be (<see cref="ManagedProcess.InTheWayOfALine"/>); null: nothing does.</param>
+internal readonly record struct WhenReadyQueued(string? State, bool AsksUser, string? InTheWay = null);
 
 /// <summary>The request a write is made for: who asks, what they forced, and what a consent question shows.</summary>
 internal sealed record InputCaller(ServerClient Client, JsonRpcRequest Request, string? CallerProcessId,
@@ -893,6 +977,8 @@ internal sealed record InputOutcome(bool Written, string? Reason = null, string?
     public const string Resting = "resting";
     public const string Exited = "exited";
     public const string Busy = "busy";
+    /// <summary>An agent shows a dialog or a question, or no input box: the line would answer it. <see cref="Detail"/> says what is there, or nothing.</summary>
+    public const string NoInputBox = "no-input-box";
     public const string NotAnAgent = "not-an-agent";
     /// <summary>The cursor's row asks for a secret: a paired device never types into it.</summary>
     public const string SecretPrompt = "secret-prompt";

@@ -203,6 +203,11 @@ The lines a **permission request** would add to and remove from a file, compared
 What an agent intends to do, handed over in its **chat** for approval before it changes anything.
 - Avoid: plan alone where the **plan** of a backlog item could be meant, proposal.
 
+**Command approval**
+A switch of each host, off until the user turns it on: BeagleTerm answers Claude's permission requests for Bash commands in its terminals. What
+is on the **blocklist** is not run: the user is asked, or Claude is refused with **advice**, what to do instead. Not a *permission level*,
+which is an `/acp` chat's, and nothing to do with *agent commands*, the slash commands.
+
 **Permission level**
 How much an agent chat may do without a **permission request**, from asking each time to Allow all.
 - Avoid: permission mode (Claude Code's own setting).
@@ -285,6 +290,10 @@ A named agent role on a **host**: the command that starts the agent and the inst
 Text one terminal's program sends to another's mailbox, on the same or another **host**.
 - Avoid: notice (addressed to the person), event.
 
+**Input box**
+Where an agent's terminal takes the next line for the agent. While a dialog, permission prompt or question stands in its place, nothing is typed by itself: a **message** waits in the mailbox until the box is back.
+- Avoid: prompt (also the agent's own question), composer.
+
 **Project**
 What terminals, **notices**, tasks and runs are grouped by: a git repository on any number of **hosts**, or a folder a person pinned.
 - Avoid: repository (its code), workspace.
@@ -305,6 +314,10 @@ One prompt in the **backlog**, which starts a new agent terminal when it is read
 **Plan**
 What a **backlog item** will change, needs and waits for, written before it may start.
 - Avoid: spec, estimate.
+
+**Released file**
+A file of its **plan** that a started **backlog item** let go of, because it will not change it (any more). Changed after all, it is held again.
+- Avoid: freed file (all files of an item whose work is on main), dropped file.
 
 **Base branch**
 The branch the work of a **backlog item** starts from and ends on, where that is not the repository's default. Named by the item or its **project**.

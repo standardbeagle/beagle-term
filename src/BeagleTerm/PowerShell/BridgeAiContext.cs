@@ -35,7 +35,7 @@ internal sealed class BridgeAiContext : ISessionAgents
         string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
         CancellationToken ct = default, string? resumeAgentSessionId = null, string? adoptQueueOf = null, bool? autoContinue = null,
         string? permission = null, string? defaultPermission = null, bool remoteWindow = false, bool openedByCaller = false,
-        JsonElement? mcp = null, string? model = null, string? effort = null)
+        JsonElement? mcp = null, string? model = null, string? effort = null, bool notIfOpen = false)
     {
         var bridge = await _getHostBridge(ct);
         // Only a window's backend builds this context, and it says which window it is: the daemon lets a window — the
@@ -48,6 +48,7 @@ internal sealed class BridgeAiContext : ISessionAgents
             ["cwd"] = cwd,
             ["initialPrompt"] = initialPrompt,
             ["resumeAgentSessionId"] = resumeAgentSessionId,
+            ["notIfOpen"] = notIfOpen,
             ["adoptQueueOf"] = adoptQueueOf,
             ["autoContinue"] = autoContinue,
             ["permission"] = permission,
@@ -175,6 +176,17 @@ internal sealed class BridgeAiContext : ISessionAgents
         var response = await bridge.SendRequestAsync("acp.place", new { sessionId }, ct);
         if (response.IsError)
             throw Refused("acp.place", response.Error!);
+        return response.Result;
+    }
+
+    public async Task<JsonElement?> ListAcpConversationsAsync(string sessionId, string? query, string? cursor, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("acp.conversations", new { sessionId, query, cursor }, ct);
+        if (response.IsError)
+            throw response.Error!.Code == BeagleTerm.Terminal.JsonRpcProtocol.MethodNotFound
+                ? new BeagleTerm.Acp.AcpUserFacingException("This host's session server is too old for this. Update it from its menu.")
+                : Refused("acp.conversations", response.Error!);
         return response.Result;
     }
 

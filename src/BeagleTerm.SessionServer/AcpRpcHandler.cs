@@ -282,8 +282,12 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         TrackReplies();
         RegisterTerminals();
         RegisterPlace();
+        RegisterConversations();
         RegisterWatch();
     }
+
+    /// <summary>The daemon's store of attached files, for the pictures in a prompt and the reads that need no question.</summary>
+    internal Func<string, bool, CancellationToken, Task<AcpAttachedFile?>>? FindAttached { set => _acp.FindAttached = value; }
 
     /// <summary>
     /// The agent each project last started on this host (D10). Null keeps nothing (a test handler that does not wire
@@ -759,6 +763,15 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             return;
         }
 
+        // Chosen from a list that can be old: two agents never write one conversation.
+        var chosen = request.GetParam("notIfOpen") is { ValueKind: JsonValueKind.True } && !string.IsNullOrEmpty(resumeId) ? resumeId : null;
+        if (chosen is not null && !ReserveConversation(chosen))
+        {
+            _creating.TryRemove(sessionId, out _);
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "This conversation is open in another chat by now.", ct);
+            return;
+        }
+
         AgentSessionEntry? registration = null;
         AgentSessionEntry? previous = null;
         var committed = false;
@@ -940,6 +953,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         {
             EndLatestRestart(sessionId, [adoptFrom, conversation]);
             restart?.Gate.Release();
+            if (chosen is not null) _openingConversations.TryRemove(chosen, out _);
             _creating.TryRemove(sessionId, out _);
         }
     }
@@ -1353,6 +1367,10 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
                 agentSessionId = v.Summary.AgentSessionId,
                 // The resume record, when the chat has one: Resume runs it, its absence is Start over.
                 resume,
+                // An age, not a time: the window's clock is another computer's.
+                ageMs = Math.Max(0, (long)(DateTime.UtcNow - v.Summary.Created).TotalMilliseconds),
+                // By the clock that the times on the record are by.
+                now = DateTime.UtcNow,
                 busy = _acp.IsTurnInFlight(sessionId),
                 // The agent's terminals as they stand now (running or exited, not yet released): the
                 // replayed acp.terminal history says how each got here, this says where it is.
