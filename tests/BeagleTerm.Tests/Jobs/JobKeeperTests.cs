@@ -268,11 +268,11 @@ public sealed class JobKeeperTests : IDisposable
         _rig.Store.Write(passes);
         _rig.Store.Write(fails);
         _rig.Restart();
-        Assert.Equal(2, _rig.Keeper.Unfinished().Count);
+        Assert.Equal(2, _rig.Keeper.Unfinished(out _).Count);
 
         _rig.Store.Remove(passes.ProcessId);
         _rig.Store.Write(fails with { Phase = JobPhase.Settled, Ending = JobEnding.Failed, Outcome = new RunOutcome(RunOutcome.FailedVerdict, "exit-1") });
-        Assert.Empty(_rig.Keeper.Unfinished());
+        Assert.Empty(_rig.Keeper.Unfinished(out _));
         Assert.Null(_rig.Keeper.Find(passes.ProcessId));
         Assert.Equal(JobPhase.Settled, _rig.Keeper.Find(fails.ProcessId)!.Phase);
     }
@@ -369,6 +369,81 @@ public sealed class JobKeeperTests : IDisposable
         Assert.Equal(6 * 1024 * 1024, _rig.Keeper.Find(job.ProcessId)!.Kept.Single(k => k.Name == "tmp/result.bin").Bytes);
         Assert.Equal(0, _rig.Keeper.Find(job.ProcessId)!.LeftOut);
         Assert.False(File.Exists(half));
+    }
+
+    private static IOException Full() => new("no room", OperatingSystem.IsWindows() ? unchecked((int)0x80070070) : 28);
+
+    [Fact]
+    public void OnAFullDisk_ItsFolderGoes_AndWhatHasNoRoomIsLeftOut()
+    {
+        var job = _rig.Start(Keep("page.html"));
+        JobRig.Write(job.Folder, "build.log");
+        JobRig.Write(_rig.Cwd, "page.html");
+        var output = new JobOutput(job, _rig.Keeper.KeptOf(job), _rig.Temporary) { Copy = static (_, _) => throw Full() };
+        var (kept, leftOut) = output.Settle(JobHandlers.Default.For(JobEnding.DiskFull), null);
+        // One on the same disk needs no room for its new name; a copy of the person's own file does.
+        Assert.Equal(["tmp/build.log"], kept.Select(k => k.Name));
+        Assert.Equal(1, leftOut);
+        Assert.False(Path.Exists(job.Folder));
+        Assert.True(File.Exists(Path.Combine(_rig.Cwd, "page.html")));
+    }
+
+    [Fact]
+    public async Task ARecordThatCannotBeReadForAMoment_IsNotGone()
+    {
+        var job = _rig.Start() with { By = new ProcessIdentity(int.MaxValue, 1) };
+        _rig.Store.Write(job);
+        _rig.Restart();
+        var record = Path.Combine(Path.GetDirectoryName(_rig.Keeper.KeptOf(job))!, "job.json");
+        // A folder in its place opens as little as a file that somebody holds.
+        File.Move(record, record + ".away");
+        Directory.CreateDirectory(record);
+        Assert.Equal(job.ProcessId, Assert.Single(_rig.Keeper.Unfinished(out var all)).ProcessId);
+        Assert.False(all);
+        await _rig.EndAsync(job, exit: 1); // it ends at that very moment
+        Assert.False(Path.Exists(job.Folder));
+    }
+
+    [Fact]
+    public void ADamagedRecord_GoesWithItsResult_AfterAWeek()
+    {
+        var job = _rig.Start();
+        var folder = Path.GetDirectoryName(_rig.Keeper.KeptOf(job))!;
+        File.WriteAllText(Path.Combine(folder, "job.json"), "{");
+        Assert.Empty(_rig.Store.List());
+        Assert.True(Directory.Exists(folder));
+        Directory.SetLastWriteTimeUtc(folder, DateTime.UtcNow - JobStore.DamagedFor - TimeSpan.FromHours(1));
+        Assert.Empty(_rig.Store.List());
+        Assert.False(Directory.Exists(folder));
+        Assert.True(Directory.Exists(job.Folder)); // nobody can say whose that is
+    }
+
+    [Fact]
+    public async Task TheSameCommandAgainAtOnce_WaitsForTheHandlerOfTheFirst()
+    {
+        var output = new JobDeclaration([], [Path.Combine(_rig.Cwd, "made")]);
+        var first = _rig.Start(output, tmanRun: "run");
+        var tman = new TaskCompletionSource<RunOutcome?>();
+        _rig.Keeper.TmanOutcome = (_, _) => tman.Task;
+        var ending = _rig.Keeper.Ended(JobRig.Over(first, exit: 1));
+        Assert.Throws<JobOutputException>(() => _rig.Start(output));
+        var wait = _rig.Keeper.HandledAsync(output, CancellationToken.None);
+        Assert.False(wait.IsCompleted);
+        tman.SetResult(null);
+        await wait.WaitAsync(TestTimeouts.Hang);
+        await ending.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(JobPhase.Running, _rig.Start(output).Phase);
+    }
+
+    [Fact]
+    public void AStartThatNobodyIsSureOf_ClaimsNoPath_AndKeepsItsFolder()
+    {
+        var output = new JobDeclaration([], [Path.Combine(_rig.Cwd, "made")]);
+        var unsure = _rig.Start(output);
+        _rig.Keeper.Unsure(unsure.ProcessId);
+        Assert.True(Directory.Exists(unsure.Folder));
+        Assert.Empty(_rig.Store.Read(unsure.ProcessId)!.Output.Remove);
+        Assert.Equal(JobPhase.Running, _rig.Start(output).Phase);
     }
 
     [Fact]

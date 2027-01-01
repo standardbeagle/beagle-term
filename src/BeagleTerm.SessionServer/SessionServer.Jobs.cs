@@ -33,7 +33,7 @@ public sealed partial class SessionServer
     /// </summary>
     private void StartJobRecovery()
     {
-        if (_jobs is not { } jobs || jobs.Unfinished().Count == 0) return;
+        if (_jobs is not { } jobs || (jobs.Unfinished(out var all).Count == 0 && all)) return;
         var ct = _acceptCts!.Token;
         _ = Task.Run(async () =>
         {
@@ -46,12 +46,12 @@ public sealed partial class SessionServer
         }, CancellationToken.None);
     }
 
-    /// <summary>One look at each of them. False when there are none.</summary>
+    /// <summary>One look at each of them. False when there are none, and the disk answered for all.</summary>
     internal bool RecoverJobs()
     {
-        var left = _jobs!.Unfinished();
+        var left = _jobs!.Unfinished(out var all);
         foreach (var job in left) Recover(_jobs, job);
-        return left.Count > 0;
+        return left.Count > 0 || !all;
     }
 
     private void Recover(JobKeeper jobs, JobRecord job)
@@ -87,7 +87,7 @@ public sealed partial class SessionServer
         var terminals = LeftRunning;
         if (terminals.Unnamed || terminals.StillRunning.Contains(id) || _processHandler.Runs(id) == true) return;
         if (own is not null) _ = jobs.Ended(own, gone: true);
-        else if (operation is not null) _ = jobs.TakenBackAsync(id); // it runs again under another id
+        else if (operation is not null || _operations.IsRedirected(OperationStore.IdForProcess(id))) _ = jobs.TakenBackAsync(id); // it ran again under another id
         else
         {
             ServerLog.Log($"jobs: {id} ({job.Name}) ended with the server before this one, and nobody saw how", "jobs");

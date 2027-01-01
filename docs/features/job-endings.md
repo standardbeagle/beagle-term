@@ -65,6 +65,10 @@ There are at most 200 results and 500 MB of them; the oldest make room.
   notice says what is left and why, `bctl op list --unrepaired` lists it, and `bctl op repaired <id>` tries once more.
 - **A job put a link in the place of its temporary folder.** Only the link goes: what it leads to is not the job's.
 - **Nobody can tell whether it still runs**, because its terminal does not answer. Nothing is removed until it is known to be gone.
+- **The same command is started again at once.** The start waits up to a minute for the handler that still clears the same paths away.
+- **A run that was cut off is run again.** Its output goes right before the next run starts. So it is gone too when that one's program turns out
+  to be missing.
+- **The disk is full.** What it does not take is left out and counted: the job's folder goes all the same.
 - **A record is damaged.** One that does not add up, or that names a folder that was not made for the job, removes nothing.
 - **The disk takes no record.** The job is not started.
 

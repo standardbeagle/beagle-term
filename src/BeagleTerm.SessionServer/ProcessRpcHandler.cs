@@ -744,7 +744,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         }
 
         // Before the wait for room: what it says of its output is refused at once.
-        var (output, outputProblem) = DeclareJob(request, continueOf, cwd);
+        var (output, outputProblem) = await DeclareJobAsync(request, continueOf, cwd, cancellationToken);
         if (outputProblem is not null)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, outputProblem, new { reason = "bad-output" }, cancellationToken);
@@ -786,7 +786,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
 
         try
         {
-            if (output is not null) await ClearRunBeforeAsync(continueOf);
+            if (output is not null)
+            {
+                await ClearRunBeforeAsync(continueOf);
+                await Jobs!.HandledAsync(output, cancellationToken);
+            }
             var folder = output is null ? null : Jobs!.Open(processId, ActivityClassifier.ProgramName(command) ?? "", cwd, output, admission.WrapToken).Folder;
             // Every terminal is a tmux pane of its own window (PaneRegistry, FakeTmuxEnvironment).
             var pane = _panes.Allocate();
@@ -943,7 +947,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             // A slot taken for a program that never started is given back.
             if (!bound) admission.Abandon();
             // One that may run keeps its folder: the next server finds it, or not.
-            if (!bound && !unsure && output is not null) Jobs!.NotStarted(processId);
+            if (!bound && output is not null)
+            {
+                if (unsure) Jobs!.Unsure(processId);
+                else Jobs!.NotStarted(processId);
+            }
         }
     }
 

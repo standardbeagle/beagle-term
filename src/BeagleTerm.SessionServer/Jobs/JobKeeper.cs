@@ -18,6 +18,8 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
     internal const long MostBytes = 500L * 1024 * 1024;
     /// <summary>With less room than this on its disk, a job that failed did so for want of it.</summary>
     internal const long NoRoom = 1024 * 1024;
+    /// <summary>What a start waits at most for an earlier job that still clears the same paths away.</summary>
+    internal static readonly TimeSpan LongestClearing = TimeSpan.FromMinutes(1);
     /// <summary>A .NET program puts sockets in its temporary folder, and the path of one may have 104 characters on a Mac.</summary>
     private const int LongestTemporary = 40;
 
@@ -66,10 +68,12 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
     /// <param name="tmanRun">The label of the tman run it is in, which knows more of its end than its exit code says.</param>
     public JobRecord Open(string processId, string name, string cwd, JobDeclaration output, string? tmanRun = null)
     {
+        cwd = Path.GetFullPath(cwd);
         string folder;
         do folder = Path.Combine(Temporary, JobRecord.NewFolderName());
         while (Path.Exists(folder));
         var job = new JobRecord(processId, name, cwd, folder, _time.GetUtcNow(), ProcessIdentity.This) { Output = output, TmanRun = tmanRun };
+        if (!job.AddsUp) throw new JobOutputException("it can't be put on record where it starts"); // nobody could read it back
         lock (_opening)
         {
             // Looked at when it was asked for too, but it may have waited long for its turn since.
@@ -90,6 +94,33 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
             throw;
         }
         return job;
+    }
+
+    /// <summary>
+    /// Whoever started a command hears of its end before its handler is done, and may start the same one at once: waits for what still
+    /// clears the same paths away, for a while.
+    /// </summary>
+    public async Task HandledAsync(JobDeclaration output, CancellationToken ct)
+    {
+        var clearing = _jobs.Values.Where(j => j.Phase == JobPhase.Ending && j.Output.Overlaps(output))
+            .Select(j => _handling.GetValueOrDefault(j.ProcessId)?.Value).OfType<Task>().ToList();
+        if (clearing.Count == 0) return;
+        try { await Task.WhenAll(clearing).WaitAsync(LongestClearing, _time, ct).ConfigureAwait(false); }
+        catch (TimeoutException) { }
+    }
+
+    /// <summary>
+    /// Nobody can tell whether its program was started. Its folder stays for the next server to find it, or not. What it was to remove
+    /// elsewhere may never have been made, so it lays no claim to that: a later run may make it.
+    /// </summary>
+    public void Unsure(string processId)
+    {
+        while (_jobs.TryGetValue(processId, out var now) && now.Phase == JobPhase.Running)
+        {
+            if (!_jobs.TryUpdate(processId, now with { Output = now.Output with { Remove = [] } }, now)) continue;
+            TryPersist(processId);
+            return;
+        }
     }
 
     private static bool Claims(JobRecord job, JobDeclaration output) => (job.Open || job.Phase == JobPhase.Stuck) && job.Output.Overlaps(output);
@@ -168,7 +199,7 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
         {
             var known = _jobs.GetValueOrDefault(processId);
             if (known is not null && !IsAnothers(known)) return known;
-            var read = store.Read(processId);
+            if (!store.TryRead(processId, out var read)) return known; // could not be read is not gone
             if (known is null) return read is null ? null : _jobs.GetOrAdd(processId, read);
             if (read is null ? _jobs.TryRemove(new(processId, known)) : _jobs.TryUpdate(processId, read, known)) return read;
         }
@@ -185,9 +216,10 @@ internal sealed class JobKeeper(JobStore store, LifetimeStore lifetimes, TimePro
     public IReadOnlyList<JobRecord> Unrepaired => [.. All.Where(j => j.Phase == JobPhase.Stuck || (j.Phase == JobPhase.Settled && Handlers.For(j.Ending!.Value).ForRepair))];
 
     /// <summary>Those on disk whose end somebody still has to see to, whoever began them.</summary>
-    public IReadOnlyList<JobRecord> Unfinished()
+    /// <param name="all">False when the disk did not answer for some: there may be more.</param>
+    public IReadOnlyList<JobRecord> Unfinished(out bool all)
     {
-        foreach (var job in store.List()) _jobs.TryAdd(job.ProcessId, job);
+        foreach (var job in store.List(out all)) _jobs.TryAdd(job.ProcessId, job);
         return [.. _jobs.Values.Where(IsAnothers).Select(j => Find(j.ProcessId)).OfType<JobRecord>().Where(IsAnothers)];
     }
 

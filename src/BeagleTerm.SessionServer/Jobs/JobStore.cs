@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Lifetimes;
 using BeagleTerm.Utilities;
@@ -31,22 +32,49 @@ internal sealed class JobStore(string directory)
         else Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     }
 
+    /// <summary>A record that does not add up is of no use, and its folder goes after this long. What it names elsewhere is not touched.</summary>
+    internal static readonly TimeSpan DamagedFor = TimeSpan.FromDays(7);
+    private readonly ConcurrentDictionary<string, byte> _damaged = new(StringComparer.Ordinal);
+
     /// <summary>Null when there is none, or none that can be read.</summary>
-    public JobRecord? Read(string id)
+    public JobRecord? Read(string id) => TryRead(id, out var job) ? job : null;
+
+    /// <summary>False when the disk did not say: there may be one. Otherwise null when there is none, or a damaged one.</summary>
+    public bool TryRead(string id, out JobRecord? job)
     {
-        if (!IsId(id)) return null;
+        job = null;
+        if (!IsId(id)) return true;
         try
         {
             using var file = new FileStream(Path.Combine(directory, id, RecordName), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            return JsonSerializer.Deserialize<JobRecord>(file) is { AddsUp: true } job && job.ProcessId == id ? job : null;
+            if (JsonSerializer.Deserialize<JobRecord>(file) is { AddsUp: true } read && read.ProcessId == id) job = read;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return true; }
+        catch (JsonException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        if (job is null && _damaged.TryAdd(id, 0)) ServerLog.Log($"jobs: the record of {id} is damaged and is not used", "jobs");
+        return true;
     }
 
-    public IReadOnlyList<JobRecord> List()
+    public IReadOnlyList<JobRecord> List() => List(out _);
+
+    /// <param name="all">False when the disk did not answer for some.</param>
+    public IReadOnlyList<JobRecord> List(out bool all)
     {
-        try { return Directory.Exists(directory) ? [.. Directory.EnumerateDirectories(directory).Select(d => Read(Path.GetFileName(d))).OfType<JobRecord>()] : []; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return []; }
+        all = true;
+        var jobs = new List<JobRecord>();
+        try
+        {
+            if (!Directory.Exists(directory)) return jobs;
+            foreach (var folder in new DirectoryInfo(directory).EnumerateDirectories())
+            {
+                if (!TryRead(folder.Name, out var job)) all = false;
+                else if (job is not null) jobs.Add(job);
+                else if (IsId(folder.Name) && folder.LastWriteTimeUtc < DateTime.UtcNow - DamagedFor) Remove(folder.Name);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { all = false; }
+        return jobs;
     }
 
     /// <summary>Removes a job with what was kept of it. False when something is left.</summary>

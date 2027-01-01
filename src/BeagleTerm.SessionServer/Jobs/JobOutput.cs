@@ -31,6 +31,11 @@ internal sealed class JobOutput(JobRecord job, string kept, string temporary)
     /// <summary>Copies get their name once they are whole, so what has one is never half a file.</summary>
     private readonly string _part = Path.Combine(Path.GetDirectoryName(kept)!, "part");
 
+    /// <summary>Test seam: the copy itself.</summary>
+    internal Action<string, string> Copy { get; init; } = static (from, to) => File.Copy(from, to);
+
+    private static bool IsFull(Exception ex) => (ex.HResult & 0xFFFF) is var code && (OperatingSystem.IsWindows() ? code is 0x70 or 0x27 : code is 28 or 69 or 122);
+
     public void KeepScreen(EndingHandler handler, string? screen)
     {
         if (!handler.ForRepair || screen is not { Length: > 0 }) return;
@@ -49,9 +54,10 @@ internal sealed class JobOutput(JobRecord job, string kept, string temporary)
         foreach (var file in FilesInItsFolder())
             if (!moves.Contains(file.FullName)) TryDelete(file);
 
-        KeepScreen(handler, screen);
-
         var leftOut = 0;
+        try { KeepScreen(handler, screen); }
+        catch (IOException ex) when (IsFull(ex)) { leftOut++; }
+
         var room = MostKept - KeptNow().Sum(k => k.Bytes);
         foreach (var file in wanted.OrderBy(w => w.Rank).ThenByDescending(w => w.File.LastWriteTimeUtc))
         {
@@ -156,12 +162,20 @@ internal sealed class JobOutput(JobRecord job, string kept, string temporary)
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             TryDelete(new FileInfo(_part));
             if (end) bytes = CopyEnd(wanted.File, _part, Math.Min(room, LogEnd));
-            else File.Copy(wanted.File.FullName, _part);
+            else Copy(wanted.File.FullName, _part);
             File.Move(_part, target, overwrite: true);
             if (wanted.Moves) TryDelete(wanted.File);
             return bytes;
         }
         catch (FileNotFoundException) { return 0; } // gone since it was listed
+        catch (IOException ex) when (IsFull(ex))
+        {
+            // Its folder has to go above all, so what the disk does not take is left out. In place of a copy, a new name needs no room.
+            TryDelete(new FileInfo(_part));
+            if (!wanted.Moves || wanted.File.Length > room) return null;
+            try { File.Move(wanted.File.FullName, target, overwrite: true); return new FileInfo(target).Length; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { TryDelete(new FileInfo(target)); return null; }
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw new JobOutputException($"'{wanted.Name}' could not be kept", ex); }
     }
 
