@@ -1628,7 +1628,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Live = () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly).Select(_processHandler.ProjectTerminalOf),
             ResolveProject = (dir, fresh) =>
             {
-                var id = repos.Get(dir, refresh: fresh);
+                var id = fresh ? repos.GetCurrent(dir) : repos.Get(dir);
                 if (Projects.ProjectRegistry.KeyOf(id, dir) is not { } key) return null;
                 var entry = registry.Get(key);
                 // A folder counts only where the registry keeps it: a shell in the home directory is in no project.
