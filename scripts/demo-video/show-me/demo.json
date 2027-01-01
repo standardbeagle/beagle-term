@@ -32,7 +32,7 @@
     "segments": [
       {
         "id": "n1",
-        "text": "I asked Claude in BeagleTerm, a desktop terminal, about searching a list: \"Is the new search really faster?\" Claude said \"it is much faster.\" <#0.2#> There's no number."
+        "text": "\"Is the new search really faster?\" In BeagleTerm, a desktop terminal, I asked about searching a list. Claude said \"it is much faster.\" <#0.2#> There's no number."
       },
       {
         "id": "n2",
@@ -43,7 +43,7 @@
       },
       {
         "id": "n3",
-        "text": "As Claude measures and prints a row per size, BeagleTerm opens a chart. To watch the numbers and lines together, I move it beside the terminal. Lower is faster."
+        "text": "Claude prints a row per size, sending its measurements to BeagleTerm, which draws a chart. I want both visible, so I move it beside the terminal. Lower is faster."
       },
       {
         "id": "n4",
@@ -55,7 +55,7 @@
       },
       {
         "id": "n6",
-        "text": "At thirty thousand entries, the kept index is more than a hundred times faster than the old search; it hugs the bottom. <#0.2#> Real numbers caught Claude's mistake, so I'll type \"Show me\" again.",
+        "text": "At thirty thousand entries, the old search takes over five hundred microseconds; the repaired new search, the kept index, takes under five. There's its chart line: it hugs the bottom. <#0.2#> BeagleTerm put real numbers in view, so I'll type \"Show me\" again.",
         "minimax": {
           "emotion": "happy"
         }

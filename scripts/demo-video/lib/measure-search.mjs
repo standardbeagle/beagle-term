@@ -5,7 +5,7 @@
 //   kept index   the same index, built once before the request (only with the argument `kept`)
 // Which is faster is measured, never written down here. Every number is the fastest of many runs. It fails when the story its
 // film tells is not what it measured: the new search slower at every size and more than twice as slow at the largest, where the
-// kept index is more than a hundred times faster than the old search.
+// old search takes over 500 microseconds and the kept index under 5.
 // usage: measure-search.mjs <result.json> [kept]
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
@@ -55,4 +55,4 @@ fs.writeFileSync(out, JSON.stringify({rows}));
 if (!rows.every((r) => r.t[1] > r.t[0])) { console.log(`The new search was not slower at every size: ${rows.filter((r) => r.t[1] <= r.t[0]).map((r) => r.n).join(', ')}.`); process.exit(1); }
 const [before, now, once] = rows.at(-1).t;
 if (!(now > 2 * before)) { console.log('The new search was not twice as slow at the end.'); process.exit(1); }
-if (kept && !(before > 100 * once)) { console.log('The kept index was not a hundred times faster at the end.'); process.exit(1); }
+if (kept && !(before > 500 && once < 5)) { console.log('At the end the old search was not over 500 microseconds, or the kept index not under 5.'); process.exit(1); }   // the voice says both

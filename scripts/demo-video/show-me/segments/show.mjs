@@ -51,11 +51,15 @@ export default async (d) => {
   for (const n of ['10', '30', '100', '300', '1,000', '3,000', '10,000', '30,000']) {
     if (!new RegExp(`\\s${n}\\s+old `).test(table[0])) throw new Error(`the terminal lost the row of ${n} entries:\n${table[0]}`);
   }
+  const r = await page.locator(sel.activePty).last().boundingBox();
+  const firstOut = await moveIn(page, {x: r.x, y: r.y}, {scale: 1.5, ms: 900});                 // the rows, large enough to read
+  await d.sleep(950);
   const n4 = v.say('n4');
   await spotlightRows(page, /\s10\s+old /, /\s30,000\s+old /, {ms: 3000});                     // slower at every size: the rows say it, the chart cannot
   await d.sleep(500);
   await d.mark('rows');
-  await v.until('n4', 'more than twice', 1100);
+  await v.until('n4', 'more than twice', 500);
+  await firstOut();
   const c = await chart.boundingBox();
   const chartOut = await moveIn(page, {x: c.x + c.width, y: c.y}, {scale: 1.45, ms: 1200});
   await d.sleep(1300);
@@ -87,7 +91,7 @@ export default async (d) => {
   const t = await page.locator(sel.activePty).last().boundingBox();
   const rowsOut = await moveIn(page, {x: t.x, y: t.y + t.height}, {scale: 1.5, ms: 1100});      // the last row: old, new, kept
   await d.sleep(1200);
-  await spotlightRows(page, /30,000\s+old .*kept/, /30,000\s+old .*kept/, {ms: 3000});
+  await spotlightRows(page, /30,000\s+old .*kept/, /30,000\s+old .*kept/, {ms: 6000});
   await d.sleep(500);
   await d.mark('numbers');
   await v.until('n6', 'it hugs the bottom', 1900);
