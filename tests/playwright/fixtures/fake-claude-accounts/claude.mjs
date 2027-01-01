@@ -35,16 +35,20 @@ if (args[0] === 'auth' && args[1] === 'status') {
     ], { stdio: 'ignore' });
   });
 } else if (args.length === 0) {
-  const email = all()[folder];
-  process.stdout.write(`\u25cf Fake Claude on ${email}\r\n  \u23bf  You've hit your weekly limit\r\n\r\n\u276f `);
-  process.stdin.setRawMode?.(true);
+  const rule = '\u2500'.repeat(40);
+  let said = `\u25cf Fake Claude on ${all()[folder]}\r\n  \u23bf  You've hit your weekly limit`;
   let line = '';
+  // With Claude Code's input box, and the cursor in it: BeagleTerm types into nothing else.
+  const draw = () => process.stdout.write(`\x1b[2J\x1b[H${said}\r\n\r\n${rule}\r\n\u276f ${line}\r\n${rule}\x1b[1A\x1b[${line.length + 3}G`);
+  draw();
+  process.stdin.setRawMode?.(true);
   process.stdin.on('data', (d) => {
     for (const ch of d.toString()) {
       if (ch === '\x03') process.exit(0);
-      if (ch !== '\r') { line += ch; process.stdout.write(ch); continue; }
-      process.stdout.write('\x1b[2J\x1b[H' + `> ${line}\r\n\u25cf Working again on ${all()[folder]}\r\n\r\n\u276f `);
+      if (ch !== '\r') { line += ch; continue; }
+      said = `> ${line}\r\n\u25cf Working again on ${all()[folder]}`;
       line = '';
     }
+    draw();
   });
 }
