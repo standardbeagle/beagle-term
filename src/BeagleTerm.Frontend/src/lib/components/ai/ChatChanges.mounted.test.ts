@@ -57,6 +57,7 @@ beforeEach(() => {
 });
 
 let mounted: Record<string, unknown> | null = null;
+let onClose = () => {};
 async function leave() {
   if (mounted) await unmount(mounted);
   mounted = null;
@@ -69,7 +70,7 @@ async function open(chat: typeof ClaudeChat | typeof AcpChat) {
   session.open({});
   session.sessionId = 'c1';
   session.messages = [{ id: 'u', role: 'user', content: 'Go' }];
-  mounted = mount(chat as never, { target: document.body, props: { session, sessionManagerId: 'sm-1' } });
+  mounted = mount(chat as never, { target: document.body, props: { session, sessionManagerId: 'sm-1', onClose: () => onClose() } });
   await tick();
   const button = document.querySelector<HTMLButtonElement>('[data-testid="chat-changes-open"]')!;
   button.focus();
@@ -132,14 +133,17 @@ describe('the changes of a /claude chat', () => {
     const button = await open(ClaudeChat);
     const dialog = all('chat-changes')[0];
     expect(document.activeElement).toBe(dialog);
-    const outside = vi.fn();
-    document.body.addEventListener('keydown', outside);
+    const close = vi.fn();
+    onClose = close;
     dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await tick();
-    document.body.removeEventListener('keydown', outside);
     expect(all('chat-changes')).toHaveLength(0);
     expect(document.activeElement).toBe(button);
-    expect(outside).not.toHaveBeenCalled();
+    // The chat asks for a second Escape before it closes: this one was not its first.
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(close).not.toHaveBeenCalled();
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(close).toHaveBeenCalledOnce();
   });
 });
 
