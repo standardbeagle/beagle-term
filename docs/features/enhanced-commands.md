@@ -10,6 +10,7 @@ which key gives the other choice:
 |-----|--------------------------|-----------------------------------------|
 | `Enter` | the view | the standard command |
 | `Ctrl+Enter` | the standard command | the view |
+| `Ctrl+Shift+Enter`, in the console | the standard command, in a new pane | the standard command, in a new pane |
 
 No hint means no rule covers the line: Enter runs it as typed, and `Ctrl+Enter` opens it in a new pane as before.
 
