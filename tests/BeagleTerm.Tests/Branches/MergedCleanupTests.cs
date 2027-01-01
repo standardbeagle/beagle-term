@@ -75,6 +75,8 @@ public sealed class MergedCleanupTests : IDisposable
         {
             await Git(_temp.Path, "init", "-q", "--bare", "-b", "main", Remote);
             await Git(_temp.Path, "clone", "-q", Remote, Checkout);
+            // For the git of the product too, which writes the files of a branch that is brought back.
+            await Git(Checkout, "config", "core.autocrlf", "false");
             await Git(Checkout, "checkout", "-q", "-B", "main");
             await File.WriteAllTextAsync(Path.Combine(Checkout, ".gitignore"), ".env\nout/\n");
             await File.WriteAllTextAsync(Path.Combine(Checkout, "sample.env"), "PORT=1\n");
