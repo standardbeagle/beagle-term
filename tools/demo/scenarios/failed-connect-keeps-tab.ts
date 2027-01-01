@@ -152,7 +152,7 @@ export const failedConnectKeepsTab: Scenario = {
       await demo.caption(`Connecting a new tab to ${uri} — no such distro.`);
       const stubsBefore = sentCount('desktop:addProcess');
       await launcher.press('Enter');
-      // The tab really was created (desktop.svelte.ts `addProcess` sends this), read off the wire.
+      // The tab really was created (desktop-process-rows.ts `addProcess` sends this), read off the wire.
       await expect
         .poll(() => sentCount('desktop:addProcess'), { timeout: 15_000, message: 'no stub tab was created for the connection' })
         .toBeGreaterThan(stubsBefore);
