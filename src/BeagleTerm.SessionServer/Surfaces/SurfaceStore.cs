@@ -783,6 +783,8 @@ internal sealed partial class SurfaceStore
             Task arrived;
             lock (_lock)
             {
+                // Its owner ended while it waited. The store may have let go of it since, and must not begin a new one here.
+                if (counted is { Gone: true }) return [];
                 if (!_owners.TryGetValue(ownerProcessId, out var owner))
                 {
                     if (wait <= TimeSpan.Zero) return [];
