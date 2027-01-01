@@ -181,6 +181,7 @@ public sealed class RowPathProbe : IAsyncLifetime
         }
 
         Report($"ROWMEMBER convert us={PerRowUs(o => PowerShellExecutionEngine.ConvertToObjectData(o, [])):F0}");
+        Report($"ROWMEMBER convert-listing us={PerRowUs(o => PowerShellExecutionEngine.ConvertToObjectData(o, [], listingRow: true)):F0}");
         Report($"ROWMEMBER (walk only) us={PerRowUs(o => { foreach (var p in o.Properties) GC.KeepAlive(p.Name); }):F0}");
         foreach (var name in Fresh()[0].Properties.Where(p => p.IsGettable && !p.Name.StartsWith("PS", StringComparison.Ordinal)).Select(p => p.Name).ToList())
             Report($"ROWMEMBER {name} us={PerRowUs(o => { try { GC.KeepAlive(o.Properties[name]?.Value?.ToString()); } catch { /* as the conversion does */ } }):F1}");
