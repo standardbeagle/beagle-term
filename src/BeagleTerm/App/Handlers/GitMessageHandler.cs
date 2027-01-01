@@ -150,8 +150,13 @@ internal sealed class GitMessageHandler : IMessageHandler
                     // lying around: the wrong repository answers just as confidently.
                     ? new GitProxyResult(null, "Session working directory unavailable")
                     : await new GitProxy(session.Value.Bridge) { Window = Window }
-                        .InvokeAsync(capabilityMethod, payload, cwd)
+                        .InvokeAsync(capabilityMethod, payload, cwd, GuiRequestCancellation.Token)
                         .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (GuiRequestCancellation.Token.IsCancellationRequested)
+        {
+            // The user cancelled it (rpc:cancel): the page knows, and the bridge has told the session server.
+            throw;
         }
         catch (Exception ex)
         {

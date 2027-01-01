@@ -2,6 +2,8 @@ using System.Text.Json;
 using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.App;
@@ -109,6 +111,65 @@ public sealed class GitMessageHandlerTests
         Assert.Equal(0, calls);
         var result = Payload(transport.Messages[0]);
         Assert.Equal("Invalid sessionId", result.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task ACancelFromThePage_ReachesTheBridge_AndIsNotAnsweredAsAFailure()
+    {
+        var bridge = new SilentBridge();
+        var transport = new PageTransport();
+        using var dispatcher = new MessageDispatcher(transport);
+        new GitMessageHandler(new MessageSender(transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            _ => Task.FromResult<(ISessionBridge Bridge, string? Cwd)?>((bridge, "/work/x"))).Register(dispatcher.RegisterHandler);
+
+        transport.Page("""{"type":"git:fetch","payload":{"correlationId":"c1"}}""");
+        await bridge.Asked.Task.WaitAsync(TestTimeouts.Hang);
+        transport.Page("""{"type":"rpc:cancel","payload":{"correlationId":"c1"}}""");
+        await bridge.Cancelled.Task.WaitAsync(TestTimeouts.Hang);
+        // One that is asked afterwards is answered, and it is the only one.
+        bridge.Answers = true;
+        transport.Page("""{"type":"git:fetch","payload":{"correlationId":"c2"}}""");
+        await transport.Answered.Task.WaitAsync(TestTimeouts.Hang);
+
+        Assert.DoesNotContain(transport.Messages, m => m.Contains("\"c1\"", StringComparison.Ordinal) && !m.Contains("rpc:progress", StringComparison.Ordinal));
+    }
+
+    /// <summary>Answers nothing until it is told to.</summary>
+    private sealed class SilentBridge : ISessionBridge
+    {
+        public TaskCompletionSource Asked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public volatile bool Answers;
+        public string Host => "fake";
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+
+        public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
+        {
+            if (Answers) return new JsonRpcResponse(1L, JsonDocument.Parse("""{"success":true}""").RootElement.Clone(), null);
+            Asked.TrySetResult();
+            try { await Task.Delay(Timeout.Infinite, ct); }
+            finally { Cancelled.TrySetResult(); }
+            throw new InvalidOperationException();
+        }
+
+        public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default) => Task.CompletedTask;
+        public void Dispose() { }
+    }
+
+    private sealed class PageTransport : IMessageTransport
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Messages { get; } = [];
+        public TaskCompletionSource Answered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public event Action<string>? MessageReceived;
+        public void Page(string message) => MessageReceived?.Invoke(message);
+        public void Send(string message)
+        {
+            Messages.Enqueue(message);
+            if (message.Contains("git:fetch:result", StringComparison.Ordinal)) Answered.TrySetResult();
+        }
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
     }
 
     private static Dictionary<string, Func<JsonElement, Task>> Register(GitMessageHandler handler)

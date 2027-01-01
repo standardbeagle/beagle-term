@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Split the bill</title>
+<style>
+  body { font: 20px/1.5 system-ui, sans-serif; margin: 0; padding: 26px 32px; background: #fff8ec; color: #2b2118; }
+  h1 { font-size: 34px; margin: 0 0 20px; }
+  label { display: inline-block; margin: 0 14px 18px 0; }
+  input { font: inherit; width: 84px; padding: 6px 10px; border: 2px solid #d8c7ab; border-radius: 8px; background: #fff; color: inherit; }
+  button { font: inherit; padding: 8px 18px; border: 2px solid #c2571a; border-radius: 8px; background: #fff; color: #c2571a; cursor: pointer; }
+  button.main, button[aria-pressed="true"] { background: #c2571a; color: #fff; }
+  #tip { margin: 0 0 18px; }
+  #each { font-size: 42px; font-weight: 700; margin-top: 16px; min-height: 63px; }
+</style>
+<h1 data-build="@BUILD@">Split the bill</h1>
+<label>Bill in dollars<br><input id="bill" type="number" value="84"></label>
+<label>People<br><input id="people" type="number" value="4"></label>
+<div id="tip" @TIP@>Tip<br>
+  <button aria-pressed="true" value="0">0%</button> <button aria-pressed="false" value="10">10%</button> <button aria-pressed="false" value="20">20%</button>
+</div>
+<button id="split" class="main">Split it</button>
+<div id="each"></div>
+<script>
+  const value = (id) => Number(document.getElementById(id).value);
+  const tip = () => Number(document.querySelector('#tip [aria-pressed="true"]').value);
+  function split() {
+    const bill = value('bill'), people = value('people');
+    const each = bill * (1 + tip() / 100) / @PEOPLE@;
+    document.getElementById('each').textContent = `$${each.toFixed(2)} each`;
+  }
+  document.getElementById('split').onclick = split;
+  document.querySelectorAll('#tip button').forEach((b) => b.onclick = () => {
+    document.querySelectorAll('#tip button').forEach((o) => o.setAttribute('aria-pressed', o === b));
+    split();
+  });
+</script>
+</html>

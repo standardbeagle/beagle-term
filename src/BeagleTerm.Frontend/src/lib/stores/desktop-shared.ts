@@ -154,7 +154,7 @@ export function backgroundExecution(e: Execution): void {
  * The process a desktop falls back to when it has no foreground: a PowerShell process first,
  * because it is the one that takes typed commands, then a terminal tile, and an agent chat only
  * (or a browser panel) when it is all the desktop has. A chat is never restore's anchor for agent records while any
- * other process could be (desktop-restore `agentsForProcess`): it connects no session of its own.
+ * other process could be (restore-agents `agentsForProcess`): it connects no session of its own.
  *
  * The ONE rule, for restore (a persisted foreground that did not come back) and for removing the
  * foreground process (a tile found exited, a killed process). Leaving a desktop with processes but
@@ -321,7 +321,7 @@ export interface RecordedPtySession {
   cwd?: string | null;
   /** What was actually spawned (an alias's expansion, not the typed text); what a restart runs. */
   argv?: string[] | null;
-  /** Started in this page, not read from the layout at boot (see desktop-restore `noteInlinePty`). */
+  /** Started in this page, not read from the layout at boot (see restore-transcripts `noteInlinePty`). */
   inPage?: boolean;
 }
 

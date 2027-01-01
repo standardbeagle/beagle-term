@@ -19,7 +19,8 @@
   import AcpTerminalBlock from './AcpTerminalBlock.svelte';
   import { acpChatStateOf } from '$lib/stores/acp-chat-state.svelte';
   import { showOlderAcp } from '$lib/stores/acp-stream';
-  import { addOlderPage } from '$lib/stores/chat-history';
+  import { addOlderPage, readWholeRecord, type ChatOnHost } from '$lib/stores/chat-history';
+  import { changesInAcpRecord, changesOfResults, withMissing, type ChatChanges } from '$lib/utils/chat-changes';
   import { createAcpPrompts } from '$lib/stores/acp-prompts.svelte';
   import { createAcpSessionLink, type AcpChatContext } from '$lib/stores/acp-session-link.svelte';
   import { systemNote, type AiChatInit, type AiChatSession } from '$lib/stores/ai-chat.svelte';
@@ -274,6 +275,15 @@
     else putBackUnsent(session, message);
   }
 
+  const agentFolder = () => chatPlaces.get(session.sessionId)?.cwd ?? session.agentCwd ?? folder;
+  const onHost = (): ChatOnHost => ({ chat: 'acp', id: session.sessionId ?? '', sessionManagerId });
+
+  async function readChanges(signal: AbortSignal): Promise<ChatChanges> {
+    const { pages, missing } = await readWholeRecord(onHost(), signal);
+    return withMissing(pages.length > 0 ? await changesInAcpRecord(pages, agentFolder(), () => Object.values(session.turnFolds))
+      : changesOfResults(kept.results.entries(), Object.values(session.turnFolds), agentFolder()), missing);
+  }
+
   function showOlder(lines: string[]): AiChatSession {
     const page = showOlderAcp(lines);
     kept.results.addOlder(acpChatStateOf(page).results);
@@ -307,8 +317,9 @@
   provider={providerConfig}
   onSetup={link.setup}
   asks={asksInWords(kept.pendingPermission) ?? (prompts.planWaits ? 'asks for your approval of its plan' : null)}
-  folder={chatPlaces.get(session.sessionId)?.cwd ?? session.agentCwd ?? folder}
-  onLoadOlder={() => addOlderPage(session, { chat: 'acp', id: session.sessionId ?? '', sessionManagerId }, showOlder)}
+  folder={agentFolder()}
+  onLoadOlder={() => addOlderPage(session, onHost(), showOlder)}
+  onReadChanges={readChanges}
   onSendMessage={handleSendMessage}
   {sessionManagerId}
   onQueueMessage={kept.queueSupported ? handleQueueMessage : undefined}

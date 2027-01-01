@@ -2,6 +2,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
+using Git = BeagleTerm.Capabilities.GitCapabilityMethods;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -53,6 +54,21 @@ public sealed class DispatchOrderingPolicyTests
         Assert.NotNull(answer);
         Assert.All(["server.announceShutdown", "server.cancelShutdown", "server.upgrade"], (string m) => Assert.Equal(answer, Key(m)));
         Assert.Null(Key("server.shutdownStatus")); // the window that waits asks on meanwhile
+    }
+
+    [Fact]
+    public void AFetchOrPush_HoldsUpNoCommit_AndCanBeCancelled_AndAPullNeither()
+    {
+        static string? Key(string method, string cwd = "/work/x") => DispatchOrdering.KeyFor(
+            JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, method, new { cwd }))!, authenticated: true);
+
+        Assert.NotNull(Key(Git.Fetch));
+        Assert.Equal(Key(Git.Fetch), Key(Git.Push));
+        Assert.NotEqual(Key(Git.Fetch), Key(Git.Fetch, "/work/y"));
+        Assert.NotEqual(Key(Git.Fetch), Key(Git.Commit));
+        Assert.Equal(Key(Git.Commit), Key(Git.Pull));
+        Assert.True(DispatchOrdering.IsCancellable(Git.Fetch) && DispatchOrdering.IsCancellable(Git.Push));
+        Assert.False(DispatchOrdering.IsCancellable(Git.Pull) || DispatchOrdering.IsCancellable(Git.Commit));
     }
 
     [Fact]
