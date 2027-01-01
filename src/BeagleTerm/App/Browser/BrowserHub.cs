@@ -130,10 +130,12 @@ internal sealed class BrowserHub : IDisposable
     /// <summary>A free port no proxy of this run had. Called under the lock.</summary>
     private int UnusedPort()
     {
-        int port;
-        do port = LoopbackListener.FreePort();
-        while (!_usedPorts.Add(port));
-        return port;
+        for (var tries = 0; tries < 200; tries++)
+        {
+            var port = LoopbackListener.FreePort();
+            if (_usedPorts.Add(port)) return port;
+        }
+        throw new InvalidOperationException("no port is free that no site had");
     }
 
     private BrowserProxy? EvictLeastRecentlyUsed()

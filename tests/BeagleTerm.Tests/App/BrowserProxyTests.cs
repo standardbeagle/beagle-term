@@ -111,6 +111,9 @@ public sealed class BrowserProxyTests : IAsyncLifetime
                 Write(res, "text/html", "<p>no head</p>");
                 break;
             case "/app.js":
+                res.Headers["Cache-Control"] = "max-age=31536000, immutable";
+                res.Headers["ETag"] = "\"1\"";
+                res.Headers["Last-Modified"] = "Fri, 01 Jan 2027 00:00:00 GMT";
                 Write(res, "text/javascript", "console.log('x')");
                 break;
             case "/echo":
@@ -232,6 +235,17 @@ public sealed class BrowserProxyTests : IAsyncLifetime
         _proxy.WindowOrigin = "\"; alert(1); \"";
         Assert.DoesNotContain("alert(1); \"\"", await Bridge());
         Assert.DoesNotContain("__BEAGLE_WINDOW_ORIGIN__", await Bridge());
+    }
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/app.js")]
+    public async Task Responses_AreNotKeptByTheWebView(string path)
+    {
+        using var res = await Get(path);
+        Assert.Equal("no-store", res.Headers.CacheControl?.ToString());
+        Assert.Null(res.Headers.ETag);
+        Assert.Null(res.Content.Headers.LastModified);
     }
 
     [Fact]
