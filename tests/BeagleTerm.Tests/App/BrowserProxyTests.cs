@@ -111,6 +111,9 @@ public sealed class BrowserProxyTests : IAsyncLifetime
                 Write(res, "text/html", "<p>no head</p>");
                 break;
             case "/app.js":
+                res.Headers["Cache-Control"] = "max-age=31536000, immutable";
+                res.Headers["ETag"] = "\"1\"";
+                res.Headers["Last-Modified"] = "Fri, 01 Jan 2027 00:00:00 GMT";
                 Write(res, "text/javascript", "console.log('x')");
                 break;
             case "/echo":
@@ -219,6 +222,39 @@ public sealed class BrowserProxyTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         Assert.Contains("__beagleBridge", js);
         Assert.StartsWith("text/javascript", res.Content.Headers.ContentType!.ToString());
+    }
+
+    [Fact]
+    public async Task BridgeScript_ObeysTheWindowItIsServedFor()
+    {
+        async Task<string> Bridge() => await (await Get(BrowserProxy.BridgePath)).Content.ReadAsStringAsync();
+
+        Assert.Contains("var windowOrigin = null;", await Bridge());
+        _proxy.WindowOrigin = "beagle://app";
+        Assert.Contains("var windowOrigin = \"beagle://app\";", await Bridge());
+        _proxy.WindowOrigin = "\"; alert(1); \"";
+        Assert.DoesNotContain("alert(1); \"\"", await Bridge());
+        Assert.DoesNotContain("__BEAGLE_WINDOW_ORIGIN__", await Bridge());
+    }
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/app.js")]
+    public async Task Responses_AreNotKeptByTheWebView(string path)
+    {
+        using var res = await Get(path);
+        Assert.Equal("no-store", res.Headers.CacheControl?.ToString());
+        Assert.Null(res.Headers.ETag);
+        Assert.Null(res.Content.Headers.LastModified);
+    }
+
+    [Fact]
+    public async Task ServiceWorkerScript_IsRefused()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, _proxy.BaseUrl + "/");
+        request.Headers.Add("Service-Worker", "script");
+        using var res = await _http.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
     }
 
     [Fact]

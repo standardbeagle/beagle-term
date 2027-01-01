@@ -20,15 +20,12 @@
 // (own instance, own directories), and what was started is stopped.
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { exe, startPackagedWindow, windows } from './packaged-window.mjs';
 
 const args = process.argv.slice(2);
 const at = args.indexOf('--seconds');
 const limitMs = (at < 0 ? 240 : Number(args.splice(at, 2)[1])) * 1000;
-const windows = process.platform === 'win32';
-const exe = (name) => (windows ? `${name}.exe` : name);
 const source = args[0] && path.resolve(args[0]);
 if (!source || !(limitMs > 0) || !fs.existsSync(path.join(source, exe('BeagleTerm')))) {
   console.error('usage: node scripts/window-smoke.mjs <app-dir> [--seconds 240]   (<app-dir> holds the BeagleTerm executable)');
@@ -131,54 +128,26 @@ server.on('connect', (req, socket) => { opened.push(`https://${req.url.replace(/
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 
-// Short: a socket path under it has a hard limit, and macOS's own temp directory is already long.
-const dir = fs.mkdtempSync(path.join(windows ? os.tmpdir() : '/tmp', 'bts-'));
-const app = path.join(dir, 'app');
-const sub = (name) => { const p = path.join(dir, name); fs.mkdirSync(p, { recursive: true, mode: 0o700 }); return p; };
-fs.cpSync(source, app, { recursive: true, verbatimSymlinks: true });
-const index = path.join(app, 'wwwroot', 'index.html');
-const html = fs.readFileSync(index, 'utf8');
-if (!html.includes('<head>')) throw new Error(`${index} has no <head>`);
-fs.writeFileSync(index, html.replace('<head>', () => `<head><script>(${inPage})(${JSON.stringify(base)})</script>`));
+const app = startPackagedWindow(source, 'smoke', `(${inPage})(${JSON.stringify(base)})`, ({ dir, bin, env }) => {
+  env.CURL_HOME = dir;
+  if (windows) {
+    // The shell's own opener reads no PATH; the app takes this instead (SystemBrowser.cs).
+    env.BEAGLE_SYSTEM_OPENER = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'curl.exe');
+  } else {
+    const stub = '#!/bin/sh\nexec curl --get --data-urlencode "url=$1" http://smoke.invalid/opener\n';
+    for (const name of ['open', 'xdg-open']) fs.writeFileSync(path.join(bin, name), stub, { mode: 0o755 });
+  }
+  fs.writeFileSync(path.join(dir, '.curlrc'), `proxy = "${base}"\nnoproxy = ""\nsilent\nmax-time = 10\n`);
+});
 
-const bin = sub('bin');
-const env = {
-  ...process.env,
-  BEAGLETERM_INSTANCE: 'smoke',
-  BEAGLE_PATHS_FILE: path.join(dir, 'none'),
-  BEAGLE_RUNTIME_DIR: sub('r'), BEAGLE_DATA_DIR: sub('data'), BEAGLE_STATE_DIR: sub('state'), BEAGLE_LOG_DIR: sub('log'),
-  BEAGLE_CRASH_DIR: sub('crash'), BEAGLE_PLUGINS_DIR: sub('plugins'), BEAGLE_TRANSCRIPT_DIR: 'off',
-  BEAGLE_HISTORY_FILE: path.join(dir, 'history'), BEAGLE_DEBUG_LOG_DIR: sub('debug'),
-  BEAGLE_UPDATE: 'off', BEAGLE_AGENT_PLUGIN: 'off',
-  CURL_HOME: dir, PATH: bin + path.delimiter + process.env.PATH
-};
-if (windows) {
-  // The shell's own opener reads no PATH; the app takes this instead (SystemBrowser.cs).
-  env.BEAGLE_SYSTEM_OPENER = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'curl.exe');
-  for (const key of Object.keys(env)) if (key !== 'PATH' && key.toUpperCase() === 'PATH') delete env[key];
-} else {
-  env.HOME = sub('home');
-  const stub = '#!/bin/sh\nexec curl --get --data-urlencode "url=$1" http://smoke.invalid/opener\n';
-  for (const name of ['open', 'xdg-open']) fs.writeFileSync(path.join(bin, name), stub, { mode: 0o755 });
-}
-fs.writeFileSync(path.join(dir, '.curlrc'), `proxy = "${base}"\nnoproxy = ""\nsilent\nmax-time = 10\n`);
-
-const debugLog = () => fs.readdirSync(env.BEAGLE_DEBUG_LOG_DIR, { recursive: true, withFileTypes: true })
-  .filter((f) => f.isFile() && f.name.endsWith('.log'))
-  .map((f) => fs.readFileSync(path.join(f.parentPath ?? f.path, f.name), 'utf8')).join('\n');
-const refused = () => Math.max(0, ...[...debugLog().matchAll(/refused a window message without the page's key \((\d+) so far/g)].map((m) => +m[1]));
+const refused = () => Math.max(0, ...[...app.debugLog().matchAll(/refused a window message without the page's key \((\d+) so far/g)].map((m) => +m[1]));
 const came = (what) => opened.includes(`http://smoke.invalid/${what}`);
 
-const out = fs.openSync(path.join(dir, 'app.txt'), 'w');
-const child = spawn(path.join(app, exe('BeagleTerm')), [], { env, cwd: dir, stdio: ['ignore', out, out], windowsHide: true });
-let ended = null;
-child.on('error', (err) => { ended = err.message; });
-child.on('exit', (code, signal) => { ended ??= `exit ${code ?? signal}`; });
 const deadline = Date.now() + limitMs;
-const step = (what) => until(() => came(what) || ended !== null, Math.max(0, deadline - Date.now())).then(() => came(what));
+const step = (what) => until(() => came(what) || app.ended !== null, Math.max(0, deadline - Date.now())).then(() => came(what));
 
 try {
-  check('the page gets past restore, and a link to a web page goes to the system opener', await step('ready'), ended ?? `last from the page: ${traced}`);
+  check('the page gets past restore, and a link to a web page goes to the system opener', await step('ready'), app.ended ?? `last from the page: ${traced}`);
   if (came('ready')) {
     check('the page is still there after a link without a scheme', await step('not-moved'));
     check('that link went to the system opener', await until(() => opened.some((u) => /^https:\/\/smoke\.invalid\/(no-scheme)?$/.test(u ?? '')), 5000));
@@ -191,25 +160,20 @@ try {
     // WebView2 gives a frame's messages to the frame's own event, which the app does not listen to: nothing arrives to refuse.
     if (!windows) check('messages from frames are refused', await until(() => refused() > before, 5000), `${before}, then ${refused()}+`);
     check('a frame of another origin cannot read the key', frameSaid !== null && !frameSaid.startsWith('read'), frameSaid);
-    check('the page connects again after a reload, and its links still work', await step('reloaded'), ended ?? `last from the page: ${traced}`);
+    check('the page connects again after a reload, and its links still work', await step('reloaded'), app.ended ?? `last from the page: ${traced}`);
     // What they ask for is a link opened, so an admitted one shows up like every report does.
     check('none of them was acted on', !opened.some((u) => u?.includes('forged')), opened.filter((u) => u?.includes('forged')));
-    check('the app is still running', ended === null, ended);
+    check('the app is still running', app.ended === null, app.ended);
   }
 } finally {
   if (results.includes(false)) {
     console.log('--- opened:', JSON.stringify(opened));
-    console.log(fs.readFileSync(path.join(dir, 'app.txt'), 'utf8').slice(-2000));
-    console.log(debugLog().split('\n').slice(-40).map((l) => l.slice(0, 240)).join('\n'));
+    console.log(app.printed().slice(-2000));
+    console.log(app.debugLog().split('\n').slice(-40).map((l) => l.slice(0, 240)).join('\n'));
   }
-  child.kill();
-  const daemon = path.join(app, exe('BeagleTerm.SessionServer'));
-  if (fs.existsSync(daemon)) spawnSync(daemon, ['--stop-local'], { env, timeout: 30000, stdio: 'ignore', windowsHide: true });
   server.close();
   server.closeAllConnections();
-  await sleep(1000);
-  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }); }
-  catch (err) { console.log(`left behind: ${dir} (${err.code})`); }
+  await app.stop();
 }
 const passed = results.filter(Boolean).length;
 console.log(`RESULT ${passed}/${results.length}`);

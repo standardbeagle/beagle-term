@@ -247,6 +247,9 @@ internal static class DispatchOrdering
         // Clean-up: a list goes through the disk; a pass, an undo and a setting keep the order they were asked in.
         Add(Unordered, Cleanup.CleanupRpcHandler.ListMethod, Conversations.ConversationRpcHandler.ListMethod);
         Add((_, _) => "cleanup", Cleanup.CleanupRpcHandler.RunMethod, Cleanup.CleanupRpcHandler.UndoMethod, Cleanup.CleanupRpcHandler.SettingMethod);
+        // After a merge: a list answers from the last look; an undo and a setting keep the order they were asked in.
+        Add(Unordered, Branches.MergedCleanupRpcHandler.ListMethod);
+        Add((_, _) => "mergedCleanup", Branches.MergedCleanupRpcHandler.UndoMethod, Branches.MergedCleanupRpcHandler.SettingMethod);
         // Whether terminals' screens are saved: the changes keep the order they were made in.
         Add(Unordered, Shutdown.SavedScreensRpcHandler.GetMethod);
         Add((_, _) => "savedScreens", Shutdown.SavedScreensRpcHandler.SetMethod);

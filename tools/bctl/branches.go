@@ -33,6 +33,20 @@ Usage:
                                     changed files is kept for 90 days, without what git ignores.
                                     --tip: refused if the branch is at another commit
 
+  bctl branches cleanup [--all] [--json]
+                                    What this host's session server removes once its work is merged:
+                                    worktree, branch and the copy on the remote. Which ones go with
+                                    the next run, which can't be told, and what was removed. With
+                                    --all also what stays, and why. Changes nothing
+  bctl branches undo ID             Bring one of those back: branch, worktree and copy. Possible for
+                                    90 days; files git ignored are not in it. The user's or the operator's
+  bctl branches setting [off|report|auto] [--limit N] [--keep-file PATTERN]...
+                                    Show or change that. off: never looks. report: says what it would
+                                    do. auto (default): does it. --limit: at most N branches in one
+                                    run. --keep-file: the names of ignored files a folder stays for,
+                                    in place of the ones now set; --keep-file default: the built-in
+                                    ones. A change is the user's or the operator's
+
 --project: a key, name or path inside a checkout. Default: the project of your working directory.
 --host H, on every command: the session server of another host.`
 
@@ -148,6 +162,9 @@ func runBranches(c caller, args []string, getwd func() (string, error), out, err
 	verb := "list"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		verb, args = args[0], args[1:]
+	}
+	if contains([]string{"cleanup", "undo", "setting"}, verb) {
+		return runMergedCleanup(c, verb, args, out, errOut)
 	}
 	var branch, asJSON string
 	values := map[string]string{}

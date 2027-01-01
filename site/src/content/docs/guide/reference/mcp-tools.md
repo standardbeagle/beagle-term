@@ -30,7 +30,7 @@ Start with the group that matches your task:
 | Check remaining usage limits on configured AI accounts | [AI accounts](#ai-accounts) | `account_outlook` |
 | Track project work, attention items, and user goals | [Projects (beta)](#projects-beta) | `project_overview`, `project_attention`, `project_goals` |
 | Queue, plan, and control coding-agent runs | [Backlog (beta)](#backlog-beta) | `backlog_list`, `backlog_add`, `backlog_plan` |
-| Inspect, merge, or drop unmerged project branches | [Branches (beta)](#branches-beta) | `branch_list`, `branch_merge`, `branch_drop` |
+| Inspect, merge, or drop unmerged project branches | [Branches (beta)](#branches-beta) | `branch_list`, `branch_merge`, `branch_drop`, `merged_cleanup_list` |
 | Lease shared fleet machines, reserve capacity, or trace runs | [Fleet and provenance (beta)](#fleet-and-provenance-beta) | `fleet_status`, `fleet_lease`, `provenance_of` |
 
 ## Register the BeagleTerm MCP server
@@ -322,6 +322,7 @@ Inspect and clear unmerged branches for a project. A `leftover` branch (untouche
 | `branch_list` | read-only | List a project's unmerged branches (target, commits, PR, standing) and dropped branches with reasons; omits media-only branches sharing no commit with `main`. |
 | `branch_merge` | | Queue an agent ahead of other project items to merge a leftover branch into its target (or `main`); push and follow your own branch's PR yourself. |
 | `branch_drop` | destructive | Drop an unused branch with a reason, deleting worktree, local, and remote copies while keeping a 90-day snapshot (no ignored files); refused if an agent works on it. |
+| `merged_cleanup_list` | read-only | Show which merged branches this host's session server removes by itself (`due`, `stays`, or `unproven`), why, and the ones it removed with worktree and remote copy. |
 
 ## Fleet and provenance (beta)
 

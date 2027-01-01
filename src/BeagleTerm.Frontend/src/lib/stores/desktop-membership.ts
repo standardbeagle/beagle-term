@@ -22,6 +22,8 @@ export interface ProcessOwner {
   process: DesktopProcess;
 }
 
+export type DesktopMembership = ReturnType<typeof createDesktopMembership>;
+
 export function createDesktopMembership(getTabs: () => readonly Desktop[]) {
   /** Detached desktop id → its processes as they were when its tab went. */
   const detached = new Map<string, DesktopProcess[]>();

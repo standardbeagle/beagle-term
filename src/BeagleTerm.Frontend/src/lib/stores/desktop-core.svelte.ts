@@ -43,6 +43,8 @@ export function makeDesktop(name: string): Desktop {
   };
 }
 
+export type DesktopCore = ReturnType<typeof createDesktopCore>;
+
 /**
  * Thin renderer: the backend LayoutService owns desktop existence, ordering,
  * names, and the active desktop. The desktop CRUD functions below issue intent
