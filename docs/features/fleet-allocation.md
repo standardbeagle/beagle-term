@@ -588,7 +588,9 @@ Both kinds go on the snapshot's `serviceFlags` (`FleetServiceFlagWire`: `over-li
 24 h, at most 64), which `bctl fleet top --json` carries for the fleet state review. A third kind there is not about a
 service: `unproven-process` is a process left behind on the aggregating computer whose owner BeagleTerm could not prove
 (`runId` is `pid N`, with a `reason`). It is left running and nobody is asked: the fault is a server that lost track of a
-terminal. On another host `bctl procs leftover --host H` lists them.
+terminal. On another host `bctl procs leftover --host H` lists them. A fourth, `unproven-leftover`, is something on that
+computer's disk that may be left over but can't be proven to be, or could not be removed (`runId` is its path, with a `reason`); on another host
+`bctl cleanup --host H` lists them ([disk-cleanup](disk-cleanup.md)).
 
 **Detection** (`OveruseRule`, the one policy class). Every running tman run except holds, reservations,
 the `agents` queue and agent/subagent kinds is measured on every poll of its machine. The cores measure is
