@@ -11,15 +11,20 @@
   import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
   import { actionContextItems } from '$lib/stores/ui-actions-wiring';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import type { ObjectRowActions } from './object-row-actions.svelte';
 
   interface Props {
     sessionManagerId: string;
     entry: FileTreeEntry;
     /** Nesting depth, for indentation only. */
     level?: number;
+    /** What the tree's rows do on the host it shows, the same as a listing's rows. */
+    actions: ObjectRowActions;
+    /** The folder that files dragged over the tree would go into. */
+    dropInto?: string | null;
   }
 
-  let { sessionManagerId, entry, level = 0 }: Props = $props();
+  let { sessionManagerId, entry, level = 0, actions, dropInto = null }: Props = $props();
 
   // Server emits kind "dir" | "file" | "symlink" (FileTreeEntry.Kind). A working link is its
   // target's kind with `link` set, so a linked folder expands; "symlink" is a broken link only.
@@ -130,6 +135,15 @@
       ? [{ label: 'Serve ▸', title: 'Start a server for this in a new terminal', testId: 'filetree-serve', keepOpen: true,
           action: () => { serveAt = menu; menu = null; } }]
       : []),
+    ...(isDir
+      ? actions.isRemote
+        ? [{ label: 'Upload files…', title: `Upload files from this computer to ${entry.path}`, testId: 'filetree-upload-files',
+            action: () => upload('files') },
+          { label: 'Upload folder…', title: `Upload folders from this computer to ${entry.path}`, testId: 'filetree-upload-folder',
+            action: () => upload('folders') }]
+        : []
+      : [{ label: 'View', title: `View ${entry.path}`, testId: 'filetree-view', action: () => openFile('view') },
+        { label: 'Edit', title: `Edit ${entry.path} on its host`, testId: 'filetree-edit', action: () => openFile('edit') }]),
     isDir
       ? { label: 'Download folder', title: `Download ${entry.path} to this computer`, testId: 'filetree-download-folder',
           action: downloadFolder }
@@ -149,10 +163,20 @@
     menu = e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : { x: rect?.left ?? 0, y: rect?.bottom ?? 0 };
   }
 
-  /** A row's click or Enter: a folder opens or closes; a file has no other action, so its menu opens at the row. */
+  /** A row's click or Enter: a folder opens or closes; a file's menu opens at the row. */
   function activate(e: MouseEvent) {
     if (isDir) { void toggle(); return; }
     openMenu(e);
+  }
+
+  function openFile(how: 'view' | 'edit') {
+    menu = null;
+    actions.openFile(how, entry.path);
+  }
+
+  function upload(kind: 'files' | 'folders') {
+    menu = null;
+    void actions.pickAndUpload(kind, entry.path);
   }
 
   function downloadFile() {
@@ -183,9 +207,10 @@
 </script>
 
 <div class="node" style="padding-left: {level * 14}px">
-  <button class="row" class:dir={isDir} class:revealed onclick={activate} type="button"
+  <button class="row" class:dir={isDir} class:revealed class:drop-into={isDir && dropInto === entry.path}
+    onclick={activate} type="button"
     aria-haspopup={isDir ? undefined : 'menu'}
-    bind:this={rowEl} data-path={entry.path} data-testid="filetree-row" oncontextmenu={openMenu}>
+    bind:this={rowEl} data-path={entry.path} data-kind={entry.kind} data-testid="filetree-row" oncontextmenu={openMenu}>
     {#if isDir}
       <span class="twisty" class:open={expanded}>▶</span>
     {:else}
@@ -224,7 +249,7 @@
   {/if}
   {#if children && children.length > 0}
     {#each children as child (child.path)}
-      <Self {sessionManagerId} entry={child} level={level + 1} />
+      <Self {sessionManagerId} entry={child} level={level + 1} {actions} {dropInto} />
     {/each}
   {:else if children && children.length === 0 && !loading && !error}
     <div class="empty" style="padding-left: {(level + 1) * 14}px">empty</div>
@@ -232,7 +257,8 @@
 {/if}
 
 <style>
-  .row.revealed {
+  .row.revealed,
+  .row.drop-into {
     background: var(--surface-selected);
     outline: 1px solid var(--accent);
   }
