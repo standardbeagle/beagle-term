@@ -356,10 +356,10 @@
     color: inherit; background: transparent; border: none; border-radius: 4px; cursor: pointer; }
   .row:hover:not(:disabled), .row:focus-visible { background: color-mix(in srgb, var(--accent, currentColor) 14%, transparent); }
   .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .from { margin-right: 0.35rem; opacity: 0.7; }
+  .from { margin-right: 0.35rem; color: var(--text-muted); }
   .facts { display: flex; flex-wrap: wrap; gap: 0 0.9rem; font-size: 0.85em; color: var(--text-muted); }
   .facts span { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .state.live { color: var(--accent-green); }
+  .state.live { color: var(--tx-done); }
   .copy, .gone button, .naming button, .more { font: inherit; font-size: 0.85em; color: inherit; background: transparent; border: 1px solid var(--border);
     border-radius: 4px; padding: 0.25rem 0.6rem; cursor: pointer; }
   .copy { flex: none; }
@@ -374,6 +374,6 @@
   .words { white-space: pre-wrap; overflow-wrap: anywhere; }
   .more { margin: 0.5rem auto; }
   .error, .muted { margin: 0.4rem 1rem; }
-  .muted { opacity: 0.75; }
-  .error { color: var(--accent-red); overflow-wrap: anywhere; }
+  .muted { color: var(--text-muted); }
+  .error { color: var(--tx-error); overflow-wrap: anywhere; }
 </style>

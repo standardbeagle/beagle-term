@@ -65,6 +65,16 @@ describe('AgentStats clocks', () => {
     expect(stats.costUsd).toBe(0.7);
   });
 
+  it('counts nothing for a turn that was cut off or a call that was refused', () => {
+    const { stats } = clocked();
+    stats.recordUsage({ inputTokens: 0, outputTokens: 0 });
+    stats.recordContext(0, 200_000);
+    expect(stats.snapshot()).toMatchObject({ inputTokens: undefined, outputTokens: undefined, contextTokens: undefined });
+    stats.recordContext(20_000);
+    stats.recordContext(0);
+    expect(stats.contextTokens).toBe(20_000);
+  });
+
   it('reset clears everything', () => {
     const { stats } = clocked();
     stats.observe(true, false);

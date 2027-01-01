@@ -5,6 +5,7 @@
    */
   import { onMount, type Snippet } from 'svelte';
   import { keepClear } from '$lib/actions/clear-of-entry';
+  import { keyboardBack } from '$lib/actions/keyboard-back';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { placeQuestion, type QuestionPlacement } from '$lib/utils/question-placement';
   import { questionFields, type ClaudeQuestion } from '$lib/utils/claude-messages';
@@ -54,7 +55,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape from any field in it) -->
-<div class="question-overlay" class:in-place={placement === 'in-place'} bind:this={rootRef} data-placement={placement}
+<div class="question-overlay" class:in-place={placement === 'in-place'} bind:this={rootRef} use:keyboardBack={question.requestId} data-placement={placement}
   role={placement === 'dialog' ? 'dialog' : 'group'} aria-label="Claude is asking a question" tabindex="-1" onkeydown={handleKeyDown}>
   <div class="question-card" use:keepClear>
     <h2>Claude is asking</h2>
@@ -120,7 +121,7 @@
     margin: 0 0 12px;
     font-size: 1.1em;
     font-weight: 600;
-    color: var(--category-accent);
+    color: var(--tx-category);
   }
 
   /* The card scrolls as one, so the questions inside it do not. */

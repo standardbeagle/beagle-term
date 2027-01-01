@@ -25,7 +25,7 @@ internal static class ClaudeResumeArgv
 {
     private static readonly HashSet<string> ValueOptions = new(StringComparer.Ordinal)
     {
-        "--model", "--permission-mode", "--fallback-model", "--output-format", "--input-format", "--max-turns",
+        "--model", "--effort", "--permission-mode", "--fallback-model", "--output-format", "--input-format", "--max-turns",
         "--append-system-prompt", "--system-prompt", "--system-prompt-file", "--append-system-prompt-file",
         "--settings", "--setting-sources", "--agents", "--agent", "--permission-prompt-tool", "--max-budget-usd",
         "--json-schema", "--debug-file",
