@@ -117,6 +117,12 @@ test.describe('tbl at the user\'s own PowerShell prompt', () => {
     await type(page, `${ITEMS} | tbl`);
     await expect(table(page), 'the table did not open beside the prompt').toBeVisible({ timeout: 30_000 });
     await expect(page.locator(`${active} .xterm`).last(), 'the table covers the prompt').toBeVisible();
+    // Its share of a laptop's window is narrower than the size at which another pane becomes a glance; a panel's glance is empty.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect.poll(() => table(page).evaluate((el) => el.closest('[data-testid="layout-pane"]')?.getAttribute('data-pane-mode')),
+      { message: 'the table is an empty glance beside the prompt' }).toBe('live');
+    await expect(table(page)).toBeVisible();
+    await page.setViewportSize({ width: 1440, height: 900 });
     await expect(table(page).getByRole('checkbox')).toHaveCount(0);
     await expect(use(page)).toHaveCount(0);
     const names = () => table(page).locator('tbody tr').evaluateAll((rows) => rows.map((r) => r.querySelector('td:not(.tick)')!.textContent!.trim()));

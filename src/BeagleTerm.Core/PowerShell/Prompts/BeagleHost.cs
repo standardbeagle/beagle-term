@@ -19,9 +19,10 @@ namespace BeagleTerm.PowerShell.Prompts;
 /// says why (<see cref="BeagleHostUserInterface.NoAnswererMessage"/>).
 /// </para>
 /// <para>
-/// Everything else matches the default host it replaces: output never goes through the host (the pipeline's streams
-/// carry it, as they did), so every <c>Write*</c> here is a no-op — writing would print it twice — and there is no
-/// raw UI, so <c>$Host.UI.RawUI</c> calls fail exactly as before and nothing sizes its output by a console width.
+/// Output reaches the block through the pipeline's streams, and PowerShell repeats some of it to the host, so the host
+/// shows only what no stream carried: a line such as the one <c>-WhatIf</c> prints
+/// (<see cref="BeagleHostUserInterface.WriteLine(string)"/>). There is no raw UI, so <c>$Host.UI.RawUI</c> calls fail as
+/// with the default host this replaces, and nothing sizes its output by a console width.
 /// </para>
 /// </summary>
 public sealed class BeagleHost : PSHost
@@ -61,8 +62,13 @@ public sealed class BeagleHost : PSHost
 /// </summary>
 public sealed class BeagleHostUserInterface : PSHostUserInterface, IHostUISupportsMultipleChoiceSelection
 {
-    private sealed class Turn(IConsolePromptHandler? handler, CancellationToken token) : IDisposable
+    private sealed class Turn(IConsolePromptHandler? handler, CancellationToken token, Action<string>? showLine) : IDisposable
     {
+        public Action<string>? ShowLine { get; } = showLine;
+
+        /// <summary>The text of the information record just written, which PowerShell repeats to the host next.</summary>
+        public string? OnStream;
+
         public IConsolePromptHandler? Handler { get; } = handler;
         public CancellationToken Token { get; } = token;
         public BeagleHostUserInterface? Owner;
@@ -84,11 +90,12 @@ public sealed class BeagleHostUserInterface : PSHostUserInterface, IHostUISuppor
     /// <summary>
     /// Installs <paramref name="handler"/> as the answerer for one command's turn; disposing ends it. A null handler
     /// says the caller cannot answer, so prompts fail at once. <paramref name="token"/> is the turn's own: when the
-    /// command is cancelled, an open prompt ends with it.
+    /// command is cancelled, an open prompt ends with it. <paramref name="showLine"/> gets each line written to the host
+    /// alone.
     /// </summary>
-    public IDisposable Begin(IConsolePromptHandler? handler, CancellationToken token)
+    public IDisposable Begin(IConsolePromptHandler? handler, CancellationToken token, Action<string>? showLine = null)
     {
-        var turn = new Turn(handler, token) { Owner = this };
+        var turn = new Turn(handler, token, showLine) { Owner = this };
         Volatile.Write(ref _turn, turn);
         return turn;
     }
@@ -217,12 +224,31 @@ public sealed class BeagleHostUserInterface : PSHostUserInterface, IHostUISuppor
             choices.Select(c => new ConsolePromptChoice(c.Label, NullIfEmpty(c.HelpMessage))).ToArray(),
             defaults, multiple);
 
-    // ---- writes: the pipeline's streams carry all output (see BeagleHost) --------------------------------------
+    // ---- writes: the pipeline's streams carry the output, and the host shows what they do not (see BeagleHost) ----
 
     public override PSHostRawUserInterface RawUI => null!;
-    public override void Write(string value) { }
-    public override void Write(ConsoleColor foregroundColor, ConsoleColor backgroundColor, string value) { }
-    public override void WriteLine(string value) { }
+    public override void Write(string value) => IsOnStream(value);
+    public override void Write(ConsoleColor foregroundColor, ConsoleColor backgroundColor, string value) => IsOnStream(value);
+
+    /// <summary>
+    /// Shows a line that is on no stream: what <c>-WhatIf</c> would do is written here and nowhere else. A line of
+    /// <c>Write-Host</c> or <c>Write-Information</c> comes here too, right after its record went to the stream
+    /// (<see cref="WriteInformation"/>), and is not shown again.
+    /// </summary>
+    public override void WriteLine(string value)
+    {
+        if (!IsOnStream(value)) Volatile.Read(ref _turn)?.ShowLine?.Invoke(value);
+    }
+
+    public override void WriteInformation(InformationRecord record)
+    {
+        if (Volatile.Read(ref _turn) is { } turn) turn.OnStream = record.ToString();
+    }
+
+    /// <summary>Whether this is the repeat of the record just written. A record is repeated once at most.</summary>
+    private bool IsOnStream(string value) =>
+        Volatile.Read(ref _turn) is { } turn && Interlocked.Exchange(ref turn.OnStream, null) == value;
+
     public override void WriteErrorLine(string value) { }
     public override void WriteDebugLine(string message) { }
     public override void WriteProgress(long sourceId, ProgressRecord record) { }
