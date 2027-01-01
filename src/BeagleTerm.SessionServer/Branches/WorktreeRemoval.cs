@@ -55,6 +55,8 @@ internal sealed record WorktreeRemoval(string Repository)
     /// <summary>False: the copy could not be removed.</summary>
     private async Task<bool> RemoveAsync(PushedCopy copy, CancellationToken ct)
     {
+        // It was the worktree that has just gone: asked there, git would seem to know of no copy.
+        if (!Directory.Exists(copy.Folder)) copy = copy with { Folder = Repository };
         if (await copy.SeenAsync(ct).ConfigureAwait(false) is not { } seen) return true;
         // Something else was pushed there since: that is work of its own, and stays listed.
         if (seen != Tip && (Tip is null || !await RepositoryGit.HoldsAsync(copy.Folder, Tip, seen, ct).ConfigureAwait(false))) return true;
