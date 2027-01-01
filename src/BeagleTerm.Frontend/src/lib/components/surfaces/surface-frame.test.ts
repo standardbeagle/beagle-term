@@ -136,6 +136,8 @@ describe('nextFrameHeight', () => {
     expect(nextFrameHeight(120.2)).toBe(121);
     expect(nextFrameHeight(3)).toBe(MIN_FRAME_HEIGHT);
     expect(nextFrameHeight(1e9)).toBe(MAX_FRAME_HEIGHT);
+    // A report of several MB in a narrow panel.
+    expect(nextFrameHeight(4_000_000)).toBe(4_000_000);
   });
 });
 

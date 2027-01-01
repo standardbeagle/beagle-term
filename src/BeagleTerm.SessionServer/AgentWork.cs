@@ -11,7 +11,9 @@ namespace BeagleTerm.SessionServer;
 /// <para>
 /// Bounded (<see cref="MaxTracked"/> of each): a hook stream is the agent's to send and a terminal's token is all it
 /// takes, so a runaway one costs a bounded table. A tool whose end was never reported (Esc cancels a running tool
-/// with no hook) is dropped by the turn's end (<see cref="TurnEnded"/>), or when the agent goes (<see cref="Gone"/>).
+/// with no hook) is dropped by the turn's end (<see cref="TurnEnded"/>), or when the agent goes (<see cref="Gone"/>). A subagent
+/// whose end was never reported (TaskStop ends one with no hook) is dropped by the agent's next full account of them
+/// (<see cref="SubagentsAccounted"/>).
 /// </para>
 /// <para>
 /// Order-tolerant: hooks of one event run in parallel and each is its own <c>bctl</c> process, so an end can
@@ -37,6 +39,9 @@ internal sealed class AgentWork
     // that fired before that is late news.
     private readonly Dictionary<string, DateTime> _subagentEnded = new(StringComparer.Ordinal);
     private readonly Queue<string> _subagentEndedOrder = new();
+
+    // The agent's newest full account of its subagents: when its Stop fired, and whom it listed as running.
+    private (DateTime At, IReadOnlyCollection<string> Running)? _account;
 
     // When the last turn ended and when the agent was last gone, by the hooks' own clock: a start fired before either
     // and landing after it is of a turn (or a session) that is over.
@@ -95,6 +100,7 @@ internal sealed class AgentWork
         Announce(id);
         if (string.IsNullOrEmpty(id) || at < _goneAt) return;
         if (_subagentEnded.TryGetValue(id, out var over) && at <= over) return;
+        if (_account is { } account && at < account.At && !account.Running.Contains(id)) return;
         if (_subagents.TryGetValue(id, out var run) && at < run.Since) return; // a newer run of it landed first
         if (_subagents.Count >= MaxTracked && !_subagents.ContainsKey(id)) return;
         _subagents[id] = (Describe(type, "a subagent"), at);
@@ -116,6 +122,18 @@ internal sealed class AgentWork
         }
         if (at > was) _subagentEnded[id] = at;
         if (_subagents.TryGetValue(id, out var a) && a.Since <= at) _subagents.Remove(id);
+    }
+
+    /// <summary>
+    /// The agent's own Stop, fired at <paramref name="at"/>, accounts for all its subagents: those it lists as <paramref name="running"/>
+    /// run, and any other that began before it has ended, whether or not a hook said so. One that began in the same millisecond, or
+    /// was sent on since, stays; the start of one that ended, landing after this, starts nothing.
+    /// </summary>
+    public void SubagentsAccounted(IReadOnlyCollection<string> running, DateTime at)
+    {
+        if (at < _account?.At) return;
+        _account = (at, running);
+        foreach (var id in _subagents.Where(a => a.Value.Since < at && !running.Contains(a.Key)).Select(a => a.Key).ToList()) _subagents.Remove(id);
     }
 
     /// <summary>
@@ -168,13 +186,17 @@ internal sealed class AgentWork
     internal IReadOnlyList<(string Id, DateTime At)> EndedSubagentsForHandover() =>
         _subagentEndedOrder.Where(_subagentEnded.ContainsKey).Select(id => (id, _subagentEnded[id])).ToList();
 
+    /// <summary>The agent's newest full account of its subagents, or null: a start from before it can land after the upgrade too.</summary>
+    internal (DateTime At, IReadOnlyCollection<string> Running)? AccountForHandover => _account;
+
     /// <param name="announced">The donor's announced subagent ids (<see cref="AnnouncedForHandover"/>). Without them every
     /// subagent started before the upgrade was a stranger to the adopter: its tool calls were taken for the main agent's
     /// (ProcessRpcHandler's <c>agentState</c>), and a terminal whose turn had ended with background agents running read
     /// as a live turn — no longer "working · background" — for as long as they ran.</param>
     internal void Restore(IEnumerable<(string Id, string What, DateTime Since)>? tools,
         IEnumerable<(string Id, string What, DateTime Since)>? subagents, DateTime? lastHeard, DateTime? turnEndedAt = null,
-        IEnumerable<string>? announced = null, IEnumerable<(string Id, DateTime At)>? endedSubagents = null)
+        IEnumerable<string>? announced = null, IEnumerable<(string Id, DateTime At)>? endedSubagents = null,
+        (DateTime At, IReadOnlyCollection<string> Running)? account = null)
     {
         if (turnEndedAt is { } t0 && t0 > _turnEndedAt) _turnEndedAt = t0;
         foreach (var id in (announced ?? []).TakeLast(MaxTombstones)) Announce(id);
@@ -189,6 +211,7 @@ internal sealed class AgentWork
         }
         foreach (var (id, at) in (endedSubagents ?? []).TakeLast(MaxTombstones))
             if (!string.IsNullOrEmpty(id)) SubagentEnded(id, at);
+        if (account is { } full) SubagentsAccounted(full.Running, full.At);
         if (lastHeard is { } h) Heard(h);
     }
 
