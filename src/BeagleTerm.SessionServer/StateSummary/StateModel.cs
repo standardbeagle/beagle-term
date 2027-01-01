@@ -133,8 +133,8 @@ internal sealed class ClaudeCliStateModel : IStateModel
     internal async Task<string?> AskInAsync(string? folder, string tools, string system, string prompt, CancellationToken ct, string format = "text", bool restricted = false, string? account = null, string? alsoReads = null)
     {
         var key = _apiKey();
-        using var own = folder is null ? new TempFolder("state-summary") : null;
-        var dir = folder ?? own!.FullName;
+        using var own = new TempFolder("state-summary");
+        var dir = folder ?? own.FullName;
         var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(_executable))
         {
             RedirectStandardInput = true,
@@ -153,6 +153,8 @@ internal sealed class ClaudeCliStateModel : IStateModel
             psi.Environment.Remove(v);
         if (key is not null) psi.Environment[ApiKeySecret] = key;
         if (account is not null) ClaudeConversationAccount.Apply(psi.Environment!, account);
+        // The CLI makes a folder here named after its working directory, and never removes it.
+        psi.Environment["CLAUDE_CODE_TMPDIR"] = Directory.CreateDirectory(Path.Combine(own.FullName, "tmp")).FullName;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(_timeout);
@@ -187,9 +189,25 @@ internal sealed class ClaudeCliStateModel : IStateModel
         }
         finally
         {
-            if (proc is { HasExited: false }) { try { proc.Kill(entireProcessTree: true); } catch { /* already gone */ } }
+            if (proc is not null) await EndAsync(proc).ConfigureAwait(false);
             proc?.Dispose();
         }
+    }
+
+    /// <summary>How long a killed CLI has to be gone.</summary>
+    private static readonly TimeSpan KillWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>Kills the CLI if it still runs, and waits until it is gone: what it still wrote would keep its folder from being deleted.</summary>
+    private static async Task EndAsync(Process proc)
+    {
+        try
+        {
+            if (proc.HasExited) return;
+            proc.Kill(entireProcessTree: true);
+            using var limit = new CancellationTokenSource(KillWait);
+            await proc.WaitForExitAsync(limit.Token).ConfigureAwait(false);
+        }
+        catch { /* already gone, or it will not go: the folder then stays on record and is removed after the next start */ }
     }
 
     private static async Task<string> ReadBoundedAsync(StreamReader reader, int max, CancellationToken ct)

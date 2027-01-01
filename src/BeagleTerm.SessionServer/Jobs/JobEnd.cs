@@ -30,6 +30,15 @@ internal sealed record JobEnd(string? Command)
     public string? UnknownExit { get; init; }
 
     /// <summary>
+    /// It ran under tman, which leaves with 75, 124, 125, 126 or 127 itself where it gave up waiting, ended the run at a limit or could
+    /// not start it. The program can leave with each of them too, and the number does not say whose it is.
+    /// </summary>
+    public bool UnderTman { get; init; }
+
+    /// <summary>Whether a program as it was started is tman, with the command behind it.</summary>
+    public static bool IsTman(string? program) => string.Equals(ActivityClassifier.ProgramName(program), "tman", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// What nobody saw is not known; a cancel is its owner's; what was lost with its PTY host, or never started, is the
     /// machinery's fault; otherwise its exit decides.
     /// </summary>
@@ -40,6 +49,7 @@ internal sealed record JobEnd(string? Command)
         { LostWithHost: true } => new(RunOutcome.InfraFailed, "lost"),
         { NeverRan: true } => new(RunOutcome.InfraFailed, ProgramNeverRan.Cause),
         { ExitCode: null } => new(RunOutcome.Unknown, UnknownExit ?? RunOutcome.ExitUnknown),
+        { UnderTman: true, ExitCode: 75 or (>= 124 and <= 127) } => new(RunOutcome.Unknown, $"exit-{ExitCode}"),
         { Stopped: true } => RunOutcome.FromStoppedExit(ExitCode, Command),
         _ => RunOutcome.FromExit(ExitCode, Command),
     };

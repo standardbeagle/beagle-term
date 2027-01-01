@@ -97,13 +97,13 @@ public sealed class ProjectSummaryAggregatorTests
                 ops:
                 [
                     new OperationFact("tests-failed", Web, OperationStore.States.Exited, 1, T0.AddMinutes(-9), T0.AddMinutes(-8), "dotnet test"),
-                    new OperationFact("not-found", Web, OperationStore.States.Exited, 127, T0.AddMinutes(-9), T0.AddMinutes(-8), "nosuchtool"),
+                    new OperationFact("script-says-127", Web, OperationStore.States.Exited, 127, T0.AddMinutes(-9), T0.AddMinutes(-8), "nosuchtool"),
                     new OperationFact("harness", Web, OperationStore.States.Exited, 2, T0.AddMinutes(-9), T0.AddMinutes(-8), "testwalk --tier unit"),
                     new OperationFact("verdict", Web, OperationStore.States.Exited, 1, T0.AddMinutes(-9), T0.AddMinutes(-8), "testwalk --tier unit"),
                 ])));
 
-        Assert.Equal(2, summary.Counts.OperationsFailed);
-        Assert.Equal(2, summary.Counts.OperationsWithFindings);
+        Assert.Equal(1, summary.Counts.OperationsFailed);
+        Assert.Equal(3, summary.Counts.OperationsWithFindings);
     }
 
     [Fact]

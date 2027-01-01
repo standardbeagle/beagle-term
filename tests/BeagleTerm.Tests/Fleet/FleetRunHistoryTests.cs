@@ -351,14 +351,14 @@ public sealed class FleetRunHistoryTests
         var at = T0.AddMinutes(-10);
         var result = h.Ingest("buildhost3", "buildhost3", 32, Records(
             Run("inner", at, kind: "test", exit: null, endReason: "cancelled", neverStarted: true, wrapperId: "wrapper"),
-            Run("wrapper", at.AddMinutes(1), kind: "test", exit: 75)), T0);
+            Run("wrapper", at.AddMinutes(1), kind: "test", exit: null, endReason: "stall")), T0);
         Assert.Equal(1, result.Added);
         Assert.Equal(1, result.Cancelled);
         Assert.Equal(0, result.Wrapped);
         var row = Only(h);
         Assert.Equal(1, row.Runs);
-        Assert.Equal(1, row.Failures);                      // the wrapper's 75: host busy, ran nothing
-        Assert.Equal(new Dictionary<string, int> { ["tempfail"] = 1 }, row.InfraCauses);
+        Assert.Equal(1, row.Failures);                      // the wrapper's limit, which tman saw
+        Assert.Equal(new Dictionary<string, int> { ["limit-stall"] = 1 }, row.InfraCauses);
         Assert.Equal(1, row.Cancelled);
     }
 
