@@ -198,3 +198,85 @@ test('a large page is read in the panel with its question, in the window and on 
     dir.dispose();
   }
 });
+
+/**
+ * Hundreds of wide tables and code blocks, a few MB and about a million px high. Each one that was measured had the whole page laid out
+ * again, in the window's own thread: four times as many of them held the window sixteen times as long.
+ */
+const manual = (token: string) => `<!doctype html><meta charset=utf-8><title>Manual ${token}</title><style>body{font:16px/1.5 system-ui}td{border:1px solid;padding:4px}</style>
+<h1>Manual ${token}</h1>${Array.from({ length: 900 }, (_, i) => `<h2>Part ${i + 1}</h2><p>${'What this part is for, and when to read it. '.repeat(6)}</p>
+<table>${`<tr>${`<td>unbroken_value_${i}<b>x</b></td>`.repeat(4 + (i % 9))}</tr>`.repeat(8)}</table>
+<pre style="white-space:pre"><code>${`<span>const</span> value = compute(alpha, beta); // ${'and a long remark '.repeat(6)}\n`.repeat(10)}</code></pre>`).join('\n')}
+<p id=last>The end of ${token}.</p>`;
+
+test('a page of several MB leaves the window its keyboard while it opens and while the panel is dragged, and is there to its end', async ({ page }) => {
+  test.setTimeout(240_000);
+  // The page's own layout takes one to two seconds; measured one table at a time it took twenty and more.
+  const STILL_ANSWERS_MS = 8_000;
+  const token = randomUUID().slice(0, 8);
+  const dir = testTempDir('page-of-several-mb');
+  const file = dir.file('manual.html');
+  writeFileSync(file, manual(token));
+  expect(statSync(file).size).toBeGreaterThan(2 * 1024 * 1024);
+  const column = page.getByTestId('notice-column');
+  const frame = column.getByTestId('post-page').frameLocator('iframe');
+  /** The longest the window did nothing since the last time this was asked. */
+  const longestStop = () => page.evaluate(() => {
+    const w = window as unknown as { stops?: { last: number; longest: number } };
+    if (!w.stops) {
+      const stops = (w.stops = { last: performance.now(), longest: 0 });
+      setInterval(() => { const now = performance.now(); stops.longest = Math.max(stops.longest, now - stops.last); stops.last = now; }, 20);
+    }
+    const { longest } = w.stops;
+    w.stops.longest = 0;
+    return Math.round(longest);
+  });
+
+  await page.setViewportSize({ width: 1500, height: 950 });
+  await closeAllSessions();
+  await page.goto('/?auto-session');
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+  try {
+    const script = `& ${psQuote(buildBctl())} notice post --title 'Read the manual ${token}' --html-file ${psQuote(file)} --option 'ok=Fine'`;
+    await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);
+    await textarea(page).press('Enter');
+    const marker = page.locator(`${active} [data-testid="post-marker"]:visible`).last();
+    await expect(marker).toBeVisible({ timeout: 60_000 });
+    await longestStop();
+    await openFromMarker(page, marker);
+    await expect(frame.getByRole('heading', { name: `Manual ${token}` })).toBeVisible({ timeout: 60_000 });
+    const iframe = column.locator('[data-testid="post-page"] iframe');
+    await expect.poll(async () => (await iframe.boundingBox())!.height, { timeout: 60_000 }).toBeGreaterThan(500_000);
+    const opening = await longestStop();
+    expect.soft(opening, 'the window stood still while the page opened').toBeLessThan(STILL_ANSWERS_MS);
+
+    const handle = column.getByRole('separator', { name: 'Resize the panel' });
+    const grip = (await handle.boundingBox())!;
+    const [x, y] = [grip.x + grip.width / 2, grip.y + 200];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    for (const to of [40, 80, 120]) await page.mouse.move(x + to, y);
+    await page.mouse.up();
+    await page.waitForTimeout(1_000); // what the last step left to measure
+    const dragging = await longestStop();
+    expect.soft(dragging, 'the window stood still while the panel was dragged').toBeLessThan(STILL_ANSWERS_MS);
+    console.log(`longest stop: ${opening} ms opening, ${dragging} ms dragging`);
+
+    // All of it is drawn: the wide parts scroll by themselves, and the last line can be read.
+    expect(await frame.locator('table.beagle-scroll').count()).toBeGreaterThan(100);
+    expect(await frame.locator('html').evaluate((r) => r.scrollHeight - innerHeight), 'the end of the page is cut off').toBeLessThanOrEqual(1);
+    await frame.locator('#last').scrollIntoViewIfNeeded();
+    await expect(frame.locator('#last')).toBeInViewport();
+    await page.locator(`${active} .xterm`).first().click();
+    await page.keyboard.type(`'still' + ' here ${token}'`);
+    await page.keyboard.press('Enter');
+    await expect.poll(() => page.locator(`${active} .xterm-rows`).first().innerText(), { message: 'the terminal did not take what was typed' }).toContain(`still here ${token}`);
+  } finally {
+    await page.screenshot({ path: test.info().outputPath('last.png') }).catch(() => {});
+    await textarea(page).fill('').catch(() => {});
+    await page.setViewportSize({ width: 1280, height: 720 }).catch(() => {});
+    await putAllAway(page).catch(() => {});
+    await closeAllSessions().catch(() => {});
+    dir.dispose();
+  }
+});
