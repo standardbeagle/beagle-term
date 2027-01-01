@@ -31,10 +31,10 @@ internal static class RepositoryGit
         GitAsync(folder, args, new ProcessRunner.Options { Timeout = RunTimeout, MaxOutputBytes = 1 << 20, NullStandardInput = true, Environment = Unattended }, ct);
 
     /// <summary>A look nobody waits for: it takes no lock the user's own git could meet, and asks nobody anything.</summary>
-    public static Task<ProcessRunner.BoundedResult> ReadAsync(string folder, IReadOnlyList<string> args, CancellationToken ct, TimeSpan? timeout = null) =>
+    public static Task<ProcessRunner.BoundedResult> ReadAsync(string folder, IReadOnlyList<string> args, CancellationToken ct, TimeSpan? timeout = null, int most = 4 << 20) =>
         GitAsync(folder, args, new ProcessRunner.Options
         {
-            Timeout = timeout ?? ReadTimeout, MaxOutputBytes = 4 << 20, NullStandardInput = true,
+            Timeout = timeout ?? ReadTimeout, MaxOutputBytes = most, NullStandardInput = true,
             OutputEncoding = System.Text.Encoding.UTF8, Environment = Unattended,
         }, ct);
 
@@ -176,8 +176,39 @@ internal static class RepositoryGit
     private static async Task<string?> LogAsync(string folder, IReadOnlyList<string> commits, IReadOnlyList<string> args, CancellationToken ct) =>
         await AboutCommitsAsync(folder, commits, ["-c", "core.quotePath=false", "log", "--no-follow", "--no-show-signature", "--format=", .. args], ct).ConfigureAwait(false) is { ExitCode: 0, TimedOut: false, Truncated: false } r ? r.Stdout : null;
 
-    /// <summary>The paths as arguments, as many at a time as go on a command line, which Windows ends at 32,767 characters.</summary>
-    private static IEnumerable<IReadOnlyList<string>> Named(IReadOnlyCollection<string> paths)
+    /// <summary>
+    /// Files of a checkout as they are there now, as git would commit them. Without those that could not be read, and links, which are not followed.
+    /// </summary>
+    /// <param name="paths">From the top of the checkout.</param>
+    public static async Task<IReadOnlyDictionary<string, FileVersion>> InFolderAsync(string folder, IReadOnlyCollection<string> paths, CancellationToken ct)
+    {
+        var versions = new Dictionary<string, FileVersion>(StringComparer.Ordinal);
+        if (paths.Count == 0 || RepoIdentityResolver.Locate(folder) is not { Root: var top }) return versions;
+        var modes = paths.Select(p => (Path: p, Mode: ModeOf(Path.Combine(top, p)))).Where(f => f.Mode is not null).ToDictionary(f => f.Path, f => f.Mode, StringComparer.Ordinal);
+        foreach (var some in Batches(modes.Keys))
+        {
+            // It ends at the first file it can't read, and has named the content of those before it.
+            var r = await ReadAsync(top, ["hash-object", "--", .. some], ct).ConfigureAwait(false);
+            foreach (var (path, content) in some.Zip(r.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))) versions[path] = new(path, modes[path] + " " + content.TrimEnd('\r'));
+        }
+        return versions;
+
+        static string? ModeOf(string file)
+        {
+            try
+            {
+                var info = new FileInfo(file);
+                return !info.Exists || info.LinkTarget is not null ? null : !OperatingSystem.IsWindows() && info.UnixFileMode.HasFlag(UnixFileMode.UserExecute) ? "100755" : "100644";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        }
+    }
+
+    /// <summary>The paths as arguments that name them from the top of the checkout, in <see cref="Batches"/>.</summary>
+    private static IEnumerable<IReadOnlyList<string>> Named(IReadOnlyCollection<string> paths) => Batches([.. paths.Select(p => ":(top,literal)" + p)]);
+
+    /// <summary>Arguments, as many at a time as go on a command line, which Windows ends at 32,767 characters.</summary>
+    private static IEnumerable<IReadOnlyList<string>> Batches(IReadOnlyCollection<string> paths)
     {
         const int most = 500, mostChars = 16_000;
         var (some, chars) = (new List<string>(), 0);
@@ -188,7 +219,7 @@ internal static class RepositoryGit
                 yield return some;
                 (some, chars) = ([], 0);
             }
-            some.Add(":(top,literal)" + path);
+            some.Add(path);
             chars += path.Length;
         }
         if (some.Count > 0) yield return some;
@@ -254,7 +285,11 @@ internal static class RepositoryGit
 }
 
 /// <summary>A file as one commit has it: <paramref name="Version"/> is its mode and content, all zeros where it was deleted.</summary>
-internal readonly record struct FileVersion(string Path, string Version);
+internal readonly record struct FileVersion(string Path, string Version)
+{
+    /// <summary>In place of a version: only the file in the folder says (<see cref="RepositoryGit.InFolderAsync"/>), or nothing does (a conflict, a submodule). No commit's version is either.</summary>
+    internal const string InFolder = "in the folder", Untold = "untold";
+}
 
 /// <summary>How many git processes one look started (<see cref="RepositoryGit.Count"/>).</summary>
 internal sealed class GitCount
