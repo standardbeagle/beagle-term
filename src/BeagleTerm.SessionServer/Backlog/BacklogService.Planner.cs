@@ -513,6 +513,7 @@ internal sealed partial class BacklogService
         string state;
         try { state = await folders.CleanupAsync(copy, ct).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException) { state = $"kept: cleanup failed ({ex.GetType().Name})"; }
+        if (GitBacklogWorktrees.IsKeptForNow(state)) return; // with the next plan, or the next start of the server
         // Kept: something wrote there. It is said once and not looked at again.
         if (state != "removed") ServerLog.Log($"backlog: the copy {copy.Path} a plan was written in: {state}");
         Touch(id, i => i.PlanWorktree == copy ? i with { PlanWorktree = null } : i);

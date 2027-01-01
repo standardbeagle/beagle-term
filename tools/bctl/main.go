@@ -141,6 +141,7 @@ func init() {
 		{name: "notice", run: cmdNotice},
 		{name: "backlog", run: cmdBacklog},
 		{name: "branches", run: cmdBranches},
+		{name: "worktree", run: cmdWorktree},
 		{name: "ask", run: cmdAsk},
 		{name: "edit", run: cmdEdit},
 		{name: "project", run: cmdProject},
@@ -350,6 +351,7 @@ Usage:
   bctl backlog add|list|remove|move|pause|resume|limit|retry|source   Queue agent sessions (claude, agy) for a project;
                                 this host's session server starts each when there is room (bctl backlog --help)
   bctl branches [merge|drop]    The work of a project that is not on main; bring it there or give it up on record
+  bctl worktree show [PATH]     Whose a worktree is, when it ends, and what still needs it
   bctl ask --title <q> [--option id=label[:detail]]... [--recommend id] [--multi|--text|--confirm]
                                 Ask the user and print their answer, through the open Program Question
                                 Protocol (any terminal that implements it); same as program-ask (--help)

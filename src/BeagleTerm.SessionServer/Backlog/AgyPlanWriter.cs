@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Acp;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Backlog;
@@ -54,7 +55,8 @@ internal sealed class AgyPlanWriter(string executable, TimeProvider? time = null
         if ((copy + pictures).Any(c => char.IsControl(c) || "()[]{}*?!,\"'`\\".Contains(c)))
             return (null, "agy can't be kept to reading a folder with this name", null, false);
         if (!await KeepsToReadingAsync(ct).ConfigureAwait(false)) return (null, "The agy on this host can't be kept to reading the project; update it", null, false);
-        var own = Directory.CreateTempSubdirectory("beagle-plan-").FullName; // for this user only
+        using var temp = new TempFolder("plan");
+        var own = temp.FullName;
         try
         {
             var agents = Path.Combine(own, ".agents", "agents");
@@ -79,10 +81,6 @@ internal sealed class AgyPlanWriter(string executable, TimeProvider? time = null
         {
             ServerLog.Log($"backlog plan: agy could not run ({ex.GetType().Name})");
             return (null, "The planning agent could not be started", null, false);
-        }
-        finally
-        {
-            try { Directory.Delete(own, recursive: true); } catch (Exception ex) { ServerLog.Log($"backlog plan: {own} was not removed ({ex.GetType().Name})"); }
         }
     }
 

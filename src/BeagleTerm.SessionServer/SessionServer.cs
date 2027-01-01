@@ -121,7 +121,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _projectTalkHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _processHandler.Conversations, _startHandler, _firstTaskHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _containerHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler, _promptCacheHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _lifetimeHandler, _containerHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler, _promptCacheHandler,
     ];
 
     /// <summary>
@@ -294,6 +294,10 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly StatusItems.StatusRpcHandler _statusHandler = new();
     private Leftovers.LeftoverWatch? _leftovers;
     private Leftovers.LeftoverRpcHandler _leftoverHandler = null!;
+    private Lifetimes.LifetimeRpcHandler _lifetimeHandler = null!;
+    private Lifetimes.LifetimeKeeper? _wiredLifetimes;
+    /// <summary>Throws before <see cref="WireLifetimes"/>: whoever was wired with nothing would record nothing, and nobody would notice.</summary>
+    private Lifetimes.LifetimeKeeper _lifetimes => _wiredLifetimes ?? throw new InvalidOperationException("the lifetime records are wired after what needs them");
     private Settings.SettingsFile<Containers.ContainerSettings>? _containerSettings;
     private Containers.ContainerIdleStop? _containerStop;
     private Containers.ContainerRpcHandler _containerHandler = null!;
@@ -733,6 +737,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     internal System.Collections.Concurrent.ConcurrentDictionary<string, SessionManagerInstance> SessionManagersForTests => _sessionManagers;
 
     /// <summary>Test seam: the queue this daemon works off.</summary>
+    internal Lifetimes.LifetimeKeeper LifetimesForTests => _lifetimes;
     internal Backlog.BacklogService BacklogForTests => _backlogHandler.Service;
 
     /// <summary>The <c>project.summary</c> handler as this daemon wired it, for tests.</summary>
@@ -1259,6 +1264,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireClaudeAccounts();
         _serverSettings = Settings.ServerSettings.Use(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, m => ServerLog.Log(m, "settings"));
         WirePromptCache();
+        WireLifetimes(); // before every maker and every clean-up: each is given the records
         WireBacklog();
         WireUiActions();
         WireFleet();
@@ -1291,11 +1297,17 @@ public sealed partial class SessionServer : IAsyncDisposable
                 () => _processHandler.LiveProcesses().Select(p => p.Model.Pid).OfType<int>().ToHashSet(),
                 settingsPath: BeagleTermPaths.LeftoverSettingsPath, envMode: Environment.GetEnvironmentVariable(Leftovers.LeftoverWatch.EnvVar),
                 settled: KnowsItsTerminals)
-            { Notices = _hostNotices, FateOf = FateOfTerminal, RunOver = Leftovers.TmanRunStore.IsOver, Unproven = found => _processHandler.Allocations?.NoteUnproven(found.Pid, found.Command, found.Reason),
+            { Notices = _hostNotices, FateOf = FateOfTerminal, RunOver = Leftovers.TmanRunStore.IsOver, RecordsNow = _lifetimes.WhyKeptNow, Unproven = found => _processHandler.Allocations?.NoteUnproven(found.Pid, found.Command, found.Reason),
                 Tell = async (terminal, text, ct) =>
                     (await _messageHandler.SendFromDaemonAsync(_processHandler.AgentOver(terminal), "BeagleTerm", text, typed: false, ct).ConfigureAwait(false)).Delivered }
             : null;
         _leftoverHandler = new Leftovers.LeftoverRpcHandler(_leftovers);
+        var earlier = _processHandler.ExitObserved;
+        _processHandler.ExitObserved = (id, code) =>
+        {
+            _lifetimes.Store.Forget(BeagleTerm.Lifetimes.Thing.Terminal(id));
+            earlier?.Invoke(id, code);
+        };
         if (_leftovers is not { } watch) return;
         // A terminal that ended: what it left is provably its leftovers, swept at once (after the backlog's observer).
         var before = _processHandler.ExitObserved;
@@ -1305,6 +1317,27 @@ public sealed partial class SessionServer : IAsyncDisposable
             watch.OnTerminalEnded(id);
         };
     }
+
+    /// <summary>
+    /// Whose what this server makes is, and what ends it (docs/features/lifetimes.md): every maker gets the one place it is put down, and
+    /// every clean-up what it says.
+    /// </summary>
+    private void WireLifetimes()
+    {
+        var store = new BeagleTerm.Lifetimes.LifetimeStore(
+            Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, BeagleTermPaths.LifetimesFolderName), log: m => ServerLog.Log(m));
+        _wiredLifetimes = new Lifetimes.LifetimeKeeper(store)
+        {
+            TerminalRuns = RecordedTerminalRuns,
+            TerminalFound = id => _leftovers?.NoteFound(id),
+        };
+        _managerRegistry.Lifetimes = _sessionHandler.Lifetimes = store;
+        _processHandler.Lifetimes = _capabilities.Git.Lifetimes = _lifetimes;
+        _lifetimeHandler = new Lifetimes.LifetimeRpcHandler(_lifetimes);
+    }
+
+    /// <summary>Goes through the records of what is gone. Called by Program for the real daemon only: a test daemon shares the developer's temporary folder.</summary>
+    internal void StartLifetimeSweep() => _ = Task.Run(() => _lifetimes.RunAsync(KnowsItsTerminals, CancellationToken.None));
 
     /// <summary>
     /// Every terminal of this computer that is to be this server's is, and none is on its way to another: only then does "not one of
@@ -1321,8 +1354,29 @@ public sealed partial class SessionServer : IAsyncDisposable
         // One that cannot be named yet may be this one.
         if (left.Unnamed || left.UnnamedRemote || !_heldElsewhere.IsEmpty) return Leftovers.TerminalFate.Unknown;
         // A chat has a transcript, cut-off work a ledger record, and the watch saves the id of every terminal it sees.
-        return _leftovers?.HasSeen(id) == true || (_transcripts is { } kept && ChatRecord.OfClaude(kept, id).Exists) || _processHandler.Ledger?.Peek(id) is not null
+        return _leftovers?.HasSeen(id) == true || (_transcripts is { } kept && ChatRecord.OfClaude(kept, id).Exists) || _processHandler.Ledger?.Peek(id) is not null || WasOnRecord(id)
             ? Leftovers.TerminalFate.Ended : Leftovers.TerminalFate.Unknown;
+    }
+
+    private bool? RecordedTerminalRuns(BeagleTerm.Lifetimes.LifetimeRecord record)
+    {
+        var id = record.Thing.Name;
+        if ((_processHandler.Runs(id) ?? _sessionHandler.Runs(id)) is { } runs) return runs;
+        if (!KnowsItsTerminals() || IsInOtherHands(record)) return null;
+        return FateOfTerminal(id) switch { Leftovers.TerminalFate.Open => true, Leftovers.TerminalFate.Ended => false, _ => null };
+    }
+
+    /// <summary>
+    /// Not listed here, and no sign of an end: this server is starting it or never learned whether it started, or the one that made it runs still, as one does that was
+    /// displaced and keeps its terminals.
+    /// </summary>
+    private bool IsInOtherHands(BeagleTerm.Lifetimes.LifetimeRecord record) =>
+        record.By == BeagleTerm.Lifetimes.ProcessIdentity.This ? _lifetimes.IsBeingMade(record) || _lifetimes.Store.IsUnsure(record.Thing) : record.By.Runs;
+
+    private bool WasOnRecord(string id)
+    {
+        try { return _lifetimes.Store.Get(BeagleTerm.Lifetimes.Thing.Terminal(id)) is { } record && !IsInOtherHands(record); }
+        catch (IOException) { return false; }
     }
 
     /// <summary>Starts the leftover-process sweep (<see cref="Leftovers.LeftoverWatch"/>). Called by Program for the real daemon only.</summary>
@@ -1800,6 +1854,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             BasesOf = key => backlog?.BaseBranchesIn(key) ?? Branches.BaseBranches.None,
             WorkersOf = WorkersOn,
             Quiet = settings.Now.LeftoverAfter,
+            Lifetimes = _lifetimes,
         };
         var told = new Branches.BranchesTold(Path.Combine(dir, "branches", "told.json"));
         _processHandler.CheckoutOf = key => Projects.ProjectRegistry.MainCheckoutOf(_projectHandler.Registry.Get(key));
@@ -1811,7 +1866,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Main = main,
             BranchesOf = item => item.ProcessId is { } pid
                 ? [.. _projectWorkHandler.Host.Sightings.Of(item.Project).Where(s => s.ProcessId == pid).Select(s => s.Branch).Distinct(StringComparer.Ordinal)] : [],
-            PlanFolders = new Backlog.GitBacklogWorktrees("plan"),
+            PlanFolders = new Backlog.GitBacklogWorktrees(Backlog.GitBacklogWorktrees.PlanPrefix) { Lifetimes = _lifetimes },
             AskAccountShort = ct => _accountOutlookHandler.ShortageAsync(Backlog.BacklogAgents.Claude, ct),
             AskShortage = _accountOutlookHandler.ShortageAsync,
             Accounts = accounts,
@@ -1827,7 +1882,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             CloseTerminal = _processHandler.CloseFinishedAsync,
             AtLimit = _processHandler.StandsAtLimit,
             ProjectRoot = _processHandler.CheckoutOf,
-            Worktrees = new Backlog.GitBacklogWorktrees { Main = main },
+            Worktrees = new Backlog.GitBacklogWorktrees { Main = main, Lifetimes = _lifetimes },
             CanKeepAgyRules = folder => Backlog.AgyAutoRules.CanBeKept(folder, _processHandler.AgySettingsFile, OperatingSystem.IsWindows()),
             AgentFolders = () => _processHandler.AgentFolders().Concat(_acpHandler.AgentFolders()),
             HasSession = () => _processHandler.CanStartBacklogItem,
@@ -3608,7 +3663,7 @@ internal static class RpcErrorScrub
 
     /// <summary>What the client may read. Allowlisted by type, never by text: the type fixes its message.</summary>
     internal static string PublicMessage(Exception ex) =>
-        ex is BuiltInProvidersMissingException or PtyHost.PtyHostSpawnUnsureException ? ex.Message : PublicInternalError;
+        ex is BuiltInProvidersMissingException or PtyHost.PtyHostSpawnUnsureException or BeagleTerm.Lifetimes.LifetimeNotRecordedException ? ex.Message : PublicInternalError;
 
     /// <summary>The <c>data.reason</c> that goes with it, for a caller that must act on which fault it was.</summary>
     internal static string? PublicReason(Exception ex) =>

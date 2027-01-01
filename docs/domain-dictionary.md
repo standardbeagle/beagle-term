@@ -36,6 +36,12 @@ nobody can read, even while its owner runs; **detached** when it was started to 
 **unproven** when nothing shows whose it is (left alone, a fault of ours).
 - Avoid: orphan (losing its parent proves nothing), zombie.
 
+**Lifetime record**
+What a **session server** puts down before it makes a worktree, branch, terminal, helper process or temporary folder: its **owner** (whom it
+was made for), its **end** (what ends it, or that it outlives its owner on purpose), what it **needs**, and what goes **with** it.
+Clean-up reads it first, and ends nothing that another record still needs.
+- Avoid: lease (room on a **machine**), lock, tag.
+
 **Idle container**
 A running container that nothing on its **host** has used for the idle time. It is stopped, never removed, and only when a setting or its own label
 says that it may be. One of which that can't be told is *unproven* and stays.

@@ -45,7 +45,7 @@ In the syntax lines below, `<value>` is a placeholder you replace, `[...]` is op
 | [Web host](#web-host) | `web` |
 | [Fleet and backlog (beta)](#fleet-provenance-and-backlog) | `fleet`, `provenance`, `backlog`, `machines` |
 | [Secrets](#secrets) | `secret` |
-| [Session and diagnostics](#session-diagnostics-and-utility-commands) | `exec`, `var`, `list`, `status`, `send`, `report`, `feedback`, `project` (beta), `events`, `formats`, `shutdown`, `paths`, `capabilities`, `version`, `help`; in the next beta: `branches` |
+| [Session and diagnostics](#session-diagnostics-and-utility-commands) | `exec`, `var`, `list`, `status`, `send`, `report`, `feedback`, `project` (beta), `events`, `formats`, `shutdown`, `paths`, `capabilities`, `version`, `help`; in the next beta: `branches`, `worktree` |
 | [Remote hosts](#targeting-another-host---host) | `--host`, `BEAGLE_HOST` |
 | [Exit codes](#bctl-exit-codes) | `0`–`4`, `64`, `69`, `75`, `122` (in the next beta), `124`, `125`, `127`, `130`, child exit codes |
 
@@ -654,6 +654,10 @@ Projects are in beta.
 - `bctl project work [PROJECT] [--refresh] [--json]` lists open PRs, issues, and tasks.
 - `bctl project attention [PROJECT [--refresh]] [--json]` shows what's waiting for the user.
 - In the next beta: `project overview [--refresh]`, `project goals [PROJECT]`, and `project suggest-goal TITLE | --goal ID [--project P] [--piece ID]`.
+
+### `worktree`
+
+In the next beta, `bctl worktree show [PATH] [--json]` tells whom BeagleTerm made a worktree for, when it ends, and what still needs it. Without a path it takes the worktree you are in. A worktree BeagleTerm did not make has no record. Usage errors exit `2`.
 
 ### `branches`
 

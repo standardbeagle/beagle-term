@@ -1,5 +1,7 @@
 using System.Text.Json;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.Sessions;
 
 namespace BeagleTerm.SessionServer;
 
@@ -22,6 +24,13 @@ internal sealed partial class ProcessRpcHandler
 
     /// <summary>A terminal of this daemon exited, with its code (null: not known): the backlog finishes the item that started it.</summary>
     internal Action<string, int?>? ExitObserved { get; set; }
+
+    /// <summary>Where it is put down whose each worktree of a thread or a resumed conversation is; null: nowhere.</summary>
+    internal BeagleTerm.SessionServer.Lifetimes.LifetimeKeeper? Lifetimes { get; set; }
+
+    /// <summary>Whether a terminal or chat runs here; null when this server does not have it.</summary>
+    internal bool? Runs(string processId) =>
+        _processIndex.TryGetValue(processId, out var managed) ? managed.Model.State != ProcessModelState.Exited : null;
 
     /// <summary>This server has begun to end: a program that ends now may have been taken down with it.</summary>
     internal Func<bool> ServerStopping { get; set; } = () => false;
@@ -345,7 +354,7 @@ internal sealed partial class ProcessRpcHandler
             {
                 var number = _panes.Allocate();
                 managed = await sm!.SpawnProcessAsync(command, args, 120, 32, OnProcessExited, ct, usePty: true, cwdOverride: cwd, extraEnv: env,
-                    tmuxPane: PaneRegistry.PaneId(number), processId: item.ProcessId).ConfigureAwait(false);
+                    tmuxPane: PaneRegistry.PaneId(number), processId: item.ProcessId, owner: LifetimeOwner.Item(item.Id)).ConfigureAwait(false);
                 pane = number;
             }
         }
