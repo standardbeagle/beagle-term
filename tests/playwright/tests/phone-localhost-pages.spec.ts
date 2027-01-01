@@ -8,13 +8,14 @@
  *  - The page cannot call the app, take over its sign-in, or lock the phone out by filling the cookies.
  *  - Close, and Full terminal taken away at the computer, end the page.
  *  - Four pages are open at once, each at its address: none reads, frames or calls another. A fifth asks before it takes a place.
+ *  - A new tab whose first request is lost, before the host read the ticket or after, is opened again from the app.
  *
  * Next.js is no dependency here: with BEAGLE_E2E_NEXT_APP (a directory of its own with next, react and react-dom installed) its page
  * is opened and changed too.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { devices, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { devices, request, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
 import { freePort, phoneNetwork, type PhoneNetwork } from '../fixtures/phone-network';
@@ -349,6 +350,57 @@ for (const port of ${JSON.stringify(ports)}) {
         await expect(page.getByRole('heading')).toHaveText('This page is closed', { timeout: 1_000 });
       }).toPass({ timeout: 15_000 });
   } finally {
+    await context.close();
+    await device(desktop).getByTestId('remote-revoke').click();
+    await desktop.getByRole('button', { name: 'Close settings' }).click();
+  }
+});
+
+test('a page whose first request was lost with the network is opened again from the app', async ({ localPage: desktop, browser }, testInfo) => {
+  test.setTimeout(180_000);
+  const port = await freePort();
+  const script = files.file('server.mjs');
+  writeFileSync(script, `import http from 'node:http';
+http.createServer((_, res) => res.setHeader('Content-Type', 'text/html').end('<!doctype html><link rel="icon" href="data:,"><h1>Server ${port}</h1>'))
+  .listen(${port}, '127.0.0.1', () => console.log('http://localhost:${port}/'));
+`);
+  await runCommand(desktop, `/x node ${script}`);
+  const { context, phone } = await pairedPhone(desktop, browser);
+  // A browser of its own, so that what it is answered is as lost to the phone as the request.
+  const elsewhere = await request.newContext({ proxy: { server: network.proxy }, ignoreHTTPSErrors: true });
+  try {
+    await showTerminal(phone);
+    for (const read of [false, true]) {
+      const links: string[] = [];
+      await context.route(/\/\.beagleterm\/open\//, async (route) => {
+        links.push(route.request().url());
+        if (read) expect((await elsewhere.get(links[0], { maxRedirects: 0 })).status()).toBe(302);
+        // Not the error of a changed network, which the suite itself makes up for (fixtures/network-loss.ts).
+        await route.abort('internetdisconnected');
+      }, { times: 1 });
+      const lost = await openLink(phone, port);
+      const again = phone.getByTestId('phone-page-again');
+      await expect(again).toBeVisible({ timeout: 20_000 });
+      expect(links).toHaveLength(1);
+      await expect(lost.getByRole('heading', { name: `Server ${port}` })).toHaveCount(0);
+      await phone.screenshot({ path: testInfo.outputPath(`phone-page-lost-${read ? 'after' : 'before'}.png`) });
+
+      const opening = context.waitForEvent('page');
+      await again.tap();
+      const page = await opening;
+      await expect(page.getByRole('heading')).toHaveText(`Server ${port}`, { timeout: 30_000 });
+      expect(page.url()).toBe(`${network.pages[0]}/`);
+      await expect(phone.getByTestId('phone-page')).toHaveCount(1);
+      // It loaded, so it is not offered again.
+      expect(await phone.evaluate(async () => (await (await fetch('/api/pages')).json()).pages[0].loaded)).toBe(true);
+      await expect(again).toHaveCount(0);
+      // The lost link is good for nothing, also where the host had not read it.
+      expect((await elsewhere.get(links[0], { maxRedirects: 0 })).status()).toBe(403);
+      await lost.close();
+      await page.close();
+    }
+  } finally {
+    await elsewhere.dispose();
     await context.close();
     await device(desktop).getByTestId('remote-revoke').click();
     await desktop.getByRole('button', { name: 'Close settings' }).click();
