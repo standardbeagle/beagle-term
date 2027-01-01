@@ -207,6 +207,10 @@ function withResult(messages: ChatMessage[], result: ClaudeToolResult, when: Dat
     return entry.state === 'running' ? messages.with(at, { ...entry, subagent: { ...entry.subagent, background: true } }) : messages;
   }
   const change = changeOf(entry.name, entry.input, result.detail);
+  // Whole files: one of each is enough to know what the chat began with.
+  if (change?.original !== undefined && messages.some((m) => m.role === 'tool' && m.change?.path === change.path && m.change.original !== undefined)) {
+    delete change.original;
+  }
   const fileLines = linesRead(result.detail);
   const answers = answersIn(result.detail);
   const done: ToolCallEntry = {
