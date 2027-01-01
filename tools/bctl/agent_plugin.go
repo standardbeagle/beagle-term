@@ -563,8 +563,6 @@ func (a *agentSetup) setupCopilot(scope string) error {
 	})
 }
 
-var knownAgents = []string{"claude", "codex", "opencode", "gemini", "copilot"}
-
 // setupAgents registers BeagleTerm with each named agent CLI. Scope is user or project (claude also
 // takes local). Every agent but claude also gets the skills in .agents/skills, once.
 func (a *agentSetup) setupAgents(agents []string, scope, dir string) error {
@@ -578,20 +576,10 @@ func (a *agentSetup) setupAgents(agents []string, scope, dir string) error {
 			errs = append(errs, fmt.Errorf("%s: --scope local is Claude Code only", agent))
 			continue
 		}
-		var err error
-		switch agent {
-		case "claude":
-			err = a.setupClaude(scope, dir)
-		case "codex":
-			err = a.setupCodex(scope)
-		case "opencode":
-			err = a.setupOpencode(scope)
-		case "gemini":
-			err = a.setupGemini(scope)
-		case "copilot":
-			err = a.setupCopilot(scope)
-		default:
-			err = fmt.Errorf("unknown agent %q (known: %s, all)", agent, strings.Join(knownAgents, ", "))
+		c, known := agentCLIOf(agent)
+		err := fmt.Errorf("unknown agent %q (known: %s, all)", agent, strings.Join(knownAgents, ", "))
+		if known {
+			err = c.setup(a, scope, dir)
 		}
 		if err == nil && agent != "claude" && !skillsDone {
 			base := a.cwd
