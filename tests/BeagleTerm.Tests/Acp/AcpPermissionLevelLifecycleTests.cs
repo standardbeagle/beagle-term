@@ -341,6 +341,22 @@ public class AcpPermissionLevelLifecycleTests
         Assert.Null(svc.SkipsQuestionsOf("oc", []));
     }
 
+    /// <summary>codex-acp's request is titled "Run command": what would run is what every client shows.</summary>
+    [SkippableFact]
+    public async Task ACommandIsAskedAboutByItsOwnWords()
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, Cwd, command, "told", sendInitialPrompt: false).WaitAsync(Timeout);
+        var (shown, turn) = await AgentAsksAsync(svc, watch, "told", "session/request_permission",
+            """{"toolCall":{"toolCallId":"c","kind":"execute","title":"Run command","rawInput":{"command":"rm notes.txt"}},"options":[{"optionId":"no","name":"No","kind":"reject_once"}]}""");
+        Assert.Equal("rm notes.txt", shown.GetProperty("toolCall").GetProperty("title").GetString());
+        Assert.True(svc.RespondPermission("told", shown.GetProperty("requestId").GetString()!, "no", cancelled: false));
+        await turn.WaitAsync(Timeout);
+    }
+
     [SkippableFact]
     public async Task Ask_ShowsEveryRequest()
     {

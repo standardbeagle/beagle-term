@@ -411,6 +411,17 @@ public sealed class ChatTurnFoldTests
         Assert.Equal((keptBefore, keptAfter, false), (change.Before, change.After, change.Cut));
     }
 
+    [Theory]
+    [InlineData("Run command", "\"sed -i s/1/0/ a.js\"", "sed -i s/1/0/ a.js")]
+    [InlineData("Run command", "[\"npm\",\"test\"]", "npm test")]
+    [InlineData("Run `npm test` in src", "\"npm test\"", "Run `npm test` in src")]
+    public void Acp_ACommandsRow_TellsTheCommand(string title, string command, string shown)
+    {
+        var f = NewFold();
+        AcpTurnMapper.ApplyPermission(f, "{\"requestId\":\"r\",\"toolCall\":{\"toolCallId\":\"c\",\"kind\":\"execute\",\"title\":\"" + title + "\",\"rawInput\":{\"command\":" + command + "}}}");
+        Assert.Equal(shown, f.Snapshot().Rows.Single().Title);
+    }
+
     [Fact]
     public void Acp_AChangeSaidAgain_IsReportedOnce()
     {

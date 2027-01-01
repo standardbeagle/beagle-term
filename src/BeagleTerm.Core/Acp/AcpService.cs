@@ -1472,7 +1472,7 @@ public sealed class AcpService : IAsyncDisposable
         if (prm is { ValueKind: JsonValueKind.Object } held) session.PendingRequests[requestId] = held.Clone();
 
         var optionsJson = prm is { ValueKind: JsonValueKind.Object } p && p.TryGetProperty("options", out var opts) ? opts.GetRawText() : "[]";
-        var toolCallJson = prm is { ValueKind: JsonValueKind.Object } p2 && p2.TryGetProperty("toolCall", out var tc) ? tc.GetRawText() : "null";
+        var toolCallJson = prm is { ValueKind: JsonValueKind.Object } p2 && p2.TryGetProperty("toolCall", out var tc) ? ToolCallJson(tc) : "null";
 
         // Forward to the frontend as opaque JSON so the dialog can render options + tool.
         var payload = $"{{\"requestId\":{JsonSerializer.Serialize(requestId)},\"options\":{optionsJson},\"toolCall\":{toolCallJson}{ReviewJson(verdict, level, prm)}}}";
@@ -1481,6 +1481,15 @@ public sealed class AcpService : IAsyncDisposable
         var answer = await tcs.Task.ConfigureAwait(false);
         if (AllowedBy(prm, answer)) session.NoteGranted(prm);
         return answer;
+    }
+
+    /// <summary>The call as the agent sent it, titled with its command where the agent's title leaves that out.</summary>
+    private static string ToolCallJson(JsonElement call)
+    {
+        if (call.ValueKind != JsonValueKind.Object || Agents.Turns.AcpTurnMapper.UntoldCommand(call) is not { } command) return call.GetRawText();
+        var titled = System.Text.Json.Nodes.JsonObject.Create(call)!;
+        titled["title"] = command;
+        return titled.ToJsonString();
     }
 
     private static string ReviewJson(ReviewVerdict? v, AcpPermissionLevel level, JsonElement? request) => v is null ? "" : ",\"review\":" + JsonSerializer.Serialize(new

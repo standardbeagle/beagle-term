@@ -152,9 +152,22 @@ public static class AcpTurnMapper
     private static readonly System.Text.RegularExpressions.Regex FarPath =
         new(@"(?:\.\.[/\\]){2,}(?:[^\s/\\]+[/\\])*", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
+    /// <summary>
+    /// The command of a call whose title does not tell it: codex-acp asks with "Run command", and nobody can approve that.
+    /// </summary>
+    internal static string? UntoldCommand(JsonElement call)
+    {
+        if (Str(call, "kind") != "execute" || !call.TryGetProperty("rawInput", out var raw) || raw.ValueKind != JsonValueKind.Object
+            || !raw.TryGetProperty("command", out var given)) return null;
+        var command = given.ValueKind == JsonValueKind.Array
+            ? string.Join(' ', given.EnumerateArray().Where(a => a.ValueKind == JsonValueKind.String).Select(a => a.GetString()))
+            : given.ValueKind == JsonValueKind.String ? given.GetString() : null;
+        return string.IsNullOrWhiteSpace(command) || Str(call, "title")?.Contains(command, StringComparison.Ordinal) == true ? null : command;
+    }
+
     /// <summary>The agent's title, with such a path cut to its last part. The row has the whole path.</summary>
     private static string? TitleOf(JsonElement update)
-        => PlanOf(update) is not null ? "Plan" : Str(update, "title") is { Length: <= 4096 } title ? FarPath.Replace(title, "…/") : Str(update, "title");
+        => PlanOf(update) is not null ? "Plan" : UntoldCommand(update) is { } command ? command : Str(update, "title") is { Length: <= 4096 } title ? FarPath.Replace(title, "…/") : Str(update, "title");
 
     /// <summary>
     /// A <c>session/request_permission</c> (its request JSON as <c>AcpService</c> forwards it): the call
