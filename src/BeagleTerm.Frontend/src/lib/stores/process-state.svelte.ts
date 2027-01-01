@@ -533,7 +533,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     const proc = desktop.processes.find((p) => p.id === processId);
     if (!proc) return;
 
-    ctx.updateProcess(desktopId, processId, (p) => ({ ...p, state: 'backgrounded' }));
+    // One that has ended stays ended wherever it is shown, here and in foregroundProcess.
+    if (proc.state !== 'exited') ctx.updateProcess(desktopId, processId, (p) => ({ ...p, state: 'backgrounded' }));
     deps.dock(desktopId, processId, opts);
 
     // Read again: docking a pane that had the front hands it to a neighbouring pane (desktop.svelte
@@ -576,7 +577,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     // in the desktop's list stays.
     if (deps.isDocked?.(desktopId, processId)) deps.undock?.(desktopId, processId);
 
-    ctx.updateProcess(desktopId, processId, (p) => ({ ...p, state: 'running' }));
+    if (proc.state !== 'exited') ctx.updateProcess(desktopId, processId, (p) => ({ ...p, state: 'running' }));
     ctx.setForeground(desktopId, processId);
 
     // Bringing a Ctrl+Z-suspended terminal to the front is `fg`: a program left stopped in front
