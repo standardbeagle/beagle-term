@@ -47,6 +47,16 @@ public sealed class OutputLineBatchTests
     }
 
     [Fact]
+    public void ALineWithNoText_IsSentAsAnEmptyOne()
+    {
+        // A null is left out on the wire, and a line without "content" took the window's whole desktop down.
+        var (_, batch, sink) = New();
+        batch.AddLocked(new OutputBlock { Content = null!, Stream = OutputStream.Warning });
+        batch.FlushLocked();
+        Assert.Equal([""], Assert.Single(sink.Frames).Items);
+    }
+
+    [Fact]
     public void TenThousandLines_AreTwentyFrames_InOrder()
     {
         var (record, batch, sink) = New();
