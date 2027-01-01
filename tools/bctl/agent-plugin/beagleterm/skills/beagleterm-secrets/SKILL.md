@@ -86,7 +86,8 @@ themselves (`auto` puts them back, `auto-agents` for agents too); the value stay
 of them. Run it only when the user asked for the change.
 
 `bctl secret backup-status` says whether the vault has a recovery key and when the last good
-backup was written. It exits 2 when backups are failing or not set up. If the user asks why, report
+backup was written. It exits 2 when backups are failing or overdue, or when there is no
+recovery key, and 0 when only the backup folder is missing. If the user asks why, report
 what it prints. Recovery keys, restores (`bctl secret restore`) and the after-backup hook
 (`bctl secret backup-hook`) are the user's acts:
 - never type a recovery key;
@@ -107,5 +108,6 @@ SSH terminal it uses that host's leases. `bctl secret list --host ssh://user@hos
 another host (`--host` is refused for `run`). A remote host's lease expires within about 12 hours
 and is renewed while the BeagleTerm window is connected to it.
 
-The PowerShell command bar and `/claude` chats do not receive secrets yet; use a terminal, or
+In the PowerShell command bar, programs get the secrets set to automatic delivery; hand any other to
+one command with `KEY=$secret:KEY cmd`. `/claude` chats do not receive secrets; use a terminal, or
 `bctl secret run` from one.

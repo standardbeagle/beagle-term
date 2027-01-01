@@ -7,6 +7,8 @@ In a single-prompt terminal, a running server ties up your prompt, so you open e
 
 ## Run commands while a server stays up
 
+![BeagleTerm command bar running curl while the orders API server and npm run build stay live](film:one-command-bar)
+
 Each row in the **left sidebar** is a **desktop**, like a tab you use for one job. To start your dev server, type it in the **command bar** at the bottom (use your own server and address; here we run `node server.js`):
 
 ```bash
@@ -31,6 +33,8 @@ As you run more commands, the console keeps live work visible and folds the rest
 Under each desktop in the sidebar, you see its console and running programs. The command bar belongs to the desktop in front. Its first button names the [machine](../remoting/) and shell, such as `devbox · ps-bash` ([ps-bash](../bash/) is the bash that comes with BeagleTerm), followed by your folder and git branch.
 
 ## Give an urgent job its own desktop
+
+![BeagleTerm hotfix desktop keeping a build counting when detached, and the first desktop finishing a git commit](film:desktop-per-job)
 
 When an urgent build comes up mid-command, you don't have to clear your line or `cd` away from your folder. Put the build on its own desktop, with its own console and any terminals, chats, or files you open beside it.
 
@@ -57,7 +61,7 @@ Full-screen programs like `vim`, `htop`, and `less` run in a console block with 
 
 While a program's pane has focus, there's no command bar because your keys go to that program. To get the bar back, click the console, or press `Alt+←` to move to it.
 
-`git status` normally shows a list of changed files you can click instead of plain text, so pressing `Ctrl+Enter` on it—or on any other command with a BeagleTerm view of its own—runs the plain command in the console instead of opening a pane.
+`git status` normally shows a list of changed files you can click instead of plain text, so pressing `Ctrl+Enter` on it—or on any other command with a BeagleTerm view of its own—runs the plain command in the console instead of opening a pane. In the next release, if you want a new pane anyway, press `Ctrl+Shift+Enter`: it always starts the line you typed in a new pane, even for a command with a BeagleTerm view of its own.
 
 The pane you're in stays wide while the others shrink to narrow strips showing their last line; click any strip to switch. Drag the border between two panes to fix their sizes, or double-click it to let them follow you again.
 
@@ -99,6 +103,7 @@ BeagleTerm also has direct shortcuts you press at once, without the leader key. 
 | Go to desktop 1–9 | `Ctrl+1` … `Ctrl+9` |
 | Next desktop | `Ctrl+Tab` |
 | Run the line in a pane on the right | `Ctrl+Enter` |
+| Always run the line in a new pane (next release) | `Ctrl+Shift+Enter` |
 | New terminal in a pane | `Shift+Alt+N` |
 | Move between panes | `Alt+arrow keys` |
 | Move this terminal to the dock | `Ctrl+Shift+D` |
