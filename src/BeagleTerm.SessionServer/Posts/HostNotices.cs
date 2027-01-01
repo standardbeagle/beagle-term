@@ -31,6 +31,8 @@ internal sealed class HostNotices
     /// <summary>What an add-on's notice is about, before its name in the key: a name can never be read as another kind.</summary>
     internal const string AddonState = "state.", AddonAdded = "added.", ServiceLeak = "leak.";
 
+    internal const string JobLeftKeyPrefix = "beagleterm.server.job.";
+
     internal const string TerminalHostKey = "beagleterm.server.terminal-host";
     internal const string DesktopsReplacedKeyPrefix = "beagleterm.server.desktops.replaced.";
     internal const string DesktopsDamagedKey = "beagleterm.server.desktops.damaged";
@@ -457,6 +459,15 @@ internal sealed class HostNotices
         if (title is null) { Withdraw(key); return; }
         if (amend) { Amend(key, title, body); return; }
         Write(key, about == ServiceLeak ? "warning" : "error", "outcome", title, body, []);
+    }
+
+    /// <summary>What a job left could not be cleared away, and that is our fault. Null: it is gone after all.</summary>
+    public void JobLeft(string processId, string name, string? problem)
+    {
+        var key = JobLeftKeyPrefix + processId;
+        if (problem is null) { Withdraw(key); return; }
+        Write(key, "warning", "outcome", $"What {name} left could not be cleared away",
+            $"BeagleTerm tried {Jobs.JobKeeper.Tries.Count} times: {problem}.\n\nWhen nothing uses it any more, run: bctl op repaired op-{processId}", []);
     }
 
     /// <summary>What the notice says now; null when it could not be written, so that the next report writes it.</summary>

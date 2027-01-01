@@ -79,8 +79,10 @@ if (process.argv.includes('--prepare')) {
   fs.mkdirSync(shim, {recursive: true});
   fs.copyFileSync(path.join(binDir, 'bctl'), path.join(shim, 'tmux'));
   fs.chmodSync(path.join(shim, 'tmux'), 0o755);
+  // bctl itself too, as in the published payload: without it beside the daemon, a chat is offered no BeagleTerm tools.
   // The `tbl` command of a PowerShell terminal runs the bctl beside the session server.
   fs.copyFileSync(path.join(binDir, 'bctl'), path.join(path.dirname(serverDll), 'bctl'));
+  fs.chmodSync(path.join(path.dirname(serverDll), 'bctl'), 0o755);
   if (containerWanted()) ensureImage();
   const py = findPillowPython();
   log(py ? `inline images: ${py} has Pillow` : 'inline images: no python3 with Pillow — the pure-python fallback card will be drawn');
@@ -128,16 +130,20 @@ if (!process.argv.includes('--prepare') && containerWanted()) {
   // Docker runs the container outside the caller's cgroup (a fleet-run booking), so cap it here.
   // Labelled with its owner and the tman run it belongs to (as the E2E fixtures are), so a container a
   // killed run leaves behind can be told apart and reaped by its owner only.
-  const args = ['run', '--rm', '--init', '--name', containerName, '--hostname', 'devbox',
+  const args = ['create', '--rm', '--init', '--name', containerName, '--hostname', 'devbox',
     '--label', 'owner=bt-demo-video', '--label', `tman.run=${process.env.TMAN_RUN_ID || ''}`,
     '--cpus', process.env.BEAGLE_DEMO_STACK_CPUS || '3', '--memory', process.env.BEAGLE_DEMO_STACK_MEM || '4g',
     '-p', `127.0.0.1:${frontendPort}:${frontendPort}`, '-v', `${repo}:${mount}`,
-    // BEAGLE_DEMO_DOCKER_NETWORK: join a network a demo's own upstream made (an SSH host to connect to).
-    ...(process.env.BEAGLE_DEMO_DOCKER_NETWORK ? ['--network', process.env.BEAGLE_DEMO_DOCKER_NETWORK] : []),
     '-e', 'BEAGLE_DEMO_IN_CONTAINER=1', ...pass, image,
     'node', `${mount}/scripts/demo-video/start-demo-stack.mjs`];
   log(`container ${containerName} (${image})`);
-  const child = spawn('docker', args, {stdio: 'inherit'});
+  run('docker', args);
+  // BEAGLE_DEMO_DOCKER_NETWORK: also join a network a demo's own upstream made (an SSH host to connect to). The page is
+  // served over docker's own bridge, so a take can cut the other one and keep its window. `docker create` takes only one
+  // of the two.
+  const upstreamNetwork = process.env.BEAGLE_DEMO_DOCKER_NETWORK;
+  if (upstreamNetwork) run('docker', ['network', 'connect', upstreamNetwork, containerName]);
+  const child = spawn('docker', ['start', '--attach', containerName], {stdio: 'inherit'});
   let stoppingContainer = false;
   const stop = () => {
     if (stoppingContainer) return;
@@ -246,7 +252,12 @@ fs.chmodSync(path.join(demoBin, 'upgrade-session-server'), 0o755);
 // `claude`: the scripted stand-in agent (lib/fake-agent.sh). Agent detection is by program name, so
 // it is installed under that name, and BEAGLE_CLAUDE_PATH points the daemon's claude override at it too.
 fs.copyFileSync(path.join(here, 'lib', 'fake-agent.sh'), path.join(demoBin, 'claude'));
+for (const f of ['release-report.txt', 'measure-search.mjs', 'split-the-bill.html']) fs.copyFileSync(path.join(here, 'lib', f), path.join(demoBin, f));   // what its film roles read and run
 fs.chmodSync(path.join(demoBin, 'claude'), 0o755);
+// `demo-agent`: the stand-in for a chat panel, started as `/acp demo-agent` (lib/fake-chat.mjs); node reads the .mjs beside the page it serves.
+for (const f of ['fake-chat.mjs', 'cafe.html']) fs.copyFileSync(path.join(here, 'lib', f), path.join(demoBin, f));
+fs.writeFileSync(path.join(demoBin, 'demo-agent'), '#!/bin/bash\nexec node "$(dirname "$(readlink -f "$0")")/fake-chat.mjs"\n');
+fs.chmodSync(path.join(demoBin, 'demo-agent'), 0o755);
 // `release-agent`: the stand-in that talks to the user through notices, an interview, a plan to
 // approve, a table and a chart, and a teammate pane (lib/talker.sh).
 fs.copyFileSync(path.join(here, 'lib', 'talker.sh'), path.join(demoBin, 'release-agent'));

@@ -40,7 +40,7 @@ public sealed class LifetimeStore(string directory, TimeProvider? time = null, A
             else Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             // A terminal does not outlast the power cut that would lose its record.
             OwnerOnlyFile.WriteAllText(fresh, JsonSerializer.Serialize(record), flushToDisk: record.Thing.Kind != ThingKind.Terminal);
-            WithReaders(() => File.Move(fresh, path, overwrite: true));
+            OwnerOnlyFile.WithReaders(() => File.Move(fresh, path, overwrite: true));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -85,7 +85,7 @@ public sealed class LifetimeStore(string directory, TimeProvider? time = null, A
     /// <summary>The thing is gone, or was not made. Not deleted, its record is found to be stale later.</summary>
     public void Forget(Thing thing)
     {
-        try { WithReaders(() => File.Delete(PathOf(thing))); }
+        try { OwnerOnlyFile.WithReaders(() => File.Delete(PathOf(thing))); }
         catch (DirectoryNotFoundException) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log?.Invoke($"lifetimes: the record of {thing} could not be removed ({ex.GetType().Name})"); }
     }
@@ -139,7 +139,7 @@ public sealed class LifetimeStore(string directory, TimeProvider? time = null, A
             {
                 var old = _time.GetUtcNow() - File.GetLastWriteTimeUtc(path);
                 if (old < age || (path.EndsWith(".json", StringComparison.Ordinal) && IsWhole(File.ReadAllText(path)) && (old < foreign || IsUnderstood(path)))) continue;
-                WithReaders(() => File.Delete(path));
+                OwnerOnlyFile.WithReaders(() => File.Delete(path));
                 removed++;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
@@ -152,19 +152,5 @@ public sealed class LifetimeStore(string directory, TimeProvider? time = null, A
     {
         try { return Read(path) is not null; }
         catch (IOException ex) { return ex.InnerException is UnauthorizedAccessException; } // not read is not the same as not understood
-    }
-
-    /// <summary>Windows neither replaces nor deletes a file somebody has open, and a reader has one open for a moment.</summary>
-    private static void WithReaders(Action change)
-    {
-        for (var tries = 1; ; tries++)
-        {
-            try
-            {
-                change();
-                return;
-            }
-            catch (Exception ex) when (OperatingSystem.IsWindows() && tries < 20 && (ex is UnauthorizedAccessException or IOException { HResult: unchecked((int)0x80070020) })) { Thread.Sleep(10); }
-        }
     }
 }

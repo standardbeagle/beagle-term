@@ -1,0 +1,84 @@
+{
+  "name": "mosh",
+  "poster": 50,
+  "remotePayloads": true,
+  "setup": {
+    "upstream": "../lib/ssh-host.mjs"
+  },
+  "segments": [
+    {
+      "id": "tunnel",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/tunnel.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:waits"
+        ],
+        [
+          "mark:silent-1.0",
+          "mark:waiting"
+        ],
+        [
+          "mark:done-there",
+          "mark:end"
+        ]
+      ],
+      "args": {
+        "labels": {
+          "old_address": "Old address",
+          "new_address": "New address",
+          "network_cut": "The network is gone"
+        }
+      }
+    },
+    {
+      "id": "card-outro",
+      "title": "Dropped network, new address, same terminal"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "I just started npm run build on build-server, counting through 225 steps. If I'm on a train that hits a tunnel, <#0.2#> a normal SSH session can freeze or drop."
+      },
+      {
+        "id": "n2",
+        "text": "This is a Mosh tab in BeagleTerm, a desktop terminal. Mosh handles dropped networks; the server needs its mosh-server package and open UDP ports, and I install nothing on my computer."
+      },
+      {
+        "id": "n3",
+        "text": "Here comes the tunnel: I cut the network between my computer and build-server."
+      },
+      {
+        "id": "n4",
+        "text": "After ten seconds of silence, the terminal puts up a quiet line saying when it last heard from build-server and waits."
+      },
+      {
+        "id": "n5",
+        "text": "While the network's out, I still type du, on the dist folder, to check its size. The build runs on; only this command waits, and BeagleTerm keeps it until build-server answers."
+      },
+      {
+        "id": "n6",
+        "text": "Now the network comes back on a different address, just like switching from train Wi-Fi to my phone."
+      },
+      {
+        "id": "n7",
+        "text": "The notice clears on its own. The build finished during the tunnel, and <#0.2#> right below \"build done\" is my command's answer: the size of dist. I didn't sign in again."
+      },
+      {
+        "id": "n8",
+        "text": "Mosh sends the screen as it is now, so long output can have gaps. There's no file tree or git panel here; for those I use the normal SSH connection."
+      },
+      {
+        "id": "n9",
+        "text": "I went through the tunnel and came back on a new address, <#0.2#> and the build finished without the session dying.",
+        "emotion": "happy"
+      }
+    ]
+  }
+}

@@ -1086,6 +1086,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             StartAbandonedSweep();
             StartRestartRecord();
             BringBackCutOperations(cutOperations);
+            StartJobRecovery();
             // No runspace prewarm here. The daemon's Program warms a COMPLETE PowerShellHost in
             // the background (WarmPowerShellInBackground, gated by PowerShellWarmup); a bare
             // runspace open warmed 32ms of a ~6.5s cold session and measured as no improvement.
@@ -1150,6 +1151,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         StartAbandonedSweep();
         StartRestartRecord();
         BringBackCutOperations(cutOperations);
+        StartJobRecovery();
 
         await Task.CompletedTask;
     }
@@ -1277,6 +1279,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _commandPolicySettings = CommandPolicy.CommandPolicySettings.In(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, m => ServerLog.Log(m, "settings"));
         _commandPolicyHandler = new CommandPolicy.CommandPolicyRpcHandler(_commandPolicySettings);
         WireLifetimes(); // before every maker and every clean-up: each is given the records
+        WireJobs();
         WireBacklog();
         WireUiActions();
         WireFleet();

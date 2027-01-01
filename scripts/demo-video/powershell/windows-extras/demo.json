@@ -10,20 +10,7 @@
       "dur": 3.4,
       "kicker": "BeagleTerm",
       "title": "Files, hosts and images",
-      "sub": "Drop files onto a listing or a terminal, work on SSH hosts beside local ones, and keep inline images across a reload."
-    },
-    {
-      "id": "drop",
-      "type": "browser",
-      "raw": true,
-      "url": "http://127.0.0.1:5373/",
-      "script": "./segments/drop.mjs",
-      "keep": [
-        [
-          "mark:ready-0.3",
-          "end"
-        ]
-      ]
+      "sub": "Work on SSH hosts beside local ones, and keep inline images across a reload."
     },
     {
       "id": "card-remote",
@@ -86,14 +73,6 @@
   ],
   "narration": {
     "segments": [
-      {
-        "id": "n1",
-        "text": "Drop a folder on a BeagleTerm directory listing, and it lands in that directory, nested folders and all."
-      },
-      {
-        "id": "n2",
-        "text": "Drop a file on the terminal, and it goes to where the session is."
-      },
       {
         "id": "n3",
         "text": "Add an SSH host to BeagleTerm's console from its target button. It sits beside your local machine, and gives back the same objects."

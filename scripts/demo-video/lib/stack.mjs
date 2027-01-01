@@ -53,6 +53,9 @@ export function stackSh(cmd, {timeout = 60_000} = {}) {
   });
 }
 
+/** Tell the scripted stand-in (lib/fake-agent.sh, `cued <name>`) to take its next step: the picture follows the voice. */
+export const cue = (name) => stackSh(`mkdir -p "$HOME/.cache/demo-cue" && touch "$HOME/.cache/demo-cue/${name}"`);
+
 /** Start `cmd` in the stack and return the child (for something that runs beside the take). */
 export function stackSpawn(cmd) {
   const [file, args] = argv(cmd);
@@ -82,6 +85,14 @@ export async function killWindow() {
     process.kill(pid, 'SIGUSR2');
   }
 }
+
+/**
+ * Resolves when the new window's backend answers. A page opened before that warns that settings were not loaded, which the app
+ * never shows: there the window and its backend start together.
+ */
+export const windowBack = () => stackSh('port=$(basename "$BEAGLE_DEV_TOKEN_FILE" .token) && port=${port#devserver-} && '
+  + 'for i in $(seq 1 100); do curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port/health/session-capacity" && exit 0; sleep 0.2; done; '
+  + 'echo "the backend on port $port did not come back" >&2; exit 1');
 
 /**
  * "Another computer": the stack's window and session server end, their data directory is put aside, and both start

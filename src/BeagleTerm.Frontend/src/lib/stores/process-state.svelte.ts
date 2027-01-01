@@ -68,10 +68,10 @@ export interface ProcessStateDeps {
   endInlinePtys(processId: string, opts?: { spawnsOnly?: boolean }): void;
   /** The user closed a tile. True when its session is still being connected: that connect then ends its terminal. */
   closedWhileConnecting?(tile: DesktopProcess): boolean;
-  /** A connect of `processId` is out, and has settled: a second one can overlap it (desktop-restore `connectsOut`). */
+  /** A connect of `processId` is out, and has settled: a second one can overlap it (restore-connects `connectsOut`). */
   connectStarted?(processId: string): { bound: boolean };
   connectSettled?(processId: string, connected: boolean): 'open' | 'overtaken' | 'ends' | 'closed';
-  /** Where a process is once a connect started for it on `desktopId` settles (desktop-restore). */
+  /** Where a process is once a connect started for it on `desktopId` settles (restore-connects). */
   standingOf(desktopId: string, processId: string): ConnectStanding;
   /**
    * Puts a process on the dock (dock.svelte). Backgrounding is docking: a process sent out of the
@@ -678,7 +678,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       if (proc.sessionManagerId) endInSessionManager(desktopId, proc, shownInline);
       else if (proc.daemonProcessId && !deps.closedWhileConnecting?.(proc)) {
         // Its session never connected. One still connecting ends it, or says why not, when the connect settles
-        // (desktop-restore `releaseClosedTile`).
+        // (restore-connects `releaseClosedTile`).
         endThroughItsHost(proc, 'Its computer is not connected, so it could not be ended.');
       }
     }

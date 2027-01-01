@@ -208,6 +208,7 @@ Run and track commands in the session server that outlive the calling process an
 | `bctl op get <id>` | Read an operation's state, exit code, and output tail. |
 | `bctl op wait <id> [--timeout <s>]` | Block until an operation finishes and mirror its exit code. |
 | `bctl op cancel <id> [--force <clientId>\|user]` | Stop a running operation. |
+| `bctl op repaired <id>` | *(In the next beta)* Remove the output kept of an operation that failed. |
 
 Key flags for `op start`:
 
@@ -223,6 +224,8 @@ In the next beta, interrupted operations don't restart by default:
 
 - If the session server stops or an update restarts it while an operation runs, the operation ends in state `cut-off`, and `op wait` exits `122` and prints how to start it again.
 - While it isn't clear yet whether an operation will run again, its state is `pending`.
+- Each operation gets its own temporary folder, which is removed when it ends. `op start --keep <file>` names files to keep with its result, and `--remove <path>` names what it writes elsewhere and nobody needs. After a failure, its logs, test reports, and crash files are kept too, and `op get` shows where.
+- `op list --unrepaired` lists the failed operations whose output is still kept.
 - Pass `--rerun` when you want the session server to run a cut-off operation again from the start (`--once` wins over `--rerun`). Use `--rerun` only for work meant to keep running or safe to run twice.
 - Even with `--rerun`, command lines that push, publish, deploy, or merge never repeat. BeagleTerm recognizes them by their text (`git push`, `npm publish`, `kubectl apply`, `./deploy.sh`), though it can't see what a script with another name does.
 - `--service --restart <rule> --name <n>` also declares a managed [`service`](#service).

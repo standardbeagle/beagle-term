@@ -117,6 +117,7 @@ Start work here when a command needs to outlive your chat or window. An **operat
 | `operation_get` | read-only | Read an operation's state, exit code, and output tail. |
 | `operation_wait` | read-only | Wait until an operation finishes or times out, returning `done: false` if it's still running. |
 | `operation_cancel` | destructive | Stop a running operation by ID. |
+| `operation_repaired` | destructive | *(In the next beta)* Remove the output kept of an operation that failed, once it is repaired or no longer needed. |
 | `templates_list` | read-only | List agent templates on the host, including any files the session server couldn't load and why. |
 | `secret_list` | read-only | List **Settings > Secrets** keys held by this host (names, aliases, delivery, expiry, and conflicts—never values) for `run_command`. |
 

@@ -21,10 +21,12 @@ verdict with `notice_post` (beagleterm-notices).
     bctl op start --end-with-parent -- <cmd> [args]     # ended when this terminal exits, is killed or swept
     bctl op start --service -- <cmd> [args]             # never ends (watcher, feed, local server): a tman service
     bctl op start --rerun -- <cmd> [args]               # run again by itself if the session server stops meanwhile
-    bctl op list [--running]
+    bctl op start --keep 'out/*.html' --remove cache -- <cmd> [args]   # files wanted with its result; what it leaves outside TMPDIR
+    bctl op list [--running|--unrepaired]
     bctl op get <id>                                    # state, exit code, output tail
     bctl op wait <id> --timeout 300
     bctl op cancel <id>
+    bctl op repaired <id>                               # its failure is repaired: remove the output kept of it
 
 The command runs in the daemon, not under your shell: it keeps going when this process, the chat
 or the window ends. Everything after `--` belongs to the command. `op wait` exits with the
@@ -34,14 +36,18 @@ verb takes `--host wsl://… | ssh://…` like `term`.
 
 **A command never runs again by itself.** When the session server stops while your operation runs, or an
 update restarts it, the operation stays ended: state `cut-off`, no exit code, and a `note` that says how to start it
-again (after a crash the id can be unknown instead: exit 125). That is not a failed build or test, so do not report it as one. Check what it already did and whether it is safe
+again. That is not a failed build or test, so do not report it as one. Check what it already did and whether it is safe
 to run twice, then start it again yourself. With `--rerun` (MCP `rerun: true`) the server runs it again from the start.
 Use that only for something meant to keep running (a watcher, a local server) or safe to run twice. Command lines
 that push, publish, deploy or merge never repeat, even with `--rerun`; they are recognised by their text only, so never
 ask it for a script that does such a thing under another name. State `pending`: not settled yet, keep waiting. `--once` says "never" out loud and wins over `--rerun`.
 `bctl serve run` asks for a re-run by itself, for servers only.
 
-MCP: `run_command` starts one, then `operation_wait`, `operation_get`, `operation_cancel`.
+**Its output.** Each operation has a temporary folder of its own (`TMPDIR`, `TEMP`, `TMP`), which goes when it ends. Write what nobody needs there.
+`op get` shows under `job` how it ended and the files kept of it: what you named with `--keep`, and after a failure also its logs, test reports and
+crash files. They stay until you say `op repaired`.
+
+MCP: `run_command` starts one (`keep`, `remove`), then `operation_wait`, `operation_get`, `operation_cancel`, `operation_repaired`.
 
 With `--report-to`, the parent gets mail from the child: `[op <id> exited <code>] <command>` with the last
 lines of its screen, and, when the parent is you (or the window started it),
