@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Capabilities.ProjectWork;
 using BeagleTerm.SessionServer.Checks;
 using BeagleTerm.Terminal;
 
@@ -55,6 +56,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     internal TurnLedger Turns { get; } = new();
 
     private readonly ResourceSampler _sampler;
+    private readonly SharedRead<IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)>> _everyTerminal;
     private readonly TimeProvider _time;
     private readonly Lock _commitGate = new();
     private readonly Lock _placeGate = new();
@@ -67,7 +69,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     // ---- sources, wired by the daemon (SessionServer.WireProjectSummary); empty by default --------------------
 
     internal Func<IEnumerable<LiveTerminal>> Live { get; set; } = () => [];
-    /// <summary>The project a directory is in, or null when it is in none worth listing (the home directory, say). True re-reads its repository.</summary>
+    /// <summary>The project a directory is in, or null when it is in none worth listing (the home directory, say). True: as it is now, not as it was read a while ago.</summary>
     internal Func<string?, bool, (ProjectRef Project, RepoIdentity Repo)?> ResolveProject { get; set; } = (_, _) => null;
     /// <summary>Told where an agent stands when it takes a prompt and when its turn ends, with the branch read then; nulls where that is in no project or could not be read.</summary>
     internal Action<LiveTerminal, ProjectRef?, RepoIdentity?> Stood { get; set; } = (_, _, _) => { };
@@ -87,6 +89,8 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     {
         _time = time ?? TimeProvider.System;
         _sampler = new ResourceSampler(_time);
+        // Never fresh: who asks while one is made shares it, and the next one asks anew.
+        _everyTerminal = new(_ => ReadEveryTerminalAsync(), _ => false);
         Register(ProjectSummaryCapabilityMethods.Summary, RpcWork.Plumbing, HandleSummary);
         Register(ProjectSummaryCapabilityMethods.ReportTurn, RpcWork.Plumbing, HandleReportTurn);
     }
@@ -178,13 +182,21 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     /// is in no project, with a repository in error, and nobody waits for it again until it has. What it says late is kept for
     /// <see cref="LateFor"/>: the next answer has that at once (<see cref="LiveTerminal.PlacedEarlier"/>), and has the folder looked at
     /// again behind it.</para>
+    /// <para>Who asks while an answer is being made gets that one.</para>
     /// </summary>
     internal async Task<IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)>> EveryTerminalAsync(CancellationToken ct)
     {
+        var everywhere = await _everyTerminal.GetAsync(refresh: false, ct).ConfigureAwait(false);
+        // WaitAsync does not look at the token when what it waits for has ended already.
+        ct.ThrowIfCancellationRequested();
+        return everywhere;
+    }
+
+    private async Task<IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)>> ReadEveryTerminalAsync()
+    {
         var live = Live().ToList();
         if (live.Count == 0) return [];
-        using var budget = new CancellationTokenSource(PlaceBudget, _time);
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, budget.Token);
+        using var stop = new CancellationTokenSource(PlaceBudget, _time);
         var stands = Task.Run(() =>
         {
             var snapshot = Snapshot();
@@ -204,12 +216,10 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
             }
             await Task.WhenAll(waitedFor).WaitAsync(stop.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
             ServerLog.Log($"projects: {waitedFor.Count(p => !p.IsCompleted)} folder(s) of terminals did not answer within {PlaceBudget.TotalSeconds:0} s");
         }
-        // WaitAsync does not look at the token when what it waits for has ended already.
-        ct.ThrowIfCancellationRequested();
         var known = stands.IsCompletedSuccessfully ? stands.Result : null;
         return live.Select((t, i) =>
             known is null ? (t, null, RepoIdentity.Failed)
@@ -219,7 +229,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     }
 
     /// <summary>
-    /// The project and repository of a directory, read now. While one read of a directory runs, everybody who asks gets that
+    /// The project and repository of a directory as they are now. While one read of a directory runs, everybody who asks gets that
     /// one: a folder that never answers holds one thread, however often it is asked about, and one answer
     /// (<c>Hangs</c>: that read has had its time, and is not worth waiting for). What a slow one said last is given meanwhile
     /// (<c>Earlier</c>).
