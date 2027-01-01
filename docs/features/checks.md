@@ -245,8 +245,11 @@ table tman and fleet-run use): `passed`, `failed-verdict`, `infra-failed`, `canc
 - No exit code alone is `infra-failed`, also not 75, 124, 126 or 127: the program, or a script around it, can return each.
   Only a `testwalk` run says by its exit that the harness or the host failed: 2, 3, 5, 6 and 7; 1 and 4 are verdicts.
 - Exit 137 that nobody asked for is `unknown`: something killed it, and nothing says what.
-- A failed test run in which no test and no error was seen is `unknown`, with the cause `no-test-seen`: its tool may have
-  broken before the first test.
+- A failed run of a test tool whose output is read for tests (dotnet, tman, vitest, jest, cargo, go, pytest), in which no test and no
+  error was seen, is `unknown`, with the cause `no-test-seen`: its tool may have broken before the first test. What a report file, an
+  adapter or a client says is believed.
+- A command that runs under tman and leaves with 75, 124, 125, 126 or 127 is `unknown`: tman leaves with them itself, and so can the
+  program.
 - `alerts` is true for `infra-failed` and for a cancel by the system. It is the only thing that turns a run
   red (the needs-attention ring); the window renders it and never re-decides from `state` or `exitCode`.
   Desktop attention (`kind: 'finished'`) is raised separately for any run that changes to `failed` (not
