@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.App.Handlers;
+using BeagleTerm.PowerShell.Network;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.App.Browser;
@@ -23,6 +24,11 @@ internal sealed class BrowserHub : IDisposable
     private readonly Func<Uri, BrowserProxy> _startProxy;
     private readonly Dictionary<string, BrowserProxy> _proxies = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _proxyLock = new();
+    /// <summary>
+    /// Every port a proxy had. A page's origin is its proxy's port, so a second site on a port would find the first one's
+    /// storage, and be taken for it by a panel that still shows the first.
+    /// </summary>
+    private readonly HashSet<int> _usedPorts = [];
     private bool _disposed;
 
     /// <param name="windows">
@@ -32,7 +38,7 @@ internal sealed class BrowserHub : IDisposable
     {
         Windows = windows ?? new WindowHub(sender);
         Telemetry = new BrowserTelemetryRelay(Windows);
-        _startProxy = startProxy ?? (uri => BrowserProxy.Start(uri));
+        _startProxy = startProxy ?? (uri => BrowserProxy.Start(uri, null, UnusedPort));
     }
 
     /// <summary>Which daemons watch which panels, and the relay of the page's telemetry to them.</summary>
@@ -79,7 +85,8 @@ internal sealed class BrowserHub : IDisposable
     /// should point for that URL and the real URL it stands for. One proxy per origin, shared by every
     /// panel, as one browser profile would.
     /// </summary>
-    public (string ProxyUrl, string TargetUrl, string Origin) Resolve(string url)
+    /// <param name="windowOrigin">The origin of the window that shows it, as the window says it.</param>
+    public (string ProxyUrl, string TargetUrl, string Origin) Resolve(string url, string? windowOrigin = null)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !BrowserProxy.IsProxyable(uri))
             throw new ControlCommandException("Only http and https addresses can be shown in a browser panel");
@@ -96,6 +103,7 @@ internal sealed class BrowserHub : IDisposable
                 _proxies[origin] = proxy = _startProxy(uri);
             }
             _lastUsed[origin] = ++_useClock;
+            if (windowOrigin is not null) proxy.WindowOrigin = windowOrigin;
         }
         evicted?.Dispose();
         return (proxy.ToProxyUrl(uri), uri.ToString(), origin);
@@ -117,6 +125,15 @@ internal sealed class BrowserHub : IDisposable
     public int ProxyCount
     {
         get { lock (_proxyLock) return _proxies.Count; }
+    }
+
+    /// <summary>A free port no proxy of this run had. Called under the lock.</summary>
+    private int UnusedPort()
+    {
+        int port;
+        do port = LoopbackListener.FreePort();
+        while (!_usedPorts.Add(port));
+        return port;
     }
 
     private BrowserProxy? EvictLeastRecentlyUsed()

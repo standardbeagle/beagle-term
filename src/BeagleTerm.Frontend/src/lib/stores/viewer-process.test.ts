@@ -69,6 +69,9 @@ function seed(processes: Record<string, unknown>[]) {
 const shell = { id: 'ps', name: 'PowerShell', type: 'powershell', command: 'pwsh', isForeground: true };
 const d1 = () => desktopStore.desktops.find((d) => d.id === 'd1')!;
 
+// The window names itself when it asks for a proxy.
+vi.stubGlobal('location', { origin: 'beagle://app' });
+
 beforeEach(() => {
   handlers.clear();
   mockSend.mockClear();

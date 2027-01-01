@@ -68,6 +68,9 @@ function lastResult() {
   return mockSend.mock.calls.findLast(([t]) => t === 'browser:result')![1] as Record<string, unknown>;
 }
 
+// The window names itself when it asks for a proxy.
+vi.stubGlobal('location', { origin: 'beagle://app' });
+
 beforeEach(() => {
   mockSend.mockClear();
   mockRequest.mockReset();
