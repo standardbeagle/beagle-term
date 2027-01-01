@@ -136,6 +136,7 @@ internal sealed class AgentChatHandler : IMessageHandler, IDisposable
                 ["agent"] = AgentOf(Str(s, "command", 4096)),
                 ["busy"] = True(s, "busy"),
                 ["waiting"] = s.TryGetProperty("waiting", out var w) && w.TryGetInt32(out var n) ? n : 0,
+                ["waitsOnCard"] = True(s, "waitsOnCard"),
                 ["exited"] = True(s, "exited"),
                 ["recovered"] = True(s, "recovered"),
                 ["attached"] = True(s, "attached"),

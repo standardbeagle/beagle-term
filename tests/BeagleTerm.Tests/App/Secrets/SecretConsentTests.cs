@@ -519,18 +519,23 @@ public sealed class SecretConsentTests
     [InlineData("hook", "store", SecretConsentAnswer.NotNow)]
     [InlineData("hook", "deny", SecretConsentAnswer.Deny)]
     [InlineData("delivery", "change", SecretConsentAnswer.Change)]
+    [InlineData("folder", "change", SecretConsentAnswer.Change)]
+    [InlineData("restore", "change", SecretConsentAnswer.Change)]
+    [InlineData("restore", "store", SecretConsentAnswer.NotNow)]
     public async Task Service_ATerminalsQuestion_CarriesWhatItWouldDo_AndTakesOnlyItsOwnAnswers(string kind, string said, object means)
     {
         var sent = new ConcurrentQueue<(string Type, JsonElement Payload)>();
         var service = new SecretConsentService((t, p) => sent.Enqueue((t, JsonSerializer.SerializeToElement(p))));
 
         var ask = service.AskTerminalAsync(new SecretTerminalQuestion(kind, "t-1", ["A_KEY"], [], [new SecretToStore("A_KEY", [], ["local", "hosts:*"], "auto", "for backups")],
-            "auto", "upload.sh", 90), CancellationToken.None);
+            "auto", "upload.sh", 90, "/work/new", "/work/old", AdoptsRecoveryKey: true), CancellationToken.None);
         var request = Assert.Single(sent, m => m.Type == "secret:consentRequested").Payload;
         Assert.Equal(kind, request.GetProperty("kind").GetString());
         var terminal = request.GetProperty("terminal");
         Assert.Equal(("t-1", "upload.sh", 90),
             (terminal.GetProperty("processId").GetString(), terminal.GetProperty("command").GetString(), terminal.GetProperty("timeoutSeconds").GetInt32()));
+        Assert.Equal(("/work/new", "/work/old", true), (terminal.GetProperty("folder").GetString(), terminal.GetProperty("currentFolder").GetString(),
+            terminal.GetProperty("adoptsRecoveryKey").GetBoolean()));
         Assert.Equal("hosts:*", terminal.GetProperty("stores")[0].GetProperty("scopes")[1].GetString());
         Assert.Equal(("auto", "for backups"), (terminal.GetProperty("stores")[0].GetProperty("delivery").GetString(),
             terminal.GetProperty("stores")[0].GetProperty("description").GetString()));

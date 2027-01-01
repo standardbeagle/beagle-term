@@ -72,6 +72,18 @@ internal sealed record PlanChecks(int AtMost, TimeSpan Within, TimeSpan Apart)
     }
 }
 
+/// <summary>A file two items both change, and what says so of this one and of the other (<see cref="ChangeSource"/>).</summary>
+internal sealed record CommonFile(string Path, string By, string OtherBy);
+
+/// <summary>What brings a file to those an item holds.</summary>
+internal static class ChangeSource
+{
+    public const string Plan = "plan";
+    /// <summary>It was seen changed, in a commit that is not on main or in its folder.</summary>
+    public const string Branch = "branch";
+    public const string Both = "both";
+}
+
 /// <summary>
 /// The one rule for "Ready to run" (docs/design/backlog/READY.md; statewalk model <c>backlog-ready</c>): every ready item can start at
 /// any time, in any order, beside every other ready or running one. Pure: the service asks it when it makes an item
@@ -151,6 +163,18 @@ internal static class BacklogReadiness
     {
         string[] Changes(PlannedItem i) => [.. shared.Without([.. i.Plan?.Touches ?? [], .. i.Changed])];
         return WorkArea.Common(Changes(a), Changes(b));
+    }
+
+    /// <summary>The same with what brings each, in the order of their paths.</summary>
+    public static IReadOnlyList<CommonFile> CommonFilesBy(PlannedItem a, PlannedItem b, SharedFiles shared)
+    {
+        static string By(PlannedItem i, string path) => (i.Plan?.Touches.Any(t => WorkArea.Meets(t, path)) == true, i.Changed.Any(c => WorkArea.Meets(c, path))) switch
+        {
+            (true, true) => ChangeSource.Both,
+            (true, false) => ChangeSource.Plan,
+            _ => ChangeSource.Branch,
+        };
+        return [.. CommonFiles(a, b, shared).Order(StringComparer.Ordinal).Select(p => new CommonFile(p, By(a, p), By(b, p)))];
     }
 
     /// <summary>Its plan names the whole repository, or git could not say what it changed: nothing that changes a file there goes beside it.</summary>

@@ -305,7 +305,7 @@ export const listEnvironments = (c: HttpPanelClient) => list<HttpEnvironment>(c,
 /** Puts one request into a collection; the host keeps the others, which this window may not have seen. */
 export const saveRequest = (c: HttpPanelClient, collection: string, item: HttpCollection['items'][number]) =>
   c.call<{ saved: boolean; preserved?: string | null; redacted?: string[] | null }>('http:saveRequest', { collection, item });
-export const saveEnvironment = (c: HttpPanelClient, environment: HttpEnvironment) => c.call<{ saved: boolean; preserved?: string }>('http:saveEnvironment', { environment });
+export const saveEnvironment = (c: HttpPanelClient, environment: HttpEnvironment) => c.call<{ saved: boolean; preserved?: string | null; redacted?: string[] | null }>('http:saveEnvironment', { environment });
 export const deleteCollection = (c: HttpPanelClient, name: string) => c.call<{ deleted: boolean }>('http:deleteCollection', { name });
 export const deleteEnvironment = (c: HttpPanelClient, name: string) => c.call<{ deleted: boolean }>('http:deleteEnvironment', { name });
 

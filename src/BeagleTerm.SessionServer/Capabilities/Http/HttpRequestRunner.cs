@@ -18,7 +18,9 @@ internal sealed record HttpExchangeResult(HttpRequestSpec Request, HttpResponseV
 /// <para>
 /// Secrets: references are resolved here, for the send only. The history, the reply and the prompt's
 /// object carry the TEMPLATE; a response that echoes a value back (an <c>/anything</c> endpoint) is
-/// redacted before it leaves, both by the values this send resolved and by every value the host holds.
+/// redacted before it leaves, both by the values this send resolved and
+/// the credentials typed into the variables it used (and the Basic sign-in made from one), and by every
+/// value the host holds.
 /// </para>
 /// </summary>
 internal sealed partial class HttpRequestRunner : IDisposable
@@ -42,7 +44,14 @@ internal sealed partial class HttpRequestRunner : IDisposable
     private readonly Func<string, string> _redactHeld;
     private readonly TimeProvider _time;
     private readonly Lock _historyLock = new();
-    private readonly LinkedList<HttpHistoryEntry> _history = new();
+    private readonly LinkedList<Exchange> _history = new();
+
+    /// <summary>An entry, and its URL as a terminal is shown it.</summary>
+    private sealed record Exchange(HttpHistoryEntry Entry, string NamesOnlyUrl)
+    {
+        public HttpHistoryEntry Shown(bool namesOnly) => namesOnly ? Entry with { Url = NamesOnlyUrl } : Entry;
+    }
+
     private int _nextId = 1;
 
     public HttpRequestRunner(ApiService? api = null, SecretLookup? secrets = null, Func<string, string>? redactHeld = null, TimeProvider? time = null)
@@ -67,10 +76,14 @@ internal sealed partial class HttpRequestRunner : IDisposable
     public async Task<HttpExchangeResult> SendAsync(HttpRequestSpec request, HttpEnvironment? environment, CancellationToken ct)
     {
         var resolved = HttpVariables.Resolve(request, environment, n => _secrets(n));
-        if (resolved.Missing.Count > 0)
+        if (resolved.Missing.Count > 0 || resolved.Blanked.Count > 0)
         {
             // Names only: a missing secret is named, never guessed at or echoed.
-            return Finish(request, Failure(request, "Unresolved: " + string.Join(", ", resolved.Missing)), 1, 0);
+            var reasons = new List<string>();
+            if (resolved.Missing.Count > 0) reasons.Add("Unresolved: " + string.Join(", ", resolved.Missing));
+            if (resolved.Blanked.Count > 0)
+                reasons.Add($"Not kept when the environment was saved: {string.Join(", ", resolved.Blanked)}. Store the value as a BeagleTerm secret and set the variable to {{{{secret:NAME}}}}");
+            return Finish(request, Failure(request, string.Join(". ", reasons)), 1, 0);
         }
 
         var spec = resolved.Request;
@@ -94,10 +107,21 @@ internal sealed partial class HttpRequestRunner : IDisposable
             return Finish(request, Failure(request, "Request timed out") with { ElapsedMs = Elapsed(started) }, 28, 0);
         }
 
+        var secrets = resolved.SecretValues.Where(v => v.Length > 0).ToList();
+        if (spec.Auth is { Type: HttpAuthTypes.Basic } basic
+            && secrets.Any(v => basic.Username?.Contains(v, StringComparison.Ordinal) == true || basic.Password?.Contains(v, StringComparison.Ordinal) == true))
+        {
+            var sent = BasicSignIn(basic).TrimEnd('=');
+            // As it is, in a URL, and as .NET writes it in JSON.
+            secrets.InsertRange(0, [sent, Uri.EscapeDataString(sent), sent.Replace("+", "\\u002B", StringComparison.Ordinal)]);
+        }
+
+        // Longest first: a value that is part of another would leave the rest of it standing.
+        secrets = secrets.OrderByDescending(v => v.Length).ToList();
+
         string Redact(string text)
         {
-            foreach (var value in resolved.SecretValues)
-                if (value.Length > 0) text = text.Replace(value, "[secret]", StringComparison.Ordinal);
+            foreach (var value in secrets) text = text.Replace(value, "[secret]", StringComparison.Ordinal);
             return _redactHeld(text);
         }
 
@@ -154,70 +178,61 @@ internal sealed partial class HttpRequestRunner : IDisposable
     private HttpExchangeResult Finish(HttpRequestSpec template, HttpResponseView view, int exitCode, long size)
     {
         var bodyLength = template.Body?.Text?.Length ?? 0;
+        var address = template with { Body = new HttpBodySpec() }; // the body is not in the list, and may be long
         var entry = new HttpHistoryEntry
         {
             At = _time.GetUtcNow(),
             Method = template.Method,
-            Url = RedactUrlForDisplay(template),
+            Url = Address(HttpCredentials.ForDisplay(address)),
             Status = view.Status,
             ElapsedMs = view.ElapsedMs,
             SizeBytes = size,
             Error = view.Error,
             Request = bodyLength > MaxHistoryBodyChars ? null : template,
         };
+        var namesOnlyUrl = Address(HttpCredentials.NamesOnly(address));
         lock (_historyLock)
         {
-            entry = entry with { Id = _nextId++ };
-            _history.AddLast(entry);
+            _history.AddLast(new Exchange(entry with { Id = _nextId++ }, namesOnlyUrl));
             while (_history.Count > MaxHistory) _history.RemoveFirst();
         }
         return new HttpExchangeResult(template, view, exitCode);
     }
 
-    private static string RedactUrlForDisplay(HttpRequestSpec r) =>
-        HttpCredentials.WithoutUserinfoPassword(r.Url, out _) + (r.Query.Count(q => q.Enabled) == 0 ? "" : "?" + string.Join('&',
+    private static string Address(HttpRequestSpec r) =>
+        r.Url + (r.Query.Count(q => q.Enabled) == 0 ? "" : "?" + string.Join('&',
             r.Query.Where(q => q.Enabled).Select(q => q.Value.Length == 0 ? q.Name : q.Name + "=" + q.Value)));
 
-    /// <summary>Newest first, without requests. <paramref name="limit"/> is clamped to the history's size.</summary>
-    public IReadOnlyList<HttpHistoryEntry> History(int limit)
+    /// <summary>
+    /// Newest first, without requests. <paramref name="limit"/> is clamped to the history's size.
+    /// <paramref name="namesOnly"/>: for a terminal (<see cref="HttpCredentials.NamesOnly"/>).
+    /// </summary>
+    public IReadOnlyList<HttpHistoryEntry> History(int limit, bool namesOnly = false)
     {
         lock (_historyLock)
-            return _history.Reverse().Take(Math.Clamp(limit, 1, MaxHistory)).Select(e => e with { Request = null }).ToList();
-    }
-
-    /// <summary>One entry with its request; credentials redacted unless asked for.</summary>
-    public HttpHistoryEntry? HistoryEntry(int id, bool includeCredentials)
-    {
-        HttpHistoryEntry? found;
-        lock (_historyLock) found = _history.FirstOrDefault(e => e.Id == id);
-        if (found?.Request is null || includeCredentials) return found;
-        return found with { Request = RedactCredentials(found.Request) };
+            return _history.Reverse().Take(Math.Clamp(limit, 1, MaxHistory)).Select(e => e.Shown(namesOnly) with { Request = null }).ToList();
     }
 
     /// <summary>
-    /// The request with every credential value replaced and the URL's userinfo password left out
-    /// (secret references kept).
+    /// One entry with its request; credentials redacted unless asked for. <paramref name="namesOnly"/> (a terminal)
+    /// comes before that: names and references, no value.
     /// </summary>
-    public static HttpRequestSpec RedactCredentials(HttpRequestSpec r)
+    public HttpHistoryEntry? HistoryEntry(int id, bool includeCredentials, bool namesOnly = false)
     {
-        var auth = r.Auth ?? new HttpAuthSpec();
-        return r with
-        {
-            Url = HttpCredentials.WithoutUserinfoPassword(r.Url, out _),
-            Headers = r.Headers.Select(h => CurlFormatter.IsSensitiveHeader(h.Name, auth) ? h with { Value = CurlFormatter.RedactValue(h.Value) } : h).ToList(),
-            Auth = auth with
-            {
-                Token = auth.Token is null ? null : CurlFormatter.RedactValue(auth.Token),
-                Password = auth.Password is null ? null : CurlFormatter.RedactValue(auth.Password),
-                KeyValue = auth.KeyValue is null ? null : CurlFormatter.RedactValue(auth.KeyValue),
-            },
-        };
+        HttpHistoryEntry? found;
+        lock (_historyLock) found = _history.FirstOrDefault(e => e.Entry.Id == id)?.Shown(namesOnly);
+        if (found?.Request is not { } request) return found;
+        if (namesOnly) return found with { Request = HttpCredentials.NamesOnly(request) };
+        return includeCredentials ? found : found with { Request = HttpCredentials.ForDisplay(request) };
     }
 
     // ---- spec -> ApiRequest -----------------------------------------------------------------
 
     internal static string EncodeForm(IEnumerable<HttpKeyValue> fields) =>
         string.Join('&', fields.Where(f => f.Enabled).Select(f => Uri.EscapeDataString(f.Name) + "=" + Uri.EscapeDataString(f.Value)));
+
+    private static string BasicSignIn(HttpAuthSpec auth) =>
+        Convert.ToBase64String(Encoding.UTF8.GetBytes(auth.Username + ":" + auth.Password));
 
     /// <summary>The wire request for a RESOLVED spec, or null with why.</summary>
     internal static ApiRequest? ToApiRequest(HttpRequestSpec spec, out string? invalid)
@@ -251,7 +266,7 @@ internal sealed partial class HttpRequestRunner : IDisposable
         switch (auth.Type)
         {
             case HttpAuthTypes.Basic:
-                headers["Authorization"] = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes((auth.Username ?? "") + ":" + (auth.Password ?? "")));
+                headers["Authorization"] = "Basic " + BasicSignIn(auth);
                 break;
             case HttpAuthTypes.Bearer:
                 headers["Authorization"] = "Bearer " + (auth.Token ?? "");

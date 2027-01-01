@@ -21,16 +21,16 @@ export interface CwdOption {
   error?: string;
 }
 
-/** Reads one token: a quoted run (`"a b"`, `'a b'`) or up to the next whitespace. */
-function readToken(text: string): { token: string; rest: string } | { error: string } {
+/** Reads one token: a quoted run (`"a b"`, `'a b'`) or up to the next whitespace. Errors name the option it belongs to. */
+export function readToken(text: string, option = '--cwd', needs = 'a directory'): { token: string; rest: string } | { error: string } {
   const quote = text[0];
   if (quote === '"' || quote === "'") {
     const close = text.indexOf(quote, 1);
-    if (close < 0) return { error: `--cwd: unclosed ${quote}` };
+    if (close < 0) return { error: `${option}: unclosed ${quote}` };
     return { token: text.slice(1, close), rest: text.slice(close + 1) };
   }
   const m = /^\S+/.exec(text);
-  return m ? { token: m[0], rest: text.slice(m[0].length) } : { error: '--cwd needs a directory' };
+  return m ? { token: m[0], rest: text.slice(m[0].length) } : { error: `${option} needs ${needs}` };
 }
 
 /** A word that can only name a folder: home- or dot-relative, absolute, a drive path, or ending with a separator. */

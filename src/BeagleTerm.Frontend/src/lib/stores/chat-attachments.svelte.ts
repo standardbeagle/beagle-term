@@ -63,6 +63,8 @@ export class ChatAttachments {
   /** The page's own files, by item id. Not reactive: nothing draws them. */
   #sources = new Map<string, Source>();
   #sending = false;
+  /** Where the files are that went with a message from this page. */
+  #gave = new Set<string>();
   #tryRequest: TryRequest;
   #question: QuestionTarget | null;
 
@@ -147,12 +149,18 @@ export class ChatAttachments {
   /** The files for the message that is sent now, which are then the message's; null while one of them is not complete. */
   take(): AttachedFile[] | null {
     if (this.blocked) return null;
+    for (const i of this.items) if (i.file) this.#gave.add(i.file.path);
     const files = this.items.flatMap((i) => (i.file ? [{ ...i.file, name: i.name }] : []));
     this.items = [];
     this.offered = [];
     this.note = null;
     this.#sources.clear();
     return files;
+  }
+
+  /** The user gave the agent this very file with a message, so reading it needs no other yes. */
+  gave(path: unknown): boolean {
+    return typeof path === 'string' && this.#gave.has(path);
   }
 
   /** Whether a file is on its way, or waits for its turn. */
@@ -288,6 +296,14 @@ export function messageWithFiles(text: string, files: readonly AttachedFile[]): 
   if (!files.length) return text;
   const list = ['Attached files:', ...files.map((f) => `- ${f.path} (${quotedName(f.name)}, ${formatBytes(f.bytes)})`)].join('\n');
   return text ? `${text}\n\n${list}` : list;
+}
+
+/** A message that ends with the list {@link messageWithFiles} wrote: what the user wrote, and the files. Null for any other. */
+export function splitFiles(text: string): { before: string; files: { path: string; name: string; size: string }[] } | null {
+  const list = /(?:^|\n\n)Attached files:\n((?:- [^\n]+ \("[^"\n]*", [^()\n]+\)(?:\n|$))+)$/.exec(text);
+  if (!list) return null;
+  const files = [...list[1].matchAll(/^- (.+) \("([^"\n]*)", ([^()\n]+)\)$/gm)].map(([, path, name, size]) => ({ path, name, size }));
+  return { before: text.slice(0, list.index), files };
 }
 
 /** Files let go on a chat, also on the small pane that shows only its last line. */

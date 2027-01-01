@@ -521,6 +521,8 @@ internal sealed record HandedProgramState
     public List<ProgramStatusRecord>? StatusRecords { get; init; }
     /// <summary>A real OSC 7501 report had muted the alias sequences.</summary>
     public bool AliasesMuted { get; init; }
+    /// <summary>The agent has reported its state itself, so its notifications and bell say nothing about it. Null from an older donor.</summary>
+    public bool? AgentSpoke { get; init; }
     /// <summary>
     /// The window title the program set (OSC 0/2) — an agent's session title, what its terminal is named by. The screen
     /// snapshot carries it too, but a snapshot can be skipped or reset; the name must not ride on that.

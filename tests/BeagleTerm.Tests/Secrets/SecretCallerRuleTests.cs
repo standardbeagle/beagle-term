@@ -189,7 +189,7 @@ public sealed class SecretCallerRuleTests : IAsyncLifetime
     // ---- changes to the vault ------------------------------------------------------------------
 
     private static readonly Who[] Terminals = [Who.TerminalsToken, Who.EndedTerminalsToken, Who.TokenShownEarlier, Who.WindowWithATerminalsToken];
-    private static readonly string[] AskedChanges = ["secret.store", "secret.setDelivery", "secret.backup.hook.set"];
+    private static readonly string[] AskedChanges = ["secret.store", "secret.setDelivery", "secret.backup.hook.set", "secret.backup.configure", "secret.restore"];
 
     public static TheoryData<Who, string> EveryoneTimes(params string[] methods)
     {
@@ -199,11 +199,11 @@ public sealed class SecretCallerRuleTests : IAsyncLifetime
         return data;
     }
 
-    public static TheoryData<Who, string> WindowsOwn => EveryoneTimes("secret.put", "secret.update", "secret.delete");
+    public static TheoryData<Who, string> WindowsOwn => EveryoneTimes("secret.put", "secret.update", "secret.delete", "secret.lease", "secret.revoke");
     public static TheoryData<Who, string> Asked => EveryoneTimes(AskedChanges);
 
     /// <summary>The change <paramref name="method"/> makes in these tests; <see cref="IsChanged"/> looks for it.</summary>
-    private static Dictionary<string, object> ChangeOf(string method) => method switch
+    private Dictionary<string, object> ChangeOf(string method) => method switch
     {
         "secret.put" => new() { ["name"] = "DEV_KEY", ["value"] = "another-value", ["scopes"] = new[] { "local", "hosts:*" } },
         "secret.update" => new() { ["name"] = "DEV_KEY", ["scopes"] = new[] { "local", "hosts:*" } },
@@ -215,8 +215,36 @@ public sealed class SecretCallerRuleTests : IAsyncLifetime
         },
         "secret.setDelivery" => new() { ["names"] = new[] { "DEV_KEY" }, ["delivery"] = "auto-agents" },
         "secret.backup.hook.set" => new() { ["command"] = "upload.sh", ["secrets"] = new[] { "DEV_KEY" }, ["timeoutSeconds"] = 90 },
+        "secret.backup.configure" => new() { ["folder"] = Directory.CreateDirectory(Path.Combine(_temp.Path, "backups")).FullName },
+        "secret.restore" => new()
+        {
+            ["content"] = Convert.ToBase64String(Backup.File), ["recoveryKey"] = Backup.Key,
+            ["choices"] = new Dictionary<string, string> { ["DEV_KEY"] = "backup" },
+        },
+        "secret.lease" => new() { ["leases"] = new[] { new { name = "LENT", value = "another-value" } } },
+        "secret.revoke" => new() { ["names"] = new[] { "DEV_KEY" } },
         _ => throw new ArgumentOutOfRangeException(nameof(method), method, null),
     };
+
+    private (byte[] File, string Key)? _backupFile;
+
+    /// <summary>Another computer's backup, with another DEV_KEY in it.</summary>
+    private (byte[] File, string Key) Backup => _backupFile ??= BackupOf(vault => vault.Put("DEV_KEY", "another-value", scopes: ["local", "hosts:*"]));
+
+    private (byte[] File, string Key) BackupOf(Action<SecretVault> fill)
+    {
+        var other = SecretVault.Open(Path.Combine(_temp.Path, "other-" + Guid.NewGuid().ToString("N")), new OwnerOnlyFileKeyProtector());
+        fill(other);
+        var (id, key, _) = other.BeginRecovery();
+        other.ConfirmRecovery(id, RecoveryKey.LastGroup(key));
+        return (other.CreateBackup("default", "PC-B", DateTimeOffset.UtcNow).File, key);
+    }
+
+    private async Task<JsonElement> ToldAsync(string method) =>
+        (await (await ConnectAsync(Who.NoToken)).RequestAsync(method, new { })).GetProperty("result");
+
+    private async Task<bool> IsHeldAsync(string name) =>
+        (await ToldAsync("secret.status")).GetProperty("held").EnumerateArray().Any(h => h.GetProperty("name").GetString() == name);
 
     private async Task<bool> IsChangedAsync(string method)
     {
@@ -226,8 +254,11 @@ public sealed class SecretCallerRuleTests : IAsyncLifetime
             case "secret.delete": return secret is null;
             case "secret.setDelivery": return secret!.Delivery == "auto-agents";
             case "secret.backup.hook.set":
-                var status = await (await ConnectAsync(Who.NoToken)).RequestAsync("secret.backup.status", new { });
-                return status.GetProperty("result").TryGetProperty("hook", out var hook) && hook.ValueKind == JsonValueKind.Object;
+                return (await ToldAsync("secret.backup.status")).TryGetProperty("hook", out var hook) && hook.ValueKind == JsonValueKind.Object;
+            case "secret.backup.configure":
+                return (await ToldAsync("secret.backup.status")).TryGetProperty("folder", out var folder) && folder.ValueKind == JsonValueKind.String;
+            case "secret.lease": return await IsHeldAsync("LENT");
+            case "secret.revoke": return !await IsHeldAsync("DEV_KEY");
             default: return secret!.Scopes.Contains("hosts:*");
         }
     }
@@ -263,6 +294,7 @@ public sealed class SecretCallerRuleTests : IAsyncLifetime
         {
             var question = (await window.WaitForNotificationAsync(QuestionOf(method))).GetProperty("params");
             Assert.DoesNotContain("another-value", question.GetRawText());
+            Assert.DoesNotContain(Backup.Key, question.GetRawText());
             // Named by the token of a terminal that is still there; the wire has no field for "nobody".
             var named = question.TryGetProperty("processId", out var terminal) ? terminal.GetString() : null;
             Assert.Equal(who is Who.TerminalsToken or Who.WindowWithATerminalsToken ? _terminalId : null, named);
@@ -271,7 +303,12 @@ public sealed class SecretCallerRuleTests : IAsyncLifetime
             var storeId = question.GetProperty("storeId").GetString();
             Assert.True((await window.RequestAsync("secret.takeStore", new { storeId })).TryGetProperty("result", out _));
             Assert.True((await window.RequestAsync(method, ChangeOf(method))).TryGetProperty("result", out _));
-            object told = method == "secret.store" ? new { storeId, stored = new[] { "DEV_KEY" } } : new { storeId, changed = new[] { "DEV_KEY" } };
+            object told = method switch
+            {
+                "secret.store" => new { storeId, stored = new[] { "DEV_KEY" } },
+                "secret.restore" => new { storeId, restored = new[] { "DEV_KEY" } },
+                _ => new { storeId, changed = new[] { "DEV_KEY" } },
+            };
             await window.RequestAsync("secret.answerStore", told);
         }
 
@@ -296,9 +333,13 @@ public sealed class SecretCallerRuleTests : IAsyncLifetime
     [InlineData("secret.store", "declined")]
     [InlineData("secret.setDelivery", "declined")]
     [InlineData("secret.backup.hook.set", "declined")]
+    [InlineData("secret.backup.configure", "declined")]
+    [InlineData("secret.restore", "declined")]
     [InlineData("secret.store", "exists")]
     [InlineData("secret.setDelivery", "not-found")]
     [InlineData("secret.backup.hook.set", "failed")]
+    [InlineData("secret.backup.configure", "failed")]
+    [InlineData("secret.restore", "failed")]
     public async Task ATerminalsChange_OneWindowsRefusalEndsIt(string method, string reason)
     {
         await StartWithAVaultAsync();
@@ -334,6 +375,151 @@ public sealed class SecretCallerRuleTests : IAsyncLifetime
 
         Task<JsonElement> StoreAsync(params object[] secrets) => AskAsync(Who.TerminalsToken, "secret.store", new() { ["secrets"] = secrets });
     }
+
+    [Fact]
+    public async Task ATerminalsRestore_ThatTheVaultWouldRefuse_IsNoQuestion()
+    {
+        await StartWithAVaultAsync();
+        await PutAsync("DEV_KEY", "local");
+        await ConnectAsync(Who.Window);
+
+        var undecided = ChangeOf("secret.restore");
+        undecided.Remove("choices");
+        Assert.Equal("conflicts", Reason(await AskAsync(Who.TerminalsToken, "secret.restore", undecided)));
+        var wrongKey = ChangeOf("secret.restore");
+        wrongKey["recoveryKey"] = RecoveryKey.Format(RecoveryKey.Generate());
+        Assert.Equal("wrong-recovery-key", Reason(await AskAsync(Who.TerminalsToken, "secret.restore", wrongKey)));
+        // Two secrets that would set one variable.
+        var (file, key) = BackupOf(vault => vault.Put("OTHER", "v", ["DEV_KEY"], scopes: ["local"]));
+        Assert.Equal("bad-request", Reason(await AskAsync(Who.TerminalsToken, "secret.restore",
+            new() { ["content"] = Convert.ToBase64String(file), ["recoveryKey"] = key })));
+        Assert.Equal("bad-request", Reason(await AskAsync(Who.TerminalsToken, "secret.backup.configure", new() { ["folder"] = "not/a/full/path" })));
+        Assert.Equal("bad-request", Reason(await AskAsync(Who.TerminalsToken, "secret.backup.configure",
+            new() { ["folder"] = Path.GetFullPath("/work") + "\n\nx" })));
+        if (!OperatingSystem.IsWindows()) // Windows drops a space at the end of a name by itself.
+            Assert.Equal("bad-request", Reason(await AskAsync(Who.TerminalsToken, "secret.backup.configure",
+                new() { ["folder"] = Directory.CreateDirectory(Path.Combine(_temp.Path, "b ")).FullName + "/." })));
+        Assert.Equal("DEV_KEY", Assert.Single(_vault.List()).Name);
+        Assert.Null(_vault.Recovery);
+    }
+
+    /// <summary>A restore with <c>names</c> is of those alone: another secret the vault lacks by then refuses it.</summary>
+    [Fact]
+    public async Task ARestoreOfNamedSecrets_RefusesAnother()
+    {
+        await StartWithAVaultAsync();
+        var (file, key) = BackupOf(vault =>
+        {
+            vault.Put("DEV_KEY", "another-value", scopes: ["local"]);
+            vault.Put("OTHER", "v", scopes: ["local"]);
+        });
+        Dictionary<string, object> Of(params string[] names) =>
+            new() { ["content"] = Convert.ToBase64String(file), ["recoveryKey"] = key, ["names"] = names };
+
+        Assert.Equal("conflicts", Reason(await AskAsync(Who.Window, "secret.restore", Of("DEV_KEY"))));
+        Assert.Equal("conflicts", Reason(await AskAsync(Who.Window, "secret.restore", Of())));
+        Assert.Empty(_vault.List());
+        Assert.Null(_vault.Recovery);
+        Assert.Null(Reason(await AskAsync(Who.Window, "secret.restore", Of("DEV_KEY", "OTHER"))));
+        Assert.Equal(2, _vault.List().Count);
+
+        // One it would replace is another too, and a terminal that leaves it out is refused before anyone is asked.
+        var replace = ChangeOf("secret.restore");
+        await PutAsync("DEV_KEY", "local");
+        replace["names"] = new[] { "OTHER" };
+        Assert.Equal("conflicts", Reason(await AskAsync(Who.Window, "secret.restore", replace)));
+        Assert.Equal("conflicts", Reason(await AskAsync(Who.TerminalsToken, "secret.restore", replace)));
+    }
+
+    /// <summary>The user is told what the restore would do, and a restore that does nothing asks nothing.</summary>
+    [Fact]
+    public async Task ATerminalsRestore_SaysWhatItWouldDo_AndIsNoQuestionWhenThatIsNothing()
+    {
+        await StartWithAVaultAsync();
+        await PutAsync("DEV_KEY", "local");
+        await PutAsync("MINE", "local");
+        var (file, key) = BackupOf(vault =>
+        {
+            vault.Put("DEV_KEY", "another-value", scopes: ["local", "hosts:*"]);
+            vault.Put("MINE", "another-value");
+            vault.Put("ADDED", "another-value", description: "for backups");
+        });
+        Dictionary<string, object> Restore(string devKey) => new()
+        {
+            ["content"] = Convert.ToBase64String(file), ["recoveryKey"] = key, ["onConflict"] = "local",
+            ["choices"] = new Dictionary<string, string> { ["DEV_KEY"] = devKey },
+        };
+        var window = await ConnectAsync(Who.Window);
+        var asker = await ConnectAsync(Who.TerminalsToken);
+
+        var sent = Send(asker, Who.TerminalsToken, "secret.restore", Restore("backup"));
+        var question = (await window.WaitForNotificationAsync("secret.restoreRequested")).GetProperty("params");
+        Assert.Equal(["ADDED", "DEV_KEY"], question.GetProperty("secrets").EnumerateArray().Select(s => s.GetProperty("name").GetString()));
+        Assert.Equal(["DEV_KEY"], Strings(question, "replaced"));
+        Assert.Equal(["MINE"], Strings(question, "keptLocal"));
+        Assert.True(question.GetProperty("adoptsRecoveryKey").GetBoolean());
+        var storeId = question.GetProperty("storeId").GetString();
+        var taken = (await window.RequestAsync("secret.takeStore", new { storeId })).GetProperty("result");
+        Assert.Equal((Convert.ToBase64String(file), key), (taken.GetProperty("content").GetString(), taken.GetProperty("recoveryKey").GetString()));
+        await window.RequestAsync("secret.restore", Restore("backup"));
+        await window.RequestAsync("secret.answerStore", new { storeId, restored = new[] { "ADDED", "DEV_KEY" }, added = new[] { "ADDED" },
+            replaced = new[] { "DEV_KEY" }, keptLocal = new[] { "MINE" }, same = Array.Empty<string>(), recovery = "adopted" });
+        var told = (await asker.AwaitReplyAsync(sent)).GetProperty("result");
+        Assert.Equal(("ADDED", "DEV_KEY", "MINE", "adopted"), (Strings(told, "added").Single(), Strings(told, "replaced").Single(),
+            Strings(told, "keptLocal").Single(), told.GetProperty("recovery").GetString()));
+
+        // All of it is here now, and the recovery key too.
+        var again = (await RequestAsync(asker, Who.TerminalsToken, "secret.restore", Restore("local"))).GetProperty("result");
+        Assert.Equal(["ADDED", "DEV_KEY"], Strings(again, "same"));
+        Assert.Equal(["MINE"], Strings(again, "keptLocal"));
+    }
+
+    // ---- the table -----------------------------------------------------------------------------
+
+    /// <summary>Every method has a row, and no row is left of a method that went.</summary>
+    [Fact]
+    public void TheTable_ListsExactlyTheMethodsThereAre() =>
+        Assert.Equal(SecretCallerRules.All.Keys.Order(StringComparer.Ordinal),
+            new SecretRpcHandler(null, new SecretLeaseCache()).RegisteredMethods.Order(StringComparer.Ordinal));
+
+    public static TheoryData<string> Methods => [.. SecretCallerRules.All.Keys];
+
+    /// <summary>A request without arguments is refused for who sent it, or gets as far as the method: with no window there is nobody to ask.</summary>
+    [Theory]
+    [MemberData(nameof(Methods))]
+    public async Task AMethod_IsAnsweredByItsRule(string method)
+    {
+        await StartWithAVaultAsync();
+        await PutAsync("DEV_KEY", "local");
+        var asks = AskedChanges.Contains(method);
+        // The terminals before the window, which makes the change, and the ended one after those that need its token live.
+        Who[] callers = [Who.TerminalsToken, Who.TokenShownEarlier, Who.WindowWithATerminalsToken, Who.EndedTerminalsToken, Who.Window, Who.NoToken];
+        Assert.Equal(Enum.GetValues<Who>().Order(), callers.Order());
+        foreach (var who in callers)
+        {
+            var reason = Reason(await AskAsync(who, method, asks ? ChangeOf(method) : []));
+            var terminal = Terminals.Contains(who);
+            switch (SecretCallerRules.All[method])
+            {
+                case SecretCallerRule.Anyone:
+                    Assert.NotEqual("not-you", reason);
+                    break;
+                case SecretCallerRule.NotATerminal:
+                    Assert.Equal(terminal, reason == "not-you");
+                    break;
+                case SecretCallerRule.TerminalAsksUser:
+                    Assert.True(asks, $"{method} is not among the changes these tests make");
+                    Assert.Equal(terminal ? "no-window" : null, reason);
+                    break;
+                case SecretCallerRule.LocalWindow:
+                    Assert.Equal(terminal ? "not-you" : "not-found", reason);
+                    break;
+                default: throw new ArgumentOutOfRangeException(method);
+            }
+        }
+    }
+
+    private static IEnumerable<string?> Strings(JsonElement e, string name) => e.GetProperty(name).EnumerateArray().Select(x => x.GetString());
 
     /// <summary>A question belongs to the caller's connection, so a live upgrade has it asked again; a change to the vault is passed on.</summary>
     [Fact]
@@ -390,6 +576,8 @@ public sealed class SecretCallerRuleTests : IAsyncLifetime
     {
         "secret.store" => "secret.storeRequested",
         "secret.setDelivery" => "secret.deliveryRequested",
+        "secret.backup.configure" => "secret.folderRequested",
+        "secret.restore" => "secret.restoreRequested",
         _ => "secret.hookRequested",
     };
 

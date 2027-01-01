@@ -90,7 +90,7 @@ internal static class HandoverPolicy
         "acp.queue", "acp.place", "acp.reviewRule", "acp.removeReviewRule",
         // The vault, what it was asked to lend, and its backup settings (files and memory). A lease is recorded, not asked for:
         // the window asked the user before. A store, a delivery change and a restore ask the user where there is no vault, and a
-        // terminal's store, delivery change and backup hook do so everywhere (SecretRpcHandler.HandoverRuleOf says so).
+        // terminal's, with its backup folder and hook, do so everywhere (SecretRpcHandler.HandoverRuleOf says so).
         "secret.put", "secret.update", "secret.delete", "secret.store", "secret.setDelivery", "secret.lease", "secret.revoke", "secret.restore",
         "secret.recovery.create", "secret.recovery.confirm", "secret.recovery.cancel",
         "secret.backup.hook.set", "secret.backup.hook.clear",
@@ -197,7 +197,7 @@ internal static class HandoverPolicy
         "provenance.of", "provenance.describe", "provenance.bySocket", "smartcd.lookup",
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",
-        "file.stat", "file.read", "file.serve", "filetree.list", "filetree.stat", "net.listeners",
+        "file.stat", "file.read", "file.serve", "file.complete", "filetree.list", "filetree.stat", "net.listeners",
         "addon.list", "service.list", "addon.hooked", "addon.offers", PromptCache.PromptCacheRpcHandler.ListMethod, Leftovers.LeftoverRpcHandler.ListMethod, Containers.ContainerRpcHandler.ListMethod, Shutdown.SavedScreensRpcHandler.GetMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
         HubGuard.HubStepGuard.Method,
         HttpCapabilityMethods.History, HttpCapabilityMethods.Parse, HttpCapabilityMethods.Format,

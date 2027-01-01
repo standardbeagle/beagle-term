@@ -195,6 +195,14 @@ A coding program that works from prompts, such as Claude Code or Copilot CLI, in
 A conversation with an **agent** in its own **pane**, owned by the **session server**.
 - Avoid: session (the agent's own conversation id is one), overlay.
 
+**Draft**
+What the user has written in a **chat**'s message box and not sent. It is kept until it is sent or deleted, or the chat is closed.
+- Avoid: unsent message, pending message (a **chat**'s queue holds those that were sent).
+
+**Prompt history**
+What the user sent to **agents** in one folder of one **host**, walked and searched from the message box.
+- Avoid: command history (the lines typed in a terminal), transcript.
+
 **Chat phase**
 What a **chat** can do now, said in its header: starting, ready, working, refuses, not ready or ended. The code's type for a Claude chat is
 `ClaudePhase`.
@@ -279,6 +287,11 @@ What a **backlog item** will change, needs and waits for, written before it may 
 **Base branch**
 The branch the work of a **backlog item** starts from and ends on, where that is not the repository's default. Named by the item or its **project**.
 - Avoid: target branch, main (unless it is the default).
+
+**Background fetch**
+The one download a **host** runs in a repository to bring the remote's branches here for the **backlog**. It goes on when whoever asked no longer waits
+("still being fetched"), and waits longer after each failure. In the code: `BacklogFetch`; a branch that failed more than once in a row is a `FetchTrouble`.
+- Avoid: sync, pull (that changes a worktree), poll.
 
 **Agent slot**
 Room for one working **agent** on a **host**. An agent that only waits can give it up and keep its terminal.

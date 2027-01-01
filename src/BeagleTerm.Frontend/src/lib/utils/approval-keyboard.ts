@@ -1,5 +1,5 @@
 /**
- * The keyboard of a card that asks for an approval. The card never takes it by itself: the user goes there, and when the
+ * The keyboard of a card that asks for an approval or an answer. The card never takes it by itself: the user goes there, and when the
  * card closes the keyboard is again where they came from.
  *
  * It goes back only once the key that answered is up. A held Enter or Escape would otherwise go on in the message box,
@@ -8,6 +8,7 @@
  * Model: `chat-approval`.
  */
 import { isTypingTarget } from './center-focus';
+import { keepOutOfMessageBox } from './message-box-keyboard';
 
 /** What a key pressed inside the card asks for: a choice by its number, a no, or a no with the reason in the box. */
 export type CardKey = { choice: number } | 'deny' | 'deny-with-reason';
@@ -84,13 +85,15 @@ export function keyboardOf(card: HTMLElement, chat: HTMLElement | null, otherwis
       card.removeEventListener('keyup', released, true);
       if (!inside) return;
       inside = false;
-      if (writing && !answered) return chat?.focus({ preventScroll: true });
+      if (writing && !answered) return chat ? keepOutOfMessageBox(chat) : undefined;
       const back = () => {
         window.removeEventListener('keyup', back, true);
         window.removeEventListener('blur', back);
         // The user went somewhere else meanwhile.
         if (outside(document.activeElement)) return;
-        (canHaveIt(from) ? from : otherwise())?.focus({ preventScroll: true });
+        // The chat's frame only stood in for a message box that was closed, and may have opened since.
+        const place = canHaveIt(from) && from !== chat ? from : (otherwise() ?? (from === chat ? chat : null));
+        place?.focus({ preventScroll: true });
       };
       if (!keyDown) return back();
       window.addEventListener('keyup', back, true);

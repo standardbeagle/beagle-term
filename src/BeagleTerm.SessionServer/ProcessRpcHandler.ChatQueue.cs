@@ -133,7 +133,7 @@ internal sealed partial class ProcessRpcHandler
 
     /// <summary>Somebody signed in to <paramref name="folder"/>: the chats on it that were refused for want of that go on.</summary>
     internal void ClaudeSignedIn(string folder) => _claudeQueue.Queue.Post(q => q.OnSignedInAsync(id => ClaudeChatFolder(id) is { } at
-        && Capabilities.ClaudeAccounts.ClaudeHost.Paths.Equals(Capabilities.ClaudeAccounts.ClaudeHost.RealPath(at), folder)));
+        && Capabilities.ClaudeAccounts.ClaudeHost.Paths.Equals(Capabilities.RepoPaths.RealPath(at), folder)));
 
     /// <summary>
     /// Feeds <paramref name="managed"/>'s facts to the queue: its turn ends and its stream. Before its read loop

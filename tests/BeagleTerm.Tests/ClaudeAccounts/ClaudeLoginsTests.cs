@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.Capabilities.ClaudeAccounts;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Terminal;
@@ -23,13 +24,14 @@ public sealed class ClaudeLoginsTests : IDisposable
     private readonly List<string> _typed = [], _signedIn = [];
     private readonly ClaudeAccountsRpcHandler _handler;
     private bool _limit = true;
+    private string? _chatOn;
 
     public ClaudeLoginsTests()
     {
         _handler = new ClaudeAccountsRpcHandler(_claude, _time)
         {
             Home = _home, Processes = _ => [], ConfigDirOf = _ => Main,
-            ChatFolder = id => id == "chat" ? Team : null, SignedIn = _signedIn.Add,
+            ChatFolder = id => id == "chat" ? _chatOn ?? Team : null, SignedIn = _signedIn.Add,
             Terminals = () => [new ClaudeTerminal("t1", "api", 10, () => _limit)],
             Type = (id, text, _) => { _typed.Add($"{id}:{text}"); return Task.FromResult<string?>(null); },
         };
@@ -47,6 +49,7 @@ public sealed class ClaudeLoginsTests : IDisposable
     {
         public Dictionary<string, string?> SignedIn { get; } = [];
         public List<Login> Started { get; } = [];
+        public List<ClaudeFolder> In { get; } = [];
         public bool Installed => true;
         public string? Link { get; set; } = ClaudeAccountRulesTests.Link(back: "http%3A%2F%2Flocalhost%3A4000%2Fcallback");
         public Task<ClaudeWho> WhoAsync(ClaudeFolder folder, CancellationToken ct) =>
@@ -55,7 +58,7 @@ public sealed class ClaudeLoginsTests : IDisposable
         public IClaudeLoginProcess StartLogin(ClaudeFolder folder, string? email)
         {
             var login = new Login(Link);
-            lock (Started) Started.Add(login);
+            lock (Started) { Started.Add(login); In.Add(folder); }
             return login;
         }
 
@@ -178,6 +181,26 @@ public sealed class ClaudeLoginsTests : IDisposable
         _claude.Started[^1].Exit.SetResult(0);
         Assert.Equal(new ClaudeLoginResult(ClaudeLoginOutcomes.Verified, C), await EndAsync(login));
         Assert.Equal([Team], _signedIn);
+    }
+
+    /// <summary>Claude Code may keep a sign-in under the name of the folder it was given, so the chat's own name is the one to give it.</summary>
+    [SkippableFact]
+    public async Task AChatOnAFolderNamedThroughALink_SignsInUnderThatName_AndItIsStillTheSameFolder()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a symbolic link needs a privilege there");
+        var real = RepoPaths.RealPath(Team);
+        var link = Path.Combine(_home, "link");
+        Directory.CreateSymbolicLink(link, _home);
+        _chatOn = Path.Combine(link, ClaudeHost.AccountsDirName, "team");
+
+        var login = (await AskAsync(ClaudeAccountMethods.Login, new { window = true, processId = "chat" })).GetProperty("result").Deserialize<ClaudeLoginResponse>()!;
+
+        Assert.Equal(login.LoginId, _handler.Logins.ActiveIn(real));
+        Assert.Equal(_chatOn, ClaudeCli.StartInfo("claude", _claude.In[^1], "auth", "login").Environment["CLAUDE_CONFIG_DIR"]);
+        _claude.SignedIn[real] = C;
+        _claude.Started[^1].Exit.SetResult(0);
+        Assert.Equal(new ClaudeLoginResult(ClaudeLoginOutcomes.Verified, C), await EndAsync(login));
+        Assert.Equal([real], _signedIn);
     }
 
     [Fact]

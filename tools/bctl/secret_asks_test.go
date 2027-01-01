@@ -28,6 +28,9 @@ var vaultCommands = []struct {
 	{"backup-hook set", "secret.backup.hook.set", `{}`, func(c caller, out, errOut *bytes.Buffer) int {
 		return runBackupHook(c, []string{"set", "upload.sh"}, out, errOut)
 	}},
+	{"restore", "secret.restore", `{"added":["A_KEY"],"replaced":[],"keptLocal":[],"same":[],"recovery":"same"}`, func(c caller, out, errOut *bytes.Buffer) int {
+		return runSecretRestore(c, []string{"b.btbackup", "--keep", "newer"}, backupIn(false), out, errOut)
+	}},
 }
 
 func TestAVaultChangeFromATerminalSaysTheUserIsAsked(t *testing.T) {
@@ -37,7 +40,7 @@ func TestAVaultChangeFromATerminalSaysTheUserIsAsked(t *testing.T) {
 			`{"hasVault":true,"asksUser":false}`: "",
 			`{"hasVault":true}`:                  "",
 		} {
-			d := &backupDaemon{fakeSecretDaemon: fakeSecretDaemon{replies: map[string]string{"secret.status": status, tc.method: tc.reply}}}
+			d := &backupDaemon{fakeSecretDaemon: fakeSecretDaemon{replies: map[string]string{"secret.status": status, "secret.restore.inspect": conflictPreview, tc.method: tc.reply}}}
 			var out, errOut bytes.Buffer
 			if code := tc.run(d, &out, &errOut); code != 0 {
 				t.Fatalf("%s: exit %d: %s", tc.name, code, errOut.String())
@@ -52,7 +55,7 @@ func TestAVaultChangeFromATerminalSaysTheUserIsAsked(t *testing.T) {
 func TestAVaultChangeTheUserDidNotApproveIsExit4(t *testing.T) {
 	for _, tc := range vaultCommands {
 		for reason, want := range map[string]int{"declined": 4, "dismissed": 4, "unanswered": 4, "no-window": 1, "failed": 1} {
-			d := &backupDaemon{fakeSecretDaemon: fakeSecretDaemon{replies: map[string]string{"secret.status": localAsks}},
+			d := &backupDaemon{fakeSecretDaemon: fakeSecretDaemon{replies: map[string]string{"secret.status": localAsks, "secret.restore.inspect": conflictPreview}},
 				errs: map[string]error{tc.method: &RPCError{Code: -32602, Message: "the reason, in words", Data: json.RawMessage(`{"reason":"` + reason + `"}`)}}}
 			var out, errOut bytes.Buffer
 			if code := tc.run(d, &out, &errOut); code != want {

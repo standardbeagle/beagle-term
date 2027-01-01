@@ -277,6 +277,13 @@ internal sealed class PtyOutputPump
         set => _screen.OscObserver = value;
     }
 
+    /// <summary>See <see cref="PtyScreen.BellObserver"/>. Screen mode only.</summary>
+    public Action? BellObserver
+    {
+        get => _screen.BellObserver;
+        set => _screen.BellObserver = value;
+    }
+
     /// <summary>
     /// See <see cref="PtyScreen.ScreenOwners"/>. Screen mode only. Set under the lock: the feed reads it there.
     /// </summary>
@@ -1004,7 +1011,10 @@ internal sealed class PtyOutputPump
     /// the next chunk. One that came after the lock was released let a reader see the first screen of a program that had, by this
     /// value, written nothing yet, for as long as this thread was not scheduled.
     /// </summary>
-    private void StampOutputLocked() => Interlocked.Exchange(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
+    private void StampOutputLocked() => Interlocked.Exchange(ref _lastOutputTicks, OutputClock.GetUtcNow().UtcDateTime.Ticks);
+
+    /// <summary>What <see cref="LastOutputAt"/> is stamped by.</summary>
+    internal TimeProvider OutputClock { get; set; } = TimeProvider.System;
 
     /// <summary>Receives each chunk exactly as the ring stored it. Called under <see cref="_lock"/>; must not block.</summary>
     internal delegate void StoredChunkSink(ReadOnlySpan<byte> bytes);
@@ -1350,8 +1360,8 @@ internal sealed class PtyOutputPump
         if (!_hasScreen || (output.IsEmpty && lost == 0)) return;
         lock (_lock)
         {
-            var (osc, reset) = (_screen.OscObserver, _screen.ResetObserver);
-            (_screen.OscObserver, _screen.ResetObserver) = (null, null);
+            var (osc, reset, bell) = (_screen.OscObserver, _screen.ResetObserver, _screen.BellObserver);
+            (_screen.OscObserver, _screen.ResetObserver, _screen.BellObserver) = (null, null, null);
             try
             {
                 var redaction = Secrets.SecretLeaseCache.Process.Redaction;
@@ -1360,7 +1370,7 @@ internal sealed class PtyOutputPump
                 if (_redactor.HasHeld) _screen.Feed(_redactor.Flush(redaction));
                 ScreenChangedLocked();
             }
-            finally { (_screen.OscObserver, _screen.ResetObserver) = (osc, reset); }
+            finally { (_screen.OscObserver, _screen.ResetObserver, _screen.BellObserver) = (osc, reset, bell); }
         }
     }
 
@@ -1409,8 +1419,8 @@ internal sealed class PtyOutputPump
         if (!_hasScreen || lines.IsEmpty) return false;
         lock (_lock)
         {
-            var (osc, reset) = (_screen.OscObserver, _screen.ResetObserver);
-            (_screen.OscObserver, _screen.ResetObserver) = (null, null);
+            var (osc, reset, bell) = (_screen.OscObserver, _screen.ResetObserver, _screen.BellObserver);
+            (_screen.OscObserver, _screen.ResetObserver, _screen.BellObserver) = (null, null, null);
             try
             {
                 for (var rest = lines; !rest.IsEmpty;)
@@ -1422,7 +1432,7 @@ internal sealed class PtyOutputPump
                 }
                 ScreenChangedLocked();
             }
-            finally { (_screen.OscObserver, _screen.ResetObserver) = (osc, reset); }
+            finally { (_screen.OscObserver, _screen.ResetObserver, _screen.BellObserver) = (osc, reset, bell); }
         }
         return true;
     }
@@ -1514,7 +1524,16 @@ internal sealed class PtyOutputPump
     private static readonly byte[] RepaintReset = "\u001bc"u8.ToArray();
 
     /// <summary>
-    /// Under the lock: a reset followed by the current screen, in a pooled buffer, for a holder
+    /// The size a repaint is drawn for, right after its reset: <c>OSC 7748 ; COLS ; ROWS ST</c> (repaint-size.ts reads it; any
+    /// other terminal ignores it). The snapshot ends by placing the cursor on a row of the screen, and a window whose pane is
+    /// still moving has more rows than it attached with by the time the repaint comes: lines that are scrolled off here are on
+    /// its screen, the cursor lands that many rows too high, and what the program prints next goes over the lines below it.
+    /// </summary>
+    private static byte[] RepaintSize(int cols, int rows) =>
+        System.Text.Encoding.ASCII.GetBytes(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"\u001b]7748;{cols};{rows}\u001b\\"));
+
+    /// <summary>
+    /// Under the lock: a reset, the size and the current screen, in a pooled buffer, for a holder
     /// whose stream has a gap. False when the screen cannot be serialized.
     /// </summary>
     private bool TryRepaintLocked(out byte[] repaint, out int length)
@@ -1527,11 +1546,12 @@ internal sealed class PtyOutputPump
         var lacksLines = ScreenLacksLinesLocked();
         var missing = _ended && lacksLines ? MissingLine(_screen.Scrollback) : [];
         _repaintLeftUnsaid = lacksLines && !_ended;
-        length = RepaintReset.Length + snapshotLength + missing.Length;
+        byte[] head = [.. RepaintReset, .. RepaintSize(_screen.Cols, _screen.Rows)];
+        length = head.Length + snapshotLength + missing.Length;
         repaint = ArrayPool<byte>.Shared.Rent(length);
-        RepaintReset.CopyTo(repaint, 0);
-        snapshot.AsSpan(0, snapshotLength).CopyTo(repaint.AsSpan(RepaintReset.Length));
-        missing.CopyTo(repaint, RepaintReset.Length + snapshotLength);
+        head.CopyTo(repaint, 0);
+        snapshot.AsSpan(0, snapshotLength).CopyTo(repaint.AsSpan(head.Length));
+        missing.CopyTo(repaint, head.Length + snapshotLength);
         ArrayPool<byte>.Shared.Return(snapshot);
         return true;
     }

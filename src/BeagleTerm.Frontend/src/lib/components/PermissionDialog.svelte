@@ -131,7 +131,7 @@
   }
 
   .tool-name {
-    color: var(--intent-warning);
+    color: var(--tx-warn);
     font-weight: 600;
   }
 
@@ -159,7 +159,7 @@
 
   .rest dt { display: inline; color: var(--text-muted); }
   .rest dd { display: inline; margin: 0; white-space: pre-wrap; }
-  .risky, .risky dt { color: var(--intent-warning); }
+  .risky, .risky dt { color: var(--tx-warn); }
 
   .description {
     margin: 12px 0 0;

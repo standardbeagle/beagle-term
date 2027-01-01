@@ -164,6 +164,7 @@ internal sealed partial class BacklogService : IDisposable
         CancellationTokenSource freeze;
         lock (_cleanups) freeze = _freeze;
         freeze.Cancel();
+        Main?.Fetching.EndAll();
         Nudge();
     }
 
@@ -528,10 +529,17 @@ internal sealed partial class BacklogService : IDisposable
             freeze = _freeze;
         }
         freeze.Cancel();
+        // The next daemon fetches for itself.
+        Main?.Fetching.EndAll();
         if (await _tick.WaitAsync(bound).ConfigureAwait(false))
         {
             lock (_cleanups) _holdsTick = true;
-            if (await EndsWithinAsync(CleanupsSettled(), bound - waited.Elapsed).ConfigureAwait(false)) return true;
+            if (await EndsWithinAsync(CleanupsSettled(), bound - waited.Elapsed).ConfigureAwait(false))
+            {
+                // What was still finishing may have begun another.
+                Main?.Fetching.EndAll();
+                return true;
+            }
         }
         Thaw();
         return false;
@@ -1403,7 +1411,8 @@ internal sealed partial class BacklogService : IDisposable
     {
         try
         {
-            folder = Path.GetFullPath(folder); // `/repo/.` is `/repo`
+            // `/repo/.` is `/repo`, and an agent may name through a link the folder a project has by where it really is.
+            folder = RepoPaths.RealPath(folder);
             return RepoIdentityResolver.Locate(folder)?.Root ?? folder;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return folder; }
@@ -1900,6 +1909,7 @@ internal sealed partial class BacklogService : IDisposable
         }
         foreach (var gone in covered) Gone(gone);
         Changed?.Invoke(again);
+        FetchAnew(again);
         Nudge();
         return (Outcome.Done, again);
     }
@@ -2280,6 +2290,7 @@ internal sealed partial class BacklogService : IDisposable
         _lookTimer?.Dispose();
         _followTimer?.Dispose();
         _closing.Cancel();
+        Main?.Fetching.EndAll();
         if (_displaced) _store.Flush(); // the last chance to say how its items ended
     }
 }

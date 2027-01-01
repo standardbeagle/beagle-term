@@ -12,31 +12,13 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// backend: <c>secret.leasesFor</c>, which it lends on to a remote host's daemon, and <c>secret.credential</c>,
 /// for a login it makes itself. A daemon without a vault answers these with <c>reason: "no-vault"</c>.</item>
 /// <item><b>The lease cache</b> — every daemon: <c>secret.lease</c> takes values in memory,
-/// <c>secret.revoke</c> forgets them, <c>secret.status</c> says what is held (names, never values),
+/// <c>secret.revoke</c> gives them to nothing any more, <c>secret.status</c> says what is held (names, never values),
 /// and <c>secret.resolve</c> hands held values to a program on this host that asks by name
 /// (<c>bctl secret run</c> — SPEC §5.3 on-request delivery).</item>
 /// </list>
 /// No log line ever carries a value. Errors name the field, never echo the input.
 /// </summary>
-/// <remarks>
-/// A terminal and the vault's changes:
-/// <list type="bullet">
-/// <item><c>secret.put</c>, <c>secret.update</c>, <c>secret.delete</c>: refused (<see cref="RefusedTerminalAsync"/>); they are
-/// the window's.</item>
-/// <item><c>secret.store</c>, <c>secret.setDelivery</c>, <c>secret.backup.hook.set</c>: the user is asked in a local window
-/// (<see cref="AsksUser"/>).</item>
-/// </list>
-/// Who is answered, for each method that replies with a value:
-/// <list type="bullet">
-/// <item><c>secret.leasesFor</c>, <c>secret.credential</c> and <c>secret.recovery.create</c> (the recovery key): anyone but a
-/// terminal (<see cref="RefusedTerminalAsync"/>).</item>
-/// <item><c>secret.takeStore</c>: the user's local window, and no terminal.</item>
-/// <item><c>secret.resolve</c>: any caller, terminals included. It is what <c>bctl secret run</c> asks, and gives what this
-/// host holds.</item>
-/// </list>
-/// The rule knows a terminal by its token. A program of this user that shows none is answered: the boundary is the
-/// owner-only socket (SPEC §4.1).
-/// </remarks>
+/// <remarks>Who may call each method: <see cref="SecretCallerRules"/>.</remarks>
 internal sealed partial class SecretRpcHandler : RpcHandlerBase
 {
     /// <summary>How long a lease lives without renewal (SPEC §5.2). The broker renews well inside it.</summary>
@@ -70,17 +52,17 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         _time = time ?? TimeProvider.System;
         _vaultProblem = vaultProblem;
 
-        Register("secret.list", RpcWork.Plumbing, HandleList);
-        Register("secret.put", RpcWork.Plumbing, HandlePut);
-        Register("secret.update", RpcWork.Plumbing, HandleUpdate);
-        Register("secret.delete", RpcWork.Plumbing, HandleDelete);
-        Register("secret.leasesFor", RpcWork.Plumbing, HandleLeasesFor);
-        Register("secret.credential", RpcWork.Plumbing, HandleCredential);
-        Register("secret.lease", RpcWork.Plumbing, HandleLease);
-        Register("secret.revoke", RpcWork.Plumbing, HandleRevoke);
-        Register("secret.status", RpcWork.Plumbing, HandleStatus);
-        Register("secret.resolve", RpcWork.Plumbing, HandleResolve);
-        Register("secret.usage", RpcWork.Plumbing, HandleUsage);
+        Register("secret.list", HandleList);
+        Register("secret.put", HandlePut);
+        Register("secret.update", HandleUpdate);
+        Register("secret.delete", HandleDelete);
+        Register("secret.leasesFor", HandleLeasesFor);
+        Register("secret.credential", HandleCredential);
+        Register("secret.lease", HandleLease);
+        Register("secret.revoke", HandleRevoke);
+        Register("secret.status", HandleStatus);
+        Register("secret.resolve", HandleResolve);
+        Register("secret.usage", HandleUsage);
         RegisterStore();
         RegisterBackup();
 
@@ -173,7 +155,6 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
 
     private async Task HandlePut(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (await RefusedTerminalAsync(client, request, ct)) return;
         if (await NoVaultAsync(client, request, ct) is not { } vault) return;
         var name = request.GetStringParam("name");
         var value = request.GetStringParam("value");
@@ -197,7 +178,6 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
 
     private async Task HandleUpdate(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (await RefusedTerminalAsync(client, request, ct)) return;
         if (await NoVaultAsync(client, request, ct) is not { } vault) return;
         if (request.GetStringParam("name") is not { } name)
         {
@@ -224,7 +204,6 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
 
     private async Task HandleDelete(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (await RefusedTerminalAsync(client, request, ct)) return;
         if (await NoVaultAsync(client, request, ct) is not { } vault) return;
         if (request.GetStringParam("name") is not { } name)
         {
@@ -239,12 +218,10 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
     /// <summary>
     /// The secrets a host may have, with their values, as leases. Asked by the GUI backend for a
     /// remote host it is connected to; the answer goes down that host's bridge as <c>secret.lease</c>.
-    /// The same caller rule as <c>secret.credential</c>, and only for a key a host connects under
-    /// (<see cref="SecretPolicy.IsHostKey"/>).
+    /// Only for a key a host connects under (<see cref="SecretPolicy.IsHostKey"/>).
     /// </summary>
     private async Task HandleLeasesFor(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (await RefusedTerminalAsync(client, request, ct)) return;
         if (await NoVaultAsync(client, request, ct) is not { } vault) return;
         if (request.GetStringParam("connectionKey") is not { Length: > 0 and <= 512 } key)
         {
@@ -274,11 +251,9 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
     /// counts, never <c>hosts:*</c>. The keys a caller names are login identities
     /// (<c>ssh-login:user@host:22</c>), which are never a session server's connection key:
     /// <c>secret.leasesFor</c> refuses them, so such a secret is never lent to a host.
-    /// A terminal is refused (<see cref="RefusedTerminalAsync"/>).
     /// </summary>
     private async Task HandleCredential(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (await RefusedTerminalAsync(client, request, ct)) return;
         if (await NoVaultAsync(client, request, ct) is not { } vault) return;
         var name = request.GetStringParam("name");
         var keys = StringList(request, "keys");
@@ -347,7 +322,7 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         await client.ReplyAsync(request, new
         {
             hasVault = _vault is not null,
-            // Whether this caller's store, delivery change or backup hook waits for the user.
+            // Whether this caller's changes wait for the user (SecretCallerRule.TerminalAsksUser).
             asksUser = AsksUser(client, request),
             held = _cache.Snapshot().Select(l => new
             {
@@ -514,10 +489,31 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         return list;
     }
 
-    /// <summary>
-    /// The caller rule of the methods that are the window's alone: true, and refused with <c>not-you</c>,
-    /// when a terminal asks (<see cref="CallerIdentity.IsTerminal"/>).
-    /// </summary>
+    /// <summary>Registers <paramref name="method"/> under its caller rule (<see cref="SecretCallerRules"/>); one without a rule throws.</summary>
+    private void Register(string method, Func<ServerClient, JsonRpcRequest, CancellationToken, Task> handler)
+    {
+        if (!SecretCallerRules.All.TryGetValue(method, out var rule))
+            throw new InvalidOperationException($"{method} has no caller rule: add it to {nameof(SecretCallerRules)}");
+        Register(method, RpcWork.Plumbing, rule switch
+        {
+            SecretCallerRule.Anyone => handler,
+            // The handler asks the user (AsksUser): what it would refuse is refused before that.
+            SecretCallerRule.TerminalAsksUser => handler,
+            SecretCallerRule.NotATerminal => async (client, request, ct) =>
+            {
+                if (!await RefusedTerminalAsync(client, request, ct)) await handler(client, request, ct);
+            },
+            SecretCallerRule.LocalWindow => async (client, request, ct) =>
+            {
+                if (await RefusedTerminalAsync(client, request, ct)) return;
+                if (client.IsLocalWindow) await handler(client, request, ct);
+                else await NoSuchRequestAsync(client, request, ct);
+            },
+            _ => throw new InvalidOperationException($"{method}: {rule} is not a caller rule"),
+        });
+    }
+
+    /// <summary>True, and refused with <c>not-you</c>, when a terminal asks (<see cref="CallerIdentity.IsTerminal"/>).</summary>
     private static async Task<bool> RefusedTerminalAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (!CallerIdentity.IsTerminal(client, request)) return false;

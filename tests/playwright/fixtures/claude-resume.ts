@@ -136,8 +136,8 @@ export function resumeListJourneys(place: ResumePlace): void {
     await endChat(page);
     const type = async (line: string) => { await textarea(page).fill(line); await textarea(page).press('Enter'); };
 
-    await type('/claude --model opus');
-    await expect(page.getByText(/does not know the option --model/), 'an unknown option is refused').toBeVisible({ timeout: 10_000 });
+    await type('/claude --colour blue');
+    await expect(page.getByText(/does not know the option --colour/), 'an unknown option is refused').toBeVisible({ timeout: 10_000 });
     await expect(agentTabs(page), 'and starts nothing').toHaveCount(0);
 
     await type('/claude --resume parser');
