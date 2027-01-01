@@ -143,6 +143,11 @@ The right side of the **window**, with a card or icon for each terminal moved th
 A page of the **window** beside the terminals, such as git status, checks, a browser or a file. It is bound to what it was opened for.
 - Avoid: widget (what draws a command's structured output; the code also uses it for git panels), overlay.
 
+**Allowed site**
+A site (scheme, host and port) that the user lets read the clipboard in a browser **panel**. It is the page's real address, never that
+of the panel's proxy. The user takes it back in Settings.
+- Avoid: trusted site (it says nothing else about the site), clipboard permission (the web view's own, which no site gets).
+
 **Widget**
 A drawing of structured output, such as a table, list or chart, in place of plain text.
 - Avoid: panel, component.
