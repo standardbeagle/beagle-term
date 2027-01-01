@@ -593,7 +593,15 @@ public class ActionReviewerTests(ReviewProject project) : IClassFixture<ReviewPr
         foreach (var line in new[] { "git status", "npm test", "cd src && cat app.ts" })
             Assert.True(await project.RunAsync(line, cwd: link, chatCwd: link) is { Allow: true }, line);
         Assert.False((await project.RunAsync("git status", cwd: Path.Combine(link, "nested"), chatCwd: link)).Allow);
-        Assert.True((await project.RunAsync($"cd '{link}' && npm test", cwd: link, chatCwd: link)).Allow);
+        foreach (var line in new[] { $"cd \"{link}\" && npm test", $"git -C \"{link}\" status" })
+        {
+            var full = await project.RunAsync(line, ReviewProject.Host, cwd: link, chatCwd: link);
+            Assert.True(full.Allow, $"{line}: {full.Reason}");
+        }
+        // Read as a POSIX shell's line, a Windows path is asked about for its backslashes, whatever the folder is called.
+        if (OperatingSystem.IsWindows())
+            foreach (var folder in new[] { link, project.Root })
+                Assert.Equal("it names a path in a way BeagleTerm does not check", (await project.RunAsync($"cd '{folder}' && npm test", cwd: link, chatCwd: link)).Reason);
         foreach (var line in new[] { "cd ../proj && npm test", "cd src && cd ../../proj && cat notes.txt" })
             Assert.False((await project.RunAsync(line, cwd: link, chatCwd: link)).Allow, line);
         // Beside the link lies another `proj` than beside the real folder.
