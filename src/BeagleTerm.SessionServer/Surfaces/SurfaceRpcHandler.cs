@@ -691,7 +691,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
             request.GetParam("actions") is { } a ? a : null,
             request.GetStringParam("state") ?? prior.State,
             prior,
-            keepActions: request.GetParam("actions") is null, keep: request.GetStringParam("keep") ?? prior.Keep);
+            keepActions: request.GetParam("actions") is null, keep: request.GetStringParam("keep") ?? prior.Keep, pageOf: prior);
         if (outcome.Refusal is { } bad)
         {
             await RefuseAsync(client, request, bad, ct);
@@ -706,20 +706,27 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
             return;
         }
         var (put, stored) = Store.PutAndGet(outcome.Record! with { Terminal = terminal is null ? prior.Terminal : about.Terminal }, update: true);
+        if (put == SurfaceStore.PutResult.PageGone)
+        {
+            // Closed or given another page since it was read above: what stands there now decides.
+            await HandleUpdate(client, request, ct);
+            return;
+        }
         if (PutRefusal(put, stored) is { } refusal)
         {
             await RefuseAsync(client, request, refusal, ct);
             return;
         }
         // New content to act on is a new question; a title or a state ("Signing in...") is not.
-        if (stored.Actions.Count > 0 && (prior.Data.GetRawText() != stored.Data.GetRawText() || !prior.Actions.SequenceEqual(stored.Actions)))
+        if (stored.Actions.Count > 0 && (!stored.SameData(prior) || !prior.Actions.SequenceEqual(stored.Actions)))
             Store.DropValues(owner.Id, stored.Id);
         await client.ReplyAsync(request, new { surface = Wire(stored, light: true) }, ct);
     }
 
+    /// <param name="pageOf">The surface whose page on disk stays when <paramref name="data"/> brings none.</param>
     internal (SurfaceRecord? Record, Refusal? Refusal) Build(MessageRpcHandler.Peer owner, string carrier,
         string? id, string? kind, string? title, string? placement, JsonElement? data, JsonElement? actions,
-        string? state, SurfaceRecord? prior, bool keepActions = false, string? keep = null)
+        string? state, SurfaceRecord? prior, bool keepActions = false, string? keep = null, SurfaceRecord? pageOf = null)
     {
         if (!IsCleanId(id))
             return (null, new("'id' must be 1-64 letters, digits, '-', '_', '.' or ':'", new { reason = "bad-id" }));
@@ -737,7 +744,8 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
             return (null, new("'state' must be fresh or stale", new { reason = "bad-state" }));
         if (data is not { } d)
             return (null, new("Missing required 'data'", new { reason = "bad-data" }));
-        if (CheckData(kind, d) is { } dataError)
+        var kept = pageOf is { PageOnShelf: true } && d.ValueKind == JsonValueKind.Object && Str(d, "html") is null ? pageOf : null;
+        if (kept is null && CheckData(kind, d) is { } dataError)
             return (null, new(dataError, new { reason = "bad-data" }));
 
         List<SurfaceAction> parsed;
@@ -753,11 +761,11 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
         // chars, a payload of CJK or emoji text held up to three times what the store budgets.
         var page = kind == "frame" ? Str(d, "html") : null;
         var pageUtf8 = page is null ? null : Encoding.UTF8.GetBytes(page);
-        var bytes = DataBytes(d, pageUtf8?.Length) + Utf8(title) + parsed.Sum(a => Utf8(a.Label) + Utf8(a.Effect.Target)
+        var bytes = DataBytes(d, pageUtf8?.Length ?? kept?.PageBytes) + Utf8(title) + parsed.Sum(a => Utf8(a.Label) + Utf8(a.Effect.Target)
             + Utf8(a.Effect.Command) + 32);
         var record = new SurfaceRecord(id!, owner.Id, new SurfaceEmitter(owner.Id, owner.Name, owner.PaneId), carrier,
             kind, CleanText(title, MaxTitleChars), placement, d.Clone(), parsed, state, Store.NextSeq(), DateTime.UtcNow, bytes,
-            PageHash: pageUtf8 is null ? null : PageUploads.HashOf(pageUtf8), PageBytes: pageUtf8?.Length ?? 0,
+            PageHash: pageUtf8 is null ? kept?.PageHash : PageUploads.HashOf(pageUtf8), PageBytes: pageUtf8?.Length ?? kept?.PageBytes ?? 0,
             Keep: CleanText(keep, MaxTitleChars) is { Length: > 0 } reason ? reason : null);
         return (record, null);
     }
@@ -840,7 +848,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
         }
         await client.ReplyAsync(request, new
         {
-            surfaces = Store.List().Select(r => Wire(r, light)).ToArray(),
+            surfaces = Store.List().Select(r => Wire(light ? r : Store.Whole(r), light)).ToArray(),
             daemonInstanceId = SessionServer.InstanceId,
         }, ct);
     }

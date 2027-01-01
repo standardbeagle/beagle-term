@@ -616,6 +616,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _messageHandler.StartDeliveries();
             _messageHandler.MailUnheardAnswers(_noticeHandler.Delivery);
             _noticeHandler.Store.PutAwayReadQuestions();
+            _noticeHandler.Store.SettlePages();
             // A terminal that ended while no daemon ran, or before this rule: what it asked is told so now.
             foreach (var pid in _noticeHandler.Store.GonePosters()) PosterGone(pid);
             // What the user put off until a time that passed while no daemon ran.

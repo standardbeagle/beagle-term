@@ -169,6 +169,11 @@ Several **questions** from one agent, asked in rounds and closed by a summary th
 Something a program shows beside its terminal: a note, table, chart, form, plan or page, with buttons that report back to it.
 - Avoid: panel (one of the places a surface can be shown), popup.
 
+**Page shelf**
+Where the **session server** keeps the text of the large pages that **surfaces**, **notices** and **questions** show: in `posts.db`, read
+when somebody opens one. A surface **holds** its page there while it is up. The code's type is `PageShelf`.
+- Avoid: page cache (nothing else has the text).
+
 **Permission request**
 An agent's question whether it may use a tool or change a file, asked in its chat or terminal.
 - Avoid: approval prompt, consent (another client asking to act on a terminal).
