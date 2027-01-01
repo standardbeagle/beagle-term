@@ -10,13 +10,13 @@ import (
 
 const cleanupListAnswer = `{"supported":true,"goesOn":false,"problem":null,"mode":"report","pinned":false,"limit":20,"at":1767088800000,"unread":3,
  "originalHours":12,"counts":{"due":1,"unproven":1,"stays":1,"early":1},"dueBytes":5242880,"items":[
-  {"kind":"folder","path":"/tmp/run-1","verdict":"due","why":"the run that made it ended","bytes":5242880},
-  {"kind":"folder","path":"/tmp/odd","verdict":"unproven","why":"its files can't be read","bytes":0},
+  {"kind":"folder","path":"/work/t/run-1","verdict":"due","why":"the run that made it ended","bytes":5242880},
+  {"kind":"folder","path":"/work/t/odd","verdict":"unproven","why":"its files can't be read","bytes":0},
   {"kind":"transcript","path":"/c/one.jsonl","verdict":"stays","why":"a chat has it open","bytes":0},
-  {"kind":"folder","path":"/tmp/new","verdict":"early","why":"used 1 hour ago","bytes":0}],
+  {"kind":"folder","path":"/work/t/new","verdict":"early","why":"used 1 hour ago","bytes":0}],
  "records":[
   {"id":"a1","kind":"transcript","path":"/c/two.jsonl","state":"trimmed","changedAt":1767088800000,"why":"","bytes":2097152},
-  {"id":"a2","kind":"folder","path":"/tmp/gone","state":"freed","changedAt":1767088800000,"why":"old","bytes":1048576}],
+  {"id":"a2","kind":"folder","path":"/work/t/gone","state":"freed","changedAt":1767088800000,"why":"old","bytes":1048576}],
  "freed":3145728,"hours":[]}`
 
 func cleanupCaller(answer string, err error) (*fakeOpCaller, *int) {
@@ -39,12 +39,12 @@ func TestCleanupList_SaysWhatAPassWouldDoWhatWasDoneAndHowToUndo(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, out)
 	}
 	for _, want := range []string{"report, at most 20 in one pass; 3 MiB freed so far", "1 due (5 MiB), 1 unproven, 1 stay, 1 not old enough",
-		"3 more were not looked at", "the run that made it ended", "its files can't be read", "bctl cleanup undo a1", "freed 1 MiB: /tmp/gone"} {
+		"3 more were not looked at", "the run that made it ended", "its files can't be read", "bctl cleanup undo a1", "freed 1 MiB: /work/t/gone"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "a chat has it open") || strings.Contains(out, "/tmp/new") {
+	if strings.Contains(out, "a chat has it open") || strings.Contains(out, "/work/t/new") {
 		t.Errorf("what stays is for --all:\n%s", out)
 	}
 	if strings.Contains(out, "undo a2") {
@@ -88,8 +88,8 @@ func TestCleanupList_NotHereNotYetAndAProblemAreNotNothingToDo(t *testing.T) {
 
 func TestCleanupRun_SaysWhatWasDone_NothingDue_AndAPassThatGoesOn(t *testing.T) {
 	for answer, want := range map[string]string{
-		`{"done":[{"id":"x","path":"/tmp/a","state":"freed","why":"old","bytes":2048}],"goesOn":false}`:         "freed 2 KiB: /tmp/a (old)",
-		`{"done":[{"id":"x","path":"/tmp/a","state":"takenBack","problem":"it is open again"}],"goesOn":false}`: "left alone after all: /tmp/a; it is open again",
+		`{"done":[{"id":"x","path":"/work/t/a","state":"freed","why":"old","bytes":2048}],"goesOn":false}`:         "freed 2 KiB: /work/t/a (old)",
+		`{"done":[{"id":"x","path":"/work/t/a","state":"takenBack","problem":"it is open again"}],"goesOn":false}`: "left alone after all: /work/t/a; it is open again",
 		`{"done":[],"goesOn":false}`: "nothing was due",
 		`{"done":[],"goesOn":true}`:  "still cleaning up",
 	} {

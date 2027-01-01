@@ -61,12 +61,12 @@ const reading = (over: Partial<HostDiskCleanup> = {}): HostDiskCleanup => ({
   supported: true, goesOn: false, mode: 'report', pinned: false, limit: 20, originalHours: 12,
   counts: { due: 30, stays: 1, unproven: 1 }, dueBytes: 3 * 1048576,
   items: [
-    { kind: 'folder', path: '/tmp/run-1', verdict: 'due', why: 'the run that made it ended', bytes: 1048576 },
-    { kind: 'folder', path: '/tmp/odd', verdict: 'unproven', why: 'its files can not be read', bytes: 0 },
+    { kind: 'folder', path: '/work/t/run-1', verdict: 'due', why: 'the run that made it ended', bytes: 1048576 },
+    { kind: 'folder', path: '/work/t/odd', verdict: 'unproven', why: 'its files can not be read', bytes: 0 },
     { kind: 'transcript', path: '/c/projects/p/one.jsonl', verdict: 'stays', why: 'a chat has it open', bytes: 0 }
   ],
   records: [
-    { id: 'r1', kind: 'folder', path: '/tmp/gone', state: 'freed', at: Date.now() - HOUR, changedAt: Date.now() - HOUR, why: '', bytes: 5 },
+    { id: 'r1', kind: 'folder', path: '/work/t/gone', state: 'freed', at: Date.now() - HOUR, changedAt: Date.now() - HOUR, why: '', bytes: 5 },
     { id: 'r2', kind: 'transcript', path: '/c/projects/p/two.jsonl', state: 'trimmed', at: Date.now() - HOUR, changedAt: Date.now() - HOUR, why: '', bytes: 9 }
   ],
   freed: 0, hours: [], ...over
