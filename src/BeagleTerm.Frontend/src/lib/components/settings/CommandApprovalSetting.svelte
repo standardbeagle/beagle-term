@@ -38,6 +38,7 @@
   <SettingGroup title="Claude's commands" description="Claude asks before it runs many Bash commands. BeagleTerm can answer for you in its terminals: everything runs, except what is on the blocklist. This guards against ordinary mistakes. It is no sandbox: a script can do anything unseen.">
     {#each shown as host (host.hostKey)}
       {@const policy = host.result!}
+      {@const refusal = refused[host.hostKey]}
       <SettingRow
         label={`Run Claude's commands without asking${nameOf(host)}`}
         description="For every project opened in a BeagleTerm terminal on this host. What Claude's own settings deny stays denied; where they ask, this answers."
@@ -49,7 +50,7 @@
           <Switch checked={policy.on} labelledBy={labelId} {describedBy} onChange={(on) => void turn(host.hostKey, on)} />
         {/snippet}
         {#snippet footer()}
-          {#if refused[host.hostKey]}<div class="sk-error" role="alert">{refused[host.hostKey]}</div>{/if}
+          {#if refusal}<div class="sk-error" role="alert">{refusal}</div>{/if}
           {#if policy.problem}<div class="sk-error" role="alert">{policy.problem}</div>{/if}
           <details>
             <summary>What is always on the blocklist</summary>
