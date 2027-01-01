@@ -106,6 +106,45 @@ async function inTheApp(page: Page, html: string) {
   }), html);
 }
 
+test('narrowed and widened again, a page is drawn as it was, and asks for no width it has no use for', async ({ page, baseURL }) => {
+  await page.goto(new URL(baseURL!).origin + '/pair.html');
+  await page.evaluate((html) => new Promise<void>((done) => {
+    const w = window as unknown as { asked: number[] };
+    w.asked = [];
+    const frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.style.cssText = 'position:fixed;left:0;top:0;width:900px;height:600px;border:0';
+    addEventListener('message', (e) => {
+      if (e.source !== frame.contentWindow || e.data?.type !== 'hello') return;
+      e.ports[0].onmessage = (m) => { if (m.data.type === 'width') w.asked.push(m.data.width); if (m.data.type === 'loaded') done(); };
+      e.ports[0].postMessage({ beagle: 1, type: 'page', html, reader: true });
+    });
+    frame.src = '/frame.html';
+    document.body.append(frame);
+  }), `<!doctype html><style>body{margin:0}i{display:block;height:20px}</style>
+    <table id=least style="width:400px"><tr><td><i style="width:700px"></i></td></tr></table>
+    <div style="width:800px;max-width:100%;overflow-x:auto"><table id=held><tr><td><i style="width:1200px"></i></td></tr></table></div>`);
+  const inner = page.frames().find((f) => f !== page.mainFrame())!;
+  const drawn = () => inner.evaluate(() => ['least', 'held'].map((id) => { const el = document.getElementById(id)!; return [el.classList.contains('beagle-scroll'), el.offsetWidth]; }));
+  const wide = (to: number) => page.evaluate((to) => { document.querySelectorAll('iframe').forEach((f) => { f.style.width = `${to}px`; }); }, to);
+  const first = await drawn();
+  expect(first[0][0], 'it fits at 900').toBe(false);
+  await page.evaluate(() => { (window as unknown as { asked: number[] }).asked = []; });
+  await wide(500);
+  await expect.poll(async () => (await drawn())[0][0], 'it does not fit at 500').toBe(true);
+  // At 500 the first table does ask for its 700: the second, held by a box that scrolls, never adds to that.
+  await page.waitForTimeout(300);
+  expect(Math.max(0, ...await page.evaluate(() => (window as unknown as { asked: number[] }).asked))).toBeLessThan(800);
+  await wide(900);
+  await expect.poll(drawn).toEqual(first);
+  // Its timers cleared by the page, it is still measured.
+  await wide(880);
+  await inner.evaluate(() => { for (let i = Number(setTimeout(() => {})); i > 0; i--) clearTimeout(i); });
+  await page.waitForTimeout(1_200);
+  await wide(480);
+  await expect.poll(async () => (await drawn())[0][0]).toBe(true);
+});
+
 for (const server of ['phone', 'dev'] as const) {
   test.describe(`the empty page of the ${server} server`, () => {
     const at = (p: string, baseURL?: string) => (server === 'phone' ? phoneHost : new URL(baseURL!).origin) + p;

@@ -9,15 +9,15 @@ using Xunit;
 
 namespace BeagleTerm.Tests.App;
 
-/// <summary>What the Fleet panel asks about containers (<c>container:*</c>): of whom, what crosses, and what a refusal says.</summary>
-public sealed class ContainerMessageHandlerTests
+/// <summary>What the Fleet panel asks about the hosts' duties (<c>container:*</c>, <c>cleanup:*</c>): of whom, what crosses, and what a refusal says.</summary>
+public sealed class HostDutyMessageHandlerTests
 {
     private readonly RecordingTransport _transport = new();
     private readonly ScriptBridge _local = new(), _remote = new();
     private readonly Dictionary<string, Func<JsonElement, Task>> _routes = [];
     private readonly string _remoteKey;
 
-    public ContainerMessageHandlerTests()
+    public HostDutyMessageHandlerTests()
     {
         var sender = new MessageSender(_transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         var registry = new SessionTransportRegistry();
@@ -26,6 +26,8 @@ public sealed class ContainerMessageHandlerTests
         registry.Register("sm-1", box);
         var resolver = new SessionManagerBridgeResolver(new StubManager(_local), new StubResolver(new StubManager(_remote)), registry);
         new ContainerMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_local), resolver).Register((t, h) => _routes[t] = h);
+        new CleanupMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_local), resolver).Register((t, h) => _routes[t] = h);
+        new CommandPolicyMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_local), resolver) { Window = WindowDeclaration.Local }.Register((t, h) => _routes[t] = h);
     }
 
     private async Task<(string Type, JsonElement Payload)> SendAsync(string type, string json)
@@ -57,6 +59,17 @@ public sealed class ContainerMessageHandlerTests
         Assert.Empty(_local.Requests);
     }
 
+    [Fact]
+    public async Task ACommandPolicyChange_SaysThatItIsTheUsersWindow_AndItsListDoesNot()
+    {
+        _remote.On("commandPolicy.set", """{"on":true}""");
+        await SendAsync("commandPolicy:set", $$"""{"hostKey":"{{_remoteKey}}","on":true,"own":["terraform destroy"],"window":false}""");
+        using var sent = JsonDocument.Parse(Assert.Single(_remote.Requests).Params!);
+        Assert.Equal(["on", "own", "window"], sent.RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.True(sent.RootElement.GetProperty("window").GetBoolean());
+        Assert.Empty(_local.Requests);
+    }
+
     [Theory]
     [InlineData("pinned", "The server's environment sets it", "The server's environment sets it")]
     [InlineData("internal", "/srv/secret failed", "The host could not do that")]
@@ -77,6 +90,26 @@ public sealed class ContainerMessageHandlerTests
         Assert.Equal("container:start:error", (await SendAsync("container:start", payload)).Type);
         Assert.Empty(_local.Requests);
         Assert.Empty(_remote.Requests);
+    }
+
+    [Theory]
+    [InlineData("cleanup:run", "cleanup.run", "{}")]
+    [InlineData("cleanup:undo", "cleanup.undo", """{"name":"r1"}""")]
+    [InlineData("cleanup:setting", "cleanup.setting", """{"mode":"off","limit":7}""")]
+    public async Task ACleanUp_IsAskedOfItsHost(string type, string method, string sent)
+    {
+        _remote.On(method, "{}");
+        Assert.Equal(type + ":result", (await SendAsync(type, $$"""{"hostKey":"{{_remoteKey}}","name":"r1","mode":"off","limit":7}""")).Type);
+        Assert.Equal((method, sent), Assert.Single(_remote.Requests));
+        Assert.Empty(_local.Requests);
+    }
+
+    [Fact]
+    public async Task AnUndoOfATranscriptInUse_SaysSo()
+    {
+        _local.Refuse("cleanup.undo", "It was not put back: its thread runs or has a panel", "in-use");
+        var (_, payload) = await SendAsync("cleanup:undo", """{"hostKey":"local","name":"r1"}""");
+        Assert.Contains("its thread runs", payload.GetProperty("error").GetString());
     }
 
     private sealed class ScriptBridge : ISessionBridge

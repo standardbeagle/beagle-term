@@ -43,10 +43,11 @@ internal sealed record ReadyVerdict(string? Why, string? ItemId = null, string? 
 /// <param name="GivenUp">Its work will not get to main.</param>
 /// <param name="Claims">It is ready but for a look at its plan, which is due: those behind it leave its files to it.</param>
 /// <param name="NoHost">It is not this host's yet (<see cref="BacklogItem.UnassignedHost"/>).</param>
+/// <param name="Released">What of its plan it let go of after its start; what it really changed counts all the same.</param>
 /// <param name="Needs">What the overview says must be on main before this one is planned (<see cref="OverviewNote"/>).</param>
 internal sealed record PlannedItem(string Id, string Repository, WorkPlan? Plan, bool Holds, IReadOnlyList<string> Changed, bool Landed,
     bool ChecksSpent = false, bool Held = false, bool PlanAsked = false, bool GivenUp = false, bool Claims = false,
-    IReadOnlyList<string>? Needs = null, bool NoHost = false);
+    IReadOnlyList<string>? Needs = null, bool NoHost = false, IReadOnlyList<string>? Released = null);
 
 /// <summary>
 /// How often an agent looks again at one item's plan because main changed there. Each look costs AI usage, and an item in a
@@ -156,19 +157,25 @@ internal static class BacklogReadiness
     }
 
     /// <summary>
-    /// The files both change, but for the shared ones. What one of them only relies on is not among them: when that changes on main, the
+    /// The files both change, but for the shared ones and those that one of them released and has not changed. What one of them only relies on is not among them: when that changes on main, the
     /// plan is marked (<see cref="Against"/>).
     /// </summary>
     public static IReadOnlyList<string> CommonFiles(PlannedItem a, PlannedItem b, SharedFiles shared)
     {
         string[] Changes(PlannedItem i) => [.. shared.Without([.. i.Plan?.Touches ?? [], .. i.Changed])];
-        return WorkArea.Common(Changes(a), Changes(b));
+        // A file released in a folder that the plan names frees that file, not the folder: so each common path is asked about, not each of the plan.
+        bool Holds(PlannedItem i, string path) => i.Released is null or { Count: 0 } || PlanHolds(i, path) || shared.Without(i.Changed).Any(c => WorkArea.Meets(c, path));
+        return WorkArea.Common(Changes(a), Changes(b), p => Holds(a, p) && Holds(b, p));
     }
+
+    private static bool PlanHolds(PlannedItem item, string path) => item.Plan?.Touches.Any(t => WorkArea.Meets(t, path)) == true && !IsReleased(item, path);
+
+    private static bool IsReleased(PlannedItem item, string path) => item.Released?.Any(r => WorkArea.Covers(r, path)) == true;
 
     /// <summary>The same with what brings each, in the order of their paths.</summary>
     public static IReadOnlyList<CommonFile> CommonFilesBy(PlannedItem a, PlannedItem b, SharedFiles shared)
     {
-        static string By(PlannedItem i, string path) => (i.Plan?.Touches.Any(t => WorkArea.Meets(t, path)) == true, i.Changed.Any(c => WorkArea.Meets(c, path))) switch
+        static string By(PlannedItem i, string path) => (PlanHolds(i, path), i.Changed.Any(c => WorkArea.Meets(c, path))) switch
         {
             (true, true) => ChangeSource.Both,
             (true, false) => ChangeSource.Plan,
@@ -178,7 +185,7 @@ internal static class BacklogReadiness
     }
 
     /// <summary>Its plan names the whole repository, or git could not say what it changed: nothing that changes a file there goes beside it.</summary>
-    private static bool MayChangeAny(PlannedItem item) => item.Plan?.Touches.Contains("") == true || item.Changed.Contains("");
+    private static bool MayChangeAny(PlannedItem item) => item.Plan?.Touches.Contains("") == true && !IsReleased(item, "") || item.Changed.Contains("");
 
     /// <summary>
     /// The plan against a newer main: <paramref name="changed"/> are the paths that differ between the commit it was

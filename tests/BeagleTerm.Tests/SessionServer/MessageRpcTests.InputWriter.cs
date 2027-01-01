@@ -36,7 +36,7 @@ public partial class MessageRpcTests
     public async Task Writer_ActivityGate_LetsAWriteThroughOnlyInTheStatesItNames(string gateName, string state, bool written)
     {
         var gate = Enum.Parse<ActivityGate>(gateName);
-        var rig = NewRig();
+        var rig = NewRig(mateCommand: "installer"); // no agent: what its question takes is for the gate alone to say
         rig.Mate.ReportActivity(state, null, DateTime.UtcNow);
         var o = await WriteAsync(rig, rig.Mate, Gated(gate));
         Assert.Equal(written, o.Written);

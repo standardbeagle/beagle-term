@@ -13,6 +13,7 @@
   import { chatActivityState, chatNeedsClock, chatStatusText, SIGNED_OUT, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { focusIsLost, focusMovedSince } from '$lib/utils/center-focus';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
   import type { Snippet } from 'svelte';
   import AgentCarousel from './surfaces/AgentCarousel.svelte';
   import PostMarker from './posts/PostMarker.svelte';
@@ -28,6 +29,7 @@
   import { agentFace } from '$lib/utils/dock-identity';
   import { agentAccent } from '$lib/utils/agent-accent';
   import { themeStore } from '$lib/theme/theme.svelte';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
   import { chatPlaces } from '$lib/stores/chat-places.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { whereWords } from '$lib/stores/launch-confirm.svelte';
@@ -268,6 +270,16 @@
       // Escape are handled there), so the keyboard is still this agent's rather than the page's.
       if (!composer?.focusInput()) rootRef.focus({ preventScroll: true });
     });
+  });
+
+  // A chat that comes up again on the desktop in front (a reload, a restart of its host): nobody asked, so what is in front
+  // there has the keyboard only when it is nowhere, and a text selected meanwhile stays selected.
+  let wasConnected = untrack(() => session.isConnected);
+  $effect(() => {
+    const cameUp = session.isConnected && !wasConnected;
+    wasConnected = session.isConnected;
+    if (!cameUp || !desktopId || window.getSelection()?.toString()) return;
+    untrack(() => { if (desktopStore.activeDesktopId === desktopId) centerFocus.offer(desktopId); });
   });
 
   /**

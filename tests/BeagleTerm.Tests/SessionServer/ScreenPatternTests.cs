@@ -38,7 +38,7 @@ public class ScreenPatternTests
         "Proceed? [Y/n] ", "password for me: ", "Enter the verification code (6 digits): ", "Press any key to continue . . .",
         "Password: ●●●●", "ANTHROPIC_API_KEY", "Your PIN", "Welcome to Claude Code", "1.2k tokens used", "see ~/code/app", "in /usr/key/x",
         "⬝⬝■■ esc interrupt", "△ Permission required", "Allow once  Allow always  Reject  enter confirm", "┃ tea or coffee?",
-        "↑↓ select  enter submit  esc dismiss",
+        "↑↓ select  enter submit  esc dismiss", "This session belongs to another account", "▔▔▔▔▔▔▔▔▔▔",
     ];
 
     /// <summary>What the screens below are made of: every word and mark a pattern looks for, and what may stand between them.</summary>

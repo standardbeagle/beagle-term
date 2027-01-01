@@ -24,12 +24,12 @@ gives opencode 2, so a user who follows it has another program (spec.md says wha
 | `session/load` | `Ready` | handled | host, for a chat that is resumed. Refused: `session/new`, and the chat says that the conversation is a new one | opencode-session |
 | `session/resume` | `Ready` | ignored | `session/load` does the same and brings the conversation back on screen | |
 | `session/fork` | `Ready` | ignored | not in the stable protocol; the chat has no such action | |
-| `session/list` | any | missing: B | old conversations of opencode can't be picked in the chat | |
+| `session/list` | any | handled | the list of earlier conversations, page by page; the chosen one is opened with `session/load` | |
 | `session/close` | session | ignored | one program serves one chat, and it is ended with the chat | |
 | `session/set_config_option` | session | handled | the pickers in the chat's header, which show what opencode answered; the host sends one for a model, effort or permission level chosen before the start | opencode-session, opencode-requests |
 | `session/set_mode` | session | ignored | opencode has its mode among `configOptions` | |
 | `session/set_model` | session | ignored | the same for the model | |
-| `session/prompt` | `Idle` | handled | host, one at a time: the next waits in the host's queue. Text only: pictures are missing (B) | opencode-turn |
+| `session/prompt` | `Idle` | handled | host, one at a time: the next waits in the host's queue. Attached pictures go along as image blocks | opencode-turn |
 | `session/cancel` | `Turn` | handled | Stop. After 5 s of silence the chat lets the turn go and says so | opencode-turn |
 | a prompt after a stop that opencode never answers | `Cancelling` | missing: L | the host refuses it, and every later one, until the chat is started again | |
 | `$/cancel_request` | any | ignored | opencode does nothing with it | |
@@ -73,7 +73,7 @@ gives opencode 2, so a user who follows it has another program (spec.md says wha
 | `usage` in the answer | end of a turn | handled | the tokens of the turn | |
 | `-32603` | end of a turn | handled | the provider's text is in the chat. A wrong key is one of these: the sign-in card comes only when the text says so ("unauthorized"), else it is missing (B) | opencode-turn |
 | `-32000` | end of a turn, answer to `session/new` | handled | the sign-in card with `opencode auth login` | opencode-turn, opencode-session |
-| any other error in answer to `session/new` | `Ready` | missing: B | the same card, though the reason may be another one, which the chat does not say | opencode-session |
+| any other error in answer to `session/new` | `Ready` | handled | the chat ends with opencode's own words; without any, the sign-in card says that it may be the reason | opencode-session |
 | `-32602` | answer to a setting | handled | the chat says that the change failed. A turn that runs goes on | opencode-session |
 | no answer to a prompt | `Lost`, `Cancelling` | handled | the program ended: the chat says so and takes the question down. A stop nobody answers: see `session/cancel` | opencode-channel-end, opencode-turn |
 | `-32601` for a request opencode does not know | any | ignored | BeagleTerm sends none | |

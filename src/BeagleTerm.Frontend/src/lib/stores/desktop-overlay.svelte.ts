@@ -388,6 +388,7 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
   function withoutItsStart(init: AiChatInit | null): AiChatInit {
     const {
       initialPrompt: _prompt, restartOf: _restartOf, continueOf: _continueOf, resumeArgv: _argv, resumeSessionId: _resume,
+      fromList: _fromList, replacesUnused: _replacesUnused,
       recovered: _recovered, attachProcessId: _attach, ...about
     } = init ?? {};
     return about;

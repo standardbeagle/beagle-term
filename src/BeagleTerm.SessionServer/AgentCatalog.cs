@@ -45,6 +45,12 @@ internal static class AgentCatalog
         /// it wrote and never needs-input.
         /// </summary>
         public ActivityClassifier.ScreenReading? Screen { get; init; }
+
+        /// <summary>
+        /// It always draws an input box the daemon can read (<see cref="ActivityClassifier.ShowsInputBox"/>) while it takes a
+        /// line, so a screen without one shows something else, where an Enter would choose: nothing is typed then.
+        /// </summary>
+        public bool DrawsInputBox { get; init; }
     }
 
     /// <summary>Every agent that is a command on PATH, in the order the start page offers them.</summary>
@@ -53,7 +59,7 @@ internal static class AgentCatalog
         new("claude", "Claude Code")
         {
             Packages = ["claude-code"], StatusApps = ["claude-code", "claude"], HookReportsTasks = true,
-            Screen = ActivityClassifier.ClaudeScreen,
+            Screen = ActivityClassifier.ClaudeScreen, DrawsInputBox = true,
         },
         // Google Antigravity's CLI. It reports its own state over OSC 7501, which outranks any screen reading.
         new("agy", "Antigravity") { StatusApps = [AgentStatusApps.Agy] },

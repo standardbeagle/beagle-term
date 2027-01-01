@@ -1,0 +1,59 @@
+{
+  "name": "command-as-a-form",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "form",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/form.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "Any command as a form"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "I need to zip my photos folder with Compress-Archive, but I never remember its options. <#0.2#> Instead of looking them up, I'll let BeagleTerm ask me for them."
+      },
+      {
+        "id": "n2",
+        "text": "Pressing Ctrl+Shift+F turns Compress-Archive's own options into a form right in this desktop terminal. I don't have to guess a single parameter name."
+      },
+      {
+        "id": "n3",
+        "text": "The command's own options get fields, while common ones like -Verbose go on the command line. I type photos into Path and photos.zip into DestinationPath."
+      },
+      {
+        "id": "n4",
+        "text": "CompressionLevel isn't even a text box; the arrow keys cycle its valid choices. Because JPEG photos are already compressed, I step through them to NoCompression."
+      },
+      {
+        "id": "n5",
+        "text": "Down at the bottom, you can read the whole command it's about to run, the same line I'd have typed myself. It looks right, so I press Run."
+      },
+      {
+        "id": "n6",
+        "text": "For another folder, clicking Form on the result reopens it filled in. I change photos to hike and photos.zip to hike.zip, check the second line, then press Run."
+      },
+      {
+        "id": "n7",
+        "text": "Now ls *.zip lists both zip files, photos.zip and hike.zip. <#0.2#> I zipped two folders, kept my choices for the second one, and never had to remember the options.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
