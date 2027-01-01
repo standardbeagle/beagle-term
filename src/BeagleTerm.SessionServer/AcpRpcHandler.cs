@@ -1369,6 +1369,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
                 resume,
                 // An age, not a time: the window's clock is another computer's.
                 ageMs = Math.Max(0, (long)(DateTime.UtcNow - v.Summary.Created).TotalMilliseconds),
+                // By the clock that the times on the record are by.
+                now = DateTime.UtcNow,
                 busy = _acp.IsTurnInFlight(sessionId),
                 // The agent's terminals as they stand now (running or exited, not yet released): the
                 // replayed acp.terminal history says how each got here, this says where it is.

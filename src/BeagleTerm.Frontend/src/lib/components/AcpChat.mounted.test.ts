@@ -356,6 +356,26 @@ describe('AcpChat after a reload', () => {
     expect(Math.round((Date.now() - session.stats.startedAt) / 1000)).toBe(7200);
     expect(session.stats.workingMs()).toBe(90_000);
   });
+
+  it('counts the time it waited for an answer as such, and a turn that goes on by the clock of its host', async () => {
+    const session = openSession();
+    mountChat(session, { attachSessionId: 'acp-1' });
+    await settle();
+    const correlationId = sent('acp:attach')[0].correlationId;
+    const at = (ms: number) => ({ id: `e${ms}`, at: new Date(yesterday + ms).toISOString() });
+    const request = (requestId: string) => JSON.stringify({ requestId, options: [], toolCall: { title: 'Run it' } });
+    deliver('acp:created', { sessionId: 'acp-1', correlationId });
+    deliver('acp:turnBegan', { sessionId: 'acp-1', entry: at(0) });
+    deliver('acp:permissionRequest', { sessionId: 'acp-1', request: request('p1'), entry: at(10_000) });
+    deliver('acp:permissionResolved', { sessionId: 'acp-1', requestId: 'p1', entry: at(70_000) });
+    deliver('acp:idle', { sessionId: 'acp-1', entry: at(75_000) });
+    deliver('acp:turnBegan', { sessionId: 'acp-1', entry: at(80_000) });
+    // The host's clock is far behind this window's.
+    deliver('acp:attached', { sessionId: 'acp-1', correlationId, busy: true, ageMs: 90_000, now: new Date(yesterday + 90_000).toISOString() });
+    await settle();
+    expect(session.stats.blockedMs()).toBe(60_000);
+    expect(Math.round(session.stats.workingMs() / 1000)).toBe(25);
+  });
 });
 
 describe('AcpChat Stop', () => {

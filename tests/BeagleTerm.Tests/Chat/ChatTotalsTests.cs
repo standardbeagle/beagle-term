@@ -31,4 +31,25 @@ public class ChatTotalsTests
 
         Assert.Equal(0, totals.WorkingMs);
     }
+
+    private static string Ask(string method, string id, int second) => method == "acp.permissionRequest"
+        ? $$"""{"method":"{{method}}","params":{"sessionId":"s","request":"{\"requestId\":\"{{id}}\"}","entry":{"id":"e{{second}}","at":"2026-12-30T09:00:{{second:00}}Z"} } }"""
+        : $$"""{"method":"{{method}}","params":{"sessionId":"s","requestId":"{{id}}","entry":{"id":"e{{second}}","at":"2026-12-30T09:00:{{second:00}}Z"} } }""";
+
+    [Fact]
+    public void TheTimeTheUserWasWaitedFor_IsNoWorkingTime()
+    {
+        var totals = new ChatTotals();
+
+        totals.AddPage(claude: false,
+        [
+            At("acp.turnBegan", 0), Ask("acp.permissionRequest", "a", 10), Ask("acp.permissionRequest", "b", 12),
+            Ask("acp.permissionResolved", "a", 15), Ask("acp.permissionResolved", "b", 30), At("acp.idle", 40),
+            // Stopped while it asked.
+            At("acp.turnBegan", 41), Ask("acp.permissionRequest", "c", 42), At("acp.idle", 50),
+        ]);
+
+        Assert.Equal(28_000, totals.BlockedMs);
+        Assert.Equal(21_000, totals.WorkingMs);
+    }
 }

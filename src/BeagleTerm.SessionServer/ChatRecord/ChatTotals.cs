@@ -16,6 +16,8 @@ internal sealed class ChatTotals
     public long CacheReadTokens { get; private set; }
     public long CacheWriteTokens { get; private set; }
     public double WorkingMs { get; private set; }
+    /// <summary>The time turns waited for the user. Only <c>/acp</c>'s record tells it.</summary>
+    public double BlockedMs { get; private set; }
     public double? CostUsd { get; private set; }
 
     private readonly HashSet<string> _tools = new(StringComparer.Ordinal);
@@ -75,8 +77,9 @@ internal sealed class ChatTotals
     {
         double? cost = null;
         var inPrompt = false;
-        DateTimeOffset? began = null, end = null;
+        DateTimeOffset? began = null, end = null, waits = null;
         var turns = false;
+        var asked = new HashSet<string>(StringComparer.Ordinal);
         foreach (var line in lines)
         {
             // An agent that tells its conversation again says a prompt in pieces.
@@ -87,11 +90,23 @@ internal sealed class ChatTotals
                 Read(Encoding.UTF8.GetBytes(line), root =>
                 {
                     if (TimeOf(root) is not { } at) return;
+                    if (Text(root, "method") is not ("acp.turnBegan" or "acp.idle")) return;
+                    Waited(at);
+                    asked.Clear();
                     if (Text(root, "method") == "acp.turnBegan") began = at;
-                    else if (Text(root, "method") != "acp.idle") return;
                     else if (began is { } since) { AddWork(since, at); began = null; }
                     else if (!turns) end = at;
                     turns = true;
+                });
+            if (line.Contains("\"acp.permission", StringComparison.Ordinal))
+                Read(Encoding.UTF8.GetBytes(line), root =>
+                {
+                    if (TimeOf(root) is not { } at || Asked(root) is not { } ask) return;
+                    if (Text(root, "method") == "acp.permissionRequest")
+                    {
+                        if (asked.Add(ask)) waits ??= at;
+                    }
+                    else if (asked.Remove(ask) && asked.Count == 0) Waited(at);
                 });
             if (line.Contains("\"acp.toolStart\"", StringComparison.Ordinal) || line.Contains("usage", StringComparison.Ordinal))
                 Read(Encoding.UTF8.GetBytes(line), root => cost = AddAcp(root) ?? cost);
@@ -99,6 +114,29 @@ internal sealed class ChatTotals
         CostUsd ??= cost;
         if (began is { } open && _laterEnd is { } later) AddWork(open, later);
         if (turns) _laterEnd = end;
+
+        void Waited(DateTimeOffset until)
+        {
+            if (waits is not { } since) return;
+            waits = null;
+            var ms = Math.Max(0, (until - since).TotalMilliseconds);
+            BlockedMs += ms;
+            WorkingMs -= ms;
+        }
+    }
+
+    /// <summary>The id of the request that a line of <c>acp.permission…</c> is about.</summary>
+    private static string? Asked(JsonElement line)
+    {
+        if (Child(line, "params") is not { } told) return null;
+        if (Text(told, "requestId") is { } answered) return answered;
+        if (Text(told, "request") is not { } request) return null;
+        try
+        {
+            using var asked = JsonDocument.Parse(request);
+            return Text(asked.RootElement, "requestId");
+        }
+        catch (JsonException) { return null; }
     }
 
     private void AddWork(DateTimeOffset from, DateTimeOffset to) => WorkingMs += Math.Max(0, (to - from).TotalMilliseconds);

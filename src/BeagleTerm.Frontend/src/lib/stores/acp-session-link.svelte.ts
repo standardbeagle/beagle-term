@@ -469,6 +469,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       terminals?: unknown;
       before?: unknown;
       ageMs?: unknown;
+      now?: unknown;
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
@@ -477,7 +478,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       pageOpened(sess, { chat: 'acp', id: payload.sessionId, sessionManagerId: chat.sessionManagerId }, payload);
       if (cut !== null) sess.olderBefore = cut;
       if (payload.command) attachedCommand = payload.command;
-      sess.stats.recordRead(payload.ageMs, payload.busy === true);
+      sess.stats.recordRead(payload.ageMs, payload.busy === true, typeof payload.now === 'string' ? Date.parse(payload.now) : undefined);
       // The level now, after the replay (whose acp:permissionLevel lines are history).
       // An ended chat has no level now; the last one replayed is what a Start over carries.
       kept.permission = parseAcpPermission(payload.permission)
