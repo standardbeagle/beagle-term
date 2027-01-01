@@ -3,7 +3,7 @@
 // read "the console" from the desktop in front: after the switch the line ran on the other console's machine or on none,
 // and a smart cd was acted on by every bar, once per open desktop.
 //
-// The bar reads the console of its own desktop (CommandInput.svelte `cli`), so the desktop in front decides nothing.
+// The bar reads the console of its own desktop (command-input/prompt-target.svelte.ts `cli`), so the desktop in front decides nothing.
 //
 // Check and TLC only: this is the window's own state, which the daemon's driver does not host. The cases are driven
 // against the component by CommandInput.other-desktop.mounted.svelte.test.ts.

@@ -1006,7 +1006,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       sessionId: ownerSessionId ?? ctx.getActiveSessionId() ?? '',
       startTime: now,
       ...(ptyInfo.submittedAt !== undefined ? { submittedAt: new Date(ptyInfo.submittedAt) } : {}),
-      // Every typed line carries when it was submitted (CommandInput `submitTarget`).
+      // Every typed line carries when it was submitted (command-input/submit `submitTarget`).
       ...(ptyInfo.untyped || ptyInfo.submittedAt === undefined ? { untyped: true } : {}),
       outputs: [{
         type: 'pty' as const,
