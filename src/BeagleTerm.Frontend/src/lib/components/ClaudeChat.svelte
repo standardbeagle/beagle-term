@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { addOlderPage } from '$lib/stores/chat-history';
+  import { addOlderPage, readWholeRecord, type ChatOnHost } from '$lib/stores/chat-history';
   import { untrack } from 'svelte';
   import AiChat from '$lib/components/AiChat.svelte';
   import { putBackUnsent } from '$lib/utils/put-back-unsent';
@@ -34,6 +34,7 @@
   import { createClaudeStream } from '$lib/stores/claude-stream';
   import { buildClaudeSpawnArgs } from '$lib/utils/claude-pty';
   import { planBefore } from '$lib/utils/tool-call';
+  import { changesInClaudeRecord, changesOfCalls, withMissing, type ChatChanges } from '$lib/utils/chat-changes';
 
   interface Props {
     session: AiChatSession;
@@ -285,6 +286,13 @@
     return true;
   }
 
+  const onHost = (): ChatOnHost => ({ chat: 'claude', id: session.sessionId ?? attachProcessId ?? '', sessionManagerId });
+
+  async function readChanges(signal: AbortSignal): Promise<ChatChanges> {
+    const { pages, missing } = await readWholeRecord(onHost(), signal);
+    return withMissing(pages.length > 0 ? await changesInClaudeRecord(pages, agentFolder()) : changesOfCalls(session.messages, agentFolder()), missing);
+  }
+
   /** This chat's queue, as the daemon addresses it: its process, on its session manager. */
   function queueTarget(): ChatQueueTarget | null {
     return link.processId ? { kind: 'process', processId: link.processId, ...(sessionManagerId ? { sessionManagerId } : {}) } : null;
@@ -349,7 +357,8 @@
   {desktopId}
   provider={providerConfig}
   onSetup={link.setup}
-  onLoadOlder={() => addOlderPage(session, { chat: 'claude', id: session.sessionId ?? attachProcessId ?? '', sessionManagerId }, stream.showOlder)}
+  onLoadOlder={() => addOlderPage(session, onHost(), stream.showOlder)}
+  onReadChanges={readChanges}
   onSendMessage={handleSendMessage}
   {sessionManagerId}
   onQueueMessage={queueState.queueSupported && !recovery.ended ? handleQueueMessage : undefined}

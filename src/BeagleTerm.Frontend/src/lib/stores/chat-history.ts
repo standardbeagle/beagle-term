@@ -45,8 +45,8 @@ export function pageOpened(session: AiChatSession, host: ChatOnHost, answer: unk
   });
 }
 
-const asked = (host: ChatOnHost, before: string) =>
-  ({ chatId: host.id, chat: host.chat, before, ...(host.sessionManagerId ? { sessionManagerId: host.sessionManagerId } : {}) });
+const asked = (host: ChatOnHost, before?: string) =>
+  ({ chatId: host.id, chat: host.chat, ...(before ? { before } : {}), ...(host.sessionManagerId ? { sessionManagerId: host.sessionManagerId } : {}) });
 
 /**
  * Puts the page in front of the first message there. Returns why it could not, for the user; null when it did, or when there
@@ -65,4 +65,34 @@ export async function addOlderPage(session: AiChatSession, host: ChatOnHost, sho
   const lines = page.lines.filter((l): l is string => typeof l === 'string');
   session.addOlder(show(lines), cursorIn(page) ?? null);
   return null;
+}
+
+/** No more of a record than this is held at once, in characters. */
+const MAX_RECORD_CHARS = 100_000_000;
+
+export interface ChatRecordRead {
+  /** The oldest page first. */
+  pages: string[][];
+  /** Why there is more to the record than `pages`, for the user; null when they are all of it. */
+  missing: string | null;
+}
+
+/** Reads the whole record of a chat, from its newest page to its beginning. What was read before a failure is given. */
+export async function readWholeRecord(host: ChatOnHost, signal?: AbortSignal, maxChars = MAX_RECORD_CHARS): Promise<ChatRecordRead> {
+  const pages: string[][] = [];
+  const ended = (missing: string | null): ChatRecordRead => ({ pages: pages.reverse(), missing });
+  let chars = 0;
+  for (let before: string | undefined; ;) {
+    const outcome = await tryRequest<{ page?: HistoryPage }>('chat:history', asked(host, before), { signal });
+    if (!outcome.ok) return ended(outcome.error.message);
+    const page = outcome.value.page;
+    if (!page?.found || !Array.isArray(page.lines)) return ended('The host has no record of it.');
+    const lines = page.lines.filter((l): l is string => typeof l === 'string');
+    pages.push(lines);
+    chars += lines.reduce((n, l) => n + l.length, 0);
+    const next = cursorIn(page) ?? null;
+    if (next === null) return ended(null);
+    if (next === before || chars > maxChars) return ended('The chat is too long to be read whole.');
+    before = next;
+  }
 }
