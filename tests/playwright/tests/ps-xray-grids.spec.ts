@@ -59,7 +59,14 @@ test('ticked rows become $sel and Pipe to… prefills the next command', async (
   // "1 selected" is the page's own count; this is the session's answer that it has the row.
   await expect(block.getByTestId('grid-selection')).toHaveText('1 in $sel', { timeout: 10_000 });
 
-  await block.getByRole('button', { name: 'Pipe to…' }).click();
+  // In a narrow window too, where the grid's controls don't fit on one line.
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 700, height: 900 });
+  try {
+    await block.getByRole('button', { name: 'Pipe to…' }).click({ timeout: 10_000 });
+  } finally {
+    await page.setViewportSize(size);
+  }
   await expect(textarea(page)).toHaveValue(/^\$sel \| $/);
 
   const check = await run(page, '$sel.Name');
