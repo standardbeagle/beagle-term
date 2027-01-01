@@ -13,9 +13,9 @@ on purpose, with the reason. **Missing**: BeagleTerm does not handle it. What a 
 | `authenticate` | ignored | it would open a browser from the session server's computer. The sign-in card says to run `agent login` |
 | `session/new` | handled | |
 | `session/load` | handled | after a refusal a new conversation starts, and the chat says so |
-| `session/list` | missing | a conversation that BeagleTerm did not start cannot be picked. Task: sessions, sign-in and the keyboard |
+| `session/list` | handled | the list of earlier conversations; the chosen one is opened with `session/load` |
 | `session/prompt`, text | handled | |
-| `session/prompt`, images | missing | Task: sessions, sign-in and the keyboard |
+| `session/prompt`, images | handled | attached pictures go along as image blocks |
 | `session/prompt`, links and resources | ignored | a path in the text does the same: Cursor reads the file itself |
 | a second prompt during a turn | handled | it waits in the queue. It never reaches Cursor early, where it would cancel the first |
 | `session/set_config_option` | handled | mode, model and the model's parameters are in the chat's header |

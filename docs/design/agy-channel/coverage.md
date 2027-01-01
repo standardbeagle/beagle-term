@@ -11,7 +11,7 @@ in Worktrack, by the ids in the last column.
 | `initialize` | handled | announces files, terminals, questions as forms and pages, compaction. No `clientInfo` | |
 | `session/new` | handled | with `cwd` and the MCP servers | |
 | `session/load` | handled | after a restart; if agy refuses, a new conversation starts | |
-| `session/prompt` in `Idle` | handled | text only. A picture goes as a path, which agy must ask to read | `01mb502984y680b2w3xts1dh83` |
+| `session/prompt` in `Idle` | handled | the text, and the pictures among the attached files as image blocks. Reading an attached file needs no approval | |
 | `session/prompt` in `Turn` (steering) | ignored | a message written during a turn waits for its end, as with every agent. So a turn always has one prompt, and an `end_turn` always means rest | |
 | `session/cancel` | handled | the Stop button | |
 | the outcome `cancelled` for open approvals at Stop | missing | they are answered with an error, before the cancel. agy treats both alike (recorded) | `01mb559jg8b0th89b5panbn48d` |
@@ -20,7 +20,8 @@ in Worktrack, by the ids in the last column.
 | `session/set_model` | ignored | ACP has removed it; the model is a config option | |
 | `authenticate` | ignored | the sign-in card says to run `agy` in a terminal, and Retry then goes on with the conversation | |
 | `logout` | ignored | the chat has no sign-out; agy in a terminal has one | |
-| `session/list`, `session/resume` | missing | an earlier conversation can't be picked | `01mb502984y680b2w3xts1dh83` |
+| `session/list` | handled | the list of earlier conversations (`/resume`, an empty chat, `/acp --resume agy`). The chosen one is opened with `session/load` | |
+| `session/resume` | ignored | `session/load` does it and brings the conversation back as well | |
 | `session/fork` | ignored | not in the stable protocol, and the chat offers no branch | |
 | `session/close` | ignored | a chat has its own agy; closing the chat ends the program | |
 | `$/cancel_request` | ignored | agy does nothing with it | |
