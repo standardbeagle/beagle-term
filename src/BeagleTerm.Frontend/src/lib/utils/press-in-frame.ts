@@ -5,6 +5,8 @@
  * script. So the window goes by what it sees itself. All times are `performance.now()`; -Infinity is never.
  */
 export interface FrameTimes {
+  /** The web view takes the app's own messages for a press too (WebKit), so its report alone says nothing. */
+  pressUnsure: boolean;
   /** The mouse last came over the frame, and is still there; null when it is not. */
   mouseCameAt: number | null;
   /** The last key or press in the window's own document. */
@@ -16,8 +18,9 @@ export interface FrameTimes {
 /** How long the web view counts a press as just made. */
 export const PRESS_LASTS_MS = 5000;
 
-export function pressedInFrame(now: number, { mouseCameAt, ownPressAt, otherFrameAt }: FrameTimes): boolean {
+export function pressedInFrame(now: number, { pressUnsure, mouseCameAt, ownPressAt, otherFrameAt }: FrameTimes): boolean {
   const recent = (at: number) => now - at <= PRESS_LASTS_MS;
+  if (pressUnsure && mouseCameAt === null) return false;
   // Nobody pressed anywhere else that recently.
   if (!recent(ownPressAt) && !recent(otherFrameAt)) return true;
   // Or the mouse has come here since: a mouse that only rests here while the user types elsewhere says nothing.

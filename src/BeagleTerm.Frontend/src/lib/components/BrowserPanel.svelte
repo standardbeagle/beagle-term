@@ -7,6 +7,7 @@
   import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import { servedPageLinks } from '$lib/stores/served-page-links.svelte';
   import { pressedInFrame } from '$lib/utils/press-in-frame';
+  import { detectMotionEngine } from '$lib/utils/motion-engine';
   import { browserClipboard, clipboardRead, type ClipboardRead } from '$lib/stores/browser-clipboard.svelte';
 
   interface Props {
@@ -86,6 +87,7 @@
   }
 
   // What userIsInPage goes by (press-in-frame.ts).
+  const pressUnsure = detectMotionEngine(navigator.userAgent) === 'webkit';
   let mouseCameAt: number | null = null;
   let ownPressAt = -Infinity;
   let otherFrameAt = -Infinity;
@@ -103,7 +105,7 @@
   /** The user has just pressed something in the page. The page's own word for it is none. */
   function userIsInPage(): boolean {
     return !!frame && document.activeElement === frame && document.hasFocus() && navigator.userActivation.isActive
-      && pressedInFrame(performance.now(), { mouseCameAt, ownPressAt, otherFrameAt });
+      && pressedInFrame(performance.now(), { pressUnsure, mouseCameAt, ownPressAt, otherFrameAt });
   }
 
   const ask = $derived(browserClipboard.ask(panel.id));

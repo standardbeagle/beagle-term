@@ -18,6 +18,10 @@ Your choice is for one site: its scheme, host and port, for example `https://not
 An allowed site reads the clipboard only just after you pressed something in its page. While you work in a terminal beside it, it
 gets nothing, also when the page takes the focus by itself.
 
+On Linux and macOS the web view does not tell BeagleTerm for certain that you pressed something. There an allowed site gets the
+clipboard only while the mouse is on its page, and a page the mouse rests on may now and then read it without a press. A Paste button pressed
+with the keyboard gets nothing when the mouse is elsewhere. Ctrl+V works.
+
 **✕** closes the bar. The page is then quiet until you press something in it again.
 
 **Settings > General > Browser** lists the sites you allowed. **Remove** takes the choice back, also in other open windows.
