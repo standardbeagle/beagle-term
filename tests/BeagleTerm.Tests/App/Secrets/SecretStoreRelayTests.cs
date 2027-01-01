@@ -443,19 +443,22 @@ public sealed class SecretStoreRelayTests
 
     /// <summary>What the dialog showed is stored only on the secret it was shown for: a change made in Settings meanwhile stays.</summary>
     [Theory]
-    [InlineData("auto", "local", "H", "d", true)]
-    [InlineData("on-request", "local", "H", "d", false)]
-    [InlineData("auto", "hosts:*", "H", "d", false)]
-    [InlineData("auto", "local", "OTHER", "d", false)]
-    [InlineData("auto", "local", "H", "other", false)]
-    public async Task ATerminalsStore_OverASecretChangedMeanwhile_StoresNothing(string delivery, string scope, string alias, string description, bool stores)
+    [InlineData("HELD", "auto", "local", "H", "d", "t1", true)]
+    [InlineData("HELD", "on-request", "local", "H", "d", "t1", false)]
+    [InlineData("HELD", "auto", "hosts:*", "H", "d", "t1", false)]
+    [InlineData("HELD", "auto", "local", "OTHER", "d", "t1", false)]
+    [InlineData("HELD", "auto", "local", "H", "other", "t1", false)]
+    [InlineData("HELD", "auto", "local", "H", "d", "t2", false)] // a new value
+    [InlineData("ANOTHER", "auto", "local", "H", "d", "t1", false)] // deleted
+    public async Task ATerminalsStore_OverASecretChangedMeanwhile_StoresNothing(string name, string delivery, string scope, string alias,
+        string description, string updatedAt, bool stores)
     {
         var asked = 0;
         var vault = new Recorder
         {
             Lists = _ => ++asked == 1
-                ? new { secrets = new[] { new { name = "HELD", delivery = "auto", scopes = new[] { "local" }, aliases = new[] { "H" }, description = "d" } } }
-                : new { secrets = new[] { new { name = "HELD", delivery, scopes = new[] { scope }, aliases = new[] { alias }, description } } },
+                ? new { secrets = new[] { new { name = "HELD", delivery = "auto", scopes = new[] { "local" }, aliases = new[] { "H" }, description = "d", updatedAt = "t1" } } }
+                : new { secrets = new[] { new { name, delivery, scopes = new[] { scope }, aliases = new[] { alias }, description, updatedAt } } },
         };
         vault.Replies["secret.takeStore"] = new { replace = true, secrets = new[] { new { name = "HELD", value = "v" } } };
         var asker = new Asker(SecretConsentAnswer.Store);

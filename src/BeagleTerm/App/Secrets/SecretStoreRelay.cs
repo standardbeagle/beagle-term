@@ -345,9 +345,10 @@ internal sealed class SecretStoreRelay
         }).ToList();
 
     /// <summary>What the vault says of a secret it has.</summary>
-    private sealed record Held(string? Delivery, IReadOnlyList<string> Scopes, IReadOnlyList<string> Aliases, string? Description)
+    private sealed record Held(string? Delivery, IReadOnlyList<string> Scopes, IReadOnlyList<string> Aliases, string? Description, string? UpdatedAt)
     {
-        public bool SameAs(Held other) => Delivery == other.Delivery && Description == other.Description
+        /// <summary>Nothing of it changed, its value included: every change moves <c>updatedAt</c>.</summary>
+        public bool SameAs(Held other) => UpdatedAt == other.UpdatedAt && Delivery == other.Delivery && Description == other.Description
             && Scopes.SequenceEqual(other.Scopes) && Aliases.SequenceEqual(other.Aliases);
     }
 
@@ -366,7 +367,8 @@ internal sealed class SecretStoreRelay
             || !result.TryGetProperty("secrets", out var secrets) || secrets.ValueKind != JsonValueKind.Array
             || Str(result, "forHost") != forHost) return null;
         foreach (var secret in secrets.EnumerateArray())
-            if (Str(secret, "name") is { } name) have[name] = new Held(Str(secret, "delivery"), Names(secret, "scopes"), Names(secret, "aliases"), Str(secret, "description"));
+            if (Str(secret, "name") is { } name)
+                have[name] = new Held(Str(secret, "delivery"), Names(secret, "scopes"), Names(secret, "aliases"), Str(secret, "description"), Str(secret, "updatedAt"));
         return have;
     }
 
