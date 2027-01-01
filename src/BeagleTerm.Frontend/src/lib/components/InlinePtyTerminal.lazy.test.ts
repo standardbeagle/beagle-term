@@ -608,7 +608,7 @@ describe('an inline terminal\'s screen across a remount', () => {
     host.remove();
 
     await vi.waitFor(() =>
-      expect(renderStates.get('exec-running')?.screen).toEqual({ data: 'building...\r\n', cols: 99 })
+      expect(renderStates.get('exec-running')?.screen).toEqual({ data: 'building...\r\n', cols: 99, midRun: true })
     );
   });
 
@@ -622,7 +622,7 @@ describe('an inline terminal\'s screen across a remount', () => {
     await unmount(instance);
     mounted.splice(mounted.findIndex((m) => m.instance === instance), 1);
     host.remove();
-    await vi.waitFor(() => expect(renderStates.get('exec-tall')?.screen).toEqual({ data: 'frame', cols: 99, rows: 50 }));
+    await vi.waitFor(() => expect(renderStates.get('exec-tall')?.screen).toEqual({ data: 'frame', cols: 99, rows: 50, midRun: true }));
 
     const resize = vi.spyOn(FakeTerminal.prototype, 'resize');
     try {
@@ -801,6 +801,53 @@ describe('an inline terminal\'s screen across a remount', () => {
 
     expect(FakeTerminal.instances[0].written.join('')).toBe('');
     expect(onSessionExited).not.toHaveBeenCalled();
+  });
+
+  // Docked at its first line, then it failed on the dock: its card opened the first line, or nothing, for good.
+  describe('a block taken off the screen while its program ran, which ended meanwhile', () => {
+    async function endedOffScreen(id: string) {
+      const { instance } = mountBlock({ executionId: `exec-${id}`, attachSessionId: `proc-${id}` });
+      await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
+      deliver('process:attached', { processId: `proc-${id}`, state: 'Running' });
+      deliver('process:output', { processId: `proc-${id}`, data: btoa('first line') });
+      await unmount(instance);
+      mounted.splice(mounted.findIndex((m) => m.instance === instance), 1);
+      await tick();
+      mockSend.mockClear();
+      FakeTerminal.instances.length = 0;
+      const again = mountBlock({ executionId: `exec-${id}`, attachSessionId: `proc-${id}`, completed: true });
+      await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
+      return again.instance;
+    }
+
+    it('shows the last screen the daemon kept, not the one it was taken away with', async () => {
+      await endedOffScreen('docked');
+      deliver('process:attached', { processId: 'proc-docked', state: 'Exited' });
+      deliver('process:output', { processId: 'proc-docked', data: btoa('2 failed, 46 passed') });
+      deliver('process:exited', { processId: 'proc-docked', exitCode: 1 });
+
+      await vi.waitFor(() => expect(renderStates.get('exec-docked')?.screen).toEqual(
+        expect.objectContaining({ data: '2 failed, 46 passed' })));
+      expect(FakeTerminal.instances[0].written.join('')).toBe('2 failed, 46 passed');
+      // That one is final: drawn again without asking.
+      expect(renderStates.get('exec-docked')?.screen?.midRun).toBeUndefined();
+    });
+
+    it('shows the screen it was taken away with when the daemon has none', async () => {
+      await endedOffScreen('old');
+      const { correlationId } = sent('process:attach')[0];
+      deliver('process:error', { processId: 'proc-old', correlationId, code: 'not-found', error: 'Process not found' });
+      await pastFirstLayout();
+      expect(FakeTerminal.instances[0].written.join('')).toBe('first line');
+    });
+
+    it('keeps that screen when it is taken away again before the daemon answered', async () => {
+      const instance = await endedOffScreen('hasty');
+      await unmount(instance);
+      mounted.splice(mounted.findIndex((m) => m.instance === instance), 1);
+      await tick();
+      expect(renderStates.get('exec-hasty')?.screen).toEqual(expect.objectContaining({ data: 'first line', midRun: true }));
+    });
   });
 });
 

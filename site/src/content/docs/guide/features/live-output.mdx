@@ -58,6 +58,12 @@ When PowerShell has a known `Set-` command for a property, such as a process's p
 
 Selections (`$sel`) and row actions both run in the shell session that produced the table, on that session's host, held by BeagleTerm's **session server** (the background program that holds your shell sessions). If that session is gone, BeagleTerm tells you and refuses the action rather than rerunning anything or sending it to another host. Run the command again in a live session to get a table you can act on.
 
+## Inspecting pipeline stages
+
+A plain pipeline with several stages, like `Import-Csv orders.csv | Where-Object Country -eq 'DE' | Sort-Object Id`, gets an X-ray strip above its result showing how many objects each stage passed on and how many it dropped. Clicking a stage lists its objects, with those the next stage dropped struck through. That's recorded while the pipeline runs, so nothing runs again. A big stage lists only its first rows, while the counts cover them all.
+
+![BeagleTerm X-ray strip showing pipeline stage counts with dropped rows struck through](film:pipeline-lost-rows)
+
 ## Git panels
 
 Running `git status` in the command bar opens a git panel as a tab instead of printing status text (see [Background and dock](../../features/background-and-dock/)). Inside the panel, you can:

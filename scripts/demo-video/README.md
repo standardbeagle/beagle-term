@@ -218,3 +218,13 @@ Never record a real credential, hostname, user name or email. The container give
 names; agents on camera are deterministic stand-ins (`/claude` is `lib/fake-agent.sh`, `lib/` scripts fake
 the rest), and anything typed is the demo's own.
 
+
+## Putting a film on a page
+
+1. Add the finished film to `standardbeagle/beagle-term-media` with a pull request: a folder `<name>/` with
+   `<name>.webm`, `<name>.vtt` and `<name>-poster.webp`, as `fleet.sh` delivers them.
+2. Write the commit it was merged as into `site/films.json`. The site build downloads that commit to `site/public/films/`.
+3. On the page, on a line of its own: `![What the film shows](film:<name>)`.
+
+The build fails when a page names a film that the pinned commit does not have. A merge publishes the site, so a film that
+shows something unreleased waits for its release.

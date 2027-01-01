@@ -6,6 +6,7 @@ import { unified } from '@astrojs/markdown-remark';
 import starlight from '@astrojs/starlight';
 import starlightLinksValidator from 'starlight-links-validator';
 import remarkRepoDocs from './plugins/remark-repo-docs.mjs';
+import remarkFilms from './plugins/remark-films.mjs';
 import brandAssets from './plugins/brand-assets.mjs';
 import { redirects } from './redirects.mjs';
 import { brand } from './src/brand/brand.mjs';
@@ -57,6 +58,7 @@ export default defineConfig({
           repoUrl: brand.repoUrl,
         },
       ],
+      [remarkFilms, { filmsDir: fileURLToPath(new URL('./public/films', import.meta.url)), base }],
     ],
     }),
   },
@@ -103,6 +105,7 @@ export default defineConfig({
             {
               label: 'Core features',
               items: [
+                'guide/features/desktops-and-command-bar',
                 'guide/features/persistence',
                 'guide/features/remoting',
                 'guide/features/file-transfer',
