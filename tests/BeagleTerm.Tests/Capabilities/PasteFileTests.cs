@@ -207,6 +207,24 @@ public sealed class PasteFileTests : IDisposable
         Assert.False(Directory.Exists(left));
     }
 
+    /// <summary>A file that can never be removed is seen in the log, without the name the user gave it.</summary>
+    [SkippableFact]
+    public async Task AFolderThatCannotBeRemoved_IsLogged()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "an open file holds its folder on Windows only");
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var (handler, id) = await BeginAsync("a.bin", 1, time);
+        await Append(handler, id, 0, 1);
+        var path = (await Dispatch(handler, PasteFileMethods.End, new { uploadId = id })).GetProperty("result").GetProperty("path").GetString()!;
+        time.Advance(PasteRpcHandler.FileRetention + TimeSpan.FromDays(1));
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) handler.PruneFiles();
+        Assert.True(File.Exists(path));
+        Assert.Contains($"attached files: {Path.GetFileName(Path.GetDirectoryName(path))} could not be removed", ServerLog.ReadAllForTests());
+
+        handler.PruneFiles();
+        Assert.False(File.Exists(path));
+    }
+
     /// <summary>The rest of the rule is tests/Statewalk/models/file-kept.kdl.</summary>
     [Fact]
     public async Task AFileIsHeldByAProgramThatRuns_AndFor30DaysMore_AndAnUnfinishedUploadIsNot()
