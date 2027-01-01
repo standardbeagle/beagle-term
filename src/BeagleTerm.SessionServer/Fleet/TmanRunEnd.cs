@@ -2,6 +2,12 @@ using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Fleet;
 
+internal sealed partial class FleetAllocations
+{
+    /// <summary>How the run that <see cref="WrapForQueue"/> gave this label ended, by tman's own record; null when tman does not say.</summary>
+    public Task<RunOutcome?> EndOfRunAsync(string label, CancellationToken ct) => TmanRunEnd.OfAsync(label, ct);
+}
+
 /// <summary>How a run of this host's tman ended, as tman has it on record: it knows of the limits it set and of the kernel's.</summary>
 internal static class TmanRunEnd
 {

@@ -13,7 +13,7 @@ public sealed partial class SessionServer
     {
         var jobs = _jobs = new JobKeeper(new JobStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, BeagleTermPaths.JobsFolderName)), _lifetimes.Store)
         {
-            TmanOutcome = Fleet.TmanRunEnd.OfAsync,
+            TmanOutcome = (label, ct) => _processHandler.Allocations?.EndOfRunAsync(label, ct) ?? Task.FromResult<BeagleTerm.Utilities.RunOutcome?>(null),
             ServerStopping = () => IsEnding,
             Left = (job, problem) => _hostNotices.JobLeft(job.ProcessId, job.Name, problem),
         };
