@@ -423,7 +423,10 @@ export async function waitAnyPty(page, re, timeout = 30_000) {
 export function say(d, id, {wait = true, fallbackMs = 2500} = {}) {
   let hold;
   try { hold = d.say(id, {wait: false}); } catch { hold = d.sleep(fallbackMs); }
-  return wait ? hold : Promise.resolve(hold).then(() => {});
+  if (wait) return hold;
+  const line = Promise.resolve(hold).then(() => {});
+  line.catch(() => {});       // a take that fails closes the page under a playing line: its own error is the one to report
+  return line;
 }
 
 /**
