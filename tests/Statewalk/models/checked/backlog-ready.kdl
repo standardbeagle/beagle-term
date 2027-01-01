@@ -34,16 +34,23 @@
 // finds the record as it should be is no step.
 // Not modelled: which item waits for those files. A ready item in them goes back to Entered; until the daemon has looked, both stand.
 //
+// A started item can let go of files of its plan that it will not change. Here those are the files it has in common with the other one ("Released"),
+// and an open change of this model is one in them: its work is read in the same step, and with such a change nothing is released. Should it change them
+// after all ("Again"), it holds them from the look that finds it, as any file it changes: an item that is only ready gives way, and one that has
+// started goes on beside it. Once that is on main they are free as before. Which paths these are is BacklogReleaseTests'.
+//
 // Safety: no two ready or working items change many of the same files (`an-area-has-one-holder`), a few hold nothing back (`a-few-files-hold-nothing`), an agent works on the code its plan was checked
 // against (`an-agent-works-on-the-checked-code`), one start opens the terminal (`one-start-opens-it`),
 // an item that was put back does not start (`what-is-held-back-waits`), an open agent's files are free only while none of its work is off main, or by
-// its own word (`only-landed-work-is-free`), after a look no file is on record whose change is on main, nor one missing that is not (`the-record-is-the-open-work`), and nothing starts beside an agent that has gone on (`nothing-starts-beside-work`).
+// its own word (`only-landed-work-is-free`), after a look no file is on record whose change is on main, nor one missing that is not (`the-record-is-the-open-work`), nothing starts beside an agent that has gone on (`nothing-starts-beside-work`), a file is let go of only without an open change (`a-released-file-has-no-open-change`),
+// and one that is changed again is held again (`a-file-changed-again-is-held`).
 // The variants, each without one protection: the write does not ask again (`unprotected`); the copy is of what main is now
 // (`any-commit`); the next daemon goes on with a start it finds (`kill`); a second window starts what is taken (`two-windows`);
 // the write does not mind that the item was put back meanwhile (`held`); an agent's files are freed though it went on while git was
 // read (`freed-late`); one that rests is taken for finished whatever it left off main (`off-main`); a start goes by an older look at the
 // agents (`old-look`); one common file is enough to wait (`any-common-file`); its terminal is closed before it was seen to go on, and what was said before that stands (`word-kept`);
-// files are only ever added to the record (`only-added`); an item that waits for its start again is not read (`waiting-unread`).
+// files are only ever added to the record (`only-added`); an item that waits for its start again is not read (`waiting-unread`);
+// a file is let go of without a look at what is open in it (`changed-let-go`); what was let go of once stays free (`release-for-good`).
 model "backlog-ready"
 fixture "two-entered-items"
 
@@ -98,12 +105,19 @@ machine "Sharing" {
 machine "Common" {
     state "Many" initial=#true terminal=#true observe="both change many of the same files, or one may change any"
     state "Few" terminal=#true observe="both change a few of the same files at most, or one only reads what the other changes"
+    state "Released" terminal=#true observe="it let go of the common files of its plan, and has no open change in them"
+    state "Again" terminal=#true observe="it changed them again after it had let go of them, and that is not on main"
     instance "c"
 
     action "plan-apart" environment=#true description="the plan to be written shares only a few files with the other one" {
         move from="Many" to="Few"
         roles "agent"
         requires "p is None" bound=#true
+    }
+    action "release-files" description="its agent says that it will not change them: its work was just read, and has no open change in them" {
+        move from="Many" to="Released"
+        roles "agent"
+        requires "(a is Running or a is Rests) and v is Just and r is Empty" bound=#true
     }
     action "plan-together" environment=#true description="the plan to be written shares many files with the other one" {
         move from="Few" to="Many"
@@ -189,33 +203,33 @@ machine "Item" {
     action "agent-goes-on" environment=#true description="an agent whose files are free takes a prompt" {
         move from="Open" to="Back"
         roles "user" "agent"
-        requires "c is Few or not (b is Working)" bound=#true
+        requires "(c is Few or (c is Released or c is Again) and r is Empty) or not (b is Working)" bound=#true
     }
     action "agent-goes-on-beside" environment=#true description="the same, after the other item has started" {
         move from="Open" to="Beside"
         roles "user" "agent"
-        requires "c is Many and b is Working" bound=#true
+        requires "(c is Many or (c is Released or c is Again) and r is Listed) and b is Working" bound=#true
     }
     action "see-it-work" description="the daemon sees that it works: it holds its files again" {
         move from="Back" to="Running"
         roles "daemon"
-        requires "c is Few or not (b is Ready)" bound=#true
+        requires "(c is Few or (c is Released or c is Again) and r is Empty) or not (b is Ready)" bound=#true
     }
     action "see-it-work-over-ready" description="the same, and the other item, which is only ready, is Entered again" {
         move from="Back" to="Running"
         roles "daemon"
-        requires "c is Many and b is Ready" bound=#true
+        requires "(c is Many or (c is Released or c is Again) and r is Listed) and b is Ready" bound=#true
         effect instance="b" from="Ready" to="Entered"
     }
     action "end-unseen" environment=#true description="its terminal is closed before the daemon saw it work: what it left holds its files" {
         move from="Back" to="Unlanded"
         roles "user"
-        requires "c is Few or not (b is Ready)" bound=#true
+        requires "(c is Few or (c is Released or c is Again) and r is Empty) or not (b is Ready)" bound=#true
     }
     action "end-unseen-over-ready" environment=#true description="the same, and the other item, which is only ready, is Entered again" {
         move from="Back" to="Unlanded"
         roles "user"
-        requires "c is Many and b is Ready" bound=#true
+        requires "(c is Many or (c is Released or c is Again) and r is Listed) and b is Ready" bound=#true
         effect instance="b" from="Ready" to="Entered"
     }
     action "alone-again" description="the other one's work has landed: it holds its files alone" {
@@ -238,17 +252,35 @@ machine "Work" {
     action "make" environment=#true description="its agent changes files" {
         move from="None" to="OffMain"
         roles "agent"
-        requires "a is Running and v is Past" bound=#true
+        requires "a is Running and v is Past and not (c is Released)" bound=#true
+    }
+    action "make-released" environment=#true description="the same, in files it had let go of" {
+        move from="None" to="OffMain"
+        roles "agent"
+        requires "a is Running and v is Past and c is Released" bound=#true
+        effect instance="c" from="Released" to="Again"
     }
     action "make-more" environment=#true description="its agent changes files again after its work was merged" {
         move from="OnMain" to="OffMain"
         roles "agent"
-        requires "(a is Running or a is Back or a is Beside) and v is Past" bound=#true
+        requires "(a is Running or a is Back or a is Beside) and v is Past and not (c is Released)" bound=#true
+    }
+    action "make-more-released" environment=#true description="the same, in files it had let go of" {
+        move from="OnMain" to="OffMain"
+        roles "agent"
+        requires "(a is Running or a is Back or a is Beside) and v is Past and c is Released" bound=#true
+        effect instance="c" from="Released" to="Again"
     }
     action "merge" environment=#true description="its pull request is merged" {
         move from="OffMain" to="OnMain"
         roles "host"
-        requires "v is Past" bound=#true
+        requires "v is Past and not (c is Again)" bound=#true
+    }
+    action "merge-again" environment=#true description="the same, of files it had let go of before: they are free as they were" {
+        move from="OffMain" to="OnMain"
+        roles "host"
+        requires "v is Past and c is Again" bound=#true
+        effect instance="c" from="Again" to="Released"
     }
 }
 
@@ -272,8 +304,15 @@ machine "LookBack" {
     action "list-files" description="the daemon finds files changed that are not on main, and puts them on record" {
         move from="Past" to="Just"
         roles "daemon"
-        requires "w is OffMain and r is Empty" bound=#true
+        requires "w is OffMain and r is Empty and not (c is Again and b is Ready)" bound=#true
         effect instance="r" from="Empty" to="Listed"
+    }
+    action "list-files-over-ready" description="the same, of files it had let go of: the other item, which is only ready, is Entered again" {
+        move from="Past" to="Just"
+        roles "daemon"
+        requires "w is OffMain and r is Empty and c is Again and b is Ready" bound=#true
+        effect instance="r" from="Empty" to="Listed"
+        effect instance="b" from="Ready" to="Entered"
     }
     action "let-go-of-files" description="what was on record is on main: it is taken off, whether or not its folder is still there" {
         move from="Past" to="Just"
@@ -367,17 +406,17 @@ machine "Other" {
     action "weigh-other" description="the daemon looks whether its area is free" {
         move from="Entered" to="Weighed"
         roles "daemon"
-        requires "c is Few or a is Entered or a is Waits or a is Weighed or a is Landed or a is Open" bound=#true
+        requires "(c is Few or (c is Released or c is Again) and r is Empty) or a is Entered or a is Waits or a is Weighed or a is Landed or a is Open" bound=#true
     }
     action "make-other-ready" description="it is written as ready, if that still holds" {
         move from="Weighed" to="Ready"
         roles "daemon"
-        requires "c is Few or a is Entered or a is Waits or a is Weighed or a is Landed or a is Open" bound=#true
+        requires "(c is Few or (c is Released or c is Again) and r is Empty) or a is Entered or a is Waits or a is Weighed or a is Landed or a is Open" bound=#true
     }
     action "other-not-ready-after-all" description="something came between: it stays Entered and names the item" {
         move from="Weighed" to="Entered"
         roles "daemon"
-        requires "not (c is Few or a is Entered or a is Waits or a is Weighed or a is Landed or a is Open)" bound=#true
+        requires "not ((c is Few or (c is Released or c is Again) and r is Empty) or a is Entered or a is Waits or a is Weighed or a is Landed or a is Open)" bound=#true
     }
     action "other-gives-way" description="the user makes the first one ready instead" {
         move from="Ready" to="Entered"
@@ -386,7 +425,7 @@ machine "Other" {
     action "start-other" description="the other item starts, unless an agent whose files were free is seen to work" {
         move from="Ready" to="Working"
         roles "daemon"
-        requires "c is Few or not (a is Back)" bound=#true
+        requires "(c is Few or (c is Released or c is Again) and r is Empty) or not (a is Back)" bound=#true
     }
     action "land-other" environment=#true description="its work lands, or the user gives it up" {
         move from="Working" to="Landed"
@@ -438,12 +477,14 @@ invariant "an-agent-works-on-the-checked-code" "a is Running => k is OfChecked"
 invariant "one-start-opens-it" "not (s1 is Opening and s2 is Opening)"
 invariant "only-landed-work-is-free" "a is Open => (not (w is OffMain) or d is Counts)"
 invariant "the-record-is-the-open-work" "v is Just => ((w is OffMain and r is Listed) or (not (w is OffMain) and r is Empty))"
+invariant "a-released-file-has-no-open-change" "c is Released => not (w is OffMain)"
+invariant "a-file-changed-again-is-held" "(c is Again and r is Listed and (a is Running or a is Rests or a is Unlanded)) => not (b is Ready)"
 invariant "nothing-starts-beside-work" "(c is Many and a is Back) => not (b is Working)"
 invariant "what-is-held-back-waits" "h is On => (a is Entered or a is Waits or a is Weighed)"
 
 variant "unprotected" expect="an-area-has-one-holder" description="the write does not ask again whether the area is free" {
     change "Item.make-ready" "requires" from="h is Off and p is Fits and (c is Few or b is Entered or b is Weighed or b is Landed)" to="h is Off and p is Fits"
-    change "Other.make-other-ready" "requires" from="c is Few or a is Entered or a is Waits or a is Weighed or a is Landed or a is Open" to="b is Weighed"
+    change "Other.make-other-ready" "requires" from="(c is Few or (c is Released or c is Again) and r is Empty) or a is Entered or a is Waits or a is Weighed or a is Landed or a is Open" to="b is Weighed"
 }
 
 variant "any-common-file" expect="a-few-files-hold-nothing" description="one file that both change, or one only reads, keeps an item waiting" {
@@ -501,7 +542,7 @@ variant "off-main" expect="only-landed-work-is-free" description="an agent that 
 }
 
 variant "old-look" expect="nothing-starts-beside-work" description="a start goes by an older look at the agents" {
-    change "Other.start-other" "requires" from="c is Few or not (a is Back)" to="b is Ready"
+    change "Other.start-other" "requires" from="(c is Few or (c is Released or c is Again) and r is Empty) or not (a is Back)" to="b is Ready"
 }
 
 variant "only-added" expect="the-record-is-the-open-work" description="a look adds the files it finds to the record, and takes none off it" {
@@ -517,4 +558,12 @@ variant "waiting-unread" expect="the-record-is-the-open-work" description="a loo
             requires "a is Entered and r is Listed" bound=#true
         }
     }
+}
+
+variant "changed-let-go" expect="a-released-file-has-no-open-change" description="a file is let go of without a look at what is open in it" {
+    change "Common.release-files" "requires" from="(a is Running or a is Rests) and v is Just and r is Empty" to="a is Running or a is Rests"
+}
+
+variant "release-for-good" expect="a-file-changed-again-is-held" description="what was let go of once stays free, whatever is changed there later" {
+    change "LookBack.list-files" "requires" from="w is OffMain and r is Empty and not (c is Again and b is Ready)" to="w is OffMain and r is Empty"
 }
