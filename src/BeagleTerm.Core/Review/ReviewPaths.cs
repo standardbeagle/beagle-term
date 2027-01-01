@@ -96,12 +96,9 @@ internal sealed partial class ReviewPaths
         if (raw.Contains("://", StringComparison.Ordinal)) return new(null, "it names a web or file address, not a path");
         if (SpellingProblem(raw) is { } spelling) return new(null, spelling);
 
-        // A Windows path read on another system (the tests): its separators are separators there too, and a drive is elsewhere.
-        if (_shell == ReviewShell.Windows && !OperatingSystem.IsWindows())
-        {
-            if (raw.Length > 1 && raw[1] == ':') return new(null, "it goes outside the project folder");
-            raw = raw.Replace('\\', '/');
-        }
+        // A drive is elsewhere on another system (the tests).
+        if (_shell == ReviewShell.Windows && !OperatingSystem.IsWindows() && raw.Length > 1 && raw[1] == ':') return new(null, "it goes outside the project folder");
+        raw = Slashes(raw);
 
         var from = cwd;
         if (!Path.IsPathRooted(raw))
@@ -112,15 +109,49 @@ internal sealed partial class ReviewPaths
             if (!Same(at, Root) && !Under(at, Root)) return new(at, "it goes outside the project folder");
             if (!InANameOfRoot(cwd, at)) return new(null, "its folder is reached through a link into the middle of the project");
             from = at;
+            if (GoesAboveRoot(from, raw)) return new(null, "it goes outside the project folder");
         }
         if (Physical(from, raw) is not { } real) return new(null, "its path could not be followed");
         if (!Same(real, Root) && !Under(real, Root)) return new(real, "it goes outside the project folder");
+        // `link/../x` is beside the link by spelling, and beside what it leads to for the kernel.
+        var spelled = Path.GetFullPath(Path.Combine(from, raw));
+        if (Physical(spelled, spelled) is not { } same || !Same(same, real)) return new(real, "it goes back up through a link");
         return new(real, null);
     }
 
     /// <summary>
+    /// <see cref="Locate"/> for a folder that later steps run in. A shell remembers it by its spelling, so one reached through a link
+    /// into the middle of the project is asked about: a later <c>..</c> would lead elsewhere than from the real folder.
+    /// </summary>
+    public Found LocateFolder(string raw, string cwd)
+    {
+        var at = Locate(raw, cwd);
+        return at.Problem is not null || InANameOfRoot(Path.Combine(cwd, Slashes(raw)), at.Real!) ? at
+            : new(at.Real, "it goes through a link into the middle of the project");
+    }
+
+    /// <summary>A Windows path read on another system (the tests): its separators are separators there too.</summary>
+    private string Slashes(string raw) => _shell == ReviewShell.Windows && !OperatingSystem.IsWindows() ? raw.Replace('\\', '/') : raw;
+
+    /// <summary>
+    /// Whether a relative path climbs above <see cref="Root"/> on its way, also when it comes back by the root's own name: beside
+    /// another name for the root lies another folder of that name.
+    /// </summary>
+    private bool GoesAboveRoot(string from, string raw)
+    {
+        foreach (var segment in raw.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+        {
+            if (segment.Length == 0 || segment == ".") continue;
+            if (segment != "..") from = Path.Combine(from, segment);
+            else if (Same(from, Root!)) return true;
+            else from = Path.GetDirectoryName(from) ?? from;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Whether <paramref name="cwd"/>, really <paramref name="real"/>, is that folder within the project as some name for
-    /// <see cref="Root"/> shows it. Then <c>..</c> leads to the same place for a program that follows links and for one that goes
+    /// <see cref="Root"/> shows it. Then <c>..</c>, as far up as the root, leads to the same place for a program that follows links and for one that goes
     /// by spelling (Win32, Node). Through a link to a folder inside the project the second kind leaves the project.
     /// </summary>
     private bool InANameOfRoot(string cwd, string real)
@@ -138,8 +169,8 @@ internal sealed partial class ReviewPaths
     /// <summary>What is wrong with a path by its spelling alone, or null. Touches no disk.</summary>
     private string? SpellingProblem(string raw)
     {
-        // On Windows a network path is one in every shell.
-        if ((_shell == ReviewShell.Windows || OperatingSystem.IsWindows()) && raw.Length > 1 && raw[0] is '\\' or '/' && raw[1] is '\\' or '/')
+        // On Windows a network path is one in every shell; `\??\UNC\server` is one too.
+        if ((_shell == ReviewShell.Windows || OperatingSystem.IsWindows()) && raw.Length > 1 && raw[0] is '\\' or '/' && raw[1] is '\\' or '/' or '?')
             return "it names a network or device path";
         if (_shell == ReviewShell.Windows)
         {

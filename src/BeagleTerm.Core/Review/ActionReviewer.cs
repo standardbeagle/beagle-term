@@ -206,7 +206,7 @@ public sealed class ActionReviewer
             {
                 if (step.Argv.Count != 2 || step.Argv[1] is "-" || step.Argv[1].StartsWith('-') || step.Redirects.Count > 0 || step.Env.Count > 0)
                     return ReviewVerdict.Unclear("it changes folder in a way BeagleTerm does not follow");
-                var at = paths.Locate(step.Argv[1], cwd);
+                var at = paths.LocateFolder(step.Argv[1], cwd);
                 if (at.Problem is { } problem) return Outside(problem);
                 if (!Directory.Exists(at.Real)) return ReviewVerdict.Unclear("it goes to a folder that isn't there yet");
                 cwd = at.Real!;
@@ -387,7 +387,7 @@ public sealed class ActionReviewer
             if (w[i] == "--no-pager") continue;
             if (w[i] == "-C" && i + 1 < w.Count)
             {
-                var dir = paths.Locate(w[++i], at);
+                var dir = paths.LocateFolder(w[++i], at);
                 if (dir.Problem is { } problem) return Outside(problem);
                 at = dir.Real!;
                 continue;

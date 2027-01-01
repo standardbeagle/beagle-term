@@ -594,8 +594,11 @@ public class ActionReviewerTests(ReviewProject project) : IClassFixture<ReviewPr
         foreach (var line in new[] { "git status", "npm test", "cd src && cat app.ts" })
             Assert.True(await project.RunAsync(line, cwd: link, chatCwd: link) is { Allow: true }, line);
         Assert.False((await project.RunAsync("git status", cwd: Path.Combine(link, "nested"), chatCwd: link)).Allow);
-        // `..` leads out of the project's real folder, not out of the link's.
-        foreach (var path in new[] { "../notes.txt", "../outside/file.txt", "away.txt", ".env", "plain.txt" })
+        Assert.True((await project.RunAsync($"cd '{link}' && npm test", cwd: link, chatCwd: link)).Allow);
+        foreach (var line in new[] { "cd ../proj && npm test", "cd src && cd ../../proj && cat notes.txt" })
+            Assert.False((await project.RunAsync(line, cwd: link, chatCwd: link)).Allow, line);
+        // Beside the link lies another `proj` than beside the real folder.
+        foreach (var path in new[] { "../notes.txt", "../proj/notes.txt", "src/../../proj/notes.txt", "../outside/file.txt", "away.txt", ".env", "plain.txt" })
             Assert.False((await Ask(ReviewAction.Edit, path)).Allow, path);
     }
 
@@ -618,9 +621,26 @@ public class ActionReviewerTests(ReviewProject project) : IClassFixture<ReviewPr
         Assert.True((await Edit(Path.Combine(project.Root, "notes.txt"))).Allow);
     }
 
+    /// <summary>A shell goes up from a link by its spelling, the kernel from where the link leads.</summary>
+    [SkippableFact]
+    public async Task GoingUpFromALinkInTheProject_IsAskedAbout()
+    {
+        Skip.IfNot(project.Links, "symbolic links need a privilege here");
+        var link = Path.Combine(project.Root, "inner");
+        Directory.CreateSymbolicLink(link, Path.Combine(project.Root, "node_modules", ".bin"));
+        try
+        {
+            Assert.False((await project.RunAsync("cd inner && cd ../.. && rm -rf dist")).Allow);
+            Assert.False((await project.RunAsync("cat inner/../notes.txt")).Allow);
+            Assert.True((await project.RunAsync("cat inner/jest")).Allow);
+        }
+        finally { Directory.Delete(link); }
+    }
+
     [Theory]
     [InlineData(@"\\server\share\proj")]
     [InlineData(@"\\?\C:\proj")]
+    [InlineData(@"\??\UNC\server\share\proj")]
     public void ANetworkFolderThatARequestNames_IsRefusedByItsSpelling(string cwd)
     {
         var found = new ReviewPaths(project.Root, ReviewShell.Windows).Locate(".", cwd);
