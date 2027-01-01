@@ -16,7 +16,7 @@ interface WindowKeyActs {
   openHelp(): void;
   /** The terminal of the desktop on screen. */
   terminal(): { goToCommandInput?(): void } | null | undefined;
-  activeOverlay(): DesktopOverlayState | undefined;
+  activeOverlay(): DesktopOverlayState | null;
 }
 
 /** The window's own listeners: its keys, and focus that comes to the window or lands on nothing. Returns the end of them. */

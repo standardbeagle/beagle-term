@@ -103,7 +103,7 @@
   import FileTreePanel from '$lib/components/window/FileTreePanel.svelte';
   import DecisionDialogs from '$lib/components/window/DecisionDialogs.svelte';
   import { createOverlayManager } from '$lib/stores/overlay-manager.svelte';
-  import { on, send as sendMessage } from '$lib/stores/messages';
+  import { send as sendMessage } from '$lib/stores/messages';
   import { connectionKindFromString } from '$lib/utils/connection';
   import type { ConnectionEntry } from '$lib/utils/connection-autocomplete';
   import { connectedShellHosts, openWindowsShell } from '$lib/stores/windows-shells';
