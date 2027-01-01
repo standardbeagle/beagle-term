@@ -11,6 +11,7 @@
   import { putBackUnsent } from '$lib/utils/put-back-unsent';
   import type { AiChatProviderConfig } from '$lib/components/AiChat.svelte';
   import { acpAgent, agentFace } from '$lib/utils/dock-identity';
+  import { acpCallerId } from '$lib/utils/chat-caller';
   import ChatQueue from '$lib/components/ai/ChatQueue.svelte';
   import type { ChatQueueOp } from '$lib/stores/chat-queue';
   import type { AcpTerminalState } from '$lib/stores/acp-terminals.svelte';
@@ -136,6 +137,9 @@
   // a user cannot otherwise tell — every ACP agent renders through this same panel.
   const agent = $derived(acpAgent(command || link.attachedCommand));
   const agentWord = $derived(command || link.attachedCommand ? agentFace(agent).label : '');
+  /** What its agent posts, asks and waits as. */
+  const callerId = $derived(session.sessionId ? acpCallerId(session.sessionId) : null);
+
   const providerConfig: AiChatProviderConfig = $derived({
     title: agentWord ? `${agentWord} (ACP)` : 'Agent (ACP)',
     agent,
@@ -250,7 +254,7 @@
   reattachFailure={link.reattachFailure}
   recoveredNotice={link.recoveredNotice}
   {session}
-  promptCacheId={session.sessionId ? `acp-${session.sessionId}` : null}
+  surfaceOwner={callerId}
   {desktopId}
   provider={providerConfig}
   onSetup={link.setup}
@@ -333,7 +337,7 @@
     {#if kept.signedOut}
       <AcpSignInCard signIn={kept.signedOut} onRetry={link.retrySignIn} />
     {/if}
-    <AcpAsks {kept} {prompts} agentId={`acp-${session.sessionId}`} agentName={agentWord || 'The agent'} folds={session.turnFolds}
+    <AcpAsks {kept} {prompts} agentId={callerId} agentName={agentWord || 'The agent'} folds={session.turnFolds}
       onTell={tell} onSetOption={setConfigOption} />
   {/snippet}
 </AiChat>

@@ -34,6 +34,7 @@ vi.mock('./InlinePtyTerminal.svelte', () => ({ default: () => {} }));
 
 import AcpChat from './AcpChat.svelte';
 import { chatActivityState, chatStatusText, createAiChatSession } from '$lib/stores/ai-chat.svelte';
+import { surfaces } from '$lib/stores/surfaces.svelte';
 
 const SESSION = 'acp-1';
 let host: HTMLElement | null = null;
@@ -74,6 +75,7 @@ afterEach(async () => {
   host = null;
   handlers.clear();
   mockSend.mockReset();
+  surfaces.reset();
 });
 
 describe('an /acp chat whose agent waits on a card', () => {
@@ -109,5 +111,38 @@ describe('an /acp chat whose agent waits on a card', () => {
     session.settleTurnLocally('Stopped.');
     deliver('acp:waitingOn', { waitingOn: 'Which database?' });
     expect(session.blockedOnUser).toBe(false);
+  });
+});
+
+describe('what the agent of an /acp chat asks on a surface', () => {
+  const asks = (id: string, ownerProcessId: string, extra: Record<string, unknown> = {}) => surfaces.changed({
+    sessionId: 'sm-1',
+    surface: {
+      id, ownerProcessId, kind: 'markdown', placement: 'panel', state: 'fresh', seq: 1, title: id, actions: [],
+      emitter: { name: 'Antigravity chat' }, data: { markdown: id }, review: { state: 'pending', since: '2026-12-01T09:00:00Z' }, ...extra
+    }
+  });
+  const interview = { kind: 'frame', data: { app: 'beagle-interview/1', status: 'asking', questions: [] } };
+  const shown = (testid: string) => host!.querySelector(`[data-testid="${testid}"]`);
+
+  it('marks the chat that asks, and no other', async () => {
+    await attached();
+    asks('plan', 'acp-another');
+    asks('round', 'acp-another', interview);
+    await settle();
+    expect(shown('post-marker')).toBeNull();
+    expect(shown('interview-chip')).toBeNull();
+    asks('plan', `acp-${SESSION}`);
+    asks('round', `acp-${SESSION}`, interview);
+    await settle();
+    expect(shown('post-marker')).not.toBeNull();
+    expect(shown('interview-chip')).not.toBeNull();
+  });
+
+  it('draws a report nobody is asked about above the transcript', async () => {
+    await attached();
+    asks('report', `acp-${SESSION}`, { review: undefined, data: { markdown: 'Three tables moved' } });
+    await settle();
+    expect(shown('agent-carousel')?.textContent).toContain('report');
   });
 });

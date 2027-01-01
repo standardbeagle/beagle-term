@@ -24,7 +24,7 @@
     kept: AcpChatState;
     prompts: AcpPrompts;
     /** The chat in its host's list of paused agents. */
-    agentId: string;
+    agentId: string | null;
     agentName: string;
     /** The chat's turns: who makes the call that is asked about. */
     folds: Record<string, ChatTurnFold>;
