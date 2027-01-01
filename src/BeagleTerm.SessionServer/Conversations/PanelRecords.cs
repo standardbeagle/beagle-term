@@ -1,6 +1,7 @@
 using System.Buffers.Text;
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.Core.Utilities;
 using BeagleTerm.SessionServer.Cleanup;
 using BeagleTerm.SessionServer.Shutdown;
 using BeagleTerm.Utilities;
@@ -49,7 +50,15 @@ internal sealed class PanelRecords
     private static readonly HashSet<string> Others = [ConsoleProcess.TranscriptKind, LegacyCopilotTranscripts.TranscriptKind, "claude-account", ClaudeConversationLinks.Kind];
 
     /// <summary>What a chat's stream named, for as long as its file stays the same.</summary>
-    private readonly Dictionary<string, (FileFacts At, IReadOnlyList<string> Ids)> _streams = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (StreamStamp At, IReadOnlyList<string> Ids)> _streams = new(StringComparer.Ordinal);
+
+    /// <summary>Which file was read, and how far it was written: equal only for the same file with the same content. Asked of the open file, so on every system.</summary>
+    private readonly record struct StreamStamp(string File, long Length, DateTime WrittenAt)
+    {
+        /// <summary>Null where the system can't tell one file from another: then it is read each time.</summary>
+        public static StreamStamp? Of(FileStream stream) => OpenFileIdentity.Of(stream.SafeFileHandle) is { } file
+            ? new(file, stream.Length, System.IO.File.GetLastWriteTimeUtc(stream.SafeFileHandle)) : null;
+    }
 
     /// <summary>Of every instance on this host: its data folder is the default one's, or in <c>instances</c> there.</summary>
     public static IReadOnlyList<RecordsPlace> PlacesOfThisHost()
@@ -128,7 +137,8 @@ internal sealed class PanelRecords
     /// <returns>The key the file is kept under.</returns>
     private string ReadRecord(RecordsPlace place, string file, string kind, List<PanelRecord> found)
     {
-        using var lines = new StreamReader(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var lines = new StreamReader(stream);
         using var header = JsonDocument.Parse(lines.ReadLine() ?? "");
         var h = header.RootElement;
         if (h.GetProperty("beagleTranscript").GetInt32() != 1 || Said(h, "kind") != kind) throw new ThreadsUnknownException($"a record of kind {kind} in a form this version does not know");
@@ -141,7 +151,7 @@ internal sealed class PanelRecords
                         using (var thread = JsonDocument.Parse(line)) found.Add(new(place, kind, Said(thread.RootElement, "chatId"), [], Folders(Said(thread.RootElement, "cwd")), true) { Agent = Claude });
                 break;
             case Pipes:
-                var named = NamedIn(file, lines);
+                var named = NamedIn(file, StreamStamp.Of(stream), lines);
                 found.Add(new(place, kind, key, named, Folders(Said(h, "cwd")), true)
                 {
                     Agent = Claude, Conversation = named.Count > 0 ? ClaudeConversation(named[^1]) : null, Earlier = [.. named.SkipLast(1).Select(ClaudeConversation)],
@@ -190,10 +200,9 @@ internal sealed class PanelRecords
     private static string? AgentIn(string? conversation) => conversation?.Split(':')[0] is (Claude or "acp") and var kind ? kind : null;
 
     /// <summary>The conversations a chat's stream names, in the order it last named them. It is base64 of pieces that end anywhere; some lines are the server's own notes.</summary>
-    private IReadOnlyList<string> NamedIn(string file, StreamReader lines)
+    private IReadOnlyList<string> NamedIn(string file, StreamStamp? at, StreamReader lines)
     {
-        if (FileFacts.Of(file) is not { } at) throw new FileNotFoundException();
-        if (_streams.TryGetValue(file, out var seen) && seen.At.SameAs(at)) return seen.Ids;
+        if (at is not null && _streams.TryGetValue(file, out var seen) && seen.At == at) return seen.Ids;
         var ids = new List<string>();
         var rest = "";
         while (lines.ReadLine() is { } line)
@@ -209,7 +218,7 @@ internal sealed class PanelRecords
             rest = rest[^Math.Min(rest.Length, 100)..];
         }
         foreach (var gone in _streams.Keys.Where(f => !File.Exists(f)).ToList()) _streams.Remove(gone);
-        _streams[file] = (at, ids);
+        if (at is { } read) _streams[file] = (read, ids);
         return ids;
     }
 
