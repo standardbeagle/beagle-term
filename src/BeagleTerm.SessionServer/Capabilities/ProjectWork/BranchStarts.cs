@@ -1,4 +1,5 @@
 using System.Globalization;
+using BeagleTerm.SessionServer.Branches;
 
 namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 
@@ -110,10 +111,14 @@ internal sealed class BranchStarts : IAsyncDisposable
     private static async Task<Start> GitAsync(Branch branch, CancellationToken ct)
     {
         if (!Directory.Exists(branch.Root)) return default;
-        // Full names: a branch called like an option or a tag is still that branch. A merge only brings in what others did.
-        var result = await new BeagleTerm.PowerShell.Git.GitService()
-            .RunGitAsync(["log", "--reverse", "--no-merges", "--format=%at %ct", $"refs/remotes/origin/{branch.Default}..refs/heads/{branch.Name}", "--"], branch.Root, ct).ConfigureAwait(false);
-        return result.ExitCode == 0 ? new Start(First(result.Stdout, branch.After), Known: true) : default;
+        // Full names: a branch called like an option or a tag is still that branch.
+        var refs = new GitRefs();
+        if ((await refs.TipAsync(branch.Root, "refs/remotes/origin/" + branch.Default, ct).ConfigureAwait(false)).Sha is not { } shared
+            || (await refs.TipAsync(branch.Root, "refs/heads/" + branch.Name, ct).ConfigureAwait(false)).Sha is not { } tip) return default;
+        // Asked of the commits and not of the names: it is then asked once, until one of the two branches moves. A merge only brings in what others did.
+        var result = await RepositoryGit.AboutCommitsAsync(branch.Root, [shared, tip],
+            ["log", "--reverse", "--no-merges", "--no-show-signature", "--format=%at %ct", $"{shared}..{tip}", "--"], ct).ConfigureAwait(false);
+        return result is { ExitCode: 0, TimedOut: false, Truncated: false } ? new Start(First(result.Stdout, branch.After), Known: true) : default;
     }
 
     /// <summary>
