@@ -11,3 +11,7 @@
 }
 
 .compare-note { font-size: var(--sl-text-sm); color: var(--sl-color-gray-3); }
+
+/* A film on a page (plugins/remark-films.mjs). */
+.film { margin-inline: 0; }
+.film video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; border: 1px solid var(--sl-color-hairline); border-radius: 0.5rem; }
