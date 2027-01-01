@@ -220,7 +220,8 @@ export function parseTransferCommand(
       if (!localPath) {
         return { ok: false, error: SYNC_UP_USAGE };
       }
-      const targetDir = parts[3] || context.cwd;
+      // Absolute, as for `/sync down`: the host would read a relative one against a folder of its own.
+      const targetDir = parts[3] ? resolveHostPath(parts[3], context.cwd) : context.cwd;
       if (!targetDir) {
         return {
           ok: false,

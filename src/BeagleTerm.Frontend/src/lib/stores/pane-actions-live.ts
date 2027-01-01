@@ -19,10 +19,10 @@ export const paneActions = createPaneActions({
     desktopStore.canMergeTerminal(desktopId, processId) && desktopStore.mergeTerminal(desktopId, processId).ok,
   zoomedPane: (desktopId) => desktopStore.visiblePaneLayout(desktopId)?.zoomed ?? null,
   zoom: (desktopId, processId) => { desktopStore.togglePaneZoom(desktopId, processId); },
-  openTerminalSplit: (desktopId, processId, split) => {
+  openTerminalSplit: (desktopId, processId, split, program) => {
     const process = desktopStore.desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
     const sm = process?.sessionManagerId ? sessionManagerStore.getSessionManager(process.sessionManagerId) : undefined;
     const place = newTerminalPlaceFor(process, sm, (id) => sessionManagerStore.getCwd(id));
-    desktopStore.createPtyProcess(desktopId, undefined, undefined, undefined, { ...place, beside: processId, split, byUser: true });
+    desktopStore.createPtyProcess(desktopId, program, undefined, undefined, { ...place, beside: processId, split, byUser: true });
   }
 });

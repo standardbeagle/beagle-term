@@ -1,35 +1,90 @@
 ---
 title: Agents in BeagleTerm
-description: What a coding agent running in a BeagleTerm terminal can show you besides text, and what each looks like on your side.
+description: What a coding agent with BeagleTerm's plugin can put in front of you besides scrollback, where each appears, and how to answer.
 ---
 
-After this page you know what an agent in a BeagleTerm terminal can put in front of you, where it shows up, and how to answer it.
+In an ordinary terminal, a coding agent drops questions, tables, plans, and `localhost` URLs into one wall of scrollback, with a question buried paragraphs up. In BeagleTerm, the `beagleterm` [agent plugin](../coding-agents/#the-agent-plugin) gives it skills and an MCP server (the program an agent starts to get BeagleTerm's tools) so it puts buttons, tabs, approval cards, and web pages in front of you instead.
 
-A coding agent (Claude Code, Codex, Gemini CLI and others) running in a BeagleTerm terminal gets the `beagleterm` [agent plugin](../coding-agents/#the-agent-plugin): skills and an MCP server that let it use the window instead of printing everything into its terminal. You do not have to be watching that terminal. What it posts reaches you on any desktop, in the Inbox and on your phone.
+Claude Code 2.1.280 or later loads it automatically in a terminal or `/claude` chat (a chat panel `/claude` opens), with no setup. With Claude Code installed and signed in, start `claude` in a terminal and ask:
 
-The plugin steers the agent to the right one of these without being told. You can also ask for one by name: "ask me as a question", "show the results as a table", "open it in the browser panel".
+```text
+Ask me as a question whether to run the unit tests or the full suite first, with two options.
+```
+
+BeagleTerm opens the **question panel** beside your terminals (or above them in a narrow window) without taking focus. Its card lists options with the recommended one already selected, plus a box for your own words. Pick an option or type a reply, then click **Answer**; clicking an option alone doesn't send it. Closing the panel sends nothing and leaves the question open.
+
+The plugin's skills usually guide the agent to pick the right control, though the agent may still print. You can ask by name—"ask me as a question", "show that as a table", or "open it in the BeagleTerm browser". [Setup for other agents](#setup-for-other-agents) is below.
 
 ## What you see
 
-| The agent wants to... | What it uses | What you see |
-| --- | --- | --- |
-| ask you one decision | a notice with question options | An option card in the project's queue and the Inbox, with the agent's recommended option marked and a one-line consequence on each. Click an option; the answer goes straight back to the agent. The top bar counts open questions. |
-| ask several things, or settle a plan first | an interview | An item in the panel that lists everything waiting for you, one card per decision: choices, yes/no, sliders, rankings, side-by-side mockups, a sketch pad. You can accept every recommendation at once. The agent ends with a summary you confirm or correct. |
-| tell you it finished, is blocked, or needs you | a notice | A row in the project's queue with a one-line summary. Click it to read the full report beside your terminals. "Needs you" notices raise attention: the desktop's tab lights and you get a system notification if you are elsewhere. |
-| show results, a plan, a table or a chart | a surface | A panel above the agent's output: a table, a chart, a progress bar, a form or a full HTML page. It updates in place as the agent works. A pinned note keeps one status line visible. A plan to approve has Approve and Request changes buttons. |
-| show you a web page or dev server | the browser | The page opens in your own browser or in a browser panel beside the terminal, as your "Open web pages in" setting says. On a WSL or SSH host, `localhost` is forwarded for you. Sign-in pages always open in your system browser. |
-| show you a file or a diff | the editor and viewer | The file opens in an editor overlay at the right line, or an offer on the agent's terminal opens a diff. When the agent replaces the text of an open editor, the change stays unsaved so you see it first. |
-| run a long build or test suite | operations and checks | The run keeps going if the agent or the window closes. Its results, with failed tests and `file:line` diagnostics, appear in the Checks panel. |
-| ask another agent something | the mailbox | Nothing is typed into the other agent's prompt. The message waits in its mailbox, and an envelope with the unread count marks that terminal in every view until the agent reads it. |
-| use an API key | secrets | The agent runs the command with the key you stored in Settings > Secrets. It never sees the value and never asks you to paste one. |
-| start helpers | panes | Each helper opens as a tile beside the agent's terminal (agent teams and other tmux tools work as is). You can watch it, answer it and stop it. |
+### Questions, interviews, plans, and notices
+
+Anything the agent waits for—a question, interview, plan, form, or page needing input—opens in the question panel, not as a tab. Single-question options can each include a one-line note.
+
+For several decisions, the agent opens an **interview** with one card each: choices, yes/no, sliders, rankings, mockups, or a sketch pad. Each card has a note box and **You decide** (interviews only) to hand that choice back. Click **Accept all recommendations** to take the defaults, then confirm the summary.
+
+A plugin plan opens with **Approve** and **Request changes** (a `/claude` chat uses its own plan buttons).
+
+A **notice** shows a title and one-line summary. Open it in the question panel from the **Inbox** (beta) sidebar list, or with `Ctrl+Alt+J` when it needs you. Ordinary updates stay quiet, while one asking for action lights up its **desktop** tab—a sidebar tab with its console, terminals, and chats. The tab doesn't light while that desktop is in front in a focused window. Unfocused windows get an OS notification (sound is off by default). The **status bar** counts waiting items, and `Ctrl+Alt+J` jumps to the next one.
+
+### Tables, charts, and pinned notes
+
+Display-only output—a table, chart, list, progress bar, or HTML page—opens as a **surface**, a tab in front of the agent's terminal in the same **pane** (tile). The terminal stays on the tab next to it; to see both side by side, click **Move ▾** on the tab and pick **New pane right**.
+
+For status that shouldn't scroll away, it can place a **pinned note** (one line above output) or a **live widget** (a block above the terminal). All three update in place and survive closing the window because the **session server** (the background program holding your work) owns them, though a server restart clears them.
+
+### Web pages and dev servers
+
+Starting a dev server opens nothing by itself. When the agent opens a URL, BeagleTerm checks **Settings > General > Browser > Open web pages in**: your **System browser** (default) or the **BeagleTerm browser**, a panel beside your terminal. Ask for the BeagleTerm browser by name to show the app it's building there, or run `bctl browser open` to open a panel either way.
+
+On WSL or SSH hosts, BeagleTerm forwards `localhost` automatically so you don't need a tunnel. Sign-in pages always open in your system browser.
+
+### Files, diffs, and build checks
+
+Opening a file shows an **editor overlay** over your terminals at the line the agent named. Text the agent writes there stays unsaved until you save it. The agent's direct edits on disk aren't held for review. When the agent has a diff, it posts a card where you can open the diff.
+
+A build or test run started through BeagleTerm keeps going if the agent ends or the window closes. For recognized builds, tests, and linters, a **Checks** chip appears on the terminal's block. Click it to open the **Checks** panel of failed tests and `file:line` errors; it never opens on its own.
+
+### Working with multiple agents
+
+Messages between agents wait in the receiver's **mailbox** with an unread envelope count on that terminal, instead of pasting into its prompt. When the receiver is idle, BeagleTerm types `[beagleterm] 1 unread message from ...` so that agent checks its mail. Disable that with `BEAGLE_MAILBOX_PING=off`.
+
+Helpers from Claude Code's agent teams and panes from `tmux split-window` open as ordinary terminals beside the agent, so you can watch, type in, or close them.
+
+### Secrets
+
+When a command needs an API key from **Settings > Secrets**, BeagleTerm puts it in that command's environment without showing the agent. A command the agent writes can still use or print it, though BeagleTerm redacts known values from output the agent reads through BeagleTerm.
 
 ## Answering
 
-- **Questions and interviews** are answered in place, in the window or on your phone. Leaving a question open is "not now", never an answer. The agent keeps waiting.
-- **Your own words count.** Every question has a note box, and choices have "something else". "You decide" hands the decision back to the agent.
-- **Nothing runs by itself.** A surface's buttons act only when you press them. A command an agent offers is typed into its terminal only after you agree, and never with Enter pressed for you.
+Click **Dismiss** to cancel a request and notify the agent. An answered panel closes itself two minutes later unless the agent asked to keep it open. Waiting items and answered questions also live in the **Inbox** (beta).
+
+Buttons on a card or surface do nothing until clicked. When one offers a command, the card shows `Type into the terminal (you press Enter):` and a **Type it** button, which types it without pressing Enter. That applies only to buttons; the agent still runs its own commands under its own permissions.
+
+By default you can answer plugin questions and notices from a phone paired over Tailscale. Permission prompts for `/acp` and `/claude` chats follow separate rules; see [Coding agents](../coding-agents/).
 
 ## When an agent still prints
 
-Agents keep their working notes in the terminal. If one asks a question in plain text anyway, the session server tells it, in the reply to its post, to ask it as a question with options. You can always say "post that as a question".
+Agents keep working notes in the terminal. If a notice ends in a question with no options, the session server tells the agent to post a question card instead. A question printed only in scrollback isn't caught, so tell the agent "post that as a question".
+
+## Setup for other agents
+
+Codex, opencode, Gemini CLI, and Copilot CLI run at a prompt and read their own configs, so add BeagleTerm's MCP server and skills with:
+
+```bash
+bctl agents setup --agent codex
+```
+
+Replace `codex` with `opencode`, `gemini`, `copilot`, or `all`.
+
+For `/acp` chats (Agent Client Protocol agents), the session server offers the MCP server with no setup. Tools that need a terminal, like surfaces, return `no-identity` there; notices, questions, and messages work.
+
+To turn the plugin off or remove setup, see [the agent plugin](../coding-agents/#the-agent-plugin).
+
+## If nothing shows up
+
+If an agent stays in scrollback even when you ask for a question card:
+
+- Run `claude --version` to confirm 2.1.280 or later. Older Claude Code doesn't load the plugin by itself. The marketplace commands or `bctl plugin install` ([the agent plugin](../coding-agents/#the-agent-plugin)) are how to install it.
+- Run `bctl agents status` for other CLIs.
+- Check **Settings > Add-ons** and Claude Code's settings to make sure the plugin is enabled. `BEAGLE_AGENT_PLUGIN` must not be set to `off`.

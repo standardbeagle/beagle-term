@@ -205,6 +205,9 @@ trail:
 - The CLI has no `✕`, no Dock button and no grip, and no `Move to`: its `⋯` offers **Close desktop** (detach, as the
   tab's close) and **Shut down desktop…** (the existing confirmed shutdown). It can still be split beside, zoomed and
   resized.
+- The arrow beside **Split right** and **Split down** in any pane's header chooses what starts in the new pane: a terminal,
+  Claude or Codex, to the right or below, on the pane's machine and in its folder. Claude and Codex start as their
+  command-line programs in a terminal. A plain click on a split button opens a terminal.
 - **New process** (`Shift+Alt+N`, or **New terminal** in the leader menu) opens a terminal pane to the right of
   the CLI running `pwsh` on the CLI's target machine, in the folder the CLI's shell there is in — never a second
   console. If there is no CLI yet, it opens the Connection picker.
@@ -259,6 +262,8 @@ The states are in [console-clear](../states/console-clear.md).
 - **`Ctrl+Enter`** runs the line as a terminal in a new pane to the right, on the effective target, accepted in the
   CLI's order (`place: pane-right`). On a line an [enhanced command](enhanced-commands.md) covers, it runs the standard
   command in place instead.
+- **`Ctrl+Shift+Enter`** always runs the line in a new pane to the right, also when an enhanced command covers it. With an
+  empty line it does nothing.
 - **PsBash check.** With `ps-bash` and another machine as the target, Enter first asks that machine's session whether
   PsBash loaded (`bashMode:status`); if it did not: `PsBash didn't load on buildhost1. Run this as pwsh · Cancel`.
 - **The home shell** is the CLI's own runspace; `exit` does not end it (the host ignores `SetShouldExit`), and a shell
