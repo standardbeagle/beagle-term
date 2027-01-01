@@ -74,7 +74,8 @@
     flex-direction: column;
     gap: var(--spacing-sm);
     padding: var(--spacing-sm);
-    background: color-mix(in srgb, var(--intent-warning) 12%, var(--bg-secondary));
+    --question-surface: color-mix(in srgb, var(--intent-warning) 12%, var(--bg-secondary));
+    background: var(--question-surface);
     border-top: 1px solid var(--intent-warning);
   }
   /* Below the messages, not over them: what the agent did to come to its plan can be read to its last row. */
