@@ -114,7 +114,7 @@ rebase is stopped on a conflict is not covered, and neither is `git rebase` type
 ### No time limit on a rebase
 
 A rebase, cherry-pick or merge runs until git is done, however many commits there are. Other git
-commands stop after 60 seconds, and fetch, pull and push after 120. `Pull-Git -Rebase` fetches first,
+commands stop after 60 seconds, and fetch, pull and push after 120. A fetch or pull that ends early leaves no partial download behind. `Pull-Git -Rebase` fetches first,
 so a remote that does not answer still ends it.
 
 ### Conflicts take over
