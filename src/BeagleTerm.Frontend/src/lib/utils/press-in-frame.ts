@@ -11,7 +11,7 @@ export interface FrameTimes {
   mouseCameAt: number | null;
   /** The last key or press in the window's own document. */
   ownPressAt: number;
-  /** The last moment another frame was seen with the focus: what is typed there the window does not see. */
+  /** The last moment another frame was seen with the focus or the mouse: a key or press there the window does not see. */
   otherFrameAt: number;
 }
 

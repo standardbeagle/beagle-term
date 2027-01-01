@@ -12,7 +12,7 @@ import { test, expect, type FrameLocator, type Page } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { closeAllSessions, openSettings, textarea } from '../fixtures';
-import { drive, openPanel } from '../fixtures/browser-panel';
+import { drive, openPanel, panelOf } from '../fixtures/browser-panel';
 
 const SECRET = 'correct horse';
 
@@ -138,6 +138,21 @@ test.describe('the clipboard in a browser panel', () => {
       expect(await drive(page, id, 'eval', { expression: `(document.getElementById('box').focus(), ${readNow})` })).toMatchObject({ value: 'NotAllowedError' });
       // ... nor in a window of its own, where the panel's rules for its frame would not hold
       expect(await drive(page, id, 'eval', { expression: 'String(window.open())' })).toMatchObject({ value: 'null' });
+
+      // ---- nor by a click in another panel, when it takes the focus back at once ------------------
+      const beside = panelOf(page, await openPanel(page, `${second}/`));
+      const other = beside.frameLocator('iframe.page');
+      await expect(other.getByRole('heading', { name: 'second' })).toBeVisible({ timeout: 30_000 });
+      await site.getByRole('heading', { name: 'first' }).click();
+      await drive(page, id, 'eval', { expression: `(window.got = [], window.onblur = () => { window.onblur = null;
+        for (let i = 0; i < 20; i++) setTimeout(() => { window.focus(); document.getElementById('box').focus(); ${readNow}.then((t) => window.got.push(t)); }, i * 20); }, 0)` });
+      await other.getByRole('heading', { name: 'second' }).hover();
+      await page.waitForTimeout(6000); // longer than a press counts
+      await page.mouse.down();
+      await page.mouse.up();
+      await expect.poll(async () => ((await drive(page, id, 'eval', { expression: 'window.got.length' })) as { value: number }).value).toBe(20);
+      expect(await drive(page, id, 'eval', { expression: '(window.onblur = null, [...new Set(window.got)].join())' })).toMatchObject({ value: 'NotAllowedError' });
+      await beside.getByTestId('browser-panel-close').click();
 
       // ---- another site in the same panel starts from nothing ------------------------------------
       await drive(page, id, 'navigate', { url: `${second}/` });

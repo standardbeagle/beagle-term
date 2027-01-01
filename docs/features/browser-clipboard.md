@@ -15,12 +15,16 @@ Your choice is for one site: its scheme, host and port, for example `https://not
 - another site the panel goes to, also when that is another port or subdomain of the same host,
 - a frame from another site inside the page.
 
-An allowed site reads the clipboard only just after you pressed something in its page. While you work in a terminal beside it, it
-gets nothing, also when the page takes the focus by itself.
+An allowed site reads the clipboard only just after you pressed something in its page. While you work in a terminal or another page
+beside it, it gets nothing, also when it takes the focus by itself.
 
-On Linux and macOS the web view does not tell BeagleTerm for certain that you pressed something. There an allowed site gets the
-clipboard only while the mouse is on its page, and a page the mouse rests on may now and then read it without a press. A Paste button pressed
-with the keyboard gets nothing when the mouse is elsewhere. Ctrl+V works.
+There are limits to what BeagleTerm can see:
+
+- On Linux and macOS the web view does not say whether you pressed something. There, while the mouse rests on an allowed page, that
+  page can read the clipboard at any time, without a press, unless you used the keyboard or mouse elsewhere in BeagleTerm in the last
+  five seconds.
+- A Paste button pressed with the keyboard gets nothing while the mouse is on another page, and on Linux and macOS while it is
+  anywhere but on this page. Ctrl+V works.
 
 **✕** closes the bar. The page is then quiet until you press something in it again.
 
@@ -38,7 +42,8 @@ with the keyboard gets nothing when the mouse is elsewhere. Ctrl+V works.
 - A page on `localhost`, or on a port forwarded from another machine, is known by its address only. When another app is served on
   the same port later, it has the same permission.
 - A page gets text, not pictures or files. Ctrl+V gives it whatever the clipboard holds.
-- A page cannot open a window of its own from a panel. A link in it that would open one opens in the panel. When a page
+- A page cannot open a window of its own from a panel. A link in it that would open one opens in the panel;
+  such a link in a frame inside the page does nothing. When a page
   asks for an empty window, as some sign-ins do, the panel says so and offers **Open in system browser**.
 - A remote screen inside a page (noVNC, for example) has its own clipboard, and this does not change it.
 

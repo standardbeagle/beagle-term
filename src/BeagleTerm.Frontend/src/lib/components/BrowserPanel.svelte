@@ -92,9 +92,15 @@
   let ownPressAt = -Infinity;
   let otherFrameAt = -Infinity;
   const noteOwnPress = () => { ownPressAt = performance.now(); };
+  /** A press there can come before the next look at the focus. */
+  let mouseInOtherFrame = false;
+  const noteMouse = (e: PointerEvent) => {
+    if (mouseInOtherFrame) otherFrameAt = performance.now();
+    mouseInOtherFrame = e.target !== frame && e.target instanceof HTMLIFrameElement;
+  };
   const noteOtherFrame = () => {
     const focused = document.activeElement;
-    if (focused !== frame && focused instanceof HTMLIFrameElement) otherFrameAt = performance.now();
+    if (mouseInOtherFrame || (focused !== frame && focused instanceof HTMLIFrameElement)) otherFrameAt = performance.now();
   };
   // No event says that the focus went from one frame to another.
   $effect(() => {
@@ -104,23 +110,29 @@
 
   /** The user has just pressed something in the page. The page's own word for it is none. */
   function userIsInPage(): boolean {
+    noteOtherFrame();
     return !!frame && document.activeElement === frame && document.hasFocus() && navigator.userActivation.isActive
       && pressedInFrame(performance.now(), { pressUnsure, mouseCameAt, ownPressAt, otherFrameAt });
   }
 
   const ask = $derived(browserClipboard.ask(panel.id));
   const asking = $derived(ask && ask.state !== 'allowed' ? ask.site : null);
-  /** The bar can come, or change its site, under a press that was meant for something else: the button waits a moment. */
-  const ALLOW_AFTER_MS = 600;
-  let allowReady = $state(false);
-  $effect(() => {
-    if (!asking) return;
-    const timer = setTimeout(() => (allowReady = true), ALLOW_AFTER_MS);
-    return () => {
-      clearTimeout(timer);
-      allowReady = false;
-    };
-  });
+  /** A bar can come, or change, under a press that was meant for something else: its button waits a moment. */
+  const BUTTON_AFTER_MS = 600;
+  function afterAMoment(shown: () => unknown) {
+    let ready = $state(false);
+    $effect(() => {
+      if (!shown()) return;
+      const timer = setTimeout(() => (ready = true), BUTTON_AFTER_MS);
+      return () => {
+        clearTimeout(timer);
+        ready = false;
+      };
+    });
+    return { get ready() { return ready; } };
+  }
+  const allowButton = afterAMoment(() => asking);
+  const outsideButton = afterAMoment(() => panel.wantsWindow);
 
   async function go(e: Event) {
     e.preventDefault();
@@ -157,7 +169,7 @@
   const asTab = $derived(!!desktopId && paneTabs.isFolded(desktopId, panel.id) && !panel.modal);
 </script>
 
-<svelte:window onkeydowncapture={noteOwnPress} onpointerdowncapture={noteOwnPress} />
+<svelte:window onkeydowncapture={noteOwnPress} onpointerdowncapture={noteOwnPress} onpointerovercapture={noteMouse} />
 
 <section class="browser-panel" class:modal={panel.modal} data-testid="browser-panel" data-panel-id={panel.id} aria-label={`Browser: ${panel.title || panel.url}`}>
   <header class="bar pane-reveal-host">
@@ -199,9 +211,7 @@
     {#if !asTab}<button data-panel-close type="button" title="Close panel" aria-label="Close panel" data-testid="browser-panel-close"
       onpointerdown={(e) => e.stopPropagation()} onclick={() => onClose(panel.id)}>✕</button>{/if}
   </header>
-  {#if panel.error}
-    <p class="error" role="alert">{panel.error}</p>
-  {/if}
+  <!-- The clipboard's bar is the topmost: nothing a page can bring up moves its button. -->
   {#if ask}
     <div class="page-bar" role="status" data-testid="browser-clipboard-bar">
       <span class="page-bar-text">
@@ -214,17 +224,20 @@
         {/if}
       </span>
       {#if asking}
-        <button type="button" data-testid="browser-clipboard-allow" disabled={!allowReady}
+        <button type="button" data-testid="browser-clipboard-allow" disabled={!allowButton.ready}
           title="Settings > General > Browser lists the sites you allowed" onclick={() => browserClipboard.allow(panel.id, asking)}>Allow for this site</button>
       {/if}
       <button data-panel-close type="button" aria-label={asking ? 'Not now' : 'Close'} title={asking ? 'Not now' : 'Close'}
         data-testid="browser-clipboard-close" onclick={() => browserClipboard.closeBar(panel.id)}>✕</button>
     </div>
   {/if}
+  {#if panel.error}
+    <p class="error" role="alert">{panel.error}</p>
+  {/if}
   {#if panel.wantsWindow}
     <div class="page-bar" role="status" data-testid="browser-window-bar">
       <span class="page-bar-text">This page asked for a window of its own, which a panel can't give it. Some sign-ins need one.</span>
-      <button type="button" onclick={openInSystemBrowser}>Open in system browser</button>
+      <button type="button" disabled={!outsideButton.ready} onclick={openInSystemBrowser}>Open in system browser</button>
       <button data-panel-close type="button" aria-label="Close" title="Close" onclick={() => { panel.wantsWindow = false; }}>✕</button>
     </div>
   {/if}
