@@ -17,7 +17,7 @@ internal enum SecretConsentAnswer
     NotNow,
     /// <summary>"Store in BeagleTerm" — the answer to a host's request to add secrets to the vault.</summary>
     Store,
-    /// <summary>"Change" — the answer to a request to change how secrets are handed to new terminals, or the backup command.</summary>
+    /// <summary>"Change" — the answer to a request to change how secrets are handed to new terminals, or the backup folder or command, or to restore a backup.</summary>
     Change,
 }
 
@@ -26,13 +26,16 @@ internal sealed record SecretToStore(string Name, IReadOnlyList<string> Aliases,
 
 /// <summary>
 /// What a terminal on this computer wants to change in the vault. <paramref name="Kind"/> is "store" (with
-/// <paramref name="Stores"/>), "delivery" (with <paramref name="Delivery"/>) or "hook" (with <paramref name="Command"/>, run
-/// after each backup with the secrets <paramref name="Names"/>).
+/// <paramref name="Stores"/>), "delivery" (with <paramref name="Delivery"/>), "hook" (with <paramref name="Command"/>, run
+/// after each backup with the secrets <paramref name="Names"/>), "folder" (with <paramref name="Folder"/>, where backups go) or
+/// "restore" (with <paramref name="Stores"/>, what it would add or replace).
 /// </summary>
 /// <param name="ProcessId">The terminal, when it is still there.</param>
+/// <param name="Folder">Null: no more backups.</param>
+/// <param name="AdoptsRecoveryKey">The restore would make the backup's recovery key this computer's.</param>
 internal sealed record SecretTerminalQuestion(string Kind, string? ProcessId, IReadOnlyList<string> Names,
     IReadOnlyList<string>? Replacing = null, IReadOnlyList<SecretToStore>? Stores = null, string? Delivery = null,
-    string? Command = null, int? TimeoutSeconds = null);
+    string? Command = null, int? TimeoutSeconds = null, string? Folder = null, string? CurrentFolder = null, bool AdoptsRecoveryKey = false);
 
 /// <summary>Asks the user whether secrets that reach a host only through <c>hosts:*</c> may go there.</summary>
 internal interface ISecretConsentAsker
@@ -151,7 +154,7 @@ internal sealed class SecretConsentService : ISecretConsentAsker
         {
             SecretConsentAnswer.AllowHost or SecretConsentAnswer.AllowOnce => pending.Kind == "lend",
             SecretConsentAnswer.Store => pending.Kind == "store",
-            SecretConsentAnswer.Change => pending.Kind is "delivery" or "hook",
+            SecretConsentAnswer.Change => pending.Kind is "delivery" or "hook" or "folder" or "restore",
             _ => true,
         };
         if (!belongs) answer = SecretConsentAnswer.NotNow;
@@ -188,6 +191,9 @@ internal sealed class SecretConsentService : ISecretConsentAsker
             stores = (t.Stores ?? []).Select(s => new { name = s.Name, aliases = s.Aliases, scopes = s.Scopes, delivery = s.Delivery, description = s.Description }),
             command = t.Command,
             timeoutSeconds = t.TimeoutSeconds,
+            folder = t.Folder,
+            currentFolder = t.CurrentFolder,
+            adoptsRecoveryKey = t.AdoptsRecoveryKey,
         } : null,
         timeoutMs = (long)Math.Max(0, (pending.Deadline - _time.GetUtcNow()).TotalMilliseconds),
     });

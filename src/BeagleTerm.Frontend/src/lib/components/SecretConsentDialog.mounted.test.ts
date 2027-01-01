@@ -310,6 +310,52 @@ describe('a terminal on this computer asking for a change to the vault', () => {
     expect(rows[1]).not.toContain('described');
   });
 
+  const textOf = () => host!.textContent!.replace(/\s+/g, ' ');
+
+  it.each([
+    ['/work/new', 'Keep the backups of your secrets in this folder?', 'Use this folder'],
+    [null, 'Stop backing up your secrets?', 'Stop backups']
+  ])('a backup folder (%s) is shown with the one that is set now', async (folder, title, yes) => {
+    askHere('folder', { folder, currentFolder: '/work/\u202eold' }, { names: [] });
+    await tick();
+    expect(host!.querySelector('#secret-consent-title')?.textContent).toBe(title);
+    expect(host!.querySelector('[data-testid="secret-folder-path"]')?.textContent).toBe(folder ?? undefined);
+    expect(host!.querySelector('[data-testid="secret-folder-current"]')?.textContent).toBe('/\u200ework/\u200e⟨U+202E⟩old');
+    expect(host!.querySelector('[data-testid="secret-folder-accept"]')?.textContent).toBe(yes);
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('secret-folder-deny');
+    expect(await press('secret-folder-accept')).toEqual({ correlationId: 't1', answer: 'change' });
+  });
+
+  it.each([
+    ['secret-restore-accept', 'change'],
+    ['secret-restore-deny', 'deny']
+  ])('a restore shows each secret it would add or replace, and %s answers %s', async (testId, answer) => {
+    askHere('restore', { adoptsRecoveryKey: true, stores: [
+      { name: 'B2_KEY', aliases: ['B2'], scopes: ['local', 'hosts:*'], delivery: 'auto' },
+      { name: 'ADDED', aliases: [], scopes: ['local'], delivery: 'on-request' }
+    ] }, { names: ['B2_KEY', 'ADDED'], replacing: ['B2_KEY'] });
+    await tick();
+    expect(textOf()).toContain('Restore 2 secrets from a backup?');
+    const places = [...host!.querySelectorAll('[data-testid="secret-restore-places"] li')].map((li) => li.textContent!.replace(/\s+/g, ' ').trim());
+    expect(places).toEqual([
+      'B2_KEY, also set as B2: This computer, Every remote host; put into every new terminal',
+      'ADDED: This computer; handed out only when asked for'
+    ]);
+    expect(host!.querySelector('[data-testid="secret-restore-replacing"]')?.textContent?.trim()).toBe('Replaces what the vault holds for B2_KEY.');
+    expect(host!.querySelector('[data-testid="secret-restore-recovery"]')).not.toBeNull();
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('secret-restore-deny');
+    expect(await press(testId)).toEqual({ correlationId: 't1', answer });
+  });
+
+  it('a restore that only brings its recovery key is a question, and one that brings nothing is not', async () => {
+    askHere('restore', { adoptsRecoveryKey: false }, { names: [] });
+    await tick();
+    expect(host!.querySelector('[data-testid="secret-consent-dialog"]')).toBeNull();
+    askHere('restore', { adoptsRecoveryKey: true }, { names: [] });
+    await tick();
+    expect(textOf()).toContain("Use this backup's recovery key?");
+  });
+
   it('a backup command without secrets is a question too', async () => {
     askHere('hook', { command: 'upload.sh' }, { names: [] });
     await tick();

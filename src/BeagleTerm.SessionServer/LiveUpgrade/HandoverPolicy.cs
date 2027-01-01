@@ -90,7 +90,7 @@ internal static class HandoverPolicy
         "acp.queue", "acp.place", "acp.reviewRule", "acp.removeReviewRule",
         // The vault, what it was asked to lend, and its backup settings (files and memory). A lease is recorded, not asked for:
         // the window asked the user before. A store, a delivery change and a restore ask the user where there is no vault, and a
-        // terminal's store, delivery change and backup hook do so everywhere (SecretRpcHandler.HandoverRuleOf says so).
+        // terminal's, with its backup folder and hook, do so everywhere (SecretRpcHandler.HandoverRuleOf says so).
         "secret.put", "secret.update", "secret.delete", "secret.store", "secret.setDelivery", "secret.lease", "secret.revoke", "secret.restore",
         "secret.recovery.create", "secret.recovery.confirm", "secret.recovery.cancel",
         "secret.backup.hook.set", "secret.backup.hook.clear",
