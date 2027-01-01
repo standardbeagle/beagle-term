@@ -484,6 +484,17 @@ export async function moveIn(page, {x, y}, {scale = 1.7, ms = 2400, ease = 'cubi
     s.transition = `transform ${dur}ms ${ease}`;
     s.transform = to === 1 ? 'none' : `scale(${to})`;
   }, {to, dur, x, y, ease});
+  // The window lays an embedded page over its pane by measuring the pane; measured while enlarged, the page would land
+  // beside it. Its place is held until the picture is whole again.
+  await page.evaluate(() => {
+    if (document.getElementById('demo-hold')) return;
+    const rules = [...document.querySelectorAll('.browser-slot[data-placement="pane"]')].map((el, i) => {
+      el.dataset.demoHold = i;
+      const {left, top, width, height} = el.style;
+      return `[data-demo-hold="${i}"]{left:${left}!important;top:${top}!important;width:${width}!important;height:${height}!important}`;
+    });
+    document.head.append(Object.assign(document.createElement('style'), {id: 'demo-hold', textContent: rules.join('')}));
+  });
   await move(scale, ms);
   // A page that takes the focus (a click in a panel) makes the browser scroll the enlarged body: it stays where it is.
   await page.evaluate(() => { window.__demoStill ??= () => window.scrollTo(0, 0); addEventListener('scroll', window.__demoStill); });
@@ -491,7 +502,7 @@ export async function moveIn(page, {x, y}, {scale = 1.7, ms = 2400, ease = 'cubi
     await ringsOff(page);
     await move(1, back);
     await sleep(page, back + 60);
-    await page.evaluate(() => { for (const k of ['transform', 'transition', 'transformOrigin']) document.body.style[k] = ''; removeEventListener('scroll', window.__demoStill); });
+    await page.evaluate(() => { for (const k of ['transform', 'transition', 'transformOrigin']) document.body.style[k] = ''; removeEventListener('scroll', window.__demoStill); document.getElementById('demo-hold')?.remove(); window.dispatchEvent(new Event('resize')); });
   };
 }
 
