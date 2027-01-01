@@ -733,6 +733,12 @@ function createDesktopStore() {
     return recorded && { ...recorded, detached: true };
   }
 
+  /** The same for an /acp chat, by its session id. */
+  function locateAcpChat(sessionId: string): { desktopId: string; processId: string; detached: boolean } | undefined {
+    const found = membership.find((p) => p.type === 'agent' && p.agentKind === 'acp' && p.agentChatId === sessionId);
+    return found && { desktopId: found.desktopId, processId: found.process.id, detached: found.detached };
+  }
+
   /**
    * The open desktop showing a daemon process — as a tile, or as the live terminal of a block (a
    * program run from the command bar). Activity is reported by daemon process id; only this store
@@ -2828,6 +2834,7 @@ function createDesktopStore() {
     locateDaemonProcessPane,
     detachedDesktopShowing,
     locateClaudeChat,
+    locateAcpChat,
     sessionManagerOfSource,
     daemonProcessesInPane,
     resolveNotificationTarget,

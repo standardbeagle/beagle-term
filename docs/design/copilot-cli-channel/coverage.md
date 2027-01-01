@@ -14,7 +14,7 @@ in which the message is a step: S session, T turn, R requests, E end of the chan
 | `logout` | on purpose not sent: signing out belongs to Copilot in a terminal, and would end other sessions' sign-in | none |
 | `session/new` | sent; also when Copilot does not know the saved session | S, E |
 | `session/load` | sent when a chat is resumed. A refusal is told in the chat | S |
-| `session/list` | not sent: BeagleTerm resumes the conversations it has recorded itself | none |
+| `session/list` | sent for the list of earlier conversations, where Copilot announces it; the chosen one is opened with `session/load` | none |
 | `session/close` | not sent: one chat has one program, which ends with the chat | E |
 | `session/prompt` | sent one at a time; what the user writes in a turn waits in the chat's queue, so it never replaces the running prompt | S, T, E |
 | `_session/steering` | **Gap 6**: not sent; the queue holds the text until the turn ends | none |

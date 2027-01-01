@@ -290,6 +290,7 @@ public sealed class ChatPlacesTests : IDisposable
 
     [Theory]
     [InlineData("acp.place", """{"sessionId":"s1"}""")]
+    [InlineData("acp.conversations", """{"sessionId":"s1"}""")]
     [InlineData("process.place", """{"processId":"p1"}""")]
     public void PlaceRequests_AreNeverQueuedBehindATurn(string method, string paramsJson)
     {

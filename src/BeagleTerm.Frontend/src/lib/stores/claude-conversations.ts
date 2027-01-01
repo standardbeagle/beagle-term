@@ -13,8 +13,8 @@ export type ConversationState = 'closed' | 'open' | 'terminal' | 'resting' | 'st
 export interface ListedConversation {
   id: string;
   title: string;
-  /** ISO 8601 UTC. */
-  lastActivity: string;
+  /** ISO 8601 UTC. Null where the agent does not say. */
+  lastActivity?: string | null;
   cwd: string;
   folderExists: boolean;
   /** The conversation this one was started from: a thread, or a copy. */
@@ -22,6 +22,7 @@ export interface ListedConversation {
 }
 
 export interface ClaudeConversation extends ListedConversation {
+  lastActivity: string;
   branch?: string | null;
   state: ConversationState;
   processId?: string | null;

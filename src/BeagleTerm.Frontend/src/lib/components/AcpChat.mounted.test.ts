@@ -288,6 +288,96 @@ describe('AcpChat permission prompt', () => {
   });
 });
 
+describe('the keyboard of an /acp chat', () => {
+  const box = (el: HTMLElement) => el.querySelector<HTMLTextAreaElement>('.input-area textarea')!;
+  const permission = () => deliver('acp:permissionRequest', {
+    sessionId: 'acp-1', request: JSON.stringify({ requestId: 'req-1', toolCall: { title: 'Run' }, options: [{ optionId: 'allow', name: 'Allow' }] })
+  });
+  const question = () => deliver('acp:permissionRequest', {
+    sessionId: 'acp-1',
+    request: JSON.stringify({
+      requestId: 'req-1', kind: 'elicitation', options: [], toolCall: { title: 'Which one?' },
+      elicitation: { mode: 'form', message: 'Which one?', requestedSchema: { type: 'object', properties: { a: { type: 'string', title: 'Name' } } } }
+    })
+  });
+
+  /** A chat as today's host opens it: what is written during a turn waits there, so the box stays open. */
+  async function queuing() {
+    const el = mountChat(openSession());
+    await settle();
+    deliver('acp:created', { sessionId: 'acp-1', correlationId: sent('acp:create')[0].correlationId, queues: true });
+    await settle();
+    return { el };
+  }
+
+  it.each([['an approval', permission, 'Allow'], ['a question', question, 'Answer']])('is not taken by %s, and is in the message box after the answer', async (_what, ask, word) => {
+    const { el } = await queuing();
+    box(el).focus();
+    ask();
+    await settle();
+    expect(document.activeElement).toBe(box(el));
+    const answer = button(el, word)!;
+    answer.focus();
+    answer.click();
+    await settle();
+    expect(el.querySelector('.acp-permission')).toBeNull();
+    expect(document.activeElement).toBe(box(el));
+  });
+
+  it('is in the message box after an answer, also when it was nowhere before', async () => {
+    const { el } = await queuing();
+    permission();
+    await settle();
+    expect(document.activeElement).toBe(document.body);
+    const answer = button(el, 'Allow')!;
+    answer.focus();
+    answer.click();
+    await settle();
+    expect(document.activeElement).toBe(box(el));
+  });
+});
+
+describe('AcpChat after a reload', () => {
+  const yesterday = Date.UTC(2026, 11, 30, 9, 0, 0);
+
+  it('keeps the times of its messages and counts from when it began', async () => {
+    const session = openSession();
+    mountChat(session, { attachSessionId: 'acp-1' });
+    await settle();
+    const correlationId = sent('acp:attach')[0].correlationId;
+    deliver('acp:created', { sessionId: 'acp-1', correlationId });
+    deliver('acp:update', { sessionId: 'acp-1', kind: 'user_message_chunk', update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'hello' } }, entry: { id: 'e1', at: new Date(yesterday).toISOString() } });
+    deliver('acp:turnBegan', { sessionId: 'acp-1', entry: { id: 'e1b', at: new Date(yesterday).toISOString() } });
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'hi there', entry: { id: 'e2', at: new Date(yesterday + 60_000).toISOString() } });
+    deliver('acp:idle', { sessionId: 'acp-1', entry: { id: 'e3', at: new Date(yesterday + 90_000).toISOString() } });
+    deliver('acp:attached', { sessionId: 'acp-1', correlationId, busy: false, ageMs: 7_200_000 });
+    await settle();
+    expect(session.messages.map((m) => [m.content, m.timestamp?.getTime()])).toEqual([['hello', yesterday], ['hi there', yesterday + 60_000]]);
+    expect(Math.round((Date.now() - session.stats.startedAt) / 1000)).toBe(7200);
+    expect(session.stats.workingMs()).toBe(90_000);
+  });
+
+  it('counts the time it waited for an answer as such, and a turn that goes on by the clock of its host', async () => {
+    const session = openSession();
+    mountChat(session, { attachSessionId: 'acp-1' });
+    await settle();
+    const correlationId = sent('acp:attach')[0].correlationId;
+    const at = (ms: number) => ({ id: `e${ms}`, at: new Date(yesterday + ms).toISOString() });
+    const request = (requestId: string) => JSON.stringify({ requestId, options: [], toolCall: { title: 'Run it' } });
+    deliver('acp:created', { sessionId: 'acp-1', correlationId });
+    deliver('acp:turnBegan', { sessionId: 'acp-1', entry: at(0) });
+    deliver('acp:permissionRequest', { sessionId: 'acp-1', request: request('p1'), entry: at(10_000) });
+    deliver('acp:permissionResolved', { sessionId: 'acp-1', requestId: 'p1', entry: at(70_000) });
+    deliver('acp:idle', { sessionId: 'acp-1', entry: at(75_000) });
+    deliver('acp:turnBegan', { sessionId: 'acp-1', entry: at(80_000) });
+    // The host's clock is far behind this window's.
+    deliver('acp:attached', { sessionId: 'acp-1', correlationId, busy: true, ageMs: 90_000, now: new Date(yesterday + 90_000).toISOString() });
+    await settle();
+    expect(session.stats.blockedMs()).toBe(60_000);
+    expect(Math.round(session.stats.workingMs() / 1000)).toBe(25);
+  });
+});
+
 describe('AcpChat Stop', () => {
   async function working() {
     agentTurns.reset();
@@ -1108,6 +1198,15 @@ describe('AcpChat signed out (D9)', () => {
     expect(onRestart).toHaveBeenCalledWith({ command: 'opencode', cwd: '/work/p', initialPrompt: 'fix the bug' });
   });
 
+  it('Retry goes on with the conversation the sign-in was lost in', async () => {
+    const onRestart = vi.fn();
+    const { el } = await liveChat('acp-1', { onRestart, command: 'agy', cwd: '/work/p', initialPrompt: 'fix the bug' });
+    deliver('acp:signedOut', { ...signedOut, conversation: 'agent-conv-1' });
+    await settle();
+    (el.querySelector('[data-testid="acp-signin-retry"]') as HTMLButtonElement).click();
+    expect(onRestart).toHaveBeenCalledWith({ command: 'agy', cwd: '/work/p', resumeAgentSessionId: 'agent-conv-1' });
+  });
+
   it('without a host that can reopen it, the card informs and offers no Retry', async () => {
     const { el } = await liveChat('acp-1');
     deliver('acp:signedOut', signedOut);
@@ -1165,6 +1264,29 @@ describe('AcpChat resumed conversation', () => {
     deliver('acp:created', { sessionId: 'acp-1', correlationId: sent('acp:create')[0].correlationId, contextRestored });
     await settle();
     expect(sent('acp:close').map((p) => p.sessionId)).toEqual(closed);
+  });
+
+  it.each([false, true])('closes a chat it replaced in which nothing was said, also when the agent did not resume (unmounted: %s)', async (unmounted) => {
+    const session = openSession();
+    session.open({ resumeAgentSessionId: 'agent-conv-1', restartOf: 'acp-old', replacesUnused: true });
+    mountChat(session);
+    await settle();
+    const { correlationId } = sent('acp:create')[0];
+    if (unmounted) await destroy();
+    deliver('acp:created', { sessionId: 'acp-1', correlationId, contextRestored: false });
+    await settle();
+    if (unmounted) mountChat(session);
+    await settle();
+    expect(sent('acp:close').map((p) => p.sessionId)).toEqual(['acp-old']);
+    expect(session.messages.filter((m) => /could not resume the previous conversation/.test(m.content))).toHaveLength(1);
+  });
+
+  it('asks the host not to open a conversation chosen from the list twice', async () => {
+    const session = openSession();
+    session.open({ resumeAgentSessionId: 'agent-conv-1', fromList: true });
+    mountChat(session, { resumeAgentSessionId: 'agent-conv-1' });
+    await settle();
+    expect(sent('acp:create')[0]).toMatchObject({ resumeAgentSessionId: 'agent-conv-1', notIfOpen: true });
   });
 
   it('keeps it, and says the agent does not remember it, when the refusal came while unmounted', async () => {

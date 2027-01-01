@@ -86,7 +86,7 @@ try {
     const ev = await openEvidence(browser, {out, side: s, task: n, url: s === 'panel' ? base : term.url,
       readText: s === 'panel' ? readPanel(agent) : async () => term.screen(), permissions: ['clipboard-read', 'clipboard-write']});
     const ui = s === 'panel' ? panelDriver(ev, {url: base, agent}) : terminalDriver(ev, term, agent);
-    const ctx = {ev, ui, cwd, side: s, agent, run: (args, input) => runAgent(cwd, args, input), base, env,
+    const ctx = {ev, ui, cwd, side: s, agent, wrapper, run: (args, input) => runAgent(cwd, args, input), base, env,
       pictures: path.join(root, 'home', 'pictures'),
       mock: {on: (mode) => { mock.set(mode); fs.writeFileSync(mockFile, mock.url); }, off: () => fs.rmSync(mockFile, {force: true})}};
     try {

@@ -880,6 +880,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _webDeviceHandler = new WebDeviceRpcHandler(_clients);
         _capabilities = Capabilities.CapabilityComposition.Create(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, _unsavedChoices);
         _formatsHandler = new FormatsRpcHandler(new ViewerFormatsBook(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "viewer-formats.json")));
+        _acpHandler.FindAttached = _capabilities.Paste.FindAttachedAsync;
         // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
@@ -1038,6 +1039,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _webDeviceHandler = new WebDeviceRpcHandler(_clients);
         _capabilities = Capabilities.CapabilityComposition.Create(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, _unsavedChoices);
         _formatsHandler = new FormatsRpcHandler(new ViewerFormatsBook(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "viewer-formats.json")));
+        _acpHandler.FindAttached = _capabilities.Paste.FindAttachedAsync;
         // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
