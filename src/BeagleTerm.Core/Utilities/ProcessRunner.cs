@@ -48,6 +48,10 @@ public static class ProcessRunner
         public bool NullStandardInput { get; init; }
         /// <summary>Text written to stdin as UTF-8, which is then closed. Takes precedence over <see cref="NullStandardInput"/>.</summary>
         public string? StandardInput { get; init; }
+        /// <summary>What <see cref="QuietTimeout"/> and <see cref="StopGrace"/> are measured with. <see cref="Timeout"/> is always real time.</summary>
+        internal TimeProvider Clock { get; init; } = TimeProvider.System;
+        /// <summary>Told each time the process has written something, once that counts for <see cref="QuietTimeout"/>.</summary>
+        internal Action? Heard { get; init; }
     }
 
     /// <summary>
@@ -181,8 +185,13 @@ public static class ProcessRunner
         // reader has not observed EOF when the drain deadline passes.
         var stdoutCapture = new CappedCapture(options.MaxOutputBytes);
         var stderrCapture = new CappedCapture(options.MaxOutputBytes);
-        var lastOutput = Stopwatch.GetTimestamp();
-        void Heard() => Volatile.Write(ref lastOutput, Stopwatch.GetTimestamp());
+        var clock = options.Clock;
+        var lastOutput = clock.GetTimestamp();
+        void Heard()
+        {
+            Volatile.Write(ref lastOutput, clock.GetTimestamp());
+            options.Heard?.Invoke();
+        }
         var stdoutTask = StartReader(process.StandardOutput, stdoutCapture, Heard);
         var stderrTask = StartReader(process.StandardError, stderrCapture, Heard);
 
@@ -195,7 +204,7 @@ public static class ProcessRunner
                 await WriteStandardInputAsync(process, input, effectiveCt).ConfigureAwait(false);
             var exit = process.WaitForExitAsync(effectiveCt);
             if (options.QuietTimeout is { } quiet)
-                timedOut = !await ExitsBeforeQuietAsync(exit, quiet, () => Stopwatch.GetElapsedTime(Volatile.Read(ref lastOutput))).ConfigureAwait(false);
+                timedOut = !await ExitsBeforeQuietAsync(exit, quiet, clock, () => clock.GetElapsedTime(Volatile.Read(ref lastOutput))).ConfigureAwait(false);
             else
                 await exit.ConfigureAwait(false);
         }
@@ -205,7 +214,7 @@ public static class ProcessRunner
         }
         catch (OperationCanceledException)
         {
-            await EndAsync(process, options.AskToStop).ConfigureAwait(false);
+            await EndAsync(process, options.AskToStop, clock).ConfigureAwait(false);
             await DrainAsync(stdoutTask, stderrTask, CancellationToken.None).ConfigureAwait(false);
             throw;
         }
@@ -213,7 +222,7 @@ public static class ProcessRunner
         if (timedOut)
         {
             options.Ending?.Invoke();
-            await EndAsync(process, options.AskToStop).ConfigureAwait(false);
+            await EndAsync(process, options.AskToStop, clock).ConfigureAwait(false);
         }
 
         // A killed tree does not guarantee EOF. A descendant that escaped the kill — or an
@@ -227,10 +236,10 @@ public static class ProcessRunner
     }
 
     /// <summary>False once the process has written nothing for <paramref name="quiet"/>. Ends with <paramref name="exit"/>, a cancelled one too.</summary>
-    private static async Task<bool> ExitsBeforeQuietAsync(Task exit, TimeSpan quiet, Func<TimeSpan> sinceOutput)
+    private static async Task<bool> ExitsBeforeQuietAsync(Task exit, TimeSpan quiet, TimeProvider clock, Func<TimeSpan> sinceOutput)
     {
         while (quiet - sinceOutput() is var left && left > TimeSpan.Zero)
-            if (await Task.WhenAny(exit, Task.Delay(left)).ConfigureAwait(false) == exit)
+            if (await Task.WhenAny(exit, Task.Delay(left, clock)).ConfigureAwait(false) == exit)
             {
                 await exit.ConfigureAwait(false);
                 return true;
@@ -242,7 +251,7 @@ public static class ProcessRunner
     internal static readonly TimeSpan StopGrace = TimeSpan.FromSeconds(3);
 
     /// <summary>Ends a process and its children. Best effort: whoever calls goes on with what it has.</summary>
-    private static async Task EndAsync(Process process, bool ask)
+    private static async Task EndAsync(Process process, bool ask, TimeProvider clock)
     {
         if (ask && !OperatingSystem.IsWindows())
         {
@@ -252,8 +261,8 @@ public static class ProcessRunner
             if (process.HasExited) children = [];
             else UnixSignal.Send(process.Id, UnixSignal.SIGTERM);
             foreach (var child in children.Where(IsThere)) UnixSignal.Send(child.Pid, UnixSignal.SIGTERM);
-            for (var began = Stopwatch.GetTimestamp(); Stopwatch.GetElapsedTime(began) < StopGrace && (!process.HasExited || children.Any(IsThere));)
-                await Task.Delay(50).ConfigureAwait(false);
+            for (var began = clock.GetTimestamp(); clock.GetElapsedTime(began) < StopGrace && (!process.HasExited || children.Any(IsThere));)
+                await Task.Delay(TimeSpan.FromMilliseconds(50), clock).ConfigureAwait(false);
             foreach (var child in children.Where(IsThere)) UnixSignal.Send(child.Pid, UnixSignal.SIGKILL);
         }
         try { process.Kill(entireProcessTree: true); }

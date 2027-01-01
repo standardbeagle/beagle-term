@@ -1152,6 +1152,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             flowing = managed.FlowingAt(verdict, ActivityClock.GetUtcNow().UtcDateTime) ? true : (bool?)null,
             // Is it stuck, and on what (ActivityWhy): the one line every surface shows, with the time it is measured from.
             why = why?.Wire(now),
+            // The question that the session belongs to another account, with its choices, as process.activity says it.
+            prompt = AccountPromptOf(managed, verdict),
             // What answering it costs: where its prompt cache stands and how much context it re-reads (PromptCacheStatus).
             promptCache = PromptCacheOf?.Invoke(m.Id)?.Wire(),
             // Whether its wait still asks for attention (WaitAttention): what the user cleared or ignored.

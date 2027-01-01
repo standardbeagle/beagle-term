@@ -231,7 +231,8 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
         if (!Directory.Exists(wt.Path))
         {
             // Its branch may have been made without it (a daemon killed in between); git deletes it only where it was begun.
-            await RepositoryGit.RunAsync(wt.Checkout, ["update-ref", "-d", "refs/heads/" + wt.Branch, wt.BaseSha], ct).ConfigureAwait(false);
+            if (await RepositoryGit.CommonAsync(wt.Checkout, ct).ConfigureAwait(false) is { } its)
+                await new WorktreeRemoval(its) { Branch = wt.Branch, Tip = wt.BaseSha }.RemoveAsync(null, ct).ConfigureAwait(false);
             Lifetimes?.Store.Forget(Thing.Worktree(wt.Path));
             return "removed";
         }
@@ -242,12 +243,9 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
         var (tip, told) = await RepositoryGit.CommitAsync(wt.Path, "refs/heads/" + wt.Branch, ct).ConfigureAwait(false);
         if (!told) return BranchUnread;
         if (await WhatItHoldsAsync(wt, tip, ct).ConfigureAwait(false) is { } holds) return "kept: " + holds;
-        // Named, not found: where only named bare repositories are allowed (safe.bareRepository), git does not take the folder for one.
-        var named = "--git-dir=" + repository;
-        var remove = await RepositoryGit.RunAsync(repository, [named, "worktree", "remove", "--", wt.Path], ct).ConfigureAwait(false);
-        if (remove.ExitCode != 0) return "kept: git worktree remove failed (" + FirstLine(remove.Stderr) + ")";
-        Lifetimes?.Store.Forget(Thing.Worktree(wt.Path));
-        if (tip is not null) await RepositoryGit.RunAsync(repository, [named, "update-ref", "-d", "refs/heads/" + wt.Branch, tip], ct).ConfigureAwait(false);
+        var left = await new WorktreeRemoval(repository) { Path = wt.Path, Branch = wt.Branch, Tip = tip }.RemoveAsync(Lifetimes?.Store, ct).ConfigureAwait(false);
+        // A branch that moved on since stays: it is work of its own.
+        if (left is { Step: RemovalStep.Worktree }) return "kept: git worktree remove failed (" + FirstLine(left.Printed) + ")";
         return "removed";
     }
 

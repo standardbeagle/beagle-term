@@ -6,6 +6,7 @@
  *  - `/acp <name>` skips the picker: the host resolves the name through its agent registry, and an unknown name runs
  *    that CLI, as it always has;
  *  - `/acp <cli> args…` passes the arguments through verbatim;
+ *  - a leading `--resume` starts the agent and opens the list of its earlier conversations (`/acp --resume agy`);
  *  - a leading `--cwd <dir>` (agent-cwd-option.ts) starts the agent there, and with bare `/acp` it is also the
  *    project the picker asks about.
  *
@@ -18,6 +19,8 @@ import { takeCwdOption } from './agent-cwd-option';
 interface AcpCwd {
   cwd?: string;
   cwdError?: string;
+  /** The chat opens with the list of the agent's earlier conversations. */
+  resume?: true;
 }
 
 export type AcpCommand =
@@ -25,13 +28,24 @@ export type AcpCommand =
   /** `command` is the whole spec after `/acp` (the host splits it); `args` its words after the first. */
   | ({ kind: 'named'; command: string; args: string[]; label: string } & AcpCwd);
 
+function takeResume(text: string): { resume: boolean; rest: string } {
+  const rest = text.trim();
+  return /^--resume(?=\s|$)/.test(rest) ? { resume: true, rest: rest.slice('--resume'.length).trim() } : { resume: false, rest };
+}
+
 /** Reads `/acp …`, or null for any other line. */
 export function parseAcpCommand(input: string): AcpCommand | null {
   const trimmed = input.trim();
   if (trimmed !== '/acp' && !/^\/acp\s/.test(trimmed)) return null;
-  const opt = takeCwdOption(trimmed.slice(4));
-  const where: AcpCwd = { ...(opt.cwd ? { cwd: opt.cwd } : {}), ...(opt.error ? { cwdError: opt.error } : {}) };
-  const spec = opt.rest;
+  // Both options only before the agent's name: what follows it is the agent's own.
+  const before = takeResume(trimmed.slice(4));
+  const opt = takeCwdOption(before.rest);
+  const after = takeResume(opt.rest);
+  const where: AcpCwd = {
+    ...(opt.cwd ? { cwd: opt.cwd } : {}), ...(opt.error ? { cwdError: opt.error } : {}),
+    ...(before.resume || after.resume ? { resume: true } : {})
+  };
+  const spec = after.rest;
   if (!spec) return { kind: 'bare', ...where };
   const parts = parseCommandLine(spec);
   if (parts.length === 0 || !parts[0]) return { kind: 'bare', ...where };

@@ -90,6 +90,8 @@ public sealed record AcpCreateRequest
     /// by agents that advertise <c>loadSession</c>; otherwise a new session starts.
     /// </summary>
     public string? ResumeAgentSessionId { get; init; }
+    /// <summary>The conversation was chosen from a list, which can be old: refused when a chat has it open by now.</summary>
+    public bool NotIfOpen { get; init; }
     /// <summary>
     /// The recovered chat this one restarts, whose prompt queue it takes over (the daemon moves it to this
     /// session). Null for a fresh chat.
@@ -238,6 +240,13 @@ public interface IAcpChannel
     /// </summary>
     Task<System.Text.Json.JsonElement?> PlaceAsync(string sessionId, CancellationToken ct = default)
         => Task.FromResult<System.Text.Json.JsonElement?>(null);
+
+    /// <summary>
+    /// The earlier conversations the session's agent keeps, as its host answers (the daemon's <c>acp.conversations</c>). The
+    /// in-process fallback knows neither which are open nor how to go on with one after a restart, so it lists none.
+    /// </summary>
+    Task<JsonElement?> ListConversationsAsync(string sessionId, string? query, string? cursor, CancellationToken ct = default)
+        => throw new AcpUserFacingException("Earlier conversations need the session server.");
 
     /// <summary>
     /// The user's Stop on one of the agent's terminals (ACP client terminals): the spec's

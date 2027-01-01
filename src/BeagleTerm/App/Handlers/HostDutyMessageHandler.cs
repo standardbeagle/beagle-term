@@ -27,6 +27,9 @@ internal abstract class HostDutyMessageHandler : IMessageHandler
         _hosts = new ConnectedHosts(localBridge, routes, GetType().Name);
     }
 
+    /// <summary>Set when the host does what it is asked for the user's window alone: what this window says it is.</summary>
+    public WindowDeclaration? Window { get; init; }
+
     /// <summary>What to say of a host whose session server does not have the duty.</summary>
     protected abstract string TooOld { get; }
 
@@ -72,6 +75,7 @@ internal abstract class HostDutyMessageHandler : IMessageHandler
             }
             var args = fields.Where(f => payload.TryGetProperty(f, out var v) && v.ValueKind != JsonValueKind.Null)
                 .ToDictionary(f => f, f => (object?)payload.GetProperty(f).Clone());
+            Window?.Into(args);
             var response = await new HostDutyProxy(bridge).ActAsync(rpc, args, cts.Token).ConfigureAwait(false);
             if (response.Error is { } refusal)
             {

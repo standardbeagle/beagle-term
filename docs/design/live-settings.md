@@ -54,6 +54,10 @@ Fleet panel or with `bctl containers setting`; `BEAGLE_CONTAINER_STOP` fixes the
 there several times, and one it does not know is a mistake. The mode and the limit are beside it in `disk-cleanup.json`, changed in the Fleet panel
 or with `bctl cleanup setting`; `BEAGLE_DISK_CLEANUP` fixes the mode.
 
+`command-policy.kdl` (which of Claude's Bash commands run without asking, [command-approval](../features/command-approval.md)): `approve "on"`, and a
+`block` for each of the user's own entries, there as often as needed. Both count from the next command. A name it does not know is a mistake, since
+it may be a misspelt `block`. Settings > General writes it, `bctl` does not: an agent must not widen what it may do.
+
 ## What stays a variable, read once
 
 | Variables | Why |

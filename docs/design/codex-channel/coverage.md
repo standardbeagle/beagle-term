@@ -14,8 +14,6 @@ model in which the message is a move.
 | `_meta.codex.error` with `willRetry` | While Codex tries a failed request again, the chat only says that it works |
 | `_auth/status_update` | Who is signed in, and that this changed, is shown nowhere. The chat learns of a lost sign-in from the next prompt |
 | Names of subagents | Codex sends the task and the state of each, and no name. The row shows those |
-| `session/list` | An earlier conversation of Codex cannot be picked from a list |
-| Pictures in `session/prompt` | Codex takes them (`promptCapabilities.image`), and gets the path of a file instead |
 | `session.notices` is not announced | Codex's warnings stand in the text of the answer, and its notices of things that will go away are lost |
 
 These are noted on the two open tasks for the `/acp` chat: approvals, plans and work (`$/cancel_request`, errors, retries, calls, subagents and notices), and sessions
@@ -27,13 +25,13 @@ and sign-in (the rest).
 |---|---|---|
 | `initialize` | handled | announces `fs`, `terminal`, `session.configOptions.boolean`, `session.compaction`, `elicitation.form`, `elicitation.url` |
 | `session/new`, `session/load` | handled | a refused load falls back to a new session, and the chat says so. Model codex-session |
-| `session/prompt` | handled | one at a time; a second one waits in the daemon's own queue, not in codex-acp. Only text is sent; see above for pictures. Model codex-turn |
+| `session/prompt` | handled | one at a time; a second one waits in the daemon's own queue, not in codex-acp. Attached pictures go along as image blocks; where the model takes none (`-32600`), the message is sent again without them. Model codex-turn |
 | `session/cancel` | handled | with the departure below. Model codex-turn |
 | `session/set_config_option` | handled | all five settings. At every permission level but Allow all the host sends one itself before the first prompt: `mode` to `read-only`, because in `agent` (Codex's own start) and `workspace-write` Codex acts without asking. If Codex doesn't take it, the chat's header says that it may not ask. Only the window may pick a mode that doesn't ask. Model codex-session |
 | `session/set_mode`, `session/set_model` | ignored | older ways to do the same, used only for an agent without `configOptions` |
 | `authenticate`, `logout`, `authentication/*` | ignored | the user signs in with `codex login` in a terminal; BeagleTerm handles no key of a tool |
 | `session/resume` | ignored | `session/load` does it and brings the conversation back as well |
-| `session/list` | missing | see above |
+| `session/list` | handled | the list of earlier conversations; the chosen one is opened with `session/load` |
 | `session/delete`, `session/close`, `session/fork`, `_session/rename`, `_session/archive`, `_session/unarchive`, `_session/list/*` | ignored | BeagleTerm keeps its own record of chats; closing a chat ends its agent |
 | `_session/steering` | ignored | the daemon's queue sends the next prompt after the turn, or stops the turn for it, in the same way for every agent |
 | `_session/goal`, `_session/async_task/stop`, `_codex/hooks/*`, `providers/*` | ignored | Codex's own features; goals are reached with `/goal`, the rest in Codex's terminal program and its settings |

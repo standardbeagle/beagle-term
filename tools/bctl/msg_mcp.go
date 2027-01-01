@@ -64,7 +64,9 @@ func messagingMCPTools() []mcpTool {
 				"the user's window holds needs the user's Allow (force \"user\"; with when_ready the question appears only once " +
 				"the target is ready, and a queued result says asksUser=true). The Enter is sent on its own and confirmed " +
 				"(pressed again while the agent's input box still holds the line): submitted=false (reason not-submitted) is " +
-				"still delivered, the text is in the box, so never resend it. Each result's note says what happened in words. " +
+				"still delivered, the text is in the box, so never resend it. While an agent shows a dialog, a permission prompt or a " +
+				"question, or no input box, nothing is typed: the result is queued=true with inTheWay (what stands there), the message " +
+				"lies in its mailbox and is typed when the box is back; do not resend it. Each result's note says what happened in words. " +
 				"to: %N, a processId, @N (every pane in that window except you), \"*\" (everyone but you), a " +
 				"unique name, or host/target for a process on another host (process_list all_hosts=true; mailbox only, " +
 				"carried by the BeagleTerm window; when that host is away the result is queued=true, delivered=false with a note: " +
