@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 using BeagleTerm.Capabilities;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.PowerShell.Git;
 using BeagleTerm.Terminal;
 
@@ -41,6 +42,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
     internal HistoryTests.HistoryTestRuns? Tests { get; set; }
     /// <summary>The terminals of this daemon, one of which may work in a worktree that is removed; null where there are none.</summary>
     internal ProcessRpcHandler? Terminals { get; set; }
+    /// <summary>Set by the daemon: where it is put down whose each worktree and branch is (<see cref="GitWorktreeOps.Lifetimes"/>).</summary>
+    internal BeagleTerm.SessionServer.Lifetimes.LifetimeKeeper? Lifetimes { set => _worktrees.Lifetimes = value; }
     private readonly Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> _writeFile;
     private readonly Func<string, CancellationToken, Task<GitCwdAuthority?>> _authorizeCwd;
 
@@ -186,7 +189,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
                             request.Method == GitCapabilityMethods.HistoryRequestTest ? "test commits from" : "rewrite a branch from", title, detail, ct)
                         : null)
                 : null;
-            var result = await Dispatch(request.Method, request.Params, asker, ct).ConfigureAwait(false);
+            var owner = request.Method is GitCapabilityMethods.WorktreeAdd or GitCapabilityMethods.BranchCreate
+                && CallerIdentity.Of(client, request).ProcessId is { } maker ? LifetimeOwner.Terminal(maker) : LifetimeOwner.User;
+            var result = await Dispatch(request.Method, request.Params, asker, owner, ct).ConfigureAwait(false);
             // First, because the caller may have gone and the windows still have to know.
             if (request.Method is GitCapabilityMethods.HistoryPropose or GitCapabilityMethods.HistoryRequestApply or GitCapabilityMethods.HistoryRequestTest)
                 client.Callers?.TellWindows(JsonRpcProtocol.SerializeNotification(GitCapabilityMethods.HistoryProposed, new { }));
@@ -196,6 +201,10 @@ internal sealed class GitRpcHandler : CapabilityHandler
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, ex.Message, ct)
                 .ConfigureAwait(false);
+        }
+        catch (LifetimeNotRecordedException ex)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, ex.Message, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -207,7 +216,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     /// <summary>The terminal a request comes from: its name, and how to put a question to the user there.</summary>
     private sealed record Asker(string? Name, Func<string, string, Task<UserConsent.Outcome>>? Ask);
 
-    private async Task<object?> Dispatch(string method, JsonElement? parameters, Asker? asker, CancellationToken ct)
+    private async Task<object?> Dispatch(string method, JsonElement? parameters, Asker? asker, LifetimeOwner owner, CancellationToken ct)
     {
         if (method == GitCapabilityMethods.Version)
         {
@@ -290,19 +299,19 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.ChangesSinceBase => await ChangesSinceBase(parameters, ct),
             var m when m == GitCapabilityMethods.WorktreeList => await Worktree(() => _worktrees.ListResponseAsync(P<GitCwdRequest>(parameters).Cwd, ct)),
             var m when m == GitCapabilityMethods.WorktreeStatus => await Worktree(() => { var p = P<GitWorktreePathRequest>(parameters); return _worktrees.StatusAsync(p.Cwd, p.Path, ct); }),
-            var m when m == GitCapabilityMethods.WorktreeAdd => await WorktreeAdd(P<GitWorktreeAddRequest>(parameters), ct),
+            var m when m == GitCapabilityMethods.WorktreeAdd => await WorktreeAdd(P<GitWorktreeAddRequest>(parameters), owner, ct),
             var m when m == GitCapabilityMethods.WorktreeRemove => await WorktreeRemove(P<GitWorktreeRemoveRequest>(parameters), ct),
-            var m when m == GitCapabilityMethods.BranchCreate => await Worktree(() => { var p = P<GitBranchCreateRequest>(parameters); return _worktrees.BranchCreateAsync(p.Cwd, p.Name, p.Base, ct); }),
+            var m when m == GitCapabilityMethods.BranchCreate => await Worktree(() => { var p = P<GitBranchCreateRequest>(parameters); return _worktrees.BranchCreateAsync(p.Cwd, p.Name, p.Base, owner, ct); }),
             var m when m == GitCapabilityMethods.BranchDelete => await Worktree(() => { var p = P<GitBranchDeleteRequest>(parameters); return _worktrees.BranchDeleteAsync(p.Cwd, p.Name, p.Acknowledge, ct); }),
             _ => throw new GitRequestValidationException($"Unknown Git method: {method}")
         };
     }
 
-    private async Task<object?> WorktreeAdd(GitWorktreeAddRequest p, CancellationToken ct)
+    private async Task<object?> WorktreeAdd(GitWorktreeAddRequest p, LifetimeOwner owner, CancellationToken ct)
     {
         if (p.TaskId is not null && !TaskWorktreeRegistry.IsValidTaskId(p.TaskId))
             throw new GitRequestValidationException("Invalid taskId");
-        var result = await Worktree(() => _worktrees.AddAsync(p.Cwd, p.Path, p.Branch, p.Base, ct)).ConfigureAwait(false);
+        var result = await Worktree(() => _worktrees.AddAsync(p.Cwd, p.Path, p.Branch, p.Base, owner, ct)).ConfigureAwait(false);
         if (p.TaskId is not null && IsSuccess(result))
         {
             // The root as the daemon resolves it (the same authority every later request is checked

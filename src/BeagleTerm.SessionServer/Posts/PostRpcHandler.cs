@@ -85,6 +85,12 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     /// </summary>
     internal Func<Post, string, PressOutcome?>? Carries { get; set; }
 
+    /// <summary>
+    /// Why a press is not taken from this window, before anything is recorded; null when it is. Whether the window is the one on the
+    /// user's own computer is the daemon's to know (<see cref="Caller.IsLocalWindow"/>).
+    /// </summary>
+    internal Func<Post, string, Caller, string?>? RefusesPress { get; set; }
+
     /// <summary>A post that came from a surface left the store (over the cap): an older window's review archive hears it.</summary>
     internal Action<IReadOnlyList<string>, string>? SurfacePostsRemoved { get; set; }
 
@@ -837,6 +843,11 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             : asked.From.ProcessId is null && Store.JustReplaced(asked)))
         {
             await RefuseAsync(client, request, "This notice changed since you saw it. Read it again, then press again.", new { reason = Superseded }, ct);
+            return;
+        }
+        if (asked is not null && actionId is not null && RefusesPress?.Invoke(asked, actionId, CallerIdentity.Of(client, request)) is { } notFromHere)
+        {
+            await RefuseAsync(client, request, notFromHere, new { reason = "local-window-only" }, ct);
             return;
         }
         var outcome = asked is null || actionId is null ? null : Carry(asked, actionId);

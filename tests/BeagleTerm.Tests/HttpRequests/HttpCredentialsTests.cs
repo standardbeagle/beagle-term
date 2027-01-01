@@ -46,6 +46,39 @@ public sealed class HttpCredentialsTests
         Assert.Null(safe.RedactedFields);
     }
 
+    [Theory]
+    [InlineData("token", "typed", "typed")]
+    [InlineData("auth", "Bearer typed", "Bearer typed|typed")]
+    [InlineData("cookie", "sid=typed-sid; csrf={{csrf}}; x=1", "sid=typed-sid; csrf={{csrf}}; x=1|typed-sid")]
+    [InlineData("base", "me:typed@x.test", "typed")]
+    [InlineData("contact", "mailto:bob@x.test", "")]
+    [InlineData("note", "12:30 call bob@x.test", "")]
+    [InlineData("payload", "{\"email\":\"a@x.test\"}", "")]
+    [InlineData("base", "https://me:p%40ss@x.test/a", "p%40ss|p@ss")]
+    [InlineData("base", "https://x.test/a?sig=typed&page=2", "typed")]
+    [InlineData("token", "{{secret:T}}", "")]
+    [InlineData("auth", "Bearer {{secret:T}}", "")]
+    [InlineData("cookie", "sid={{secret:S}}", "")]
+    [InlineData("base", "https://me:{{secret:PW}}@x.test", "")]
+    [InlineData("base", "http://localhost:3000", "")]
+    [InlineData("max_tokens", "100", "")]
+    [InlineData("token", "", "")]
+    public void EnvironmentVariable_HoldsATypedCredential(string name, string value, string typed)
+    {
+        Assert.Equal(typed.Split('|', StringSplitOptions.RemoveEmptyEntries), HttpCredentials.TypedCredentials(name, value));
+
+        var safe = HttpCredentials.ForPersistence(new HttpEnvironment { Name = "e", Variables = [new HttpKeyValue { Name = name, Value = value }] }).Variables[0];
+        Assert.Equal((typed.Length == 0 ? value : "", typed.Length > 0), (safe.Value, safe.Redacted));
+    }
+
+    [Fact]
+    public void Environment_WrittenByHand_MayHoldNulls()
+    {
+        var environment = JsonSerializer.Deserialize<HttpEnvironment>("""{"name":"e","variables":[null,{"name":"a","value":null},{"name":null,"value":"b"}]}""", Json)!;
+        Assert.Equal([("a", ""), ("", "b")], HttpCredentials.ForPersistence(environment).Variables.Select(v => (v.Name, v.Value)));
+        Assert.Empty(HttpCredentials.NamesOnly(JsonSerializer.Deserialize<HttpEnvironment>("""{"name":"e","variables":null}""", Json)!).Variables);
+    }
+
     [Fact]
     public void Cookie_WithOneTypedValueAmongReferences_IsBlanked()
     {

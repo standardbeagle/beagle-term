@@ -48,12 +48,6 @@ func (a *agentSetup) copilotUserFile() string {
 	return filepath.Join(a.home, ".copilot", "mcp-config.json")
 }
 
-func geminiFile(base string) string { return filepath.Join(base, ".gemini", "settings.json") }
-
-var agentTitles = map[string]string{
-	"claude": "Claude Code", "codex": "Codex", "opencode": "opencode", "gemini": "Gemini CLI", "copilot": "Copilot CLI",
-}
-
 // agentState is one agent CLI as `agents status --json` says it.
 type agentState struct {
 	Agent     string `json:"agent"`
@@ -62,39 +56,35 @@ type agentState struct {
 	SetUp     bool   `json:"setUp"`
 	File      string `json:"file,omitempty"`
 	Problem   string `json:"problem,omitempty"`
-}
-
-// registration is where an agent's own user settings name BeagleTerm: a file, and the key paths that would.
-func (a *agentSetup) registration(agent string) (file string, keys [][]string) {
-	switch agent {
-	case "claude":
-		return a.claudeSettingsPath("user"), [][]string{{"enabledPlugins", pluginID}}
-	case "codex":
-		return a.codexUserFile(), nil
-	case "opencode":
-		return opencodeFile(a.opencodeUserDir()), [][]string{{"mcp", mcpServerName}, {"mcp", "servers", mcpServerName}}
-	case "gemini":
-		return geminiFile(a.home), [][]string{{"mcpServers", mcpServerName}}
-	case "copilot":
-		return a.copilotUserFile(), [][]string{{"mcpServers", mcpServerName}}
-	}
-	return "", nil
+	// PerStart: a BeagleTerm terminal gives it the tools at each start, with nothing in its settings.
+	PerStart bool `json:"perStart,omitempty"`
+	// Adds is what `agents setup` would write into File.
+	Adds string `json:"adds,omitempty"`
 }
 
 func (a *agentSetup) status() []agentState {
 	var out []agentState
-	for _, agent := range knownAgents {
-		s := agentState{Agent: agent, Title: agentTitles[agent]}
-		_, err := a.lookPath(agent)
+	for _, c := range agentCLIs {
+		s := agentState{Agent: c.name, Title: c.title, PerStart: c.perStart}
+		_, err := a.lookPath(c.name)
 		s.Installed = err == nil
-		file, keys := a.registration(agent)
+		if c.userFile == nil {
+			out = append(out, s)
+			continue
+		}
+		file := c.userFile(a)
+		s.Adds = c.adds
 		raw, err := readSettings(file)
 		switch {
 		case os.IsNotExist(err):
+			s.File = file // where it would be
 		case err != nil:
 			s.File, s.Problem = file, "its settings could not be read"
-		case agent == "codex":
+		case c.keys == nil:
 			s.File, s.SetUp = file, hasCodexTable(string(raw))
+			if !s.SetUp && codexNamesItOtherwise.Match(raw) {
+				s.Problem = codexFormProblem
+			}
 		default:
 			s.File = file
 			doc := map[string]any{}
@@ -102,7 +92,7 @@ func (a *agentSetup) status() []agentState {
 				s.Problem = "its settings are not plain JSON, so BeagleTerm does not change them"
 				break
 			}
-			for _, k := range keys {
+			for _, k := range c.keys {
 				if v, ok := lookupKey(doc, k); ok && v != false {
 					s.SetUp = true
 				}
@@ -148,7 +138,7 @@ func parseAgentsRemove(args []string) (agents []string, dry bool, err error) {
 		return nil, false, errors.New("agents remove needs --agent")
 	}
 	for _, a := range agents {
-		if agentTitles[a] == "" {
+		if _, known := agentCLIOf(a); !known {
 			return nil, false, fmt.Errorf("%s: not an agent bctl knows (%s)", a, strings.Join(knownAgents, ", "))
 		}
 	}
@@ -192,16 +182,10 @@ func printAgentStatus(list []agentState, asJSON bool, out io.Writer) {
 func (a *agentSetup) removeAgents(agents []string) error {
 	var errs []error
 	for _, agent := range agents {
-		var err error
-		switch agent {
-		case "claude":
-			err = a.removeClaude()
-		case "codex":
-			err = a.removeCodex()
-		case "opencode", "gemini", "copilot":
-			err = a.removeJSONKeys(agent)
-		default:
-			err = fmt.Errorf("%s: not an agent bctl knows (%s)", agent, strings.Join(knownAgents, ", "))
+		c, known := agentCLIOf(agent)
+		err := fmt.Errorf("%s: not an agent bctl knows (%s)", agent, strings.Join(knownAgents, ", "))
+		if known {
+			err = c.remove(a, c)
 		}
 		if err != nil {
 			errs = append(errs, err)
@@ -210,10 +194,10 @@ func (a *agentSetup) removeAgents(agents []string) error {
 	return errors.Join(errs...)
 }
 
-func (a *agentSetup) removeClaude() error {
+func (a *agentSetup) removeClaude(c agentCLI) error {
 	claude, err := a.lookPath("claude")
 	if err != nil {
-		return a.removeJSONKeys("claude")
+		return a.removeJSONKeys(c)
 	}
 	args := []string{"plugin", "uninstall", pluginID, "--scope", "user"}
 	if a.dry {
@@ -227,8 +211,8 @@ func (a *agentSetup) removeClaude() error {
 	return nil
 }
 
-func (a *agentSetup) removeJSONKeys(agent string) error {
-	file, keys := a.registration(agent)
+func (a *agentSetup) removeJSONKeys(c agentCLI) error {
+	agent, file := c.name, c.userFile(a)
 	existing, err := readSettings(file)
 	if os.IsNotExist(err) {
 		a.say("%s: nothing to remove.", agent)
@@ -244,7 +228,7 @@ func (a *agentSetup) removeJSONKeys(agent string) error {
 		}
 	}
 	removed := false
-	for _, k := range keys {
+	for _, k := range c.keys {
 		parent, ok := lookupKey(doc, k[:len(k)-1])
 		if m, isMap := parent.(map[string]any); ok && isMap {
 			if _, there := m[k[len(k)-1]]; there {
@@ -272,8 +256,8 @@ func (a *agentSetup) removeJSONKeys(agent string) error {
 	return nil
 }
 
-func (a *agentSetup) removeCodex() error {
-	file := a.codexUserFile()
+func (a *agentSetup) removeCodex(c agentCLI) error {
+	file := c.userFile(a)
 	existing, err := readSettings(file)
 	if err != nil && !os.IsNotExist(err) {
 		return err

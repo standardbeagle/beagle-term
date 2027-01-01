@@ -820,10 +820,10 @@ public sealed class BacklogCloseTests : IDisposable
         public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null) =>
             real.CreateAsync(checkout, itemId, ct, record, at);
 
-        public Task<BacklogWorktree> RemakeAsync(BacklogWorktree removed, CancellationToken ct, Func<BacklogWorktree, bool> record)
+        public Task<BacklogWorktree> RemakeAsync(BacklogWorktree removed, string itemId, CancellationToken ct, Func<BacklogWorktree, bool> record)
         {
             meanwhile();
-            return real.RemakeAsync(removed, ct, record);
+            return real.RemakeAsync(removed, itemId, ct, record);
         }
 
         public Task<string> CleanupAsync(BacklogWorktree worktree, CancellationToken ct) => real.CleanupAsync(worktree, ct);

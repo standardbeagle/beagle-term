@@ -195,6 +195,16 @@ func TestBacklogShowPrintsThePlanAndWhyItIsNotReady(t *testing.T) {
 	}
 }
 
+func TestBacklogShowNamesTheCommonFilesAndWhatBringsThem(t *testing.T) {
+	list := strings.Replace(readyListJSON, `of the same files"}`, `of the same files","filesTotal":5,"files":[{"path":"src/login/a.go","by":"plan","otherBy":"branch"},{"path":"src/login/b.go","by":"both","otherBy":"plan"}]}`, 1)
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {list}}}
+	code, out, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), "show", "bl_a")
+	want := "In common with bl_b:\n  src/login/a.go (here: plan; there: branch)\n  src/login/b.go (here: plan and branch; there: plan)\n  and 3 more\n"
+	if code != 0 || !strings.Contains(out, want) {
+		t.Errorf("exit %d %q printed %q", code, errOut, out)
+	}
+}
+
 func TestBacklogReadyToolsAreListed(t *testing.T) {
 	names := map[string]bool{}
 	for _, tool := range mcpTools() {

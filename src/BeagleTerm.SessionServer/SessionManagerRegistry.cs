@@ -109,6 +109,7 @@ internal sealed class SessionManagerRegistry
     /// </summary>
     public bool TryPublish(SessionManagerInstance sm, string indexKey, string clientId)
     {
+        sm.Lifetimes = Lifetimes;
         if (!Managers.TryAdd(sm.Id, sm)) return false;
         _index[indexKey] = sm.Id;
         AddToClient(clientId, sm.Id);
@@ -116,7 +117,14 @@ internal sealed class SessionManagerRegistry
     }
 
     /// <summary>Registers a client's default manager (no reattach key). False when the id is taken.</summary>
-    public bool TryAddUnindexed(SessionManagerInstance sm) => Managers.TryAdd(sm.Id, sm);
+    public bool TryAddUnindexed(SessionManagerInstance sm)
+    {
+        sm.Lifetimes = Lifetimes;
+        return Managers.TryAdd(sm.Id, sm);
+    }
+
+    /// <summary>Where every manager here puts down whose its terminals are; null: nowhere.</summary>
+    public BeagleTerm.Lifetimes.LifetimeStore? Lifetimes { get; set; }
 
     public void AddToClient(string clientId, string id)
     {

@@ -60,6 +60,20 @@ build_bctl_and_shim() {
     build_bctl "$rid" "$dir/beaglectl$exe" ./cmd/beaglectl
 }
 
+# Builds the agents' shim (tools/bctl/cmd/agentshim) for RID $1 into $2/agent-shim, as one copy per agent that takes
+# BeagleTerm's tools only on its command line, each in a folder of its own: the daemon puts those first on a terminal's
+# PATH (AgentPluginEnvironment.Shimmed, which names the same agents).
+build_agent_shims() {
+    local rid="$1" dir="$2" exe="" agent
+    case "$rid" in win-*) exe=".exe" ;; esac
+    rm -rf "$dir/agent-shim"
+    build_bctl "$rid" "$dir/agent-shim/codex/codex$exe" ./cmd/agentshim
+    for agent in copilot goose pi; do
+        mkdir -p "$dir/agent-shim/$agent"
+        cp -f "$dir/agent-shim/codex/codex$exe" "$dir/agent-shim/$agent/$agent$exe"
+    done
+}
+
 # Copies bctl's agent plugin (tools/bctl/agent-plugin: a Claude Code marketplace holding
 # the beagleterm plugin) into $1/agent-plugin. The daemon names $1/agent-plugin/beagleterm in every
 # terminal's CLAUDE_CODE_PLUGIN_DIRS (AgentPluginEnvironment), so an agent started there finds the
@@ -382,6 +396,7 @@ publish_app() { # <rid>; publish_local_server has already filled "$LANE_LOGS/ser
 
     # The command-line tool, beside the app (where the local daemon runs from), and its old name's shim.
     build_bctl_and_shim "$rid" "$outdir"
+    build_agent_shims "$rid" "$outdir"
     # ...and its tmux shim: the same binary named tmux, which the daemon puts FIRST on a
     # terminal's PATH (FakeTmuxEnvironment). A copy, not a symlink.
     mkdir -p "$outdir/tmux-shim"
@@ -513,6 +528,9 @@ build_payloads() { # <server_rid>
     build_bctl_and_shim "$server_rid" "$server_outdir"
     cp -f "$server_outdir/bctl" "$server_fd_outdir/bctl"
     cp -f "$server_outdir/beaglectl" "$server_fd_outdir/beaglectl"
+    build_agent_shims "$server_rid" "$server_outdir"
+    rm -rf "$server_fd_outdir/agent-shim"
+    cp -R "$server_outdir/agent-shim" "$server_fd_outdir/agent-shim"
     # The tmux shim (FakeTmuxEnvironment): the same binary as tmux-shim/tmux, a copy.
     for shim_dir in "$server_outdir" "$server_fd_outdir"; do
         mkdir -p "$shim_dir/tmux-shim"

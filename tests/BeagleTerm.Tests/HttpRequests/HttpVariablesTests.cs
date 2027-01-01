@@ -59,6 +59,31 @@ public sealed class HttpVariablesTests
     }
 
     [Fact]
+    public void ATypedCredentialIsReportedForMasking_ABlankedOneByName()
+    {
+        var env = new HttpEnvironment
+        {
+            Name = "e",
+            Variables =
+            [
+                new HttpKeyValue { Name = "base", Value = "https://me:typed-pw@h" },
+                new HttpKeyValue { Name = "token", Value = "typed-{{secret:TOKEN}}" },
+                new HttpKeyValue { Name = "key", Redacted = true },
+                new HttpKeyValue { Name = "empty" },
+            ],
+        };
+        HttpRequestSpec With(string value) => new() { Url = "{{base}}", Headers = [new HttpKeyValue { Name = "X", Value = value }] };
+
+        var r = HttpVariables.Resolve(With("{{token}}{{empty}}"), env, Secrets);
+        Assert.Equal(["tok-value", "typed-pw", "typed-tok-value"], r.SecretValues.Order(StringComparer.Ordinal));
+        Assert.Empty(r.Blanked);
+
+        r = HttpVariables.Resolve(With("{{key}}"), env, Secrets);
+        Assert.Equal(["key"], r.Blanked);
+        Assert.Empty(r.Missing);
+    }
+
+    [Fact]
     public void WithoutAnEnvironment_OnlySecretsResolve()
     {
         var r = HttpVariables.Resolve(new HttpRequestSpec { Url = "https://h/{{x}}?t={{secret:TOKEN}}" }, null, Secrets);

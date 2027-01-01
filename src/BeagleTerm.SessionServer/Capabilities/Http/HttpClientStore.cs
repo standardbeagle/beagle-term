@@ -12,7 +12,8 @@ internal sealed record HttpStoreList<T>(IReadOnlyList<T> Items, string? Problem,
 
 /// <summary>
 /// Why a save or delete was refused, as an allowlisted message; null on success. <c>Redacted</c> names
-/// the typed credentials a saved collection had blanked (<c>"&lt;request&gt;: Authorization header"</c>).
+/// the typed credentials that were blanked: in a collection <c>"&lt;request&gt;: Authorization header"</c>, in
+/// an environment the variable.
 /// </summary>
 internal sealed record HttpStoreOutcome(string? Error, string? Preserved = null, IReadOnlyList<string>? Redacted = null)
 {
@@ -35,6 +36,8 @@ internal sealed record HttpStoreOutcome(string? Error, string? Preserved = null,
 /// <para>
 /// A secret's VALUE is refused on save: an environment stores <c>{{secret:NAME}}</c>, and the value is
 /// resolved at send time from the host's leases. The check is against every value this host holds.
+/// A typed credential is blanked on save (<see cref="HttpCredentials"/>). One that stands in
+/// <c>environments.json</c> already, written by hand or by an earlier version, is the user's and stays.
 /// </para>
 /// </summary>
 internal sealed class HttpClientStore
@@ -141,7 +144,51 @@ internal sealed class HttpClientStore
             if (v.Name.Length == 0 || v.Name.Length > MaxNameChars) return new("Every variable needs a name of at most 200 characters");
         if (AnyString(JsonSerializer.SerializeToElement(environment, Json), _containsSecretValue))
             return new("This environment contains a secret's value; refer to it as {{secret:NAME}} instead");
-        return Upsert(EnvironmentsFile, environment, e => e.Name, MaxEnvironments);
+        var safe = HttpCredentials.ForPersistence(environment);
+        var redacted = safe.Variables.Zip(environment.Variables).Where(v => v.First.Value != (v.Second.Value ?? ""))
+            .Select(v => v.First.Name).Distinct(StringComparer.Ordinal).ToList();
+        lock (_gate)
+        {
+            var current = Read<HttpEnvironment>(EnvironmentsFile);
+            if (current.Unavailable) return new(NotRead);
+            var saved = current.Items.FirstOrDefault(e => e.Name == environment.Name);
+            if (WithSavedValues(safe, environment, saved, out var unmatched) is not { } whole)
+                return new($"{unmatched} was listed without its value, and no saved variable matches it; nothing was saved. Keep its name and environment, or give its value as {{{{secret:NAME}}}}");
+            var outcome = Upsert(EnvironmentsFile, whole, e => e.Name, MaxEnvironments);
+            return outcome.Error is null && redacted.Count > 0 ? outcome with { Redacted = redacted } : outcome;
+        }
+    }
+
+    /// <summary>
+    /// A variable that came blank and marked, as a listing gives it, was not changed by the caller: what the
+    /// file holds for it stays. Null when the file holds no such variable, or several that can't be told
+    /// apart any more (renamed, one of them removed or moved): blank would lose a value nobody meant to drop.
+    /// </summary>
+    private static HttpEnvironment? WithSavedValues(HttpEnvironment safe, HttpEnvironment given, HttpEnvironment? saved, out string? unmatched)
+    {
+        unmatched = null;
+        var held = (saved?.Variables ?? []).Where(v => v?.Name is not null).ToLookup(v => v.Name, StringComparer.Ordinal);
+        var came = given.Variables.ToLookup(v => v.Name, StringComparer.Ordinal);
+        var taken = new Dictionary<string, int>(StringComparer.Ordinal);
+        var variables = new List<HttpKeyValue>(safe.Variables.Count);
+        foreach (var (variable, original) in safe.Variables.Zip(given.Variables))
+        {
+            var at = taken.GetValueOrDefault(variable.Name);
+            taken[variable.Name] = at + 1;
+            if (original is not { Redacted: true, Value: null or "" })
+            {
+                variables.Add(variable);
+                continue;
+            }
+            var (old, now) = (held[variable.Name].ToList(), came[variable.Name].ToList());
+            if (old.Count != now.Count || (old.Count > 1 && !old.Select(v => v.Enabled).SequenceEqual(now.Select(v => v.Enabled))))
+            {
+                unmatched = variable.Name;
+                return null;
+            }
+            variables.Add(variable with { Value = old[at].Value ?? "", Redacted = old[at].Redacted });
+        }
+        return safe with { Variables = variables };
     }
 
     public HttpStoreOutcome DeleteCollection(string name) => Delete<HttpCollection>(CollectionsFile, c => c.Name == name);

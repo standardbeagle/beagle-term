@@ -26,10 +26,14 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
 
     internal SurfaceStore Surfaces { get; } = Keeping(surfaces, posts);
 
-    /// <summary>The surfaces' queue reads what was not acknowledged from the store the answers are recorded in.</summary>
+    /// <summary>
+    /// The surfaces' queue reads what was not acknowledged from the store the answers are recorded in, and their large pages are where
+    /// the posts' are.
+    /// </summary>
     private static SurfaceStore Keeping(SurfaceStore surfaces, PostStore posts)
     {
         surfaces.Unheard = posts.Answers;
+        surfaces.Shelf = posts.Pages;
         return surfaces;
     }
 
@@ -139,7 +143,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         string OwnerNow() => ownerId = OwnerOf(postId) ?? ownerId;
         // Whether the surface up now is the one answered: its terminal may be drawing another, which then still waits.
         bool Answers(SurfaceRecord r) => shown is not null
-            || asked?.Surface is not { } s || (asked.Title == r.Title && s.Shows(Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions))));
+            || asked?.Surface is not { } s || (asked.Title == r.Title && s.Shows(SurfaceOf(r)));
         var raised = Surfaces.Raise(ownerId, thread, "action", actionId, values, live, partial && !AwaitsResume(ownerId) ? null : e =>
         {
             if (partial) return Posts.Answers.Add(ownerId, e with { Partial = true }, IsLive);
@@ -372,15 +376,39 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         if (UserConsent.IsConsent(r)) return null;
         if (Posts.OpenIn(r.OwnerProcessId, r.Id) is { } open) return Refreshed(r) ?? open;
         var (key, name) = ProjectOf(cwd, launchCwd);
-        var draft = DraftOf(r, key, name) with { Cwd = cwd, Repo = repo };
         Post post;
         // The surface itself stands, and its answer still reaches the terminal: only the record beside it finds no room.
-        try { post = Posts.Add(draft).Post; }
+        try { post = KeepingPage(r, now => Posts.Add(DraftOf(now, key, name) with { Cwd = cwd, Repo = repo }).Post); }
         catch (PostStore.PostStoreFull) { return null; }
         // Answered or gone while the post was made: the answer found no post to close, and this one would ask it again.
         if (Surfaces.WithAnswersSaved(() => Surfaces.Get(r.OwnerProcessId, r.Id)) is { Review: not { State: SurfaceReview.Submitted } }) return post;
         Withdrawn(r.OwnerProcessId, r.Id);
         return null;
+    }
+
+    /// <summary>What a post shows of a surface. A page on the shelf is only named: the post's row shows it there from then on.</summary>
+    private PostSurface SurfaceOf(SurfaceRecord r) => r.PageOnShelf
+        ? new PostSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions), r.PageHash) { PageBytes = r.PageBytes }
+        : Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions));
+
+    /// <summary>
+    /// Holds a surface's page while a post of it is written: the surface may close meanwhile. One that was given another page since
+    /// <paramref name="r"/> was read is posted as it stands now, for the page of then may be gone.
+    /// </summary>
+    private T KeepingPage<T>(SurfaceRecord r, Func<SurfaceRecord, T> post)
+    {
+        while (r.PageOnShelf)
+        {
+            var hash = r.PageHash!;
+            Posts.Pages.Hold(hash);
+            try
+            {
+                if (Surfaces.Get(r.OwnerProcessId, r.Id) is not { } now || now.PageHash == hash) return post(r);
+                r = now;
+            }
+            finally { Posts.Pages.LetGo(hash); }
+        }
+        return post(r);
     }
 
     private Post DraftOf(SurfaceRecord r, string projectKey, string projectName)
@@ -389,7 +417,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
             ? md.GetString() : null;
         return new Post("", projectKey, projectName, "action", "info", null, null, r.Title, body, null, [],
             new PostFrom(r.OwnerProcessId, r.Emitter.Name, AgentOf(r.OwnerProcessId), r.Emitter.PaneId), default, default, null, null,
-            Surface: Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions)), Thread: r.Id) { Terminal = r.Terminal };
+            Surface: SurfaceOf(r), Thread: r.Id) { Terminal = r.Terminal };
     }
 
     /// <summary>
@@ -427,8 +455,14 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     {
         var where = Posts.LastIn(r.OwnerProcessId, r.Id);
         var (key, name) = where is not null ? (where.ProjectKey, where.ProjectName) : ProjectOf(CwdOf(r.OwnerProcessId), null);
-        Posts.Add(DraftOf(r, key, name) with { Cwd = where?.Cwd, Repo = where?.Repo }, out _,
-            new PostAnswer(c.ActionId, [], null, c.Values, "event", c.At, c.Label));
+        // What was answered, whatever its terminal shows by now; its page is held here too, for another may close it meanwhile.
+        if (r.PageOnShelf) Posts.Pages.Hold(r.PageHash!);
+        try
+        {
+            Posts.Add(DraftOf(r, key, name) with { Cwd = where?.Cwd, Repo = where?.Repo }, out _,
+                new PostAnswer(c.ActionId, [], null, c.Values, "event", c.At, c.Label));
+        }
+        finally { if (r.PageOnShelf) Posts.Pages.LetGo(r.PageHash!); }
     }
 
     /// <summary>Where a terminal is now, or null when it is not known (it has ended).</summary>
@@ -449,7 +483,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     internal Post? Refreshed(SurfaceRecord r)
     {
         if (UserConsent.IsConsent(r) || Posts.OpenIn(r.OwnerProcessId, r.Id) is not { } open) return null;
-        return Posts.Refresh(open.Id, r.Title, Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions)), r.Terminal);
+        return KeepingPage(r, now => Posts.Refresh(open.Id, now.Title, SurfaceOf(now), now.Terminal));
     }
 
     internal static JsonElement ActionsJson(IReadOnlyList<SurfaceAction> actions) =>

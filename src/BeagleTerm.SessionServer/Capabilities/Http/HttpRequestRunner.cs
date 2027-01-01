@@ -18,8 +18,9 @@ internal sealed record HttpExchangeResult(HttpRequestSpec Request, HttpResponseV
 /// <para>
 /// Secrets: references are resolved here, for the send only. The history, the reply and the prompt's
 /// object carry the TEMPLATE; a response that echoes a value back (an <c>/anything</c> endpoint) is
-/// redacted before it leaves, both by the values this send resolved (and the Basic sign-in made from one)
-/// and by every value the host holds.
+/// redacted before it leaves, both by the values this send resolved and
+/// the credentials typed into the variables it used (and the Basic sign-in made from one), and by every
+/// value the host holds.
 /// </para>
 /// </summary>
 internal sealed partial class HttpRequestRunner : IDisposable
@@ -75,10 +76,14 @@ internal sealed partial class HttpRequestRunner : IDisposable
     public async Task<HttpExchangeResult> SendAsync(HttpRequestSpec request, HttpEnvironment? environment, CancellationToken ct)
     {
         var resolved = HttpVariables.Resolve(request, environment, n => _secrets(n));
-        if (resolved.Missing.Count > 0)
+        if (resolved.Missing.Count > 0 || resolved.Blanked.Count > 0)
         {
             // Names only: a missing secret is named, never guessed at or echoed.
-            return Finish(request, Failure(request, "Unresolved: " + string.Join(", ", resolved.Missing)), 1, 0);
+            var reasons = new List<string>();
+            if (resolved.Missing.Count > 0) reasons.Add("Unresolved: " + string.Join(", ", resolved.Missing));
+            if (resolved.Blanked.Count > 0)
+                reasons.Add($"Not kept when the environment was saved: {string.Join(", ", resolved.Blanked)}. Store the value as a BeagleTerm secret and set the variable to {{{{secret:NAME}}}}");
+            return Finish(request, Failure(request, string.Join(". ", reasons)), 1, 0);
         }
 
         var spec = resolved.Request;
@@ -110,6 +115,9 @@ internal sealed partial class HttpRequestRunner : IDisposable
             // As it is, in a URL, and as .NET writes it in JSON.
             secrets.InsertRange(0, [sent, Uri.EscapeDataString(sent), sent.Replace("+", "\\u002B", StringComparison.Ordinal)]);
         }
+
+        // Longest first: a value that is part of another would leave the rest of it standing.
+        secrets = secrets.OrderByDescending(v => v.Length).ToList();
 
         string Redact(string text)
         {

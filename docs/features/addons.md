@@ -121,7 +121,7 @@ the store that owns it (`Addons/HookedItems.cs` for the host's, `stores/hooked.s
 | Status-bar command | the window's settings; run by the host | yes, kept by the host | Run again | yes |
 | Status-bar item of a terminal | `bctl status set` | no: it goes with its terminal | no | no |
 | Action in the menus and palette | [`bctl action register`](ui-actions.md); BeagleTerm's own | yes | no | an installed one: yes |
-| Agent given BeagleTerm's tools | Claude Code: each session's environment. Codex, opencode, Gemini CLI, Copilot CLI: their own settings, through `bctl agents setup` / `agents remove` | yes | no | no |
+| Agent given BeagleTerm's tools | each start, or the agent's own settings ([below](#agents)) | yes | no | no |
 | MCP server for agent chats | the window's settings | yes | no | yours: yes |
 | Window plugin | the plugins folder; *Rescan plugins* looks there again | yes | no | no |
 | The [`tbl`](tbl.md) command in PowerShell terminals | BeagleTerm's own | yes | no | no |
@@ -145,6 +145,44 @@ An installer describes its program with a file in `<plugins>/addon-offers/`:
 **On the phone**, the menu's Add-ons lists the same, with the switch and Restart.
 
 `bctl addon list --all` prints the page's list; `bctl agents status` the agents' half.
+
+## Agents
+
+An agent started in a BeagleTerm terminal is given BeagleTerm's tools (`bctl mcp`) for that start alone, where its program
+allows that, and nothing is written to its settings. The session server of the terminal's host does it, so it is the same on
+WSL and SSH hosts.
+
+| Agent | How it gets the tools | Written to its settings | What it has | What it lacks |
+|---|---|---|---|---|
+| Claude Code | `CLAUDE_CODE_PLUGIN_DIRS` | nothing | tools, skills, reports what it is doing | |
+| Codex (`codex`) | shim: `-c mcp_servers.beagleterm…` | nothing | tools | skills, until `bctl agents setup` |
+| opencode | `OPENCODE_CONFIG_CONTENT`, merged with the user's settings | nothing | tools | skills, until `bctl agents setup` |
+| Copilot CLI (`copilot`) | shim: `--additional-mcp-config` | nothing | tools | skills, until `bctl agents setup` |
+| Qwen Code (`qwen`) | `QWEN_CODE_SYSTEM_DEFAULTS_PATH`, its lowest settings layer | nothing | tools | not where the computer has system defaults of its own |
+| goose | shim: `--with-extension` for `goose session` and `goose run` | nothing | tools | a bare `goose` takes no extension |
+| Pi (`pi`) | shim: `--skill` | nothing | skills, which use the `bctl` command | tools: it has no MCP |
+| Gemini CLI, Crush, Factory Droid (`droid`), Cursor CLI (`cursor-agent`) | their own settings, after a yes | the `beagleterm` entry, and the skills in `~/.agents/skills` | tools | anything until the user says yes |
+
+An agent can do with the tools what its terminal's token allows, and no more, whichever way it got them. A variable the user
+set themselves is left alone. An `/acp` chat gets none of this: [the chat offers it the server](acp-mcp-servers.md).
+
+**The shim** (`tools/bctl/cmd/agentshim`) is a small program with the agent's name, in a folder of its own that stands first on
+the terminal's `PATH`. It finds the real program further along, adds the arguments and becomes it. Without the
+terminal's token, with `BEAGLE_AGENT_PLUGIN=off` or without `bctl` beside it, it adds nothing.
+
+An agent has a terminal of its own when its line starts just that program, the first line typed in a new window included. Inside a
+longer line in the command bar (`cd shop && codex`) it runs in the shell session, which has no token to give, and gets no tools, Claude
+Code neither. In a terminal that runs a shell, every line gets them.
+
+**The card.** An agent that reads the tools only from its own settings is asked about once, when it first runs in a terminal of
+the host (`Addons/AgentSetupOffer.cs`). The card names the file and shows the text that goes into it. *Yes* writes it, and is
+taken only from the window on the user's computer: a phone may answer *Not now* or *Never*, and a terminal nothing. After
+*Not now*, or a card closed unanswered, the agent is asked about again a week later at the soonest. The answer is kept per host and
+agent, in `agent-setup.json` of the data directory. The same card comes for Codex and Copilot CLI when the shell's profile puts the
+real program before the shim, so that it runs without the tools. States: [agent-setup-offer](../states/agent-setup-offer.md).
+
+**Taking it back** is the agent's switch on this page, one step for either way: new terminals no longer give the agent the tools,
+and an entry in its own settings is removed. Nobody is asked about that agent again.
 
 ## Wire
 

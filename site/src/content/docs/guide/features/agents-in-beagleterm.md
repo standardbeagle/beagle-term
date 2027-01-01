@@ -69,13 +69,15 @@ Agents keep working notes in the terminal. If a notice ends in a question with n
 
 ## Setup for other agents
 
-Codex, opencode, Gemini CLI, and Copilot CLI run at a prompt and read their own configs, so add BeagleTerm's MCP server and skills with:
+Codex, opencode, Copilot CLI, Qwen Code, and goose have BeagleTerm's tools when you start them in a BeagleTerm terminal. For Gemini CLI, Crush, Factory Droid, and Cursor CLI, a card asks once before BeagleTerm adds them. See [what each agent gets](../../agents/plugin/#other-agents-in-a-terminal).
+
+To add the skills too, or to use them outside BeagleTerm, run:
 
 ```bash
 bctl agents setup --agent codex
 ```
 
-Replace `codex` with `opencode`, `gemini`, `copilot`, or `all`.
+Replace `codex` with another agent's name, or `all`.
 
 For `/acp` chats (Agent Client Protocol agents), the session server offers the MCP server with no setup. Tools that need a terminal, like surfaces, return `no-identity` there; notices, questions, and messages work.
 

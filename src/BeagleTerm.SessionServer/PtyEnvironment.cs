@@ -28,6 +28,7 @@ internal static class PtyEnvironment
     /// False for a program on pipes: it has no terminal to ask for its size, so it is told
     /// <paramref name="cols"/> and <paramref name="rows"/> in COLUMNS and LINES.
     /// </param>
+    /// <param name="acp">For an /acp agent, whose chat offers it BeagleTerm's tools (<see cref="AgentPluginEnvironment.Apply"/>).</param>
     public static Dictionary<string, string> Build(int cols, int rows,
         IReadOnlyDictionary<string, string?>? overlay = null,
         System.Collections.IDictionary? parent = null,
@@ -37,7 +38,8 @@ internal static class PtyEnvironment
         bool agent = false,
         IEnvironmentRefresh? refresh = null,
         string? claudeTui = null,
-        bool terminal = true)
+        bool terminal = true,
+        bool acp = false)
     {
         // Named as the host names them: on Windows a second spelling of a name would be a second definition,
         // which Porta.Pty refuses in an environment that is all the program gets.
@@ -133,7 +135,7 @@ internal static class PtyEnvironment
         SetBrowser(env, overlay, toolDir ?? ServerImage.ToolDirectory, posix: !OperatingSystem.IsWindows());
         SetDaemonSocket(env, DaemonSocketPath);
         SetViewerFormats(env, ViewerFormats?.Now.Formats);
-        AgentPluginEnvironment.Apply(env, overlay, toolDir ?? ServerImage.ToolDirectory);
+        AgentPluginEnvironment.Apply(env, overlay, toolDir ?? ServerImage.ToolDirectory, claudeOnly: acp);
         // Where tman holds runs small: an agent's build and test steps go through the daemon first (HubGuard/HubStepGuard).
         HubGuard.HubStepGuard.ApplyEnvironment(env, overlay, toolDir ?? ServerImage.ToolDirectory);
         ClaudeRendererEnvironment.Apply(env, overlay, claudeTui);
@@ -174,7 +176,8 @@ internal static class PtyEnvironment
         if (OperatingSystem.IsWindows() || string.IsNullOrEmpty(directory)) return 0;
         var changed = 0;
         foreach (var tool in new[] { Path.Combine(directory, CliTool.Name), Path.Combine(directory, CliTool.LegacyName),
-                     FakeTmuxEnvironment.ShimPath(directory), Path.Combine(directory, ProgramAskName) })
+                     FakeTmuxEnvironment.ShimPath(directory), Path.Combine(directory, ProgramAskName) }
+                     .Concat(AgentPluginEnvironment.Shimmed.Select(a => AgentPluginEnvironment.ShimPath(directory, a))))
         {
             try
             {

@@ -51,9 +51,9 @@ public partial class SurfaceRpcTests
         }
     }
 
-    private sealed record Peer(ServerClient Client, MemoryStream Sink);
+    internal sealed record Peer(ServerClient Client, MemoryStream Sink);
 
-    private sealed class Rig
+    internal sealed class Rig
     {
         public required ProcessRpcHandler Processes { get; init; }
         public required SurfaceRpcHandler Handler { get; init; }
@@ -72,7 +72,7 @@ public partial class SurfaceRpcTests
         return new Peer(client, sink);
     }
 
-    private static Rig NewRig(SurfaceStore? store = null, BeagleTerm.SessionServer.Posts.PostStore? posts = null)
+    internal static Rig NewRig(SurfaceStore? store = null, BeagleTerm.SessionServer.Posts.PostStore? posts = null)
     {
         var clients = new ConcurrentDictionary<string, ServerClient>();
         var processes = new ProcessRpcHandler(new(), clients);
@@ -96,7 +96,7 @@ public partial class SurfaceRpcTests
     /// token, as bctl in the agent's terminal does; the Gui (a declared window) and the Stranger
     /// (an old or outside client) carry none.
     /// </summary>
-    private static async Task<JsonElement> CallAsync(Rig rig, Peer peer, string method, object args)
+    internal static async Task<JsonElement> CallAsync(Rig rig, Peer peer, string method, object args)
     {
         peer.Sink.SetLength(0);
         var node = JsonSerializer.SerializeToNode(args)!.AsObject();
@@ -108,10 +108,10 @@ public partial class SurfaceRpcTests
             .Select(line => JsonDocument.Parse(line).RootElement).First(m => m.TryGetProperty("id", out _));
     }
 
-    private static JsonElement Result(JsonElement reply) =>
+    internal static JsonElement Result(JsonElement reply) =>
         reply.TryGetProperty("result", out var r) ? r : throw new Xunit.Sdk.XunitException("error reply: " + reply);
 
-    private static string Reason(JsonElement reply) =>
+    internal static string Reason(JsonElement reply) =>
         reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString()!;
 
     private static JsonElement[] Frames(Peer p) =>
@@ -120,7 +120,7 @@ public partial class SurfaceRpcTests
             .Select(l => JsonDocument.Parse(l).RootElement.Clone())
             .ToArray();
 
-    private static async Task<JsonElement> NotificationAsync(Peer p, string method)
+    internal static async Task<JsonElement> NotificationAsync(Peer p, string method)
     {
         var deadline = DateTime.UtcNow + Bound;
         while (true)
@@ -159,6 +159,28 @@ public partial class SurfaceRpcTests
         Assert.Equal("mcp", s.GetProperty("carrier").GetString());
         Assert.Equal(3, s.GetProperty("actions").GetArrayLength());
         Assert.Equal("open", s.GetProperty("actions")[2].GetProperty("effect").GetProperty("type").GetString());
+    }
+
+    /// <summary>It leaves between its proof and the store: handed to another daemon it is the owner still, ended it is not.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Post_AsItsTerminalLeaves_IsKeptOnlyForOneHandedOver(bool handedOver)
+    {
+        var rig = NewRig();
+        rig.Handler.LocateTerminal = who =>
+        {
+            rig.Processes.ForgetHandedOver(rig.Agent);
+            if (!handedOver) rig.Processes.RaiseProcessGoneForTest(rig.Agent.Model.Id);
+            return new(new BeagleTerm.SessionServer.Posts.PostTerminal(who, "build"));
+        };
+
+        var reply = await CallAsync(rig, rig.Cli, "surface.post",
+            new { id = "plan", kind = "markdown", data = new { markdown = "x" }, terminal = "p-build" });
+
+        if (handedOver) Result(reply);
+        else Assert.Equal("owner-gone", Reason(reply));
+        Assert.Equal(handedOver ? 1 : 0, rig.Handler.Store.List().Count);
     }
 
     [Fact]

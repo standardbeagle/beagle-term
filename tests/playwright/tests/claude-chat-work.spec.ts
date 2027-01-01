@@ -113,8 +113,8 @@ test('an unsent message and earlier prompts are there after a reload, and Claude
   await expect(chat.getByTestId('claude-extra-folders')).toContainText('/usr/share', { timeout: 20_000 });
 
   const box = chat.locator('.input-area textarea');
-  await say(page, 'the first prompt');
-  await expect(chatMessages(page)).toContainText('Echo: the first prompt', { timeout: 15_000 });
+  await say(page, 'the quince prompt');
+  await expect(chatMessages(page)).toContainText('Echo: the quince prompt', { timeout: 15_000 });
   await box.fill('half a question');
   await waitForLayoutPersisted(page);
   await page.reload();
@@ -131,10 +131,11 @@ test('an unsent message and earlier prompts are there after a reload, and Claude
   await box.press('ArrowUp');
   await expect(box).toHaveValue('one\ntwo\nthree');
   await box.press('ArrowUp');
-  await expect(box).toHaveValue('the first prompt');
-  await box.fill('first');
+  await expect(box).toHaveValue('the quince prompt');
+  // The search covers every chat's prompts, also those an earlier spec sent: a word only this one uses.
+  await box.fill('quince');
   await box.press('Control+r');
-  await expect(chat.getByRole('listbox', { name: 'Earlier prompts' }).getByRole('option')).toHaveText(['the first prompt']);
+  await expect(chat.getByRole('listbox', { name: 'Earlier prompts' }).getByRole('option')).toHaveText(['the quince prompt']);
   await box.press('Escape');
-  await expect(box).toHaveValue('first');
+  await expect(box).toHaveValue('quince');
 });

@@ -73,7 +73,7 @@ Update checks read the release list and signed feed by themselves; the update pa
 | --- | --- | --- |
 | `BEAGLE_ACP_COMMAND` | App, session server | Agent command started when you type `/acp` (Agent Client Protocol) without naming an agent. Default: unset. |
 | `BEAGLE_CLAUDE_TUI` | Session server | Sets Claude Code's display to `fullscreen`, `classic`, or `off`, the same choice as **Settings > Shell**. Default: unset. |
-| `BEAGLE_AGENT_PLUGIN` | Session server | Set to `off` so the session server doesn't load the bundled agent plugin. Default: `on`. |
+| `BEAGLE_AGENT_PLUGIN` | Session server | Set to `off` so the session server gives no agent BeagleTerm's plugin or tools. Default: `on`. |
 | `BEAGLE_FAKE_TMUX` | Session server | Set to `off` so BeagleTerm doesn't put its `tmux` compatibility shim in terminals. Default: `on`. |
 | `BEAGLE_SPARE_HOST` | Session server | Set to `off` to stop keeping a pre-built spare PowerShell host waiting. Default: `on`. |
 | `BEAGLE_PTY_HOST` | Session server | Set to `on` or `off` to choose whether terminals run in separate host processes. Default: all terminals on Windows; piped processes only on Linux. |
