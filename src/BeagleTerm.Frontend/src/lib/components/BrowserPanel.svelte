@@ -6,6 +6,7 @@
   import PaneControls from './PaneControls.svelte';
   import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import { servedPageLinks } from '$lib/stores/served-page-links.svelte';
+  import { browserClipboard, clipboardRead, type ClipboardRead } from '$lib/stores/browser-clipboard.svelte';
 
   interface Props {
     panel: BrowserPanel;
@@ -50,6 +51,11 @@
 
     const onMessage = (e: MessageEvent) => {
       if (destroyed || !frame || e.source !== frame.contentWindow) return;
+      const read = clipboardRead(e.data);
+      if (read) {
+        void answerRead(read, e.source as Window, e.origin);
+        return;
+      }
       client.handleMessage(e.data);
     };
     window.addEventListener('message', onMessage);
@@ -62,6 +68,34 @@
       window.removeEventListener('message', onMessage);
       unregister();
       client.dispose('The panel was closed');
+      browserClipboard.forget(panel.id);
+    };
+  });
+
+  /**
+   * The page wants to read the clipboard. The answer is addressed to the origin that asked, so a page that took its place
+   * meanwhile does not get it.
+   */
+  async function answerRead(read: ClipboardRead, page: Window, origin: string) {
+    const text = await browserClipboard.read(panel, origin, read.pressed, () => {
+      // An allowed site reads when the user is in it, not what they copy elsewhere in the window.
+      if (document.activeElement !== frame || !document.hasFocus()) throw new Error('The user is not in the page');
+      return navigator.clipboard.readText();
+    });
+    page.postMessage({ __bt: 1, clipboard: read.ask, ...(text === null ? { refused: true } : { text }) }, origin);
+  }
+
+  const ask = $derived(browserClipboard.ask(panel.id));
+  const asking = $derived(ask && ask.state !== 'allowed' ? ask.site : null);
+  /** The bar can come, or change its site, under a press that was meant for something else: the button waits a moment. */
+  const ALLOW_AFTER_MS = 600;
+  let allowReady = $state(false);
+  $effect(() => {
+    if (!asking) return;
+    const timer = setTimeout(() => (allowReady = true), ALLOW_AFTER_MS);
+    return () => {
+      clearTimeout(timer);
+      allowReady = false;
     };
   });
 
@@ -143,6 +177,26 @@
   {#if panel.error}
     <p class="error" role="alert">{panel.error}</p>
   {/if}
+  {#if ask}
+    <div class="clipboard" role="status" data-testid="browser-clipboard-bar">
+      <span class="clipboard-text">
+        {#if ask.state === 'allowed'}
+          <strong>{ask.site}</strong> may read your clipboard now. Press Paste in the page again.
+        {:else if ask.state === 'not-saved'}
+          Your choice for <strong>{ask.site}</strong> couldn't be saved. Try again.
+        {:else}
+          <strong>{ask.site}</strong> tried to read your clipboard, and was not allowed to. Ctrl+V always works.
+        {/if}
+      </span>
+      {#if asking}
+        <button type="button" data-testid="browser-clipboard-allow" disabled={!allowReady}
+          title="Settings > General > Browser lists the sites you allowed" onclick={() => browserClipboard.allow(panel.id, asking)}>Allow for this site</button>
+      {/if}
+      <button type="button" aria-label={asking ? 'Not now' : 'Close'} title={asking ? 'Not now' : 'Close'}
+        data-testid="browser-clipboard-dismiss" onclick={() => browserClipboard.dismiss(panel.id)}>✕</button>
+    </div>
+  {/if}
+  <!-- Copying, on a press in the page, is the page's own. Reading the clipboard is never given here: browser-clipboard.svelte.ts. -->
   {#key panel.reload}
     <iframe
       bind:this={frame}
@@ -150,6 +204,7 @@
       title={panel.title || panel.url}
       src={panel.proxyUrl}
       sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
+      allow="clipboard-write"
     ></iframe>
   {/key}
 </section>
@@ -232,6 +287,34 @@
     padding: 4px 8px;
     color: var(--intent-error, #f66);
     font-size: calc(12 * var(--px));
+  }
+  .clipboard {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--border-color, #3a3a3a);
+    font-size: calc(12 * var(--px));
+  }
+  .clipboard-text {
+    flex: 1 1 200px;
+    min-width: 0;
+    /* Whole, never cut: the end of a long address says whose it is. */
+    overflow-wrap: anywhere;
+  }
+  .clipboard button {
+    background: transparent;
+    border: 1px solid var(--border-color, #3a3a3a);
+    color: inherit;
+    cursor: pointer;
+    border-radius: 4px;
+    padding: 2px 8px;
+    font: inherit;
+  }
+  .clipboard button:disabled {
+    cursor: default;
+    opacity: 0.6;
   }
   .page {
     flex: 1;
