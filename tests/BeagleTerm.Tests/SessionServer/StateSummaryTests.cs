@@ -64,6 +64,47 @@ public class StateSummaryTests
         Assert.DoesNotContain("--bare", ClaudeCliStateModel.Arguments("m", "s", bare: false)); // the user's own sign-in needs plugins/keychain
     }
 
+    /// <summary>The CLI makes a folder named after its working directory under CLAUDE_CODE_TMPDIR and never removes it.</summary>
+    [SkippableTheory]
+    [InlineData("exit 0", false)]
+    [InlineData("exit 0", true)]
+    [InlineData("exit 3", false)]
+    [InlineData("exit 3", true)]
+    [InlineData("while :; do : > \"$d/$((n=n+1))\"; done", false)] // writes until it is killed
+    [InlineData("while :; do : > \"$d/$((n=n+1))\"; done", true)]
+    public async Task NothingTheCliWroteToItsTempFolder_IsLeft(string ending, bool inAFolderOfTheCaller)
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a shell script stands in for claude");
+        using var temp = TestTempDir.Create("summary");
+        var cli = Path.Combine(temp.Path, "claude.sh");
+        var made = Path.Combine(temp.Path, "made");
+        File.WriteAllText(cli, $$"""
+            cat >/dev/null
+            t="${CLAUDE_CODE_TMPDIR:-{{temp.Path}}/not-given}"
+            d="$t/claude-$(id -u)/$(pwd | tr / -)/session"
+            mkdir -p "$d" && : > "$d/started" && echo "$t" > "{{made}}.new" && mv "{{made}}.new" "{{made}}"
+            echo answer
+            {{ending}}
+            """);
+        var folder = inAFolderOfTheCaller ? Directory.CreateDirectory(Path.Combine(temp.Path, "project")).FullName : null;
+        var model = new ClaudeCliStateModel("/bin/sh", "m", () => null, timeout: TestTimeouts.Hang, leading: [cli]);
+        using var stop = new CancellationTokenSource();
+
+        var asked = model.AskInAsync(folder, "", "system", "prompt", stop.Token);
+        if (ending.StartsWith("exit", StringComparison.Ordinal))
+            Assert.Equal(ending == "exit 0" ? "answer" : null, (await asked)?.Trim());
+        else
+        {
+            await EventWaiters.WaitForConditionAsync(() => File.Exists(made), TestTimeouts.Hang);
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asked);
+        }
+
+        var given = File.ReadAllText(made).Trim();
+        Assert.False(Directory.Exists(given), $"{given} is left");
+        if (folder is not null) Assert.Empty(Directory.EnumerateFileSystemEntries(folder));
+    }
+
     // ---- What comes back ----
 
     private static readonly DateTime T0 = new(2026, 12, 16, 12, 0, 0, DateTimeKind.Utc);

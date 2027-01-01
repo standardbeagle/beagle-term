@@ -48,6 +48,22 @@ public sealed class FleetRunOutcomeTests
         Assert.Equal(S(v, "cancelledBy"), o.CancelledBy);
     }
 
+    /// <summary>A code the program and the fleet can both end with says nothing by itself: the vectors hold both, with different results.</summary>
+    [Theory]
+    [InlineData(75)]
+    [InlineData(124)]
+    [InlineData(126)]
+    [InlineData(127)]
+    [InlineData(134)]
+    [InlineData(137)]
+    [InlineData(139)]
+    public void TheVectors_HoldADisputedCode_FromTheProgram_AndFromTheFleet(int code)
+    {
+        var of = Vectors().EnumerateArray().Where(v => v.GetProperty("input").GetProperty("exitCode") is { ValueKind: JsonValueKind.Number } x && x.GetInt32() == code).ToList();
+        Assert.Contains(of, v => S(v.GetProperty("input"), "endReason") == "exit" && S(v.GetProperty("input"), "exitHint") is null && S(v, "outcome") != RunOutcome.InfraFailed);
+        Assert.Contains(of, v => S(v.GetProperty("input"), "endReason") != "exit" && S(v, "outcome") == RunOutcome.InfraFailed);
+    }
+
     [Fact]
     public void TheVectors_CoverEveryOutcome()
     {
@@ -104,7 +120,7 @@ public sealed class FleetRunOutcomeTests
         Assert.Equal(new RunOutcome(RunOutcome.Cancelled, "retrying", RunOutcome.ByRelocated), recs.Single(r => r.Id == "retry").Outcome);
         Assert.Equal(new RunOutcome(RunOutcome.InfraFailed, "queue-timeout", null), recs.Single(r => r.Id == "last").Outcome);
         Assert.Equal(new RunOutcome(RunOutcome.Cancelled, "busy", RunOutcome.ByOwner), recs.Single(r => r.Id == "busy").Outcome);
-        Assert.Equal(new RunOutcome(RunOutcome.InfraFailed, "tempfail", null), recs.Single(r => r.Id == "plain").Outcome);
+        Assert.Equal(new RunOutcome(RunOutcome.FailedVerdict, "exit-75", null), recs.Single(r => r.Id == "plain").Outcome);
     }
 
     [Fact]
@@ -116,23 +132,24 @@ public sealed class FleetRunOutcomeTests
             Run("pass", at),
             Run("red", at.AddMinutes(1), exit: 1),                                   // failing tests: the work's result
             Run("qt", at.AddMinutes(2), exit: null, endReason: "queue-timeout", neverStarted: true),
-            Run("busy", at.AddMinutes(3), exit: 75),                                 // a wrapper's "ran nothing"
+            Run("silent", at.AddMinutes(3), exit: null, endReason: "stall"),            // a limit tman saw
             Run("gone", at.AddMinutes(4), exit: null, endReason: "killed", neverStarted: true, killReason: "runner died while queued"),
             Run("moved", at.AddMinutes(5), exit: null, endReason: "killed", neverStarted: true, killReason: "killed via tman kill: fleet-run: moved to a runner"),
             Run("mine", at.AddMinutes(6), exit: 130),
-            Run("crash", at.AddMinutes(7), exit: 134)), T0);
+            Run("crash", at.AddMinutes(7), exit: 134),                               // the work's result too
+            Run("killed", at.AddMinutes(8), exit: 137)), T0);                        // by whom is not known
         var row = Assert.Single(h.Rows());
         Assert.Equal(1, row.Passed);
-        Assert.Equal(1, row.Verdicts);
+        Assert.Equal(2, row.Verdicts);
         Assert.Equal(2, row.InfraFailures);
-        Assert.Equal(new Dictionary<string, int> { ["queue-timeout"] = 1, ["tempfail"] = 1 }, row.InfraCauses);
+        Assert.Equal(new Dictionary<string, int> { ["queue-timeout"] = 1, ["limit-stall"] = 1 }, row.InfraCauses);
         Assert.Equal(1, row.CancelledBySystem);
         Assert.Equal(1, row.Relocated);
         Assert.Equal(1, row.CancelledByOwner);
         Assert.Equal(1, row.Unknown);
         Assert.Equal(3, row.Failures);                                              // 2 infra + 1 system-cancelled
         Assert.Equal(2, row.Cancelled);                                             // never started: gone, moved
-        Assert.Equal(6, row.Runs);
+        Assert.Equal(7, row.Runs);
     }
 
     [Fact]

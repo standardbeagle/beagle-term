@@ -33,7 +33,9 @@ describe('the daemon\'s run outcome', () => {
     expect(causeWords({ outcome: 'failed-verdict', cause: 'tests-failed', alerts: false })).toBe('tests failed');
     expect(causeWords({ outcome: 'infra-failed', cause: 'tool-missing', alerts: true })).toBe('program not found');
     expect(causeWords({ outcome: 'failed-verdict', cause: 'exit-3', alerts: false })).toBe('exit 3');
-    expect(causeWords({ outcome: 'unknown', cause: 'signal-6', alerts: false })).toBe('signal 6');
+    expect(causeWords({ outcome: 'unknown', cause: 'signal-1', alerts: false })).toBe('signal 1');
+    expect(causeWords({ outcome: 'failed-verdict', cause: 'crashed', alerts: false })).toBe('the program crashed');
+    expect(causeWords({ outcome: 'unknown', cause: 'killed-sigkill', alerts: false })).toBe('killed, not known by whom');
     expect(causeWords({ outcome: 'passed', alerts: false })).toBeNull();
   });
 });
