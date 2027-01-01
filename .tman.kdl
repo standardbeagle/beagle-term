@@ -228,6 +228,8 @@ alias "models" {
     command "testwalk"
     args "--tier" "models,models-domain,models-browser,models-tlc"
     max-time "60m"
+    // The two apps models-browser runs at once (testwalk.kdl) are the peak: 5.5 GB.
+    mem "6g"
 }
 
 alias "vitest" {
