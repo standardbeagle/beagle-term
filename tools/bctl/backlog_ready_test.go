@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -31,13 +32,14 @@ func TestBacklogReadyVerbsSendTheirParams(t *testing.T) {
 		{[]string{"stay-open", "bl_a", "0"}, "backlog.stayOpen", `{"id":"bl_a","minutes":0}`},
 		{[]string{"set-plan", "bl_a", "--revision", "3", "--file", "p.json"}, "backlog.setPlan", `{"id":"bl_a","plan":{"summary":"x"},"revision":3}`},
 		{[]string{"set-plan", "bl_a"}, "backlog.setPlan", `{"id":"bl_a","plan":{"summary":"piped"},"revision":0}`},
+		{[]string{"release-files", "bl_a", "src/a.go", "docs"}, "backlog.releaseFiles", `{"id":"bl_a","paths":["src/a.go","docs"]}`},
 		{[]string{"plans"}, "backlog.planSettings", `{}`},
 		{[]string{"plans", "--off"}, "backlog.planSettings", `{"onItsOwn":false}`},
 		{[]string{"plans", "--project", "web", "--shared", "docs=Write it again", "--shared", "a.lock=Run it"}, "backlog.planSettings",
 			`{"project":"web","shared":[{"merge":"Write it again","path":"docs"},{"merge":"Run it","path":"a.lock"}]}`},
 	} {
 		c := &fakeCaller{answers: map[string][]string{"backlog.list": {readyListJSON}, "backlog.planNow": {item}, "backlog.start": {item}, "backlog.hold": {item},
-			"backlog.finish": {item}, "backlog.stayOpen": {item}, "backlog.reopen": {item}, "backlog.setPlan": {item}, "backlog.planSettings": {`{"plans":{"onItsOwn":true,"writer":true}}`}}}
+			"backlog.finish": {item}, "backlog.stayOpen": {item}, "backlog.reopen": {item}, "backlog.setPlan": {item}, "backlog.releaseFiles": {item}, "backlog.planSettings": {`{"plans":{"onItsOwn":true,"writer":true}}`}}}
 		code, _, errOut := runBacklogTest(t, c, backlogTestEnv(`{"summary":"piped"}`, false, map[string]string{"p.json": `{"summary":"x"}`}), tc.args...)
 		got, _ := json.Marshal(c.last(tc.method))
 		if code != 0 || string(got) != tc.want {
@@ -75,6 +77,26 @@ func TestBacklogShowPrintsWhatAQuestionOffers(t *testing.T) {
 	want := "Questions for the user:\n  Keep it?\n  Which store?\n    - SQLite: one file (recommended)\n    - Files\n    Why: It is there already\n"
 	if code != 0 || !strings.Contains(out, want) {
 		t.Errorf("exit %d %q printed %q", code, errOut, out)
+	}
+}
+
+func TestBacklogShowSaysWhichFilesWereReleasedAndWhen(t *testing.T) {
+	at := time.Date(2027, 1, 1, 12, 5, 0, 0, time.UTC)
+	list := strings.Replace(readyListJSON, `"used":`, `"released":[{"path":"src/login/a.go","at":`+strconv.FormatInt(at.UnixMilli(), 10)+`}],"releasedTotal":3,"used":`, 1)
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {list}}}
+	code, out, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), "show", "bl_a")
+	want := "Released, and held only while it changes them:\n  src/login/a.go (" + clockText(at, time.Now()) + ")\n  and 2 more\n"
+	if code != 0 || !strings.Contains(out, want) {
+		t.Errorf("exit %d %q printed %q", code, errOut, out)
+	}
+}
+
+func TestBacklogReleaseFilesNeedsAPath(t *testing.T) {
+	for _, args := range [][]string{{"release-files"}, {"release-files", "bl_a"}, {"release-files", "bl_a", "--all"}} {
+		c := &fakeCaller{answers: map[string][]string{}}
+		if code, _, out := runBacklogTest(t, c, backlogTestEnv("", true, nil), args...); code == 0 || !strings.Contains(out, "release-files ID PATH") {
+			t.Errorf("%v: exit %d, %q", args, code, out)
+		}
 	}
 }
 
@@ -210,7 +232,7 @@ func TestBacklogReadyToolsAreListed(t *testing.T) {
 	for _, tool := range mcpTools() {
 		names[tool.Name] = true
 	}
-	for _, want := range []string{"backlog_set_plan", "backlog_plan_now", "backlog_start", "backlog_hold", "backlog_done"} {
+	for _, want := range []string{"backlog_set_plan", "backlog_release_files", "backlog_plan_now", "backlog_start", "backlog_hold", "backlog_done"} {
 		if !names[want] {
 			t.Errorf("missing tool %s", want)
 		}

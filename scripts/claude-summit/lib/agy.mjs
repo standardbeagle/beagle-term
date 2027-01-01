@@ -1,7 +1,33 @@
 // Google's agy and the /acp panel, as the drivers need to know them (see claude.mjs).
 import fs from 'node:fs';
 import path from 'node:path';
+import {spawn} from 'node:child_process';
 import {startServer} from './mock-api.mjs';
+
+/** One turn with the agent over ACP, as another program would hold it. Its id is not needed: the list is what is looked at. */
+export async function holdOverAcp(program, args, cwd, env, prompt) {
+  const child = spawn(program, args, {cwd, env, stdio: ['pipe', 'pipe', 'ignore']});
+  const answers = new Map();
+  let text = '', id = 0;
+  child.stdout.on('data', (d) => {
+    text += d;
+    for (let end; (end = text.indexOf('\n')) >= 0; text = text.slice(end + 1)) {
+      const said = JSON.parse(text.slice(0, end));
+      if (!said.method) answers.get(said.id)?.(said);
+    }
+  });
+  const ask = (method, params) => new Promise((resolve, reject) => {
+    const n = ++id, late = setTimeout(() => reject(new Error(`the agent did not answer ${method}`)), 120_000);
+    answers.set(n, (said) => { clearTimeout(late); if (said.error) reject(new Error(`${method}: ${said.error.message}`)); else resolve(said.result); });
+    child.stdin.write(`${JSON.stringify({jsonrpc: '2.0', id: n, method, params})}\n`);
+  });
+  try {
+    await ask('initialize', {protocolVersion: 1, clientCapabilities: {}});
+    const {sessionId} = await ask('session/new', {cwd, mcpServers: []});
+    await ask('session/prompt', {sessionId, prompt: [{type: 'text', text: prompt}]});
+  } finally { child.stdin.end(); child.kill(); }
+  return null;
+}
 
 /** Its state in a home folder: past the first start, with nothing agreed to and no setting changed but the colours. */
 export function configure(home) {
@@ -71,8 +97,8 @@ export const agy = {
 
   sessions: {
     told: 'a real one, held minutes before; agy keeps its times in a database of its own, so it is not dated back',
-    /** Only the first question for the panel: the second needs an approval, which agy can't ask for without a screen. */
-    hold({run}, prompts) { run(['-p', prompts[0]]); return null; },
+    /** Only the first question for the panel: the second needs an approval. Not with `agy -p`: its own list leaves those out. */
+    hold: ({wrapper, cwd, env}, prompts) => holdOverAcp(wrapper, ['acp'], cwd, env, prompts[0]),
     backdateAll() {},
   },
 

@@ -166,6 +166,21 @@ public class AutoContinueTests
         Assert.Equal("p1", report.ProcessId);
     }
 
+    /// <summary>A dialog the daemon takes for idle: the line waits for the input box, and the tries are not lines the cap counts.</summary>
+    [Fact]
+    public async Task NoInputBoxOnTheScreen_IsWaitedOut()
+    {
+        var (c, time, _) = New();
+        var target = new FakeTarget(time) { Result = () => InputOutcome.Refused(InputOutcome.NoInputBox) };
+        var run = c.Arm(target, Ask, Cut());
+        for (var i = 0; i < 2 * AutoContinue.CapCount; i++) await StepAsync(time, target, run, TimeSpan.FromSeconds(1));
+        await target.LoopWaitsAsync(run);
+        Assert.True(target.Typed.Count > AutoContinue.CapCount, $"tried {target.Typed.Count} times");
+        target.Result = () => new InputOutcome(true) { Submitted = true, EnterPresses = 1 };
+        target.Changed();
+        Assert.Equal(Outcome.Fired, await run.WaitAsync(Bound));
+    }
+
     [Fact]
     public async Task TheSameCut_NeverFiresTwice_EvenForANewProcessOfTheSameConversation()
     {
@@ -572,7 +587,8 @@ public class AutoContinueTerminalTests
     {
         private readonly TaskCompletionSource _killed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly MemoryStream _writes = new();
-        public QuietPty() => ReaderStream = new Reader(_killed.Task);
+        /// <param name="screen">What the program draws as it starts.</param>
+        public QuietPty(string screen = "") => ReaderStream = new Reader(_killed.Task, Encoding.UTF8.GetBytes(screen));
         public Stream ReaderStream { get; }
         public Stream WriterStream => _writes;
         public string Typed { get { lock (_writes) return Encoding.UTF8.GetString(_writes.ToArray()); } }
@@ -586,10 +602,17 @@ public class AutoContinueTerminalTests
         public void Resize(int c, int r) { }
         public void Dispose() => _killed.TrySetResult();
 
-        private sealed class Reader(Task killed) : Stream
+        private sealed class Reader(Task killed, byte[] screen) : Stream
         {
+            private bool _drawn = screen.Length == 0;
             public override async ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken ct = default)
             {
+                if (!_drawn)
+                {
+                    _drawn = true;
+                    screen.CopyTo(b);
+                    return screen.Length;
+                }
                 await killed.WaitAsync(ct);
                 return 0;
             }
@@ -604,7 +627,8 @@ public class AutoContinueTerminalTests
     private static (ProcessRpcHandler Processes, ManagedProcess Process, QuietPty Pty) Rig(string id, string command = "claude")
     {
         var processes = new ProcessRpcHandler(new(), new ConcurrentDictionary<string, ServerClient>());
-        var pty = new QuietPty();
+        const string rule = "────────────────────";
+        var pty = new QuietPty(command == "claude" ? $"{rule}\r\n❯ \r\n{rule}\r\n" : "");
         var process = new ManagedProcess(new ProcessModel
         {
             Id = id, SessionManagerId = "sm-ac", Kind = ProcessKind.Pty, Command = command, Name = command,
@@ -613,6 +637,8 @@ public class AutoContinueTerminalTests
         process.AttachAndStartReading(null);
         processes.SeedProcessForTest(process);
         ProcessTokens.Issue(id);
+        // Claude Code is typed into only while its input box is on the screen.
+        Assert.True(command != "claude" || SpinWait.SpinUntil(() => process.InputBoxText() is not null, Bound), "the input box is drawn");
         return (processes, process, pty);
     }
 

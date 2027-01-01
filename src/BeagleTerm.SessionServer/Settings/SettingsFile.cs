@@ -66,7 +66,19 @@ internal sealed class SettingsFile<T> where T : class, IEquatable<T>
     }
 
     /// <summary>Writes one setting into the file, which keeps everything else in it, and takes it at once. Null, or why not.</summary>
-    public string? Write(string name, string value)
+    public string? Write(string name, string value) => Write([(name, value)], null);
+
+    /// <summary>
+    /// Writes these settings, and every line of a name that is there several times anew, in one go: a null leaves it as it is. It starts
+    /// from what the file holds now, also when no look has found that yet. Null, or why not.
+    /// </summary>
+    public string? Write(IReadOnlyList<(string Name, string Value)> settings, (string Name, IReadOnlyList<string> Values)? list) => Write(text =>
+    {
+        foreach (var (name, value) in settings) text = With(text, name, value);
+        return list is var (repeated, values) ? WithAll(text, repeated, values) : text;
+    });
+
+    private string? Write(Func<string, string> change)
     {
         lock (_gate)
         {
@@ -75,8 +87,9 @@ internal sealed class SettingsFile<T> where T : class, IEquatable<T>
             // Not over a mistake in it: what else the user meant there is not known.
             if (before.Problem is { } broken) return broken;
             string next;
-            try { next = With(text.Value ?? "", name, value); }
+            try { next = change(text.Value ?? ""); }
             catch (FormatException ex) { return ex.Message; }
+            if (next.Length > MaxChars) return $"{Path.GetFileName(_path)} would be longer than {MaxChars / 1024} KB";
             // Through a link: the user may keep the file elsewhere.
             var tmp = "";
             try
@@ -152,6 +165,28 @@ internal sealed class SettingsFile<T> where T : class, IEquatable<T>
             reader.SkipBlock();
         }
         return reader.IsAtEnd() ? settings : throw new FormatException("every line is a setting such as  name \"value\"");
+    }
+
+    /// <summary>The text with these lines of a name, as the last ones, in place of all it has.</summary>
+    private string WithAll(string text, string name, IReadOnlyList<string> values)
+    {
+        var line = new Regex($"^[ \\t]*{Regex.Escape(name)}[ \\t]+\"(?:[^\"\\\\\r\n]|\\\\[^\r\n])*\"[ \\t]*(?:\r?\n|\\z)", RegexOptions.Multiline, TimeSpan.FromSeconds(1));
+        var there = 0;
+        var reader = new KdlReader(text);
+        while (reader.TryReadNode(out var node, out _))
+        {
+            if (node == name) there++;
+            reader.ReadMoreArguments([]);
+            reader.SkipBlock();
+        }
+        // One with a remark behind it, or a line that is none because it is within a comment or a block: what the user wrote is not thrown away.
+        if (line.Count(text) != there || text.Contains("/*", StringComparison.Ordinal))
+            throw new FormatException($"{Path.GetFileName(_path)} has remarks beside these lines that would be lost: edit the file itself");
+        text = line.Replace(text, "");
+        if (text.Length > 0 && !text.EndsWith('\n')) text += "\n";
+        text += string.Concat(values.Select(v => $"{name} \"{ProcessUtils.EscapeKdl(v)}\"\n"));
+        Parse(text);
+        return text;
     }
 
     /// <summary>The text with one setting in it, in its place or as a last line. The last line of a name is the one that counts.</summary>

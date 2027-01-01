@@ -130,6 +130,7 @@ announced by the recorder. That is no proof that agy never sends them.
 | a turn fails | an error with the reason as its message | changelog 1.5.9. Not recorded |
 | a limit of the account | the vendor names no message of its own for it | not recorded: it would take a used-up account |
 | signed out | `-32000` "Authentication required" | recorded, `signed-out` |
+| a sign-in that Google refuses | `session/new` succeeds without a model in `models` and `configOptions`; each prompt then fails with "plan model not specified" | seen in the panel with a made-up token, [acp-round-1](../claude-panel-summit/acp-round-1.md), task 9. Not recorded |
 | unknown session | `-32002` "Session not found" | recorded, `load-resume-fork` |
 | unknown method | `-32601` | recorded, `plain-turn` |
 | unknown mode, model or option | `-32602` | recorded, `settings` |

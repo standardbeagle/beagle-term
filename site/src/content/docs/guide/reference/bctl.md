@@ -389,7 +389,7 @@ Report or query terminal state, progress, notifications, and clickable dock badg
 | `bctl activity status <idle\|working\|done\|blocked\|error\|clear> [--msg T] [--progress N] [--id ID] [--kind permission\|question\|auth] [--app A] [--title T] [--print]` | Tell BeagleTerm whether your program is working, waiting, or done by writing an OSC 7501 escape sequence that BeagleTerm reads from terminal output, with no session-server connection needed. `--print` writes it to `stdout`; `activity status --query --print` prints the feature-detection query. |
 | `bctl activity report [--state <needs-input\|working\|idle>] [--evidence T] [--status T] [--progress <0-100\|clear\|indeterminate>] [--notify T [--notify-title T]] [--process ID]` | Report activity from an agent hook (defaults to `BEAGLE_PROCESS_ID`). Supply at least one of `--state`, `--status`, `--progress`, `--notify`, a badge flag, or a clear flag. |
 | `bctl activity report --badge k=v [--badge-action k=<id>] [--clear-badge k \| --clear-badges]` | Set or clear up to 4 clickable status badges on your terminal's dock card and desktop row. |
-| `bctl activity hook <event>` | Claude Code lifecycle hook entry point (`session-start`, `session-end`, `user-prompt-submit`, `pre-tool-use`, `post-tool-use`, `post-tool-use-failure`, `permission-request`, `notification`, `subagent-start`, `subagent-stop`, `stop`, `stop-failure`, `interrupt`). |
+| `bctl activity hook <event>` | Claude Code lifecycle hook entry point (`session-start`, `session-end`, `user-prompt-submit`, `pre-tool-use`, `post-tool-use`, `post-tool-use-failure`, `permission-request`, `notification`, `subagent-start`, `subagent-stop`, `stop`, `stop-failure`, `interrupt`). For `permission-request` on a Bash command it also answers Claude when command approval is on for the host (Settings > General): allowed, or refused with what to do instead. Otherwise Claude asks you as usual. |
 
 ### `hooks`
 
@@ -585,6 +585,7 @@ In the next beta, `backlog` adds model/branch controls and item-lifecycle verbs:
 | `bctl backlog source set <id> [--agent claude\|agy] [--model M] [--effort E] [--rule TAG=AGENT[:MODEL[:EFFORT]] \| --no-rules] [--ask-permissions]` | Change which agent, model, and rules later imports start with. |
 | `backlog assign <id> [--agent claude\|agy\|any] [--model M] [--effort E] [--here]` | Assign or reassign an item's agent, model, or host. |
 | `backlog limit <N>` / `show <id>` / `plan-now <id>` / `set-plan <id> [--revision N] [--file F]` | Set concurrency limit (`1`–`64`), inspect one item, trigger planning, or write a plan. |
+| `backlog release-files <id> <path>...` | Release planned files a running item will not change, so items waiting for them can start; refused while a file has changes that are not on `main`. |
 | `backlog start\|hold\|release\|reopen <id>` / `done <id> [--given-up]` / `stay-open <id> <minutes>` | Start, pause, release, or reopen an item; mark it done; or keep it open for a number of minutes. |
 | `backlog plans [--project P] [--on\|--off] [--shared PATH=HOW ...] [--branch B]` | Configure project backlog planning options. |
 

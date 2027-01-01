@@ -108,6 +108,8 @@ export function listenToAcpStream(sess: AiChatSession, host: Pick<AgentChatLifec
     if (payload.sessionId !== sess.sessionId) return;
     const state = readTurnState(payload);
     if (state) agentTurns.apply(payload.sessionId, 'began', state);
+    // Live, whoever sends the prompt says so first. Read back, this is where the working time of the turn begins.
+    if (lifecycle.replaying) sess.isProcessing = true;
   });
 
   const unsubIdle = lifecycle.on<{ sessionId: string; turnState?: unknown }>('acp:idle', (payload) => {

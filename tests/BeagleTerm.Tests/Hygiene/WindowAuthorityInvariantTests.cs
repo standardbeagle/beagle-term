@@ -44,6 +44,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "backlog.reopen: only the user's own Reopen passes the pause and the limit of agents, from the desktop or a phone that may start agents"),
         [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else if (!client.IsWindow && Service.Store.Get(id) is { Plan.Questions.Count: > 0 } asks && (!asks.PlanAnswered || Service.WritesNextPlan(asks))"] =
             (Needs.Any, "backlog.setPlan: an agent must not take a question to the user away, nor an answer from this host's planner; the user's phone may"),
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::var (outcome, item, why) = await Service.ReleaseFilesAsync(id, [.. paths.OfType<string>()], CallerIdentity.Of(client, request).ProcessId, client.IsWindow, ct).ConfigureAwait(false);"] =
+            (Needs.Any, "backlog.releaseFiles: an agent lets go of its own item's files only; the user of any item's, from the phone too"),
         [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.AskForPlan(id, client.IsWindow)), ct);"] =
             (Needs.Any, "backlog.planNow: an agent must not plan the user's open question or hold away; the user's phone may"),
         [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.StartNext(id, revision, client.IsWindow)), ct);"] =
@@ -71,6 +73,8 @@ public class WindowAuthorityInvariantTests
         [Ss + "CallerIdentity.cs::if (client.IsWindow) _ = client.WriteLineAsync(line, CancellationToken.None);"] =
             (Needs.Any, "TellWindows: a notice without contents that there is something new to look at, for any of the user's windows"),
         // ---- local window only ------------------------------------------------------------------
+        [Ss + "CommandPolicy/CommandPolicyRpcHandler.cs::if (!client.TryDeclareWindow(request) || !client.IsLocalWindow)"] =
+            (Needs.Local, "commandPolicy.set: what Claude may run unasked is widened at the computer, never by an agent or from a phone"),
         [Ss + "Secrets/SecretRpcHandler.Backup.cs::var windows = _clients?.Values.Where(c => c.IsLocalWindow).ToArray() ?? [];"] =
             (Needs.Local, "who is told that the vault changed (without a name): the windows on this computer lend its secrets to the other hosts"),
         [Ss + "Secrets/SecretRpcHandler.Store.cs::var windows = _clients?.Values.Where(c => c.Id != client.Id && c.IsLocalWindow).ToArray() ?? [];"] =
@@ -283,7 +287,7 @@ public class WindowAuthorityInvariantTests
         [Ss + "MessageRpcHandler.cs::if (!client.IsWindow && (caller.ProcessId is null || caller.ProcessId != peer?.Id))"] =
             (Needs.Any, "msg.waiting: the user looking at what waits unread in a terminal's mailbox; it only reads and cannot " +
                         "consume, and a phone can already watch that terminal's screen"),
-        [Ss + "ProcessRpcHandler.cs::if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync(client, request, running.GuardedBy, cancellationToken, SubjectOf(running)))"] =
+        [Ss + "ProcessRpcHandler.cs::if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync(client, request, running, cancellationToken))"] =
             (Needs.Any, "chat.history: the older pages of a running /claude chat, which any window of the user's may open; it changes nothing. " +
                         "A paired device cannot ask for them (DeviceGate)"),
         [Ss + "ProcessRpcHandler.cs::if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync("] =

@@ -187,8 +187,8 @@ internal sealed partial class BacklogService
         // It may have made a branch in its folder that nobody has seen it on.
         if (await BranchReader.StandsOnAsync(folder, ct).ConfigureAwait(false) is not { } stands) return Untold("git can't tell what its folder stands on");
         var isNew = SlotOf(item) is { } rest && IsWithin(rest.Since, GuessHolds);
-        // And others, committed on and left again within one turn. Git counts in whole seconds.
-        var began = item.StartedAt is { } at ? new DateTime(at.Ticks - at.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc) : DateTime.UnixEpoch;
+        // And others, committed on and left again within one turn.
+        var began = BeganAt(item);
         // In the project's own folder the user works too: what nobody saw the agent on there may be theirs, and counts only for a time. For one that
         // had a worktree, and has it no more, that folder says nothing.
         if (item.Worktree is { } own ? Directory.Exists(own.Path) : isNew)
@@ -221,6 +221,10 @@ internal sealed partial class BacklogService
 
         static BacklogKept Untold(string why) => new(BacklogKeepsOpen.Untold, "whether its work is on main can't be told: " + why);
     }
+
+    /// <summary>When its agent first started, as git and its files tell it: in whole seconds.</summary>
+    private static DateTime BeganAt(BacklogItem item) =>
+        item.StartedAt is { } at ? new DateTime(at.Ticks - at.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc) : DateTime.UnixEpoch;
 
     /// <summary>Whether a branch is one that this settler of old branches still has to bring to its end.</summary>
     private static bool IsToSettle(BacklogItem item, BranchWork branch) =>
@@ -342,7 +346,7 @@ internal sealed partial class BacklogService
             {
                 State = BacklogStates.Running, Reopened = true, Begin = null, ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, Owner = _owner,
                 RanIn = ended.RanIn ?? folder, WorktreeState = i.Worktree is null ? i.WorktreeState : "active",
-                EndedAt = null, ExitCode = null, Reason = null, Close = null, Landing = null, LandingSaid = null, WentOnAfterWord = false, Silence = null, Unsolved = false,
+                EndedAt = null, ExitCode = null, Reason = null, Close = null, Landing = null, LandingSaid = null, WentOnAfterWord = false, Silence = null, Unsolved = false, ReleasedFiles = null,
                 StayOpen = new(Now + BacklogStayOpen.Most, Now, UntilTyped: true),
             });
             if (opening is not null) (_startUnderWay, _startedProcess) = (true, opening.ProcessId);
@@ -366,7 +370,7 @@ internal sealed partial class BacklogService
                 {
                     State = ended.State, Reopened = ended.Reopened, ProcessId = ended.ProcessId, DaemonInstanceId = ended.DaemonInstanceId, Owner = ended.Owner, RanIn = ended.RanIn,
                     EndedAt = ended.EndedAt, ExitCode = ended.ExitCode, Reason = ended.Reason, Close = ended.Close, Landing = ended.Landing, LandingSaid = ended.LandingSaid, WentOnAfterWord = ended.WentOnAfterWord, Silence = ended.Silence,
-                    Unsolved = ended.Unsolved, StayOpen = ended.StayOpen,
+                    Unsolved = ended.Unsolved, StayOpen = ended.StayOpen, ReleasedFiles = ended.ReleasedFiles,
                 });
             var said = result.Reason ?? "its terminal could not be opened";
             return (Outcome.Refused, null, "It could not be reopened: " + (said.Split(": ", 2) is [_, var words] ? words : said));

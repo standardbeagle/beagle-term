@@ -13,9 +13,9 @@ on purpose, with the reason. **Missing**: BeagleTerm does not handle it. What a 
 | `authenticate` | ignored | it would open a browser from the session server's computer. The sign-in card says to run `agent login` |
 | `session/new` | handled | |
 | `session/load` | handled | after a refusal a new conversation starts, and the chat says so |
-| `session/list` | missing | a conversation that BeagleTerm did not start cannot be picked. Task: sessions, sign-in and the keyboard |
+| `session/list` | handled | the list of earlier conversations; the chosen one is opened with `session/load` |
 | `session/prompt`, text | handled | |
-| `session/prompt`, images | missing | Task: sessions, sign-in and the keyboard |
+| `session/prompt`, images | handled | attached pictures go along as image blocks |
 | `session/prompt`, links and resources | ignored | a path in the text does the same: Cursor reads the file itself |
 | a second prompt during a turn | handled | it waits in the queue. It never reaches Cursor early, where it would cancel the first |
 | `session/set_config_option` | handled | mode, model and the model's parameters are in the chat's header |
@@ -29,8 +29,8 @@ on purpose, with the reason. **Missing**: BeagleTerm does not handle it. What a 
 | Message | | In BeagleTerm |
 |---|---|---|
 | `-32000` | handled | the sign-in card |
-| `-32600` "Workspace Trust Required" | missing | **shown as a sign-in**: any refusal of `session/new` by an agent that has a sign-in is taken for one. The user signs in, tries again and gets the same card. Task: sessions, sign-in and the keyboard |
-| `-32603` "Your team has switched" | handled | in a turn: the chat shows the text and that Cursor is gone. At the start it has the fault of the line above |
+| `-32600` "Workspace Trust Required" | handled | the chat does not start, and says so in Cursor's words |
+| `-32603` "Your team has switched" | handled | in a turn: the chat shows the text and that Cursor is gone. At the start as the line above |
 | other errors at `session/prompt` | handled | the text is in the chat |
 | a limit or failure as text | missing | it is in the chat, as if it was the answer, and nothing marks the turn as failed. Task: approvals, plans and work you can judge |
 

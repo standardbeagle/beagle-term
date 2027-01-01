@@ -1,0 +1,55 @@
+{
+  "name": "open-a-database",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "database",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/database.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "Open a database file in the terminal"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "I need the customers who got refunds, and ls lists orders.db, a SQLite database. <#0.2#> In BeagleTerm, a desktop terminal, I can open it from this list."
+      },
+      {
+        "id": "n2",
+        "text": "I don't need another app: I open the row's three-dot menu, click Database, and all the file's tables show up inside this window."
+      },
+      {
+        "id": "n3",
+        "text": "I click orders, and its rows appear. There's one catch, though: for each refunded order, the table only shows a customer number, not the customer's name."
+      },
+      {
+        "id": "n4",
+        "text": "This query matches customer numbers with names and keeps the refunded orders. I press Ctrl+Enter. <#0.2#> Three names come back: Green Table, Pixel Repair, and Fern & Co."
+      },
+      {
+        "id": "n5",
+        "text": "Can I break anything in here? I run DELETE FROM orders to see. <#0.2#> No, it's refused, and the window tells me only SELECT is allowed."
+      },
+      {
+        "id": "n6",
+        "text": "I press Escape, and I'm right back at my prompt in the same folder. <#0.2#> My question's answered, and I never had to leave the terminal.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}

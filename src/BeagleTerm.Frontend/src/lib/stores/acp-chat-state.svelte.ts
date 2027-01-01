@@ -90,6 +90,8 @@ export function createAcpChatState() {
   let signedOut = $state<AcpSignIn | null>(null);
 
   return {
+    /** The list `/acp --resume` asks for was opened: once, also over a desktop switch. */
+    resumeAsked: false,
     /** The agent's plan, commands and modes, from the raw acp:update stream (its tool calls are the daemon's fold). */
     activity: createAcpActivity(),
     /** The agent's terminals (ACP client terminals), by id, as the daemon reports them. */

@@ -658,6 +658,24 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     }
 
     /// <summary>
+    /// What stands where this agent's input box would be, so that a line typed now would answer or choose something: a question
+    /// or dialog, in its own words where the screen has them, or "" when there is only no box to see. Null: nothing does, or this is no
+    /// agent. An agent that always draws its box (<see cref="AgentCatalog.Agent.DrawsInputBox"/>) is judged by the box alone, which
+    /// outranks any report: with it on the screen, the keys go there.
+    /// </summary>
+    internal string? InTheWayOfALine(ActivityClassifier.Verdict verdict)
+    {
+        if (!_pump.HasScreen || DetectedAgent is not { } agent) return null;
+        if (AgentCatalog.Find(agent) is not { DrawsInputBox: true })
+            return verdict is { State: ActivityClassifier.NeedsInput, Generic: false } ? verdict.Evidence ?? "" : null;
+        var (tail, _) = _pump.TryScreenTailAndCursor(ActivityClassifier.ScreenLinesRead, ActivityClassifier.ScreenCharsRead);
+        if (ActivityClassifier.ShowsInputBox(tail)) return null;
+        // The screen's own words first: the agent's say no more than "dialog open".
+        if (ActivityClassifier.MatchPrompt(agent, tail) is { State: ActivityClassifier.NeedsInput, Evidence: { Length: > 0 } asked }) return asked;
+        return verdict.State == ActivityClassifier.NeedsInput ? verdict.Evidence ?? "" : "";
+    }
+
+    /// <summary>
     /// Whether the cursor's row is asking for a secret (<see cref="ActivityClassifier.IsSecretPrompt"/>): a sudo,
     /// ssh or gpg password, a PIN, a one-time code. False for a pipe and on the alternate screen.
     /// </summary>
@@ -1086,7 +1104,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             {
                 // A newer list landed first: it stands, and this account spoke for another one.
                 if (fired < _backgroundFired) _stopAccount = null;
-                else closed = ApplyBackgroundLocked(ActivityClassifier.FromReportedTasks(tasks), tasks, agent, fired);
+                else
+                {
+                    var work = ActivityClassifier.FromReportedTasks(tasks);
+                    closed = ApplyBackgroundLocked(work, tasks, agent, fired);
+                    // Only here: a list alone, or a subagent's, is not the agent's account of its turn.
+                    if (fired is { } at && source == StopHookSource && ActivityClassifier.RunningSubagents(tasks, work) is { } running)
+                        _work.SubagentsAccounted(running, at);
+                }
                 if (fired <= _subagentSawWorkAt) _stopAccount = null; // the same moment: in doubt, there is work
                 CountStatementLocked(now);
             }
@@ -1273,6 +1298,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     _work.SubagentStarted(hook.AgentId, hook.AgentType, hook.At);
                     break;
                 case "SubagentStop":
+                case "StopFailure" when !main: // an API error ended it: Claude Code sends this instead
                     _work.SubagentEnded(hook.AgentId, hook.At);
                     break;
                 case "Stop" or "StopFailure" or "Interrupt" or "UserPromptSubmit":
@@ -4353,6 +4379,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 SessionEndedAt = _sessionEndedAt,
                 Announced = _work.AnnouncedForHandover() is { Count: > 0 } announced ? announced.ToList() : null,
                 EndedSubagents = _work.EndedSubagentsForHandover() is { Count: > 0 } over ? over.Select(e => new LiveUpgrade.HandedEnd(e.Id, e.At)).ToList() : null,
+                SubagentAccount = _work.AccountForHandover is { } account ? new LiveUpgrade.HandedSubagentAccount(account.At, [.. account.Running]) : null,
                 Screen = _lastClassified is { } read ? new LiveUpgrade.HandedReading(read.State, read.Evidence) : null,
                 Steps = _steps is { } steps ? new LiveUpgrade.HandedSteps(steps.Done, steps.Total) : null,
                 RunningTasks = _runningTaskIds?.ToList(),
@@ -4367,6 +4394,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             return activity.IsEmpty ? null : activity;
         }
     }
+
+    /// <summary>
+    /// What an older donor, which names no account of the subagents, still tells: the Stop in force listed nothing that runs. Without
+    /// it an agent that rests behind a lost subagent would keep its slot through the upgrade, until somebody prompts it.
+    /// </summary>
+    private static (DateTime At, IReadOnlyCollection<string> Running)? OlderDonorsAccount(LiveUpgrade.HandedActivity state) =>
+        state is { Stop.WakeUps: not null, HasReportedBackground: true, ReportedBackground: null, BackgroundFired: { } at } ? (at, []) : null;
 
     /// <summary>
     /// The adopter's half, before the first live byte: the agent keeps the verdict it had (working, needs-input, held
@@ -4386,7 +4420,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     Draft.AnswerSeq - Math.Max(0, lc.AnswersSinceMark ?? lc.InputSinceMark));
             if (_lifecycle is { State: ActivityClassifier.NeedsInput }) _lastAsk = _lifecycle;
             _work.Restore(state.Tools?.Select(t => (t.Id, t.What, t.Since)), state.Subagents?.Select(t => (t.Id, t.What, t.Since)),
-                state.LastHookAt, state.TurnEndedAt, state.Announced, state.EndedSubagents?.Select(e => (e.Id, e.At)));
+                state.LastHookAt, state.TurnEndedAt, state.Announced, state.EndedSubagents?.Select(e => (e.Id, e.At)),
+                state.SubagentAccount is { } account ? (account.At, account.Running ?? []) : OlderDonorsAccount(state));
             if (state.SessionEndedAt is { } ended) _sessionEndedAt = ended;
             (_agentWorked, _askedForStatus) = (state.Worked, state.AskedForStatus);
             if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) (_reported, _movedAt) = ((r.State, Clip(r.Evidence), r.At), r.MovedAt);

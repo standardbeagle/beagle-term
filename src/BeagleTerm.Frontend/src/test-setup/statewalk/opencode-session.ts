@@ -3,6 +3,7 @@ import { freshConversationNotice } from '$lib/utils/auto-resume';
 import { openOpencodeChat, settings, type OpencodeChat } from '../opencode-chat';
 import type { Scenario, ScenarioHost } from './scenarios';
 
+const REFUSED = 'Failed to start ACP agent: ACP error: Incorrect API key provided';
 const NO_CHANGE = 'Failed to set model';
 
 export const fixture = 'an-opencode-chat-to-start';
@@ -28,7 +29,10 @@ export function start(host: ScenarioHost): Scenario {
         case 'startRefused':
           // The host keeps the agent and binds the chat before it says what is wrong; there are no settings.
           chat!.hear('acp:created', { correlationId: chat!.sentLast('acp:create')!.correlationId });
-          chat!.hear('acp:signedOut', { reason: 'session-refused', agentName: 'OpenCode', loginCommand: 'opencode auth login' });
+          chat!.hear('acp:signedOut', { reason: 'auth-required', agentName: 'OpenCode', loginCommand: 'opencode auth login' });
+          return true;
+        case 'startFails':
+          chat!.hear('acp:error', { correlationId: chat!.sentLast('acp:create')!.correlationId, error: REFUSED });
           return true;
         case 'endsEarly': chat!.hear('acp:exited', { correlationId: chat!.sentLast('acp:create')!.correlationId }); return true;
         case 'pick': chat!.change('model', 'stand-in/two'); return true;
@@ -44,7 +48,7 @@ export function start(host: ScenarioHost): Scenario {
           const { session, kept } = chat;
           if (kept.signedOut) return kept.signedOut.loginCommand ? 'SignedOut' : 'signed out, without the command to run';
           if (session.isConnected) return session.isProcessing ? 'at work, and no turn runs' : 'Ready';
-          if (chat.says('exited before it finished starting')) return 'Failed';
+          if (chat.says('exited before it finished starting') || chat.says(REFUSED)) return 'Failed';
           const asked = chat.sentLast('acp:create');
           return !asked ? 'nothing was asked of the host' : asked.resumeAgentSessionId ? 'Loading' : 'Starting';
         }

@@ -37,8 +37,9 @@ export function pageOpened(session: AiChatSession, host: ChatOnHost, answer: unk
   session.olderBefore = before;
   if (before === null) return;
   const chat = session.sessionId;
+  const reading = session.stats.reading;
   void tryRequest<{ page?: HistoryPage }>('chat:history', { ...asked(host, before), totals: true }).then((outcome) => {
-    if (!outcome.ok || session.sessionId !== chat) return;
+    if (!outcome.ok || session.sessionId !== chat || session.stats.reading !== reading) return;
     const totals = outcome.value.page?.totals;
     if (totals && typeof totals === 'object') session.stats.recordPast(totals as PastTotals);
   });

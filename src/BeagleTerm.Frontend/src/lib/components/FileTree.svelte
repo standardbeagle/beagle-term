@@ -5,6 +5,8 @@
   import FileTreeNode from './FileTreeNode.svelte';
   import { fileTreeReveal, isAncestorOrSelf } from '$lib/stores/file-tree-reveal.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
+  import { parentDirectory } from '$lib/utils/host-path';
+  import { ObjectRowActions } from './object-row-actions.svelte';
 
   interface Props {
     /** Session whose host filesystem is browsed. Capability gating keys on this id. */
@@ -71,6 +73,38 @@
     loaded = true;
   }
 
+  // Upload, View and Edit on this tree's rows happen on the host the tree shows, as they do on a listing's rows.
+  const actions = new ObjectRowActions(() => sessionManagerId);
+
+  /** The folder that files dragged over the tree would go into: the one under the pointer, a file's own, else the root. */
+  let dropInto = $state<string | null>(null);
+
+  function folderAt(event: DragEvent): string {
+    const row = (event.target as Element | null)?.closest?.<HTMLElement>('[data-testid="filetree-row"]');
+    const path = row?.dataset.path;
+    if (!path) return rootPath;
+    return row.dataset.kind === 'dir' ? path : parentDirectory(path) || rootPath;
+  }
+
+  function onDragOver(event: DragEvent) {
+    if (!available || !event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    dropInto = folderAt(event);
+  }
+
+  function onDragLeave(event: DragEvent) {
+    const tree = event.currentTarget as Node;
+    if (!(event.relatedTarget instanceof Node && tree.contains(event.relatedTarget))) dropInto = null;
+  }
+
+  function onDrop(event: DragEvent) {
+    dropInto = null;
+    if (!available || !event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    void actions.drop(event, folderAt(event));
+  }
+
   function retryRoot() {
     if (loading) return;
     void loadRoot();
@@ -79,9 +113,11 @@
   onMount(() => {
     const mountedSmId = sessionManagerId;
     const mountedRootPath = rootPath;
+    const stopActions = actions.start();
     if (available) void loadRoot();
     return () => {
       destroyed = true;
+      stopActions();
       if (watched) {
         fileTreeStore.unwatch(mountedSmId, mountedRootPath);
       } else {
@@ -106,7 +142,9 @@
   });
 </script>
 
-<div class="filetree" class:unavailable={!available} aria-disabled={!available} data-sm-id={sessionManagerId}>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="filetree" class:unavailable={!available} class:drop-into={dropInto === rootPath} aria-disabled={!available}
+  data-sm-id={sessionManagerId} ondragenter={onDragOver} ondragover={onDragOver} ondragleave={onDragLeave} ondrop={onDrop}>
   <div class="header">
     <span class="root-label" title={rootPath}>{rootPath}</span>
     {#if !available}
@@ -127,7 +165,7 @@
     {:else if rootEntries && rootEntries.length > 0}
       <div class="body">
         {#each rootEntries as entry (entry.path)}
-          <FileTreeNode {sessionManagerId} {entry} level={0} />
+          <FileTreeNode {sessionManagerId} {entry} level={0} {actions} {dropInto} />
         {/each}
         {#if truncated}
           <div class="status truncated">listing truncated — too many entries</div>
@@ -155,6 +193,12 @@
   .filetree.unavailable {
     opacity: 0.5;
     pointer-events: none;
+  }
+
+  /* Files dragged over the tree would go into the folder it shows; over a folder's row, that row is marked instead. */
+  .filetree.drop-into {
+    outline: 2px dashed var(--accent);
+    outline-offset: -2px;
   }
 
   .header {

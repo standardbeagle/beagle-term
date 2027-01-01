@@ -18,6 +18,7 @@ import { parseAcpPermission, type AcpPermissionLevel } from './acp-permission.sv
 import type { AgentChatLifecycle } from './agent-chat-lifecycle';
 import { autoApprovedNote, onRecord } from './acp-stream';
 import { systemNote, type AiChatSession } from './ai-chat.svelte';
+import { pointOfNotification } from './chat-record';
 import { notSentAway } from './given-list.svelte';
 import { send } from './messages';
 import { tryRequest } from './rpc';
@@ -220,6 +221,12 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
       flushSync(() => { kept.permission = parseAcpPermission(payload.level) ?? kept.permission; });
     });
 
+    /** The chat's clocks: the agent waited for the user until here. */
+    function answeredInRecord(payload: { requestId?: string }) {
+      const id = payload.requestId;
+      if (id) session.reading(pointOfNotification(payload, true), () => session.stats.recordAsked(id, false));
+    }
+
     // A request the host approved at this chat's level. Recorded in the transcript — live and replayed alike, since
     // the host journals it — so an approval nobody clicked can still be read. If its prompt was on screen (the level
     // was raised while it waited), the prompt is answered: take it down.
@@ -237,6 +244,7 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
         if (payload.requestId) kept.settleAsk(payload.requestId);
         if (shown) goesOn();
         forgetAnswered(payload.requestId);
+        if (lifecycle.replaying) answeredInRecord(payload);
         kept.replayedPermissions = kept.replayedPermissions.filter((p) => p.requestId !== payload.requestId);
       });
     });
@@ -245,6 +253,7 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
       if (payload.sessionId !== session.sessionId || !payload.requestId) return;
       // Answered: a refusal of this window's own answer that comes after this must not ask it again.
       forgetAnswered(payload.requestId);
+      if (lifecycle.replaying) answeredInRecord(payload);
       const shown = kept.pendingPermission?.requestId === payload.requestId;
       kept.settleAsk(payload.requestId);
       if (shown) flushSync(goesOn);
@@ -308,6 +317,7 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
       // each is still open — see acp:attached.
       if (lifecycle.replaying) {
         kept.replayedPermissions.push(prompt);
+        session.reading(pointOfNotification(payload, true), () => session.stats.recordAsked(prompt.requestId, true));
         return;
       }
       // Asked by a turn the user stopped. Not shown — the chat said that turn is over — but

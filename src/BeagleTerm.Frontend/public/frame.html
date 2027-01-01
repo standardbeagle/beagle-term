@@ -115,6 +115,29 @@ if (parent !== window && self.origin === 'null') (() => {
     if (!e.isTrusted) return;
     if (pointerOf(e) !== 'touch' || (finger && far(xOf(e) - finger.x, yOf(e) - finger.y) < 10)) pressed(e);
   };
+  // The browser keeps a press on its own controls of a film or a sound from the page, and so from here: only the focus it moves tells of it.
+  // `isActive` is the browser's word that they pressed in here in the last seconds. The page can ask for the focus in that time too: that is no
+  // press, or it would count as the next one and the page be heard again, without end. So the pointer is on the film, and the page did not just ask.
+  // Without this the window would take the focus from the page in the middle of the press.
+  const Media = HTMLMediaElement, hasControls = call(own(Media, 'controls').get);
+  const isActive = window.UserActivation ? own(UserActivation, 'isActive').get.bind(navigator.userActivation) : () => false;
+  const matches = call(Element.prototype.matches);
+  let pageAskedAt = -Infinity;
+  const onControls = (e) => {
+    const el = target(e);
+    if (!e.isTrusted || !(el instanceof Media) || !hasControls(el) || !isActive() || !matches(el, ':hover') || now() - pageAskedAt < ON_THE_WAY_MS) return;
+    pressedAt = now();
+    say({ beagle: 1, type: 'pressed', age: 0 });
+  };
+  // A click on the picture plays and pauses, as it does outside a frame; here the browser only gives the film the focus.
+  const isPaused = call(own(Media, 'paused').get), play = Media.prototype.play, pause = Media.prototype.pause;
+  const onPicture = (e) => {
+    const film = target(e);
+    if (e.defaultPrevented || e.button || !byUser(e) || !(film instanceof Media) || !hasControls(film)) return;
+    const was = isPaused(film);
+    // The page's own handler, or the browser after all, has done it by then.
+    later(() => { if (isPaused(film) === was) (was ? run(play, film, []).catch(() => {}) : run(pause, film, [])); });
+  };
   // A page that asks for the focus while the user is elsewhere is not heard: each time it got it, a key typed in that instant was dropped.
   // Before the user's first press in here the browser does not give it away, and the page may choose its field. This is no protection:
   // a page can take the focus in other ways (a frame inside it does), and is then shut (frame-focus.ts).
@@ -126,7 +149,12 @@ if (parent !== window && self.origin === 'null') (() => {
   for (const [on, name] of [[window, 'focus'], [HTMLElement.prototype, 'focus'], [SVGElement.prototype, 'focus'],
     [HTMLInputElement.prototype, 'select'], [HTMLTextAreaElement.prototype, 'select']]) {
     const asks = on[name];
-    on[name] = function () { if (mayAsk()) return run(asks, this, arguments); };
+    on[name] = function () {
+      if (!mayAsk()) return;
+      // Without a press in the last seconds the browser does not give the page the focus for it.
+      if (isActive()) pageAskedAt = now();
+      return run(asks, this, arguments);
+    };
   }
   // Some calls do something else and move the focus besides. While the user is elsewhere they do only the first: what the focus would go to
   // is `inert` for as long as the call takes, and so cannot have it.
@@ -196,28 +224,63 @@ if (parent !== window && self.origin === 'null') (() => {
   // A table or code wider than its place scrolls sideways by itself; the page around it does not.
   const boxes = 'table, pre';
   // Which sides of such a box have more: a soft edge there says so, as a phone draws no scrollbar until it is scrolled.
-  const edges = (el) => {
-    const more = el.scrollWidth - el.clientWidth, x = getComputedStyle(el).direction === 'rtl' ? more + el.scrollLeft : el.scrollLeft;
-    el.classList.toggle('beagle-more-left', more > 1 && x > 1);
-    el.classList.toggle('beagle-more-right', more > 1 && more - x > 1);
+  // All are read before any is changed, here and in `fit`: a change between two reads has the whole page laid out again, and a page
+  // with hundreds of tables then holds the window, which may share its thread, for seconds.
+  const edges = (els) => {
+    const sides = els.map((el) => {
+      const more = el.scrollWidth - el.clientWidth, x = getComputedStyle(el).direction === 'rtl' ? more + el.scrollLeft : el.scrollLeft;
+      return [more > 1 && x > 1, more > 1 && more - x > 1];
+    });
+    els.forEach((el, i) => { el.classList.toggle('beagle-more-left', sides[i][0]); el.classList.toggle('beagle-more-right', sides[i][1]); });
   };
-  const allEdges = () => { for (const el of document.querySelectorAll('.beagle-scroll')) edges(el); };
+  const allEdges = () => edges([...document.querySelectorAll('.beagle-scroll')]);
   const tooWide = (el, r) => el.localName === 'pre' ? el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX === 'visible'
     : el.offsetWidth > (el.parentElement?.clientWidth || r.clientWidth) + 1 || el.offsetWidth > r.clientWidth + 1;
+  const scrolls = (el) => el.classList.contains('beagle-scroll');
+  const unscroll = (el) => el.classList.remove('beagle-scroll', 'beagle-more-left', 'beagle-more-right');
+  // What the page was last fitted to.
+  let fitted = { width: 0, factor: 1 };
+  // Makes those scroll by themselves that are too wide; of one inside another, the outer one alone.
+  const scrollWide = (els, r) => {
+    const wide = els.filter((el) => tooWide(el, r));
+    let outer = null;
+    const chosen = wide.filter((el) => {
+      if (outer?.contains(el) || el.parentElement?.closest('.beagle-scroll')) return false;
+      outer = el;
+      return true;
+    });
+    // A few at a time from the end of the page: for each box that begins to scroll Chromium looks through the page after it, as far as
+    // the next one that does. All at once from the top, that is the rest of the page each time: seconds, where this takes a moment.
+    for (let end = chosen.length; end > 0; end -= 32) {
+      for (const el of chosen.slice(max(0, end - 32), end)) el.classList.add('beagle-scroll');
+      void getComputedStyle(chosen[0]).color;
+    }
+    // One that did so before what holds it.
+    if (chosen.length) for (const el of document.querySelectorAll('.beagle-scroll .beagle-scroll')) unscroll(el);
+  };
   const fit = () => {
     const r = root();
     if (!r || !innerWidth) return;
     r.classList.remove('beagle-narrow');
-    const at = new Map();
-    for (const el of document.querySelectorAll('.beagle-scroll')) { at.set(el, el.scrollLeft); el.classList.remove('beagle-scroll', 'beagle-more-left', 'beagle-more-right'); }
     const zoomTo = (z) => { zoomed = z; r.style.zoom = z === 1 ? '' : String(z); viewport(); };
     zoomTo(factor);
-    const wished = r.scrollWidth / (r.clientWidth || 1);
-    for (const el of document.querySelectorAll(boxes)) {
-      if (el.parentElement?.closest('.beagle-scroll') || !tooWide(el, r)) continue;
-      el.classList.add('beagle-scroll');
-      if (at.get(el)) el.scrollLeft = at.get(el);
+    const all = [...document.querySelectorAll(boxes)];
+    // In less room, one that scrolls already goes on doing so: undone and done again, all of them cost a large page two more layouts at
+    // each step of a drag. In more room only the page as it was written tells which still have to.
+    const at = new Map();
+    if (innerWidth > fitted.width || factor !== fitted.factor) {
+      const had = all.filter(scrolls);
+      for (const el of had) if (el.scrollLeft) at.set(el, el.scrollLeft);
+      had.forEach(unscroll);
     }
+    fitted = { width: innerWidth, factor };
+    const wished = r.scrollWidth / (r.clientWidth || 1);
+    scrollWide(all.filter((el) => !scrolls(el)), r);
+    // One that was wide only because another had stretched what holds both fits by itself now.
+    const fits = all.filter((el) => scrolls(el) && el.scrollWidth <= el.clientWidth + 1);
+    fits.forEach(unscroll);
+    if (fits.length) scrollWide(all.filter((el) => !scrolls(el)), r);
+    for (const [el, left] of at) el.scrollLeft = left;
     if (hides) return;
     // Of one element in one unit, whatever that is under a zoom.
     const over = () => r.scrollWidth / (r.clientWidth || 1);
@@ -261,8 +324,11 @@ if (parent !== window && self.origin === 'null') (() => {
   const outside = (r, box) => {
     const over = r.scrollHeight > r.clientHeight + 1;
     if (!over && !beyond) return 0;
+    const height = r.scrollHeight * (innerHeight / (r.clientHeight || innerHeight));
+    // All of it is in the box, as on most pages: nothing to look for, one part at a time, on a page that may have a hundred thousand.
+    if (over && height <= box) { beyond = null; return 0; }
     const low = reach();
-    if (over) beyond = { height: r.scrollHeight * (innerHeight / (r.clientHeight || innerHeight)), box, low, width: innerWidth };
+    if (over) beyond = { height, box, low, width: innerWidth };
     else if (beyond.box !== box || beyond.low !== low || beyond.width !== innerWidth) beyond = low > box + 1 ? { height: low, box, low, width: innerWidth } : null;
     return beyond?.height ?? 0;
   };
@@ -289,7 +355,22 @@ if (parent !== window && self.origin === 'null') (() => {
     const { top, height } = part.getBoundingClientRect();
     say({ beagle: 1, type: 'show', top, height, start });
   };
-  const sizes = new ResizeObserver(report), observe = sizes.observe.bind(sizes), forget = sizes.disconnect.bind(sizes);
+  // What comes in numbers (pictures, the steps of a drag) is measured together: at once after a pause, and then no more than a
+  // third of the time, however long this page takes to lay out. A timer, as a frame out of view is given no animation frames.
+  // The page can clear that timer: one that is long overdue is not waited for.
+  let dueAt = null, restsUntil = 0;
+  const reportTimed = () => {
+    const from = now();
+    dueAt = null;
+    report();
+    restsUntil = now() + max(16, 2 * (now() - from));
+  };
+  const reportSoon = () => {
+    if (dueAt !== null && now() < dueAt + 1000) return;
+    const rest = restsUntil - now();
+    if (rest <= 0) reportTimed(); else { dueAt = restsUntil; later(reportTimed, rest); }
+  };
+  const sizes = new ResizeObserver(reportSoon), observe = sizes.observe.bind(sizes), forget = sizes.disconnect.bind(sizes);
   const measure = () => {
     forget();
     if (root()) observe(root());
@@ -414,13 +495,15 @@ if (parent !== window && self.origin === 'null') (() => {
       blurredAt = now();
     }, true],
     ['focus', (e) => { if (e.isTrusted && target(e) === window) say({ beagle: 1, type: 'focused' }); }, true],
+    ['focus', onControls, true],
+    ['click', onPicture, false],
     // A dialog the user opens by its button (`command`) opens without the calls above, and gives the focus back all the same.
     ['beforetoggle', (e) => { const el = target(e); if (e.isTrusted && e.newState === 'open' && el instanceof HTMLElement) cameFrom.set(el, document.activeElement); }, true],
     ...['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'paste', 'compositionstart', 'compositionupdate', 'compositionend'].map((type) => [type, block, true]),
     // A picture that came, and the frame made wider or narrower by the user's drag.
-    ['load', (e) => { if (target(e) !== document) report(); }, true],
-    ['resize', () => report(), false],
-    ['scroll', (e) => { const el = target(e); if (el instanceof Element && el.classList.contains('beagle-scroll')) edges(el); }, true],
+    ['load', (e) => { if (target(e) !== document) reportSoon(); }, true],
+    ['resize', reportSoon, false],
+    ['scroll', (e) => { const el = target(e); if (el instanceof Element && el.classList.contains('beagle-scroll')) edges([el]); }, true],
     // The reader goes on to the next field or link with the keyboard: it is brought into view by the box outside.
     ['focusin', (e) => { if (e.isTrusted && target(e) instanceof Element && target(e) !== document.body) show(target(e), false); }, true],
     // This document has no address of the program's: left to the browser, a link would load something else in here.

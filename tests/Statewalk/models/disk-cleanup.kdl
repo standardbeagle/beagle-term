@@ -1,0 +1,156 @@
+// The host duty that trims old Claude transcripts (docs/features/disk-cleanup.md; DiskCleanup, FileExchange, CleanupLog). One transcript,
+// `talk`, with a long command output in it, that nobody has written to for longer than the age; the mode is auto.
+//
+// Safety: it is trimmed only when it is known that nobody uses its thread (`trimmed-only-when-closed`), no line anybody wrote to it is lost
+// (`nothing-said-is-lost`), and while its record says so it can be put back (`can-be-put-back`). Three things would break that: taking records
+// that can't be read for "nobody uses it", forgetting a file exchange that was cut off, and trimming without keeping the original.
+//
+// Observed through the transcript itself, the kept original and the record of the clean-up.
+//
+// Environment: the thread's panel, whether the records of it can be read, the end of the server in the middle of an exchange, with a line
+// written to the original at that moment, and time through a test clock.
+//
+// Not modelled, in unit tests (tests/BeagleTerm.Tests/Cleanup): report mode, the limit of a pass, what of a transcript is trimmed, each
+// sign that a thread is open, an original let go of while its thread is open, temporary folders, whose removal can't be undone.
+model "disk-cleanup"
+fixture "one-old-transcript"
+
+actor "user" role="user"
+
+machine "Transcript" {
+    state "Closed" initial=#true observe="it is whole, and nobody uses its thread"
+    state "Open" observe="it is whole, and its thread has a panel"
+    state "Untold" observe="it is whole, and the records of who uses a thread can't be read"
+    state "CutOff" observe="the trimmed file has its name, and the record says that the exchange is not known to be finished"
+    state "CutOffOpen" observe="as CutOff, and its thread has a panel"
+    state "Trimmed" observe="it is trimmed, and the record says that the original is kept"
+    state "TrimmedOpen" observe="as Trimmed, and its thread has a panel"
+    state "PuttingBack" observe="the whole file has its name again, and the record says that putting it back is not known to be finished"
+    state "PutBack" observe="it is whole, and the record says that a person put it back"
+    state "Final" observe="it is trimmed, and the original is gone"
+
+    field "text" type="string" initial="whole" observe="the long output is in the transcript: whole, or trimmed"
+    field "original" type="string" initial="none" observe="the original: none, or kept"
+    field "use" type="string" initial="none" observe="who uses its thread: none, some, or unknown"
+    field "cutWhile" type="string" initial="never" observe="who used its thread when it was trimmed: never, none, some, or unknown"
+    field "said" type="string" initial="all" observe="what was written to it: all there, or lost"
+
+    instance "talk"
+
+    action "passesRun" environment=#true description="two passes are made" {
+        move from="Closed" to="Trimmed"
+        roles "user"
+        set "text" "'trimmed'"
+        set "original" "'kept'"
+        set "cutWhile" "'none'"
+        clock by="PT20M"
+    }
+    action "passesRunInUse" environment=#true description="two passes are made while its thread has a panel" {
+        move from="Open" to="Open"
+        move from="TrimmedOpen" to="TrimmedOpen"
+        roles "user"
+        clock by="PT20M"
+    }
+    action "passesRunUntold" environment=#true description="two passes are made while the records can't be read" {
+        move from="Untold" to="Untold"
+        roles "user"
+        clock by="PT20M"
+    }
+    action "passesRunAgain" environment=#true description="two passes are made after a person put it back, or after the original is gone" {
+        move from="PutBack" to="PutBack"
+        move from="Final" to="Final"
+        roles "user"
+        clock by="PT20M"
+    }
+    action "serverEndsInTheExchange" environment=#true description="the server ends when the trimmed file has the name, and a session that had the original open writes a line to it" {
+        move from="Closed" to="CutOff"
+        roles "user"
+        set "text" "'trimmed'"
+        set "original" "'kept'"
+        set "cutWhile" "'none'"
+    }
+    action "nextPassFinishes" environment=#true description="the next server's pass takes over the line, and finishes the exchange" {
+        move from="CutOff" to="Trimmed"
+        move from="CutOffOpen" to="TrimmedOpen"
+        roles "user"
+        set "said" "'all'"
+        clock by="PT10M"
+    }
+    action "resumes" environment=#true description="somebody opens the thread again, and writes to it" {
+        move from="Closed" to="Open"
+        move from="CutOff" to="CutOffOpen"
+        move from="Trimmed" to="TrimmedOpen"
+        roles "user"
+        set "use" "'some'"
+    }
+    action "ends" environment=#true description="its panel is closed, and more than the age goes by without a pass" {
+        move from="Open" to="Closed"
+        roles "user"
+        set "use" "'none'"
+        clock by="PT21H"
+    }
+    action "endsTrimmed" environment=#true description="its panel is closed" {
+        move from="CutOffOpen" to="CutOff"
+        move from="TrimmedOpen" to="Trimmed"
+        roles "user"
+        set "use" "'none'"
+    }
+    action "cannotBeRead" environment=#true description="the records of who uses a thread can't be read any more" {
+        move from="Closed" to="Untold"
+        roles "user"
+        set "use" "'unknown'"
+    }
+    action "canBeReadAgain" environment=#true description="the records can be read again, and nobody uses it" {
+        move from="Untold" to="Closed"
+        roles "user"
+        set "use" "'none'"
+    }
+    action "originalExpires" environment=#true description="the time goes by for which an original is kept, and a pass is made" {
+        move from="Trimmed" to="Final"
+        roles "user"
+        set "original" "'none'"
+        clock by="PT13H"
+    }
+    action "serverEndsPuttingBack" environment=#true description="the user puts it back, and the server ends when the whole file has the name" {
+        move from="Trimmed" to="PuttingBack"
+        roles "user"
+        set "text" "'whole'"
+    }
+    action "nextPassFinishesBack" environment=#true description="the next server's pass finishes putting it back" {
+        move from="PuttingBack" to="PutBack"
+        roles "user"
+        set "original" "'none'"
+        clock by="PT10M"
+    }
+    action "putBack" description="the user asks the server to put the original back" {
+        move from="Trimmed" to="PuttingBack"
+        roles "user"
+        set "text" "'whole'"
+        refusal "in-use" from="TrimmedOpen,CutOff,CutOffOpen" reason="state"
+        refusal "not-found" from="Closed,Open,Untold,PuttingBack,PutBack,Final" reason="state"
+    }
+
+    invariant "trimmed-only-when-closed" "cutWhile == 'never' or cutWhile == 'none'"
+    invariant "nothing-said-is-lost" "said == 'all'"
+    invariant "can-be-put-back" "(self is Trimmed or self is TrimmedOpen or self is CutOff or self is CutOffOpen) => original == 'kept'"
+}
+
+variant "unprotected" expect="trimmed-only-when-closed" description="records that can't be read count as nobody using the thread" {
+    change "Transcript.passesRunUntold" "move" from="Untold" to="Trimmed"
+    add "Transcript.passesRunUntold" {
+        set "text" "'trimmed'"
+        set "original" "'kept'"
+        set "cutWhile" "'unknown'"
+    }
+}
+
+variant "forgets" expect="nothing-said-is-lost" description="an exchange that was cut off is taken for finished, without a look at the original" {
+    remove "Transcript.nextPassFinishes" "set" "said"
+    add "Transcript.nextPassFinishes" {
+        set "said" "'lost'"
+    }
+}
+
+variant "no-way-back" expect="can-be-put-back" description="the original is not kept" {
+    remove "Transcript.passesRun" "set" "original"
+}

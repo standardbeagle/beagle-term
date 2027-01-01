@@ -791,7 +791,7 @@ internal sealed partial class BacklogService : IDisposable
             {
                 State = BacklogStates.Starting, Agent = agent, AgentPicked = candidate.Agent is null, Attempts = candidate.Attempts + 1, NotBefore = null, StartAskedAt = null,
                 DaemonInstanceId = InstanceId, Owner = _owner,
-                Checkout = checkout, RanIn = null, Worktree = null, WorktreeState = null, MayBeRunning = false, PermissionsSkipped = null,
+                Checkout = checkout, RanIn = null, Worktree = null, WorktreeState = null, MayBeRunning = false, PermissionsSkipped = null, ReleasedFiles = null,
                 KeptWorktrees = candidate is { Worktree: { } left, WorktreeState: { } state } && state != "removed"
                     ? [.. candidate.KeptWorktrees ?? [], new BacklogKeptWorktree(left, state)]
                     : candidate.KeptWorktrees,
@@ -1878,7 +1878,7 @@ internal sealed partial class BacklogService : IDisposable
 
     private BacklogItem BackAsNew(BacklogItem item) => item.Unpicked() with
     {
-        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, WentOnAfterWord = false, Silence = null, AskedToSettle = null, Unsolved = false, Close = null, StayOpen = null, Reopened = false, Begin = null, LastMessage = null, Worked = false, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
+        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, WentOnAfterWord = false, Silence = null, AskedToSettle = null, Unsolved = false, Close = null, StayOpen = null, Reopened = false, Begin = null, LastMessage = null, Worked = false, ChangedPaths = null, ReleasedFiles = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
         StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = InstanceId, Owner = null,
         Checkout = null, RanIn = null, MayBeRunning = false,
         Lease = OwesItsSource(item) ? item.Lease : null,
