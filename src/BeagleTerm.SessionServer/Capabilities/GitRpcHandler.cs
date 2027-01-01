@@ -41,7 +41,16 @@ internal sealed class GitRpcHandler : CapabilityHandler
     /// <summary>Set by the daemon, which has the terminals they run in; null where there are none.</summary>
     internal HistoryTests.HistoryTestRuns? Tests { get; set; }
     /// <summary>The terminals of this daemon, one of which may work in a worktree that is removed; null where there are none.</summary>
-    internal ProcessRpcHandler? Terminals { get; set; }
+    internal ProcessRpcHandler? Terminals
+    {
+        get => _terminals;
+        set
+        {
+            _terminals = value;
+            _worktrees.RunsAgent = id => value?.RunsAgent(id) == true;
+        }
+    }
+    private ProcessRpcHandler? _terminals;
     /// <summary>Set by the daemon: where it is put down whose each worktree and branch is (<see cref="GitWorktreeOps.Lifetimes"/>).</summary>
     internal BeagleTerm.SessionServer.Lifetimes.LifetimeKeeper? Lifetimes { set => _worktrees.Lifetimes = value; }
     private readonly Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> _writeFile;
