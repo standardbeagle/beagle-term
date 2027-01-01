@@ -71,6 +71,9 @@ func pathWithout(name, path string) string {
 	var keep []string
 	for _, dir := range filepath.SplitList(path) {
 		if !strings.EqualFold(filepath.Base(dir), name) || !isShim(filepath.Join(dir, name)) {
+			if strings.ContainsRune(dir, os.PathListSeparator) { // only Windows, where SplitList took its quotes
+				dir = `"` + dir + `"`
+			}
 			keep = append(keep, dir)
 		}
 	}
@@ -91,6 +94,15 @@ func cmdReads(program string, args []string) bool {
 		}
 	}
 	return false
+}
+
+// startOf is what to start: the agent with the tools, or with the user's own arguments alone where cmd.exe would read something
+// in what the shim adds (an apostrophe or an & in BeagleTerm's own path). The agent starts without the tools then.
+func startOf(real string, own, with []string) (string, []string) {
+	if program, args := throughNode(real, with); !cmdReads(program, args) {
+		return program, args
+	}
+	return throughNode(real, own)
 }
 
 // nodeCall is the line of the .cmd file npm and pnpm write for a command, which hands its arguments to a script:

@@ -243,3 +243,16 @@ func TestABatchFileIsNotGivenWhatCmdWouldRead(t *testing.T) {
 		}
 	}
 }
+
+// BeagleTerm's own path may hold what cmd.exe reads (a user called O'Brien): the agent starts all the same, without the tools.
+func TestWhatTheShimAddsNeverStopsTheAgent(t *testing.T) {
+	cmd := filepath.Join(t.TempDir(), "codex.cmd")
+	with := withCodex(tools{bctl: `C:\Users\O'Brien\bctl.exe`}, cmd, []string{"hi"})
+	if program, args := startOf(cmd, []string{"hi"}, with); program != cmd || !reflect.DeepEqual(args, []string{"hi"}) {
+		t.Errorf("%s %q", program, args)
+	}
+	with = withCodex(tools{bctl: `C:\Users\sam\bctl.exe`}, cmd, []string{"hi"})
+	if _, args := startOf(cmd, []string{"hi"}, with); !reflect.DeepEqual(args, with) {
+		t.Errorf("%q", args)
+	}
+}

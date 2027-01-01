@@ -37,13 +37,13 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s: command not found\n", name)
 		os.Exit(127)
 	}
-	args := os.Args[1:]
+	with := os.Args[1:]
 	if tools, ok := toolsFor(self, os.Getenv); ok {
-		if with, known := shimmed[name]; known {
-			args = with(tools, real, args)
+		if add, known := shimmed[name]; known {
+			with = add(tools, real, with)
 		}
 	}
-	program, args := throughNode(real, args)
+	program, args := startOf(real, os.Args[1:], with)
 	if cmdReads(program, args) {
 		fmt.Fprintf(os.Stderr, "%s: not started: %s is run by cmd.exe, which would read the quotes, %% or & in these arguments as its own. Start %s without them and type the text there.\n", name, program, name)
 		os.Exit(126)
