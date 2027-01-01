@@ -1,0 +1,83 @@
+{
+  "name": "services",
+  "poster": 40,
+  "segments": [
+    {
+      "id": "services",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/services.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ],
+      "args": {
+        "labels": {
+          "pid_before": "Killed process ID",
+          "pid_after": "New process ID"
+        }
+      }
+    },
+    {
+      "id": "card-outro",
+      "title": "A desktop terminal that keeps your services running"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "My dev server just crashed. Now it's dead until I restart it. In BeagleTerm, a desktop terminal, I'll make it a service, <#0.2#> then crash it on purpose."
+      },
+      {
+        "id": "n2",
+        "text": "A service just means a program that should always be on. So with bctl, BeagleTerm's command-line tool, I'll add the dev server for project shop and call it web."
+      },
+      {
+        "id": "n3",
+        "text": "Since that came from the command line, the window asks me first. Click Allow, and it's added."
+      },
+      {
+        "id": "n4",
+        "text": "Healthy services stay quiet, just one line at the bottom of the dock. A click opens the list, and web's right there."
+      },
+      {
+        "id": "n5",
+        "text": "Now I'll run kill -9, the hardest way to end a program, with web's process ID from pgrep. The dock flips to Crashed, restarting."
+      },
+      {
+        "id": "n6",
+        "text": "I'm not touching anything. In a few seconds, the session server, a background program, restarts it."
+      },
+      {
+        "id": "n7",
+        "text": "And it's back, <#0.2#> showing Running, Restarted just now. That same command prints a new process ID.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      },
+      {
+        "id": "n8",
+        "text": "Three crashes in ten minutes, though, and BeagleTerm gives up, letting you know with the last output.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n9",
+        "text": "What if I actually want web off? Click Stop. The dock says Stopped, and it stays stopped."
+      },
+      {
+        "id": "n10",
+        "text": "If it crashes, it comes back by itself, <#0.2#> but when I stop it, it stays off.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}

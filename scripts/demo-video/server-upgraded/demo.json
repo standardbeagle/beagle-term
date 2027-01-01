@@ -1,0 +1,76 @@
+{
+  "name": "server-upgraded",
+  "poster": 40,
+  "segments": [
+    {
+      "id": "upgrade",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/upgrade.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ],
+      "args": {
+        "labels": {
+          "htop": "htop process ID",
+          "server_old": "Server process ID",
+          "server_new": "New server process ID"
+        }
+      }
+    },
+    {
+      "id": "card-outro",
+      "title": "A desktop terminal that upgrades its session server without stopping open terminals"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "Updating an app usually means closing what's running. <#0.2#> In BeagleTerm, a desktop terminal, I'm upgrading the server behind htop and a long build."
+      },
+      {
+        "id": "n2",
+        "text": "A background program called the session server runs these terminals. htop and the build belong to it, so replacing it would normally end them."
+      },
+      {
+        "id": "n3",
+        "text": "I'm starting the upgrade from outside the window. Watch both process IDs: the server's will change, and htop's has to stay the same."
+      },
+      {
+        "id": "n4",
+        "text": "There's a different server process ID now. <#0.2#> That means a new server has taken over."
+      },
+      {
+        "id": "n5",
+        "text": "The build's a counter, so a missing step would show. It kept counting without a gap, and htop still has the same process ID.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      },
+      {
+        "id": "n6",
+        "text": "To prove htop isn't frozen, I press F6 for its sort menu and move the selection down."
+      },
+      {
+        "id": "n7",
+        "text": "Live upgrades work on Linux and Windows, not on macOS. A command still running at the command bar isn't carried over by default, so BeagleTerm asks first.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n8",
+        "text": "During a live upgrade, programs in your terminals keep running. <#0.2#> The build never missed a step, and htop never noticed.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
