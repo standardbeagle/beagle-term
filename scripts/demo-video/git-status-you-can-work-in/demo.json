@@ -1,0 +1,56 @@
+{
+  "name": "git-status-you-can-work-in",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "git",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/git.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "dur": 2.8,
+      "title": "git status, but you can work in it"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "I've got two changed files to commit, and a debug log that shouldn't go in. <#0.2#> Git status in BeagleTerm, a desktop terminal, opens a panel I can commit from."
+      },
+      {
+        "id": "n2",
+        "text": "Did I keep the default port? Clicking src/server.ts shows the diff: no, the server reads the PORT variable first, and the default changed from 3000 to 8080."
+      },
+      {
+        "id": "n3",
+        "text": "Because I only want those two in this commit, I stage src/server.ts and README.md with a click each. And debug.log stays put under Untracked."
+      },
+      {
+        "id": "n4",
+        "text": "For the commit message, I type: \"Listen on PORT when it is set,\" then I press Commit. <#0.2#> A moment later, the staged count drops to zero."
+      },
+      {
+        "id": "n5",
+        "text": "To make sure it actually landed, I switch to the Log tab. <#0.2#> Sure enough, my new commit's sitting on the top row."
+      },
+      {
+        "id": "n6",
+        "text": "Need plain text back? Running git status with Ctrl+Enter prints the usual output, with debug.log still untracked. <#0.2#> Press Enter for the panel, or Ctrl+Enter for git's own text.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}

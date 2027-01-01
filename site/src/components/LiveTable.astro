@@ -12,7 +12,7 @@ const rows = [
 const cols = ['Name', 'Id', 'CPU', 'Memory'];
 ---
 <div class="live-table" data-live-table>
-  <p class="compare-note"><code>Get-Process | Sort-Object CPU -Descending</code> (sample rows). A stand-in to try sorting and filtering here; BeagleTerm's own table does not sort or filter yet.</p>
+  <p class="compare-note">You can sort and filter the output of <code>Get-Process | Sort-Object CPU -Descending</code> here, while BeagleTerm also lets you group and select rows.</p>
   <input type="search" placeholder="Filter rows" aria-label="Filter rows" data-filter />
   <table>
     <thead><tr>{cols.map((c) => <th><button type="button" data-sort={c}>{c}</button></th>)}</tr></thead>

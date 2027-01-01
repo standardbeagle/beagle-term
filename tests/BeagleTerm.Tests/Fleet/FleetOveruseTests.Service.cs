@@ -67,6 +67,20 @@ public sealed partial class FleetOveruseTests
         Assert.Empty(rig.Asked);
     }
 
+    /// <summary>The same for what is left on the disk, and a look that finds it again adds no second line.</summary>
+    [Fact]
+    public async Task AnUnprovenLeftoverOnTheDisk_IsOnTheStateReviewsList()
+    {
+        var rig = WithIdleAgent();
+        await rig.PollForAsync(Poll);
+        rig.Check.FlagUnprovenLeftover("/work/odd", "a folder in it can't be read");
+        rig.Check.FlagUnprovenLeftover("/work/odd", "a folder in it can't be read");
+        var flag = Assert.Single(rig.Check.Annotate(rig.Snap()).ServiceFlags!);
+        Assert.Equal((OveruseRule.UnprovenLeftover, "/work/odd", "odd"), (flag.Kind, flag.RunId, flag.Name));
+        Assert.Contains("can't be read", flag.Reason);
+        Assert.Empty(rig.Asked);
+    }
+
     [Fact]
     public async Task AServiceInsideWhatAServiceMayUse_IsNoOffence_AndAnOrdinaryRunAtTheSameUseIsNoneEither()
     {

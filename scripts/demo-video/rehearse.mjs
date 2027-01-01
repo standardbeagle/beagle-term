@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {loadSpec} from './lib/spec.mjs';
+import {load} from './lib/beagle.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -38,7 +39,10 @@ for (const seg of segs) {
   if (!groups.has(dir)) groups.set(dir, []);
   groups.get(dir).push(seg);
 }
-for (const group of groups.values()) await rehearseGroup(group);
+for (const [dir, group] of groups) {
+  try { await rehearseGroup(group); }
+  catch (e) { console.log(`  ${path.basename(dir)} FAILED: ${e.stack || e}`); process.exitCode = 1; }   // the next demo still gets its turn
+}
 
 async function rehearseGroup(group) {
 // A demo may bring its own upstream (setup.upstream, e.g. one that adds an SSH host around
@@ -65,7 +69,7 @@ try {
     const ctx = await browser.newContext({viewport, colorScheme: 'dark'});
     const page = await ctx.newPage();
     page.on('pageerror', (e) => console.log('  pageerror:', e.message));
-    await page.goto(base, {timeout: 180_000});   // a cold Vite pre-bundles on the first load
+    await load(page, base, {timeout: 180_000});   // a cold Vite pre-bundles on the first load
     let n = 0;
     const t0 = Date.now();
     const d = {

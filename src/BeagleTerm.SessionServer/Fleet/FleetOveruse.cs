@@ -173,6 +173,7 @@ internal static class OveruseRule
     internal const string ServiceBuildShaped = "build-shaped";
     /// <summary>The state review's list: a process left behind whose owner could not be proven, a fault of BeagleTerm's records.</summary>
     internal const string UnprovenProcess = "unproven-process";
+    internal const string UnprovenLeftover = "unproven-leftover";
     /// <summary>What a service may use whatever it booked below it: a server answering requests stays well under.</summary>
     internal const double ServiceCoresLimit = 0.5;
     internal const long ServiceMemLimitMb = 512;
@@ -992,12 +993,17 @@ internal sealed class FleetOveruse : IDisposable
     /// Puts a leftover process nobody could be proven to own on the state review's list. The leftover watch says each one twice a day while it runs, and
     /// leaves it running: what is wrong is that a server of this computer lost track of a terminal.
     /// </summary>
-    internal void FlagUnproven(int pid, string name, string reason)
+    internal void FlagUnproven(int pid, string name, string reason) => FlagUnproven(OveruseRule.UnprovenProcess, $"pid {pid}", name, reason);
+
+    /// <summary>The same for something on the disk, by its path.</summary>
+    internal void FlagUnprovenLeftover(string path, string reason) => FlagUnproven(OveruseRule.UnprovenLeftover, path, Path.GetFileName(path), reason);
+
+    private void FlagUnproven(string kind, string id, string name, string reason)
     {
         lock (_gate)
         {
-            _serviceFlags.RemoveAll(f => f.Kind == OveruseRule.UnprovenProcess && f.RunId == $"pid {pid}"); // said again while it runs
-            AddServiceFlag(new FleetServiceFlagWire(OveruseRule.UnprovenProcess, _localMachine ?? Environment.MachineName, $"pid {pid}", name,
+            _serviceFlags.RemoveAll(f => f.Kind == kind && f.RunId == id); // said again while it is there
+            AddServiceFlag(new FleetServiceFlagWire(kind, _localMachine ?? Environment.MachineName, id, name,
                 _time.GetUtcNow().ToUnixTimeMilliseconds(), null, null, null, null, null, reason));
         }
     }

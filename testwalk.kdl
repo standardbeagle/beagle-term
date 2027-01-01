@@ -60,6 +60,9 @@ tier "models-domain" {
 // It takes every step a model has, each once by the shortest way: a step in a browser takes a second, and the pairs of steps an hour.
 tier "models-browser" {
     named-only
+    // Each model runs an app of its own (daemon, window, browser): 2.7 to 3.7 GB, where testwalk counts 768 MB a slot and
+    // started four in a 5.4 GB booking. CI gives this tier a machine and names more.
+    slots 2
     build "node" "tests/playwright/statewalk/build.mjs" "{reports}"
     build "pnpm" "--dir" "src/BeagleTerm.Frontend" "install" "--frozen-lockfile"
     build "pnpm" "--dir" "tests/playwright" "install" "--frozen-lockfile"
