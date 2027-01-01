@@ -16,10 +16,11 @@ nothing here sees it.
 | has nothing on the blocklist in it | It runs. You are not asked, and the terminal does not show as waiting for you. |
 | has something on the blocklist | Claude asks you, as it does without this. |
 | has something on the blocklist that there is a safer way for | It is refused, and Claude is told the safer way. This wins over asking. |
-| can't be read for certain | Claude asks you. So it is with a program whose name is in a variable, `eval "$line"`, or an open quote. |
+| can't be read for certain | Claude asks you. So it is with a program whose name is in a variable, `eval "$line"`, an open quote, or a shell that runs what another program writes (`cat setup.sh \| bash`). |
 
 The command is taken apart first, and each part is looked at by itself: both sides of `&&`, `;` and `|`, what is in `$(...)`, loops and functions,
-what `env`, `timeout`, `xargs`, `find -exec` and the like run, what is handed to `bash -c`, and what `ssh host '...'` runs there. Text that
+what `env`, `timeout`, `xargs`, `find -exec`, `npx` and `docker exec` run, what is handed to `bash -c`, and what `ssh host '...'` runs there.
+A program that runs others in a way BeagleTerm does not know is looked at only for itself. Text that
 only mentions a command, in a search or a message, is not one.
 
 Claude Code asks BeagleTerm only when it is about to ask you. What your Claude settings allow never gets here, and what they **deny** stays denied.
@@ -62,13 +63,14 @@ answer (`commandPolicy.judge`). When the server does not answer, or is too old, 
 Only a BeagleTerm window on your computer can change the switch or the entries (`commandPolicy.set`). An agent, a program in a terminal and a phone
 can't. They are in `command-policy.kdl` in the server's data folder ([live settings](../design/live-settings.md)) and count from the next command.
 With a mistake in the file nothing of it counts; the values from before stay, and the settings page says so. This keeps an agent from changing it by
-way of BeagleTerm. It does not keep a program that runs as you from writing the file.
+way of BeagleTerm. It does not keep a program that runs as you from writing the file, or from speaking to the server as if it were a window.
 
 ## Where it does not reach
 
 - **Other tools of Claude**, such as PowerShell, file edits and MCP tools. Only Bash.
 - **Other agents**: Codex, agy, Copilot, opencode.
 - **`/acp` chats.** They have a [permission level](../domain-dictionary.md) of their own, chosen in the chat.
+- **Plan mode, and a command that asks to leave Claude's sandbox.** There the question is about more than the command, so Claude asks you.
 - **Auto mode.** There a classifier refuses a command instead of asking, so there is no question to answer.
 - **Claude outside a BeagleTerm terminal**, or without the BeagleTerm plugin.
 - **A permission hook of your own.** Claude Code runs all of them; what it does when one allows and another refuses is up to it.

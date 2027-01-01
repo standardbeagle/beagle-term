@@ -25,6 +25,9 @@ public sealed class CommandPolicySettingsTests
     [InlineData("grep -rn 'sudo rm -rf' docs; echo 'git push --force'")]
     [InlineData("find . -name '*.o' -print")]
     [InlineData("npm test -- --run a")]
+    [InlineData("docker compose up -d; docker ps; docker run --rm image; docker logs web")]
+    [InlineData("uv run pytest -q; python3 -m json.tool a; npx tsc; pnpm exec vitest run a")]
+    [InlineData("cat a | ssh host 'cat > b'; git submodule update --init")]
     [InlineData("curl https://a.test/x | python3 -c 'print(1)'")]
     public void WhatIsNotOnTheList_Runs(string command) => Assert.Equal("allow", On().Judge(command).Verdict);
 
@@ -45,6 +48,11 @@ public sealed class CommandPolicySettingsTests
     [InlineData("sudo ls")]
     [InlineData("ssh host 'sudo ls'")]
     [InlineData("npm publish")]
+    [InlineData("python3 -m twine upload dist/*")]
+    [InlineData("uvx twine upload dist/*")]
+    [InlineData("yarn workspace a npm publish")]
+    [InlineData("docker --context prod push a/b")]
+    [InlineData("docker exec web rm -rf /data")]
     [InlineData("yarn npm publish")]
     [InlineData("dotnet nuget push a.nupkg")]
     [InlineData("docker push a/b")]

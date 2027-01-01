@@ -66,13 +66,17 @@ internal sealed class SettingsFile<T> where T : class, IEquatable<T>
     }
 
     /// <summary>Writes one setting into the file, which keeps everything else in it, and takes it at once. Null, or why not.</summary>
-    public string? Write(string name, string value) => Write(text => With(text, name, value));
+    public string? Write(string name, string value) => Write([(name, value)], null);
 
     /// <summary>
-    /// Writes every line of these names anew, so that the file says <paramref name="wanted"/>, and takes it at once. What else is in the
-    /// file stays. Null, or why not.
+    /// Writes these settings, and every line of a name that is there several times anew, in one go: a null leaves it as it is. It starts
+    /// from what the file holds now, also when no look has found that yet. Null, or why not.
     /// </summary>
-    public string? Write(T wanted, params (string Name, string[] Values)[] lines) => Write(text => With(text, wanted, lines));
+    public string? Write(IReadOnlyList<(string Name, string Value)> settings, (string Name, IReadOnlyList<string> Values)? list) => Write(text =>
+    {
+        foreach (var (name, value) in settings) text = With(text, name, value);
+        return list is var (repeated, values) ? WithAll(text, repeated, values) : text;
+    });
 
     private string? Write(Func<string, string> change)
     {
@@ -85,6 +89,7 @@ internal sealed class SettingsFile<T> where T : class, IEquatable<T>
             string next;
             try { next = change(text.Value ?? ""); }
             catch (FormatException ex) { return ex.Message; }
+            if (next.Length > MaxChars) return $"{Path.GetFileName(_path)} would be longer than {MaxChars / 1024} KB";
             // Through a link: the user may keep the file elsewhere.
             var tmp = "";
             try
@@ -162,15 +167,26 @@ internal sealed class SettingsFile<T> where T : class, IEquatable<T>
         return reader.IsAtEnd() ? settings : throw new FormatException("every line is a setting such as  name \"value\"");
     }
 
-    private string With(string text, T wanted, (string Name, string[] Values)[] lines)
+    /// <summary>The text with these lines of a name, as the last ones, in place of all it has.</summary>
+    private string WithAll(string text, string name, IReadOnlyList<string> values)
     {
-        foreach (var (name, _) in lines)
-            text = Regex.Replace(text, $"^[ \\t]*{Regex.Escape(name)}[ \\t]+\"(?:[^\"\\\\\r\n]|\\\\[^\r\n])*\"[ \\t]*(?:\r?\n|\\z)", "", RegexOptions.Multiline, TimeSpan.FromSeconds(1));
+        var line = new Regex($"^[ \\t]*{Regex.Escape(name)}[ \\t]+\"(?:[^\"\\\\\r\n]|\\\\[^\r\n])*\"[ \\t]*(?:\r?\n|\\z)", RegexOptions.Multiline, TimeSpan.FromSeconds(1));
+        var there = 0;
+        var reader = new KdlReader(text);
+        while (reader.TryReadNode(out var node, out _))
+        {
+            if (node == name) there++;
+            reader.ReadMoreArguments([]);
+            reader.SkipBlock();
+        }
+        // One with a remark behind it, or a line that is none because it is within a comment or a block: what the user wrote is not thrown away.
+        if (line.Count(text) != there || text.Contains("/*", StringComparison.Ordinal))
+            throw new FormatException($"{Path.GetFileName(_path)} has remarks beside these lines that would be lost: edit the file itself");
+        text = line.Replace(text, "");
         if (text.Length > 0 && !text.EndsWith('\n')) text += "\n";
-        foreach (var (name, values) in lines)
-            foreach (var value in values) text += $"{name} \"{ProcessUtils.EscapeKdl(value)}\"\n";
-        // Not when such a line is written in a way this does not see, or within a comment or a block.
-        return Parse(text).Equals(wanted) ? text : throw new FormatException($"{Path.GetFileName(_path)} is written in a way that only you can change: edit the file itself");
+        text += string.Concat(values.Select(v => $"{name} \"{ProcessUtils.EscapeKdl(v)}\"\n"));
+        Parse(text);
+        return text;
     }
 
     /// <summary>The text with one setting in it, in its place or as a last line. The last line of a name is the one that counts.</summary>

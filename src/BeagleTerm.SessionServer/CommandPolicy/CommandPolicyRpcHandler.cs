@@ -65,13 +65,15 @@ internal sealed class CommandPolicyRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, "on is true or false, own a list of entries", "bad-request", ct);
             return;
         }
-        var wanted = _settings.Now;
-        if (on is { } sw) wanted = wanted with { On = sw.GetBoolean() };
+        (string, IReadOnlyList<string>)? blocks = null;
         try
         {
-            if (own is { } lines)
-                wanted = wanted with { Own = [.. lines.EnumerateArray().Select(e => e.GetString()!).Where(l => !string.IsNullOrWhiteSpace(l)).Select(OwnBlock.Parse)] };
-            if (wanted.Own.Count > CommandPolicySettings.MaxOwn) throw new FormatException($"at most {CommandPolicySettings.MaxOwn} entries can be made");
+            if (own is { } entered)
+            {
+                var lines = entered.EnumerateArray().Select(e => e.GetString()!).Where(l => !string.IsNullOrWhiteSpace(l)).Select(l => OwnBlock.Parse(l).Line).ToList();
+                if (lines.Count > CommandPolicySettings.MaxOwn) throw new FormatException($"at most {CommandPolicySettings.MaxOwn} entries can be made");
+                blocks = (CommandPolicySettings.BlockName, lines);
+            }
         }
         catch (FormatException ex)
         {
@@ -80,7 +82,7 @@ internal sealed class CommandPolicyRpcHandler : RpcHandlerBase
             return;
         }
         // Both in one write: an entry is never missing while the switch is on already.
-        var problem = _settings.Write(wanted, (CommandPolicySettings.ApproveName, [wanted.On ? "on" : "off"]), (CommandPolicySettings.BlockName, [.. wanted.Own.Select(o => o.Line)]));
+        var problem = _settings.Write(on is { } sw ? [(CommandPolicySettings.ApproveName, sw.GetBoolean() ? "on" : "off")] : [], blocks);
         if (problem is null) await client.ReplyAsync(request, Wire(), ct);
         // Why the settings file does not count, in words made for the user (SettingsFile.Problem).
         else await RefuseAsync(client, request, problem, "failed", ct);

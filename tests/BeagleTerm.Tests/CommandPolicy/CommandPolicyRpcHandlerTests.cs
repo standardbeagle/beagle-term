@@ -12,13 +12,13 @@ namespace BeagleTerm.Tests.CommandPolicy;
 /// <summary>The wire of command approval: who may change it, what the file then says, and who is never answered for.</summary>
 public sealed class CommandPolicyRpcHandlerTests : IDisposable
 {
-    private readonly string _directory = Directory.CreateTempSubdirectory("bt-command-policy-").FullName;
+    private readonly TestTempDir _directory = TestTempDir.Create("command-policy");
     private readonly SettingsFile<CommandPolicySettings> _settings;
 
-    public CommandPolicyRpcHandlerTests() => _settings = CommandPolicySettings.In(_directory, _ => { });
-    public void Dispose() => Directory.Delete(_directory, recursive: true);
+    public CommandPolicyRpcHandlerTests() => _settings = CommandPolicySettings.In(_directory.Path, _ => { });
+    public void Dispose() => _directory.Dispose();
 
-    private string FilePath => Path.Combine(_directory, CommandPolicySettings.FileName);
+    private string FilePath => Path.Combine(_directory.Path, CommandPolicySettings.FileName);
 
     private async Task<JsonElement> AskAsync(string method, object args, bool terminal = false)
     {
@@ -68,7 +68,26 @@ public sealed class CommandPolicyRpcHandlerTests : IDisposable
         var text = await File.ReadAllTextAsync(FilePath);
         Assert.StartsWith("// mine\n", text);
         Assert.DoesNotContain("old", text);
-        Assert.Equal(_settings.Now, CommandPolicySettings.In(_directory, _ => { }).Now);
+        Assert.Equal(_settings.Now, CommandPolicySettings.In(_directory.Path, _ => { }).Now);
+    }
+
+    [Fact]
+    public async Task AnEntryWrittenByHand_IsNotLost_WhenTheSwitchIsTurnedBeforeItWasSeen()
+    {
+        await File.WriteAllTextAsync(FilePath, "approve \"off\" // for now\nblock \"a b\" // why\n");
+        var now = (await AskAsync(CommandPolicyRpcHandler.SetMethod, new { on = true, window = true })).GetProperty("result");
+        Assert.Equal("a b", Assert.Single(now.GetProperty("own").EnumerateArray()).GetString());
+        Assert.Equal("approve \"on\" // for now\nblock \"a b\" // why\n", await File.ReadAllTextAsync(FilePath));
+    }
+
+    [Theory]
+    [InlineData("block \"a b\" // why\n")]
+    [InlineData("/*\nblock \"a b\"\n*/\n")]
+    public async Task EntriesWithTheUsersRemarks_AreNotReplaced(string text)
+    {
+        await File.WriteAllTextAsync(FilePath, text);
+        Assert.Equal("failed", Reason(await AskAsync(CommandPolicyRpcHandler.SetMethod, new { own = new[] { "c" }, window = true })));
+        Assert.Equal(text, await File.ReadAllTextAsync(FilePath));
     }
 
     [Fact]

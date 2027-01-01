@@ -26,7 +26,7 @@ internal static class CommandBlocklist
         new("Changing system services: systemctl, service, launchctl", null, ChangesServices),
     ];
 
-    private static (string? Command, IReadOnlyList<string> Arguments) Git(CommandPart part) => part.Program == "git" ? After(part.Arguments, "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path") : (null, []);
+    internal static (string? Command, IReadOnlyList<string> Arguments) Git(CommandPart part) => part.Program == "git" ? After(part.Arguments, "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path") : (null, []);
 
     /// <summary>A program's sub-command and what follows it, past the options before it.</summary>
     private static (string? Command, IReadOnlyList<string> Arguments) After(IReadOnlyList<string> arguments, params string[] withValue)
@@ -68,13 +68,12 @@ internal static class CommandBlocklist
     private static bool Publishes(CommandPart part)
     {
         if (Has(part.Arguments, "--dry-run")) return false;
-        var (command, rest) = After(part.Arguments);
+        var (command, rest) = After(part.Arguments, "--context", "-H", "--host", "--config", "-l", "--log-level", "-R", "--repo");
         return part.Program switch
         {
-            "npm" or "pnpm" or "bun" or "cargo" or "poetry" or "uv" or "vsce" or "ovsx" => part.Arguments.Contains("publish"),
-            "yarn" => command == "publish" || command == "npm" && rest.FirstOrDefault() == "publish",
+            "npm" or "pnpm" or "yarn" or "bun" or "cargo" or "poetry" or "uv" or "vsce" or "ovsx" => part.Arguments.Contains("publish"),
             "twine" => command == "upload",
-            "gem" or "helm" or "docker" or "podman" => command == "push" || command == "image" && rest.FirstOrDefault() == "push",
+            "gem" or "helm" or "docker" or "podman" => command == "push" || command == "image" && rest.FirstOrDefault() == "push" || command == "compose" && rest.Contains("push"),
             "nuget" => command == "push",
             "dotnet" => command == "nuget" && rest.FirstOrDefault() == "push",
             "gh" => command == "release" && rest.FirstOrDefault() == "create",

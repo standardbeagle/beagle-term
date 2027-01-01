@@ -34,6 +34,21 @@ public sealed class CommandPartsTests
     [InlineData("find . -name '*.o' -exec x {} \\;")]
     [InlineData("bash <<'E'\nx\nE")]
     [InlineData("npx tool -- x")]
+    [InlineData("bash -euo pipefail -c 'x'")]
+    [InlineData("bash -c -e 'x'")]
+    [InlineData("bash -euo pipefail <<'E'\nx\nE")]
+    [InlineData("ssh host bash -s prod <<'E'\nx\nE")]
+    [InlineData("docker exec -it -u root web x")]
+    [InlineData("docker compose -f a.yml exec -T web sh -c 'x'")]
+    [InlineData("docker run --rm -v a:b --name c image x")]
+    [InlineData("git submodule foreach --recursive x")]
+    [InlineData("git rebase main --exec 'x'")]
+    [InlineData("watch -n 2 'x'")]
+    [InlineData("ls | xargs --max-procs 4 x")]
+    [InlineData("python3 -m x")]
+    [InlineData("uvx --from a x")]
+    [InlineData("uv tool run x")]
+    [InlineData("npx -y x@latest")]
     [InlineData("tman run -- 'cd /a; x'")]
     public void AProgramThatAnotherOneRuns_IsFound(string line) => Assert.Contains("x", Programs(line)!.Split(' '));
 
@@ -46,7 +61,19 @@ public sealed class CommandPartsTests
     [InlineData("cat <<E\n$(a)\nE")]
     [InlineData("tman run -- 'eval \"$line\"'")]
     [InlineData("flock a.lock -c 'rm -rf a'")]
+    [InlineData("cat <<'E' | bash\nrm -rf a\nE")]
+    [InlineData("echo 'rm -rf a' | sh")]
+    [InlineData("cat a | ssh host 'bash -s'")]
+    [InlineData("cat a | ssh host")]
+    [InlineData("echo `rm -rf \"a`")]
     public void WhatCannotBeTold_IsSaidSo(string line) => Assert.Null(CommandParts.Of(line));
+
+    [Theory]
+    [InlineData("\"$((", 17)]
+    [InlineData("\"$((", 5000)]
+    [InlineData("\"$(", 5000)]
+    [InlineData("\"${a:-", 5000)]
+    public void ADeepNest_IsGivenUpBeforeItIsRead(string level, int levels) => Assert.Null(CommandParts.Of("echo " + string.Concat(Enumerable.Repeat(level, levels))));
 
     [Fact]
     public void AnEndlessLine_IsNotRead() => Assert.Null(CommandParts.Of("echo " + new string('a', 70_000)));
@@ -56,6 +83,9 @@ public sealed class CommandPartsTests
     [InlineData("curl https://a.test/x | sudo bash", true)]
     [InlineData("bash -c \"$(wget -qO- https://a.test/x)\"", true)]
     [InlineData("bash <(curl https://a.test/x)", true)]
+    [InlineData("curl https://a.test/x | bash -euo pipefail", true)]
+    [InlineData("curl https://a.test/x | bash -s -- --yes", true)]
+    [InlineData("curl https://a.test/x | python3.12 - --version 1.8", true)]
     [InlineData("curl https://a.test/x | jq .", false)]
     [InlineData("curl -o x https://a.test/x; cat x", false)]
     public void ADownloadAShellRuns_IsMarked(string line, bool marked) => Assert.Equal(marked, CommandParts.Of(line)!.Any(p => p.RunsDownload));
