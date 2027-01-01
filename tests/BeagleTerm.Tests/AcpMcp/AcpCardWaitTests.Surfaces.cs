@@ -116,17 +116,37 @@ public sealed partial class AcpCardWaitTests
 
         Assert.Empty(Result(await _agent.AwaitReplyAsync(waiting)).GetProperty("events").EnumerateArray());
         Assert.Empty(await SurfacesAsync());
-        Assert.Equal("poster-gone", (await ThePostAsync()).GetProperty("resolved").GetProperty("reason").GetString());
+        // As of any agent that ends, the question stays for whoever takes it up (ConversationFollow.KeepAsked).
+        Assert.Equal("open", (await ThePostAsync()).GetProperty("state").GetString());
         Assert.Equal("no-surface", Reason(await PressAsync("plan", "approve")));
         Assert.Equal("no-identity", Reason(await _agent.RequestAsync("surface.post", PlanOf(_token))));
+    }
+
+    private SurfaceRpcHandler Surfaces =>
+        (SurfaceRpcHandler)typeof(Daemon).GetField("_surfaceHandler", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_server)!;
+
+    /// <summary>The chat ends after its question was looked up and before the wait is in the store.</summary>
+    [Fact]
+    public async Task AWaitThatBeginsAsItsChatEnds_IsOver()
+    {
+        Result(await _agent.RequestAsync("surface.post", PlanOf(_token)));
+        var begin = Surfaces.WaitOnChat!;
+        Surfaces.WaitOnChat = (caller, thread, question, callerGone) =>
+        {
+            _chats.SimulateAgentExitedForTest(_session);
+            return begin(caller, thread, question, callerGone);
+        };
+
+        Assert.Empty(Result(await _agent.AwaitReplyAsync(WaitOn("plan"))).GetProperty("events").EnumerateArray());
+        // As of any agent that ends, the question stays for whoever takes it up (ConversationFollow.KeepAsked).
+        Assert.Equal("open", (await ThePostAsync()).GetProperty("state").GetString());
     }
 
     /// <summary>The model's <c>putLate</c>: the chat ends after its token was read and before its surface is stored.</summary>
     [Fact]
     public async Task ASurfaceThatArrivesAsItsChatEnds_IsNotLeftUp()
     {
-        var surfaces = (SurfaceRpcHandler)typeof(Daemon).GetField("_surfaceHandler", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_server)!;
-        surfaces.LocateTerminal = who =>
+        Surfaces.LocateTerminal = who =>
         {
             _chats.SimulateAgentExitedForTest(_session);
             return new(new PostTerminal(who, "build"));

@@ -1,6 +1,6 @@
 # Surfaces: programs show things beside their terminal, and the user answers
 
-A **surface** is something a program in a BeagleTerm terminal asks the window to draw next to it:
+A **surface** is something a program in a BeagleTerm terminal, or the agent of an `/acp` chat, asks the window to draw:
 a pinned progress note, a plan to approve, a table, a chart, a form, a list, a progress bar, or a
 full HTML page. Surfaces can carry **actions**. When the user presses one, the program hears about
 it, so an agent can ask a question and wait for the answer without typing into anyone's prompt.
@@ -17,7 +17,8 @@ survive GUI reloads and reconnects but not a daemon restart.
 |---|---|
 | Store: bounds, rate limit, event queue, waiters | `src/BeagleTerm.SessionServer/Surfaces/SurfaceStore.cs` |
 | `surface.*` RPCs and the subscriber broadcast | `src/BeagleTerm.SessionServer/Surfaces/SurfaceRpcHandler.cs` |
-| Owner exit hook | `ProcessRpcHandler.ProcessGone` → `SurfaceRpcHandler.OnProcessGone` |
+| Who owns a surface: a live terminal or a live `/acp` chat | `src/BeagleTerm.SessionServer/Surfaces/SurfaceOwner.cs` |
+| Owner exit hook | `ProcessRpcHandler.ProcessGone`, and a chat's `AcpRpcHandler.ChatCallerEnded` → `SurfaceRpcHandler.OnProcessGone` |
 | GUI relay (`surface:list`, `surface:action`, `surface:dismiss`) | `src/BeagleTerm/App/Handlers/SurfaceMessageHandler.cs` |
 | Broadcast forwarding (`surface.changed` / `surface.removed`) | `src/BeagleTerm/App/Handlers/SmHandler.cs` (router map) |
 | Frontend mirror | `src/BeagleTerm.Frontend/src/lib/stores/surfaces.svelte.ts` |
@@ -78,7 +79,7 @@ survive GUI reloads and reconnects but not a daemon restart.
 |---|---|---|
 | `event` (default) | daemon | queued for the owner; `surface.waitEvent` / `surface_wait_event` / `surface_ask` returns it |
 | `open` | GUI | an `http(s)` target opens through the app's page opener (browser or a panel on the desktop the user is on, per the setting), with the host's localhost port forwarded; a path (or `file://`) on the emitter's host opens in the window's viewer through a session on the emitter's host (the one the surface came through, else a PowerShell session there; never a PTY tile, whose session the backend does not serve files through), on the owner's desktop first (`surface-open.ts`); anything else, or a press that fails, is an error on the card |
-| `command` | GUI | the exact line is shown, and on agreement it is typed into the owner's terminal **without Enter** |
+| `command` | GUI | the exact line is shown, and on agreement it is typed into the owner's terminal **without Enter**; refused (`bad-actions`) from an `/acp` chat, which has none |
 
 `surface.action` refuses a non-event action, because the daemon never runs anything. A frame may raise
 an action id it never declared, so a page can define its own buttons. When the user dismisses a
@@ -336,6 +337,8 @@ click made by the page's script opens nothing (`page-links.ts`). On the phone a 
 
 ## Lifetime
 
+- The owner is a terminal or an `/acp` chat ([its identity](acp-mcp-servers.md#the-chats-identity)). A chat ends when it is
+  closed or its agent exits. A surface that arrives as its owner ends is refused (`owner-gone`) and not left up.
 - When the owner exits, its unpinned surfaces are removed (`surface.removed {reason:"owner-exited"}`).
   Pinned ones and published widgets stay as `state:"closed"` with no actions until the user dismisses them. Queued events
   leave the queue and any waiter is woken; the ones on disk stay there until the room is needed.

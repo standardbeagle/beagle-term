@@ -51,8 +51,13 @@ What the identity covers:
   `msg.recv` / `msg.ack` read the chat's own mailbox and no one else's.
 - **Messages to the chat.** A message naming the chat's id, or a reply to one it sent, is queued for its
   `message_read`. A typed message is refused (`bad-mode`): a chat has no terminal to type into.
-- **Not yet covered.** Surfaces and terminal-scoped calls still need a terminal. For a chat they answer
-  `no-identity`.
+- **Surfaces.** The chat owns surfaces as a terminal does (`SurfaceOwner`): it posts, asks, waits, updates and closes
+  them, so its agent can have a plan approved (`surface_ask`) and ask several questions in one round
+  (`interview_ask`). While it waits, the chat counts as waiting for the user. An answer nobody waited for is in its
+  mailbox. Nobody else acts as the chat, the window included. Its open surfaces go when it ends; an unanswered
+  question stays in the Inbox, as of any agent that ends. A `command` action
+  is refused (`bad-actions`): a chat has no terminal to type it into.
+- **Not covered.** Terminal-scoped calls need a terminal. For a chat they answer `no-identity`.
 
 ## The capability filter
 

@@ -570,7 +570,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             _messageHandler.Resolve(id) is { } peer ? new(peer.Id, _processHandler.NameOf(peer.Id) ?? peer.Name, peer.PaneId) : null;
         _noticeHandler.MailReply = async (pid, sender, text, id, ct) =>
             (await _messageHandler.SendFromDaemonAsync(pid, sender, text, typed: false, ct, id).ConfigureAwait(false)).Delivered;
-        _messageHandler.WireAnswers(_noticeHandler.Delivery, pid => _processHandler.TryGetLiveProcess(pid, out _));
+        _messageHandler.WireAnswers(_noticeHandler.Delivery, _noticeHandler.Delivery.IsLive);
+        _surfaceHandler.WaitOnChat = _acpHandler.BeginUserWait;
         _noticeHandler.WaitOnUser = (pid, thread, question, callerGone) =>
         {
             if (!_processHandler.TryGetLiveProcess(pid, out var p))
