@@ -1,5 +1,5 @@
 // Ctrl+C on a line the user has submitted and no host was asked to run yet (stores/unsent-lines.ts,
-// CommandInput.svelte's dispatch). A CLI's line is accepted and claimed with the desktop's daemon before `sm:exec` leaves
+// command-input/submit.svelte.ts's dispatch). A CLI's line is accepted and claimed with the desktop's daemon before `sm:exec` leaves
 // the window: there is no execution to cancel in that time, and it lasts as long as the link is slow or a machine is
 // still connecting.
 //

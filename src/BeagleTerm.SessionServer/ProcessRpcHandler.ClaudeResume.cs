@@ -395,7 +395,10 @@ internal sealed partial class ProcessRpcHandler
         ProcessRunner.BoundedResult add;
         try
         {
-            add = await new WorktreeCreation(project, branch, LifetimeOwner.Session(sessionId), LifetimeEnd.Merged) { Path = root, BranchExists = true, MayBeListed = registered }
+            // A branch nobody put down the owner of may be the user's: made for this conversation is only its folder.
+            var isKnown = Lifetimes is null || await RepositoryGit.CommonAsync(project, ct) is { } repository && Lifetimes.Store.Get(Thing.Branch(repository, branch)) is not null;
+            var (owner, end) = isKnown ? (LifetimeOwner.Session(sessionId), LifetimeEnd.Merged) : (LifetimeOwner.User, LifetimeEnd.Outlives("its branch was there before"));
+            add = await new WorktreeCreation(project, branch, owner, end) { Path = root, BranchExists = true, MayBeListed = registered }
                 .MakeAsync(Lifetimes?.Store, ct);
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException)

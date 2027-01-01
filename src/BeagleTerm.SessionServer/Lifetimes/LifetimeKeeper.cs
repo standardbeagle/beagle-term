@@ -51,6 +51,10 @@ internal sealed class LifetimeKeeper(LifetimeStore store, TimeProvider? time = n
         return NeededBy(thing, own, all) is [var holder, ..] ? $"{holder} still needs it" : null;
     }
 
+    /// <summary>Whether the terminal a thing was made for has ended; null when that can't be told, or its owner is no terminal.</summary>
+    public bool? OwnerIsOver(LifetimeRecord record) =>
+        record.Owner is { Kind: OwnerKind.Terminal, Id: { } id } && TerminalRuns(record with { Thing = Thing.Terminal(id) }) is { } runs ? !runs : null;
+
     /// <summary>What is still there and can't do without the thing, or without what goes with it.</summary>
     /// <exception cref="IOException">The disk did not answer.</exception>
     public IReadOnlyList<Thing> NeededBy(Thing thing, LifetimeRecord? own) => NeededBy(thing, own, store.List());
