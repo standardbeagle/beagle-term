@@ -227,6 +227,40 @@ describe('HttpRequestWidget', () => {
     expect(text()).toContain('get: Authorization header');
   });
 
+  it('a picked environment says which variables to move into a secret, until they are moved', async () => {
+    let token: Record<string, unknown> = { name: 'token', value: '', enabled: true, redacted: true };
+    const base = { name: 'base', value: 'http://h', enabled: true };
+    const { client, calls } = fakeClient((m) => (m === 'http:listEnvironments'
+      ? { items: [{ name: 'plain', variables: [base] }, { name: 'dev', variables: [base, token] }] }
+      : { response: { status: 200, elapsedMs: 1, sizeBytes: 0, headers: [] } }));
+    render({ data: { request: { url: '{{base}}/a' } }, client });
+    await until(() => !!host!.querySelector('[data-testid="http-environment"]'), 'environments');
+    const notice = () => host!.querySelector('[data-testid="http-environment-secrets"]')?.textContent ?? '';
+    const pick = (name: string) => {
+      const select = q<HTMLSelectElement>('http-environment');
+      select.value = name;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    expect(notice()).toBe('');
+
+    pick('dev');
+    await until(() => notice().includes('token'), 'the notice');
+    expect(notice()).toContain('{{secret:NAME}}');
+    expect(notice()).not.toContain('base');
+    q('http-send').click();
+    await until(() => calls.some((c) => c.method === 'http:send'), 'the send');
+    expect(calls.find((c) => c.method === 'http:send')!.params.environment).toBe('dev');
+
+    pick('plain');
+    await until(() => notice() === '', 'no notice for the other environment');
+
+    token = { name: 'token', value: '{{secret:TOKEN}}', enabled: true };
+    const listed = () => calls.filter((c) => c.method === 'http:listEnvironments').length;
+    const before = listed();
+    pick('dev');
+    await until(() => listed() > before && notice() === '', 'the edited file read again');
+  });
+
   it('saves one request by name, and never sends its own copy of the collection', async () => {
     const { client, calls } = fakeClient(() => ({ saved: true }));
     // The listing has not arrived: this window does not know what the collection holds.
