@@ -79,10 +79,12 @@ function isSecret(schema: Obj): boolean {
 export function elicitationFields(requestedSchema: unknown): ElicitationField[] {
   if (!isObj(requestedSchema) || !isObj(requestedSchema.properties)) return [];
   const required = new Set(Array.isArray(requestedSchema.required) ? requestedSchema.required.filter((k) => typeof k === 'string') : []);
+  // A box beside a secret choice (`q1_other`) is as secret as it: the daemon keeps neither.
+  const secrets = Object.entries(requestedSchema.properties).filter(([, raw]) => isObj(raw) && isSecret(raw)).map(([key]) => key);
   const fields: ElicitationField[] = [];
   for (const [key, raw] of Object.entries(requestedSchema.properties)) {
     if (!isObj(raw)) continue;
-    const base = { key, title: str(raw.title) ?? key, description: str(raw.description), required: required.has(key), ...(isSecret(raw) ? { secret: true } : {}) };
+    const base = { key, title: str(raw.title) ?? key, description: str(raw.description), required: required.has(key), ...(secrets.some((k) => key === k || key.startsWith(`${k}_`)) ? { secret: true } : {}) };
     const type = str(raw.type);
     if (type === 'boolean') {
       fields.push({ kind: 'boolean', ...base, defaultValue: typeof raw.default === 'boolean' ? raw.default : undefined });
@@ -194,7 +196,7 @@ export function questionEntry(requestId: string, asked: AcpElicitation, answer: 
   const answers = !accepted ? [] : fields.length === 0 ? [{ question: asked.message, answer: 'Done' }]
     : asks.flatMap((f) => {
       const other = fields.find((o) => isOther(o, f));
-      const said = [inWords(f, content), other ? inWords(other, content) : ''].filter(Boolean).join(', ');
+      const said = [...new Set([inWords(f, content), other ? inWords(other, content) : ''])].filter(Boolean).join(', ');
       return said ? [{ question: f.title, answer: said }] : [];
     });
   return {

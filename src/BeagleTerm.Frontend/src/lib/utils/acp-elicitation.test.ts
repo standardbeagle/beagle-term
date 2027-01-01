@@ -96,9 +96,10 @@ describe('questionEntry', () => {
     const choices = { oneOf: [{ const: 'a', title: 'Alpha' }, { const: 'b', title: 'Beta' }] };
     const asked = { mode: 'form' as const, message: 'Two', requestedSchema: { type: 'object', properties: {
       q1: { type: 'string', title: 'First?', ...choices }, q1_other: { type: 'string', title: 'Other' },
-      q2: { type: 'string', title: 'Second?', ...choices, _meta: { codex: { isSecret: true } } }
+      q2: { type: 'string', title: 'Second?', ...choices, _meta: { codex: { isSecret: true } } }, q2_other: { type: 'string', title: 'Other' }
     } } };
-    const entry = questionEntry('r', asked, { action: 'accept', content: { q1_other: 'mine', q2: 'b' } });
+    expect(elicitationFields(asked.requestedSchema).map((f) => f.secret ?? false)).toEqual([false, false, true, true]);
+    const entry = questionEntry('r', asked, { action: 'accept', content: { q1_other: 'mine', q2: 'b', q2_other: 'given, not kept' } });
     expect(entry.input).toEqual({ questions: [{ question: 'First?' }, { question: 'Second?' }] });
     expect(entry.answers).toEqual([{ question: 'First?', answer: 'mine' }, { question: 'Second?', answer: 'Given, not shown' }]);
   });
