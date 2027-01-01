@@ -158,6 +158,7 @@
   /* Fills whatever holds it: a pane, the modal, or the park (hidden, still laid out). */
   .browser-panel {
     flex: 1;
+    container: browser-panel / inline-size;
     width: 100%;
     height: 100%;
     box-sizing: border-box;
@@ -170,10 +171,8 @@
     overflow: hidden;
     background: var(--bg-secondary, #1e1e1e);
   }
-  /* In a narrow pane the address takes a second row with the buttons after it: squeezed between them it shows nothing. */
   .bar {
     display: flex;
-    flex-wrap: wrap;
     gap: 4px;
     padding: 4px;
     align-items: center;
@@ -196,9 +195,22 @@
     align-self: stretch;
   }
   form {
-    flex: 1 1 calc(140 * var(--px));
+    flex: 1;
     min-width: 0;
     display: flex;
+  }
+  /* In a narrow pane the address takes a row of its own under the buttons: squeezed between them it shows nothing. */
+  @container browser-panel (max-width: 420px) {
+    .bar {
+      flex-wrap: wrap;
+    }
+    .open-external {
+      margin-left: auto;
+    }
+    form {
+      order: 1;
+      flex-basis: 100%;
+    }
   }
   .address {
     flex: 1;

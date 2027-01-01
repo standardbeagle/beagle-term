@@ -125,7 +125,10 @@ test.describe('a browser panel is placed like a terminal tile', () => {
       const [box, address, close] = await Promise.all([panel, panel.getByLabel('Address'), panel.getByTestId('browser-panel-close')]
         .map(async (l) => (await l.boundingBox())!));
       expect(address.width).toBeGreaterThan(110);
-      expect(close.x + close.width).toBeLessThanOrEqual(box.x + box.width);
+      expect(address.y).toBeGreaterThanOrEqual(close.y + close.height);                     // a row of its own, under the buttons
+      const gap = box.x + box.width - (close.x + close.width);
+      expect(gap, 'the close button ends the row').toBeGreaterThanOrEqual(0);
+      expect(gap).toBeLessThan(12);
     } finally {
       await closeAllSessions();
     }

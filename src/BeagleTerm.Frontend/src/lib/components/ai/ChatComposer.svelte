@@ -419,6 +419,7 @@
     min-height: 40px;
     max-height: 200px;
     line-height: 1.4;
+    text-overflow: ellipsis;   /* for the hint: Chromium takes it from the box, not from ::placeholder */
   }
 
   .input-area textarea:focus {
@@ -442,7 +443,6 @@
     color: var(--fg-muted);
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .attach-btn {
