@@ -35,7 +35,8 @@
     title: 'Copilot (legacy)',
     agent: 'copilot',
     assistantLabel: 'Copilot',
-    emptyStateText: 'Reading the saved Copilot transcript...'
+    emptyStateText: 'Reading the saved Copilot transcript...',
+    readOnly: true
   };
 
   let notice = $state<{ message: string; onRestart?: () => void; restartLabel?: string } | null>({

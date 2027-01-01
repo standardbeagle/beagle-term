@@ -217,6 +217,20 @@ public sealed class UiPreferenceRowsTests : IDisposable
         Assert.NotNull(Row("inbox.t.live"));
     }
 
+    [Fact]
+    public void OldPlainRowsUnderAPrefixArePruned_AndNoOthers()
+    {
+        Store.SetUiPreference("chat.draft.a", "x");
+        Store.SetUiPreference("chat.prompts.a", "x");
+
+        Assert.Equal(0, Store.PruneUiPreferences("chat.draft.", TimeSpan.FromDays(60)));
+        Assert.Equal(1, Store.PruneUiPreferences("chat.draft.", TimeSpan.FromDays(60), now: DateTime.UtcNow.AddDays(61)));
+
+        Assert.Null(Store.GetUiPreference("chat.draft.a"));
+        Assert.Equal("x", Store.GetUiPreference("chat.prompts.a"));
+        Assert.Throws<ArgumentException>(() => Store.PruneUiPreferences("inbox.", TimeSpan.Zero));
+    }
+
     // -- re-key ----------------------------------------------------------------------
 
     private const string From = "inbox.t.agent:old";

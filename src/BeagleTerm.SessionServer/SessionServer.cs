@@ -571,11 +571,18 @@ public sealed partial class SessionServer : IAsyncDisposable
         _noticeHandler.MailReply = async (pid, sender, text, id, ct) =>
             (await _messageHandler.SendFromDaemonAsync(pid, sender, text, typed: false, ct, id).ConfigureAwait(false)).Delivered;
         _messageHandler.WireAnswers(_noticeHandler.Delivery, pid => _processHandler.TryGetLiveProcess(pid, out _));
-        _noticeHandler.WaitOnUser = (pid, thread, evidence) =>
+        _noticeHandler.WaitOnUser = (pid, thread, question, callerGone) =>
         {
-            if (!_processHandler.TryGetLiveProcess(pid, out var p)) return null;
-            var wait = p.BeginUserWait(thread, evidence);
+            if (!_processHandler.TryGetLiveProcess(pid, out var p))
+                return _acpHandler.BeginUserWait(pid, thread, question, callerGone) is { } end ? _ => end() : null;
+            var wait = p.BeginUserWait(thread, $"Waiting for your answer: {question}");
             return answered => p.EndUserWait(wait, answered, DateTime.UtcNow);
+        };
+        var settleTerminal = _noticeHandler.Delivery.QuestionSettled;
+        _noticeHandler.Delivery.QuestionSettled = (owner, thread) =>
+        {
+            settleTerminal?.Invoke(owner, thread);
+            _acpHandler.SettleUserWait(owner, thread);
         };
         _pqService = new ProgramQuestion.ProgramQuestionService(_noticeHandler, settled: () => _follow?.Settled() == true)
         {
@@ -1280,7 +1287,9 @@ public sealed partial class SessionServer : IAsyncDisposable
                 () => _processHandler.LiveProcesses().Select(p => p.Model.Pid).OfType<int>().ToHashSet(),
                 settingsPath: BeagleTermPaths.LeftoverSettingsPath, envMode: Environment.GetEnvironmentVariable(Leftovers.LeftoverWatch.EnvVar),
                 settled: KnowsItsTerminals)
-            { Notices = _hostNotices, FateOf = FateOfTerminal, RunOver = Leftovers.TmanRunStore.IsOver, Unproven = found => _processHandler.Allocations?.NoteUnproven(found.Pid, found.Command, found.Reason) }
+            { Notices = _hostNotices, FateOf = FateOfTerminal, RunOver = Leftovers.TmanRunStore.IsOver, Unproven = found => _processHandler.Allocations?.NoteUnproven(found.Pid, found.Command, found.Reason),
+                Tell = async (terminal, text, ct) =>
+                    (await _messageHandler.SendFromDaemonAsync(_processHandler.AgentOver(terminal), "BeagleTerm", text, typed: false, ct).ConfigureAwait(false)).Delivered }
             : null;
         _leftoverHandler = new Leftovers.LeftoverRpcHandler(_leftovers);
         if (_leftovers is not { } watch) return;
@@ -1920,8 +1929,15 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (branch.Worktree is not { } folder) return new([], false, agent, lastAt);
         bool Inside(string? cwd) => cwd is not null && Projects.ProjectRegistry.Within(cwd, folder);
         var there = _processHandler.LiveProcesses().Where(p => !p.IsReadOnly && Inside(_processHandler.CurrentCwdOf(p) ?? p.LaunchCwd)).Select(p => p.Id).ToList();
+        var inChat = _acpHandler.AgentFolders().Any(Inside);
+        // One that is open has worked until it went idle by its own word, else until now, and a chat's agent does not say. One that is gone was there
+        // for as long after its last sighting as it takes to note another.
+        var now = DateTime.UtcNow;
+        var worked = there.Select(id => RestFactsOf(id) is { } f ? f.IdleSince ?? now : (DateTime?)null)
+            .Concat(_projectWorkHandler.Host.Sightings.Of(project).Where(s => s.Branch == branch.Name && !there.Contains(s.ProcessId)).Select(s => (DateTime?)(s.LastSeen + Capabilities.ProjectWork.WorkSightings.TouchInterval)))
+            .Append(backlog.LastWorkOn(branch.Name)).Append(inChat ? now : null);
         return new([.. there.Where(id => RestFactsOf(id) is { } f && (f.Activity == "working" || f.InBackground || f.Helpers))],
-            there.Count > 0 || _acpHandler.AgentFolders().Any(Inside) || _processHandler.ThreadFolders().Any(Inside), agent, lastAt);
+            there.Count > 0 || inChat || _processHandler.ThreadFolders().Any(Inside), agent, lastAt) { WorkedUntil = worked.Max() };
     }
 
     /// <summary>What is known about an agent's rest, its open questions included: one account for every count of agents.</summary>
@@ -3247,6 +3263,13 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private async Task HandleClientSupersede(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
+        // "This connection is a terminal's" (HandoverForwarder). Taken from anyone: it only ever allows less.
+        if (request.GetParam("process") is { ValueKind: System.Text.Json.JsonValueKind.True })
+        {
+            client.MarkProcessCaller();
+            if (!request.IsNotification) await client.WriteResponseAsync(request.Id, new { superseded = 0 }, ct);
+            return;
+        }
         if (!client.TryDeclareWindow(request))
         {
             if (!request.IsNotification)

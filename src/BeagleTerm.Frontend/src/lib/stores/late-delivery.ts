@@ -20,7 +20,7 @@
  */
 export const LATE_SAFE: ReadonlySet<string> = new Set([
   // State the page has already shown as saved. The newest write wins, in order.
-  'ui:pref:set',
+  'ui:pref:set', 'ui:pref:delete',
   'desktop:create', 'desktop:close', 'desktop:rename', 'desktop:reorder', 'desktop:setHomeHost',
   'desktop:setActive', 'desktop:setForeground', 'desktop:setPlacement', 'desktop:setDockColumns',
   'desktop:addProcess', 'desktop:removeProcess', 'desktop:updateProcess', 'desktop:moveProcess',
@@ -70,7 +70,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'remote:devices', 'remote:hostDevices', 'remote:hostWebHosts', 'remote:status', 'report:preview',
   'savedScreens:get', 'screen:commands', 'secret:list', 'secret:resolveHost', 'secret:usage', 'serve:detect', 'shell:list', 'shutdown:status', 'signin:status', 'start:found',
   'sm:children', 'sm:command-help', 'sm:completions', 'sm:enhance-preview', 'sm:enhance-rules', 'sm:form-build', 'sm:form-explain', 'sm:form-read',
-  'sm:get-history', 'sm:grid-editable', 'sm:grid-select', 'sm:grid-styled', 'sm:history-search',
+  'sm:get-history', 'sm:grid-details', 'sm:grid-editable', 'sm:grid-select', 'sm:grid-styled', 'sm:history-search',
   'sm:launch-check', 'sm:list-active', 'sm:list-processes', 'sm:list-prompts',
   'status:list', 'surface:getArchived', 'surface:list', 'surface:listArchive',
   'telemetry:log', 'telemetry:preview', 'telemetry:status',

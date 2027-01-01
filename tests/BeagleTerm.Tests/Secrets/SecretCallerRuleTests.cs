@@ -1,7 +1,9 @@
 using System.Text.Json;
 using BeagleTerm.Secrets;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.SessionServer.Secrets;
+using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
 using Daemon = BeagleTerm.SessionServer.SessionServer;
@@ -9,8 +11,8 @@ using Daemon = BeagleTerm.SessionServer.SessionServer;
 namespace BeagleTerm.Tests.Secrets;
 
 /// <summary>
-/// Who a session server answers with a secret's value, over its socket, for each method that has one in its reply
-/// (docs/design/secrets/SPEC.md §4.1, "Who is answered with a value").
+/// Who a session server answers with a secret's value, and whose changes to the vault it makes, refuses or brings to the user,
+/// over its socket (docs/design/secrets/SPEC.md §4.1, "Who is answered with a value" and "Who changes the vault").
 /// </summary>
 [Trait("Category", "Integration")]
 public sealed class SecretCallerRuleTests : IAsyncLifetime
@@ -40,6 +42,7 @@ public sealed class SecretCallerRuleTests : IAsyncLifetime
     private string _token = "";
     private Daemon _daemon = null!;
     private SecretBackupService? _backup;
+    private SecretVault _vault = null!;
 
     public Task InitializeAsync()
     {
@@ -183,6 +186,213 @@ public sealed class SecretCallerRuleTests : IAsyncLifetime
         AssertAnswered(true, await AskAsync(Who.Window, "secret.leasesFor", new() { ["connectionKey"] = key }));
     }
 
+    // ---- changes to the vault ------------------------------------------------------------------
+
+    private static readonly Who[] Terminals = [Who.TerminalsToken, Who.EndedTerminalsToken, Who.TokenShownEarlier, Who.WindowWithATerminalsToken];
+    private static readonly string[] AskedChanges = ["secret.store", "secret.setDelivery", "secret.backup.hook.set"];
+
+    public static TheoryData<Who, string> EveryoneTimes(params string[] methods)
+    {
+        var data = new TheoryData<Who, string>();
+        foreach (var who in Enum.GetValues<Who>())
+            foreach (var method in methods) data.Add(who, method);
+        return data;
+    }
+
+    public static TheoryData<Who, string> WindowsOwn => EveryoneTimes("secret.put", "secret.update", "secret.delete");
+    public static TheoryData<Who, string> Asked => EveryoneTimes(AskedChanges);
+
+    /// <summary>The change <paramref name="method"/> makes in these tests; <see cref="IsChanged"/> looks for it.</summary>
+    private static Dictionary<string, object> ChangeOf(string method) => method switch
+    {
+        "secret.put" => new() { ["name"] = "DEV_KEY", ["value"] = "another-value", ["scopes"] = new[] { "local", "hosts:*" } },
+        "secret.update" => new() { ["name"] = "DEV_KEY", ["scopes"] = new[] { "local", "hosts:*" } },
+        "secret.delete" => new() { ["name"] = "DEV_KEY" },
+        "secret.store" => new()
+        {
+            ["secrets"] = new[] { new { name = "DEV_KEY", value = "another-value", scopes = new[] { "local", "hosts:*" } } },
+            ["replace"] = true,
+        },
+        "secret.setDelivery" => new() { ["names"] = new[] { "DEV_KEY" }, ["delivery"] = "auto-agents" },
+        "secret.backup.hook.set" => new() { ["command"] = "upload.sh", ["secrets"] = new[] { "DEV_KEY" }, ["timeoutSeconds"] = 90 },
+        _ => throw new ArgumentOutOfRangeException(nameof(method), method, null),
+    };
+
+    private async Task<bool> IsChangedAsync(string method)
+    {
+        var secret = _vault.List().SingleOrDefault(s => s.Name == "DEV_KEY");
+        switch (method)
+        {
+            case "secret.delete": return secret is null;
+            case "secret.setDelivery": return secret!.Delivery == "auto-agents";
+            case "secret.backup.hook.set":
+                var status = await (await ConnectAsync(Who.NoToken)).RequestAsync("secret.backup.status", new { });
+                return status.GetProperty("result").TryGetProperty("hook", out var hook) && hook.ValueKind == JsonValueKind.Object;
+            default: return secret!.Scopes.Contains("hosts:*");
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(WindowsOwn))]
+    public async Task AChangeOfTheWindows_IsMadeForAnyoneButATerminal(Who who, string method)
+    {
+        await StartWithAVaultAsync();
+        await PutAsync("DEV_KEY", "local");
+
+        var reply = await AskAsync(who, method, ChangeOf(method));
+
+        Assert.Equal(Terminals.Contains(who) ? "not-you" : null, Reason(reply));
+        Assert.Equal(!Terminals.Contains(who), reply.TryGetProperty("result", out _));
+        Assert.Equal(!Terminals.Contains(who), await IsChangedAsync(method));
+    }
+
+    /// <summary>The window, and a program that shows no token, are served at once; for a terminal the user decides, in a window.</summary>
+    [Theory]
+    [MemberData(nameof(Asked))]
+    public async Task ATerminalsChange_IsMadeWhenTheUserSaysSo(Who who, string method)
+    {
+        await StartWithAVaultAsync();
+        await PutAsync("DEV_KEY", "local");
+        var window = await ConnectAsync(Who.Window);
+        var asker = await ConnectAsync(who);
+        var asks = Terminals.Contains(who);
+        Assert.Equal(asks, (await RequestAsync(asker, who, "secret.status", [])).GetProperty("result").GetProperty("asksUser").GetBoolean());
+
+        var sent = Send(asker, who, method, ChangeOf(method));
+        if (asks)
+        {
+            var question = (await window.WaitForNotificationAsync(QuestionOf(method))).GetProperty("params");
+            Assert.DoesNotContain("another-value", question.GetRawText());
+            // Named by the token of a terminal that is still there; the wire has no field for "nobody".
+            var named = question.TryGetProperty("processId", out var terminal) ? terminal.GetString() : null;
+            Assert.Equal(who is Who.TerminalsToken or Who.WindowWithATerminalsToken ? _terminalId : null, named);
+            Assert.False(await IsChangedAsync(method));
+            // What the window does on the user's yes, while the terminal's request still waits.
+            var storeId = question.GetProperty("storeId").GetString();
+            Assert.True((await window.RequestAsync("secret.takeStore", new { storeId })).TryGetProperty("result", out _));
+            Assert.True((await window.RequestAsync(method, ChangeOf(method))).TryGetProperty("result", out _));
+            object told = method == "secret.store" ? new { storeId, stored = new[] { "DEV_KEY" } } : new { storeId, changed = new[] { "DEV_KEY" } };
+            await window.RequestAsync("secret.answerStore", told);
+        }
+
+        var reply = await asker.AwaitReplyAsync(sent);
+        Assert.True(reply.TryGetProperty("result", out _), reply.GetRawText());
+        Assert.True(await IsChangedAsync(method));
+    }
+
+    [Theory]
+    [MemberData(nameof(Asked))]
+    public async Task ATerminalsChange_IsRefusedWithNoWindowToAsk(Who who, string method)
+    {
+        await StartWithAVaultAsync();
+        await PutAsync("DEV_KEY", "local");
+        var reply = await AskAsync(who, method, ChangeOf(method));
+        Assert.Equal(Terminals.Contains(who) ? "no-window" : null, Reason(reply));
+        Assert.Equal(!Terminals.Contains(who), await IsChangedAsync(method));
+    }
+
+    /// <summary>Two windows of this computer look in the same vault: the first one's answer ends the request, a no and a pass alike.</summary>
+    [Theory]
+    [InlineData("secret.store", "declined")]
+    [InlineData("secret.setDelivery", "declined")]
+    [InlineData("secret.backup.hook.set", "declined")]
+    [InlineData("secret.store", "exists")]
+    [InlineData("secret.setDelivery", "not-found")]
+    [InlineData("secret.backup.hook.set", "failed")]
+    public async Task ATerminalsChange_OneWindowsRefusalEndsIt(string method, string reason)
+    {
+        await StartWithAVaultAsync();
+        await PutAsync("DEV_KEY", "local");
+        var (first, second) = (await ConnectAsync(Who.Window), await ConnectAsync(Who.Window));
+        var asker = await ConnectAsync(Who.TerminalsToken);
+
+        var sent = Send(asker, Who.TerminalsToken, method, ChangeOf(method));
+        var question = (await first.WaitForNotificationAsync(QuestionOf(method))).GetProperty("params");
+        await second.WaitForNotificationAsync(QuestionOf(method));
+        await first.RequestAsync("secret.answerStore", new { storeId = question.GetProperty("storeId").GetString(), reason });
+
+        Assert.Equal(reason, Reason(await asker.AwaitReplyAsync(sent)));
+        await second.WaitForNotificationAsync("secret.storeClosed");
+        Assert.False(await IsChangedAsync(method));
+    }
+
+    /// <summary>What the vault refuses anyway is said at once, by the vault's own rules, and nobody is asked.</summary>
+    [Fact]
+    public async Task ATerminalsStore_ThatTheVaultWouldRefuse_IsNoQuestion()
+    {
+        await StartWithAVaultAsync();
+        await PutAsync("DEV_KEY", "local");
+        await ConnectAsync(Who.Window);
+        var before = _vault.List().Select(s => (s.Name, string.Join(',', s.Scopes))).ToList();
+
+        Assert.Equal("exists", Reason(await StoreAsync(new { name = "DEV_KEY", value = "v" })));
+        Assert.Equal("bad-request", Reason(await StoreAsync(new { name = "OTHER", value = "v", scopes = new[] { "nowhere:x" } })));
+        // The good one beside a bad one is not left behind.
+        Assert.Equal("bad-request", Reason(await StoreAsync(new { name = "GOOD", value = "v" }, new { name = "not a name!", value = "v" })));
+        Assert.Equal("bad-request", Reason(await AskAsync(Who.TerminalsToken, "secret.backup.hook.set", new() { ["command"] = "" })));
+        Assert.Equal(before, _vault.List().Select(s => (s.Name, string.Join(',', s.Scopes))));
+
+        Task<JsonElement> StoreAsync(params object[] secrets) => AskAsync(Who.TerminalsToken, "secret.store", new() { ["secrets"] = secrets });
+    }
+
+    /// <summary>A question belongs to the caller's connection, so a live upgrade has it asked again; a change to the vault is passed on.</summary>
+    [Fact]
+    public async Task ATerminalsChange_IsAskedAgainAfterALiveUpgrade()
+    {
+        await StartWithAVaultAsync();
+        var handler = new SecretRpcHandler(_vault, new SecretLeaseCache());
+        foreach (var method in AskedChanges)
+        {
+            Assert.Null(handler.HandoverRuleOf(new JsonRpcRequest(1, method, null)));
+            var terminals = JsonSerializer.SerializeToElement(new Dictionary<string, object> { [ProcessTokens.Param] = _token });
+            Assert.Equal(HandoverRule.AskAgain, handler.HandoverRuleOf(new JsonRpcRequest(1, method, terminals)));
+        }
+    }
+
+    /// <summary>What a live upgrade passes on says that its connection is a terminal's, also when the request shows no token.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARequestPassedOn_IsJudgedAsOnItsOwnConnection(bool terminals)
+    {
+        await StartWithAVaultAsync();
+        await PutAsync("DEV_KEY", "local");
+        var asker = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(new MemoryStream()));
+        if (terminals) asker.MarkProcessCaller();
+        var change = new JsonRpcRequest(1, "secret.update", JsonSerializer.SerializeToElement(ChangeOf("secret.update")));
+
+        var outcome = await HandoverForwarder.SendAsync(_daemon.LocalSocketPath, null, asker, change, TestTimeouts.Hang);
+
+        Assert.True(outcome.Sent);
+        Assert.Equal(terminals, outcome.Reply!.IsError);
+        Assert.Equal(!terminals, await IsChangedAsync("secret.update"));
+    }
+
+    /// <summary>A store that names no aliases keeps those of the secret it replaces.</summary>
+    [Fact]
+    public async Task AStore_KeepsTheAliasesItDoesNotName()
+    {
+        await StartWithAVaultAsync();
+        _vault.Put("DEV_KEY", Canary, ["DEV_ALIAS"], null, null, ["local"]);
+        await StoreAsync(new { name = "DEV_KEY", value = "v2" });
+        Assert.Equal(["DEV_ALIAS"], _vault.Get("DEV_KEY")!.Aliases);
+        await StoreAsync(new { name = "DEV_KEY", value = "v3", aliases = new[] { "OTHER_ALIAS" } });
+        Assert.Equal(["OTHER_ALIAS"], _vault.Get("DEV_KEY")!.Aliases);
+
+        async Task StoreAsync(object secret)
+        {
+            var reply = await AskAsync(Who.NoToken, "secret.store", new() { ["secrets"] = new[] { secret }, ["replace"] = true });
+            Assert.True(reply.TryGetProperty("result", out _), reply.GetRawText());
+        }
+    }
+
+    private static string QuestionOf(string method) => method switch
+    {
+        "secret.store" => "secret.storeRequested",
+        "secret.setDelivery" => "secret.deliveryRequested",
+        _ => "secret.hookRequested",
+    };
+
     // ---- the daemon and its callers ------------------------------------------------------------
 
     private void Start(SecretVault? vault)
@@ -196,7 +406,8 @@ public sealed class SecretCallerRuleTests : IAsyncLifetime
 
     private async Task StartWithAVaultAsync()
     {
-        Start(SecretVault.Open(Path.Combine(_temp.Path, "vault"), new OwnerOnlyFileKeyProtector()));
+        _vault = SecretVault.Open(Path.Combine(_temp.Path, "vault"), new OwnerOnlyFileKeyProtector());
+        Start(_vault);
         await _daemon.StartLocalAsync();
     }
 
@@ -224,11 +435,15 @@ public sealed class SecretCallerRuleTests : IAsyncLifetime
     private async Task<JsonElement> AskAsync(Who who, string method, Dictionary<string, object> args) =>
         await RequestAsync(await ConnectAsync(who), who, method, args);
 
-    private Task<JsonElement> RequestAsync(DaemonWireClient client, Who who, string method, Dictionary<string, object> args)
+    private Task<JsonElement> RequestAsync(DaemonWireClient client, Who who, string method, Dictionary<string, object> args) =>
+        client.AwaitReplyAsync(Send(client, who, method, args));
+
+    /// <summary>Sends it without waiting for the reply; the result is for <c>AwaitReplyAsync</c>.</summary>
+    private int Send(DaemonWireClient client, Who who, string method, Dictionary<string, object> args)
     {
         if (who is Who.EndedTerminalsToken) ProcessTokens.Revoke(_terminalId);
         if (who is Who.TerminalsToken or Who.EndedTerminalsToken or Who.WindowWithATerminalsToken) args[ProcessTokens.Param] = _token;
-        return client.RequestAsync(method, args);
+        return client.Send(method, args);
     }
 
     private static void AssertAnswered(bool answered, JsonElement reply)

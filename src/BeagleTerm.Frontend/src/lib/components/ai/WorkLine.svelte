@@ -89,8 +89,8 @@
   .title { flex-shrink: 0; font-weight: 600; color: var(--text-primary); }
   .target { flex: 1 1 auto; min-width: 3rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); }
   .outcome { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .state-failed .outcome, .state-failed .time { color: var(--intent-error); }
-  .waiting .time, .state-interrupted .time { color: var(--intent-warning); }
+  .state-failed .outcome, .state-failed .time { color: var(--tx-error); }
+  .waiting .time, .state-interrupted .time { color: var(--tx-warn); }
   .time { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 
   .detail { display: grid; gap: 0.3rem; padding: 0.2rem 0.4rem 0.4rem 1.6rem; min-width: 0; }

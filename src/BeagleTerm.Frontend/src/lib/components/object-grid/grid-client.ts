@@ -40,6 +40,15 @@ export async function editableCells(sessionManagerId: string | undefined, rowIds
   return outcome.ok ? outcome.value?.cells ?? {} : {};
 }
 
+/** Every member of a row whose `properties` are `partial`; `path` names the file again when the host let go of the row. */
+export async function rowDetails(
+  sessionManagerId: string | undefined, rowId: string, path: string | undefined, signal: AbortSignal
+): Promise<GridOutcome<Record<string, unknown>>> {
+  const outcome = await tryRequest<{ properties?: Record<string, unknown> }>('sm:grid-details', { sessionManagerId, rowId, path }, { signal });
+  if (!outcome.ok) return { ok: false, error: outcome.error.message };
+  return outcome.value?.properties ? { ok: true, value: outcome.value.properties } : { ok: false, error: 'No answer' };
+}
+
 export async function planEdit(
   sessionManagerId: string | undefined, rowId: string, property: string, value: string
 ): Promise<EditPlan> {

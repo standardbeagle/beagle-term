@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
+using BeagleTerm.PowerShell.Xray;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.RunspaceHost;
 using BeagleTerm.Sessions;
@@ -775,6 +776,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         var bashMode = bashModeParam?.ValueKind != JsonValueKind.False;
         // The client reads sm.objects (ObjectRowBatch); absent, every row is its own sm.object.
         var objectBatches = request.GetParam("objectBatches")?.ValueKind == JsonValueKind.True;
+        // The client shows a file row's other members by asking for them (sm.grid.details); absent, every row is whole.
+        var listingRows = request.GetStringParam("rows") == ListingRows.Listing;
         // The client reads sm.outputs (OutputLineBatch); absent, every line is its own sm.output.
         var outputBatches = request.GetParam("outputBatches")?.ValueKind == JsonValueKind.True;
         // The client wants the pipeline X-ray (sm.xray) of this command, if it is one it can capture.
@@ -923,7 +926,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         // The queue belongs to the manager, so it is never retired under a caller and a recycled
         // id (the client-default id is reused) gets its new manager's own queue.
         var admitted = sm.ExecQueue.Enqueue(() => RunExecutionAsync(
-            sm, sessionId, executionId, command, cwd, bashMode, record, acked.Task, xray, prompts),
+            sm, sessionId, executionId, command, cwd, bashMode, record, acked.Task, xray, prompts, listingRows),
             // Charged until the command has finished, not merely until it is acknowledged: the
             // dispatcher's allowance for this request ends at the ack below.
             ExecQueue.BytesOf(command, cwd),
@@ -1359,7 +1362,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// </summary>
     private async Task RunExecutionAsync(SessionManagerInstance sm, string sessionId, string executionId,
         string command, string? cwd, bool bashMode, SmExecutionRecord record, Task<bool> ackTask, bool xray = false,
-        bool prompts = false)
+        bool prompts = false, bool listingRows = false)
     {
         try
         {
@@ -1392,9 +1395,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                     // the command's own turn, because the command before this one may have changed the folder.
                     var (line, lineIsBash, instead, note) = await RunInsteadAsync(record.Enhanced, command, bashMode,
                         string.IsNullOrEmpty(cwd) ? sm.Cwd : cwd, execCts.Token);
-                    var effectiveCommand = lineIsBash
-                        ? sm.TranspileBash(line) ?? line
-                        : line;
+                    var translated = lineIsBash ? sm.TranspileBash(line) : null;
+                    var effectiveCommand = translated ?? line;
 
                     // The boundary the transcript is rebuilt from: without this the history is a
                     // flat stream of output nobody can attribute to a command. Recorded as TYPED
@@ -1478,9 +1480,11 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         execCts.Token,
                         syncCwd: cwd,
                         // Sent before sm.complete (SettleAsync follows this call), after every row the command
-                        // emitted: the strip is drawn over a result the client already has.
+                        // emitted: the strip is drawn over a result the client already has. A translated line's stages
+                        // are named as typed here, where both lines are known; Notification redacts the names.
                         onXray: xray
-                            ? report => record.TryReport((sm, sessionId, executionId, record, report), static s =>
+                            ? report => record.TryReport((sm, sessionId, executionId, record,
+                                report: translated is null ? report : report.NamedAsTyped(line)), static s =>
                             {
                                 s.record.FlushHeldLocked();
                                 _ = s.sm.SendNotificationAsync(XrayCapture.Notification(s.sessionId, s.executionId, s.report));
@@ -1491,7 +1495,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         prompts: prompts ? PromptsFor(sm, sessionId, executionId, record) : null,
                         // Bash mode is judged by bash's status, not PowerShell's $? (BashExitStatus).
                         bashMode: lineIsBash,
-                        historyLine: command);
+                        historyLine: command,
+                        listingRows: listingRows);
                 }
                 finally
                 {

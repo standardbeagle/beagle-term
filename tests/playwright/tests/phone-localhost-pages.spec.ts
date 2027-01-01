@@ -91,7 +91,7 @@ async function openOnPhone(phone: Page, port: number, picture?: string): Promise
   return openLink(phone, port, picture);
 }
 
-/** The same in the terminal that is shown. */
+/** The same in the terminal that is shown. A tab lost to a change of the machine's network is made again by fixtures/network-loss.ts. */
 async function openLink(phone: Page, port: number, picture?: string): Promise<Page> {
   const open = await linkSheet(phone, port, picture);
   const opening = phone.context().waitForEvent('page');

@@ -249,6 +249,7 @@ public sealed class EnvironmentRefreshTests
             ["EDITOR"] = "code",
             ["MINE"] = "registry",
             ["GONE"] = null,
+            ["TERM"] = "registry",
         });
         var overlay = new Dictionary<string, string?> { ["MINE"] = "session" };
 
@@ -260,7 +261,7 @@ public sealed class EnvironmentRefreshTests
         Assert.False(env.ContainsKey("GONE"));
         Assert.Equal(Profile, env["USERPROFILE"]);
         // The daemon's per-terminal variables are set after it, so it cannot displace them.
-        Assert.Equal("80", env["COLUMNS"]);
+        Assert.Equal("xterm-256color", env["TERM"]);
     }
 
     [Fact]

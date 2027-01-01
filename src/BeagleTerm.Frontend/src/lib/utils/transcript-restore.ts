@@ -12,9 +12,9 @@
  * Pure — the store decides when to ask and where to put the result.
  */
 import { count } from '$lib/utils/formats.svelte';
-import type { Execution, TerminalOutput } from '$lib/types';
+import type { Execution, OutputBlock, TerminalOutput } from '$lib/types';
 import { appendCappedOutputs } from '$lib/stores/execution-output-cap';
-import { coalesceText } from '$lib/stores/text-coalesce';
+import { coalesceText, textRecord } from '$lib/stores/text-coalesce';
 import { endExecution } from '$lib/stores/desktop-shared';
 
 /** One entry of the daemon's `sm:history` reply. */
@@ -117,7 +117,7 @@ export function rebuildExecutionsFromHistory(
 
     switch (entry.kind) {
       case 'output':
-        exec.outputs.push({ type: 'text', block: entry.data } as TerminalOutput);
+        exec.outputs.push(textRecord(entry.data as OutputBlock | string));
         break;
       case 'object':
         exec.outputs.push({ type: 'object', data: entry.data } as TerminalOutput);

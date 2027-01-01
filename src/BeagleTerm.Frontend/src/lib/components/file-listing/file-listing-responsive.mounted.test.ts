@@ -101,11 +101,24 @@ const columns = (el: HTMLElement) => el.querySelector('.fl-long')?.getAttribute(
 const headers = (el: HTMLElement) => [...el.querySelectorAll('.row.header .cell')].map((c) => c.textContent?.trim()).filter(Boolean);
 
 describe('the long listing fits its container, not the window', { timeout: 20_000 }, () => {
+  it('owner and group are two words, and their column and the mode\'s have a character to spare', async () => {
+    const el = await mountAt(1400);
+    expect(el.querySelector('[data-tree-row="f-1"] .col-owner')?.textContent).toBe('beagle beagle');
+    const grid = el.querySelector('.fl-long') as HTMLElement;
+    expect(grid.style.getPropertyValue('--w-perms')).toBe(`${'drwxrwxrwx'.length + 1 + 2}ch`);
+    expect(grid.style.getPropertyValue('--w-owner')).toBe(`${'beagle beagle'.length + 1 + 2}ch`);
+  });
+
   it('a wide tile keeps today\'s full layout', async () => {
     const el = await mountAt(1400);
     expect(columns(el)).toBe('name actions size date mode owner');
     expect(headers(el)).toEqual(['Name', 'Size', 'Modified', 'mode', 'owner']);
     expect(el.querySelector('[data-tree-row="f-3"] button[title="View"]')).not.toBeNull();
+  });
+
+  it('owner and group are two words', async () => {
+    const el = await mountAt(1400);
+    expect(el.querySelector('[data-tree-row="f-3"] .col-owner')?.textContent).toBe('beagle beagle');
   });
 
   it('a ~620px tile folds the actions into ⋯ and drops owner, and the name keeps its room', async () => {

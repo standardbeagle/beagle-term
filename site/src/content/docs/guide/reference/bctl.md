@@ -592,7 +592,7 @@ In the next beta, `backlog` adds model/branch controls and item-lifecycle verbs:
 
 ### `secret`
 
-Use and manage secrets stored in **Settings > Secrets**. There is no command that prints a secret value.
+Use and manage secrets stored in **Settings > Secrets**. There is no command that prints a secret value. From a terminal, `set`, `import`, `delivery` and `backup-hook set` wait until you approve them in the BeagleTerm window.
 
 | Command | Effect |
 | --- | --- |
@@ -702,7 +702,7 @@ A command that runs another program passes on its exit code (`0`–`255`). `op w
 | `1` | General error, refusal, or invalid usage (`activity status` and next-beta `branches` exit `2` instead).<br>Secret not held on `secret has`, or conflicting secret aliases on `secret run`.<br>Failed delivery on `msg deliver`.<br>Question dismissed on `ask`, or edit failed on `edit --wait`. | Most commands, including `ask` and `edit`. |
 | `2` | Missing named secret on `secret run` or next-beta `secret delivery`.<br>Unset environment variable on `secret set`, `secret import`, or `secret restore`.<br>Failing backups on `secret backup-status`, or failed hook on `secret backup-hook test`.<br>Invalid arguments on `activity status` or next-beta `branches`.<br>Dismissed by the user on `surface ask`, `interview`, or `docs review`; expired on `ask`. | `secret`, `activity status`, next-beta `branches`, `surface`, `interview`, `docs`, `ask`. |
 | `3` | Secret already stored without `--replace`, or undecided restore conflicts.<br>Changes requested on `docs review`, or nothing withdrawn on `notice withdraw`.<br>Notice ended without an answer to you on `notice wait`: dismissed, withdrawn, replaced, expired, `poster-gone` when its terminal ended, or answered to another terminal.<br>Question withdrawn or asker gone on `ask`. | `secret set`, `secret import`, `secret restore`, `docs review`, `notice withdraw`, `notice wait`, `ask`. |
-| `4` | User declined or didn't answer the window approval prompt on `secret`.<br>`--timeout` ran out on `ask`. | `secret set`, `secret import`, `secret restore`, next-beta `secret delivery`, `ask`. |
+| `4` | User declined or didn't answer the window approval prompt on `secret`.<br>`--timeout` ran out on `ask`. | `secret set`, `secret import`, `secret restore`, next-beta `secret delivery`, `secret backup-hook set`, `ask`. |
 | `64` | Usage error or refusal. | `ask` (`program-ask`), `edit`. |
 | `69` | Program Question Protocol isn't available here. On `edit`, exits `69` when it can't fall back, such as without `--wait` or for a diff. | `ask` (`program-ask`), `edit`. |
 | `75` | The session server was busy or full, so nothing was done; try again. For `op wait`, retry the wait, not `op start`. | Most session-server commands. |

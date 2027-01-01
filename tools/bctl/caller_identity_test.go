@@ -60,14 +60,16 @@ func TestCallSendsTheTokenOnlyWhereTheDaemonAsksWhoIsCalling(t *testing.T) {
 	}
 	defer c.Close()
 	c.token = "secret-tok"
-	for _, m := range []string{"msg.send", "surface.post", "process.input", "pane.kill", "operation.cancel", "health", "desktop.list"} {
+	for _, m := range []string{"msg.send", "surface.post", "process.input", "pane.kill", "operation.cancel",
+		"secret.store", "secret.setDelivery", "secret.backup.hook.set", "secret.status", "health", "desktop.list"} {
 		if _, err := c.Call(m, map[string]any{"x": 1}); err != nil {
 			t.Fatalf("%s: %v", m, err)
 		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	for _, m := range []string{"msg.send", "surface.post", "process.input", "pane.kill", "operation.cancel"} {
+	for _, m := range []string{"msg.send", "surface.post", "process.input", "pane.kill", "operation.cancel",
+		"secret.store", "secret.setDelivery", "secret.backup.hook.set", "secret.status"} {
 		if seen[m] != "secret-tok" {
 			t.Errorf("%s must carry the token, got %v", m, seen[m])
 		}

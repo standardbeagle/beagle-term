@@ -333,8 +333,9 @@ never a body.
   mailbox), an agent CLI the daemon recognises in it (`ManagedProcess.DetectedAgent`, the classifier's
   own rule — spawned as one, or found running under the shell), and a verdict that is not the
   generic stdin match. A plain shell never gets one: the line would run as a command. Nor does an
-  agent the classifier knows only by name (opencode, aider, … — `ActivityClassifier.HasPromptRules`
-  false): its idle only means quiet, a question on its screen reads the same, and the Enter could
+  agent the classifier knows only by name (aider, …) or by some of its questions (opencode, whose
+  permission and question dialogs it reads, and no other dialog): `ActivityClassifier.HasPromptRules` is
+  false, its idle only means quiet, a question on its screen reads the same, and the Enter could
   answer it. The daemon logs `ping skipped: no prompt rules for <agent>`.
 - **When.** Two triggers, no poll of its own: a pingable message is delivered while the agent's
   turn is over, or the activity tick (`ActivityPublisher`) sees the turn end with a ping owed. "Over" is

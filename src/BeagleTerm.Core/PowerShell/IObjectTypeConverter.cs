@@ -55,14 +55,18 @@ internal static class ObjectTypeConverterHelpers
     /// members, and those discarded arrays were most of what a listing row allocated.
     /// Enumeration order is insertion order either way, so the JSON is unchanged.
     /// </summary>
-    internal static Dictionary<string, object?> ReadProperties(List<PSPropertyInfo> properties)
+    /// <param name="file">The file or folder the members are of, whose link members are read together
+    /// (<see cref="UnlinkedFile"/>).</param>
+    internal static Dictionary<string, object?> ReadProperties(List<PSPropertyInfo> properties, PSObject? file = null)
     {
+        var unlinked = file is null ? null : UnlinkedFile.Of(file);
         var props = new Dictionary<string, object?>(properties.Count);
         foreach (var prop in properties)
         {
             try
             {
-                props[prop.Name] = ConvertPropertyValue(prop.Value);
+                props[prop.Name] = ConvertPropertyValue(
+                    unlinked is not null && unlinked.TryRead(prop, out var known) ? known : prop.Value);
             }
             catch
             {

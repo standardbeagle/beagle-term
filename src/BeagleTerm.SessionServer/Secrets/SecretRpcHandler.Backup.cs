@@ -11,6 +11,8 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// <item><c>secret.backup.hook.set</c> / <c>clear</c> / <c>test</c> / <c>log</c> — the command run after each backup.</item>
 /// <item><c>secret.restore.inspect</c> / <c>secret.restore</c> — open a backup with its recovery key and merge it.</item>
 /// </list>
+/// A terminal's <c>hook.set</c> is a request to the user, over the question <c>secret.store</c> asks
+/// (<c>secret.hookRequested</c>): the command runs after every backup, with the secrets it names.
 /// Only the local daemon (the vault's) does any of it, except a restore on a host without a vault, which
 /// is relayed to the window exactly as <c>secret.store</c> is. The recovery key goes out once, in the
 /// reply to <c>create</c>, never to a terminal; nothing logs it, and no error carries it or a value.
@@ -135,9 +137,10 @@ internal sealed partial class SecretRpcHandler
         if (await BackupHereAsync(client, request, ct) is not { } here) return;
         var (vault, backup) = (here.Vault, here.Service);
         var seconds = GetIntParam(request, "timeoutSeconds");
+        SecretBackupHookSettings hook;
         try
         {
-            backup.SetHook(request.GetStringParam("command") ?? "", StringList(request, "secrets") ?? [],
+            hook = SecretBackupService.HookOf(request.GetStringParam("command") ?? "", StringList(request, "secrets") ?? [],
                 seconds is > 0 ? TimeSpan.FromSeconds(seconds.Value) : null);
         }
         catch (ArgumentException ex)
@@ -145,7 +148,17 @@ internal sealed partial class SecretRpcHandler
             await BadAsync(client, request, ex.Message, ct);
             return;
         }
-        await client.ReplyAsync(request, Status(vault, backup), ct);
+        if (!AsksUser(client, request))
+        {
+            backup.SetHook(hook);
+            await client.ReplyAsync(request, Status(vault, backup), ct);
+            return;
+        }
+        var asked = new { command = hook.Command, secrets = hook.Secrets, timeoutSeconds = hook.TimeoutSeconds };
+        await AskWindowsAsync(client, request, new PendingStore(asked, "changed", client.Id, oneVault: true), "secret.hookRequested",
+            id => new { storeId = id, processId = CallerIdentity.Of(client, request).ProcessId, asked.command, asked.secrets, asked.timeoutSeconds },
+            new AskWords("approve the backup command", "set the backup command", "nothing was changed"),
+            (_, _) => Status(vault, backup), ct);
     }
 
     private async Task HandleHookClear(ServerClient client, JsonRpcRequest request, CancellationToken ct)

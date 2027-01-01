@@ -1004,8 +1004,8 @@ public sealed class BacklogMainTests : IDisposable
         Assert.Equal(["src/one/a.cs"], s.Store.Get(id)!.ChangedPaths);
 
         var asked = await AskedDuring(() => s.WatchAsync(CancellationToken.None));
-        // The files of each folder; where the branches are, once for all agents, and again with main as it was fetched.
-        Assert.Equal(["for-each-ref", "for-each-ref", "rev-parse", "status", "status", "symbolic-ref", "symbolic-ref"], asked.Order(StringComparer.Ordinal));
+        // The files of each folder; no branch moved, and main was fetched a moment ago.
+        Assert.Equal(["status", "status"], asked);
         Assert.Equal(["src/one/a.cs"], s.Store.Get(id)!.ChangedPaths);
     }
 
