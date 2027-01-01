@@ -357,6 +357,20 @@ public sealed class JobKeeperTests : IDisposable
         Assert.Equal(6 * 1024 * 1024, now.Kept.Single(k => k.Name == "cwd/report.log").Bytes);
     }
 
+    /// <summary>The server went while it copied: half a file is no result, and takes no room from the whole one.</summary>
+    [Fact]
+    public async Task ACopyThatWasCutOff_IsMadeAgain()
+    {
+        var job = _rig.Start(Keep("result.bin"));
+        using (var file = new FileStream(Path.Combine(job.Folder, "result.bin"), FileMode.Create)) file.SetLength(6 * 1024 * 1024);
+        var half = Path.Combine(Path.GetDirectoryName(_rig.Keeper.KeptOf(job))!, "part");
+        using (var file = new FileStream(half, FileMode.Create)) file.SetLength(5 * 1024 * 1024);
+        await _rig.EndAsync(job, exit: 1);
+        Assert.Equal(6 * 1024 * 1024, _rig.Keeper.Find(job.ProcessId)!.Kept.Single(k => k.Name == "tmp/result.bin").Bytes);
+        Assert.Equal(0, _rig.Keeper.Find(job.ProcessId)!.LeftOut);
+        Assert.False(File.Exists(half));
+    }
+
     [Fact]
     public async Task TheOldestResults_MakeRoom()
     {

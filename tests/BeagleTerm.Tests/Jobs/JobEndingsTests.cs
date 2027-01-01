@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Jobs;
+using BeagleTerm.SessionServer.Shutdown;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Utilities;
 using Xunit;
@@ -267,5 +268,59 @@ public sealed class JobEndingsTests : IAsyncLifetime
         Assert.True(Directory.Exists(job.Folder));
         Result(await _client.RequestAsync("operation.cancel", new { operationId = Op(job) }));
         await UntilAsync(() => _server.JobsForTests.Find(job.ProcessId) is null);
+    }
+
+    /// <summary>Until the next run really starts, the output of the one that was cut off is all there is.</summary>
+    [Fact]
+    public async Task ARunThatWasCutOff_KeepsItsOutput_UntilTheNextOneStarts()
+    {
+        const string before = "p-cut";
+        var path = Path.Combine(_server.IsolatedStateRootForTests!, ShutdownLedger.FileName);
+        var script = Script("exit 0");
+        new ShutdownLedger(path, "old").Record(ShutdownPlanner.ActionStop, [new LedgerTerminal(before, "working", null, "make")
+        {
+            Relaunch = OperationRelaunch.SpecOf(JsonSerializer.SerializeToElement(new { command = Program, args = script, launch = "operation" })),
+            StartedAs = BeagleTerm.SessionServer.TileStarts.DigestOf(Program, script), // whoever starts the very same command may go on as it
+        }]);
+        _server.ProcessHandlerForTests.Ledger = new ShutdownLedger(path, "new");
+        var cut = _server.JobsForTests.Open(before, "make", _cwd, new JobDeclaration(["result.txt"], []));
+        Task<JsonElement> AgainAsync(string remove) => _client.RequestAsync("process.spawn", new
+        {
+            sessionManagerId = _manager, command = Program, args = script, cwd = _cwd, cols = 80, rows = 24, launch = "operation", continueOf = before, remove = new[] { remove },
+        });
+
+        Assert.Equal("bad-output", (await AgainAsync("..")).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.Equal((JobPhase.Running, true), (_server.JobsForTests.Find(before)!.Phase, Directory.Exists(cut.Folder)));
+
+        Result(await AgainAsync("extra.tmp"));
+        Assert.Null(_server.JobsForTests.Find(before));
+        Assert.False(Path.Exists(cut.Folder));
+    }
+
+    /// <summary>After an upgrade the host is looked at some time later: a job may run there that no server holds.</summary>
+    [Fact]
+    public async Task WhileTheHostIsStillToBeLookedAt_NoJobCountsAsGone()
+    {
+        _server.KeepStateRootOnDisposeForTests = true;
+        var root = _server.IsolatedStateRootForTests!;
+        var job = _server.JobsForTests.Open("p-there", "make", _cwd, JobDeclaration.None);
+        var store = new JobStore(JobsFolder);
+        await _server.DisposeAsync();
+        store.Write(job with { By = new ProcessIdentity(int.MaxValue, 1) });
+        var next = Daemon.CreateSuccessorForTests(_server);
+        (next.AdoptsFromDonor, next.CrashRecovery, next.RemoteHolders, next.HostScanDelay) = (false, true, static () => [], TimeSpan.FromHours(1));
+        try
+        {
+            await next.StartLocalAsync();
+            await Task.Delay(TimeSpan.FromSeconds(1)); // its first pass over the jobs is at once
+            Assert.Equal(JobPhase.Running, next.JobsForTests.Find(job.ProcessId)!.Phase);
+            Assert.True(Directory.Exists(job.Folder));
+        }
+        finally
+        {
+            await next.DisposeAsync();
+            TempFolder.Delete(job.Folder);
+            TempFolder.Delete(root);
+        }
     }
 }
