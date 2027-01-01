@@ -80,6 +80,8 @@
     for (const i of list) known.add(i.key);
     const keys = new Set(list.map((i) => i.key));
     if ([...shownKeys].some((k) => !keys.has(k))) tallest = 0;
+    // The last height measured is that of the card that left; the next card brings its own.
+    if (prior && !keys.has(prior)) slideHeight = 0;
     shownKeys = keys;
     if (next !== prior) {
       direction = 1;
