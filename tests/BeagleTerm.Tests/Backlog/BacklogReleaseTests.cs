@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
@@ -23,8 +24,6 @@ public sealed class BacklogReleaseTests : IDisposable
     private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
     private readonly HashSet<string> _live = [];
     private readonly List<string> _issued = [];
-    /// <summary>The branches the agent in a terminal was seen on.</summary>
-    private readonly Dictionary<string, string[]> _seenOn = [];
     private readonly BacklogService _service;
     private readonly BacklogRpcHandler _handler;
 
@@ -32,10 +31,12 @@ public sealed class BacklogReleaseTests : IDisposable
     {
         var projects = new ProjectRegistry(null, _time, home: Path.Combine(_temp.Path, "home"));
         projects.Record(Checkout, new RepoIdentity(RepoIdentityStates.Repo, Checkout, Checkout, "main", false, "github.com/acme/app"), opened: false);
+        var main = new BacklogMain(_time);
         _service = new BacklogService(new BacklogStore(null), _time, maxRunning: 6, plansFirst: true)
         {
             NudgeOnChange = false, InstanceId = "d1", ProjectRoot = _ => Checkout, IsLive = _live.Contains, AgentFolders = () => [Checkout],
-            Worktrees = new GitBacklogWorktrees(), Main = new BacklogMain(_time), BranchesOf = item => _seenOn.GetValueOrDefault(item.ProcessId ?? "", []),
+            Worktrees = new GitBacklogWorktrees(), Main = main,
+            Branches = new BranchLedger(main, new BranchDrops(Path.Combine(_temp.Path, "drops"), _time), _time) { FoldersOf = _ => [Checkout], RequestsOf = (_, _) => Task.FromResult<GitHubWork?>(null) },
             FactsOf = pid => _live.Contains(pid) ? new BacklogAgentFacts("working", OwnWord: true, TurnEnded: false, WakeUps: 0, Asked: false) : null,
             Start = (item, _, _, _) =>
             {
@@ -127,39 +128,58 @@ public sealed class BacklogReleaseTests : IDisposable
         Assert.Equal(BacklogStates.Running, Get(waiting).State);
     }
 
+    /// <summary>Nobody told the daemon of the agent's own branches and folders: a release comes within the turn that made them.</summary>
     [Theory]
     [InlineData("committed")]
     [InlineData("uncommitted")]
-    [InlineData("new branch")]
+    [InlineData("left branch")]
+    [InlineData("left commit")]
+    [InlineData("named branch")]
     [InlineData("own folder")]
+    [InlineData("detached folder")]
     public async Task A_file_with_open_changes_is_refused_until_they_are_on_main(string how)
     {
         var (running, waiting) = await OneWaitsForTheOther(Files);
-        var folder = running.Worktree!.Path;
-        if (how == "new branch")
-        {
-            await Git(folder, "checkout", "-q", "-b", "fix/a");
-            _seenOn[running.ProcessId!] = ["fix/a"];
-        }
-        if (how == "own folder")
-        {
-            await Git(folder, "worktree", "add", "-q", "-b", "fix/a", Path.Combine(_temp.Path, "own"));
-            folder = Path.Combine(_temp.Path, "own");
-            _seenOn[running.ProcessId!] = ["fix/a"];
-        }
+        var given = running.Worktree!;
+        var (folder, own) = (given.Path, Path.Combine(_temp.Path, "own"));
+        if (how == "left branch") await Git(folder, "checkout", "-q", "-b", "fix/a");
+        if (how == "left commit") await Git(folder, "checkout", "-q", "--detach");
+        if (how is "named branch" or "own folder") await Git(folder, "worktree", "add", "-q", "-b", how == "own folder" ? "fix/a" : given.Branch + "-part2", own);
+        if (how == "detached folder") await Git(folder, "worktree", "add", "-q", "--detach", own);
+        if (Directory.Exists(own)) folder = own;
         await Change(folder, "src/a.cs");
-        if (how is "committed" or "new branch") await Git(folder, "commit", "-q", "-a", "-m", "a");
+        var open = how is "uncommitted" or "own folder" or "detached folder";
+        if (!open) await Git(folder, "commit", "-q", "-a", "-m", "a");
+        var tip = await Git(folder, "rev-parse", "HEAD");
+        if (how.StartsWith("left", StringComparison.Ordinal)) await Git(folder, "checkout", "-q", given.Branch);
+        if (how == "named branch") await Git(given.Path, "worktree", "remove", own);
 
         // All or nothing.
         await Refused(running, "src/a.cs", "src/b.cs", "src/a.cs");
         Assert.Equal(BacklogStates.Entered, Get(waiting).State);
         Assert.Equal(BacklogService.Outcome.Done, (await Release(running, "src/b.cs")).Outcome);
 
-        if (how is not ("committed" or "new branch")) await Git(folder, "commit", "-q", "-a", "-m", "a");
-        await Git(Checkout, "merge", "-q", "--squash", await Git(folder, "rev-parse", "HEAD"));
+        if (open)
+        {
+            await Git(folder, "commit", "-q", "-a", "-m", "a");
+            tip = await Git(folder, "rev-parse", "HEAD");
+        }
+        await Git(Checkout, "merge", "-q", "--squash", tip);
         await Git(Checkout, "commit", "-q", "-m", "a (#1)");
-        Assert.Equal(BacklogService.Outcome.Done, (await Release(running, "src/a.cs")).Outcome);
+        var (outcome, _, problem) = await Release(running, "src/a.cs");
+        Assert.Equal((BacklogService.Outcome.Done, null), (outcome, problem));
         Assert.Equal(["src/b.cs", "src/a.cs"], Get(running.Id).ReleasedFiles!.Select(r => r.Path));
+    }
+
+    [Fact]
+    public async Task What_others_change_in_their_own_folders_refuses_nothing()
+    {
+        var (running, waiting) = await OneWaitsForTheOther(Files);
+        Assert.Equal(BacklogService.Outcome.Done, (await Release(running, "src/a.cs")).Outcome);
+        await Ticks();
+        await Change(Get(waiting).Worktree!.Path, "src/b.cs");
+        await Change(Checkout, "src/b.cs");
+        Assert.Equal(BacklogService.Outcome.Done, (await Release(running, "src/b.cs")).Outcome);
     }
 
     [Fact]

@@ -54,21 +54,48 @@ internal sealed partial class BacklogService
         : null;
 
     /// <summary>
-    /// What is open in folders its agent made itself, with the files nobody committed there, which no other look reads
-    /// (<see cref="LookAtWorkAsync"/>). Null: that can't be told. Not what an earlier start left: that was given up.
+    /// What is open beside what a look at its work reads (<see cref="LookAtWorkAsync"/>), which knows the branches its agent was seen on at a prompt or the
+    /// end of a turn: a release comes within a turn. So also the branches it committed on and left again, those named for the item, and its other
+    /// folders, with the files nobody committed there. A folder that is nobody's and was made since the item started may be its own. Null: that can't be
+    /// told. Not what an earlier start left: that was given up.
     /// </summary>
     private async Task<IReadOnlyList<string>?> OpenElsewhereAsync(BacklogItem item, CancellationToken ct)
     {
-        if (Main is not { } main || item.Worktree is not { } wt) return null;
+        if (Main is not { } main || Branches is not { } ledger || item.Worktree is not { } wt) return null;
         try
         {
-            if ((Directory.Exists(wt.Path) ? wt.Path : FolderOf(item)) is not { } folder || await RepositoryGit.WorktreesAsync(folder, ct).ConfigureAwait(false) is not { } trees) return null;
-            var own = Owns(item);
+            var began = BeganAt(item);
             var open = new List<string>();
-            foreach (var tree in trees.Where(t => t.Branch is { } b && b != wt.Branch && own(b) && item.KeptWorktrees?.Any(k => k.Worktree.Branch == b) != true && Directory.Exists(t.Path)))
+            var made = new HashSet<string>(StringComparer.Ordinal);
+            var there = Directory.Exists(wt.Path);
+            if ((there ? wt.Path : FolderOf(item)) is not { } folder) return null;
+            if (there)
             {
-                if (await main.WorkAsync(tree.Path, ct, wt.BaseBranch, of: own).ConfigureAwait(false) is not { } work) return null;
+                var behind = await ledger.LeftBehindAsync(folder, began, ct, wt.BaseBranch).ConfigureAwait(false);
+                if (behind.Problem is not null || !behind.Any) return null;
+                made.UnionWith(behind.Names);
+                if (behind.Loose is { } loose) open.AddRange((await main.ChangedByAsync(folder, loose, ct, wt.BaseBranch).ConfigureAwait(false)).Paths);
+            }
+            if (await BranchReader.NamesAsync(folder, ct).ConfigureAwait(false) is not { } names || await RepositoryGit.WorktreesAsync(folder, ct).ConfigureAwait(false) is not { } trees) return null;
+            var owns = Owns(item, made);
+            bool IsOwn(string branch) => owns(branch) && item.KeptWorktrees?.Any(k => k.Worktree.Branch == branch) != true;
+            var refs = new GitRefs();
+            foreach (var branch in names.Where(IsOwn))
+            {
+                if (await main.BranchAsync(folder, branch, ct, wt.BaseBranch, refs).ConfigureAwait(false) is not { } work) continue;
+                if (work.Tip is null) return null;
                 open.AddRange(work.Paths);
+            }
+            var items = _store.List();
+            var known = items.SelectMany(i => (i.KeptWorktrees ?? []).Select(k => k.Worktree).Append(i.Worktree).Append(i.PlanWorktree)).OfType<BacklogWorktree>().Select(w => w.Path).ToHashSet(StringComparer.Ordinal);
+            // The first is the repository's own checkout, where the user works too.
+            foreach (var tree in trees.Skip(1).Where(t => !known.Contains(t.Path) && Directory.Exists(t.Path)))
+            {
+                var isOwn = tree.Branch is { } on && IsOwn(on);
+                var mayBeOwn = (tree.Branch is not { } named || OwnerOf(named, items, []) is null) && File.GetLastWriteTimeUtc(Path.Combine(tree.Path, ".git")) >= began;
+                if (!isOwn && !mayBeOwn) continue;
+                if (await main.WorkAsync(tree.Path, ct, wt.BaseBranch, of: owns).ConfigureAwait(false) is { } work) open.AddRange(work.Paths);
+                else if (Directory.Exists(tree.Path)) return null;
             }
             return open;
         }

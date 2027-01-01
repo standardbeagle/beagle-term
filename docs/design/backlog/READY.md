@@ -128,10 +128,11 @@ waits for, and whether the plan or the branch of each item brings them.
 
 **Releasing files.** A started item keeps its plan. Its own agent, or the user in a window, can let go of files of it that the item will not change (any more):
 `backlog.releaseFiles {id, paths}`, `bctl backlog release-files ID PATH…`, `backlog_release_files`. A path is one the plan names, or one inside a folder it names.
-The daemon first reads anew what the item changed, its own branches and files nobody committed in its worktrees included. It refuses all of the call when one of the paths has a change that
+The daemon first reads anew what the item changed. It also reads what no other look does, since a release comes within a turn: branches the agent committed on and left again (from git's
+record of its folder), branches named for the item, and its other worktrees with the files nobody committed there. A worktree that is nobody's and was made since the item started counts as its own here. It refuses all of the call when one of the paths has a change that
 is not on main, or when git can't say. Otherwise it keeps the paths with the time (`releasedFiles`) and weighs the waiting items at once. The plan's word no longer holds
 those paths; a change does, so a released file that the item changes later is held again from the next look, and one that already started beside it goes on. A file released
-inside a planned folder is free for items that name that file, not for those that name the folder. The release ends with the start it was made in: a retry begins with the whole plan.
+inside a planned folder is free for items that name that file, not for those that name the folder. The release ends with the start it was made in: a retry and a reopened item begin with the whole plan.
 
 An item's work is on main when its last commit is, or when none of its files is open. An agent may also work on a branch it made itself, in another folder: every branch its
 terminal was seen on when it took a prompt or ended a turn (`WorkSightings`) counts beside its own folder, for the files
