@@ -119,7 +119,9 @@ Known limit: an item that needs many files can be passed by smaller ones that sh
 put the smaller ones back.
 
 **What an item holds** is what its plan names and its open work, read anew at each look and never only added to: of the files its commits changed since they left
-main, those that main never had exactly as the item left them (`BacklogMain.OpenAsync`), and every file that is not committed. So a squash merge frees its files, also when
+main, and of the files that are not committed, those that main never had since then exactly as they are (`BacklogMain.NeverOnMainAsync`). What is in the folder counts, not the index;
+a file in conflict, and one of which git can't say it, is held. So what an open merge, a cherry-pick or a checkout brought from main holds nobody up, though the folder still has uncommitted
+work and nothing takes it for landed. And a squash merge frees its files, also when
 main has changed them again, and work that came in several merges has landed when the last one has. A file that git alone put together in a merge, such as in a trial of
 several branches that have all landed, is nobody's open work, but what somebody wrote in a merge is; only whoever deletes branches still counts it. An item whose start
 came to nothing is read in the same way as long as files are on record for it: a look may have met its folder while that was being made, when git can't say what
