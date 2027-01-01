@@ -68,7 +68,7 @@
   <PlanDetail title="Set a goal" {onClose}>
     <p>Name what you are working towards, for example a release or a deadline.</p>
     {#if fault}<p class="fault" role="alert" data-testid="goal-fault">{fault}</p>{/if}
-    <GoalForm asks="both" save="Set the goal" {busy} onSave={make} onCancel={onClose} />
+    <GoalForm asks="both" save="Set the goal" {busy} {now} onSave={make} onCancel={onClose} />
   </PlanDetail>
 {:else}
   {@const day = dayText(goal.goal.dueOn, now)}
@@ -77,7 +77,7 @@
     {#if fault}<p class="fault" role="alert" data-testid="goal-fault">{fault}</p>{/if}
     {#if !planAccess.mayManage}<p class="quiet">{MAY_NOT_GOALS}</p>
     {:else if editing}
-      {#key editing}<GoalForm asks={editing} title={goal.goal.title} dueOn={goal.goal.dueOn ?? null} save="Save" {busy} onSave={save} onCancel={stop} />{/key}
+      {#key editing}<GoalForm asks={editing} title={goal.goal.title} dueOn={goal.goal.dueOn ?? null} save="Save" {busy} {now} onSave={save} onCancel={stop} />{/key}
     {:else}
       <div class="acts">
         <button type="button" class="plan-btn" bind:this={buttons.title} data-testid="goal-rename" onclick={() => open('title')}>Rename</button>

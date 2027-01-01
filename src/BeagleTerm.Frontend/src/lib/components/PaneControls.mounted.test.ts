@@ -72,6 +72,45 @@ describe('PaneControls header', () => {
     expect(actions.splitNew).toHaveBeenLastCalledWith('d1', 'tile', 'down');
   });
 
+  describe('the menu beside the splits', () => {
+    const startItems = () => Array.from(document.querySelectorAll<HTMLElement>('[data-testid="pane-start-items"] [role="menuitem"]'));
+    const open = () => { q('[data-testid="pane-start-menu"]')!.click(); flushSync(); };
+
+    it('offers a terminal, Claude and Codex, to the right and below', () => {
+      render({ processId: 'tile', noSplit: true });
+      expect(startItems()).toEqual([]);
+      open();
+      expect(q('[data-testid="pane-start-menu"]')!.getAttribute('aria-expanded')).toBe('true');
+      expect(startItems().map((b) => b.textContent?.trim())).toEqual([
+        'Terminal to the right', 'Claude to the right', 'Codex to the right', 'Terminal below', 'Claude below', 'Codex below'
+      ]);
+    });
+
+    it.each([
+      ['terminal', 'right', undefined], ['claude', 'right', 'claude'], ['codex', 'right', 'codex'],
+      ['terminal', 'down', undefined], ['claude', 'down', 'claude'], ['codex', 'down', 'codex']
+    ])('%s %s starts it there and closes the menu', (id, side, program) => {
+      const modal = { active: true, set: vi.fn() };
+      render({ processId: 'page', modal });
+      open();
+      document.querySelector<HTMLElement>(`[data-testid="pane-start-${id}-${side}"]`)!.click();
+      flushSync();
+      expect(modal.set).toHaveBeenCalledWith(false);
+      expect(actions.splitNew.mock.calls).toEqual([['d1', 'page', side, program]]);
+      expect(startItems()).toEqual([]);
+    });
+
+    it('Escape closes it, starts nothing and puts the focus back on its button', () => {
+      render({ processId: 'tile', noSplit: true });
+      open();
+      startItems()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      flushSync();
+      expect(startItems()).toEqual([]);
+      expect(actions.splitNew).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(q('[data-testid="pane-start-menu"]'));
+    });
+  });
+
   it('herdr\'s order: Split right, Split down, then Zoom only while it is one of a layout\'s panes', () => {
     render({ processId: 'page' });
     expect(q('[data-testid="pane-zoom"]')).toBeNull();

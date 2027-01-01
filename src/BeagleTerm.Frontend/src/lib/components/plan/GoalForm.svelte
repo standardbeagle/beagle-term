@@ -1,7 +1,6 @@
 <script lang="ts">
   /** The name of a goal, its day, or both. Whoever shows it saves, and says why that failed. */
   import { onMount, tick } from 'svelte';
-  import { minuteClock } from '$lib/stores/activity-clock.svelte';
   import { dayText } from '$lib/utils/plan-goals';
 
   interface Props {
@@ -11,10 +10,11 @@
     dueOn?: string | null;
     save: string;
     busy: boolean;
+    now: number;
     onSave: (title: string, dueOn: string | null) => void;
     onCancel: () => void;
   }
-  let { asks, title = '', dueOn = null, save, busy, onSave, onCancel }: Props = $props();
+  let { asks, title = '', dueOn = null, save, busy, now, onSave, onCancel }: Props = $props();
 
   const MAX_TITLE_CHARS = 400;
   const uid = $props.id();
@@ -26,7 +26,7 @@
   let fault = $state<string | null>(null);
   let nameField = $state<HTMLInputElement>();
   let dayField = $state<HTMLInputElement>();
-  const said = $derived(dayText(day || null, minuteClock.now));
+  const said = $derived(dayText(day || null, now));
 
   // After a detail around it has put the keyboard on its title (PlanDetail).
   onMount(() => { void tick().then(() => (nameField ?? dayField)?.focus()); });
