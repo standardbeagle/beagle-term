@@ -295,6 +295,10 @@ One prompt in the **backlog**, which starts a new agent terminal when it is read
 What a **backlog item** will change, needs and waits for, written before it may start.
 - Avoid: spec, estimate.
 
+**Released file**
+A file of its **plan** that a started **backlog item** let go of, because it will not change it (any more). Changed after all, it is held again.
+- Avoid: freed file (all files of an item whose work is on main), dropped file.
+
 **Base branch**
 The branch the work of a **backlog item** starts from and ends on, where that is not the repository's default. Named by the item or its **project**.
 - Avoid: target branch, main (unless it is the default).
