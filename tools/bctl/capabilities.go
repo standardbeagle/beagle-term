@@ -74,6 +74,8 @@ var cliFeatures = []cliFeature{
 		desc: "bctl containers list|start <name>: the containers this host's session server stops when nobody uses them, why each stays, and starting one it stopped"},
 	{name: "cleanup", verb: "cleanup", method: "cleanup.list",
 		desc: "bctl cleanup [list [path]]: the old transcripts and temporary folders this host's session server cleans up, what a pass would do, why each stays and what was freed"},
+	{name: "branches.cleanup", verb: "branches", method: "mergedCleanup.list",
+		desc: "bctl branches cleanup|undo|setting: the worktrees and branches this host's session server removes once their work is merged, why others stay, and bringing one back"},
 	{name: "worktree.show", verb: "worktree", method: "lifetime.show",
 		desc: "bctl worktree show [path] [--json]: whose a worktree is, when it ends, and what still needs it, as put down before it was made"},
 	{name: "addons", verb: "addon", method: "addon.list",

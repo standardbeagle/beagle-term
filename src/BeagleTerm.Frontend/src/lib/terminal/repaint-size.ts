@@ -15,7 +15,7 @@
  */
 const REPAINT_SIZE = 7748;
 
-/** As for a pane's own size (InlinePtyTerminal's handleResize). */
+/** As for a pane's own size (inline-pty/sizing.svelte.ts, handleResize). */
 const MOST_CELLS = 1000;
 
 /** The part of xterm's Terminal this needs. */
