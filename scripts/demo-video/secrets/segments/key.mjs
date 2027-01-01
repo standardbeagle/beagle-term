@@ -28,10 +28,12 @@ export default async (d) => {
 
   const n2 = during(d, 'n2');
   await settings(page, 'Secrets');
-  await clickOn(page, page.getByRole('button', {name: '+ Add secret'}));
   const form = page.locator('[data-sk-editor]');
-  await fill(page, form.getByLabel('Name', {exact: false}).first(), NAME);
-  await fill(page, form.getByLabel('Value', {exact: false}).first(), KEY, {delay: 25});
+  await n2.skip(async () => {
+    await clickOn(page, page.getByRole('button', {name: '+ Add secret'}));
+    await fill(page, form.getByLabel('Name', {exact: false}).first(), NAME, {delay: 0});
+    await fill(page, form.getByLabel('Value', {exact: false}).first(), KEY, {delay: 0});
+  });
   const asked = form.getByRole('radio', {name: 'Only when asked'});
   await see(page, asked);
   await clickOn(page, form.getByText('Only when asked', {exact: true}));

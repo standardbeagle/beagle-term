@@ -111,12 +111,26 @@ export async function lived(page) {
  * Says a line while the next steps run, and resolves (when called) once both are done. A slow machine is still at
  * work when the voice has ended: the marks `<id>-over` and `<id>-on` are that wait, which `keep` in demo.json cuts
  * out. When the steps were quicker than the voice, the two marks fall together and nothing is cut.
- * `.line` is the voice alone.
+ * `.line` is the voice alone. `.skip(steps)` runs steps nobody needs to watch (typing a form) between the marks
+ * `<id>-skip` and `<id>-back`, for `keep` to cut; the voice runs on over what follows, so the line waits that much longer.
  */
 export function during(d, id) {
-  const line = say(d, id, {wait: false}).then(() => d.mark(`${id}-over`));
+  let owed = 0, skipping = Promise.resolve();
+  const line = (async () => {
+    await say(d, id);
+    const spoken = Date.now();
+    for (let left = 0; await skipping, (left = spoken + owed - Date.now()) > 0;) await d.sleep(left);
+    d.mark(`${id}-over`);
+  })();
   line.catch(() => {});   // a take that throws closes the page under the line; its own error is the one to show
   const both = async () => { await line; d.mark(`${id}-on`); };
   both.line = line;
+  both.skip = (steps) => {
+    const from = Date.now();
+    d.mark(`${id}-skip`);
+    const done = (async () => { await steps(); d.mark(`${id}-back`); owed += Date.now() - from; })();
+    skipping = done.catch(() => {});
+    return done;
+  };
   return both;
 }

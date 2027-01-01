@@ -28,6 +28,10 @@
         ],
         [
           "mark:n5-on",
+          "mark:n6-skip"
+        ],
+        [
+          "mark:n6-back",
           "mark:n6-over"
         ],
         [

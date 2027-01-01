@@ -74,12 +74,14 @@ export default async (d) => {
 
   const n6 = during(d, 'n6');
   await settings(page, 'Add-ons');
-  await clickOn(page, page.getByRole('button', {name: '+ Add add-on'}));
-  await page.getByRole('radio', {name: 'Status-bar command'}).click({force: true});
   const form = page.locator('[data-sk-editor]');
-  await fill(page, form.getByLabel('Label', {exact: false}).first(), 'Load');
   const command = form.getByPlaceholder('df -h / | tail -1');
-  await fill(page, command, LOAD, {delay: 0});
+  await n6.skip(async () => {
+    await clickOn(page, page.getByRole('button', {name: '+ Add add-on'}));
+    await page.getByRole('radio', {name: 'Status-bar command'}).click({force: true});
+    await fill(page, form.getByLabel('Label', {exact: false}).first(), 'Load');
+    await fill(page, command, LOAD, {delay: 0});
+  });
   await form.getByLabel('Every (seconds)', {exact: false}).first().fill('5');
   await spotlight(page, command, {ms: 1800});
   d.mark('form');
