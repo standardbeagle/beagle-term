@@ -30,7 +30,7 @@ and sign-in (the rest).
 | `session/new`, `session/load` | handled | a refused load falls back to a new session, and the chat says so. Model codex-session |
 | `session/prompt` | handled | one at a time; a second one waits in the daemon's own queue, not in codex-acp. Only text is sent; see above for pictures. Model codex-turn |
 | `session/cancel` | handled | with the departure below. Model codex-turn |
-| `session/set_config_option` | handled | all five settings. Model codex-session |
+| `session/set_config_option` | handled | all five settings. At every permission level but Allow all the host sends one itself before the first prompt: `mode` to `read-only`, because in `agent` (Codex's own start) and `workspace-write` Codex acts without asking. If Codex doesn't take it, the chat's header says that it may not ask. Only the window may pick a mode that doesn't ask. Model codex-session |
 | `session/set_mode`, `session/set_model` | ignored | older ways to do the same, used only for an agent without `configOptions` |
 | `authenticate`, `logout`, `authentication/*` | ignored | the user signs in with `codex login` in a terminal; BeagleTerm handles no key of a tool |
 | `session/resume` | ignored | `session/load` does it and brings the conversation back as well |
@@ -44,8 +44,8 @@ and sign-in (the rest).
 
 | Message | | |
 |---|---|---|
-| `session/request_permission`: a command, files, rights, a tool of an MCP server, an MCP server's message | handled | the card shows the options Codex sent. At other levels than Ask BeagleTerm may answer by itself, with `allow_once` only. Model codex-requests |
-| the same: a finished plan | handled | the card offers the two answers; the plan stands above it as text. Model codex-requests |
+| `session/request_permission`: a command, files, rights, a tool of an MCP server, an MCP server's message | handled | the card shows the options Codex sent. At other levels than Ask BeagleTerm may answer by itself, with `allow_once` only, but never an MCP server's message. Model codex-requests |
+| the same: a finished plan | handled | the card offers the two answers, and no permission level gives one; the plan stands above it as text. Model codex-requests |
 | several at once | handled | the oldest is on screen, the others wait. Model codex-requests |
 | `elicitation/create`, `form` | handled | fields are read from the schema, secret ones are masked. `autoResolutionMs` is not read; see above. Model codex-requests |
 | `elicitation/create`, `url` | handled | the card shows the site and opens the page |

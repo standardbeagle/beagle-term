@@ -53,6 +53,8 @@ When a `/claude` chat pauses for approval, BeagleTerm shows a **Permission Reque
 
 Each `/acp` chat has a permission selector in its header: **Ask**, **Accept edits**, **BeagleTerm reviews**, and **Allow all**. **BeagleTerm reviews** allows requests that clearly only read, edit, build, or test inside the project and asks about the rest. It uses rules, not a model, and filters only what the agent asks. It isn't a sandbox, because agents can do some things without asking. Only you can choose **BeagleTerm reviews** or **Allow all**.
 
+An agent's question, or a plan it wants to carry out, always waits for you, at every permission level. Below **Allow all**, BeagleTerm also sets up Codex and opencode so that they ask before they act; if an agent can't be set up that way, the chat's header says that it may not ask.
+
 If you pair a phone over Tailscale (the only supported way), turning on **Agent chats** in **Settings > Remote access** lets you answer `/acp` permission requests there. Prompts from `/claude` can only be answered in the window. Pairing a phone approves nothing by itself. Without **Agent chats**, a paired phone only answers [Inbox](../../inbox/) (beta) cards and agent questions.
 
 ## What keeps running when you close the window

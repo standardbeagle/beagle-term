@@ -5,18 +5,24 @@
 // Codex replays the old conversation in the words of a running turn, and describes itself (its commands, its settings) in
 // updates that look like any other. Neither is work.
 //
-// Safety: the chat says that Codex works only while a prompt is open (`works-only-on-a-prompt`), and when Codex does not have the
-// old conversation the chat says so (`says-it-starts-anew`). Each protection has a variant without it, and statewalk check finds the
+// Codex starts where it judges its own commands ("Auto review"). At every permission level but Allow all the daemon puts it where it
+// asks, ahead of the first prompt. A Codex that has no such mode, or did not take it, stays where it is.
+//
+// Safety: the chat says that Codex works only while a prompt is open (`works-only-on-a-prompt`), when Codex does not have the
+// old conversation the chat says so (`says-it-starts-anew`), and so it does while Codex may act without asking (`says-it-may-not-ask`).
+// Each protection has a variant without it, and statewalk check finds the
 // fault in each:
 //   variant `unprotected`  an update about the commands counts as work
 //   variant `replay`       the end of the replay is not told
 //   variant `silent`       the chat does not say that this is a new conversation
+//   variant `trusting`     the chat does not say that Codex judges its commands itself
 //
 // Driven against the window's own code by the window driver; the scenario plays the daemon, with codex-acp's messages. The same moves
 // are found in recordings of the real codex-acp (codex-channel-recordings.test.ts).
 //
 // Not modelled: a host that does not answer, Retry and closing the chat (agent-chat-start); taking the chat up again after a reload
-// (agent-chat-attach); signing in, which happens outside the chat; the other settings, which go the way of this one.
+// (agent-chat-attach); signing in, which happens outside the chat; the other settings, which go the way of plan mode; Allow all, at
+// which no question is promised; the daemon's part of the change (AcpPermissionLevelLifecycleTests).
 model "codex-session"
 fixture "a-codex-chat-going-on-with-an-old-conversation"
 
@@ -34,6 +40,7 @@ machine "Session" {
         move from="Starting" to="Open"
         roles "daemon"
         effect instance="history" from="Unknown" to="Shown"
+        effect instance="asking" from="Unknown" to="MayNot"
         effect instance="mode" from="Unknown" to="Default"
     }
     action "startsAnew" environment=#true description="Codex has no such conversation, and answers session/new instead" {
@@ -41,6 +48,7 @@ machine "Session" {
         roles "daemon"
         effect instance="history" from="Unknown" to="LeftBehind"
         effect instance="mode" from="Unknown" to="Default"
+        effect instance="asking" from="Unknown" to="MayNot"
     }
     action "needsSignIn" environment=#true description="Codex answers -32000: it has no sign-in" {
         move from="Starting" to="SignedOut"
@@ -96,6 +104,25 @@ machine "Mode" {
     }
 }
 
+machine "Asking" {
+    state "Unknown" initial=#true terminal=#true observe="the chat has no settings of Codex"
+    state "MayNot" terminal=#true observe="Codex is in Auto review, and the chat says that it may not ask"
+    state "Asks" terminal=#true observe="Codex is in Read-only: it asks before it runs a command or changes a file"
+    state "Unsaid" terminal=#true observe="Codex is in Auto review, and the chat says nothing of it"
+    instance "asking"
+
+    action "asksFromNowOn" environment=#true description="Codex took the mode in which it asks" {
+        move from="MayNot" to="Asks"
+        roles "daemon"
+        requires "session is Open" bound=#true
+    }
+    action "judgesItself" environment=#true description="the user put Codex back in Auto review" {
+        move from="Asks" to="MayNot"
+        roles "daemon"
+        requires "session is Open" bound=#true
+    }
+}
+
 machine "Prompt" {
     state "None" initial=#true terminal=#true observe="nothing was asked"
     state "Open" observe="it is in the chat, with no answer yet"
@@ -131,6 +158,7 @@ machine "Work" {
 
 invariant "works-only-on-a-prompt" "work is Working => prompt is Open"
 invariant "says-it-starts-anew" "session is Open => not (history is Unknown)"
+invariant "says-it-may-not-ask" "count(Asking, Unsaid) == 0"
 invariant "signed-out-is-not-at-work" "session is SignedOut => work is Idle"
 
 variant "unprotected" expect="works-only-on-a-prompt" description="an update about the commands counts as work" {
@@ -141,4 +169,12 @@ variant "replay" expect="works-only-on-a-prompt" description="the replayed answe
 }
 variant "silent" expect="says-it-starts-anew" description="the chat does not say that this is a new conversation" {
     remove "Session.startsAnew" "effect" instance="history"
+}
+variant "trusting" expect="says-it-may-not-ask" description="the chat does not say that Codex judges its commands itself" {
+    add "Asking" {
+        action "judgesItselfUnsaid" environment=#true description="Codex is in Auto review again, and nobody is told" {
+            move from="Asks" to="Unsaid"
+            roles "daemon"
+        }
+    }
 }

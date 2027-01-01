@@ -29,7 +29,7 @@ in Worktrack, by the ids in the last column.
 
 | Message | | What happens, or the reason | Task |
 |---|---|---|---|
-| `session/request_permission` | handled | answered by the chat's permission level, or a card with agy's options. Several wait in order, one on screen | |
+| `session/request_permission` | handled | answered by the chat's permission level, or a card with agy's options. agy's questions come as `elicitation/create`, which no level answers. Several wait in order, one on screen | |
 | its `content` (the change) | missing | the card shows the title | `01mb5028qwwtanb43s5a5dd291` |
 | who asks (a subagent) | missing | agy does not say it | `01mb5028qwwtanb43s5a5dd291` |
 | the open request's card after Stop | missing | it stays up, with buttons that reach nobody, until the turn ends (`Left` in the model) | `01mb559jg8b0th89b5panbn48d` |

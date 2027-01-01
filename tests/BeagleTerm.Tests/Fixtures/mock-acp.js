@@ -73,7 +73,10 @@ let mockModel = 'mock/model-a';
 // ("Ask before edits and commands"), `accept-edits` and `plan` — so a client's permission level can be seen to map
 // onto it. `/mode` echoes the current one. Off by default: other tests count this mock's options.
 const agyModes = process.env.MOCK_ACP_MODES === 'agy' || process.argv.includes('--modes=agy');
-let mockMode = 'default';
+// --modes=codex: what codex-acp 2.3.0 reports; it starts in `agent`, where it judges its commands itself.
+// --modes=codex-no-asking: the same without the mode in which it asks.
+const codexModes = process.argv.find((a) => a.startsWith('--modes=codex'));
+let mockMode = codexModes ? 'agent' : 'default';
 
 // The settings the mock reports: a model picker (opencode's shape, trimmed) and, for a client that
 // said it renders booleans, codex-acp's "fast mode" toggle — an agent must not send a boolean
@@ -99,6 +102,16 @@ function mockConfigOptions() {
         { value: 'default', name: 'Default', description: 'Ask before edits and commands, per your permission settings' },
         { value: 'accept-edits', name: 'Accept edits', description: 'Edit files without asking' },
         { value: 'plan', name: 'Plan', description: 'Plan before making changes' },
+      ],
+    });
+  }
+  if (codexModes) {
+    options.push({
+      id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mockMode,
+      options: [
+        ...(codexModes === '--modes=codex-no-asking' ? [] : [{ value: 'read-only', name: 'Read-only' }]),
+        { value: 'workspace-write', name: 'Workspace access' }, { value: 'agent', name: 'Auto review' },
+        { value: 'agent-full-access', name: 'Full access' },
       ],
     });
   }
@@ -421,7 +434,7 @@ function handle(msg) {
       if (params && params.value === 'mock/silent') break;
       if (params && params.configId === 'fast-mode') fastMode = params.value === true;
       if (params && params.configId === 'model' && typeof params.value === 'string') mockModel = params.value;
-      if (agyModes && params && params.configId === 'mode' && typeof params.value === 'string') mockMode = params.value;
+      if ((agyModes || codexModes) && params && params.configId === 'mode' && typeof params.value === 'string') mockMode = params.value;
       reply(id, { configOptions: mockConfigOptions() });
       break;
     case 'session/prompt': {
@@ -704,6 +717,25 @@ function handle(msg) {
           notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: 'FSWRITE ' + answer.outcome } } });
           reply(id, { stopReason: 'end_turn' });
         });
+        break;
+      }
+
+      // `/request {"method":…,"params":…}` sends the client any request, as the agent under test spells it, and echoes the
+      // answer as `REPLY <json>`; an error as `REPLY {"error":…}`.
+      if (text.startsWith('/request ')) {
+        const { method, params: asked } = JSON.parse(text.slice(9));
+        request(method, { sessionId, ...asked }).then((answer) => {
+          const said = answer.outcome === 'ok' ? answer.result : { error: answer.error };
+          notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: 'REPLY ' + JSON.stringify(said) } } });
+          reply(id, { stopReason: 'end_turn' });
+        });
+        break;
+      }
+
+      // `/variable NAME` echoes a variable the agent was started with.
+      if (text.startsWith('/variable ')) {
+        notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: 'ENV: ' + (process.env[text.slice(10).trim()] || '') } } });
+        reply(id, { stopReason: 'end_turn' });
         break;
       }
 

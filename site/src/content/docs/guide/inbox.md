@@ -6,6 +6,8 @@ head:
     content: Claude Code notifications when it needs input | BeagleTerm
 ---
 
+The Inbox is in beta and may still change.
+
 When Claude Code or another coding agent needs input or finishes a turn, BeagleTerm's agent notifications put the item in the Inbox in the left sidebar. Press `Ctrl+Alt+J` to jump to the next item that needs you.
 
 The agent's activity ring changes too. Its desktop tab lights up when you are on another tab or the window lacks focus. When the window lacks focus, you also get an OS notification. Terminals and agents on local, WSL, and SSH hosts all report one of the same five states.
@@ -17,14 +19,14 @@ When more than one state applies to an agent chat, docked terminal, or recognise
 | Priority | State | Label | Meaning |
 | --- | --- | --- | --- |
 | 1 | `disconnected` | Disconnected | BeagleTerm has lost its connection to the host. Work on the host keeps running; the state updates when the connection returns. |
-| 2 | `needs-input` | Waiting for you | Blocked on a permission prompt, question, confirmation, or console prompt. |
-| 3 | `stalled` | No output for a while | Work is in flight, with no new output for more than 20 seconds. |
+| 2 | `needs-input` | Needs you | Blocked on a permission prompt, question, confirmation, or console prompt. |
+| 3 | `stalled` | Quiet | Work is in flight, with no new output for more than 20 seconds. |
 | 4 | `working` | Working | A turn or command is in flight and producing output. |
-| 5 | `ready` | Ready | Connected and idle. For an agent, the turn has ended and it is waiting for your next prompt. |
+| 5 | `ready` | Idle | Connected and idle. For an agent, the turn has ended and it is waiting for your next prompt. |
 
 `disconnected` outranks everything, and `needs-input` outranks `working`, so a turn waiting on an approval prompt never hides behind a spinner.
 
-`stalled` measures silence since the last output, not total turn duration, so a slow agent that keeps writing stays `working`. Terminal cards in the dock never report `stalled` because they carry no per-output timestamp; agent chat cards and Inbox rows do.
+`stalled` measures silence since the last output, not total turn duration, so a slow agent that keeps writing stays `working`. A dock card shows it as "quiet" with the time.
 
 ## Where notifications and attention show
 
@@ -34,10 +36,10 @@ The same session-server state drives six places:
 - **Messages.** An envelope with a count marks a terminal whose agent has messages it has not read, from another agent or from BeagleTerm itself. It shows wherever the terminal does: its dock card or icon, its sidebar row, its pane title, and its card on the phone. Select it to see who sent each message and what it says. Looking does not mark them read; the mark goes when the agent reads them.
 - **Desktop tabs and OS notifications.** A process that needs you lights its desktop tab when another tab is active or the window lacks focus. If the window lacks focus, you also get an OS notification, and on Windows the taskbar button flashes. To hear a chime whenever a tab lights, turn on **Sound when something needs you** in Settings (off by default).
 - **The count of what needs you.** While any question, interview, permission prompt, host request, or terminal waiting at a prompt is open on any host, the status bar shows how many are open. Hover over it to see each one; click it to go to the next one waiting, oldest first.
-- **The question panel.** A new question opens the panel by itself. It never takes the keyboard, so you can go on typing. While the panel is closed and something waits, a tab on the window's edge says how many (**2 need you**); click it to open the panel.
+- **The question panel.** A question opens in the question panel beside your terminals or in a **Questions** dialog, and clicking the count in the status bar takes you to it. In the next beta, a new question opens the panel by itself unless the window is so narrow that it would cover the terminals. It never takes the keyboard, so you can go on typing.
 - **The Inbox.** The Inbox in the left sidebar groups live work into these sections:
-  - **Needs you:** everything that waits for you on any connected host, longest waiting first: questions, permission prompts, consent requests, questions in a plan, and terminals on desktops you have closed. The number on the Inbox tab, the status bar, the question panel, the Projects pages and `Ctrl+Alt+J` all go by this list. A chat permission prompt is listed with **Open the chat**, which takes you to the chat panel to answer it. The **X** on a card puts it away without an answer: what asked keeps waiting. A question in a plan, or a terminal on a desktop you have closed, is hidden in this window only: a line below the list says how many are hidden and still open, with **Show again**. Asked anew, it shows by itself.
-  - **To review:** finished turns, unread notices, and messages that want something done but ask you nothing. **Dismiss all 15** removes the listed notices that only want to be read, in one press; the number says how many. Questions, permission prompts, sign-ins, and anything else that waits for you stay, and so does a notice that arrives after the press. For five seconds **Undo** (or `Ctrl+Z` outside a text field) brings them all back; after that they are deleted on their hosts. If a host is not connected, its notices stay, and BeagleTerm says so.
+  - **Needs you:** everything that waits for you on any connected host, longest waiting first: questions, permission prompts, consent requests, and (in the next beta) questions in a plan and terminals on desktops you have closed. In the next beta, the number on the Inbox tab, the status bar, the question panel, the Projects pages and `Ctrl+Alt+J` all go by this list. A chat permission prompt is listed with **Open the chat**, which takes you to the chat panel to answer it. The **X** on a card puts it away without an answer: what asked keeps waiting. In the next beta, a question in a plan, or a terminal on a desktop you have closed, is hidden in this window only: a line below the list says how many are hidden and still open, with **Show again**. Asked anew, it shows by itself.
+  - **To review:** finished turns, unread notices, and messages that want something done but ask you nothing. In the next beta, **Dismiss all 15** removes the listed notices that only want to be read, in one press; the number says how many. Questions, permission prompts, sign-ins, and anything else that waits for you stay, and so does a notice that arrives after the press. For five seconds **Undo** (or `Ctrl+Z` outside a text field) brings them all back; after that they are deleted on their hosts. If a host is not connected, its notices stay, and BeagleTerm says so.
   - **Working:** work in flight.
   - **No status:** agents that have not said whether they are working or done.
   - **Ignored:** terminals whose requests for attention you have muted. You can turn notifications for them back on here.
@@ -53,15 +55,15 @@ The same session-server state drives six places:
 An agent running with the [agent plugin](../agents/plugin/) can post directly to the window instead of printing questions into scrollback:
 
 - **Notices and option cards.** An agent posts a status update, a finished report, or a single decision with options. The card opens in the question panel and marks the agent's recommended choice. Your selection goes back to the owning terminal, whichever tab has focus.
-- **Pages.** An agent can attach a report or a design page to a notice or a question. You read it in the panel, with the question beside or below it, and on the phone it opens over the whole screen.
-- **One panel, one list.** Questions, interviews, and pages from every terminal and host are in the same panel: the list on top, the one you chose below it.
+- **Pages.** An agent's HTML page opens in the file viewer. In the next beta, an agent can attach a report or a design page to a notice or a question. You read it in the panel, with the question beside or below it, and on the phone it opens over the whole screen.
+- **One panel, one list.** Each desktop shows one notice at a time in its own panel. In the next beta, questions, interviews, and pages from every terminal and host are in one panel: the list on top, the one you chose below it.
 - **Interviews.** When an agent needs several decisions before starting, it opens a thread with one card per decision (choices, yes/no, sliders, rankings, side-by-side mockups, or a sketch) and finishes with a summary you confirm or correct.
-- **The panel fits the window.** With enough width, the question panel sits to the right of your terminals. In a narrow or portrait window it sits above them at full width, so the terminals stay readable. Drag the edge it shares with the terminals to resize it, or use the arrow keys when that edge has focus; double-click the edge to go back to the default size. BeagleTerm remembers the width and the height separately. If you resize the window while answering, the panel moves and keeps what you typed.
-- **Pop it out.** **Pop out** puts the panel over the window. Drag it by its top, or resize it at any edge or corner, with the mouse, by touch, or with the arrow keys. It remembers its place and always stays inside the window. **Put back** returns it beside the terminals.
+- **The panel fits the window.** With enough width, the question panel sits to the right of your terminals. In a narrow or portrait window it sits above them at full width, so the terminals stay readable; in the next beta, below 640 px it opens as a full sheet over the terminals instead. Drag the edge it shares with the terminals to resize it, or use the arrow keys when that edge has focus; double-click the edge to go back to the default size. BeagleTerm remembers the width and height separately. In the next beta, it remembers the width and the place of a popped-out panel. If you resize the window while answering, the panel moves and keeps what you typed.
+- **Pop it out.** In the next beta, **Pop out** puts the panel over the window. Drag it by its top, or resize it at any edge or corner, with the mouse, by touch, or with the arrow keys. It remembers its place and always stays inside the window. **Put back** returns it beside the terminals.
 - **Read notices leave the list.** A project's notices list shows what is unread and anything still waiting for your answer. Notices you have read are under **Earlier** at the bottom of the list.
 - **Hiding is not dismissing.** Pressing `Esc` or the close button hides the panel. Nothing is sent, the questions stay open, and the agent keeps waiting.
 - **Dismiss ends the request.** The **Dismiss** button on a card closes the request, and an agent waiting on it is told you dismissed it.
-- **One click puts the panel away.** When you answer or dismiss the last item in the question panel, it shows **All caught up** and closes by itself. If something else is waiting, the panel opens that item instead. The close button (×) and `Esc` always close the whole panel in one press, whatever else is waiting, and send nothing: no notice is dismissed and the rest stay in your Inbox. To move between messages use the **‹ 1 of 3 ›** arrows (or `J` / `K`). **✓ Mark read** in the panel's header, or **Mark read** at the bottom of a notice, marks it read and opens the next one. **Dismiss** (or `D`) removes a notice. **Dismiss all**, above the list in the panel, removes every listed notice that only wants to be read and leaves the questions. A project's notices list and **To review** on the phone have the same button.
+- **One click puts the panel away.** When you answer or dismiss the last item in the question panel, it shows **All caught up** and closes by itself. If something else is waiting, the panel opens that item instead. The close button (×) and `Esc` always close the whole panel in one press, whatever else is waiting, and send nothing: no notice is dismissed and the rest stay in your Inbox. To move between messages use the **‹ 1 of 3 ›** arrows (or `J` / `K`). **✓ Mark read** in the panel's header, or **Mark read** at the bottom of a notice, marks it read and opens the next one. **Dismiss** (or `D`) removes a notice. **Dismiss all** in a project's notices list removes every listed notice that only wants to be read and leaves the questions. In the next beta, the same button appears above the list in the panel, in **To review** in the Inbox, and in **To review** on the phone, along with **Undo**.
 
 See [Agents in BeagleTerm](../features/agents-in-beagleterm/) for the full list of cards, surfaces, and panels an agent can open. Without the plugin, a program can still post with `bctl notice post` or `bctl ask`, and BeagleTerm still tracks a recognised agent CLI's state from outside.
 
@@ -86,10 +88,10 @@ When a phone has received a Web Push notification for a waiting item, the web ho
 
 ### Prompts you answer only where they were raised
 
-Two prompts cannot be answered from an Inbox card or from another device:
+Two prompts cannot be answered from an Inbox card:
 
 - **SSH credentials:** answer in the connecting window.
-- **Agent chat permissions:** answer in the `/claude` or `/acp` chat panel. The `needs-input` state still clears everywhere once answered.
+- **Agent chat permissions:** answer `/claude` prompts in the `/claude` chat panel; `/claude` is not reachable from a paired phone. Answer `/acp` prompts in the `/acp` chat panel, or in the chat view on a paired phone if you gave it the **Agent chats** permission. The `needs-input` state still clears everywhere once answered.
 
 ## When attention clears
 

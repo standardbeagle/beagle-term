@@ -10,14 +10,13 @@
 
 import { test, expect, type Page } from '@playwright/test';
 import { closeAllSessions, runCommand, textarea, readXtermContentIn, typeInXtermIn } from '../fixtures';
-import { dockOpen } from '../fixtures/dock';
+import { dockCards, dockOpen } from '../fixtures/dock';
 
 const active = '.desktop-content:not(.hidden)';
 // A docked terminal's block stays mounted, hidden in a parked slot: only what is on screen counts here.
 const blocks = (page: Page) => page.locator(`${active} .exec-slot:not(.parked) .execution-block`);
 const liveTerminalBlock = (page: Page) => blocks(page).filter({ has: page.locator('.inline-pty:not(.exited) .xterm') });
 
-const dockCards = (page: Page) => page.locator('aside.dock-sidebar .dock-card');
 
 type DesktopStore = {
   activeDesktopId: string | null;

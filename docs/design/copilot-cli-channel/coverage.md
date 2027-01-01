@@ -18,7 +18,7 @@ in which the message is a step: S session, T turn, R requests, E end of the chan
 | `session/close` | not sent: one chat has one program, which ends with the chat | E |
 | `session/prompt` | sent one at a time; what the user writes in a turn waits in the chat's queue, so it never replaces the running prompt | S, T, E |
 | `_session/steering` | **Gap 6**: not sent; the queue holds the text until the turn ends | none |
-| `session/set_config_option` | sent for the mode, the model and every other setting, also in a turn. A refusal is shown and the turn goes on | S |
+| `session/set_config_option` | sent for the mode, the model and every other setting, also in a turn. The host itself sends Agent for Autopilot, and `off` for `allow_all`, which Autopilot turns on and leaving it leaves on; while either stays, the header says that Copilot may not ask. Only the window may turn them on. A refusal is shown and the turn goes on | S |
 | `session/set_mode`, `session/set_model` | not sent: they are for an agent without `configOptions`, and Copilot has them | S (the recordings use them for the same step) |
 | `session/cancel` | sent by Stop. After five seconds without an answer the chat says that the turn stopped | T, R |
 | `session/resume`, `session/fork`, `session/delete` | not sent: Copilot does not have them | none |
