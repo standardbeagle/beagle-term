@@ -240,9 +240,13 @@ finished command, terminal, operation and fleet run shares (`RunOutcome` in `Bea
 table tman and fleet-run use): `passed`, `failed-verdict`, `infra-failed`, `cancelled` or `unknown`
 (`CheckOutcomes.For`):
 
-- A `failed` run with failing tests or errors, or one that exited 1..125, is `failed-verdict`: a finding.
-- Exit 75, 124, 126, 127 or 137 is `infra-failed` (tempfail, timeout, program not found, killed). A `testwalk`
-  run follows testwalk's own exits: 1 and 4 are verdicts, 2, 3, 5, 6 and 7 are the harness's or host's.
+- A `failed` run with failing tests or errors, or one that exited 1..127, is `failed-verdict`: a finding.
+- A program that crashed (a crash signal, or a crash status on Windows) is `failed-verdict` with the cause `crashed`.
+- No exit code alone is `infra-failed`, also not 75, 124, 126 or 127: the program, or a script around it, can return each.
+  Only a `testwalk` run says by its exit that the harness or the host failed: 2, 3, 5, 6 and 7; 1 and 4 are verdicts.
+- Exit 137 that nobody asked for is `unknown`: something killed it, and nothing says what.
+- A failed test run in which no test and no error was seen is `unknown`, with the cause `no-test-seen`: its tool may have
+  broken before the first test.
 - `alerts` is true for `infra-failed` and for a cancel by the system. It is the only thing that turns a run
   red (the needs-attention ring); the window renders it and never re-decides from `state` or `exitCode`.
   Desktop attention (`kind: 'finished'`) is raised separately for any run that changes to `failed` (not

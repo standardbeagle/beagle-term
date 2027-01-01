@@ -17,16 +17,19 @@ public class RunOutcomeTests
     [InlineData(0, null, "passed", null, null, false)]
     [InlineData(1, "dotnet test", "failed-verdict", "exit-1", null, false)]
     [InlineData(2, "npx vitest run", "failed-verdict", "exit-2", null, false)]
-    [InlineData(75, "sh admit-test.sh", "infra-failed", "tempfail", null, true)]
-    [InlineData(124, "timeout 5 make", "infra-failed", "timeout", null, true)]
-    [InlineData(126, "./not-executable", "infra-failed", "tool-missing", null, true)]
-    [InlineData(127, "nosuchtool", "infra-failed", "tool-missing", null, true)]
+    [InlineData(75, "sh admit-test.sh", "failed-verdict", "exit-75", null, false)]
+    [InlineData(124, "timeout 5 make", "failed-verdict", "exit-124", null, false)]
+    [InlineData(126, "./not-executable", "failed-verdict", "exit-126", null, false)]
+    [InlineData(127, "nosuchtool", "failed-verdict", "exit-127", null, false)]
     [InlineData(130, "npm test", "cancelled", "interrupted", "owner", false)]
     [InlineData(143, "npm test", "cancelled", "interrupted", "owner", false)]
     [InlineData(RunOutcome.WindowsControlCExit, "dotnet test", "cancelled", "interrupted", "owner", false)]
-    [InlineData(137, "dotnet test", "infra-failed", "killed-sigkill", null, true)]
-    [InlineData(134, "dotnet test", "unknown", "signal-6", null, false)]
-    [InlineData(-1073741819, "app.exe", "unknown", "exit--1073741819", null, false)]
+    [InlineData(137, "dotnet test", "unknown", "killed-sigkill", null, false)]
+    [InlineData(134, "dotnet test", "failed-verdict", "crashed", null, false)]
+    [InlineData(139, "testwalk", "failed-verdict", "crashed", null, false)]
+    [InlineData(129, "npm test", "unknown", "signal-1", null, false)]
+    [InlineData(-1073741819, "app.exe", "failed-verdict", "crashed", null, false)]
+    [InlineData(-5, "app.exe", "unknown", "exit--5", null, false)]
     [InlineData(1, "testwalk --tier unit", "failed-verdict", "tests-failed", null, false)]
     [InlineData(4, "testwalk", "failed-verdict", "vacuous", null, false)]
     [InlineData(2, "testwalk", "infra-failed", "harness-unreadable", null, true)]
@@ -81,13 +84,13 @@ public class RunOutcomeTests
     [InlineData(CheckStates.Passed, 0, "dotnet", 0, 0, "passed", false)]
     [InlineData(CheckStates.Failed, 1, "dotnet", 2, 0, "failed-verdict", false)]
     [InlineData(CheckStates.Failed, null, "kw", 0, 3, "failed-verdict", false)]
-    [InlineData(CheckStates.Failed, 127, "eslint", 0, 0, "infra-failed", true)]
+    [InlineData(CheckStates.Failed, 127, "eslint", 0, 0, "failed-verdict", false)]
     [InlineData(CheckStates.Failed, 2, "testwalk", 0, 0, "infra-failed", true)]
     [InlineData(CheckStates.Failed, 134, "dotnet", 3, 0, "failed-verdict", false)]
-    [InlineData(CheckStates.Failed, 134, "dotnet", 0, 0, "unknown", false)]
+    [InlineData(CheckStates.Failed, 134, "dotnet", 0, 0, "failed-verdict", false)]
     [InlineData(CheckStates.Failed, 0, "dotnet", 0, 1, "failed-verdict", false)]
     [InlineData(CheckStates.Cancelled, 130, "vitest", 0, 0, "cancelled", false)]
-    [InlineData(CheckStates.Cancelled, 137, "vitest", 0, 0, "infra-failed", true)]
+    [InlineData(CheckStates.Cancelled, 137, "vitest", 0, 0, "unknown", false)]
     [InlineData(CheckStates.Cancelled, null, "vitest", 0, 0, "cancelled", false)]
     public void A_checks_failing_tests_are_a_verdict_and_only_the_machinery_alerts(
         string state, int? exit, string tool, int failedTests, int errors, string outcome, bool alerts)
@@ -101,6 +104,20 @@ public class RunOutcomeTests
     {
         var o = CheckOutcomes.For(CheckStates.Cancelled, 137, "dotnet", stopped: true)!;
         Assert.Equal((RunOutcome.Cancelled, RunOutcome.ByOwner, false), (o.Outcome, o.CancelledBy, o.Alerts));
+    }
+
+    /// <summary>A test tool that broke before its first test must not pass as "tests failed".</summary>
+    [Theory]
+    [InlineData(1, "vitest", 0, 0, RunOutcome.Unknown, "no-test-seen")]
+    [InlineData(1, "vitest", 0, 2, RunOutcome.FailedVerdict, "errors")]
+    [InlineData(1, "vitest", 1, 0, RunOutcome.FailedVerdict, "tests-failed")]
+    [InlineData(139, "vitest", 0, 0, RunOutcome.FailedVerdict, RunOutcome.Crashed)]
+    [InlineData(1, "testwalk", 0, 0, RunOutcome.FailedVerdict, "tests-failed")]
+    [InlineData(2, "testwalk", 0, 0, RunOutcome.InfraFailed, "harness-unreadable")]
+    public void A_failed_test_run_that_named_no_test_is_not_known(int exit, string tool, int failed, int errors, string outcome, string cause)
+    {
+        var run = new CheckRun { Id = "c", Kind = CheckKinds.Test, Tool = tool, State = CheckStates.Failed, ExitCode = exit, Counts = new(errors, 0, 0, failed, 0) };
+        Assert.Equal((outcome, cause), (run.Outcome!.Outcome, run.Outcome.Cause));
     }
 
     [Fact]
@@ -157,10 +174,10 @@ public class RunOutcomeTests
     [Theory]
     [InlineData(129, true, RunOutcome.Cancelled, false)]
     [InlineData(137, true, RunOutcome.Cancelled, false)]
-    [InlineData(137, false, RunOutcome.InfraFailed, true)]
+    [InlineData(137, false, RunOutcome.Unknown, false)]
     [InlineData(2, true, RunOutcome.FailedVerdict, false)]
     [InlineData(0, true, RunOutcome.Passed, false)]
-    public void A_program_ended_on_request_is_cancelled_and_one_killed_by_another_alerts(int code, bool stopped, string outcome, bool alerts)
+    public void A_program_ended_on_request_is_cancelled_and_who_killed_another_is_not_known(int code, bool stopped, string outcome, bool alerts)
     {
         var exit = ProcessRpcHandler.ExitOutcome(code, true, false, "npm test", stopped: stopped);
         Assert.Equal((outcome, alerts), (exit.Outcome, exit.Alerts));
@@ -190,6 +207,7 @@ public class RunOutcomeTests
         Assert.Equal(RunOutcome.Cancelled, OperationStore.OutcomeOf(OperationStore.States.Cancelled, null, "x")!.Outcome);
         Assert.Equal(RunOutcome.Unknown, OperationStore.OutcomeOf(OperationStore.States.Lost, null, "x")!.Outcome);
         Assert.Equal(RunOutcome.FailedVerdict, OperationStore.OutcomeOf(OperationStore.States.Exited, 1, "dotnet test")!.Outcome);
-        Assert.True(OperationStore.OutcomeOf(OperationStore.States.Exited, 127, "nope")!.Alerts);
+        Assert.True(OperationStore.OutcomeOf(OperationStore.States.Exited, null, "nope", neverRan: true)!.Alerts);
+        Assert.False(OperationStore.OutcomeOf(OperationStore.States.Exited, 127, "nope")!.Alerts);
     }
 }
