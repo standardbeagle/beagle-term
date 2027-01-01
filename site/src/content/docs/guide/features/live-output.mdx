@@ -123,12 +123,16 @@ Only text leaves the PowerShell session, while the objects themselves stay insid
 
 A `tbl` table holds at most 500 rows, 24 columns, 500 characters per cell, and 240 KiB in total. If anything gets cut, the line below the table says how much was left out.
 
-## Show pictures in a terminal tile
+## View pictures and charts
 
-A terminal tile draws pictures that a program prints in the Sixel or iTerm2 inline image format, so you can check a chart without leaving your shell. Once you install `chafa` (a separate tool, not part of BeagleTerm), run:
+When filenames won't tell you whether screenshots look right, run `ls screenshots` in the command bar. Above the list are five views: long, grid, tree, cols, and **tiles**. Click **tiles** to preview each PNG, other common images (JPEG, GIF, WebP, SVG), and videos with nothing to install, locally or on a WSL or SSH host. An image over 20 MB keeps its plain icon.
+
+Rest the pointer on a tile to see it larger, with its size in pixels, or click to open the viewer (**Open in panel** keeps it beside the terminal). `/view checkout.png` opens one by name.
+
+Inside a terminal tile, BeagleTerm also draws pictures a program prints in the Sixel or iTerm2 inline image format (Kitty's image format isn't supported). For example, `gnuplot` (installed separately) draws a chart without saving a file:
 
 ```
-chafa -f sixel chart.png
+gnuplot -e "set term sixelgd scroll; plot sin(x)"
 ```
 
-The session server keeps the picture, so it's still there after you reload or close and reopen the window. Only pictures wholly on the screen come back, not ones scrolled out of sight or from before the terminal's width changed. A picture over 4 MiB is shown but not kept; see [limitations](../../reference/limitations/) for the rest.
+The session server keeps that picture, so it's still there after you reload or close and reopen the window. Only pictures wholly on the screen come back, not ones scrolled out of sight or from before the terminal's width changed. Over 4 MiB, a picture is shown but not kept; see [limitations](../../reference/limitations/) for the rest.
