@@ -111,6 +111,7 @@ export default defineConfig({
                 'guide/features/live-output',
                 'guide/features/bash',
                 'guide/features/background-and-dock',
+                'guide/features/services',
                 'guide/features/notifications-and-status-bar',
                 'guide/features/secrets',
                 'guide/features/your-own-commands',
