@@ -426,8 +426,8 @@ forgotten by the same message that renews the rest; the broker re-sends to every
 after each vault change and every 4h. The local daemon leases its own `local` secrets to itself.
 
 The remote daemon keeps it in `SecretLeaseCache` — memory only, pinned (no swap where the OS
-allows it), zeroed on expiry. Leases expire (default 12h, per-secret setting) and are renewed while
-the bridge is up; a remote daemon whose bridge has been gone longer than the lease forgets
+allows it), given to nothing after expiry (§7.1 on masking). Leases expire (default 12h, per-secret
+setting) and are renewed while the bridge is up; a remote daemon whose bridge has been gone longer than the lease forgets
 everything. A remote restart forgets everything — the transcript rule ("what a restart keeps is the
 record, never the process") becomes "nothing" for secrets, on purpose.
 
@@ -550,7 +550,8 @@ secrets" testable in one place — extend them rather than writing a second walk
 - **Rotate:** the user pastes the new value; the vault replaces it; every live lease is re-sent.
   New processes get the new value; running ones keep the old one, and the UI lists where it is
   still running ("3 processes on buildhost3 started before the rotation").
-- **Revoke on a host:** `secret.revoke` → the cache is wiped; `on-request` fetches fail from then on;
+- **Revoke on a host:** `secret.revoke` → the daemon holds it no longer and only masks it (§7.1);
+  `on-request` fetches fail from then on;
   running processes keep what they have (§2), and the UI says so with the same list.
 - **Delete:** revoke everywhere, then the vault entry is removed.
 
@@ -600,11 +601,16 @@ is exactly what it is.
 
 Every daemon that holds a value (the local one, and a remote one with a lease) runs its PTY and
 pipe output through a redactor **before** the ring, the screen and the transcript see it: a
-multi-pattern matcher (Aho–Corasick over the leased values, plus their base64 and URL-encoded
-forms) that replaces a match with `‹secret:OPENAI_API_KEY›`. It must handle a value split across
-two output chunks (keep a tail of `maxLen-1` bytes between chunks) and must not cut an escape
+multi-pattern matcher (over the leased values and their URL-encoded form) that replaces a match with
+`‹secret:OPENAI_API_KEY›`. It must handle a value split across two output chunks (keep a tail of `maxLen-1` bytes between chunks) and must not cut an escape
 sequence in half. Values shorter than 8 characters are not redacted (false positives on short
 strings would mangle output) and the UI warns that they will not be.
+
+A value stays in the matcher after it was replaced, revoked or ran out, as long as the daemon lives: a
+program started with it has it still. It is in memory for that only; nothing is given it any more. A
+daemon that started later never had it.
+
+The HTTP client also masks, in a response, the Basic sign-in it made from a value.
 
 Redaction is defence in depth, not a guarantee — a program can transform a value before printing
 it. The spec does not claim more than that.

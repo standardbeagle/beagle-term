@@ -12,7 +12,7 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// backend: <c>secret.leasesFor</c>, which it lends on to a remote host's daemon, and <c>secret.credential</c>,
 /// for a login it makes itself. A daemon without a vault answers these with <c>reason: "no-vault"</c>.</item>
 /// <item><b>The lease cache</b> — every daemon: <c>secret.lease</c> takes values in memory,
-/// <c>secret.revoke</c> forgets them, <c>secret.status</c> says what is held (names, never values),
+/// <c>secret.revoke</c> gives them to nothing any more, <c>secret.status</c> says what is held (names, never values),
 /// and <c>secret.resolve</c> hands held values to a program on this host that asks by name
 /// (<c>bctl secret run</c> — SPEC §5.3 on-request delivery).</item>
 /// </list>
