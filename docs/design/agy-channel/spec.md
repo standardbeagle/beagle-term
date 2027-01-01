@@ -84,7 +84,8 @@ Modes are `default`, `accept-edits`, `plan` and, with the sandbox on, `auto` (ve
 | `elicitation/create`, form | as above, if the client announced forms | `accept` with `q1` or `q1_other`, `decline`, `cancel` | recorded, `question-answered`, `question-declined` |
 
 agy never offers "always". It takes the answers in any order (recorded, `two-approvals` in the other order, `two-approvals-in-order` in the order
-asked). A subagent asks through the same session and does not say that it is one (recorded, `two-subagents`; changelog 1.5.16). No request
+asked). A subagent asks through the same session. The id of its call is `<its own id>:<the call's id>`, so it shows that a subagent asks; nothing
+connects that id with the `invoke_subagent` call that started it, so which of several asks is not said (recorded, `two-subagents`; changelog 1.5.16). No request
 for a file or a terminal (`fs/*`, `terminal/*`) was ever sent, though the client announced both, and none with `mode: "url"`.
 
 ### Notifications
@@ -113,7 +114,10 @@ announced by the recorder. That is no proof that agy never sends them.
 | announced | `in_progress`; a subagent's call `pending` |
 | agy is about to ask | `pending` |
 | allowed, or a question answered or declined | `in_progress`, then `completed` or `failed` |
-| denied | `failed` |
+| denied | `in_progress`, then `failed`, with a word to the model in its output |
+| a command that ends with an error | `completed`; `rawOutput` has `output` and `exit_code` (recorded, `command-failed`) |
+| a subagent is started (`invoke_subagent`: `Role`, `Prompt`, `TypeName`) | `completed` at once. That the subagent ended, or how, is never sent (recorded, `two-subagents`) |
+| a plan is handed over, in plan mode | a file written with `ArtifactMetadata.RequestFeedback`, without an approval; then the turn ends. The next message is the answer, and the mode stays Plan until the client sets it (recorded, `plan-approved`) |
 
 ## Endings and errors
 

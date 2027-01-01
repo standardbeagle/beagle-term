@@ -8,11 +8,37 @@
   import { changeBetween } from '$lib/utils/proposed-change';
   import ProposedChange from './ai/ProposedChange.svelte';
 
-  let { asked, prompts }: { asked: AcpPermissionPrompt; prompts: AcpPrompts } = $props();
+  interface Props {
+    asked: AcpPermissionPrompt;
+    prompts: AcpPrompts;
+    /** The subagent that asks, when it is not the chat's own agent. */
+    askedBy?: string | null;
+    /** Tells the agent something, as a message of the user's. */
+    onTell?: (message: string) => void;
+  }
+  let { asked, prompts, askedBy = null, onTell }: Props = $props();
+
+  const says = (kind: string | undefined) => (kind?.startsWith('reject') ? 'deny' : kind === 'allow_always' ? 'always' : 'allow');
+  const refusal = $derived(asked.options.find((o) => o.kind === 'reject_once') ?? asked.options.find((o) => o.kind?.startsWith('reject')));
+  const agentsAlways = $derived(asked.options.filter((o) => o.kind === 'allow_always'));
+
+  let explaining = $state(false);
+  let reason = $state('');
+
+  /** ACP's answer has no room for a reason: it follows the no, as a message. */
+  function denyWithReason() {
+    const why = reason.trim();
+    if (!refusal || !why) return;
+    // Read first: once it is answered, the next request is asked about.
+    const message = `I denied “${asked.title.slice(0, 200)}”: ${why}`;
+    if (prompts.respondPermission(refusal.optionId)) onTell?.(message);
+  }
+  const focus = (el: HTMLElement) => el.focus();
 </script>
 
 <div class="acp-permission-card">
-  <div class="acp-permission-title">{showControls(asked.review?.subject ?? asked.title)}</div>
+  {#if askedBy}<div class="by" data-testid="acp-permission-asked-by">Asked by a subagent: <strong>{showControls(askedBy)}</strong></div>{/if}
+  <div class="acp-permission-title">{showControls((asked.review?.reason ? asked.review.subject : null) ?? asked.title)}</div>
   {#if asked.changes}
     <div class="acp-permission-changes" data-testid="acp-permission-changes">
       {#each asked.changes as { path, before, after }, i (i)}
@@ -24,7 +50,7 @@
       {/each}
     </div>
   {/if}
-  {#if asked.review}
+  {#if asked.review?.reason}
     <div class="acp-review-reason" class:risky={asked.review.risky} data-testid="acp-review-reason">
       BeagleTerm asks because: <strong>{asked.review.reason}</strong>
     </div>
@@ -35,14 +61,36 @@
       {notDeliveredWord(asked.failure)}
     </div>
   {/if}
+  {#if asked.review?.canRemember || agentsAlways.length}
+    <dl class="scopes" data-testid="acp-permission-scope">
+      {#if asked.review?.canRemember}
+        <div><dt>Always allow in this project:</dt> <dd>BeagleTerm answers for you from now on, in this project only, and only for exactly
+          {#if asked.review.subject}<code>{showControls(asked.review.subject)}</code>{:else}this{/if}. Take it back in Settings › Shell.</dd></div>
+      {/if}
+      {#each agentsAlways as opt (opt.optionId)}
+        <div><dt>{showControls(opt.name ?? opt.optionId)}:</dt> <dd>the agent's own, and the agent decides what it covers.</dd></div>
+      {/each}
+    </dl>
+  {/if}
+  {#if explaining}
+    <textarea class="reason" rows="2" bind:value={reason} use:focus data-testid="acp-deny-reason-text" aria-label="Why not, or what should the agent do instead?"
+      placeholder="Why not, or what should the agent do instead? It is sent as a message after the denial."></textarea>
+  {/if}
   <div class="acp-permission-options">
     {#each asked.options as opt (opt.optionId)}
-      <button type="button" class="acp-option-btn" onclick={() => prompts.respondPermission(opt.optionId)}>
-        {opt.name ?? opt.optionId}
+      <button type="button" class="acp-option-btn {says(opt.kind)}" onclick={() => prompts.respondPermission(opt.optionId)}>
+        {showControls(opt.name ?? opt.optionId)}
       </button>
     {/each}
+    {#if refusal && onTell}
+      {#if explaining}
+        <button type="button" class="acp-option-btn deny" data-testid="acp-deny-with-reason" disabled={!reason.trim()} onclick={denyWithReason}>Deny with this reason</button>
+      {:else}
+        <button type="button" class="acp-option-btn deny" data-testid="acp-deny-explain" data-answers-nothing onclick={() => (explaining = true)}>Deny with a reason…</button>
+      {/if}
+    {/if}
     {#if asked.review?.canRemember}
-      <button type="button" class="acp-option-btn" data-testid="acp-review-always" disabled={prompts.remembering}
+      <button type="button" class="acp-option-btn always" data-testid="acp-review-always" disabled={prompts.remembering}
         title="Allow exactly this, in this project, without asking again"
         onclick={() => void prompts.remember(asked.requestId, 'allow')}>Always allow in this project</button>
     {/if}
@@ -80,6 +128,16 @@
     font-weight: 500;
     cursor: pointer;
   }
+  .acp-option-btn.always, .acp-option-btn.deny { background-color: transparent; box-shadow: inset 0 0 0 1px currentColor; }
+  .acp-option-btn.always { color: var(--tx-done); }
+  .acp-option-btn.deny { color: var(--tx-error); }
+  .acp-option-btn:disabled { opacity: 0.5; cursor: default; }
+  .by { font-size: 0.85em; overflow-wrap: anywhere; }
+  .scopes { margin: 0; font-size: 0.8em; color: var(--fg-secondary); overflow-wrap: anywhere; }
+  .scopes dt { display: inline; font-weight: 600; }
+  .scopes dd { display: inline; margin: 0; }
+  .scopes code { white-space: pre-wrap; }
+  .reason { box-sizing: border-box; width: 100%; max-height: 200px; resize: vertical; font: inherit; font-size: 0.85em; }
   .acp-option-btn.cancel,
   .acp-option-btn.dismiss { background-color: var(--bg-tertiary); color: var(--fg-secondary); }
   .acp-review-reason { font-size: 0.85em; padding: 0.35rem 0.5rem; border-left: 3px solid var(--border-color); background: var(--bg-tertiary); }

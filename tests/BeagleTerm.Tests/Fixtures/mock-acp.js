@@ -503,7 +503,7 @@ function handle(msg) {
         });
         notify('session/update', {
           sessionId,
-          update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-mock-1', status: 'completed' },
+          update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-mock-1', status: 'completed', rawOutput: 'entry-a entry-b' },
         });
         reply(id, { stopReason: 'end_turn' });
         break;

@@ -77,6 +77,8 @@ export function panelDriver(ev, {url, agent}) {
     },
     async approve() { const yes = permission.locator(its.approve); await d.click(yes, (await yes.innerText()).replace(/^\d\s*/, '').trim()); },
     async deny(label) { await d.click(permission.locator(its.deny).first(), label); },
+    /** Whether the card is one that takes a reason: a plan's always does. */
+    async takesReason() { return await permission.getByTestId('permission-explain').count() > 0; },
     /** Says no with a text, in the card itself. */
     async denyWithReason(text) {
       await d.click(permission.getByTestId('permission-explain'), 'the button that opens the field for a reason');
@@ -102,7 +104,9 @@ export function panelDriver(ev, {url, agent}) {
       const fold = chat.getByTestId('turn-fold').last();
       if (await fold.count()) {
         await d.click(fold.getByTestId('turn-fold-toggle'), "the line of the turn's work");
-        for (const row of await fold.locator('.row-toggle[aria-expanded="false"]').all()) await d.click(row, (await row.innerText()).trim());
+        const closed = fold.locator('.row-toggle[aria-expanded="false"]');
+        // One that is opened is no longer in the list.
+        while (await closed.count()) await d.click(closed.first(), (await closed.first().innerText()).trim());
         return;
       }
       if (!await chat.getByTestId('chat-work').count()) return ev.note('the finished turn shows nothing of the tools it used');

@@ -30,7 +30,7 @@
     <p class="same">The same as the last version.</p>
   {/if}
   {#if !plan.trim()}
-    <p class="same" data-testid="plan-missing">Claude handed over no text of its plan.</p>
+    <p class="same" data-testid="plan-missing">The agent handed over no text of its plan.</p>
   {:else if formatted !== null}
     <!-- The strict renderer: no HTML of the agent's own, and nothing loaded from elsewhere. -->
     <div class="text">{@html formatted}</div>

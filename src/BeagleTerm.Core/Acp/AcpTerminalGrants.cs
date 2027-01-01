@@ -110,7 +110,7 @@ public sealed class AcpTerminalGrants
             if (raw.TryGetProperty(name, out var cwd) && cwd.ValueKind != JsonValueKind.Null
                 && (cwd.ValueKind != JsonValueKind.String || !SameFolder(cwd.GetString()!, chatCwd))) return null;
 
-        if (CommandOf(raw) is not { } named) return null;
+        if (CommandOf(raw) is not { } named || named.LoneWord) return null;
         var shown = AcpTerminalCommandLine.Display(named.Command, named.Args);
         return Str(toolCall, "title") is { } title
             && (title == shown || title == $"`{shown}`" || title == $"Run {shown}" || title == $"Run `{shown}`" || title == $"$ {shown}")
@@ -118,18 +118,18 @@ public sealed class AcpTerminalGrants
             : null;
     }
 
-    /// <summary>The command a request names: a string (with <c>args</c> when given), or a program-and-arguments array.</summary>
-    private static (string Command, string[] Args)? CommandOf(JsonElement raw)
+    /// <summary>The command a request names: a string (with <c>args</c> when given), or a program-and-arguments array. <c>LoneWord</c>: an array of the program alone, which no grant is made from.</summary>
+    internal static (string Command, string[] Args, bool LoneWord)? CommandOf(JsonElement raw)
     {
         // codex-acp and Claude's adapter say `command`; agy says `CommandLine`; some say `cmd`.
         foreach (var name in new[] { "command", "CommandLine", "commandLine", "cmd" })
         {
-            if (!raw.TryGetProperty(name, out var v)) continue;
+            if (!raw.TryGetProperty(name, out var v) || v.ValueKind == JsonValueKind.Null) continue;
             string[]? args = [];
             if (raw.TryGetProperty("args", out var a) && a.ValueKind != JsonValueKind.Null) args = Strings(a);
             if (args is null) return null;
-            if (v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } s) return (s, args);
-            if (args.Length == 0 && Strings(v) is { Length: > 1 } argv) return (argv[0], argv[1..]);
+            if (v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } s) return (s, args, false);
+            if (args.Length == 0 && Strings(v) is { Length: > 0 } argv) return (argv[0], argv[1..], argv.Length == 1);
             return null;
         }
         return null;
