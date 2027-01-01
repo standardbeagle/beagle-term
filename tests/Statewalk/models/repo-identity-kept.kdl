@@ -1,0 +1,118 @@
+// Which repository and branch a folder is in, kept between two asks (RepoIdentityCache.GetCurrent, RepoIdentityResolver.cs). The
+// project overview asks it of every terminal's folder every few seconds, and nearly always nothing has changed.
+//
+// What was read is kept with everything it was read from: the folder, each place above it where a .git is or could appear, HEAD,
+// commondir and config. An ask looks whether those are as they were. If so it reads nothing; if not, and a minute after the last
+// read in any case, it reads again.
+//
+// Safety: an answer is how the folder is at that moment (`an-answer-is-how-it-is-now`). Unprotected, what was read is kept without
+// looking whether it still holds, and statewalk check finds: the folder is made a repository, and the next answer says it is in none.
+//
+// Not modelled: a file written twice within two seconds, which is read again each time (RepoIdentityResolverTests), and two asks at
+// once: each keeps what it read together with what it read it from, so the next ask judges whichever is kept.
+//
+// Driven without a pause point, over real folders and a test clock. Nothing here is a request the session server could refuse, so
+// there are no refusals to try.
+model "repo-identity-kept"
+fixture "a-folder-whose-repository-is-kept"
+
+actor "someone" role="someone"
+actor "clock" role="clock"
+actor "overview" role="overview"
+
+machine "Folder" {
+    state "Plain" initial=#true terminal=#true observe="it is in no repository"
+    state "OnMain" terminal=#true observe="it is a repository with main checked out"
+    state "OnTopic" terminal=#true observe="it is a repository with topic checked out"
+    state "Gone" terminal=#true observe="it is not there: moved or deleted"
+    instance "folder"
+
+    action "init" environment=#true description="somebody makes it a repository" {
+        move from="Plain" to="OnMain"
+        roles "someone"
+        effect instance="ask" from="Answered" to="Open"
+    }
+    action "switch" environment=#true description="somebody checks out topic" {
+        move from="OnMain" to="OnTopic"
+        roles "someone"
+        effect instance="ask" from="Answered" to="Open"
+    }
+    action "remove" environment=#true description="somebody moves it away" {
+        move from="OnTopic" to="Gone"
+        roles "someone"
+        effect instance="ask" from="Answered" to="Open"
+    }
+}
+
+machine "Ask" {
+    state "Open" initial=#true terminal=#true observe="not asked since it last changed, or not for a minute"
+    state "Answered" terminal=#true observe="asked, and nothing has changed since"
+    instance "ask"
+
+    action "askPlain" environment=#true description="the overview asks: read, and it is in no repository" {
+        move from="Open" to="Answered"
+        roles "overview"
+        requires "folder is Plain" bound=#true
+        effect instance="said" from="Nothing" to="NoRepository"
+        effect instance="look" from="Kept" to="Read"
+    }
+    action "askOnMain" environment=#true description="the overview asks: read, and it is on main" {
+        move from="Open" to="Answered"
+        roles "overview"
+        requires "folder is OnMain" bound=#true
+        effect instance="said" from="Nothing" to="Main"
+        effect instance="said" from="NoRepository" to="Main"
+        effect instance="look" from="Kept" to="Read"
+    }
+    action "askOnTopic" environment=#true description="the overview asks: read, and it is on topic" {
+        move from="Open" to="Answered"
+        roles "overview"
+        requires "folder is OnTopic" bound=#true
+        effect instance="said" from="Nothing" to="Topic"
+        effect instance="said" from="NoRepository" to="Topic"
+        effect instance="said" from="Main" to="Topic"
+        effect instance="look" from="Kept" to="Read"
+    }
+    action "askGone" environment=#true description="the overview asks: read, and it is in no repository any more" {
+        move from="Open" to="Answered"
+        roles "overview"
+        requires "folder is Gone" bound=#true
+        effect instance="said" from="Nothing" to="NoRepository"
+        effect instance="said" from="Main" to="NoRepository"
+        effect instance="said" from="Topic" to="NoRepository"
+        effect instance="look" from="Kept" to="Read"
+    }
+    action "aMinutePasses" environment=#true description="what was read is too old to be kept, changed or not" {
+        move from="Answered" to="Open"
+        roles "clock"
+    }
+}
+
+machine "Look" {
+    state "Read" initial=#true terminal=#true observe="the last ask read the repository, or nobody has asked"
+    state "Kept" terminal=#true observe="the last ask read nothing"
+    instance "look"
+
+    action "askAgain" environment=#true description="the overview asks with nothing changed: the kept answer, and nothing is read" {
+        move from="Read" to="Kept"
+        roles "overview"
+        requires "ask is Answered" bound=#true
+    }
+}
+
+machine "Said" {
+    state "Nothing" initial=#true terminal=#true observe="no answer yet"
+    state "NoRepository" terminal=#true observe="the last answer was: in no repository"
+    state "Main" terminal=#true observe="the last answer was: main"
+    state "Topic" terminal=#true observe="the last answer was: topic"
+    instance "said"
+}
+
+invariant "an-answer-is-how-it-is-now" "ask is Answered => ((folder in (Plain, Gone) and said is NoRepository) or (folder is OnMain and said is Main) or (folder is OnTopic and said is Topic))"
+
+variant "unprotected" expect="an-answer-is-how-it-is-now" description="what was read is kept without looking whether it still holds" {
+    change "Ask.askOnMain" {
+        description "the overview asks: what was read before is answered"
+    }
+    remove "Ask.askOnMain" "effect" instance="said" from="NoRepository"
+}
