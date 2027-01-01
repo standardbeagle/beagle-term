@@ -1,9 +1,9 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using BeagleTerm.Acp;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
-using BeagleTerm.Utilities;
 using Xunit;
 
 namespace BeagleTerm.Tests.Chat;
@@ -63,12 +63,10 @@ public sealed class AcpChatHistoryTests : IAsyncLifetime
     private async Task<(ServerClient Client, WireCapture Wire)> OpenAsync()
     {
         var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "Fixtures", "mock-acp.js"));
-        Skip.If(ExecutableFinder() is null || script.Contains(' '), "Node unavailable");
+        Skip.If(AgentExecutableResolver.FindOnPath("node", AgentExecutableResolver.SplitPath(Environment.GetEnvironmentVariable("PATH"))) is null || script.Contains(' '), "Node unavailable");
         var window = Window();
         await CallAsync(window, "acp.create", new { sessionId = Chat, correlationId = "c", command = $"node {script}", cwd = _temp.Path });
         return window;
-
-        static string? ExecutableFinder() => LaunchDirectory.Program("node") is { } node && (File.Exists(node) || node == "node") ? node : null;
     }
 
     private async Task SayAsync((ServerClient Client, WireCapture Wire) window, string text, string answer)

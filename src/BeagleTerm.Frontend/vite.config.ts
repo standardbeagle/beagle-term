@@ -7,6 +7,7 @@ import { vitestMaxWorkers } from './src/test-setup/vitest-workers';
 import { availableParallelism } from 'os';
 import { readChangelog } from './src/changelog-build/changelog-gen';
 import { framePagePlugin } from './src/dev-server/frame-page';
+import { loadGuardPlugin } from './src/dev-server/load-guard-page';
 import { createDevTokenReader, devPagePorts, devPagePortsPlugin, devTokenFile, devTokenProxy, DEV_PAGE_PORT } from './src/dev-server/dev-token';
 
 const backendPort = process.env.BACKEND_PORT ?? '5280';
@@ -110,7 +111,7 @@ function mobileRoutePlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [svelte(), devPagePortsPlugin(pagePorts), mobileRoutePlugin(), framePagePlugin(resolve(__dirname, 'public/frame.html')), serviceWorkerChunkPlugin(), changelogPlugin()],
+  plugins: [svelte(), devPagePortsPlugin(pagePorts), mobileRoutePlugin(), framePagePlugin(resolve(__dirname, 'public/frame.html')), loadGuardPlugin(resolve(__dirname, 'public/load-guard.js')), serviceWorkerChunkPlugin(), changelogPlugin()],
   // The commit this bundle was built from: the phone's "What's new" starts from the one it last ran.
   define: { __BEAGLE_COMMIT__: JSON.stringify(changelog.head ?? '') },
   base: './',
