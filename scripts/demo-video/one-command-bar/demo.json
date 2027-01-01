@@ -1,0 +1,63 @@
+{
+  "name": "one-command-bar",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "bar",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/bar.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "Run commands while a server stays up"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "A server takes over your terminal, so another command means a second window. I'll start node server.js and keep typing."
+      },
+      {
+        "id": "n2",
+        "text": "In BeagleTerm, a desktop terminal, the orders API runs in its own block, and the command bar below is still free."
+      },
+      {
+        "id": "n3",
+        "text": "Is it alive? I curl orders on port 3000 and get a five hundred, internal server error."
+      },
+      {
+        "id": "n4",
+        "text": "Right above it, the server's own log says why: it can't open orders.json because the file's missing."
+      },
+      {
+        "id": "n5",
+        "text": "It's just a missing file, so I'll write it with one echo command."
+      },
+      {
+        "id": "n5b",
+        "text": "Now I'll curl orders again. <#0.2#> Order 1042 comes back, and the server's log adds a two hundred."
+      },
+      {
+        "id": "n6",
+        "text": "I want a build too, so npm run build starts in its own block. While it compiles, I curl again, and there's order 1042."
+      },
+      {
+        "id": "n7",
+        "text": "From the console's menu, I pick Show live rows only, leaving the server with its log and the build still running. I never opened a second window.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
