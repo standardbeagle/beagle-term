@@ -34,8 +34,8 @@ export interface PaneSizingInput {
   /** The panes area in CSS pixels. Defaults to a typical window when unknown (tests, first frame). */
   area?: PaneArea | null;
   /**
-   * Panes that show nothing unless drawn live — a web page, whose glance parks the page and leaves
-   * a title and an address. Each is given at least `LIVE_MIN_PX` along a split, room permitting.
+   * Panes that show nothing unless drawn live: a web page, whose glance parks the page and leaves
+   * a title and an address, and a panel, which has no screen to show as text. Each is given at least `LIVE_MIN_PX` along a split, room permitting.
    */
   live?: ReadonlySet<string>;
   /**
