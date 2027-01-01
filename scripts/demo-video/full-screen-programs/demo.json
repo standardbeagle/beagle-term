@@ -1,0 +1,63 @@
+{
+  "name": "full-screen-programs",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "panes",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/panes.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "Run full-screen programs without losing your shell"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "I'm writing release notes from this git log, but in most terminals, vim would cover it up."
+      },
+      {
+        "id": "n2",
+        "text": "In BeagleTerm, a desktop terminal, pressing Control Enter instead of Enter opens vim beside the log. That squeezes it, so I drag the border to give the log its room back."
+      },
+      {
+        "id": "n3",
+        "text": "The newest commit on the left retries failed payments twice, so that's the note I write on the right. Colon w saves it."
+      },
+      {
+        "id": "n4",
+        "text": "Alt left arrow puts me back in the command bar, with vim still open. I tail notes.md, and there's the line I saved."
+      },
+      {
+        "id": "n5",
+        "text": "The notes are done, so I quit vim and close its pane."
+      },
+      {
+        "id": "n6",
+        "text": "The release still needs a build, and I want to see how hard it pushes the machine. So I open htop with Control Enter again."
+      },
+      {
+        "id": "n7",
+        "text": "Back in the command bar, I start npm run build. A moment later, it's at the top of htop's list, keeping one processor core busy."
+      },
+      {
+        "id": "n8",
+        "text": "vim and htop usually take the whole screen; <#0.2#> here, both left room for my shell.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}

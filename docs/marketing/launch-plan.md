@@ -83,7 +83,6 @@ The README gets one silent autoplaying hero loop and four click-to-play clips. E
 | **remote-in-one-command** (new) | new `remote/` | Feature page, YouTube, Show HN comment | 40-50 s | `/workspace` to a fresh container host, server deploys itself, a real (unscripted) `claude` starts, window closed and reopened, port offered in the Ports drawer |
 | agent-fleet | `fleet/` (#109) | Agents feature page, r/ClaudeAI post | 50 s | Four agent cards with one set of states, attention follows you, server restart mid-work |
 | live-upgrade | `upgrade/` (#109) | Engineering article, r/commandline | 30 s | Upgrade the server; the shell keeps its pid, htop and a counter never stop. Labelled "Linux" |
-| nested-screens | `nested/` (#109) | Engineering article | 40 s | Agent screen, shell, vim; reload restores each layer |
 | project-view | `project/` (#109) | Projects feature page | 40 s | Agent work and wait time, test history, prompts linked to files and runs |
 | tour | `tour/` (#109) | YouTube overview, Product Hunt gallery | 60 s | Objects, htop inline, Sixel surviving reload, bctl driving the window |
 | ps-objects, ps-forms, ps-assist, ps-xray, ps-strata, windows-extras | `powershell/*` (#115) | PowerShell feature pages, r/PowerShell, YouTube | 30-40 s each | As titled |
