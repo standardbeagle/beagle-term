@@ -95,6 +95,10 @@ internal sealed partial class BacklogService
     /// <summary>The files a repository's changes share (<see cref="SharedFiles"/>).</summary>
     public SharedFiles SharedIn(string repository) => SharedFiles.For(_store.Plans.Shared.GetValueOrDefault(repository) ?? []);
 
+    /// <summary>The files an item has in common with another one, and what says so of each: for whoever asks why it waits.</summary>
+    public IReadOnlyList<CommonFile> CommonFiles(BacklogItem item, string otherId) =>
+        _store.Get(otherId) is { } other ? BacklogReadiness.CommonFilesBy(AsPlanned(item), AsPlanned(other), SharedIn(RepositoryOf(item))) : [];
+
     /// <summary>What changed since the item's plan was checked, for everyone who asks (<see cref="BacklogReadiness.ChangedSince"/>); empty without a plan.</summary>
     public IReadOnlyList<string> ChangedSince(BacklogItem item) =>
         item.Plan is { ChangedSince.Count: > 0 } plan ? BacklogReadiness.ChangedSince(plan, SharedIn(RepositoryOf(item))) : [];
@@ -759,9 +763,9 @@ internal sealed partial class BacklogService
             item = kept;
             Settle();
         }
-        if (unknown || !await main.HasLandedAsync(folder, tip, ct, baseBranch, b => b == item.Worktree?.Branch || tips.GetValueOrDefault(b) == tip, refs).ConfigureAwait(false) || await HasOpenWorkAsync(item, ct).ConfigureAwait(false)) return;
+        if (unknown || !await main.HasLandedAsync(folder, tip, ct, baseBranch, b => b == item.Worktree?.Branch || tips.GetValueOrDefault(b) == tip, refs, filesOnly: true).ConfigureAwait(false) || await HasOpenWorkAsync(item, ct).ConfigureAwait(false)) return;
         foreach (var (branch, last) in tips)
-            if (!await main.HasLandedAsync(folder, last, ct, baseBranch, b => b == branch, refs).ConfigureAwait(false)) return;
+            if (!await main.HasLandedAsync(folder, last, ct, baseBranch, b => b == branch, refs, filesOnly: true).ConfigureAwait(false)) return;
         var worked = item.Worked;
         if (item.IsActive)
         {
@@ -800,31 +804,52 @@ internal sealed partial class BacklogService
         return false;
     }
 
-    /// <summary>What an item changed so far, read from the worktree it was given and from the branches its agent was seen on. Never throws: what cannot be read stays as it was known.</summary>
+    /// <summary>
+    /// What an item changed that is not on main, each time anew: from the worktree it was given, or the last commit seen there once that is gone, and from the
+    /// branches its agent was seen on. Never throws: what cannot be read stays as it was known.
+    /// </summary>
     /// <param name="shared">What this look has read of the branches; it counts only for an agent at work whose commit is the one known. Null: nothing yet.</param>
     private async Task LookAtWorkAsync(string id, GitRefs? shared, CancellationToken ct)
     {
         if (!PlansFirst || Main is not { } main || _store.Get(id) is not { Plan: not null, Worktree: { } wt } before) return;
+        var folder = wt.Path;
+        if (!Directory.Exists(folder))
+        {
+            // Its terminal has ended and its folder is gone: nothing there can be newer than what was said of it.
+            if (!before.IsActive)
+            {
+                // A plan's word says nothing of a branch its agent made itself, which outlives the folder: git is asked about that one.
+                var ownBranch = BranchesToRead(before).Any();
+                Touch(id, i => i is { IsActive: false, Landing: BacklogLanding.Waiting } && (ownBranch ? i.LandingSaid : BacklogClosingWord.On(i)) is { } word && i.Worktree?.Path == wt.Path ? i with { Landing = word } : i);
+                Settle();
+            }
+            if (_store.Get(id) is not { Tip: not null } still || !(still.HoldsFiles || still.IsActive) || FolderOf(still) is not { } checkout) return;
+            (before, folder) = (still, checkout);
+        }
         // Its turn was over before the folder is read: what is found there is all that turn did.
         var rested = RestOf(before) is { } rest && RestsFor(rest, IdleGrace) ? rest : null;
         WorkDone? work;
         Dictionary<string, string>? tips = null;
+        // Its folder may stand on any branch of its own, and what was merged of one is finished wherever it is seen.
+        var owns = new Lazy<Func<string, bool>>(() => Owns(before));
         try
         {
             var refs = shared is not null && IsAtWork(before) ? shared : new();
-            work = await main.WorkAsync(wt.Path, ct, wt.BaseBranch, refs).ConfigureAwait(false);
+            work = await ReadAsync().ConfigureAwait(false);
             // It may have taken over a main that is newer than the one read before, whose commits would then count as its own.
             if (work is not null && work.Tip != before.Tip && refs == shared)
-                work = await main.WorkAsync(wt.Path, ct, wt.BaseBranch, refs = new()).ConfigureAwait(false);
+            {
+                refs = new();
+                work = await ReadAsync().ConfigureAwait(false);
+            }
             if (work is not null && _store.Get(id) is { } item)
                 foreach (var branch in BranchesToRead(item))
                 {
-                    var other = await main.BranchAsync(wt.Path, branch, ct, wt.BaseBranch, refs).ConfigureAwait(false);
+                    var other = await main.BranchAsync(folder, branch, ct, wt.BaseBranch, refs).ConfigureAwait(false);
                     if (other is null && item.BranchTips?.GetValueOrDefault(branch) is { } last)
                     {
-                        // The branch is gone, not the work. When git has thrown that away too, what it changed is still on record.
-                        other = await main.ChangedByAsync(wt.Path, last, ct, wt.BaseBranch, refs).ConfigureAwait(false);
-                        if (ReferenceEquals(other.Paths, BacklogMain.Everything)) other = other with { Paths = item.ChangedPaths ?? [] };
+                        // The branch is gone, not the work.
+                        other = await LastAsync(last, b => b == branch).ConfigureAwait(false);
                     }
                     if (other is null) continue;
                     if (other.Tip is not { } tip) return;
@@ -832,6 +857,12 @@ internal sealed partial class BacklogService
                     if (tip == work.Tip) continue;
                     work = work with { OffMain = work.OffMain || other.OffMain, Paths = [.. work.Paths.Concat(other.Paths).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)] };
                 }
+
+            Task<WorkDone?> ReadAsync() => folder == wt.Path ? main.WorkAsync(folder, ct, wt.BaseBranch, refs, b => owns.Value(b)) : LastAsync(before.Tip!, b => owns.Value(b));
+
+            // When git has thrown the commit away too, what it changed is still on record.
+            async Task<WorkDone?> LastAsync(string last, Func<string, bool> of) => await main.ChangedByAsync(folder, last, ct, wt.BaseBranch, refs, of).ConfigureAwait(false) is var known
+                && ReferenceEquals(known.Paths, BacklogMain.Everything) ? known with { Paths = before.ChangedPaths ?? [] } : known;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -839,18 +870,7 @@ internal sealed partial class BacklogService
             return;
         }
         if (IsFrozen) return;
-        if (work is null)
-        {
-            // Its terminal has ended and its folder is gone: nothing there can be newer than what was said of it.
-            if (!before.IsActive && !Directory.Exists(wt.Path))
-            {
-                // A plan's word says nothing of a branch its agent made itself, which outlives the folder: git is asked about that one.
-                var ownBranch = BranchesToRead(before).Any();
-                Touch(id, i => i is { IsActive: false, Landing: BacklogLanding.Waiting } && (ownBranch ? i.LandingSaid : BacklogClosingWord.On(i)) is { } word && i.Worktree?.Path == wt.Path ? i with { Landing = word } : i);
-                Settle();
-            }
-            return;
-        }
+        if (work is null) return;
         bool SameTips(IReadOnlyDictionary<string, string>? was) =>
             (was?.Count ?? 0) == (tips?.Count ?? 0) && (tips ?? []).All(t => was!.GetValueOrDefault(t.Key) == t.Value);
         Touch(id, i =>
