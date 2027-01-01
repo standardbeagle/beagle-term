@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Management.Automation;
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.PowerShell;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
@@ -21,6 +23,8 @@ namespace BeagleTerm.Tests.Perf;
 /// <c>Invoke-BashLs</c> and everything after it.</item>
 /// <item><c>ls-only</c> — <c>Invoke-BashLs</c> with its objects discarded, timed inside the runspace: the producer
 /// alone.</item>
+/// <item><c>gci</c> — <c>Get-ChildItem &lt;dir&gt;</c> of empty files: real <c>FileInfo</c> rows, whose members the daemon
+/// reads. <see cref="MemberCosts"/> says what each member costs (<c>ROWMEMBER</c> lines).</item>
 /// </list>
 /// <code>
 /// dotnet test tests/BeagleTerm.Tests/ --filter "FullyQualifiedName~RowPathProbe" -l "console;verbosity=detailed"
@@ -69,6 +73,7 @@ public sealed class RowPathProbe : IAsyncLifetime
     [InlineData("ls", 2000, true)]
     [InlineData("ls", 10000, false)]
     [InlineData("ls", 10000, true)]
+    [InlineData("gci", 3000, true)]
     public async Task Measure(string workload, int rows, bool batches)
     {
         var wire = new RowWire();
@@ -99,13 +104,13 @@ public sealed class RowPathProbe : IAsyncLifetime
             for (int i = 0; i < rows; i++) File.WriteAllText(Path.Combine(dir, $"file-{i:D5}.txt"), "");
             // Quoted, as bash needs a Windows path to be: unquoted, each backslash escapes the next character, so
             // `ls C:\Users\...\dir` lists `C:Users...dir`, which does not exist, and every ls case counted 0 rows.
-            command = $"ls '{dir}'";
-            bashMode = true;
+            command = workload == "gci" ? $"Get-ChildItem -LiteralPath '{dir}'" : $"ls '{dir}'";
+            bashMode = workload != "gci";
             // The producer alone, timed where it runs.
+            var producer = workload == "gci" ? command : $"Invoke-BashLs '{dir}'";
             var only = await RunToCompletion(client, wire, sessionId,
-                $"[int](Measure-Command {{ $null = @(Invoke-BashLs '{dir}') }}).TotalMilliseconds", bashMode: false);
-            _out.WriteLine($"ROWBENCH workload=ls-only rows={rows} producerMs={only}");
-            Console.WriteLine($"ROWBENCH workload=ls-only rows={rows} producerMs={only}");
+                $"[int](Measure-Command {{ $null = @({producer}) }}).TotalMilliseconds", bashMode: false);
+            Report($"ROWBENCH workload={workload}-only rows={rows} producerMs={only}");
         }
 
         // Twice: the first pass of whichever case runs first pays the process's JIT and the converters' warm-up, which
@@ -143,10 +148,49 @@ public sealed class RowPathProbe : IAsyncLifetime
         var line = $"ROWBENCH workload={workload} rows={rows} batches={mode} pass={pass} " +
                    $"firstRowMs={Ms(start, wire.FirstRowAt):F0} lastRowMs={Ms(start, wire.LastRowAt):F0} " +
                    $"completeMs={Ms(start, end):F0} rowFrames={wire.RowFrames} wireKB={wire.Bytes / 1024} " +
-                   $"perRowUs={Ms(start, wire.LastRowAt) * 1000 / rows:F1}";
+                   $"perRowUs={Ms(start, wire.LastRowAt) * 1000 / rows:F1} rowsPerSec={rows / Ms(start, wire.LastRowAt) * 1000:F0}";
+        Report(line);
+        }
+    }
+
+    /// <summary>What reading each member of a file costs, and the conversion as a whole, on fresh <c>FileInfo</c>s each time.</summary>
+    [Fact]
+    public void MemberCosts()
+    {
+        const int files = 500;
+        var dir = Path.Combine(_root, "members");
+        Directory.CreateDirectory(dir);
+        for (var i = 0; i < files; i++) File.WriteAllText(Path.Combine(dir, $"file-{i:D5}.txt"), "");
+        using var host = new PowerShellHost("RowMembers");
+        using var _ = new DefaultRunspaceScope(host.GetRunspace());
+
+        List<PSObject> Fresh()
+        {
+            using var ps = System.Management.Automation.PowerShell.Create();
+            ps.Runspace = host.GetRunspace();
+            return ps.AddCommand("Get-ChildItem").AddParameter("LiteralPath", dir).Invoke().ToList();
+        }
+
+        double PerRowUs(Action<PSObject> read)
+        {
+            foreach (var o in Fresh()) read(o); // JIT and the type tables
+            var rows = Fresh();
+            var start = Stopwatch.GetTimestamp();
+            foreach (var o in rows) read(o);
+            return Stopwatch.GetElapsedTime(start).TotalMicroseconds / rows.Count;
+        }
+
+        Report($"ROWMEMBER convert us={PerRowUs(o => PowerShellExecutionEngine.ConvertToObjectData(o, [])):F0}");
+        Report($"ROWMEMBER (walk only) us={PerRowUs(o => { foreach (var p in o.Properties) GC.KeepAlive(p.Name); }):F0}");
+        foreach (var name in Fresh()[0].Properties.Where(p => p.IsGettable && !p.Name.StartsWith("PS", StringComparison.Ordinal)).Select(p => p.Name).ToList())
+            Report($"ROWMEMBER {name} us={PerRowUs(o => { try { GC.KeepAlive(o.Properties[name]?.Value?.ToString()); } catch { /* as the conversion does */ } }):F1}");
+    }
+
+    private void Report(string line)
+    {
         _out.WriteLine(line);
         Console.WriteLine(line);
-        }
+        ProbeReport.Append("row-path.txt", [line]);
     }
 
     private static double Ms(long from, long to) => to == 0 ? -1 : Stopwatch.GetElapsedTime(from, to).TotalMilliseconds;
@@ -164,7 +208,8 @@ public sealed class RowPathProbe : IAsyncLifetime
     private async Task<string> Exec(ServerClient client, RowWire wire, string sessionId, string command, bool bashMode,
         bool objectBatches = false)
     {
-        var reply = await Call(client, wire, "sm.exec", new { sessionId, command, bashMode, objectBatches });
+        // As the window asks.
+        var reply = await Call(client, wire, "sm.exec", new { sessionId, command, bashMode, objectBatches, rows = "listing" });
         Assert.True(reply.TryGetProperty("result", out var result), $"sm.exec refused: {reply}");
         return result.GetProperty("executionId").GetString()!;
     }
