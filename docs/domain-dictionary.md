@@ -222,6 +222,12 @@ A coding program that works from prompts, such as Claude Code or Copilot CLI, in
 A conversation with an **agent** in its own **pane**, owned by the **session server**.
 - Avoid: session (the agent's own conversation id is one), overlay.
 
+**Conversation**
+What an **agent** and the user said, under an id of the agent's own. It outlives the program: another terminal can resume it. Its id can change as it goes
+on (Claude's `/clear`); those before are its *earlier ids*.
+- An **open panel** has it while its terminal or chat runs, a desktop has that, or BeagleTerm can bring it back.
+- Avoid: session, thread (in BeagleTerm's own texts).
+
 **Draft**
 What the user has written in a **chat**'s message box and not sent. It is kept until it is sent or deleted, or the chat is closed.
 - Avoid: unsent message, pending message (a **chat**'s queue holds those that were sent).

@@ -15,7 +15,22 @@ namespace BeagleTerm.SessionServer.Conversations;
 /// <param name="Ids">The conversation ids it names, when they have Claude's form. Empty: it does not say which conversation it has.</param>
 /// <param name="Folders">Where it runs.</param>
 /// <param name="MayBeClaude">False: it surely has no Claude conversation.</param>
-internal sealed record PanelRecord(RecordsPlace Place, string Kind, string? Process, IReadOnlyCollection<string> Ids, IReadOnlyList<string> Folders, bool MayBeClaude);
+internal sealed record PanelRecord(RecordsPlace Place, string Kind, string? Process, IReadOnlyCollection<string> Ids, IReadOnlyList<string> Folders, bool MayBeClaude)
+{
+    /// <summary>The agent it runs, by its <see cref="AgentCatalog"/> name; null when the record does not say, or it is no agent.</summary>
+    public string? Agent { get; init; }
+    /// <summary>The conversation it has, named as <see cref="ConversationFollow.ConversationOf"/> does; null when the record does not say.</summary>
+    public string? Conversation { get; init; }
+    /// <summary>Those it had before, oldest first, as far as this record says.</summary>
+    public IReadOnlyList<string> Earlier { get; init; } = [];
+    /// <summary>The server that wrote the record still runs, and had it running.</summary>
+    public bool Runs { get; init; }
+}
+
+/// <summary>A conversation a terminal or chat has, or had before (<see cref="AgentConversations"/>).</summary>
+/// <param name="Claim">The order they were taken up in.</param>
+/// <param name="Left">Its agent was ended, and did not go on to another conversation.</param>
+internal sealed record TakenConversation(string Process, string Conversation, long Claim, bool Left, string? Cwd);
 
 /// <summary>
 /// The one reader of what BeagleTerm keeps on disk of its panels, of any instance and without a window: the transcript store's records,
@@ -34,7 +49,7 @@ internal sealed class PanelRecords
     private static readonly HashSet<string> Others = [ConsoleProcess.TranscriptKind, LegacyCopilotTranscripts.TranscriptKind, "claude-account", ClaudeConversationLinks.Kind];
 
     /// <summary>What a chat's stream named, for as long as its file stays the same.</summary>
-    private readonly Dictionary<string, (FileFacts At, IReadOnlyCollection<string> Ids)> _streams = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (FileFacts At, IReadOnlyList<string> Ids)> _streams = new(StringComparer.Ordinal);
 
     /// <summary>Of every instance on this host: its data folder is the default one's, or in <c>instances</c> there.</summary>
     public static IReadOnlyList<RecordsPlace> PlacesOfThisHost()
@@ -45,30 +60,60 @@ internal sealed class PanelRecords
     }
 
     /// <summary>Every record one instance keeps of its panels. The same panel can be in several.</summary>
+    /// <param name="unreadable">Told why for each record that can't be read, and the others are still returned. Null: the first one throws.</param>
     /// <exception cref="ThreadsUnknownException"/>
-    public IReadOnlyList<PanelRecord> Read(RecordsPlace place)
+    public IReadOnlyList<PanelRecord> Read(RecordsPlace place, Action<string>? unreadable = null)
     {
-        try { return ReadPlace(place); }
-        catch (Exception ex) when (IsUnreadable(ex) || ex is SqliteException) { throw new ThreadsUnknownException("BeagleTerm's record of a panel can't be read", ex); }
+        var found = new List<PanelRecord>();
+        Try(() => ReadPlace(place, found, unreadable), unreadable);
+        return found;
+    }
+
+    /// <summary>Does <paramref name="read"/>; what it can't read is told, or thrown when nobody is to be told.</summary>
+    internal static void Try(Action read, Action<string>? unreadable, string what = "BeagleTerm's record of a panel can't be read")
+    {
+        try { read(); }
+        catch (Exception ex) when (IsUnreadable(ex) || ex is SqliteException or ThreadsUnknownException)
+        {
+            var why = ex as ThreadsUnknownException ?? new ThreadsUnknownException(what, ex);
+            if (unreadable is null) throw why;
+            unreadable(why.Message);
+        }
     }
 
     public static bool IsUnreadable(Exception ex) => ex is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidOperationException or FormatException;
 
-    private List<PanelRecord> ReadPlace(RecordsPlace place)
+    private void ReadPlace(RecordsPlace place, List<PanelRecord> found, Action<string>? unreadable)
     {
-        var found = new List<PanelRecord>();
-        if (!Directory.Exists(place.Data)) return found;
-        if (place.Transcripts is not { } root) throw new ThreadsUnknownException("BeagleTerm keeps no transcripts here, so it does not say which threads have a panel");
+        if (!Directory.Exists(place.Data)) return;
         var (known, queues) = (new HashSet<string>(StringComparer.Ordinal), new List<string>());
+        Try(() => ReadTranscripts(place, found, known, queues, unreadable), unreadable);
+        Try(() => ReadRestart(place, found, known), unreadable);
+        Try(() => ReadLedger(place, found, known), unreadable);
+        Try(() => ReadConversations(place, found), unreadable);
+        if (queues.Exists(q => !known.Contains(q))) throw new ThreadsUnknownException("prompts wait in a chat that no record names");
+    }
+
+    private void ReadTranscripts(RecordsPlace place, List<PanelRecord> found, HashSet<string> known, List<string> queues, Action<string>? unreadable)
+    {
+        if (place.Transcripts is not { } root) throw new ThreadsUnknownException("BeagleTerm keeps no transcripts here, so it does not say which threads have a panel");
         foreach (var folder in Directory.Exists(root) ? Directory.EnumerateDirectories(root) : [])
         {
             var kind = Path.GetFileName(folder);
             if (Others.Contains(kind)) continue;
-            if (kind is not (Resume or Pipes or Acp or Queue or Threads)) throw new ThreadsUnknownException($"a kind of record this version does not know: {kind}");
-            foreach (var file in Directory.EnumerateFiles(folder))
+            Try(() => ReadKind(place, folder, kind, found, known, queues, unreadable), unreadable);
+        }
+    }
+
+    private void ReadKind(RecordsPlace place, string folder, string kind, List<PanelRecord> found, HashSet<string> known, List<string> queues, Action<string>? unreadable)
+    {
+        if (kind is not (Resume or Pipes or Acp or Queue or Threads)) throw new ThreadsUnknownException($"a kind of record this version does not know: {kind}");
+        // By name: the older part of a stream (.archive) comes before the newer one.
+        foreach (var file in Directory.EnumerateFiles(folder).Order(StringComparer.Ordinal))
+            Try(() =>
             {
                 var extension = Path.GetExtension(file);
-                if (extension is ".tmp" or ".unsure") continue; // beside the file itself
+                if (extension is ".tmp" or ".unsure") return; // beside the file itself
                 if (extension is not (".jsonl" or ".archive")) throw new ThreadsUnknownException($"a file this version does not know among the records of kind {kind}");
                 try
                 {
@@ -77,13 +122,7 @@ internal sealed class PanelRecords
                     else known.Add(key);
                 }
                 catch (FileNotFoundException) { } // closed meanwhile
-            }
-        }
-        ReadRestart(place, found, known);
-        ReadLedger(place, found, known);
-        ReadConversations(place, found);
-        if (queues.Exists(q => !known.Contains(q))) throw new ThreadsUnknownException("prompts wait in a chat that no record names");
-        return found;
+            }, unreadable);
     }
 
     /// <returns>The key the file is kept under.</returns>
@@ -99,35 +138,74 @@ internal sealed class PanelRecords
             case Threads:
                 while (lines.ReadLine() is { } line)
                     if (!string.IsNullOrWhiteSpace(line))
-                        using (var thread = JsonDocument.Parse(line)) found.Add(new(place, kind, Said(thread.RootElement, "chatId"), [], Folders(Said(thread.RootElement, "cwd")), true));
+                        using (var thread = JsonDocument.Parse(line)) found.Add(new(place, kind, Said(thread.RootElement, "chatId"), [], Folders(Said(thread.RootElement, "cwd")), true) { Agent = Claude });
                 break;
             case Pipes:
-                found.Add(new(place, kind, key, NamedIn(file, lines), Folders(Said(h, "cwd")), true));
+                var named = NamedIn(file, lines);
+                found.Add(new(place, kind, key, named, Folders(Said(h, "cwd")), true)
+                {
+                    Agent = Claude, Conversation = named.Count > 0 ? ClaudeConversation(named[^1]) : null, Earlier = [.. named.SkipLast(1).Select(ClaudeConversation)],
+                });
                 break;
             case not Queue:
                 var agent = Said(h, "agentSessionId");
-                var argv = h.TryGetProperty("argv", out var a) && a.ValueKind == JsonValueKind.Array ? a.EnumerateArray().Select(x => x.GetString()) : [];
+                var argv = h.TryGetProperty("argv", out var a) && a.ValueKind == JsonValueKind.Array ? a.EnumerateArray().Select(x => x.GetString()).OfType<string>().ToList() : [];
                 var ids = IdsIn(string.Join(' ', argv.Append(agent)));
+                var (program, conversation) = AgentOf(new ResumeCommand(argv, Said(h, "cwd"))
+                {
+                    Kind = kind == Acp ? ResumeKinds.Acp : Said(h, "resumeKind") ?? ResumeKinds.Argv, AgentSessionId = agent, Command = Said(h, "command"),
+                });
                 // An agent's id of another form is no Claude thread's.
-                found.Add(new(place, kind, key, ids, Folders(Said(h, "cwd")), ids.Count > 0 || agent is null));
+                found.Add(new(place, kind, key, ids, Folders(Said(h, "cwd")), ids.Count > 0 || agent is null) { Agent = program, Conversation = conversation });
                 break;
         }
         return key;
     }
 
-    /// <summary>The conversations a chat's stream names. It is base64 of pieces that end anywhere; some lines are the server's own notes.</summary>
-    private IReadOnlyCollection<string> NamedIn(string file, StreamReader lines)
+    internal const string Claude = "claude";
+    private static string ClaudeConversation(string id) => LedgerKinds.Conversation(Claude, id.ToLowerInvariant());
+
+    /// <summary>The agent a resume record starts again, and its conversation; each null when the record does not say.</summary>
+    internal static (string? Agent, string? Conversation) AgentOf(ResumeCommand command)
+    {
+        var now = command.ForCurrentLaunch();
+        return (now.Kind == ResumeKinds.Acp ? AgentOverAcp(now.Command) : ProgramOf(now.Argv.FirstOrDefault()), ConversationFollow.ConversationOf(now));
+    }
+
+    /// <summary>The agent a program is, by its path or name; null for any other program.</summary>
+    internal static string? ProgramOf(string? program) => AgentCatalog.Find(ActivityClassifier.ProgramName(program))?.Program;
+
+    private static string AgentOverAcp(string? command)
+    {
+        // Without its command it is not known: a launch would take the default one, which says nothing of this chat.
+        if (string.IsNullOrWhiteSpace(command)) return AgentCatalog.AcpChat.Program;
+        try
+        {
+            var launch = BeagleTerm.Acp.AcpService.ResolveAgent(command);
+            return ProgramOf(launch.Command) ?? AgentCatalog.Find(launch.Agent?.Id)?.Program ?? AgentCatalog.AcpChat.Program;
+        }
+        catch (BeagleTerm.Acp.AcpUserFacingException) { return AgentCatalog.AcpChat.Program; }
+    }
+
+    private static string? AgentIn(string? conversation) => conversation?.Split(':')[0] is (Claude or "acp") and var kind ? kind : null;
+
+    /// <summary>The conversations a chat's stream names, in the order it last named them. It is base64 of pieces that end anywhere; some lines are the server's own notes.</summary>
+    private IReadOnlyList<string> NamedIn(string file, StreamReader lines)
     {
         if (FileFacts.Of(file) is not { } at) throw new FileNotFoundException();
         if (_streams.TryGetValue(file, out var seen) && seen.At.SameAs(at)) return seen.Ids;
-        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ids = new List<string>();
         var rest = "";
         while (lines.ReadLine() is { } line)
         {
             if (!Base64.IsValid(line)) continue;
             rest += Encoding.Latin1.GetString(Convert.FromBase64String(line));
             for (var i = rest.IndexOf("\"session_id\"", StringComparison.Ordinal); i >= 0; i = rest.IndexOf("\"session_id\"", i + 1, StringComparison.Ordinal))
-                if (TranscriptTrim.Uuid().Match(rest, i, Math.Min(60, rest.Length - i)) is { Success: true } m) ids.Add(m.Value);
+                if (TranscriptTrim.Uuid().Match(rest, i, Math.Min(60, rest.Length - i)) is { Success: true } m && (ids.Count == 0 || !ids[^1].Equals(m.Value, StringComparison.OrdinalIgnoreCase)))
+                {
+                    ids.RemoveAll(id => id.Equals(m.Value, StringComparison.OrdinalIgnoreCase));
+                    ids.Add(m.Value);
+                }
             rest = rest[^Math.Min(rest.Length, 100)..];
         }
         foreach (var gone in _streams.Keys.Where(f => !File.Exists(f)).ToList()) _streams.Remove(gone);
@@ -142,15 +220,26 @@ internal sealed class PanelRecords
         if (!File.Exists(file)) return;
         using var doc = JsonDocument.Parse(File.ReadAllBytes(file));
         foreach (var server in doc.RootElement.EnumerateObject())
+        {
+            var runs = server.Value.TryGetProperty("Pid", out var pid) && pid.TryGetInt32(out var number)
+                && RestartRecord.StillRuns(number, server.Value.TryGetProperty("Started", out var started) && started.TryGetInt64(out var ticks) ? ticks : null);
             foreach (var entry in server.Value.GetProperty("Entries").EnumerateObject())
             {
                 known.Add(entry.Name);
                 var e = entry.Value;
                 var ranClaude = new[] { "Started", "Running" }.Any(n => e.TryGetProperty(n, out var ran) && ran.ValueKind == JsonValueKind.Object
                     && Said(ran, "Program")?.Split('/').Any(p => p is "claude" or "claude.exe" or "claude-code") == true);
+                var conversation = Said(e, "Conversation");
                 found.Add(new(place, Restart, entry.Name, IdsIn(e.GetRawText()), Folders(Said(e, "Folder"), Said(e, "StartedIn")),
-                    ranClaude || IsTrue(e, "Chat") || Said(e, "Conversation")?.StartsWith("claude:", StringComparison.Ordinal) == true));
+                    ranClaude || IsTrue(e, "Chat") || conversation?.StartsWith("claude:", StringComparison.Ordinal) == true)
+                {
+                    Agent = AgentIn(conversation) ?? ProgramOf(Program(e, "Running")) ?? ProgramOf(Program(e, "Started")), Conversation = conversation,
+                    Runs = runs && !e.TryGetProperty("EndedAt", out _),
+                });
             }
+        }
+
+        static string? Program(JsonElement e, string name) => e.TryGetProperty(name, out var line) && line.ValueKind == JsonValueKind.Object ? Said(line, "Program") : null;
     }
 
     /// <summary>What an announced stop cut off.</summary>
@@ -162,18 +251,79 @@ internal sealed class PanelRecords
         foreach (var entry in doc.RootElement.EnumerateObject())
         {
             known.Add(entry.Name);
-            found.Add(new(place, Ledger, entry.Name, IdsIn(entry.Value.GetRawText()), Folders(Said(entry.Value, "Cwd")),
-                Said(entry.Value, "Agent") is not null || IsTrue(entry.Value, "Chat")));
+            var (e, waiting) = (entry.Value, WaitingIn(entry.Value));
+            var cutOff = new PanelRecord(place, Ledger, entry.Name, IdsIn(e.GetRawText()), Folders(Said(e, "Cwd")), Said(e, "Agent") is not null || IsTrue(e, "Chat"))
+            {
+                Agent = AgentIn(Said(e, "Conversation")) ?? ProgramOf(Said(e, "Agent")), Conversation = Said(e, "Conversation") ?? waiting.FirstOrDefault(),
+            };
+            found.Add(cutOff);
+            found.AddRange(waiting.Where(w => w != cutOff.Conversation).Select(w => cutOff with { Conversation = w }));
         }
+    }
+
+    /// <summary>The conversations whose resume lines wait for one shell, the next one first.</summary>
+    private static List<string> WaitingIn(JsonElement entry)
+    {
+        var (found, line, next) = (new List<string>(), "ShellResume", (JsonElement?)entry);
+        while (next is { ValueKind: JsonValueKind.Object } e)
+        {
+            if (e.TryGetProperty(line, out var argv) && argv.ValueKind == JsonValueKind.Array
+                && ConversationFollow.ConversationOf(new ResumeCommand([.. argv.EnumerateArray().Select(a => a.GetString() ?? "")], null)) is { } conversation) found.Add(conversation);
+            (line, next) = ("Argv", e.TryGetProperty("Then", out var then) ? then : null);
+        }
+        return found;
+    }
+
+    /// <summary>Every conversation one instance's terminals and chats have or had, those of closed ones among them.</summary>
+    public static IReadOnlyList<TakenConversation> Taken(RecordsPlace place)
+    {
+        var found = new List<TakenConversation>();
+        if (!File.Exists(Path.Combine(place.Data, PostsFile))) return found;
+        using var db = OpenToRead(Path.Combine(place.Data, PostsFile));
+        foreach (var table in new[] { "past_conversations", "agent_conversations" })
+        {
+            using var command = db.CreateCommand();
+            command.CommandText = $"select 1 from sqlite_master where name = '{table}'";
+            if (command.ExecuteScalar() is null) continue;
+            command.CommandText = $"select process, conversation, claim, left_it, cwd from {table}";
+            using var rows = command.ExecuteReader();
+            while (rows.Read())
+                if (rows.GetString(1) is var conversation && !conversation.StartsWith(AgentConversations.UnknownPrefix, StringComparison.Ordinal))
+                    found.Add(new(rows.GetString(0), conversation, rows.GetInt64(2), rows.GetInt64(3) != 0, rows.IsDBNull(4) ? null : rows.GetString(4)));
+        }
+        return found;
+    }
+
+    /// <summary>The terminals that took a lost one's place, by that one's id.</summary>
+    public static IReadOnlyDictionary<string, string> Places(RecordsPlace place)
+    {
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!File.Exists(Path.Combine(place.Data, PostsFile))) return found;
+        using var db = OpenToRead(Path.Combine(place.Data, PostsFile));
+        using var command = db.CreateCommand();
+        command.CommandText = "select 1 from sqlite_master where name = 'continued_terminals'";
+        if (command.ExecuteScalar() is null) return found;
+        command.CommandText = "select lost, by_process from continued_terminals";
+        using var rows = command.ExecuteReader();
+        while (rows.Read()) found[rows.GetString(0)] = rows.GetString(1);
+        return found;
+    }
+
+    private const string PostsFile = "posts.db";
+
+    internal static SqliteConnection OpenToRead(string file)
+    {
+        var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = file, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+        try { db.Open(); return db; }
+        catch { db.Dispose(); throw; }
     }
 
     /// <summary>The newest conversation of each terminal.</summary>
     private static void ReadConversations(RecordsPlace place, List<PanelRecord> found)
     {
-        var file = Path.Combine(place.Data, "posts.db");
+        var file = Path.Combine(place.Data, PostsFile);
         if (!File.Exists(file)) return;
-        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = file, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
-        db.Open();
+        using var db = OpenToRead(file);
         using var command = db.CreateCommand();
         command.CommandText = "select 1 from sqlite_master where name = 'agent_conversations'";
         if (command.ExecuteScalar() is null) return;

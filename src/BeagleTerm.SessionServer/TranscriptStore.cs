@@ -274,7 +274,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// <summary>Puts what another chat's files hold in front of this one's (<see cref="CarryAsync"/>).</summary>
     private sealed record CarryOp(string Path, string From, TaskCompletionSource<long?> Done) : Op;
     private sealed record UpdateHeaderOp(string Path, Func<TranscriptHeader, TranscriptHeader> Mutate) : Op;
-    private sealed record FlushOp(TaskCompletionSource Done) : Op;
+    /// <param name="Tells">It takes the failure of the writes before it along; else that stays for the next one that does.</param>
+    private sealed record FlushOp(TaskCompletionSource Done, bool Tells = true) : Op;
     private sealed record ReadOp(string Path, TaskCompletionSource<RecoveredTranscript?> Done, bool IncludeArchive = false) : Op;
     private sealed record ReadBackOp(string Path, long? Before, Func<long, string, bool> Take, TaskCompletionSource<bool> Done) : Op;
     private sealed record ReadAllOp(string Directory, TaskCompletionSource<IReadOnlyList<RecoveredTranscript>> Done,
@@ -574,6 +575,14 @@ internal sealed class TranscriptStore : IAsyncDisposable
     {
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Enqueue(new FlushOp(tcs));
+        await tcs.Task.WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Waits until the writer has come to every write queued so far. How they went is not said here: that stays for <see cref="FlushAsync"/>.</summary>
+    public async Task WrittenAsync(CancellationToken ct = default)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Enqueue(new FlushOp(tcs, Tells: false));
         await tcs.Task.WaitAsync(ct).ConfigureAwait(false);
     }
 
@@ -1260,8 +1269,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
             case FlushOp flush:
             {
-                var failure = _controlFailure;
-                _controlFailure = null;
+                var failure = flush.Tells ? _controlFailure : null;
+                if (flush.Tells) _controlFailure = null;
                 if (failure is null) flush.Done.TrySetResult();
                 else flush.Done.TrySetException(failure);
                 break;
