@@ -48,7 +48,7 @@ export default async (d) => {
   await d.mark('card');
   await d.sleep(700);                                                            // chat, page and card once, whole
   const q = await column.boundingBox();
-  const cardOut = await moveIn(page, {x: q.x + q.width, y: q.y}, {scale: 1.7, ms: 1100});      // then the question, large enough to read
+  const cardOut = await moveIn(page, {x: q.x + q.width, y: q.y}, {scale: 1.4, ms: 1100});      // then the question, larger, with the page still beside it
   await v.until('n3', 'At the top', 600);
   await spotlight(page, option('top'), {ms: 2400, pad: 20});
   await d.sleep(500);
@@ -72,10 +72,15 @@ export default async (d) => {
   const sent = column.getByText(/\(delivered\)/).first();
   await sent.waitFor({state: 'visible', timeout: 10_000});
   await glide(page, q.x + q.width * 0.5, q.y + q.height * 0.7);                  // off the buttons, on nothing
-  await v.until('n5', 'the answer was delivered', 700);
-  await spotlight(page, sent, {ms: 2600, pad: 3});
+  await v.until('n5', 'delivered', 1500);
+  const line = await sent.boundingBox();
+  const sentOut = await moveIn(page, {x: q.x + q.width, y: line.y}, {scale: 1.8, ms: 900});    // the smallest words on screen, and the proof
+  await d.sleep(950);
+  await spotlight(page, sent, {ms: 2600, pad: 5});
   await d.sleep(500);
   await d.mark('delivered');
+  await d.sleep(1500);
+  await sentOut();
   await cafe.locator('main .book').waitFor({state: 'visible', timeout: 40_000});
   await chat.getByText('under the opening hours now').waitFor({timeout: 20_000});
   await n5;

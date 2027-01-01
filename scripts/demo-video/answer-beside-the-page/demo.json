@@ -32,11 +32,11 @@
     "segments": [
       {
         "id": "n1",
-        "text": "I ask my coding assistant in BeagleTerm, a desktop terminal, \"Add a button to book a table.\" That's simple, <#0.2#> until it asks about a page I need to see."
+        "text": "\"Add a button to book a table,\" I tell my coding assistant in BeagleTerm, a desktop terminal. <#0.2#> I can't decide where it goes without seeing the page."
       },
       {
         "id": "n2",
-        "text": "So I can see what it's working on, the assistant opens Harbor Café beside the chat by itself. The assistant's part is scripted for this film; what BeagleTerm shows is real.",
+        "text": "The Harbor Café page opens beside the chat, and I didn't open it. My coding assistant is scripted for this film; what BeagleTerm shows is real.",
         "minimax": {
           "emotion": "calm"
         }
@@ -47,15 +47,15 @@
       },
       {
         "id": "n4",
-        "text": "I look over at the opening hours on the page: <#0.2#> Sunday closes earlier, at four. A guest should see the hours before booking, so I won't take its recommendation."
+        "text": "I look over at the opening hours on the page: <#0.2#> Sunday closes earlier, at four. I'd want to know that before booking, so I'm not taking its recommendation."
       },
       {
         "id": "n5",
-        "text": "To keep the hours first, I pick \"Under the opening hours\" and press Answer. The card says the answer was delivered, so I don't have to guess if it got through."
+        "text": "I pick \"Under the opening hours\" and press Answer. The card says it's delivered, so I know it got through."
       },
       {
         "id": "n6",
-        "text": "The page reloads with the yellow \"Book a table\" button under the hours, and the chat says it's done. <#0.2#> The question sat beside the page it was about.",
+        "text": "The assistant puts the yellow \"Book a table\" button under the hours, and the page reloads. <#0.2#> Seeing the page beside the question changed my answer.",
         "minimax": {
           "emotion": "happy"
         }
