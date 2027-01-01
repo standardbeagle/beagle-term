@@ -25,6 +25,7 @@
   import { runQueueOp } from '$lib/stores/chat-queue-state.svelte';
   import type { ChatTurnFoldRow } from '$lib/stores/chat-turn-fold';
   import { send } from '$lib/stores/messages';
+  import { tryRequest } from '$lib/stores/rpc';
 
   interface Props {
     session: AiChatSession;
@@ -172,9 +173,10 @@
     return (row.terminals ?? []).map((id) => terminals.get(id)).filter((t): t is AcpTerminalState => !!t);
   }
 
-  function setConfigOption(optionId: string, value: string) {
-    if (!session.sessionId) return;
-    send('acp:setConfigOption', { sessionId: session.sessionId, optionId, value });
+  /** True once the agent took it. A refusal is said in the chat (`acp:error`), with what it says of it. */
+  async function setConfigOption(optionId: string, value: string): Promise<boolean> {
+    if (!session.sessionId) return false;
+    return (await tryRequest('acp:setConfigOption', { sessionId: session.sessionId, optionId, value }, { errorTypes: ['acp:error'] })).ok;
   }
 
   /**

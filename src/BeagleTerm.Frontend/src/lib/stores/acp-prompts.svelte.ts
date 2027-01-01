@@ -288,7 +288,10 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
       // The agent asking a question (elicitation) arrives on this same path: it blocks the turn
       // the way a permission does, and is journaled, restated and released the same way.
       const elicitation = readElicitation(req);
-      const changes = changesIn(req.toolCall?.content);
+      const inRequest = changesIn(req.toolCall?.content);
+      // Copilot puts the change on the call it then asks about, not in the request.
+      const callId = req.toolCall?.toolCallId;
+      const changes: AcpFileChange[] = inRequest.length || typeof callId !== 'string' ? inRequest : kept.results.get(callId)?.changes ?? [];
       const prompt = {
         requestId: req.requestId,
         ...(typeof req.toolCall?.toolCallId === 'string' ? { callId: req.toolCall.toolCallId } : {}),

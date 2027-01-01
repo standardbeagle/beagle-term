@@ -30,7 +30,7 @@
     folds: Record<string, ChatTurnFold>;
     /** Sends the agent a message of the user's. */
     onTell: (message: string) => void;
-    onSetOption: (optionId: string, value: string) => void;
+    onSetOption: (optionId: string, value: string) => Promise<boolean>;
   }
   let { kept, prompts, agentId, agentName, folds, onTell, onSetOption }: Props = $props();
 
@@ -63,7 +63,7 @@
     {/key}
   {:else if plan}
     {#key plan}
-      <AcpPlanAsk {plan} {agentName} options={kept.configOptions} {onTell} {onSetOption} />
+      <div class="acp-plan-ask"><AcpPlanAsk {plan} {agentName} options={kept.configOptions} {onTell} {onSetOption} /></div>
     {/key}
   {/if}
 </AskGuard>
@@ -77,5 +77,8 @@
     background: color-mix(in srgb, var(--intent-warning) 12%, var(--bg-secondary));
     border-top: 1px solid var(--intent-warning);
   }
+  /* Below the messages, not over them: what the agent did to come to its plan can be read to its last row. */
+  .acp-plan-ask { display: contents; }
+  .acp-plan-ask :global(.permission-overlay.in-place) { position: relative; flex: 0 1 auto; max-height: 65%; }
   .count { font-size: 0.8em; font-weight: 600; color: var(--tx-warn); }
 </style>

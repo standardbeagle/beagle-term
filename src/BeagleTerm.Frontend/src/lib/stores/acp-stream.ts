@@ -12,6 +12,8 @@ import { endStreaming, SIGNED_OUT, systemNote, type AiChatSession } from './ai-c
 import { createPageSession } from './chat-history';
 import { gapNote, pointOfNotification, withPlace } from './chat-record';
 import { applyQueueNotification } from './chat-queue-state.svelte';
+import { linksFromProject } from './acp-plan.svelte';
+import { chatPlaces } from './chat-places.svelte';
 import { endTurn, interruptTurn } from './chat-turns';
 import { parseTurnFold } from './chat-turn-fold';
 import { readCallResult } from './acp-call-results.svelte';
@@ -165,7 +167,9 @@ export function listenToAcpStream(sess: AiChatSession, host: Pick<AgentChatLifec
     if (payload.sessionId !== sess.sessionId) return;
     const read = readCallResult(payload);
     if (!read) return;
+    if (read.result.plan) read.result.plan.text = linksFromProject(read.result.plan.text, chatPlaces.get(sess.sessionId)?.cwd ?? sess.agentCwd);
     kept.results.add(read.id, read.result);
+    if (lifecycle.replaying) kept.plan.hold();
     if (read.result.plan && !sess.turnAbandoned) kept.plan.handedOver(read.id, read.result.plan);
     flushSync();
   });

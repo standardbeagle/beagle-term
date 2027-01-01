@@ -19,12 +19,24 @@ export const APPROVE_PLAN = 'I approve the plan. Carry it out.';
 export const REJECT_PLAN = 'I do not approve the plan. Do not carry it out.';
 export const changePlan = (what: string): string => `Change the plan, and show it to me again before you carry it out:\n\n${what}`;
 
+/** A plan with its links to files of the project at `folder` written from there: where they go stays to be read. */
+export function linksFromProject(text: string, folder: string | null | undefined): string {
+  const root = folder?.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!root) return text;
+  const url = `file://${root.startsWith('/') ? '' : '/'}${root}/`;
+  return text.replaceAll(`](${url}`, '](').replaceAll(`](${encodeURI(url)}`, '](');
+}
+
 export function createAcpPlan() {
   let open = $state<OpenPlan | null>(null);
   let before: string | undefined;
+  /** The record is being replayed: its plans were answered, but for the last one perhaps. */
+  let held = $state(false);
 
   return {
-    get open() { return open; },
+    get open() { return held ? null : open; },
+    hold(): void { held = true; },
+    release(): void { held = false; },
     handedOver(callId: string, { text, cut }: { text: string; cut: boolean }): void {
       // One that is written again before the user said a word is the same question, in new words.
       open = { callId, text, cut, ...(before !== undefined ? { before } : {}) };
@@ -37,7 +49,7 @@ export function createAcpPlan() {
     },
     /** Closed without a word to the agent. */
     dismiss(): void { open = null; },
-    clear(): void { open = null; before = undefined; }
+    clear(): void { open = null; before = undefined; held = false; }
   };
 }
 

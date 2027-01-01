@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { showControls } from '$lib/utils/control-marks';
   import { whileVisible } from '$lib/stores/page-visibility.svelte';
   /**
    * One turn's work, folded into one line (design §4.6, D16): "Edited 4 files · ran 3 commands
@@ -66,7 +67,7 @@
   function rowTime(row: ChatTurnFoldRow): string {
     if (row.status === 'denied') return 'denied by you, not run';
     // The launch is over at once: what counts is how the subagent does.
-    if (row.subagent && row.status !== 'failed' && !row.awaitingUser) return subagentState(row.subagent);
+    if (row.subagent && row.status !== 'failed' && row.status !== 'interrupted' && !row.awaitingUser) return subagentState(row.subagent);
     if (row.status === 'failed') return (row.exitCode ? `exit ${row.exitCode} after ` : 'failed after ') + formatTurnDuration(row.ms);
     if (row.status === 'interrupted') return 'interrupted after ' + formatTurnDuration(row.ms);
     if (row.awaitingUser) return 'waiting for you';
@@ -76,7 +77,7 @@
 </script>
 
 {#snippet titleOf(row: ChatTurnFoldRow)}
-  {#if row.bySubagent}<span class="by">subagent ›</span>{' '}{/if}{#if row.subagent}<strong>{subagentName(row.subagent)}</strong>{#if row.subagent.task}: {row.subagent.task}{/if}{:else}{row.title}{/if}
+  {#if row.bySubagent}<span class="by">subagent ›</span>{' '}{/if}{#if row.subagent}<strong>{showControls(subagentName(row.subagent))}</strong>{#if row.subagent.task}: {showControls(row.subagent.task)}{/if}{:else}{showControls(row.title)}{/if}
 {/snippet}
 
 {#snippet rowView(row: ChatTurnFoldRow)}
@@ -84,10 +85,10 @@
        data-testid="turn-fold-row">
     <span class="row-kind" title={row.kind} aria-hidden="true">{row.subagent ? '🤖' : KIND_ICON[row.kind] ?? KIND_ICON.other}</span>
     {#if rowDetail?.has(row)}
-      <button type="button" class="row-title row-toggle" title={row.subagent?.task ?? row.path ?? row.title}
+      <button type="button" class="row-title row-toggle" title={showControls(row.subagent?.task ?? row.path ?? row.title)}
         aria-expanded={isDetailOpen(row)} onclick={() => (detailOpen[row.id] = !isDetailOpen(row))}>{@render titleOf(row)}</button>
     {:else}
-      <span class="row-title" title={row.subagent?.task ?? row.path ?? row.title}>{@render titleOf(row)}</span>
+      <span class="row-title" title={showControls(row.subagent?.task ?? row.path ?? row.title)}>{@render titleOf(row)}</span>
     {/if}
     <span class="row-time">{rowTime(row)}</span>
     {#if rowDetail?.has(row) && isDetailOpen(row)}

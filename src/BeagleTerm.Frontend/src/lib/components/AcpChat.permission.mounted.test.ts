@@ -411,15 +411,17 @@ describe('What an /acp agent did, in the chat', () => {
 
   it('asks about a plan once the turn is over, and answers with a message in the mode that carries it out', async () => {
     const { el, session } = await liveChat('acp-1');
+    session.agentCwd = '/w/my app';
     session.isProcessing = true;
     deliver('acp:configOptions', { sessionId: 'acp-1', options: [{ id: 'mode', name: 'Mode', type: 'select', currentValue: 'plan',
       options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }] }] });
-    deliver('acp:callResult', { sessionId: 'acp-1', id: 'p', plan: { text: '# Paint it blue', cut: false } });
+    deliver('acp:callResult', { sessionId: 'acp-1', id: 'p', plan: { text: '# Paint it blue\n\n**In [a.js](file:///w/my%20app/src/a.js)**, not [b](file:///etc/b)', cut: false } });
     await settle();
     expect(byId(el, 'acp-plan')).toBeNull();
     deliver('acp:idle', { sessionId: 'acp-1' });
     await settle();
     expect(byId(el, 'acp-plan')!.textContent).toContain('Paint it blue');
+    expect(byId(el, 'acp-plan')!.textContent).toMatch(/\[a\.js\]\(src\/a\.js\).*file:\/\/\/etc\/b/);
     expect(session.providerNeedsInput).toBe(true);
 
     button(el, /Change the plan/).click();
@@ -438,12 +440,39 @@ describe('What an /acp agent did, in the chat', () => {
     deliver('acp:idle', { sessionId: 'acp-1' });
     await settle();
     expect(byId(el, 'plan-change')).not.toBeNull();
+    // Refused: the plan stays open, and the agent hears no yes it would not carry out.
     button(el, /Approve$/).click();
     await settle();
+    deliver('acp:error', { sessionId: 'acp-1', correlationId: sent('acp:setConfigOption')[0].correlationId, error: 'Failed to set mode: no' });
+    await settle();
+    expect(byId(el, 'acp-plan')).not.toBeNull();
+    expect(sent('acp:input')).toHaveLength(1);
+    button(el, /Approve$/).click();
+    await settle();
+    expect(sent('acp:input')).toHaveLength(1);
+    deliver('acp:setConfigOption:result', { sessionId: 'acp-1', correlationId: sent('acp:setConfigOption')[1].correlationId });
+    await settle();
     const order = mockSend.mock.calls.map((c) => c[0]).filter((t) => t === 'acp:setConfigOption' || t === 'acp:input');
-    expect(order).toEqual(['acp:input', 'acp:setConfigOption', 'acp:input']);
+    expect(order).toEqual(['acp:input', 'acp:setConfigOption', 'acp:setConfigOption', 'acp:input']);
     expect(sent('acp:setConfigOption')[0]).toMatchObject({ optionId: 'mode', value: 'default' });
     expect(session.messages.at(-1)).toMatchObject({ role: 'user', content: 'I approve the plan. Carry it out.' });
+  });
+
+  it('takes the change of an edit from its call where the request has none', async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:callResult', { sessionId: 'acp-1', id: 'e', changes: [{ path: '/w/a.txt', before: 'old\n', after: 'new\n', cut: false }] });
+    deliver('acp:permissionRequest', { sessionId: 'acp-1', request: JSON.stringify({ requestId: 'r', options: [], toolCall: { toolCallId: 'e', title: 'Edit', kind: 'edit' } }) });
+    await settle();
+    expect(byId(el, 'acp-permission-changes')!.textContent).toContain('new');
+  });
+
+  it('says of a stopped subagent that it was interrupted', async () => {
+    const { el } = await liveChat('acp-1');
+    ended([{ id: 's', kind: 'other', title: 'task', status: 'interrupted', folded: false, ms: 1000, subagent: { name: 'Tester', task: 'x\u202ey', type: null, state: 'in_progress' } }]);
+    await settle();
+    const row = el.querySelector('[data-testid="turn-fold-row"]')!.textContent;
+    expect(row).toContain('interrupted after 1s');
+    expect(row).toContain('x⟨U+202E⟩y');
   });
 
   it('keeps a question with the answer that was chosen, and never shows a secret one', async () => {
