@@ -49,7 +49,7 @@ public sealed record HttpKeyValue
     public bool Enabled { get; init; } = true;
     /// <summary>
     /// Its value was a typed credential blanked when the definition was persisted
-    /// (<see cref="HttpCredentials.ForPersistence"/>); the user re-enters it.
+    /// (<see cref="HttpCredentials.ForPersistence(HttpRequestSpec)"/>); the user re-enters it.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Redacted { get; init; }
@@ -189,7 +189,8 @@ public sealed record HttpCollection
 
 /// <summary>
 /// Named variables for <c>{{name}}</c>. A value may be <c>{{secret:NAME}}</c>, resolved from the
-/// host's leased secrets at send time; a secret's VALUE is refused here.
+/// host's leased secrets at send time; a secret's VALUE is refused here, and a typed credential is not
+/// kept (<see cref="HttpCredentials.ForPersistence(HttpEnvironment)"/>).
 /// </summary>
 public sealed record HttpEnvironment
 {
