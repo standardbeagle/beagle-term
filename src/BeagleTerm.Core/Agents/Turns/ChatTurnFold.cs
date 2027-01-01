@@ -28,7 +28,10 @@ public static class ChatToolKinds
     };
 }
 
-/// <summary>A tool call's status, ACP's four plus <see cref="Interrupted"/>: still open when its turn ended.</summary>
+/// <summary>
+/// A tool call's status: ACP's four, plus <see cref="Interrupted"/> (still open when its turn ended) and
+/// <see cref="Denied"/> (the user said no, so it never ran; an agent reports such a call as failed).
+/// </summary>
 public static class ChatToolStatuses
 {
     public const string Pending = "pending";
@@ -36,6 +39,7 @@ public static class ChatToolStatuses
     public const string Completed = "completed";
     public const string Failed = "failed";
     public const string Interrupted = "interrupted";
+    public const string Denied = "denied";
 
     public static string? Normalize(string? status) => status switch
     {
@@ -114,7 +118,16 @@ public sealed class ChatTurnFold
         public string Title { get; set; } = "tool";
         public string? Path { get; set; }
         public string Status { get; set; } = ChatToolStatuses.Pending;
-        public bool AwaitingUser { get; set; }
+        /// <summary>The turn ended before it began: interrupted, and nothing it would have done happened.</summary>
+        public bool NeverRan { get; set; }
+        public int? ExitCode { get; set; }
+        public ChatSubagent? Subagent { get; set; }
+        /// <summary>What its agent streamed of its output, until the call is over.</summary>
+        public CallOutput? Output { get; set; }
+        /// <summary>A hash of the change last reported: an agent says it again with each update.</summary>
+        public string? Changes { get; set; }
+        /// <summary>A subagent made this call, not the chat's own agent.</summary>
+        public bool BySubagent { get; set; }
         public string? Parent { get; set; }
         /// <summary>The terminals its content names, in the order named.</summary>
         public List<string>? Terminals { get; set; }
@@ -128,8 +141,13 @@ public sealed class ChatTurnFold
     private readonly List<Row> _order = [];
     private int _untracked;
     private bool _textOpen;
-    private bool _awaitingUser;
     private string? _latestId;
+
+    /// <summary>A request the user has not settled: the call it is about, when this turn knows it, and the options that refuse it.</summary>
+    private sealed record Ask(string? ToolId, IReadOnlyCollection<string> Refusals);
+    private readonly Dictionary<string, Ask> _asks = new(StringComparer.Ordinal);
+
+    private bool Awaiting(Row row) => _asks.Values.Any(a => a.ToolId == row.Id);
 
     public ChatTurnFold(long ordinal, TimeProvider? time = null)
     {
@@ -227,13 +245,21 @@ public sealed class ChatTurnFold
         if (Clip(title, MaxTitleChars) is { } t && t != row.Title) { row.Title = t; changed = true; }
         if (kind is not null && ChatToolKinds.Normalize(kind) is var k && k != row.Kind) { row.Kind = k; changed = true; }
         if (Clip(path, MaxPathChars) is { } p && p != row.Path) { row.Path = p; changed = true; }
-        if (ChatToolStatuses.Normalize(status) is { } s && s != row.Status)
+        var said = ChatToolStatuses.Normalize(status);
+        // Its command's exit code may have come first, and outweighs the word of its agent (Exited).
+        if (said == ChatToolStatuses.Completed && row.ExitCode is not (null or 0)) said = ChatToolStatuses.Failed;
+        if (said is { } s && s != row.Status)
         {
-            row.Status = s;
-            // The prompt was answered one way or the other: the call moved on.
-            row.AwaitingUser = false;
-            row.EndedAt = ChatToolStatuses.IsOpen(s) ? null : _time.GetUtcNow();
-            changed = true;
+            // A call the user refused is reported as failed, by some agents after "in progress". Done is another matter: it ran.
+            if (row.Status != ChatToolStatuses.Denied || s == ChatToolStatuses.Completed)
+            {
+                row.Status = s;
+                row.EndedAt = ChatToolStatuses.IsOpen(s) ? null : _time.GetUtcNow();
+                changed = true;
+            }
+            // Over, whatever became of the question about it. One that only moves on can still be waiting for its answer.
+            if (!ChatToolStatuses.IsOpen(s))
+                foreach (var (request, _) in _asks.Where(a => a.Value.ToolId == id).ToList()) changed |= _asks.Remove(request);
         }
         return AddTerminals(row, terminals) | changed;
     }
@@ -256,37 +282,84 @@ public sealed class ChatTurnFold
     }
 
     /// <summary>
-    /// The agent is blocked on a permission prompt — for call <paramref name="toolId"/> when it names
-    /// one this turn knows, else for the turn as a whole.
+    /// The agent is blocked on a request of its own, <paramref name="requestId"/> — for call <paramref name="toolId"/> when
+    /// it names one this turn knows, else for the turn as a whole. An agent can have several open at once.
     /// </summary>
-    public bool AwaitUser(string? toolId)
+    /// <param name="refusals">The options that say no: one of them as the answer means the call never ran.</param>
+    public bool AwaitUser(string requestId, string? toolId, IReadOnlyCollection<string>? refusals = null)
     {
-        if (Ended) return false;
-        if (toolId is not null && _rows.TryGetValue(toolId, out var row))
-        {
-            if (row.AwaitingUser) return false;
-            row.AwaitingUser = true;
-            return true;
-        }
-        if (_awaitingUser) return false;
-        _awaitingUser = true;
+        if (Ended || _asks.ContainsKey(requestId)) return false;
+        _asks[requestId] = new Ask(toolId is not null && _rows.ContainsKey(toolId) ? toolId : null, refusals ?? []);
         return true;
     }
 
-    /// <summary>The user answered the prompt (or it was released): nothing is blocked on them now.</summary>
-    public bool UserAnswered()
+    /// <summary>One request is settled: answered with <paramref name="optionId"/>, or taken back. The others stay open.</summary>
+    public bool Settled(string requestId, string? optionId = null)
     {
-        if (Ended) return false;
-        var changed = _awaitingUser;
-        _awaitingUser = false;
-        foreach (var row in _order)
+        if (Ended || !_asks.Remove(requestId, out var ask)) return false;
+        if (ask.ToolId is { } id && optionId is not null && ask.Refusals.Contains(optionId))
         {
-            if (!row.AwaitingUser) continue;
-            row.AwaitingUser = false;
-            changed = true;
+            _rows[id].Status = ChatToolStatuses.Denied;
+            _rows[id].EndedAt = _time.GetUtcNow();
         }
-        return changed;
+        return true;
     }
+
+    /// <summary>How the command of a call ended. One that did not end with 0 failed, also where its agent calls the call completed.</summary>
+    public bool Exited(string id, int exitCode)
+    {
+        if (Ended || !_rows.TryGetValue(id, out var row) || row.ExitCode == exitCode) return false;
+        row.ExitCode = exitCode;
+        if (exitCode != 0 && row.Status == ChatToolStatuses.Completed) row.Status = ChatToolStatuses.Failed;
+        return true;
+    }
+
+    /// <summary>The call started a subagent, or there is more to say of the one it started.</summary>
+    public bool StartedSubagent(string id, ChatSubagent subagent)
+    {
+        if (Ended || !_rows.TryGetValue(id, out var row) || row.Subagent == subagent) return false;
+        row.Subagent = subagent;
+        return true;
+    }
+
+    /// <summary>A subagent made this call.</summary>
+    public bool MadeBySubagent(string id)
+    {
+        if (Ended || !_rows.TryGetValue(id, out var row) || row.BySubagent) return false;
+        return row.BySubagent = true;
+    }
+
+    /// <summary>What a call is now, for the mapper: an update names only what changed.</summary>
+    internal (string Kind, string Status, ChatSubagent? Subagent)? CallOf(string id)
+        => _rows.TryGetValue(id, out var row) ? (row.Kind, row.Status, row.Subagent) : null;
+
+    /// <summary>What a call prints, as it comes.</summary>
+    internal void Printed(string id, string text)
+    {
+        if (!Ended && _rows.TryGetValue(id, out var row)) (row.Output ??= new CallOutput()).Add(text);
+    }
+
+    /// <summary>What a call printed, once: the fold does not keep it.</summary>
+    internal CallOutput? TakeOutput(string id)
+    {
+        if (!_rows.TryGetValue(id, out var row)) return null;
+        var output = row.Output;
+        row.Output = null;
+        return output;
+    }
+
+    /// <summary>Whether this is another change than the call last reported.</summary>
+    internal bool IsNewChange(string id, IReadOnlyList<ChatFileChange> changes)
+    {
+        if (!_rows.TryGetValue(id, out var row)) return false;
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(changes)));
+        if (row.Changes == hash) return false;
+        row.Changes = hash;
+        return true;
+    }
+
+    /// <summary>The call that started the subagent its agent knows by <paramref name="agentId"/>.</summary>
+    internal string? StarterOf(string agentId) => _order.FirstOrDefault(r => r.Subagent?.AgentId == agentId)?.Id;
 
     /// <summary>
     /// The turn is over (<see cref="ChatTurnStates"/>). A call left open will never report again: it
@@ -299,14 +372,14 @@ public sealed class ChatTurnFold
         var now = _time.GetUtcNow();
         EndedAt = now;
         _textOpen = false;
-        _awaitingUser = false;
         foreach (var row in _order)
         {
-            row.AwaitingUser = false;
             if (!ChatToolStatuses.IsOpen(row.Status)) continue;
+            row.NeverRan = row.Status == ChatToolStatuses.Pending || Awaiting(row);
             row.Status = ChatToolStatuses.Interrupted;
             row.EndedAt = now;
         }
+        _asks.Clear();
         return true;
     }
 
@@ -314,9 +387,13 @@ public sealed class ChatTurnFold
 
     private bool RowFolded(Row row)
         => !(row.Status == ChatToolStatuses.Failed
-             || row.AwaitingUser
+             || Awaiting(row)
              || row.Kind is ChatToolKinds.Question or ChatToolKinds.Plan
              || (!Ended && ChatToolStatuses.IsOpen(row.Status)));
+
+    /// <summary>Whether what a row's kind says happened: not while it waits or runs, nor when the user refused it.</summary>
+    private static bool Happened(Row row)
+        => row.Status is ChatToolStatuses.Completed or ChatToolStatuses.Failed || (row.Status == ChatToolStatuses.Interrupted && !row.NeverRan);
 
     /// <summary>
     /// Interim prose (a tool call came after it) that is short narration: under
@@ -338,7 +415,7 @@ public sealed class ChatTurnFold
     private HashSet<Row>? ListedRows()
     {
         if (_order.Count <= MaxRows) return null;
-        static int Rank(Row r) => r.AwaitingUser || ChatToolStatuses.IsOpen(r.Status) ? 0
+        int Rank(Row r) => Awaiting(r) || ChatToolStatuses.IsOpen(r.Status) ? 0
             : r.Terminals is { Count: > 0 } ? 1
             : r.Status == ChatToolStatuses.Failed || r.Kind is ChatToolKinds.Question or ChatToolKinds.Plan ? 2 : 3;
         return _order.OrderBy(Rank).ThenBy(r => Rank(r) < 3 ? -r.Order : r.Order).Take(MaxRows).ToHashSet();
@@ -351,15 +428,18 @@ public sealed class ChatTurnFold
         var rows = new List<ChatTurnFoldRow>(Math.Min(_order.Count, MaxRows));
         var listed = ListedRows();
         int edits = 0, commands = 0, commandsFailed = 0, reads = 0, searches = 0, fetches = 0, other = 0;
-        var failed = 0;
+        int failed = 0, denied = 0, subagents = 0;
         var editPaths = new HashSet<string>(StringComparer.Ordinal);
         var readPaths = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in _order)
         {
             var isFailed = row.Status == ChatToolStatuses.Failed;
             if (isFailed) failed++;
+            if (row.Status == ChatToolStatuses.Denied) denied++;
             switch (row.Kind)
             {
+                case var _ when !Happened(row): break;
+                case var _ when row.Subagent is not null: subagents++; break;
                 case ChatToolKinds.Edit or ChatToolKinds.Delete or ChatToolKinds.Move:
                     if (editPaths.Add(row.Path ?? "\0" + row.Id)) edits++;
                     break;
@@ -378,8 +458,9 @@ public sealed class ChatTurnFold
             if (listed is null || listed.Contains(row))
             {
                 rows.Add(new ChatTurnFoldRow(row.Id, row.Kind, row.Title, row.Path, row.Status, row.AfterSeg,
-                    RowFolded(row), row.AwaitingUser, row.Parent,
-                    (long)((row.EndedAt ?? now) - row.StartedAt).TotalMilliseconds, row.Terminals?.ToArray()));
+                    RowFolded(row), Awaiting(row), row.Parent,
+                    (long)((row.EndedAt ?? now) - row.StartedAt).TotalMilliseconds, row.Terminals?.ToArray(),
+                    row.ExitCode, row.Subagent, row.BySubagent));
             }
         }
 
@@ -402,9 +483,9 @@ public sealed class ChatTurnFold
             Ordinal, State, StartedAt.ToUnixTimeMilliseconds(), EndedAt?.ToUnixTimeMilliseconds(),
             (long)((EndedAt ?? now) - StartedAt).TotalMilliseconds,
             new ChatTurnFoldCounts(_order.Count + _untracked, edits, commands, commandsFailed, reads, searches,
-                fetches, other, failed),
+                fetches, other, failed, denied, subagents),
             latest, rows, Math.Max(0, _order.Count - rows.Count) + _untracked, segments, anchor, HasFold,
-            _awaitingUser);
+            _asks.Values.Any(a => a.ToolId is null));
     }
 
     private static string? Clip(string? s, int max)
@@ -418,7 +499,16 @@ public sealed class ChatTurnFold
 }
 
 public sealed record ChatTurnFoldCounts(
-    int Tools, int Edits, int Commands, int CommandsFailed, int Reads, int Searches, int Fetches, int Other, int Failed);
+    int Tools, int Edits, int Commands, int CommandsFailed, int Reads, int Searches, int Fetches, int Other, int Failed,
+    int Denied = 0, int Subagents = 0);
+
+/// <summary>What the agent told of a subagent one of its calls started; null for what it did not tell.</summary>
+/// <param name="State">
+/// How the subagent stands, when its agent says (a <see cref="ChatToolStatuses"/>). Null when the agent tells only that it
+/// started one: the call is then over while the subagent works on.
+/// </param>
+/// <param name="AgentId">What its agent calls it, to recognise later news of it. Not sent.</param>
+public sealed record ChatSubagent(string? Name, string? Task, string? Type, string? State, string? AgentId = null);
 
 public sealed record ChatTurnFoldLatest(string Id, string Kind, string Title, string Status);
 
@@ -430,7 +520,8 @@ public sealed record ChatTurnFoldLatest(string Id, string Kind, string Title, st
 /// </param>
 public sealed record ChatTurnFoldRow(
     string Id, string Kind, string Title, string? Path, string Status, int AfterSeg, bool Folded,
-    bool AwaitingUser, string? Parent, long Ms, IReadOnlyList<string>? Terminals = null);
+    bool AwaitingUser, string? Parent, long Ms, IReadOnlyList<string>? Terminals = null,
+    int? ExitCode = null, ChatSubagent? Subagent = null, bool BySubagent = false);
 
 /// <param name="Key">The segment's identity on the wire: what the window's message for it carries.</param>
 public sealed record ChatTurnFoldSegment(string Key, int Index, bool Folded);
@@ -470,6 +561,8 @@ public sealed record ChatTurnFoldSnapshot(
             ["fetches"] = Counts.Fetches,
             ["other"] = Counts.Other,
             ["failed"] = Counts.Failed,
+            ["denied"] = Counts.Denied,
+            ["subagents"] = Counts.Subagents,
         },
         ["latest"] = Latest is null ? null : new Dictionary<string, object?>
         {
@@ -486,6 +579,9 @@ public sealed record ChatTurnFoldSnapshot(
             if (r.AwaitingUser) row["awaitingUser"] = true;
             if (r.Parent is not null) row["parent"] = r.Parent;
             if (r.Terminals is { Count: > 0 }) row["terminals"] = r.Terminals;
+            if (r.ExitCode is { } exit) row["exitCode"] = exit;
+            if (r.Subagent is { } sub) row["subagent"] = new Dictionary<string, object?> { ["name"] = sub.Name, ["task"] = sub.Task, ["type"] = sub.Type, ["state"] = sub.State };
+            if (r.BySubagent) row["bySubagent"] = true;
             return row;
         }).ToList(),
         ["rowsOmitted"] = RowsOmitted,

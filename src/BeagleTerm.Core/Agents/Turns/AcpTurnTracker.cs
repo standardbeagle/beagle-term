@@ -30,6 +30,12 @@ public sealed class AcpTurnTracker : IDisposable
     /// <summary>sessionId, snapshot. <see cref="ChatTurnFoldSnapshot.Final"/> on the turn's last one.</summary>
     public event Action<string, ChatTurnFoldSnapshot>? Changed;
 
+    /// <summary>
+    /// sessionId, what one call brought. Apart from the fold, which goes out whole on every change and would carry each
+    /// call's output again every time.
+    /// </summary>
+    public event Action<string, ChatCallResult>? CallReported;
+
     public AcpTurnTracker(AcpService service, TimeProvider? time = null)
     {
         _service = service;
@@ -37,11 +43,16 @@ public sealed class AcpTurnTracker : IDisposable
         Action<string, AgentTurnSnapshot> onBegan = OnTurnBegan;
         Action<string, string, JsonElement> onUpdate = OnUpdate;
         Action<string, string> onPermission = OnPermission;
+        // Settled without the user's own answer: taken back, or allowed by a level or rule that came meanwhile.
+        Action<string, string> onSettled = (sid, requestId) => NoteSettled(sid, requestId);
+        Action<string, AcpAutoApproval> onAutoAnswered = (sid, approval) => NoteSettled(sid, approval.RequestId);
         Action<string, AgentTurnSnapshot> onIdle = OnIdle;
         Action<string, int?> onExited = (sid, _) => OnExited(sid);
         _tracker.Track(() => _service.TurnBegan += onBegan, () => _service.TurnBegan -= onBegan);
         _tracker.Track(() => _service.SessionUpdateReceived += onUpdate, () => _service.SessionUpdateReceived -= onUpdate);
         _tracker.Track(() => _service.PermissionRequested += onPermission, () => _service.PermissionRequested -= onPermission);
+        _tracker.Track(() => _service.PermissionSettled += onSettled, () => _service.PermissionSettled -= onSettled);
+        _tracker.Track(() => _service.PermissionAutoAnswered += onAutoAnswered, () => _service.PermissionAutoAnswered -= onAutoAnswered);
         _tracker.Track(() => _service.SessionIdle += onIdle, () => _service.SessionIdle -= onIdle);
         _tracker.Track(() => _service.SessionExited += onExited, () => _service.SessionExited -= onExited);
     }
@@ -60,8 +71,9 @@ public sealed class AcpTurnTracker : IDisposable
         lock (fold) return fold.HasFold && !fold.Ended ? fold.Snapshot() : null;
     }
 
-    /// <summary>The user answered a permission prompt: nothing in the turn is blocked on them now.</summary>
-    public void NoteUserAnswered(string sessionId) => Mutate(sessionId, f => f.UserAnswered());
+    /// <summary>One request is settled, with the option the user chose if they did. Others the turn asked stay open.</summary>
+    public void NoteSettled(string sessionId, string requestId, string? optionId = null)
+        => Mutate(sessionId, f => f.Settled(requestId, optionId));
 
     /// <summary>The chat was closed: its running turn, if any, is no one's to report.</summary>
     public void Forget(string sessionId) => _folds.TryRemove(sessionId, out _);
@@ -75,7 +87,16 @@ public sealed class AcpTurnTracker : IDisposable
     }
 
     private void OnUpdate(string sessionId, string kind, JsonElement update)
-        => Mutate(sessionId, f => AcpTurnMapper.Apply(f, kind, update, out _));
+    {
+        ChatCallResult? result = null;
+        Mutate(sessionId, f =>
+        {
+            var changed = AcpTurnMapper.Apply(f, kind, update, out _);
+            result = AcpTurnMapper.ResultOf(f, kind, update);
+            return changed;
+        });
+        if (result is not null) CallReported?.Invoke(sessionId, result);
+    }
 
     private void OnPermission(string sessionId, string requestJson)
         => Mutate(sessionId, f => AcpTurnMapper.ApplyPermission(f, requestJson));

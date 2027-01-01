@@ -84,6 +84,9 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
     kept.pendingPermission = null;
     kept.answeredPermissions = [];
     kept.replayedPermissions = [];
+    kept.questions.clear();
+    kept.results.clear();
+    kept.plan.clear();
     session.isProcessing = false;
     session.messages = [];
     session.olderBefore = null;
@@ -460,6 +463,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       const live = kept.replayedPermissions.filter((p) => payload.pendingPermissionIds?.includes(p.requestId));
       kept.replayedPermissions = [];
       flushSync(() => {
+        kept.plan.release();
         if (payload.recovered || payload.exited) {
           // The transcript above was read back from a previous daemon's store, the agent having died
           // with that daemon, or the agent ended on this one. Read-only from here: say so once, where the input would be, and
