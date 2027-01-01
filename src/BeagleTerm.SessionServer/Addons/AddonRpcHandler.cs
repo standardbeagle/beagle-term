@@ -33,6 +33,8 @@ internal sealed class HookedSources
     /// <summary>The programs that stay on without a service's entry (<see cref="ManagedProcess.StaysOn"/>), and what each says of itself.</summary>
     public Func<IReadOnlyList<AddonView>> Undeclared { get; init; } = () => [];
     public AgentIntegrations? Agents { get; init; }
+    /// <summary>The user set an agent up (true) or took it out again here, so nobody asks about it any more.</summary>
+    public Action<string, bool> AgentAnswered { get; init; } = (_, _) => { };
     /// <summary>This install has the <c>tbl</c> command for its PowerShell terminals.</summary>
     public Func<bool> HasPromptTable { get; init; } = () => false;
     /// <summary><c>BEAGLE_AGENT_PLUGIN=off</c> on this host.</summary>
@@ -107,7 +109,7 @@ internal sealed class AddonRpcHandler : SupervisedRpcHandler
             var (known, ready) = await agents.ListForPageAsync(ct).ConfigureAwait(false);
             agentsReady = ready;
             list.AddRange(known.Where(a => a.Installed)
-                .Select(a => HookedItems.Agent(a, a.Agent == ClaudeAgent, off.Contains(HookedItems.AgentPrefix + a.Agent), switchedOff)));
+                .Select(a => HookedItems.Agent(a, off.Contains(HookedItems.AgentPrefix + a.Agent), switchedOff)));
         }
         await client.ReplyAsync(request, new
         {
@@ -119,7 +121,7 @@ internal sealed class AddonRpcHandler : SupervisedRpcHandler
         }, ct);
     }
 
-    /// <summary>The one agent BeagleTerm gives its plugin per session (<see cref="AgentPluginEnvironment"/>).</summary>
+    /// <summary>The one agent with a plugin of its own: a copy the user installed in it is theirs, and is not switched here.</summary>
     internal const string ClaudeAgent = "claude";
 
     private async Task HandleOffersAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -191,12 +193,15 @@ internal sealed class AddonRpcHandler : SupervisedRpcHandler
                     if (on && id!.StartsWith(HookedItems.ActionPrefix, StringComparison.Ordinal) && !_sources.ShowAction(id[HookedItems.ActionPrefix.Length..]))
                         throw new AddonRefusal("failed", "It could not be put back on this host");
                     var agent = id!.StartsWith(HookedItems.AgentPrefix, StringComparison.Ordinal) ? id[HookedItems.AgentPrefix.Length..] : null;
-                    if (agent is not null && agent != ClaudeAgent)
-                    {
-                        if (_sources.Agents is null) throw new AddonRefusal("unsupported", "This session server cannot set agents up");
-                        if (await _sources.Agents.SetAsync(agent, on, ct).ConfigureAwait(false) is { } failed) throw new AddonRefusal("failed", failed);
-                    }
-                    else await _addons!.SetSwitchAsync(id, on, ct, Unchanged).ConfigureAwait(false);
+                    var integration = agent is null || _sources.Agents is null ? null
+                        : (await _sources.Agents.ListAsync(ct).ConfigureAwait(false)).FirstOrDefault(a => a.Agent == agent);
+                    if (agent is not null and not ClaudeAgent && integration is null)
+                        throw new AddonRefusal("failed", "This host's agents could not be read, so nothing was changed");
+                    if (integration is not null && EditsSettings(integration, on)
+                        && await _sources.Agents!.SetAsync(agent!, on, ct).ConfigureAwait(false) is { } failed) throw new AddonRefusal("failed", failed);
+                    // Switching the per-start tools on says nothing about the agent's settings: its card may still come.
+                    if (integration is not null && agent != ClaudeAgent && (!on || EditsSettings(integration, on))) _sources.AgentAnswered(agent!, on);
+                    if (integration is not { PerStart: false }) await _addons!.SetSwitchAsync(id!, on, ct, Unchanged).ConfigureAwait(false);
                 }
             }
             else throw new AddonRefusal("not-found", "No such thing on this host");
@@ -204,6 +209,13 @@ internal sealed class AddonRpcHandler : SupervisedRpcHandler
         }
         catch (AddonRefusal r) { await RefuseAsync(client, request, r.Reason, r.Message, ct); }
     }
+
+    /// <summary>
+    /// Whether the switch changes the agent's own settings: always for one that has only those, and for one that is given the tools
+    /// per start when it is switched off and is registered there too, so that one step takes them back.
+    /// </summary>
+    private static bool EditsSettings(AgentIntegration agent, bool on) =>
+        agent.Agent != ClaudeAgent && (!agent.PerStart || (!on && agent.SetUp));
 
     /// <summary>
     /// What switching <paramref name="id"/> does, in words for the user who is asked, and whether it is only for the window on
@@ -219,9 +231,9 @@ internal sealed class AddonRpcHandler : SupervisedRpcHandler
                 + "\n\n" + UserConsent.CommandBlock([AddonRules.ShownLine(spec.Command)]), false, AddonRules.ShownLine(spec.Command) != spec.Command);
         if (id.StartsWith(HookedItems.AgentPrefix, StringComparison.Ordinal) && _sources.Agents is { } agents
             && (await agents.ListAsync(ct).ConfigureAwait(false)).FirstOrDefault(a => a.Installed && HookedItems.AgentPrefix + a.Agent == id) is { } agent)
-            return agent.Agent == ClaudeAgent
-                ? ($"BeagleTerm's skills and tools for {UserConsent.Clean(agent.Title)} sessions started on this host.", false, false)
-                : ($"BeagleTerm's tools for {UserConsent.Clean(agent.Title)}. This edits its settings file{(agent.File is { } f ? ":\n\n" + UserConsent.CommandBlock([f]) : ".")}", true, false);
+            return EditsSettings(agent, on)
+                ? ($"BeagleTerm's tools for {UserConsent.Clean(agent.Title)}. This edits its settings file{(agent.File is { } f ? ":\n\n" + UserConsent.CommandBlock([f]) : ".")}", true, false)
+                : ($"BeagleTerm's skills and tools for {UserConsent.Clean(agent.Title)} sessions started on this host.", false, false);
         if (id == HookedItems.PromptTableId && _sources.HasPromptTable())
             return ("the `tbl` command in PowerShell terminals started on this host.", false, false);
         if (_sources.Actions().Where(a => HookedItems.ActionPrefix + a.Action.Id == id).Select(a => a.Action).FirstOrDefault() is { } action)

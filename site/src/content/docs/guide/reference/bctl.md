@@ -488,8 +488,8 @@ Register, check, or remove `bctl mcp` and the bundled skills across your install
 
 | Command | Effect |
 | --- | --- |
-| `bctl agents setup --agent <claude\|codex\|opencode\|gemini\|copilot\|all>[,...] [--scope user\|project\|local] [--dir <path>] [--dry-run]` | Update the selected CLIs while keeping existing config and saving backups. `--scope local` applies to `claude` only; without `--agent`, it prints which CLIs are on `PATH`, writes nothing, and exits `1`. |
-| `bctl agents status [--json]` | Show what is configured for each CLI. |
+| `bctl agents setup --agent <claude\|codex\|opencode\|gemini\|copilot\|qwen\|crush\|droid\|cursor-agent\|goose\|pi\|all>[,...] [--scope user\|project\|local] [--dir <path>] [--dry-run]` | Update the selected CLIs while keeping existing config and saving backups. `--scope local` applies to `claude` only; without `--agent`, it prints which CLIs are on `PATH`, writes nothing, and exits `1`. |
+| `bctl agents status [--json]` | Show what is configured for each CLI. In a BeagleTerm terminal, some get the tools [with nothing configured](../../agents/plugin/#other-agents-in-a-terminal). |
 | `bctl agents remove --agent <list> [--dry-run]` | Uninstall `bctl mcp` and skill entries from the selected CLIs. |
 
 ### `skill`

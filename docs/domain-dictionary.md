@@ -325,6 +325,15 @@ A finished item goes on in the conversation and the folder it had, in a new term
 The word of a terminal's **agent** that it needs something only the user can do at its prompt. It stands until the user has typed there, and keeps the terminal from its close.
 - Avoid: block, wait.
 
+**Agent setup**
+BeagleTerm's tools written into an **agent**'s own settings, with the user's yes: on the card that asks once, by the agent's switch in
+Settings > Add-ons, or with `bctl agents setup`. An agent that gets the tools for one start needs none.
+- Avoid: install, registration, integration (the code's `AgentIntegration` is one agent and whether it is set up).
+
+**Agent shim**
+The small program with an **agent**'s name that stands first on a **terminal**'s PATH and starts the real one with BeagleTerm's tools.
+- Avoid: wrapper, proxy.
+
 ## Runs and long-lived programs
 
 **Operation**

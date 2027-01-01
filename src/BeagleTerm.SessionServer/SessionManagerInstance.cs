@@ -2104,6 +2104,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
             managed = new ManagedProcess(model, ptyConnection, onExited, hasScreen: usePty)
             {
                 UnderJobParent = jobParent is not null,
+                AgentShims = usePty ? AgentPluginEnvironment.ShimmedIn(env) : [],
                 ShellTitle = windows?.Title,
                 OpeningQuery = windows is not null && usePty ? new OpeningCursorQuery() : null,
                 SecretsWithheld = usePty && agent ? Secrets.SecretUsage.WithheldNamesNow(environment: env) : [],
