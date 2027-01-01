@@ -25,11 +25,7 @@ public sealed class CamelCaseEnumConverter<TEnum> : JsonStringEnumConverter<TEnu
 /// </summary>
 public record OutputBlock
 {
-    /// <summary>
-    /// Never null: a warning, verbose or debug record may have no message, a null is left out on the wire, and the window
-    /// then draws a line that has no text at all.
-    /// </summary>
-    public required string Content { get; init => field = value ?? ""; }
+    public required string Content { get; init; }
     public required OutputStream Stream { get; init; }
     public DateTime Timestamp { get; init; } = DateTime.UtcNow;
 }

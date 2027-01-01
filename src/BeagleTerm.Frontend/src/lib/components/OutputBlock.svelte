@@ -172,7 +172,7 @@
 </script>
 
 <div class="output-block {getStreamClass(block.stream)}">
-  <pre>{@html parseAnsi(block.content ?? '')}</pre>
+  <pre>{@html parseAnsi(block.content)}</pre>
 </div>
 
 <style>
