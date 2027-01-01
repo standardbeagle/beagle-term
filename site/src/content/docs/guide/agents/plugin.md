@@ -1,6 +1,6 @@
 ---
 title: Agent plugin and MCP server
-description: Give Claude Code, Codex, opencode, Gemini CLI, or Copilot CLI BeagleTerm's 129 MCP tools and 17 skills so agents can read terminals, split panes, open files, and ask structured questions.
+description: Give Claude Code, Codex, opencode, Gemini CLI, Copilot CLI, and other agents BeagleTerm's 129 MCP tools and 17 skills so agents can read terminals, split panes, open files, and ask structured questions.
 head:
   - tag: title
     content: BeagleTerm MCP server and agent plugin for coding agents
@@ -10,7 +10,7 @@ BeagleTerm's agent plugin lets a coding agent read and type into your terminals,
 
 `bctl mcp` is BeagleTerm's **MCP server** (the program an agent starts to call BeagleTerm's tools over the Model Context Protocol). Built-in **skills** teach the agent which tools to call and when. BeagleTerm ships no AI model and stores no sign-in; you install and sign in to each agent yourself where the session runs.
 
-In BeagleTerm, you type `/claude` or `/acp` to open a chat panel. Claude Code 2.1.280 or later in a terminal or `/claude` chat needs no setup. `/acp` chats (for agents speaking the Agent Client Protocol) get offered the MCP server automatically too. Codex, opencode, Gemini CLI, and Copilot CLI at a shell prompt take [one `bctl agents setup` command](#codex-opencode-gemini-cli-and-copilot-cli). Older or standalone Claude Code doesn't load the plugin by itself ([Claude Code elsewhere](#claude-code-elsewhere)).
+In BeagleTerm, you type `/claude` or `/acp` to open a chat panel. Claude Code 2.1.280 or later in a terminal or `/claude` chat needs no setup. `/acp` chats (for agents speaking the Agent Client Protocol) get offered the MCP server automatically too. Codex, opencode, Copilot CLI, Qwen Code, goose, and Pi need no setup in a BeagleTerm terminal either, and BeagleTerm asks once before it sets up Gemini CLI, Crush, Factory Droid, or Cursor CLI ([Other agents in a terminal](#other-agents-in-a-terminal)). Older or standalone Claude Code doesn't load the plugin by itself ([Claude Code elsewhere](#claude-code-elsewhere)).
 
 ## Inside a BeagleTerm terminal
 
@@ -18,7 +18,23 @@ Every packaged build ships `agent-plugin/beagleterm` beside `bctl`. That covers 
 
 When the session server starts a terminal or `/claude` chat, it appends that folder to `CLAUDE_CODE_PLUGIN_DIRS`. Claude Code 2.1.280 or later loads it for that session only, writes no config files, and overrides any installed copy so it doesn't load twice. With the plugin loaded, Claude Code reports whether it's working, ready, or needs you, so you don't need separate hooks here.
 
-Start `claude` and run [Check the connection](#check-the-connection). Older Claude Code versions ignore `CLAUDE_CODE_PLUGIN_DIRS` (see [Claude Code elsewhere](#claude-code-elsewhere)), and other CLIs use `bctl agents setup` below.
+Start `claude` and run [Check the connection](#check-the-connection). Older Claude Code versions ignore `CLAUDE_CODE_PLUGIN_DIRS` (see [Claude Code elsewhere](#claude-code-elsewhere)).
+
+### Other agents in a terminal
+
+Start one of these agents in a BeagleTerm terminal and it has BeagleTerm's tools. Where the agent allows it, BeagleTerm passes them along for that start only and writes nothing to your settings.
+
+| Agent | Setup | What it gets |
+| --- | --- | --- |
+| Codex, opencode, Copilot CLI | None | MCP tools. Run [`bctl agents setup`](#set-up-an-agent-yourself) to add the skills. |
+| Qwen Code | None, unless your computer has its own Qwen Code system defaults | MCP tools |
+| goose | None with `goose session` or `goose run`; a bare `goose` can't take them | MCP tools |
+| Pi | None | Skills that use the `bctl` command. Pi doesn't support MCP. |
+| Gemini CLI, Crush, Factory Droid, Cursor CLI | Say yes once | MCP tools and skills |
+
+The last group reads tools only from its own settings file. The first time you run one, a card asks whether BeagleTerm may add them, naming the file and showing the text. Pick **Yes**, **Not now**, or **Never** for that agent. You can only say yes in the window on your computer, not from a phone. After **Not now**, it may ask again in a week.
+
+If your shell profile puts the real `codex` or `copilot` ahead of BeagleTerm's on `PATH`, the agent starts without the tools and you get the same card.
 
 ## Built-in `/acp` chats
 
@@ -26,9 +42,9 @@ When you open an `/acp` chat (`/acp copilot`, `/acp opencode`, `/acp agy`, `/acp
 
 Because an `/acp` chat doesn't run inside a terminal, tools that need one—such as panels—answer `no-identity`. Notices, questions, messages, `beagleterm_capabilities`, and `terminal_list` still work, so you can run [Check the connection](#check-the-connection) in the chat. The first two switches under [Turn it off](#turn-it-off) disable this offer.
 
-## Codex, opencode, Gemini CLI, and Copilot CLI
+## Set up an agent yourself
 
-A CLI at a shell prompt looks up `bctl mcp` in its own config file. `bctl agents setup` writes for the user by default (`--scope user`). It adds the entry that starts `bctl mcp` and copies the skills into `~/.agents/skills/<name>/SKILL.md` (or `./.agents/skills/` with `--scope project`), which all four CLIs read.
+Use this for an agent outside BeagleTerm, or to add the skills. The agent looks up `bctl mcp` in its own config file. `bctl agents setup` writes for the user by default (`--scope user`). It adds the entry that starts `bctl mcp` and copies the skills into `~/.agents/skills/<name>/SKILL.md` (or `./.agents/skills/` with `--scope project`).
 
 Before rewriting a non-empty file, `bctl agents setup` saves `<file>.beagle-bak-<timestamp>`. An MCP entry you changed is reported and left alone. A copied `SKILL.md` you edited is backed up and replaced, so run `--dry-run` first to preview changes.
 
@@ -39,7 +55,7 @@ bctl agents setup --agent codex --dry-run
 bctl agents setup --agent codex
 ```
 
-Pass a comma-separated list (`codex,opencode,gemini,copilot`) or `all` for multiple CLIs. `--dry-run` previews what would be written:
+Pass a comma-separated list (`codex,opencode`) or `all` for multiple CLIs. `--dry-run` previews what would be written:
 
 ```text
 $ bctl agents setup --agent codex --dry-run
@@ -47,6 +63,7 @@ $ bctl agents setup --agent codex --dry-run
 [mcp_servers.beagleterm]
 command = "bctl"
 args = ["mcp"]
+env_vars = ["BEAGLE_PROCESS_ID", "BEAGLE_PROCESS_TOKEN", "BEAGLE_DAEMON_SOCKET", "BEAGLETERM_INSTANCE"]
 
 # dry run: would write /home/you/.agents/skills/bctl/SKILL.md
 # dry run: would write /home/you/.agents/skills/beagleterm-agent-teams/SKILL.md
@@ -59,6 +76,12 @@ args = ["mcp"]
 | `opencode` | `~/.config/opencode/opencode.json` (or `$XDG_CONFIG_HOME/opencode/`) | `./opencode.json` (or `opencode.jsonc`) |
 | `gemini` | `~/.gemini/settings.json` | `.gemini/settings.json` |
 | `copilot` | `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json`) | `.github/mcp.json` |
+| `qwen` | `~/.qwen/settings.json` | `.qwen/settings.json` |
+| `crush` | `~/.config/crush/crush.json` (or `$XDG_CONFIG_HOME/crush/`) | `.crush.json` |
+| `droid` | `~/.factory/mcp.json` | `.factory/mcp.json` |
+| `cursor-agent` | `~/.cursor/mcp.json` | `.cursor/mcp.json` |
+
+`goose` and `pi` get BeagleTerm's tools and skills only in its terminals; there's nothing to write for them.
 
 Running `bctl agents setup` again with the same `--agent` says everything is current. Run `bctl agents status` to see what's registered, then check the connection below.
 
@@ -171,8 +194,8 @@ On a held target, `terminal_send`, `terminal_key`, `terminal_kill`, `operation_c
 
 To stop automatic loading in BeagleTerm terminals and `/acp` chats:
 
-- Turn it off in **Settings > Add-ons**.
-- Set `BEAGLE_AGENT_PLUGIN=off` on the session server or one session so new terminals skip `CLAUDE_CODE_PLUGIN_DIRS` and new `/acp` chats aren't offered the MCP server.
+- Turn it off for each agent in **Settings > Add-ons**. This also removes what BeagleTerm added to that agent's own settings.
+- Set `BEAGLE_AGENT_PLUGIN=off` on the session server or one session so new terminals give no agent the tools and new `/acp` chats aren't offered the MCP server.
 - For Claude Code only, add `"enabledPlugins": {"beagleterm@inline": false}` to its settings.
 
 If a session explicitly sets or unsets `CLAUDE_CODE_PLUGIN_DIRS`, the session server leaves it alone. See [Environment variables](../../reference/environment/).

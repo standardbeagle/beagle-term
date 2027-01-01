@@ -172,8 +172,8 @@ computer. A computer's sidebar menu offers this action too, while the computer s
    or installs. Failed checks show errors, never "none".
 2. A form lists installed agents and what BeagleTerm shows without setup. For direct Codex and
    Gemini CLI status reports, it shows `bctl hooks install <agent>` (hidden on native Windows or
-   after hook installation). Below, `bctl agents setup` enables BeagleTerm's tools for all except
-   Claude Code.
+   after hook installation). Below, `bctl agents setup` adds BeagleTerm's skills, and the tools for the
+   agents that read them only from their own settings ([which](addons.md#agents)).
 3. Choose an agent, folder (default: focused terminal's folder, otherwise home), and adjacent tile
    or new desktop. Optional first prompt: `claude`, `codex`, `agy`, `opencode` only. The form
    reopens to explain missing folders or unsupported prompts.
