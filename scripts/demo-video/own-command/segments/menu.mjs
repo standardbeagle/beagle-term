@@ -39,7 +39,7 @@ export default async (d) => {
   await n1();
   await out();
   const n2 = during(d, 'n2');
-  await line(page, 'clear; echo', {delay: 0});
+  await line(page, 'clear; echo; echo', {delay: 0});
   const fromFirst = await closeUp(page);
   await typeSlow(page, 'bctl action register count-todos ', {delay: 45});
   await n2.skip(async () => {   // a long line: its typing is cut, and it stands there whole
@@ -59,7 +59,6 @@ export default async (d) => {
   const toast = page.locator('.toast[role="alert"]').filter({hasText: '3 TODO lines in src'});
   await toast.waitFor({timeout: 10_000});
   d.mark('toast');
-  await spotlight(page, toast, {ms: 2800});
   const view = page.viewportSize();
   const fromToast = await moveIn(page, {x: view.width, y: view.height}, {scale: 1.8, ms: 900});
   await n4();
