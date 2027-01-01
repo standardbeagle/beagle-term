@@ -64,6 +64,9 @@ type backlogPlanning struct {
 		Code   string  `json:"code"`
 		ItemID *string `json:"itemId"`
 		Text   string  `json:"text"`
+		// The files both items change, for one that waits for another's.
+		Files      []backlogCommonFile `json:"files"`
+		FilesTotal int                 `json:"filesTotal"`
 	} `json:"why"`
 	Plan *struct {
 		Summary  string   `json:"summary"`
@@ -91,6 +94,27 @@ type backlogPlanning struct {
 		BaseBranch *string `json:"baseBranch"`
 	} `json:"plan"`
 	Used *backlogPlanUse `json:"used"`
+}
+
+// backlogCommonFile is a file two items change, and what says so of each: "plan", "branch" or "both".
+type backlogCommonFile struct {
+	Path    string `json:"path"`
+	By      string `json:"by"`
+	OtherBy string `json:"otherBy"`
+}
+
+func (f backlogCommonFile) String() string {
+	path := f.Path
+	source := func(by string) string {
+		if by == "both" {
+			return "plan and branch"
+		}
+		return by
+	}
+	if path == "" {
+		path = "any file"
+	}
+	return fmt.Sprintf("%s (here: %s; there: %s)", path, source(f.By), source(f.OtherBy))
 }
 
 type backlogPlanUse struct {
@@ -151,6 +175,16 @@ func printBacklogItem(out io.Writer, it backlogItem) {
 		if len(items) > 0 {
 			fmt.Fprintf(out, "%s:\n  %s\n", name, strings.Join(items, "\n  "))
 		}
+	}
+	if w := p.Why; w != nil && len(w.Files) > 0 {
+		files := make([]string, 0, len(w.Files)+1)
+		for _, f := range w.Files {
+			files = append(files, f.String())
+		}
+		if more := w.FilesTotal - len(w.Files); more > 0 {
+			files = append(files, fmt.Sprintf("and %d more", more))
+		}
+		list("In common with "+deref(w.ItemID), files)
 	}
 	if pl := p.Plan; pl != nil {
 		fmt.Fprintf(out, "\n%s\n\n", pl.Summary)

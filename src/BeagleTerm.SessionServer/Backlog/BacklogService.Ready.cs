@@ -95,6 +95,10 @@ internal sealed partial class BacklogService
     /// <summary>The files a repository's changes share (<see cref="SharedFiles"/>).</summary>
     public SharedFiles SharedIn(string repository) => SharedFiles.For(_store.Plans.Shared.GetValueOrDefault(repository) ?? []);
 
+    /// <summary>The files an item has in common with another one, and what says so of each: for whoever asks why it waits.</summary>
+    public IReadOnlyList<CommonFile> CommonFiles(BacklogItem item, string otherId) =>
+        _store.Get(otherId) is { } other ? BacklogReadiness.CommonFilesBy(AsPlanned(item), AsPlanned(other), SharedIn(RepositoryOf(item))) : [];
+
     /// <summary>What changed since the item's plan was checked, for everyone who asks (<see cref="BacklogReadiness.ChangedSince"/>); empty without a plan.</summary>
     public IReadOnlyList<string> ChangedSince(BacklogItem item) =>
         item.Plan is { ChangedSince.Count: > 0 } plan ? BacklogReadiness.ChangedSince(plan, SharedIn(RepositoryOf(item))) : [];
