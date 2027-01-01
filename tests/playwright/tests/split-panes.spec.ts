@@ -173,6 +173,38 @@ test('a pane header splits THAT pane: Split down opens a new terminal below it, 
   }, { timeout: 10_000 }).toBe(true);
 });
 
+// The command input is a console's, and hidden while a program's pane is in front: the chord blurred the terminal and
+// focused a hidden input, so the keyboard was nowhere.
+test('Ctrl+Shift+Tab goes from a program pane to the command input, and what is typed runs there', async ({ localPage: page }) => {
+  await runCommand(page, 'echo CONSOLE_MARK');
+  await textarea(page).fill('top');
+  await textarea(page).press('Control+Enter');
+  await expect(page.getByTestId('split-panes')).toHaveAttribute('data-pane-count', '2', { timeout: 30_000 });
+  await focusTerminalPane(page);
+
+  await page.keyboard.press('Control+Shift+Tab');
+  await expect(textarea(page)).toBeFocused({ timeout: 10_000 });
+  await page.keyboard.type('echo BACK_IN_CONSOLE');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('pane-main')).toContainText('BACK_IN_CONSOLE', { timeout: 15_000 });
+  await expect(page.getByTestId('split-panes'), 'the program lost its pane').toHaveAttribute('data-pane-count', '2');
+});
+
+// The program's row has no place in the console's order and was sorted last, so every result counted as an older one.
+test('the newest result stays open in a console beside a program pane', async ({ localPage: page }) => {
+  await runCommand(page, 'echo OLDER_MARK');
+  await textarea(page).fill('top');
+  await textarea(page).press('Control+Enter');
+  await expect(page.getByTestId('split-panes')).toHaveAttribute('data-pane-count', '2', { timeout: 30_000 });
+  await page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-main') }).click({ position: { x: 10, y: 10 } });
+  await runCommand(page, 'echo NEWEST_MARK');
+
+  const blocks = page.getByTestId('pane-main').locator('.execution-block');
+  await expect(blocks.filter({ hasText: 'NEWEST_MARK' }).locator('.content')).toBeVisible({ timeout: 10_000 });
+  await expect(blocks.filter({ hasText: 'NEWEST_MARK' }).locator('.content')).not.toHaveClass(/collapsed/);
+  await expect(blocks.filter({ hasText: 'OLDER_MARK' }).locator('.content.collapsed')).toHaveCount(1);
+});
+
 test('a pane dragged by its title onto another pane\'s bottom band goes below it, with a preview while it is held', async ({ localPage: page }) => {
   await runCommand(page, 'echo LEFT_MARK');
   await addTerminalBeside(page);

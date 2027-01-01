@@ -197,6 +197,30 @@ public sealed class ProjectSummaryAggregatorTests
     }
 
     [Fact]
+    public void Runs_do_not_list_a_throwaway_copy_but_a_terminal_or_its_key_does()
+    {
+        var copy = new ProjectRef("repo:/home/dev/work/scratch/web/.shared.git", ".shared.git", "git", ListedByRuns: false);
+        var check = new CheckFact(copy, Run("c", CheckStates.Running, T0.AddMinutes(-1)));
+        var op = new OperationFact("o", copy, OperationStore.States.Running, null, T0.AddMinutes(-1), null);
+        var facts = Facts(ops: [op], checks: [check, new CheckFact(Api, Run("real", CheckStates.Passed, T0.AddHours(-1)))]);
+
+        Assert.Equal([Api.Key], ProjectSummaryAggregator.Build(facts).Select(p => p.Key));
+        Assert.Equal(1, Assert.Single(ProjectSummaryAggregator.Build(facts with { OnlyKey = copy.Key })).Counts.ChecksRunning);
+        var withTerminal = ProjectSummaryAggregator.Build(facts with { Terminals = [Term("sh", copy, ActivityClassifier.Idle)] });
+        Assert.Contains(withTerminal, p => p.Key == copy.Key && p.Counts.ChecksRunning == 1);
+    }
+
+    [Fact]
+    public void A_run_in_a_real_folder_lists_a_project_that_also_ran_in_a_copy()
+    {
+        var inCopy = new CheckFact(Web with { ListedByRuns = false }, Run("a", CheckStates.Passed, T0.AddHours(-1)));
+        var inPlace = new CheckFact(Web, Run("b", CheckStates.Passed, T0.AddHours(-1)));
+
+        Assert.Single(ProjectSummaryAggregator.Build(Facts(checks: [inCopy, inPlace])));
+        Assert.Single(ProjectSummaryAggregator.Build(Facts(checks: [inPlace, inCopy])));
+    }
+
+    [Fact]
     public void Checks_RecentNewestFirst_TrendPerCheck_WithDirectionAndMedian()
     {
         var runs = new[]
