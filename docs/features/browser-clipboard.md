@@ -13,23 +13,28 @@ A site you open in a BeagleTerm browser panel can use the clipboard like this:
 Your choice is for one site: its scheme, host and port, for example `https://notes.example`. It does not pass to
 
 - another site the panel goes to, also when that is another port or subdomain of the same host,
-- a frame from any site inside the page.
+- a frame from another site inside the page.
 
-An allowed site reads the clipboard only while you are in its page. When you type in a terminal beside it, it gets nothing.
+An allowed site reads the clipboard only just after you pressed something in its page. While you work in a terminal beside it, it
+gets nothing, also when the page takes the focus by itself.
 
 **✕** closes the bar. The page is then quiet until you press something in it again.
 
 **Settings > General > Browser** lists the sites you allowed. **Remove** takes the choice back, also in other open windows.
 
-Agents cannot allow a site: `bctl browser` has no command for it.
+`bctl browser` has no command that allows a site, so an agent that drives a panel cannot answer for you.
 
 ## Good to know
 
 - Everything that runs in an allowed page can read the clipboard while you are in it. That includes a command an agent sends to the
   page with `bctl browser eval`. Allow a site only when you would paste into it anyway.
+- The same goes for frames of the allowed site inside its own page.
+- On an `http://` address, whoever can change the traffic on the way can change the page too. Prefer `https://`.
+- A program that runs on your computer as you can read your clipboard without any of this.
 - A page on `localhost`, or on a port forwarded from another machine, is known by its address only. When another app is served on
   the same port later, it has the same permission.
 - A page gets text, not pictures or files. Ctrl+V gives it whatever the clipboard holds.
+- A page cannot open a window of its own from a panel. A link that would open one opens in the panel.
 - A remote screen inside a page (noVNC, for example) has its own clipboard, and this does not change it.
 
 ## How it works

@@ -83,6 +83,15 @@ describe('a page that reads the clipboard', () => {
     expect(clipboard).not.toHaveBeenCalled();
   });
 
+  it('gets nothing when the panel moved on meanwhile, be it to a site on the same port', async () => {
+    await browserClipboard.allow(page.id, 'https://one.example');
+    for (const move of [() => { page.targetOrigin = 'https://two.example'; }, () => { page.proxyBase = 'http://127.0.0.1:40002'; }]) {
+      page = { ...page, proxyBase: PROXY, targetOrigin: 'https://one.example' };
+      clipboard.mockImplementation(async () => { move(); return 'copied'; });
+      expect(await read()).toBeNull();
+    }
+  });
+
   it('is refused when the window cannot read, and the error stays here', async () => {
     await browserClipboard.allow(page.id, 'https://one.example');
     clipboard.mockRejectedValue(new Error('not focused'));

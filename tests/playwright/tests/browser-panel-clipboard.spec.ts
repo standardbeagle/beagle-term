@@ -12,6 +12,7 @@ import { test, expect, type FrameLocator, type Page } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { closeAllSessions, openSettings, textarea } from '../fixtures';
+import { drive, openPanel } from '../fixtures/browser-panel';
 
 const SECRET = 'correct horse';
 
@@ -38,26 +39,6 @@ const innerPage = `<!doctype html><button id="paste">Paste</button><output id="o
     navigator.clipboard.readText().then((t) => { out.textContent = 'leaked:' + t; }, (e) => { if (!out.textContent) out.textContent = e.name; });
   };
 </script>`;
-
-async function openPanel(page: Page, url: string): Promise<string> {
-  return page.evaluate(async (address) => {
-    const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { activeDesktopId: string } };
-    const bp = (await import('/src/lib/stores/browser-panels.svelte.ts' as string)) as {
-      browserPanelStore: { open(desktopId: string, url: string): Promise<{ id: string }> };
-    };
-    return (await bp.browserPanelStore.open(ds.desktopStore.activeDesktopId, address)).id;
-  }, url);
-}
-
-/** What `bctl browser <cmd>` comes to in the window. */
-async function drive(page: Page, panelId: string, cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
-  return page.evaluate(async ({ id, c, a }) => {
-    const bp = (await import('/src/lib/stores/browser-panels.svelte.ts' as string)) as {
-      browserPanelStore: { execute(command: object): Promise<unknown> };
-    };
-    return bp.browserPanelStore.execute({ panelId: id, cmd: c, args: a });
-  }, { id: panelId, c: cmd, a: args });
-}
 
 test.describe('the clipboard in a browser panel', () => {
   test.setTimeout(180_000);
@@ -145,9 +126,13 @@ test.describe('the clipboard in a browser panel', () => {
       }
 
       // ---- while the user is elsewhere, neither does the allowed page -----------------------------
-      await panel.getByLabel('Address').focus();
-      expect(await drive(page, id, 'eval', { expression: 'navigator.clipboard.readText().then((t) => "leaked:" + t, (e) => e.name)' }))
-        .toMatchObject({ value: 'NotAllowedError' });
+      const readNow = 'navigator.clipboard.readText().then((t) => "leaked:" + t, (e) => e.name)';
+      await panel.getByLabel('Address').click();
+      expect(await drive(page, id, 'eval', { expression: readNow })).toMatchObject({ value: 'NotAllowedError' });
+      // ... nor when it takes the focus by itself
+      expect(await drive(page, id, 'eval', { expression: `(document.getElementById('box').focus(), ${readNow})` })).toMatchObject({ value: 'NotAllowedError' });
+      // ... nor in a window of its own, where the panel's rules for its frame would not hold
+      expect(await drive(page, id, 'eval', { expression: 'String(window.open())' })).toMatchObject({ value: 'null' });
 
       // ---- another site in the same panel starts from nothing ------------------------------------
       await drive(page, id, 'navigate', { url: `${second}/` });

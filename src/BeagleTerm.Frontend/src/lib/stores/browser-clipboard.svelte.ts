@@ -78,7 +78,7 @@ function createBrowserClipboard() {
 
   async function answer(page: PanelPage, origin: string, pressed: boolean, clipboard: () => Promise<string>): Promise<string | null> {
     const site = siteOf(page.targetOrigin);
-    const moved = () => page.proxyBase !== origin;
+    const moved = () => page.proxyBase !== origin || siteOf(page.targetOrigin) !== site;
     if (!(await isAllowed(site))) {
       // After "not now" only a press in the page brings the question back, so a page that keeps trying is quiet.
       if (!moved() && (pressed || waved.get(page.id) !== site)) say(page.id, { site, state: 'asked' });

@@ -78,11 +78,24 @@
    */
   async function answerRead(read: ClipboardRead, page: Window, origin: string) {
     const text = await browserClipboard.read(panel, origin, read.pressed, () => {
-      // An allowed site reads when the user is in it, not what they copy elsewhere in the window.
-      if (document.activeElement !== frame || !document.hasFocus()) throw new Error('The user is not in the page');
+      if (!userIsInPage()) throw new Error('The user is not in the page');
       return navigator.clipboard.readText();
     });
     page.postMessage({ __bt: 1, clipboard: read.ask, ...(text === null ? { refused: true } : { text }) }, origin);
+  }
+
+  /** How long the web view counts a key or a press as the user's (its "transient activation"). */
+  const PRESS_LASTS_MS = 5000;
+  let ownPressAt = -Infinity;
+  const noteOwnPress = () => { ownPressAt = performance.now(); };
+  /**
+   * The user has just pressed something in the page. A page can take the focus by script, so the focus alone is not enough,
+   * and its own word is none. The web view tells this window of a press in the frame too, but not where it was: it was in
+   * the page when the mouse is over it, or when this window has had none of its own.
+   */
+  function userIsInPage(): boolean {
+    return !!frame && document.activeElement === frame && document.hasFocus() && navigator.userActivation.isActive
+      && (frame.matches(':hover') || performance.now() - ownPressAt > PRESS_LASTS_MS);
   }
 
   const ask = $derived(browserClipboard.ask(panel.id));
@@ -133,6 +146,8 @@
   // Folded into a pane as a tab (pane-tabs): its tab carries Move and ×.
   const asTab = $derived(!!desktopId && paneTabs.isFolded(desktopId, panel.id) && !panel.modal);
 </script>
+
+<svelte:window onkeydowncapture={noteOwnPress} onpointerdowncapture={noteOwnPress} />
 
 <section class="browser-panel" class:modal={panel.modal} data-testid="browser-panel" data-panel-id={panel.id} aria-label={`Browser: ${panel.title || panel.url}`}>
   <header class="bar pane-reveal-host">
@@ -196,14 +211,15 @@
         data-testid="browser-clipboard-dismiss" onclick={() => browserClipboard.dismiss(panel.id)}>✕</button>
     </div>
   {/if}
-  <!-- Copying, on a press in the page, is the page's own. Reading the clipboard is never given here: browser-clipboard.svelte.ts. -->
+  <!-- Copying, on a press in the page, is the page's own. Reading the clipboard is never given here: browser-clipboard.svelte.ts.
+       No popups: one is a window of its own, which neither `allow` nor the bridge reaches. A link that opens one opens in the panel. -->
   {#key panel.reload}
     <iframe
       bind:this={frame}
       class="page"
       title={panel.title || panel.url}
       src={panel.proxyUrl}
-      sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
+      sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads"
       allow="clipboard-write"
     ></iframe>
   {/key}
