@@ -131,9 +131,30 @@ func (v resolvedValue) variables() []string {
 }
 
 type secretStatus struct {
-	HasVault  bool             `json:"hasVault"`
+	HasVault bool `json:"hasVault"`
+	// AsksUser: a change to the vault from here waits for the user in the BeagleTerm window.
+	AsksUser  bool             `json:"asksUser"`
 	Held      []heldSecret     `json:"held"`
 	Conflicts []secretConflict `json:"conflicts"`
+}
+
+// sayTheUserIsAsked tells where a change is going, before a call that may wait minutes for the user.
+// hereOnly: a host without a vault refuses it and asks nobody.
+func sayTheUserIsAsked(c caller, what string, hereOnly bool, errOut io.Writer) {
+	raw, err := c.Call("secret.status", map[string]any{})
+	if err != nil {
+		return
+	}
+	var st secretStatus
+	if json.Unmarshal(raw, &st) != nil {
+		return
+	}
+	switch {
+	case !st.HasVault && !hereOnly:
+		fmt.Fprintf(errOut, "bctl: this host keeps no vault; approve %s in the BeagleTerm window…\n", what)
+	case st.HasVault && st.AsksUser:
+		fmt.Fprintf(errOut, "bctl: approve %s in the BeagleTerm window…\n", what)
+	}
 }
 
 // secretConflict is a variable two held secrets would both set; the daemon sets it as neither.

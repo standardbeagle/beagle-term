@@ -188,6 +188,7 @@ internal static class ObjectRowFrames
             Columns = row.Columns,
             ColumnValues = row.ColumnValues.Select(Clip).ToList(),
             Actions = row.Actions,
+            Partial = row.Partial,
             Truncated = originalBytes,
         };
     }
@@ -208,6 +209,7 @@ internal static class ObjectRowFrames
         public List<ColumnDef> Columns { get; init; } = new();
         public List<string> ColumnValues { get; init; } = new();
         public List<ObjectAction> Actions { get; init; } = new();
+        public bool? Partial { get; init; }
         public long Truncated { get; init; }
     }
 }

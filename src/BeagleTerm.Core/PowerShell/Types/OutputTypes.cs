@@ -82,6 +82,12 @@ public record ObjectData
     /// Data-driven actions available for this object.
     /// </summary>
     public List<ObjectAction> Actions { get; init; } = new();
+
+    /// <summary>
+    /// True when <see cref="Properties"/> leaves members of the object out (<see cref="ListingRows"/>); who shows them all
+    /// asks for them (<c>sm.grid.details</c>). Null, and absent on the wire, for a whole row.
+    /// </summary>
+    public bool? Partial { get; init; }
 }
 
 /// <summary>

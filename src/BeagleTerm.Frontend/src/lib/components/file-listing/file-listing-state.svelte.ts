@@ -65,8 +65,8 @@ export class FileListingState {
     getMarked: () => { ids?: ReadonlySet<string>; label?: string } = () => ({}),
     /**
      * `'listing'` asks the host for trimmed child rows (ListingRows: no duplicate timestamps or repeated paths, about
-     * half the bytes of a full row). The viewer's file tree asks for them; a `Get-ChildItem` listing in a block keeps
-     * full rows, because its info panel shows every member.
+     * half the bytes of a full row). The viewer's file tree asks for them; a listing in a block gets a folder's rows whole,
+     * as a session server that does not mark such rows `partial` would leave its info panel short.
      */
     getChildRows: () => 'listing' | undefined = () => undefined,
     /** Stable identity of this listing: what was uploaded from it is kept under it across a desktop switch. */

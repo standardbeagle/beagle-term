@@ -103,18 +103,18 @@ internal sealed class HostedRunspace : IAsyncDisposable
     /// </summary>
     public async Task<ExecutionResult> ExecuteAsync(string executionId, string command, string? syncCwd, bool xray,
         Action<OutputBlock> onOutput, Action<ObjectData> onObject, Action<string> onError,
-        Action<BeagleTerm.PowerShell.Xray.XrayReport>? onXray, CancellationToken ct, bool bashMode = false)
+        Action<BeagleTerm.PowerShell.Xray.XrayReport>? onXray, CancellationToken ct, bool bashMode = false, bool listingRows = false)
     {
         var sink = new ExecutionSink { OnOutput = onOutput, OnObject = onObject, OnError = onError, OnXray = onXray };
         if (!_executions.TryAdd(executionId, sink)) throw new InvalidOperationException("execution id in use");
         try
         {
             // bashMode: the host judges the exit by bash's status (BashExitStatus). Additive — a host that predates it
-            // ignores the field and judges by PowerShell's.
+            // ignores the field and judges by PowerShell's. rows: the same; such a host sends whole rows.
             await _client.CallAsync("exec", new JsonObject
             {
                 ["executionId"] = executionId, ["command"] = command, ["syncCwd"] = syncCwd, ["xray"] = xray,
-                ["bashMode"] = bashMode,
+                ["bashMode"] = bashMode, ["rows"] = listingRows ? ListingRows.Listing : null,
             }, ReadDeadline, CancellationToken.None).ConfigureAwait(false);
             return await AwaitCompletionAsync(executionId, sink, ct).ConfigureAwait(false);
         }
@@ -344,6 +344,10 @@ internal sealed class HostedRunspace : IAsyncDisposable
     public EditPlan PlanCellEdit(string rowId, string property, string? value) =>
         As<EditPlan>(Call("grid.plan", new JsonObject { ["rowId"] = rowId, ["property"] = property, ["value"] = value }))
         ?? EditPlan.No("The object could not be read");
+
+    /// <summary>A host started by an older server has no such call, and answers as a busy one does.</summary>
+    public ObjectData? GetRowDetails(string rowId, string? path) =>
+        As<ObjectData>(Call("grid.details", new JsonObject { ["rowId"] = rowId, ["path"] = path })) is { } row ? PlainJson.Normalize(row) : null;
 
     public List<JobSnapshot> ListJobs() => As<List<JobSnapshot>>(Call("jobs.list", null)) ?? [];
 

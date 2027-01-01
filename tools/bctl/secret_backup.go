@@ -394,7 +394,19 @@ func runBackupHook(c caller, args []string, out, errOut io.Writer) int {
 			}
 			params["timeoutSeconds"] = int(d.Seconds())
 		}
+		sayTheUserIsAsked(c, "the command", true, errOut)
 		if _, err := c.Call("secret.backup.hook.set", params); err != nil {
+			var rpcErr *RPCError
+			if errors.As(err, &rpcErr) {
+				var d struct {
+					Reason string `json:"reason"`
+				}
+				_ = json.Unmarshal(rpcErr.Data, &d)
+				switch d.Reason {
+				case "declined", "dismissed", "unanswered":
+					return rpcFail(errOut, err, 4)
+				}
+			}
 			return rpcFail(errOut, err, 1)
 		}
 		fmt.Fprintf(out, "after each backup: %s\n", params["command"])

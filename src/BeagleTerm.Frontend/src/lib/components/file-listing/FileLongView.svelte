@@ -124,6 +124,7 @@
     const act = actionsWidth(entries.map((e) => actionsOf(e).map(actionLabel))) + 4;
     // A column with anything in it is also as wide as its heading; a sort button is its word and an arrow. A tree has no headings.
     const pad = (w: number, heading: number) => (w > 0 ? Math.max(w, isTree ? 0 : heading) + 2 : 0);
+    const ownerW = m.owner + (m.group ? m.group + 1 : 0);
     let dateShort = 0;
     for (const e of entries) dateShort = Math.max(dateShort, widthCh(dateShortOf(e)));
     return {
@@ -132,8 +133,9 @@
       size: pad(Math.max(m.size, 4), 'Size↑'.length),
       date: pad(m.date, 'Modified↑'.length),
       dateShort: pad(dateShort, 'Date↑'.length),
-      perms: isTree ? 0 : pad(m.perms, 'mode'.length),
-      owner: isTree ? 0 : pad(m.owner + (m.group ? m.group + 1 : 0), 'owner'.length)
+      // One more: their text fills the column to the character, and glyphs rounded to whole pixels then end in "…".
+      perms: isTree ? 0 : pad(m.perms && m.perms + 1, 'mode'.length),
+      owner: isTree ? 0 : pad(ownerW && ownerW + 1, 'owner'.length)
     };
   });
 
@@ -382,7 +384,7 @@
       {#if plan.date === 'full'}<div class="cell r col-date">{@render fileDate(e)}</div>
       {:else if plan.date === 'short'}<div class="cell r col-date"><span class="age-{e.age}" title={e.dateFull}>{dateShortOf(e)}</span></div>{/if}
       {#if plan.perms}<div class="cell col-perms">{@render filePerms(e)}</div>{/if}
-      {#if plan.owner}<div class="cell col-owner"><span class="owner">{e.owner}</span>{#if e.group} <span class="group">{e.group}</span>{/if}</div>{/if}
+      {#if plan.owner}<div class="cell col-owner"><span class="owner">{e.owner}</span>{#if e.group}{' '}<span class="group">{e.group}</span>{/if}</div>{/if}
     </div>
 
     {#if rowActions.rowTransfers.size > 0 && rowActions.rowTransfers.has(e.fullPath)}
@@ -392,7 +394,7 @@
     {/if}
 
     {#if isInfo && e.hasProperties}
-      <FileInfoPanel entry={e} {actions} {indent} onAction={(a) => rowActions.dispatch(a, e.obj)} />
+      <FileInfoPanel entry={e} sessionManagerId={ls.sessionManagerId} {actions} {indent} onAction={(a) => rowActions.dispatch(a, e.obj)} />
     {/if}
 
     {#if ls.childErrors.has(e.id) && !isLoading}

@@ -12,7 +12,7 @@ import (
 func validDelivery(d string) bool { return d == "auto" || d == "auto-agents" || d == "on-request" }
 
 // runSecretDelivery is `bctl secret delivery auto|auto-agents|on-request NAME...`: how secrets the vault already holds
-// reach new terminals (secret.setDelivery). No value is read, asked for or sent. On a host without a vault
+// reach new terminals (secret.setDelivery). No value is read, asked for or sent. From a terminal
 // the call waits for the user's answer in the BeagleTerm window, one question for all of the names.
 func runSecretDelivery(c caller, args []string, out, errOut io.Writer) int {
 	fail := func(code int, format string, a ...any) int {
@@ -28,13 +28,7 @@ func runSecretDelivery(c caller, args []string, out, errOut io.Writer) int {
 		}
 	}
 
-	// Say where it is going before a call that may wait minutes for the user.
-	if raw, err := c.Call("secret.status", map[string]any{}); err == nil {
-		var st secretStatus
-		if json.Unmarshal(raw, &st) == nil && !st.HasVault {
-			fmt.Fprintln(errOut, "bctl: this host keeps no vault; approve the change in the BeagleTerm window…")
-		}
-	}
+	sayTheUserIsAsked(c, "the change", false, errOut)
 
 	raw, err := c.Call("secret.setDelivery", map[string]any{"names": names, "delivery": delivery})
 	if err != nil {
