@@ -71,6 +71,7 @@
   const freed = $derived(stats ? diskCleanupStore.freedSince(stats.at - stats.days * 86_400_000) : []);
 
   const freedByAge = $derived(freed.reduce((sum, h) => sum + h.byAge, 0));
+  const countByAge = $derived(freed.reduce((sum, h) => sum + h.countByAge, 0));
 
   function perDay(n: number, of: number): string {
     return of > 0 ? upTo(n / of, 1) : '0';
@@ -145,7 +146,7 @@
     </table>
     {#if freed.length > 0}
       <p class="note" data-testid="fleet-stats-freed" title={freed.map((h) => `${h.label}: ${formatBytes(h.bytes)}`).join('\n')}>
-        Old transcripts and temporary folders: {formatBytes(freed.reduce((sum, h) => sum + h.bytes, 0))} freed in these days on {freed.length === 1 ? freed[0].label : `${freed.length} connected hosts`}.{#if freedByAge > 0}{' '}<span data-testid="fleet-stats-freed-by-age">{formatBytes(freedByAge)} of it by age alone: whatever made those things neither removed them nor said whose they are.</span>{/if}</p>
+        Old transcripts and temporary folders: {formatBytes(freed.reduce((sum, h) => sum + h.bytes, 0))} freed in these days on {freed.length === 1 ? freed[0].label : `${freed.length} connected hosts`}.{#if freedByAge > 0 || countByAge > 0}{' '}<span data-testid="fleet-stats-freed-by-age">{formatBytes(freedByAge)} of it by age alone{countByAge > 0 ? ` (${countByAge} ${countByAge === 1 ? 'thing' : 'things'}, each without a handler for its end)` : ''}: whatever made those things neither removed them nor said whose they are.</span>{/if}</p>
     {/if}
     {#if stats.fleet.total.unknown}
       <p class="note" data-testid="fleet-stats-unknown">{stats.fleet.total.unknown} runs ended without an exit status anybody saw: neither passed nor failed.</p>

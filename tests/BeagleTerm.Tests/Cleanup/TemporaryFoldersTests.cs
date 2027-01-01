@@ -208,6 +208,7 @@ public sealed class TemporaryFoldersTests : IDisposable
         Assert.Equal(["nobody"], done.Where(r => r.ByAge).Select(r => Path.GetFileName(r.Path)));
         var hour = Assert.Single(_rig.Duty.Hours);
         Assert.Equal((done.Single(r => r.ByAge).Bytes, done.Sum(r => r.Bytes)), (hour.ByAge, hour.Bytes));
+        Assert.Equal(1, hour.CountByAge);
         var flag = Assert.Single(_rig.Flags);
         Assert.Equal(_rig.Temporary, flag.Path);
         Assert.StartsWith("1 things in it go by their age alone, such as nobody", flag.Why, StringComparison.Ordinal);
