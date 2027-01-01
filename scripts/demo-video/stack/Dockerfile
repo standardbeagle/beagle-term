@@ -15,7 +15,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      git htop vim less man-db python3 python3-pil python3-pytest chafa tmux procps psmisc ca-certificates bash-completion \
+      git htop vim less man-db python3 python3-pil python3-pytest gnuplot-nox fonts-dejavu-core tmux procps psmisc ca-certificates bash-completion \
  && rm -rf /var/lib/apt/lists/*
 
 # The base image has PowerShell as a .NET tool, which keeps its modules (Compress-Archive's too) in a folder of its own.

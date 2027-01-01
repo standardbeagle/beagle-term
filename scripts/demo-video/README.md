@@ -32,7 +32,7 @@ scripts/demo-video/
   git-status-you-can-work-in/  film: a commit made in the result of git status
   command-as-a-form/           film: a command's options as a form
   table-from-any-script/       film: pick rows by hand in the middle of a pipe (tbl)
-  pictures-in-the-terminal/    film: a chart under the command, still there after a reload
+  pictures-in-the-terminal/    film: PNG previews in the file list, and a chart gnuplot draws in a terminal
   open-a-database/             film: an SQLite file opened from the ls listing
   test-failed-click-it/        film: from a failed test to the line in the editor
   more-than-one-prompt/  film: more than one prompt in one window (README, landing page, guide)
