@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
+using BeagleTerm.PowerShell.Xray;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.RunspaceHost;
 using BeagleTerm.Sessions;
@@ -1392,9 +1393,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                     // the command's own turn, because the command before this one may have changed the folder.
                     var (line, lineIsBash, instead, note) = await RunInsteadAsync(record.Enhanced, command, bashMode,
                         string.IsNullOrEmpty(cwd) ? sm.Cwd : cwd, execCts.Token);
-                    var effectiveCommand = lineIsBash
-                        ? sm.TranspileBash(line) ?? line
-                        : line;
+                    var translated = lineIsBash ? sm.TranspileBash(line) : null;
+                    var effectiveCommand = translated ?? line;
 
                     // The boundary the transcript is rebuilt from: without this the history is a
                     // flat stream of output nobody can attribute to a command. Recorded as TYPED
@@ -1478,9 +1478,11 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         execCts.Token,
                         syncCwd: cwd,
                         // Sent before sm.complete (SettleAsync follows this call), after every row the command
-                        // emitted: the strip is drawn over a result the client already has.
+                        // emitted: the strip is drawn over a result the client already has. A translated line's stages
+                        // are named as typed here, where both lines are known; Notification redacts the names.
                         onXray: xray
-                            ? report => record.TryReport((sm, sessionId, executionId, record, report), static s =>
+                            ? report => record.TryReport((sm, sessionId, executionId, record,
+                                report: translated is null ? report : report.NamedAsTyped(line)), static s =>
                             {
                                 s.record.FlushHeldLocked();
                                 _ = s.sm.SendNotificationAsync(XrayCapture.Notification(s.sessionId, s.executionId, s.report));
