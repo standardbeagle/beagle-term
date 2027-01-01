@@ -83,8 +83,8 @@ internal sealed record CleanupSettings
     private static IEnumerable<CleanupKeep> Longer(CleanupKeep keep)
     {
         var line = $"{keep.What} {keep.Why}";
-        for (var end = line.IndexOf(' ', keep.What.Length + 1); end > 0; end = end < line.Length ? line.IndexOf(' ', end + 1) is var next and > 0 ? next : line.Length : -1)
-            if (Path.Exists(line[..end])) yield return keep with { What = RealPath(line[..end]) };
+        for (var end = keep.What.Length + 2; end <= line.Length; end++)
+            if ((end == line.Length || line[end] == ' ') && Path.Exists(line[..end])) yield return keep with { What = RealPath(line[..end]) };
     }
 
     private static string Real(string path)

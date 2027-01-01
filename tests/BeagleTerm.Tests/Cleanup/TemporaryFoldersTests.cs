@@ -274,8 +274,16 @@ public sealed class TemporaryFoldersTests : IDisposable
     {
         var path = _rig.Leave("my notes/file");
         var link = _rig.LinkTo(_rig.Temporary, "elsewhere/linked");
-        _rig.Settings = CleanupSettings.Set(_rig.Settings, "keep", $"{link}/my notes matter");
+        var settings = _rig.Settings;
+        _rig.Settings = CleanupSettings.Set(settings, "keep", $"{link}/my notes matter");
         await StaysAsync(path);
+        // The same where the last name is the link, with a reason and without one.
+        var named = _rig.LinkTo(path, "elsewhere/their notes");
+        foreach (var line in new[] { $"{named} matter", named })
+        {
+            _rig.Settings = CleanupSettings.Set(settings, "keep", line);
+            await StaysAsync(path);
+        }
     }
 
     private string ClaudeFolder(string rest) => Path.Combine(_rig.Temporary, $"claude-{FileFacts.Me}", rest);
