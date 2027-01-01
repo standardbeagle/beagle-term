@@ -25,7 +25,8 @@ Docs for developers also say "daemon" for the same program.
 - Avoid: backend (the window's own .NET part), workspace server.
 
 **Host duty**
-Work a **session server** does by itself, again and again, for the **host** it runs on, such as ending leftover processes or stopping **idle containers**. Each has a
+Work a **session server** does by itself, again and again, for the **host** it runs on, such as ending leftover processes, stopping
+**idle containers** or the **disk clean-up**. Each has a
 mode: `off`, `report` (it looks and says what it would do) or `auto` (it also does what its rules prove).
 - Avoid: background job, janitor, cleaner.
 
@@ -46,6 +47,16 @@ Clean-up reads it first, and ends nothing that another record still needs.
 A running container that nothing on its **host** has used for the idle time. It is stopped, never removed, and only when a setting or its own label
 says that it may be. One of which that can't be told is *unproven* and stays.
 - Avoid: unused, dead or orphaned container.
+
+**Disk clean-up**
+The **host duty** that removes what agents and test runs left in temporary folders, and **trims** old Claude **transcripts**. What can't be proven to
+be left over is *unproven* and stays.
+- Avoid: garbage collection, purge, sweep.
+
+**Trim**
+To take the long output of tools out of a Claude transcript that nobody uses, with a marker in place of each. The conversation stays whole and can be
+resumed. Its **kept original** is the compressed file from before, with which it can be **put back** for some hours.
+- Avoid: compact (Claude's own summary of a chat), truncate, delete.
 
 **Window**
 The BeagleTerm application a person looks at: a client that attaches to **session servers** and owns no work itself.

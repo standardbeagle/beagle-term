@@ -283,7 +283,7 @@ public class WindowAuthorityInvariantTests
         [Ss + "MessageRpcHandler.cs::if (!client.IsWindow && (caller.ProcessId is null || caller.ProcessId != peer?.Id))"] =
             (Needs.Any, "msg.waiting: the user looking at what waits unread in a terminal's mailbox; it only reads and cannot " +
                         "consume, and a phone can already watch that terminal's screen"),
-        [Ss + "ProcessRpcHandler.cs::if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync(client, request, running.GuardedBy, cancellationToken, SubjectOf(running)))"] =
+        [Ss + "ProcessRpcHandler.cs::if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync(client, request, running, cancellationToken))"] =
             (Needs.Any, "chat.history: the older pages of a running /claude chat, which any window of the user's may open; it changes nothing. " +
                         "A paired device cannot ask for them (DeviceGate)"),
         [Ss + "ProcessRpcHandler.cs::if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync("] =

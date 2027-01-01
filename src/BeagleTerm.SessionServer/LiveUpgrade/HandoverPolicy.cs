@@ -105,7 +105,7 @@ internal static class HandoverPolicy
         // UI actions: an installed one is a file, written before the answer; a terminal's lives in memory and is in the manifest.
         "action.register", "action.remove",
         PromptCache.PromptCacheRpcHandler.SetMethod,
-        Leftovers.LeftoverRpcHandler.ModeMethod, Containers.ContainerRpcHandler.SettingMethod, Shutdown.SavedScreensRpcHandler.SetMethod,
+        Leftovers.LeftoverRpcHandler.ModeMethod, Containers.ContainerRpcHandler.SettingMethod, Cleanup.CleanupRpcHandler.SettingMethod, Shutdown.SavedScreensRpcHandler.SetMethod,
         // A small file each, written before the answer.
         Lifetimes.LifetimeRpcHandler.RecordMethod, Lifetimes.LifetimeRpcHandler.ForgetMethod,
         // Add-ons: a change rewrites addons.kdl and starts or ends one; the successor's supervisor is the one that acts.
@@ -121,6 +121,8 @@ internal static class HandoverPolicy
         Leftovers.LeftoverRpcHandler.ReapMethod,
         // Gives each container its time to end, or waits until it is ready; what was stopped is on disk for the successor.
         Containers.ContainerRpcHandler.StopIdleMethod, Containers.ContainerRpcHandler.StartMethod,
+        // Each step is on disk before it is done, and the successor's next pass finishes it.
+        Cleanup.CleanupRpcHandler.RunMethod, Cleanup.CleanupRpcHandler.UndoMethod,
         // Saves the folder, then makes the first backup there, with the user's own command after it.
         "secret.backup.configure",
     };
@@ -200,7 +202,7 @@ internal static class HandoverPolicy
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",
         "file.stat", "file.read", "file.serve", "file.complete", "filetree.list", "filetree.stat", "net.listeners",
-        "addon.list", "service.list", "addon.hooked", "addon.offers", PromptCache.PromptCacheRpcHandler.ListMethod, Leftovers.LeftoverRpcHandler.ListMethod, Lifetimes.LifetimeRpcHandler.ShowMethod, Containers.ContainerRpcHandler.ListMethod, Shutdown.SavedScreensRpcHandler.GetMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
+        "addon.list", "service.list", "addon.hooked", "addon.offers", PromptCache.PromptCacheRpcHandler.ListMethod, Leftovers.LeftoverRpcHandler.ListMethod, Lifetimes.LifetimeRpcHandler.ShowMethod, Containers.ContainerRpcHandler.ListMethod, Cleanup.CleanupRpcHandler.ListMethod, Shutdown.SavedScreensRpcHandler.GetMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
         HubGuard.HubStepGuard.Method,
         HttpCapabilityMethods.History, HttpCapabilityMethods.Parse, HttpCapabilityMethods.Format,
         HttpCapabilityMethods.CollectionsList, HttpCapabilityMethods.EnvironmentsList,

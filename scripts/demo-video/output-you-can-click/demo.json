@@ -1,0 +1,55 @@
+{
+  "name": "output-you-can-click",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "processes",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/processes.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "Output you can click"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "My test server on port 8000 fails with \"Address already in use.\" An old one still has the port. <#0.2#> Normally I'd copy a process number, but I won't touch one."
+      },
+      {
+        "id": "n2",
+        "text": "To find the server, I list processes with their start commands. In BeagleTerm, a desktop terminal, a PowerShell result is a table I can work with, while printed text stays text."
+      },
+      {
+        "id": "n3",
+        "text": "To narrow the list, I type http.server in the filter box. <#0.2#> Two rows are left, showing ports 8000 and 8001. I'd forgotten that second one completely."
+      },
+      {
+        "id": "n4",
+        "text": "I want both servers gone, so I tick their rows. The bar says \"2 in $sel.\" That's a variable in my own shell holding those rows as objects."
+      },
+      {
+        "id": "n5",
+        "text": "To stop them, I click \"Pipe to…\" so the next command starts with $sel. I add Stop-Process and hit Enter. It answers with nothing, which for this command is good news."
+      },
+      {
+        "id": "n6",
+        "text": "I run that first command again, and now it serves on port 8000. <#0.2#> My server's up, and I never read or typed a process number.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}

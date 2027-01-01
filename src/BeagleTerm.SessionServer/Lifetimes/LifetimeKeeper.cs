@@ -44,7 +44,8 @@ internal sealed class LifetimeKeeper(LifetimeStore store, TimeProvider? time = n
         catch (IOException) { return Unread; }
     }
 
-    private string? WhyKept(Thing thing, LifetimeRecord? own, IReadOnlyList<LifetimeRecord> all)
+    /// <summary>As <see cref="WhyKept(Thing)"/>, for one who asks about many things: from records that were read once.</summary>
+    internal string? WhyKept(Thing thing, LifetimeRecord? own, IReadOnlyList<LifetimeRecord> all)
     {
         if (own?.End is { Kind: EndKind.AtTime, At: { } at } && at > _time.GetUtcNow()) return "it was made for a time that is not over";
         return NeededBy(thing, own, all) is [var holder, ..] ? $"{holder} still needs it" : null;

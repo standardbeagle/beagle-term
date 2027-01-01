@@ -61,7 +61,8 @@ test.describe('bctl events: local daemon', () => {
     expect(tagged.status, tagged.err).toBe(0);
     expect(tagged.out.trim()).toBe(`${tag} role:sleeper`);
 
-    expect(run(['op', 'cancel', operationId]).status).toBe(0);
+    const cancelled = run(['op', 'cancel', operationId]);
+    expect(cancelled.status, cancelled.err).toBe(0);
 
     // The exit, by tag, after the start's id: delivered whether it happened before or after we asked.
     const w = run(['events', 'watch', '--select', `tag:${tag}`, '--type', 'process.exited', '--since', startedEvents[0].id,
