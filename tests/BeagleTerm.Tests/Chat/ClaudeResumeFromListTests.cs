@@ -1,3 +1,4 @@
+using BeagleTerm.Lifetimes;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
@@ -249,6 +250,9 @@ public sealed class ClaudeResumeFromListTests : IDisposable
         var again = Ok(await w.ResumeAsync(id, "recreate"), "resume in the worktree made again");
         Assert.Equal(tree, again.GetProperty("cwd").GetString());
         Assert.True(File.Exists(Path.Combine(tree, "a.txt")));
+        // The branch was there before, and nobody had put down whose it is: no clean-up takes it, or its folder, once it is merged.
+        Assert.Equal(EndKind.Outlives, w.Server.LifetimesForTests.Store.Get(Thing.Branch(Path.Combine(Repo, ".git"), "thread/1"))?.End.Kind);
+        Assert.Equal(EndKind.Outlives, w.Server.LifetimesForTests.Store.Get(Thing.Worktree(tree))?.End.Kind);
         await w.CloseAsync(again.GetProperty("chatProcessId").GetString()!);
 
         await GitAsync(Repo, "worktree", "remove", "--force", tree);
