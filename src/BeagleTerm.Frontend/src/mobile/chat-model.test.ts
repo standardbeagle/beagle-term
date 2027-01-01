@@ -277,6 +277,18 @@ describe('chat-model: the list', () => {
   });
 });
 
+describe('an agent that waits on a card', () => {
+  it('needs the user while it waits, whether the phone was there when it began or not', () => {
+    const chat = createChat('c1', 'codex', 0);
+    applyEvent(chat, attached(true, { waitingOn: 'Push it?' }));
+    expect(chatActivity(chat, true, 0)).toBe('needs-input');
+    applyEvent(chat, ev('acp.waitingOn', { waitingOn: null }));
+    expect(chatActivity(chat, true, 0)).toBe('working');
+    applyEvent(chat, ev('acp.waitingOn', { waitingOn: 'Push it?' }));
+    expect([chat.waitingOn, chatActivity(chat, true, 0)]).toEqual(['Push it?', 'needs-input']);
+  });
+});
+
 describe('chat-model: the commands the agent runs as terminals', () => {
   const start = ev('acp.terminal', { terminalId: 't1', state: 'running', command: 'npm test' });
 

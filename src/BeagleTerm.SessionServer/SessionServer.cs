@@ -571,11 +571,18 @@ public sealed partial class SessionServer : IAsyncDisposable
         _noticeHandler.MailReply = async (pid, sender, text, id, ct) =>
             (await _messageHandler.SendFromDaemonAsync(pid, sender, text, typed: false, ct, id).ConfigureAwait(false)).Delivered;
         _messageHandler.WireAnswers(_noticeHandler.Delivery, pid => _processHandler.TryGetLiveProcess(pid, out _));
-        _noticeHandler.WaitOnUser = (pid, thread, evidence) =>
+        _noticeHandler.WaitOnUser = (pid, thread, question, callerGone) =>
         {
-            if (!_processHandler.TryGetLiveProcess(pid, out var p)) return null;
-            var wait = p.BeginUserWait(thread, evidence);
+            if (!_processHandler.TryGetLiveProcess(pid, out var p))
+                return _acpHandler.BeginUserWait(pid, thread, question, callerGone) is { } end ? _ => end() : null;
+            var wait = p.BeginUserWait(thread, $"Waiting for your answer: {question}");
             return answered => p.EndUserWait(wait, answered, DateTime.UtcNow);
+        };
+        var settleTerminal = _noticeHandler.Delivery.QuestionSettled;
+        _noticeHandler.Delivery.QuestionSettled = (owner, thread) =>
+        {
+            settleTerminal?.Invoke(owner, thread);
+            _acpHandler.SettleUserWait(owner, thread);
         };
         _pqService = new ProgramQuestion.ProgramQuestionService(_noticeHandler, settled: () => _follow?.Settled() == true)
         {
