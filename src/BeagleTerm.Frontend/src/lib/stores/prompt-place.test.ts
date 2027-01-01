@@ -59,8 +59,8 @@ describe('the machine the prompt names', () => {
 });
 
 describe('one reader', () => {
-  // The bug was a second way to ask: these two take what the user types, and the tab's own session is not where it runs.
-  it.each(['Terminal.svelte', 'CommandInput.svelte'])('%s never reads the tab\'s own session for a typed line', (file) => {
+  // The bug was a second way to ask: these take what the user types, and the tab's own session is not where it runs.
+  it.each(['Terminal.svelte', 'terminal/command-launch.svelte.ts', 'terminal/session-commands.ts', 'terminal/typed-transfers.ts', 'terminal/file-drop.svelte.ts', 'CommandInput.svelte'])('%s never reads the tab\'s own session for a typed line', (file) => {
     const text = readFileSync(fileURLToPath(new URL(`../components/${file}`, import.meta.url)), 'utf8');
     expect(text.match(/(activeForegroundProcess|activeProc)\??\.sessionManagerId/g)).toBeNull();
   });

@@ -124,7 +124,7 @@
      */
     fillsPane?: boolean;
     /**
-     * The agent detail view (Terminal.svelte): the block is its pane's agent terminal, as wide and as tall as
+     * The agent detail view (terminal/agent-blocks.svelte.ts): the block is its pane's agent terminal, as wide and as tall as
      * what the pane's carousel leaves, in its place in the transcript (which scrolls past it). Unlike `fillsPane` it keeps Fullscreen, which still covers the whole view.
      */
     stretched?: boolean;
@@ -950,7 +950,7 @@
 
   /* One view tall and edge to edge, but in the flow: the transcript scrolls past it, above and below.
      The scroller's side padding is undone here rather than removed there, so the blocks around keep it.
-     --shelf-took: Terminal.svelte, shelfChanged. */
+     --shelf-took: terminal/follow-end.svelte.ts, shelfChanged. */
   .execution-block.fullscreen.stretched,
   .execution-block.fullscreen.stretched:has(.command-header.has-content) {
     position: relative;

@@ -13,7 +13,7 @@
  *
  * A split the user dragged (or a program sized with `resize-pane`) is PINNED (`pinned` on the split
  * node, persisted with the layout) and keeps its sizes; only the splits inside it are still sized
- * here. Pure: no stores, no DOM — Terminal.svelte passes the facts and the panes area's size.
+ * here. Pure: no stores, no DOM — terminal/pane-sizes.svelte.ts passes the facts and the panes area's size.
  *
  * `paneMode` then says how a pane is drawn at its size: a live xterm, the daemon's screen as text
  * (below a size, so a desktop of many panes stays under WebView2's WebGL context limit), or a strip.

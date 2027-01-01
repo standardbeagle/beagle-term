@@ -412,7 +412,7 @@ export function droppedFiles(data: DataTransfer | null | undefined): { files: Fi
   return { files, folders };
 }
 
-// A drop a terminal block attached itself: the pane around it (Terminal.svelte) sees the same event bubble up and
+// A drop a terminal block attached itself: the pane around it (terminal/file-drop.svelte.ts) sees the same event bubble up and
 // must not handle it again. Marked rather than stopped, so the pane can still clear its drop overlay.
 const claimedDrops = new WeakSet<Event>();
 

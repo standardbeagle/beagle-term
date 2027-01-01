@@ -34,7 +34,7 @@ const WAITING: Record<string, number> = {
   'lib/components/PaneControls.svelte': 2,
   'lib/components/PaneCorner.svelte': 3,
   'lib/components/PaneTabs.svelte': 6,
-  'lib/components/Terminal.svelte': 6,
+  'lib/components/Terminal.svelte': 4,
   'lib/components/forms/CommandForm.svelte': 14,
   'lib/components/leader/LeaderCheatSheet.svelte': 9,
   'lib/components/leader/LeaderMenu.svelte': 7,
