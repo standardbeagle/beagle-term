@@ -220,6 +220,8 @@
   let unbindTyping: (() => void) | null = null;
   secretBadges.ensureSubscribed();
   let exited = $state(false);
+  /** The user dragged the height: theirs, also when it is taller than the pane. */
+  let userSized = $state(false);
 
   /*
    * A finished block is shown as text, not as its canvas: the browser cannot select into a canvas, so
@@ -751,6 +753,8 @@
   // Growth only; a full-screen (alternate-buffer) program gets the whole area at once.
   let liveFit = false;
   let liveFullHeight = 0;
+  /** `.inline-pty`'s height below. */
+  const STANDARD_PTY_HEIGHT = 500;
 
   function wrapperBorderH(): number {
     if (!wrapperRef) return 0;
@@ -761,11 +765,14 @@
   function beginLiveFit(containerHeight: number) {
     if (liveFit || exited || isFullscreen || !wrapperRef || !containerRef || !cellHeight) return;
     liveFit = true;
-    liveFullHeight = containerHeight;
-    containerRef.style.height = `${containerHeight}px`;
     wrapperRef.style.minHeight = '0';
     const chrome = wrapperBorderH() + aboveTerminalH();
-    wrapperRef.style.height = `${computeLiveFitHeight(1, cellHeight, chrome, containerHeight + chrome)}px`;
+    // In a pane shorter than the standard height the box is held to the pane by `.fits-view`, not by a height of
+    // its own: a pane made taller gives the program its rows back.
+    const held = parseFloat(getComputedStyle(wrapperRef).maxHeight) < STANDARD_PTY_HEIGHT;
+    liveFullHeight = held ? Math.max(containerHeight, STANDARD_PTY_HEIGHT - chrome) : containerHeight;
+    containerRef.style.height = `${liveFullHeight}px`;
+    wrapperRef.style.height = `${computeLiveFitHeight(1, cellHeight, chrome, liveFullHeight + chrome)}px`;
   }
 
   /**
@@ -2008,6 +2015,7 @@
     const startHeight = wrapperRef.getBoundingClientRect().height;
     // The user is choosing a size now: stop fitting to the output (and keep what is on screen).
     endLiveFit(true);
+    userSized = true;
     resizingHeight = true;
 
     function onMove(ev: MouseEvent) {
@@ -2085,6 +2093,7 @@
   class:fullscreen={isFullscreen}
   class:focused
   class:exited
+  class:fits-view={!exited && !isFullscreen && !userSized}
   class:card-glance={cardShown === 'glance'}
   data-card-size={cardShown ?? undefined}
   style:--pty-bg={textTheme.background}
@@ -2329,6 +2338,18 @@
     border-radius: 0;
     margin: 0;
   }
+
+  /* No taller than its pane shows under the terminal's title bar, so the first row of a full-screen program is in
+     sight (the title bar sticks to the pane's top, over whatever is scrolled there). The container too: it has a
+     height of its own while the block grows with its output, and its size is the program's.
+     --view-height, --shelf-took: Terminal.svelte. Taken off: the title bar, the card's two borders and a touch bar's
+     extra pixel, this box's two margins, and the card's margin below. */
+  .inline-pty.fits-view {
+    --fit: max(100px, calc(var(--view-height, 100000px) + var(--shelf-took, 0px) - 28 * var(--px) - 3px
+      - 2 * var(--spacing-xs) - var(--spacing-sm)));
+    max-height: var(--fit);
+  }
+  .inline-pty.fits-view > .pty-container { max-height: calc(var(--fit) - 2px); }
 
   .inline-pty.focused {
     border-color: var(--accent-blue);

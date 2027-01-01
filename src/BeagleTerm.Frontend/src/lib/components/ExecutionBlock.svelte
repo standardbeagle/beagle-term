@@ -132,6 +132,8 @@
     onToggleStretch?: () => void;
     /** The terminal is all its pane shows and there is output above it: scrolls the pane up to that. */
     onShowEarlier?: () => void;
+    /** The terminal fills the pane with its first row right under the header: no fade goes over that row. */
+    firstRowShown?: boolean;
     /** Its pane has the focus: the header's focus treatment (one step lighter, a heavier name, a neutral rule). */
     focused?: boolean;
     /** The desktop's home machine (Decision 3): the machine slot is plain text there, a chip anywhere else. */
@@ -174,7 +176,7 @@
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
     onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onRunStandard, onClear, onDock, placementControls, closeControl, headerHost = null, besidePanels = false, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
-    stretched = false, onToggleStretch, onShowEarlier,
+    stretched = false, onToggleStretch, onShowEarlier, firstRowShown = false,
     focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
     inShell = false,
     autoCollapsed = false, onUserToggle, rowMachine = null, lastLine = '', failureTail = [], capLines = 0, needsYou = false,
@@ -573,7 +575,7 @@
     {/if}
   {/snippet}
   {#snippet earlierFade()}
-    {#if tileMode && onShowEarlier && !isFullscreen}
+    {#if tileMode && onShowEarlier && !isFullscreen && !firstRowShown}
       <!-- Decision 2: a 20 px fade at the terminal's top edge says there is earlier output above it; pressing its words
            goes there (the same act as `⋯ → Earlier output`). Only the words take the pointer: the terminal's own top
            rows stay the terminal's. It hangs from the header, which stays in sight while the terminal's top scrolls
