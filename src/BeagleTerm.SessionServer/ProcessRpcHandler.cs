@@ -2773,7 +2773,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             _operations?.Complete(processId, code, tail, endedWithParent, neverRan: exiting is { NeverRan: true },
                 stopped: exiting is { Stopped: true }, unknownExit: code is null ? exiting?.UnknownExitCause : null,
                 lostWithHost: exiting?.Connection is PtyHost.HostPtyConnection { HostLost: true },
-                underTman: Jobs.JobEnd.IsTman(exiting?.Model.Command));
+                underTman: JobEnd.IsTman(exiting?.Model.Command));
             if (checking)
             {
                 var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled
@@ -2811,10 +2811,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
     /// </summary>
     internal static RunOutcome ExitOutcome(int exitCode, bool exitCodeKnown, bool lostWithHost, string? command, bool neverRan = false, bool stopped = false,
         string? unknownExit = null) =>
-        new Jobs.JobEnd(command)
+        new JobEnd(command)
         {
             ExitCode = exitCodeKnown ? exitCode : null, LostWithHost = lostWithHost, NeverRan = neverRan, Stopped = stopped,
-            UnknownExit = unknownExit, UnderTman = Jobs.JobEnd.IsTman(command),
+            UnknownExit = unknownExit, UnderTman = JobEnd.IsTman(command),
         }.Outcome;
 
     internal void OnProcessExited(string sessionManagerId, string processId, int exitCode)
