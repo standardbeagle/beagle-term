@@ -22,6 +22,12 @@ import LiveTable from '../../../../components/LiveTable.astro';
 
 <LiveTable />
 
+## Inspecting pipeline stages
+
+A plain pipeline with several stages, like `Import-Csv orders.csv | Where-Object Country -eq 'DE' | Sort-Object Id`, gets an X-ray strip above its result showing how many objects each stage passed on and how many it dropped. Clicking a stage lists its objects, with those the next stage dropped struck through. That's recorded while the pipeline runs, so nothing runs again. A big stage lists only its first rows, while the counts cover them all.
+
+![BeagleTerm X-ray strip showing pipeline stage counts with dropped rows struck through](film:pipeline-lost-rows)
+
 ## Git panels
 
 `git status` in a repository opens a git panel beside the terminal. Each panel is bound to the repository it was spawned from, not to the session's current directory. Running `git status`, then `cd ../web`, then `git status` yields two panels.
