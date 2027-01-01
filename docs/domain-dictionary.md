@@ -179,6 +179,10 @@ The **lens** that lists what waits for the person on every connected **host**, a
 Something a program or agent told the person that stays until they have dealt with it. It belongs to a **project**.
 - Avoid: notification (a toast or system message, which passes), alert. "Post" is the code's record behind notices and questions.
 
+**Update notice**
+What a deploy push leaves for the open window before it closes it, and the window shows as the update warning. It lives as long as the push waits.
+- Avoid: notice alone (that one is kept until the person has dealt with it), shutdown alert (about a **session server**).
+
 **Question**
 A **notice** that asks for an answer: a choice, a text or files. The answer goes back to whoever asked. What a **plan** of a backlog item asks is one too.
 - Avoid: prompt (what a person tells an agent), dialog.

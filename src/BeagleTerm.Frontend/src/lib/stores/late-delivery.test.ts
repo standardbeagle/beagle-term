@@ -7,7 +7,7 @@ describe('what may reach the backend late', () => {
     'process:input', 'process:kill', 'process:spawn', 'screen:input',
     'sm:exec', 'sm:cancel', 'sm:disconnect', 'sm:prompt-answer', 'desktop:shutdown',
     'acp:input', 'acp:create', 'acp:abort', 'acp:permissionResponse', 'chat:answer',
-    'auth:response', 'secret:consent', 'file:write', 'db:query', 'update:apply',
+    'auth:response', 'secret:consent', 'file:write', 'db:query', 'update:apply', 'update:notice:answer',
     'delivery:takeBack', 'connection:detach', 'connection:replaceServer', 'connection:stopLocalHolder'
   ])('refuses %s', (type) => {
     expect(safeToDeliverLate(type)).toBe(false);
