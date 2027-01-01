@@ -104,6 +104,8 @@ save that blanked anything answers `redacted: [...]` and the panel says so; a sa
 held secret's VALUE is still refused. A panel's live state keeps what the user typed until they
 leave; only what is written down is blanked.
 
+A variable of an [environment](#history-collections-environments) follows the same rule.
+
 ## History, collections, environments
 
 History is the host's, in memory, 200 entries at most. Its list shows a URL without the credentials in
@@ -118,6 +120,17 @@ the session's host: `collections.json` and `environments.json` under `<data dir>
 file and renamed into place. Limits: 4 MB per file, 100 collections of 500 requests, 50
 environments of 500 variables. A file that cannot be read is reported, and the next save moves it
 aside as `<name>.bad-<stamp>`.
+
+A variable holds a typed credential when its name says so, or when its value is a URL with a password
+or with a query parameter named like one. `http.environments.save` writes it blank and marked
+(`redacted: true`) and answers `redacted: [...]` with the names; a request that needs it then fails and
+says to store the value as a BeagleTerm secret and set the variable to `{{secret:NAME}}`. Values that
+stand in `environments.json` already, written by hand or by an earlier version, stay there and keep
+working, and a response that sends one back is masked. `http.environments.list` gives the window every
+value but those, and a terminal names and references only; what is left out is blank and marked, and
+keeps its saved value when it is saved back that way. Saving it under another name, or in another
+environment, is refused, because its value would be lost. The panel names the variables to move into a
+secret when their environment is picked, and reads the file again on each pick.
 
 Environments substitute `{{var}}`. `{{secret:NAME}}` names a BeagleTerm secret; the host resolves
 it at send time, and its value is never written to a file, sent to the frontend or logged. A response
