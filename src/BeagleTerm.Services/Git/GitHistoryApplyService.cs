@@ -642,11 +642,11 @@ public sealed class GitHistoryApplyService : GitServiceBase
             // The last look before git changes files: checkout -B takes HEAD to this branch from wherever it is.
             if (await WorkOn(cwd, differ, ct).ConfigureAwait(false) is not { } mine)
                 return await Undo(HistoryPreviewRefusal.Failed).ConfigureAwait(false);
+            if (mine.Branch != name || mine.Head != from) return await Undo(HistoryApplyRefusal.BranchMoved).ConfigureAwait(false);
             // To git a deleted file is not in the way.
             string[] back = [.. mine.Changed.Where(m => m.Deleted).Select(m => m.Path).Where(p => differ.Any(d => d.Path == p && d.New != Nothing))];
             if (back.Length > 0)
                 return await Undo(HistoryApplyRefusal.BringsBack).ConfigureAwait(false) with { Message = string.Join('\n', back.Take(MaxNamed)) };
-            if (mine.Branch != name || mine.Head != from) return await Undo(HistoryApplyRefusal.BranchMoved).ConfigureAwait(false);
             var git = await RunGitAsync(["checkout", "-q", "--no-overwrite-ignore", "--no-recurse-submodules", "-B", name, to, "--"], cwd, ct).ConfigureAwait(false);
             await Reached("changed", to).ConfigureAwait(false);
             // Where the branch is decides, not the exit code: that can be the one of the user's post-checkout hook.

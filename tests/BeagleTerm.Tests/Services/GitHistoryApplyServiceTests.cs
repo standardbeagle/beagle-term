@@ -908,6 +908,21 @@ public sealed class GitHistoryApplyServiceTests
     }
 
     [SkippableFact]
+    public async Task ChangedFiles_AreOnlyInTheCommitThatEachWasChosenFor()
+    {
+        using var repo = Feature();
+        repo.Write("a.txt", "a, fixed\n");
+        repo.Write("b.txt", "b, fixed\n");
+        var plan = Plan(repo, "a b c");
+
+        var applied = await Apply(repo, plan with { Uncommitted = [new("a.txt", plan.Steps[2][0]), new("b.txt", plan.Steps[1][0])] });
+
+        Assert.Null(applied.Refusal);
+        Assert.Equal("c\n\na.txt\nc.txt\nb\n\nb.txt\na\n\na.txt", repo.Git("log", "--format=%s", "--name-only", "main..feature"));
+        Assert.Equal(("a", "b, fixed"), (repo.Git("show", "feature~1:a.txt"), repo.Git("show", "feature~1:b.txt")));
+    }
+
+    [SkippableFact]
     public async Task AChangedFile_ThatMainChangedToo_GetsBoth_AndComesBackAsItWas()
     {
         using var repo = Prepared(new("main", "a", ("a.txt", "one\n\n\n\ntwo\n")), PreparedCommit.On("feature", "b") with { From = "a" },
