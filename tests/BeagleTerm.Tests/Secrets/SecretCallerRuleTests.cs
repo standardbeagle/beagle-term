@@ -396,6 +396,9 @@ public sealed class SecretCallerRuleTests : IAsyncLifetime
         Assert.Equal("bad-request", Reason(await AskAsync(Who.TerminalsToken, "secret.backup.configure", new() { ["folder"] = "not/a/full/path" })));
         Assert.Equal("bad-request", Reason(await AskAsync(Who.TerminalsToken, "secret.backup.configure",
             new() { ["folder"] = Path.GetFullPath("/work") + "\n\nx" })));
+        if (!OperatingSystem.IsWindows()) // Windows drops a space at the end of a name by itself.
+            Assert.Equal("bad-request", Reason(await AskAsync(Who.TerminalsToken, "secret.backup.configure",
+                new() { ["folder"] = Directory.CreateDirectory(Path.Combine(_temp.Path, "b ")).FullName + "/." })));
         Assert.Equal("DEV_KEY", Assert.Single(_vault.List()).Name);
         Assert.Null(_vault.Recovery);
     }
@@ -419,6 +422,13 @@ public sealed class SecretCallerRuleTests : IAsyncLifetime
         Assert.Null(_vault.Recovery);
         Assert.Null(Reason(await AskAsync(Who.Window, "secret.restore", Of("DEV_KEY", "OTHER"))));
         Assert.Equal(2, _vault.List().Count);
+
+        // One it would replace is another too, and a terminal that leaves it out is refused before anyone is asked.
+        var replace = ChangeOf("secret.restore");
+        await PutAsync("DEV_KEY", "local");
+        replace["names"] = new[] { "OTHER" };
+        Assert.Equal("conflicts", Reason(await AskAsync(Who.Window, "secret.restore", replace)));
+        Assert.Equal("conflicts", Reason(await AskAsync(Who.TerminalsToken, "secret.restore", replace)));
     }
 
     /// <summary>The user is told what the restore would do, and a restore that does nothing asks nothing.</summary>

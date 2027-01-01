@@ -292,7 +292,7 @@ internal sealed partial class SecretRpcHandler
             if (_vault is not { } vault)
             {
                 // No vault here (a WSL/SSH host): the window approves, exactly as for `secret set`, and the
-                // store relay narrows scopes to this computer and that host.
+                // store relay narrows scopes to this computer and that host. `choices` and `names` are for a vault.
                 var items = opened.Secrets.Select(s => new StoreItem(s.Name, s.Value, s.Aliases, s.Description, s.Delivery, s.Scopes)).ToList();
                 if (items.Count == 0)
                 {

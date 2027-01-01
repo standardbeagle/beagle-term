@@ -384,7 +384,7 @@ internal sealed partial class SecretVault
                     $"Choose which to keep for {string.Join(", ", undecided)}: the backup's or this computer's", undecided);
             if (names is not null && take.Except(names, StringComparer.Ordinal).ToList() is { Count: > 0 } others)
                 throw new SecretBackupException(SecretBackupException.Conflicts,
-                    $"The restore would also change {string.Join(", ", others)}: start it again", others);
+                    $"The restore would also change {string.Join(", ", others)}, which it was not asked for", others);
 
             RestoreOutcome Outcome(string recovery) => new(added, take.Except(added).ToList(), keep,
                 plan.Where(p => p.Status == StatusSame).Select(p => p.Name).ToList(), recovery);

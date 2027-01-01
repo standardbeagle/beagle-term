@@ -131,8 +131,11 @@ internal sealed class SecretBackupService : IDisposable
         if (folder.Length > 1024 || !Path.IsPathFullyQualified(folder))
             throw new ArgumentException("Choose a folder by its full path");
         if (folder.Any(char.IsControl)) throw new ArgumentException("The folder's path has a line break or another control character in it");
+        folder = Path.GetFullPath(folder);
+        // What this returns is a folder this returns unchanged.
+        if (folder != folder.Trim()) throw new ArgumentException("The folder's name ends in a space");
         if (!Directory.Exists(folder)) throw new ArgumentException("That folder does not exist");
-        return Path.GetFullPath(folder);
+        return folder;
     }
 
     public void SetHook(string command, IReadOnlyList<string> secrets, TimeSpan? timeout) => SetHook(HookOf(command, secrets, timeout));
