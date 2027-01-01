@@ -362,6 +362,14 @@ The small program with an **agent**'s name that stands first on a **terminal**'s
 A command the **session server** runs for a program, which goes on after that program ends and keeps its result.
 - Avoid: background task, job (a PowerShell job).
 
+**Job**
+An **operation** seen with what it writes: it has a temporary folder of its own, and for each way it can end a handler that keeps its output or removes it.
+- Avoid: PowerShell job, for which say so in full.
+
+**Ending**
+One of the eleven ways a **job** can end, such as passed, crashed or lost.
+- Avoid: exit status (only a number), state.
+
 **Check**
 A build, test run or lint that BeagleTerm recognised, with the **findings** it reported.
 - Avoid: CI run (one that runs on the code's host), test result.
