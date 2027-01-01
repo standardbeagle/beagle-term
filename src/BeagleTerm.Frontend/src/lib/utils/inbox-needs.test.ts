@@ -53,6 +53,19 @@ const shown = (seen: Partial<InboxLists>, hosts: PlanHost<AskedAttention>[], ove
 const keys = (entries: readonly InboxEntry[]) => entries.map((e) => e.key);
 
 describe('what the Inbox lists under Needs you', () => {
+  it('counts a chat that waits on its card once, as the card, and a permission it asks for as one of its own', () => {
+    const chat = (cardAskerId?: string) => row('thread:agent:c1', 'needs', { kind: 'thread', node: { kind: 'agent', provider: 'acp', slotId: 'c1', ownerProcessId: null, facts: { chatBlockedOnUser: true }, ...(cardAskerId ? { cardAskerId } : {}) } as never });
+    const from = { processId: 'acp-s1', name: 'demo-agent', agent: 'demo-agent' } as Post['from'];
+    const count = (needs: InboxEntry[], posts: Post[]) => {
+      const { lists: now, total } = shown({ needs }, [at('local', posts.map((p) => wait({ noticeId: p.id, owner: by('acp-s1') })))], { posts });
+      return [total, keys(now.needs).sort()];
+    };
+    expect(count([chat('acp-s1'), notice('a')], [post('a', { from })])).toEqual([1, ['project-notice:a']]);
+    expect(count([chat()], [])).toEqual([1, ['thread:agent:c1']]);
+    // It asks for a permission while a card of its stands open that it does not wait on.
+    expect(count([chat(), notice('a')], [post('a', { from })])).toEqual([2, ['project-notice:a', 'thread:agent:c1']]);
+  });
+
   it('is the list, longest waiting first, and the badge, the rows and Ctrl+Alt+J agree', () => {
     const seen = lists({ needs: [terminal('t1', 'needs', { since: AT - 5 }), notice('a')] });
     const list = listOf(seen, [at('local', [

@@ -75,7 +75,9 @@ internal sealed partial class AcpRpcHandler
     private void EndChatCaller(string sessionId)
     {
         _chatCallers.TryRemove(sessionId, out _);
-        if (AgentChatCallers.End(sessionId) is not { } callerId) return;
+        var ended = AgentChatCallers.End(sessionId);
+        EndUserWaits(sessionId, _ => true);
+        if (ended is not { } callerId) return;
         try { ChatCallerEnded?.Invoke(callerId); }
         catch (Exception ex) { RpcErrorScrub.LogFault("acp chat caller ended", ex); }
     }

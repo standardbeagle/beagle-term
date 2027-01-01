@@ -22,7 +22,8 @@ vi.mock('svelte/reactivity', async () => {
   return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
 });
 
-const { handlers, mockSend, mockTryRequest } = vi.hoisted(() => ({
+const { handlers, mockSend, mockTryRequest, overlays } = vi.hoisted(() => ({
+  overlays: { current: undefined as unknown },
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn(),
   mockTryRequest: vi.fn()
@@ -43,6 +44,11 @@ vi.mock('$lib/stores/rpc', async (orig) => ({
   tryRequest: (...a: unknown[]) => mockTryRequest(...a)
 }));
 
+vi.mock('$lib/stores/overlay-manager.svelte', async (orig) => ({
+  ...(await orig<typeof import('$lib/stores/overlay-manager.svelte')>()),
+  windowOverlayManager: () => overlays.current
+}));
+
 import { mount, unmount, tick, flushSync } from 'svelte';
 import SurfaceStrip from '$lib/components/surfaces/SurfaceStrip.svelte';
 import NoticeColumn from '$lib/components/NoticeColumn.svelte';
@@ -52,6 +58,7 @@ import { notices } from '$lib/stores/posts.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
 import { noticeColumn } from '$lib/stores/notice-column.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
+import { railSources } from '$lib/stores/rail-sources';
 import { performInboxAct } from '$lib/utils/inbox-open';
 
 const post = (id: string, owner: string, extra: Record<string, unknown> = {}) => ({
@@ -111,6 +118,7 @@ beforeEach(() => {
   notices.reset();
   surfaces.reset();
   noticeColumn.reset();
+  overlays.current = undefined;
 });
 
 afterEach(() => {
@@ -151,6 +159,35 @@ describe('where a post may show', () => {
     const asker = document.querySelector('[data-testid="notice-column"] [data-testid="post-asker"]')!;
     expect(asker.textContent).toContain('BeagleTerm');
     expect(asker.textContent).not.toContain('terminal is not');
+  });
+
+  it.each([
+    ['acp', 'acp-s1', 's1'],
+    ['claude', 'p-claude', 'p-claude']
+  ] as const)('the question of an /%s chat on a desktop here leads to the chat', async (kind, poster, sessionId) => {
+    const selectChat = vi.fn();
+    overlays.current = { getOrCreateOverlay: (id: string) => ({ selectChat: (...a: unknown[]) => selectChat(id, ...a) }) };
+    const gone = railSources.registerChats('dA', () => [{ id: 'slot-1', kind, ownerProcessId: null, processId: null, session: { sessionId } } as never]);
+    await listed([post('q', poster)]);
+    const card = render(PostCard, { post: notices.all[0] });
+    await settle();
+    const button = card.querySelector<HTMLButtonElement>('[data-testid="post-owner-link"]')!;
+    expect(button.textContent).toBe('Show chat');
+    button.click();
+    expect(selectChat).toHaveBeenCalledExactlyOnceWith('dA', kind, 'slot-1');
+
+    gone();
+    await settle();
+    expect(card.querySelector('[data-testid="post-owner-link"]')).toBeNull();
+  });
+
+  it('says nothing of a terminal for a chat that is not open here', async () => {
+    await listed([post('q', 'acp-elsewhere')]);
+    const card = render(PostCard, { post: notices.all[0] });
+    await settle();
+    const asker = card.querySelector('[data-testid="post-asker"]')!;
+    expect(asker.textContent).toContain('its chat is not open in this window');
+    expect(asker.textContent).not.toContain('terminal');
   });
 
   it("the marker opens the post column at that terminal's post, focused, with who asked", async () => {

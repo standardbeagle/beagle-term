@@ -89,6 +89,8 @@ export interface ChatModel {
   question: ChatQuestion | null;
   /** Asked while {@link question} still waits, the oldest first: each is shown once the ones before it are settled. */
   questionsBehind: ChatQuestion[];
+  /** The question on a card (the Inbox has it) the agent waits for the user on. */
+  waitingOn: string | null;
   /** The question whose answer is on its way: open again only if that fails while nothing else has closed it. */
   answering: ChatQuestion | null;
   /** The last question the replay carried: live only if the statement names it. */
@@ -126,7 +128,7 @@ export function createChat(chatId: string, agent: string | null = null, now = Da
   return {
     chatId, agent, items: [], tools: {}, terminals: {}, plan: [], thinking: '', options: [], permission: null, skipsQuestions: null,
     busy: false, exited: false,
-    recovered: false, closed: false, replaying: true, question: null, questionsBehind: [], answering: null, replayedQuestions: [], queue: [],
+    recovered: false, closed: false, replaying: true, question: null, questionsBehind: [], waitingOn: null, answering: null, replayedQuestions: [], queue: [],
     lastActivityAt: now, turnTools: null, dropped: 0
   };
 }
@@ -360,6 +362,10 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
     case 'acp.permissionResolved':
       if (closeQuestion(chat, str(p.requestId))) chat.lastActivityAt = now;
       return;
+    case 'acp.waitingOn':
+      chat.waitingOn = str(p.waitingOn) ?? null;
+      chat.lastActivityAt = now;
+      return;
     case 'acp.created':
       chat.permission = parseAcpPermission(p.permission) ?? chat.permission;
       return;
@@ -443,6 +449,7 @@ export function applyAttached(chat: ChatModel, p: Obj): void {
     chat.exited = true;
     chat.recovered = p.recovered === true;
     chat.question = null;
+    chat.waitingOn = null;
     applyTerminals(chat, []);   // an agent that is gone holds none
     return;
   }
@@ -454,16 +461,18 @@ export function applyAttached(chat: ChatModel, p: Obj): void {
   chat.question = null;
   chat.questionsBehind = [];
   for (const q of replayed) if (pending.includes(q.requestId)) askQuestion(chat, q);
+  chat.waitingOn = str(p.waitingOn) ?? null;
 }
 
 /** The state ring's word for the chat (the app's shared vocabulary). */
-export function chatActivity(chat: Pick<ChatModel, 'exited' | 'busy' | 'question' | 'lastActivityAt' | 'terminals'>, connected: boolean, now: number): ActivityState {
+export function chatActivity(chat: Pick<ChatModel, 'exited' | 'busy' | 'question' | 'waitingOn' | 'lastActivityAt' | 'terminals'>, connected: boolean, now: number): ActivityState {
   // A running command is work however quiet it is: never "ready", and never "stalled".
-  if (connected && !chat.exited && !chat.question && hasRunningTerminal(chat)) return 'working';
+  const blockedOnUser = !!chat.question || chat.waitingOn !== null;
+  if (connected && !chat.exited && !blockedOnUser && hasRunningTerminal(chat)) return 'working';
   return resolveActivityState({
     connected: connected && !chat.exited,
     busy: chat.busy,
-    blockedOnUser: !!chat.question,
+    blockedOnUser,
     lastActivityAt: chat.lastActivityAt,
     now
   });
@@ -520,6 +529,8 @@ export interface ChatSummary {
   agent: string | null;
   busy: boolean;
   waiting: number;
+  /** One of `waiting` is the question on a card, which the Inbox lists. */
+  waitsOnCard: boolean;
   exited: boolean;
   recovered: boolean;
   /** A window holds it now (the desktop shows it). */
@@ -542,6 +553,7 @@ export function parseChatList(raw: unknown, via: string | null): ChatSummary[] {
       agent: str(c.agent) ?? null,
       busy: c.busy === true,
       waiting: typeof c.waiting === 'number' ? c.waiting : 0,
+      waitsOnCard: c.waitsOnCard === true,
       exited: c.exited === true,
       recovered: c.recovered === true,
       attached: c.attached === true,
@@ -564,6 +576,10 @@ export function summaryActivity(c: ChatSummary): ActivityState {
   if (c.waiting > 0) return 'needs-input';
   return c.busy ? 'working' : 'ready';
 }
+
+/** Chats with something to answer in the chat itself, for the dock's count: a card is the Inbox's, and counted there. */
+export const chatsToAnswer = (chats: readonly ChatSummary[]): number =>
+  chats.filter((c) => !c.exited && c.waiting > (c.waitsOnCard ? 1 : 0)).length;
 
 /** The agent's display name. */
 export function agentName(agent: string | null): string {

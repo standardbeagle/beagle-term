@@ -81,6 +81,10 @@ export interface ChatSlotLike {
     /** The same, less an ask the user cleared (`AiChatSession.asksUser`). */
     asksUser?: boolean;
     askKey?: string | null;
+    /** The question on a card its agent waits on. */
+    pendingInputRequest?: { question: string } | null;
+    /** A prompt of the chat's own is up: a permission, a sign-in. */
+    providerNeedsInput?: boolean;
     init?: Record<string, unknown> | null;
   };
 }
@@ -238,7 +242,8 @@ function chatFacts(slot: ChatSlotLike): ChatFacts {
     connected: slot.session.isConnected,
     processing: slot.session.isProcessing,
     blockedOnUser: slot.session.asksUser ?? slot.session.blockedOnUser,
-    askKey: slot.session.askKey ?? null
+    askKey: slot.session.askKey ?? null,
+    waitsOnCard: !!slot.session.pendingInputRequest && !slot.session.providerNeedsInput
   };
 }
 
