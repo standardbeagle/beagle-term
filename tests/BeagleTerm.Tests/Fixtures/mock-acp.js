@@ -29,6 +29,8 @@
 //                               a JSON array of pages, each an array of sessions; the cursor is the next page's number.
 //                               A file that is not there any more answers -32000, as an agent whose sign-in lapsed does.
 //
+//   --no-models                 a session has no model, as agy's with a sign-in Google refuses; its prompts fail.
+//
 //   --lead=<port>               a test makes every move of a turn itself (tests/playwright/fixtures/agent-lead.js), and no
 //                               probe is read.
 //   --hold-turns                no prompt is ever answered: every turn stays open until the agent is stopped.
@@ -87,6 +89,7 @@ let mockMode = codexModes ? 'agent' : 'default';
 // said it renders booleans, codex-acp's "fast mode" toggle — an agent must not send a boolean
 // option to a client that did not advertise session.configOptions.boolean.
 function mockConfigOptions() {
+  if (process.argv.includes('--no-models')) return [];
   const options = [
     {
       id: 'model',

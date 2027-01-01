@@ -481,6 +481,7 @@ public sealed class AcpService : IAsyncDisposable
             session.CanLoadSession = canLoad;
             session.CanListSessions = AcpConversations.CanList(initRes);
             var resuming = canLoad && !string.IsNullOrEmpty(resumeAgentSessionId);
+            var asked = resuming ? resumeAgentSessionId : null;
 
             // The MCP servers this agent is given, filtered by what it said it can reach: stdio always (the
             // spec makes it mandatory), http/sse only after mcpCapabilities said so. Values (a process token,
@@ -530,7 +531,7 @@ public sealed class AcpService : IAsyncDisposable
                 // initialized; it only lacks a login. The session is kept — journaled, attachable —
                 // so the chat can say what to run, and a reload shows the same card. Retry re-creates.
                 _logger?.Invoke($"[ACP] {sessionId} is signed out ({reason}): {CommandLog.Fault(ex)}");
-                session.SignIn = AcpSignIn.For(reason, launch.Agent, cmd, session.AuthMethods);
+                session.SignIn = AcpSignIn.For(reason, launch.Agent, cmd, session.AuthMethods) with { Conversation = asked };
             }
 
             if (session.SignIn is null)
@@ -551,6 +552,11 @@ public sealed class AcpService : IAsyncDisposable
                 // currentValue; an agent that still reports its mode or model only the older way
                 // (`modes`, `models`) gets the same pickers (AcpSessionSettings).
                 session.ConfigOptions = AcpSessionSettings.FromSessionResult(newRes);
+                if (AcpSignIn.ClassifySession(launch.Agent, session.ConfigOptions) is { } reason)
+                {
+                    _logger?.Invoke($"[ACP] {sessionId} started without a model ({reason})");
+                    session.SignIn = AcpSignIn.For(reason, launch.Agent, cmd, session.AuthMethods) with { Conversation = asked };
+                }
             }
         }
         catch (Exception ex)
@@ -718,6 +724,8 @@ public sealed class AcpService : IAsyncDisposable
             AcpAgentGoneException => AgentTurnOutcomes.Exited,
             _ => Volatile.Read(ref s.CancelRequested) == 1 ? AgentTurnOutcomes.Cancelled : AgentTurnOutcomes.Failed,
         };
+
+        if (outcome == AgentTurnOutcomes.Done) s.Answered = true;
 
         // The turn is over, and that is true BEFORE anyone is told. Clearing it after the events
         // (a finally) meant whoever heard idle found the session still busy: a prompt sent on idle
@@ -1138,7 +1146,10 @@ public sealed class AcpService : IAsyncDisposable
 
     private AcpSignInRequired MarkSignedOut(AcpSession s, string reason)
     {
-        var signIn = AcpSignIn.For(reason, s.Agent, s.Command, s.AuthMethods);
+        var signIn = AcpSignIn.For(reason, s.Agent, s.Command, s.AuthMethods) with
+        {
+            Conversation = s.CanLoadSession && (s.Answered || s.ContextRestored == true) ? s.AcpSessionId : null,
+        };
         s.SignIn = signIn;
         SignInRequired?.Invoke(s.Id, signIn);
         return signIn;
@@ -1751,6 +1762,9 @@ public sealed class AcpService : IAsyncDisposable
         public int SettingsTold;
         /// <summary>Set while the agent is signed out (D9). A signed-out session takes no prompts.</summary>
         public AcpSignInRequired? SignIn { get; set; }
+
+        /// <summary>A turn of this session ended well, so there is a conversation to come back to.</summary>
+        public bool Answered { get; set; }
         public ConcurrentDictionary<string, TaskCompletionSource<object?>> PendingPermissions { get; } = new();
         /// <summary>Which of <see cref="PendingPermissions"/> only the user answers, with the reply for each answer: questions and plans.</summary>
         public ConcurrentDictionary<string, AcpAsk> Asks { get; } = new();

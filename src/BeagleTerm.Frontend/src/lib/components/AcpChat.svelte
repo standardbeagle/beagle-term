@@ -187,7 +187,7 @@
     const who = agentWord || 'This agent';
     const login = kept.signedOut?.loginCommand;
     systemNote(session, name === 'login'
-      ? `${who} cannot sign in from this chat. ${login ? `Run \`${login}\`` : 'Sign in with its own program'} in a terminal on its host, then start the chat again.`
+      ? `${who} cannot sign in from this chat. ${login ? `Run \`${login}\`` : 'Sign in with its own program'} in a terminal on its host, then ${kept.signedOut ? 'Retry here' : 'start the chat again'}.`
       : `${who} does not offer /${name} in this chat, so it was not sent.`);
     return true;
   }

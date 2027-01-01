@@ -1108,6 +1108,15 @@ describe('AcpChat signed out (D9)', () => {
     expect(onRestart).toHaveBeenCalledWith({ command: 'opencode', cwd: '/work/p', initialPrompt: 'fix the bug' });
   });
 
+  it('Retry goes on with the conversation the sign-in was lost in', async () => {
+    const onRestart = vi.fn();
+    const { el } = await liveChat('acp-1', { onRestart, command: 'agy', cwd: '/work/p', initialPrompt: 'fix the bug' });
+    deliver('acp:signedOut', { ...signedOut, conversation: 'agent-conv-1' });
+    await settle();
+    (el.querySelector('[data-testid="acp-signin-retry"]') as HTMLButtonElement).click();
+    expect(onRestart).toHaveBeenCalledWith({ command: 'agy', cwd: '/work/p', resumeAgentSessionId: 'agent-conv-1' });
+  });
+
   it('without a host that can reopen it, the card informs and offers no Retry', async () => {
     const { el } = await liveChat('acp-1');
     deliver('acp:signedOut', signedOut);

@@ -64,6 +64,12 @@ public sealed record AcpAgentDefinition(
     /// beside the chat runs this same value.
     /// </summary>
     public string? LoginCommand { get; init; }
+
+    /// <summary>
+    /// Signed in, this agent offers at least one model in every session; with a sign-in its provider refuses it starts the session
+    /// without any (<see cref="AcpSignIn.ClassifySession"/>). Set only where both were seen.
+    /// </summary>
+    public bool NoModelsWhenSignedOut { get; init; }
 }
 
 /// <summary>
@@ -119,6 +125,8 @@ public static class AcpAgentRegistry
             AllowAllFlags = ["--dangerously-skip-permissions"],
             // Measured with 1.5.30: docs/features/acp-review.md.
             OwnAcceptEditsGoesTooFar = true,
+            // Seen with 1.6.6 and a refused token: docs/design/claude-panel-summit/acp-round-1.md, problem 7.
+            NoModelsWhenSignedOut = true,
             // Verified: antigravity.google/docs/cli/install — there is no `agy login` subcommand; the first launch of
             // `agy` runs the Google sign-in (a browser, or a printed URL over SSH).
             LoginCommand = "agy",

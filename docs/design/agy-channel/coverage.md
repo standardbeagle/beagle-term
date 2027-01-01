@@ -18,7 +18,7 @@ in Worktrack, by the ids in the last column.
 | `session/set_config_option` | handled | the chat's lists for mode, model and thinking | |
 | `session/set_mode` | ignored | agy offers the mode as a config option as well, and the chat uses that | |
 | `session/set_model` | ignored | ACP has removed it; the model is a config option | |
-| `authenticate` | ignored | the sign-in card says to run `agy` in a terminal, and Retry then starts a new session | |
+| `authenticate` | ignored | the sign-in card says to run `agy` in a terminal, and Retry then goes on with the conversation | |
 | `logout` | ignored | the chat has no sign-out; agy in a terminal has one | |
 | `session/list`, `session/resume` | missing | an earlier conversation can't be picked | `01mb502984y680b2w3xts1dh83` |
 | `session/fork` | ignored | not in the stable protocol, and the chat offers no branch | |
@@ -62,6 +62,7 @@ in Worktrack, by the ids in the last column.
 | `cancelled` | handled | the turn is marked as stopped | |
 | an error for the prompt | handled | the message | |
 | `-32000` | handled | the sign-in card | |
+| a session without a model | handled | the sign-in card: this is how a sign-in that Google refuses looks | |
 | `-32002`, `-32601`, `-32602` | handled | the message, or a new conversation after a failed load | |
 | an error other than `-32000` for `session/new` | handled | the agent's own reason; the sign-in card only when it gives none | |
 | agy ends in a turn | handled | the turn ends, the chat says that the agent is gone, and its open requests go | |

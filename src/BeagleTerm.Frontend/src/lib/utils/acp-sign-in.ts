@@ -17,6 +17,8 @@ export interface AcpSignIn {
   /** The registry's verified login command, or null: the card then lists the agent's own methods. */
   loginCommand: string | null;
   methods: AcpSignInMethod[];
+  /** The agent's conversation that Retry goes on with, or null for a new one. */
+  conversation: string | null;
   /** The daemon's one-sentence text, for a surface that shows only text. */
   message: string;
 }
@@ -44,6 +46,7 @@ export function readSignIn(payload: unknown): AcpSignIn | null {
     agentName: str(p.agentName) ?? 'The agent',
     loginCommand: str(p.loginCommand),
     methods,
+    conversation: str(p.conversation),
     message: str(p.message) ?? 'The agent is signed out. Sign it in from a terminal, then Retry.'
   };
 }

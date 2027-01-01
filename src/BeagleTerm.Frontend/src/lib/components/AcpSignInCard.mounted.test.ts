@@ -75,6 +75,12 @@ describe('AcpSignInCard', () => {
     expect(el.textContent).toContain('Sign it in from a terminal, then Retry.');
   });
 
+  it('says that an agent without a model has probably lost its sign-in', () => {
+    const el = render({ sessionId: 's', reason: 'no-models', agentName: 'Antigravity', loginCommand: 'agy', methods: [] });
+    expect(q(el, 'acp-signin-title')?.textContent).toBe('Antigravity has no model to work with. Its sign-in has probably expired');
+    expect(q(el, 'acp-signin-command')?.textContent).toBe('agy');
+  });
+
   it('Retry calls back; absent without a callback', () => {
     const onRetry = vi.fn();
     const el = render({ sessionId: 's', agentName: 'agy', loginCommand: 'agy', methods: [] }, onRetry);

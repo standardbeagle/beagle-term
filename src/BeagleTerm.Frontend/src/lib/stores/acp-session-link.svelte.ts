@@ -135,14 +135,17 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
    * The signed-out card's Retry (D9): re-creates the session — a fresh agent process that reads the
    * login the user just made — through the overlay's restart, the same close-and-reopen a recovered
    * chat's Restart uses. The signed-out session is retired only once the new one exists. The prompt the
-   * chat was opened with goes again: a signed-out agent never received it.
+   * chat was opened with goes again, unless there is a conversation to go on with: a signed-out agent never received it.
    */
   const retrySignIn = $derived(chat.onRestart ? () => {
+    const conversation = kept.signedOut?.conversation;
     lifecycle.requestRestart();
     chat.onRestart?.({
       ...(chat.command ? { command: chat.command } : {}),
       ...(chat.cwd ? { cwd: chat.cwd } : {}),
-      ...(chat.initialPrompt ? { initialPrompt: chat.initialPrompt } : {}),
+      // The conversation holds the prompt already.
+      ...(conversation ? { resumeAgentSessionId: conversation }
+        : chat.initialPrompt ? { initialPrompt: chat.initialPrompt } : {}),
       ...chosenSettings(),
       ...carriedPermission()
     });

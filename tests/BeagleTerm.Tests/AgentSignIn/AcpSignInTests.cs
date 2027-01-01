@@ -35,6 +35,8 @@ public class AcpSignInTests
     [InlineData("Please log in to continue")]
     [InlineData("login required")]
     [InlineData("not authenticated")]
+    [InlineData("UNAUTHENTICATED")]
+    [InlineData("Request had invalid authentication credentials. Expected OAuth 2 access token.")]
     public void AnAgentThatSaysSoUnderAnotherCode_IsRecognised(string message)
         => Assert.True(AcpSignIn.IsAuthRequired(new AcpRpcErrorException(-32603, message)));
 
@@ -89,6 +91,22 @@ public class AcpSignInTests
         // The agent died or the handshake was cancelled: not an answer, so not a sign-in verdict.
         Assert.Null(AcpSignIn.ClassifySessionNewFailure(new IOException("ACP agent exited with code 1"), Methods));
         Assert.Null(AcpSignIn.ClassifySessionNewFailure(new OperationCanceledException(), Methods));
+    }
+
+    [Fact]
+    public void AnAgentKnownToAlwaysHaveModels_WithoutOne_HasLostItsSignIn()
+    {
+        AcpConfigOption Setting(string id, params string[] values)
+            => new() { Id = id, Category = id, Options = [.. values.Select(v => new AcpConfigOptionChoice { Value = v })] };
+        var agy = AcpAgentRegistry.Find("agy");
+
+        Assert.Equal("no-models", AcpSignIn.ClassifySession(agy, [Setting("mode", "default", "plan")]));
+        Assert.Equal("no-models", AcpSignIn.ClassifySession(agy, [Setting("model")]));
+        Assert.Null(AcpSignIn.ClassifySession(agy, [Setting("model", "gemini"), Setting("mode", "plan")]));
+        // Another agent may have none to choose from and work well.
+        Assert.Null(AcpSignIn.ClassifySession(AcpAgentRegistry.Find("codex"), []));
+        Assert.Null(AcpSignIn.ClassifySession(null, []));
+        Assert.Contains("Its sign-in has probably expired. Run `agy` in a terminal", AcpSignIn.For(AcpSignInReasons.NoModels, "agy", []).Message);
     }
 
     // ---- the registry's login commands --------------------------------------------------------

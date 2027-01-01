@@ -135,6 +135,26 @@ public class AcpSignInFlowTests
     }
 
     [SkippableFact]
+    public async Task AgyWithoutAModel_IsSignedOut_AndNotReady()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "the stand-in for agy is a shell script");
+        var mock = MockCommand("--no-models");
+        Skip.If(mock is null, "Node or a space-free mock-acp.js path unavailable");
+        using var dir = TestTempDir.Create("signin");
+        var agy = dir.File("agy");
+        await File.WriteAllTextAsync(agy, $"#!/bin/sh\nexec {mock}\n");
+        File.SetUnixFileMode(agy, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        await using var acp = new AcpService();
+
+        await acp.CreateSessionAsync(null, AppContext.BaseDirectory, agy, "no-models", ct: CancellationToken.None).WaitAsync(Timeout);
+
+        var signIn = acp.SignInOf("no-models");
+        Assert.Equal(AcpSignInReasons.NoModels, signIn?.Reason);
+        Assert.Equal("agy", signIn?.LoginCommand);
+        Assert.Null(signIn?.Conversation);
+    }
+
+    [SkippableFact]
     public async Task OnceSignedIn_ARetryStartsANormalSession()
     {
         using var dir = TestTempDir.Create("signin");
