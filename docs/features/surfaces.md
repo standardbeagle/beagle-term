@@ -181,6 +181,8 @@ finds it shut (a finger, or a pointer that rested there) leads in and is handed 
 a box and a field do what they would have done, and one let go over something else presses neither. A swipe is no press. That press does not come from the browser, so what needs one of those (opening a list of
 choices, dragging a slider) takes a second one. Turning the wheel over it opens it for scrolling. A page that then takes the focus
 again is shut again.
+A press on the browser's own controls of a film or a sound counts as a press in the page, although the browser does not show it to the page; a click on
+the picture plays and pauses.
 
 A page that only calls `focus()` or `select()` is as a rule not shut at all, and costs the user no key: once they have pressed in it,
 such a call does nothing while they are elsewhere in the window, except in the half second after a press in the page. Unless they had just pressed in it, it does nothing either in the half second after they left the page or the
@@ -233,6 +235,12 @@ around it (the panel, a pane, the whole window) has the one scrollbar. `vh` in i
 A page that is too wide first gets a wider panel, as far as the terminals stay usable; then its long words may break; then it is drawn
 smaller. The user drags the panel's edge (or uses the arrow keys on it) to any width up to 160 px short of the area; a double click
 fits it to its content again. The width is remembered per window. The page follows the edge at once, the terminals once, when it is let go.
+
+The page may share the window's thread, so what `frame.html` does to a large page holds the whole window. It reads the size of every
+table and code block first and changes them after that, as each change between two reads has the whole page laid out again; one that
+scrolls by itself is left so while the page gets narrower; and what
+comes in numbers (pictures, the steps of a drag) is measured together, at most a third of the time. What is left is the browser's own
+layout of the page. A page is drawn up to 10,000,000 px high; several MB of text take about 2,000,000.
 
 The panel's top is dragged like the bar of any other panel: what it shows becomes a pane, a card on the dock or a process of
 another desktop, and **Back to the side panel** returns it. **To a pane** does the same from the keyboard. Closing such a pane

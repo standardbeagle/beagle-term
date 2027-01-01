@@ -159,7 +159,7 @@ import type { Execution } from '$lib/types';
     cwd?: string; // `--cwd <path>` for /claude and /acp, as typed (the host resolves it)
     cwdError?: string; // Why a `--cwd` could not be read
     addDirs?: string[]; // `/claude --add-dir <path>`, as typed (the host resolves them)
-    resume?: ResumeWanted; // `/claude --resume` or `--continue`: the resume list, not a new chat
+    resume?: ResumeWanted; // `/claude --resume` or `--continue`: the resume list, not a new chat; `/acp --resume`: a chat that opens its list
     refused?: string; // `/claude` with an option it does not know
   }
 
@@ -217,7 +217,8 @@ import type { Execution } from '$lib/types';
         args: acp.args,
         label: acp.label,
         ...(acp.cwd ? { cwd: acp.cwd } : {}),
-        ...(acp.cwdError ? { cwdError: acp.cwdError } : {})
+        ...(acp.cwdError ? { cwdError: acp.cwdError } : {}),
+        ...(acp.resume ? { resume: {} } : {})
       };
     }
 
@@ -479,6 +480,7 @@ import type { Execution } from '$lib/types';
     label?: string;
     initialPrompt?: string;
     host?: string;
+    resume?: ResumeWanted;
   }, target: ExecutionTarget | null = desktopStore.captureExecutionTarget()): void {
     const notReady = placeNotReady(target);
     if (notReady) {
@@ -495,7 +497,8 @@ import type { Execution } from '$lib/types';
       host: params.host ?? place.host,
       psSessionId: place.sessionId,
       sessionManagerId: place.sessionManagerId,
-      ...ownerOf(params.type, place)
+      ...ownerOf(params.type, place),
+      ...(params.resume ? { resume: params.resume } : {})
     });
   }
 
@@ -523,7 +526,8 @@ import type { Execution } from '$lib/types';
       psSessionId: ctx.sessionId,
       sessionManagerId: ctx.sessionManagerId,
       ...ownerOf(params.type, ctx),
-      ...(dir.cwd ? { cwd: dir.cwd } : {})
+      ...(dir.cwd ? { cwd: dir.cwd } : {}),
+      ...(params.resume ? { resume: params.resume } : {})
     }), { confirmed: !!dir.cwd });
   }
 
@@ -682,8 +686,8 @@ import type { Execution } from '$lib/types';
     const bareAcp = parseAcpCommand(command);
     if (bareAcp?.kind === 'bare') {
       if (bareAcp.cwdError) alert(`${bareAcp.cwdError}\nUsage: /acp --cwd <directory> [agent]`);
-      else if (bareAcp.cwd) void startBareAcp(target, bareAcp.cwd);
-      else ask('an agent', () => void startBareAcp(target));
+      else if (bareAcp.cwd) void startBareAcp(target, bareAcp.cwd, bareAcp.resume);
+      else ask('an agent', () => void startBareAcp(target, undefined, bareAcp.resume));
       return true;
     }
 
@@ -709,7 +713,7 @@ import type { Execution } from '$lib/types';
       desktopStore.addCommandError(command, parsed.refused, target ?? undefined);
       return true;
     }
-    if (parsed.resume) {
+    if (parsed.resume && parsed.type === 'claude') {
       void openEarlier(parsed.resume, parsed, command, target);
       return true;
     }
@@ -744,7 +748,7 @@ import type { Execution } from '$lib/types';
   const programNamed = (command: string | undefined, otherwise: string) => (command?.trim() ? launchedProgram(command) : otherwise);
 
   /** The open `/acp` agent picker, and the tab it was asked from (D10). */
-  let acpPicker = $state<{ menu: AcpAgentMenu; target: ExecutionTarget | null; cwd?: string } | null>(null);
+  let acpPicker = $state<{ menu: AcpAgentMenu; target: ExecutionTarget | null; cwd?: string; resume?: boolean } | null>(null);
 
   /**
    * Bare `/acp`: ask the session's host what it means here (`acp:agents`). With `BEAGLE_ACP_COMMAND` set the host
@@ -752,7 +756,7 @@ import type { Execution } from '$lib/types';
    * captured before asking, so the chat opens where `/acp` was typed. A host that cannot answer gets a bare create,
    * which it resolves the same way (env, else last agent, else its default).
    */
-  async function startBareAcp(target: ExecutionTarget | null, typedCwd?: string): Promise<void> {
+  async function startBareAcp(target: ExecutionTarget | null, typedCwd?: string, resume?: boolean): Promise<void> {
     const { sessionManagerId } = promptPlace(target);
     // `/acp --cwd <path>`: the host resolves the path first; it is where the agent starts AND the project whose last
     // agent the picker preselects.
@@ -768,17 +772,17 @@ import type { Execution } from '$lib/types';
     const outcome = await tryRequest('acp:agents', { sessionManagerId, ...(cwd ? { cwd } : {}) }, { timeoutMs: 15_000 });
     const menu = outcome.ok ? readAcpAgentMenu(outcome.value) : null;
     if (!menu || menu.useEnvCommand || menu.agents.length === 0) {
-      launchAcpAt(target, undefined, cwd);
+      launchAcpAt(target, undefined, cwd, resume);
       return;
     }
-    flushSync(() => { acpPicker = { menu, target, cwd }; });
+    flushSync(() => { acpPicker = { menu, target, cwd, resume }; });
   }
 
   /**
    * Opens an `/acp` chat on the captured tab's session: `agentId` from the picker, or none (the host's choice), in
    * `cwd` when `--cwd` named one (already resolved by the host).
    */
-  function launchAcpAt(target: ExecutionTarget | null, agentId: string | undefined, cwd?: string): void {
+  function launchAcpAt(target: ExecutionTarget | null, agentId: string | undefined, cwd?: string, resume?: boolean): void {
     const ctx = promptPlace(target);
     dispatchPtyRequest({
       type: 'acp',
@@ -789,7 +793,8 @@ import type { Execution } from '$lib/types';
       psSessionId: ctx.sessionId,
       sessionManagerId: ctx.sessionManagerId,
       ...ownerOf('acp', ctx),
-      ...(cwd ? { cwd } : {})
+      ...(cwd ? { cwd } : {}),
+      ...(resume ? { resume: {} } : {})
     });
   }
 
@@ -802,7 +807,7 @@ import type { Execution } from '$lib/types';
     const open = acpPicker;
     if (!open) return;
     acpPicker = null;
-    launchAcpAt(open.target, agentId, open.cwd);
+    launchAcpAt(open.target, agentId, open.cwd, open.resume);
   }
 
   function closeAcpPicker(): void {

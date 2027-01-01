@@ -32,7 +32,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <c>choices</c> in <c>backlog.list</c> and <c>backlog.state</c> says it, and each project's last agent and priority.</item>
 /// <item><c>backlog.pause {project?}</c> / <c>backlog.resume {project?}</c>: global without a project.</item>
 /// <item><c>backlog.limit {most}</c> → <c>{maxRunning}</c>: the most agents at once, kept in <c>backlog.kdl</c>; fewer ends none that runs.</item>
-/// <item><c>backlog.setPlan {id, revision, plan}</c>, <c>backlog.planNow {id}</c>,
+/// <item><c>backlog.setPlan {id, revision, plan}</c>, <c>backlog.releaseFiles {id, paths}</c> (a started item lets go of files of its plan that it will not change; its own agent or a window says so, and a file with open changes is refused), <c>backlog.planNow {id}</c>,
 /// <c>backlog.start {id, revision}</c> (a ready item goes first; from a window also over the running limit), <c>backlog.hold {id, held, move?}</c> (back to Entered until it may go on; with <c>move</c>, the name a window gave to a move to another host, held for it and put back as it was), <c>backlog.finish {id, landed}</c> (its work is on main; or it was not solved, which may be said while it runs too), <c>backlog.stayOpen {id, minutes}</c> (its terminal does not close by itself for so long, or until its next turn; 0 takes that back), <c>backlog.reopen {id}</c> (a finished one goes on in the conversation and the folder it had; <c>canReopen</c> on the item says whether it can) → <c>{item}</c>;
 /// <c>backlog.planSettings {onItsOwn?, project?, shared?: [{path, merge}], baseBranch?}</c> (an empty <c>baseBranch</c>: the repository's default again) → <c>{plans, baseBranch}</c>, which only reads without changes, and then also names documents to share, as <c>plans.proposedShared</c> (docs/design/backlog/READY.md).</item>
 /// <item><c>backlog.sources {}</c> → <c>{sources, kinds}</c>; <c>backlog.addSource {project, kind, settings, agent?}</c> →
@@ -135,6 +135,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         On("backlog.retry", HandleRetry);
         On("backlog.clear", HandleClear);
         On("backlog.setPlan", HandleSetPlan);
+        On("backlog.releaseFiles", HandleReleaseFiles);
         On("backlog.planNow", HandlePlanNow);
         On("backlog.start", HandleStart);
         On("backlog.hold", HandleHold);

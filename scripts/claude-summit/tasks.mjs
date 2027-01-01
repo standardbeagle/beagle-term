@@ -65,28 +65,22 @@ export const tasks = {
     },
   },
   2: {
-    async panel({ui, ev, cwd, agent}) {
-      const plan = agent.panel.plan;
+    async panel({ui, ev, cwd}) {
       await ui.open(cwd);
       await ui.planMode();
       await ui.sleep(1000); await ev.shot('plan-mode');
       await ui.say(PLAN);
+      let told = false;
       await ui.settle({onPrompt: async (_k, n) => {
         await ev.shot(`prompt-${n}`);
-        if (n === 1 && plan.asked) {
+        if (!told && await ui.takesReason()) {
+          told = true;
           await ui.denyWithReason('The code must also work in lower case.');
           await ui.sleep(1500); await ev.shot('after-deny');
         } else await ui.approve();
       }});
-      await ev.shot('after-first-answer');
-      if (!plan.asked) { await ui.openFolds(); await ui.sleep(500); await ev.shot('plan-looked-for-in-the-work'); await plan.look({ui, ev}, 'plan-opened'); }
-      if (!plan.asked) {
-        await ui.say('Change the plan: the code must also work in lower case. Show me the plan again for approval.');
-        await ui.settle({onPrompt: async (_k, n) => { await ev.shot(`second-prompt-${n}`); await ui.approve(); }});
-        await ev.shot('changed-plan'); await plan.look({ui, ev}, 'changed-plan-opened'); await ui.say(plan.approveBySaying);
-        await ui.settle({onPrompt: async (_k, n) => { await ev.shot(`build-prompt-${n}`); await ui.approve(); }});
-      }
       await ev.shot('finished');
+      await ui.openFolds(); await ui.sleep(500); await ev.shot('work-opened');
     },
     async terminal({ui, ev, cwd, agent}) {
       await ui.open(cwd);
@@ -202,7 +196,7 @@ export const tasks = {
   6: {
     async panel(c) {
       const {ui, ev, cwd, agent} = c;
-      const id = agent.sessions.hold(c, YESTERDAY);
+      const id = await agent.sessions.hold(c, YESTERDAY);
       ev.note(`yesterday's session is ${agent.sessions.told}`);
       await ui.open(cwd); await ev.shot('opened');
       await ui.box.click(); await ui.page.keyboard.type('/res'); ev.did('typed', 'typed /res in the message box', 4);

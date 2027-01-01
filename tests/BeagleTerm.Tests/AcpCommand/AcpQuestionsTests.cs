@@ -35,6 +35,20 @@ public class AcpQuestionsTests
     }
 
     [Fact]
+    public void AnAnswerThatIsKept_LeavesOutWhatWasGivenInASecretField()
+    {
+        var (payload, _) = AcpQuestions.Prepare("r", Json("""
+        {"mode":"form","requestedSchema":{"type":"object","properties":{
+          "key":{"type":"string","_meta":{"codex":{"isSecret":true}}}, "pin":{"type":"integer","format":"password"}, "name":{"type":"string"}}}}
+        """));
+        var kept = AcpQuestions.WithoutSecrets(payload!, Json("""{"key":"k-1","key_other":"k-2","pin":4711,"name":"Ada"}"""))!.Value.GetRawText();
+        Assert.DoesNotContain("k-1", kept);
+        Assert.DoesNotContain("k-2", kept);
+        Assert.DoesNotContain("4711", kept);
+        Assert.Contains("Ada", kept);
+    }
+
+    [Fact]
     public void UrlQuestion_CarriesTheUrlAndItsHost()
     {
         var (payload, _) = AcpQuestions.Prepare("req-2", Json("""

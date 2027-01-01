@@ -322,6 +322,7 @@ export function refusalText(code: string | null | undefined, message?: string): 
     case 'timed-out':
       return 'It did not come back to its prompt in time. Nothing was typed.';
     case 'question':
+    case 'no-input-box':
       return 'It is asking something. Nothing was typed.';
     case 'not-at-prompt':
       return 'It is not at its prompt. Nothing was typed.';

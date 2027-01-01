@@ -77,6 +77,13 @@ public sealed class AcpTurnFoldIntegrationTests : IAsyncLifetime
         .Where(e => Method(e) == "acp.turnFold")
         .Select(e => e.GetProperty("params").GetProperty("fold"));
 
+    /// <summary>What the call printed: said once while it ran, and again from the record.</summary>
+    private static void AssertOneOutput(IEnumerable<JsonElement> stream)
+    {
+        var result = Assert.Single(stream, e => Method(e) == "acp.callResult").GetProperty("params");
+        Assert.Equal(("tc-mock-1", "entry-a entry-b"), (result.GetProperty("id").GetString(), result.GetProperty("output").GetString()));
+    }
+
     [SkippableFact]
     public async Task AToolUsingTurn_SendsRunningFolds_ThenOneCompletedFold_BeforeTheIdle_AndTheReplayCarriesIt()
     {
@@ -102,6 +109,7 @@ public sealed class AcpTurnFoldIntegrationTests : IAsyncLifetime
             Assert.Equal("ls", row.GetProperty("title").GetString());
             Assert.Equal("completed", row.GetProperty("status").GetString());
             Assert.True(row.GetProperty("folded").GetBoolean());
+            AssertOneOutput(conn.Notifications);
 
             var order = conn.Notifications.Select(Method).ToList();
             var finalIndex = conn.Notifications.FindIndex(e => Method(e) == "acp.turnFold"
@@ -126,6 +134,7 @@ public sealed class AcpTurnFoldIntegrationTests : IAsyncLifetime
         var replayed = Folds(again.Notifications).ToList();
         Assert.Single(replayed);
         Assert.Equal("completed", replayed[0].GetProperty("state").GetString());
+        AssertOneOutput(again.Notifications);
         var attached = again.Notifications.First(e => Method(e) == "acp.attached").GetProperty("params");
         Assert.True(!attached.TryGetProperty("turnFold", out var tf) || tf.ValueKind == JsonValueKind.Null);
     }

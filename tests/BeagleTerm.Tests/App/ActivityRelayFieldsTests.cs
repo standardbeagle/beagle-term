@@ -22,6 +22,7 @@ public sealed class ActivityRelayFieldsTests
     [InlineData("mail")]
     [InlineData("attention")]
     [InlineData("service")]
+    [InlineData("prompt")]
     public void TheListingRelay_CarriesWhatTheCardsAreNamedFrom(string field) =>
         Assert.Contains(field, ProcessHandler.ActivityRowFields);
 

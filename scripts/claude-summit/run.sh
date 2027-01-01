@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Runs the nine tasks on THIS machine (a fleet runner) and leaves the evidence in scripts/claude-summit/out/.
 #
-#   run.sh --prepare [--agent claude|agy]    build the app, frontend deps and bctl (the panel side needs it)
-#   run.sh [--agent claude|agy] [--side panel|terminal] [--tasks 1,2,9]
+#   run.sh --prepare [--agent claude|agy|codex]    build the app, frontend deps and bctl (the panel side needs it)
+#   run.sh [--agent claude|agy|codex] [--side panel|terminal] [--tasks 1,2,9]
 #
 # The app and the agent run in a bubblewrap sandbox that changes names only: the host is `devbox`, the user is
 # `demo` and the home is /home/demo, so no picture shows a real machine or person. The agent keeps using this
@@ -10,7 +10,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
-agent=claude; case " $* " in *" --agent agy "*) agent=agy;; esac
+agent=claude; case " $* " in *" --agent agy "*) agent=agy;; *" --agent codex "*) agent=codex;; esac
 if [ $agent = agy ]; then   # before the build: a machine without the right agy can't take the run
   # agy installs only its newest version. So a round names the one it needs and keeps it, as the machine's own moves on.
   version="${SUMMIT_AGY_VERSION:-1.6.6}"
@@ -23,6 +23,10 @@ if [ $agent = agy ]; then   # before the build: a machine without the right agy 
   fi
   token=.gemini/antigravity-cli/antigravity-oauth-token
   [ -s "$HOME/$token" ] || { echo "agy is not signed in on this machine" >&2; exit 1; }
+fi
+if [ $agent = codex ]; then
+  program="$HOME/.local/bin/codex-acp"
+  [ -x "$program" ] && [ -s "$HOME/.codex/auth.json" ] || { echo "this machine has no signed-in codex-acp" >&2; exit 1; }
 fi
 if [ "${1:-}" = --prepare ]; then
   BEAGLE_DEMO_CONTAINER=0 exec node "$repo/scripts/demo-video/start-demo-stack.mjs" --prepare
@@ -54,6 +58,10 @@ if [ $agent = claude ]; then
     [ -x "$program" ] || npm install --silent --no-audit --no-fund --prefix "$claude_dir" "@anthropic-ai/claude-code@$version" >&2
     exec 9>&-
   fi
+elif [ $agent = codex ]; then
+  # A throwaway ~/.codex with this machine's sign-in in its own place: Codex renews it there, as it always does.
+  codex="$(mktemp -d)"; : > "$codex/auth.json"
+  for h in "$HOME" /home/demo; do own+=(--bind "$codex" "$h/.codex" --bind "$HOME/.codex/auth.json" "$h/.codex/auth.json"); done
 else
   # A throwaway ~/.gemini with only this machine's sign-in in it, read-only and in its own place.
   gemini="$(mktemp -d)"; mkdir "$gemini/home" "$gemini/none"

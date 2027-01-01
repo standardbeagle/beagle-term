@@ -495,6 +495,18 @@ public sealed class BranchLedgerTests : IDisposable
 
     /// <summary>GitHub removes a merged branch by itself, and only main is fetched here.</summary>
     [Fact]
+    public async Task A_branch_goes_everywhere_when_its_own_folder_is_the_only_one_known_of_the_repository()
+    {
+        var tip = await NewRepos();
+        var ledger = new BranchLedger(new BacklogMain(_time), _drops, _time) { FoldersOf = _ => [Topic] };
+        var (outcome, _) = await ledger.DropAsync(Project, "topic", tip, "not needed any more", "the user", null, CancellationToken.None);
+        Assert.Equal(BranchLedger.DropOutcome.Done, outcome);
+        Assert.False(Directory.Exists(Topic));
+        Assert.Equal("", await Git(Checkout, "branch", "--list", "topic"));
+        Assert.Equal("", await Git(Remote, "branch", "--list", "topic"));
+    }
+
+    [Fact]
     public async Task A_branch_the_remote_has_removed_itself_goes_here_too()
     {
         var tip = await NewRepos();

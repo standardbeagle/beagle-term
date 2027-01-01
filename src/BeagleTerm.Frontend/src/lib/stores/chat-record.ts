@@ -20,6 +20,8 @@ export interface EntryMark {
 export interface RecordPoint {
   /** When it was; undefined when nobody kept it. */
   readonly at: Date | undefined;
+  /** It is read back from the record of an `/acp` chat: the clocks count from `at`, not from now. */
+  readonly past?: boolean;
   /** The mark of the next entry shown from here. */
   mark(): EntryMark;
 }
@@ -54,7 +56,7 @@ function pointOf(id: string, at: Date | undefined, record?: string): RecordPoint
 /** The point an `/acp` notification names (`entry`). A host that stamps none: now, or an unknown time in a replay. */
 export function pointOfNotification(payload: unknown, replaying: boolean): RecordPoint {
   const entry = (payload as { entry?: { id?: unknown; at?: unknown } } | null | undefined)?.entry;
-  if (typeof entry?.id === 'string' && entry.id) return pointOf(entry.id, dateOf(entry.at), entry.id);
+  if (typeof entry?.id === 'string' && entry.id) return { ...pointOf(entry.id, dateOf(entry.at), entry.id), past: replaying };
   return replaying ? UNKNOWN : HERE;
 }
 

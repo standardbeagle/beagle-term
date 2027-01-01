@@ -13,9 +13,15 @@ public static class AcpSignInReasons
 
     /// <summary>
     /// The agent listed <c>authMethods</c> at initialize and then refused <c>session/new</c> without
-    /// saying why: the one failure such an agent is known to answer that way.
+    /// saying why: a missing login is the likely cause, and the card says no more than that.
     /// </summary>
     public const string SessionRefused = "session-refused";
+
+    /// <summary>
+    /// The session started without a single model, and this agent always has some when it is signed in
+    /// (<see cref="AcpAgentDefinition.NoModelsWhenSignedOut"/>). Every prompt would fail.
+    /// </summary>
+    public const string NoModels = "no-models";
 }
 
 /// <summary>
@@ -34,6 +40,9 @@ public sealed record AcpSignInRequired(
     string? LoginCommand,
     IReadOnlyList<AcpAuthMethod> Methods)
 {
+    /// <summary>The agent's own id of the conversation that Retry goes on with; null when nothing was said in one yet.</summary>
+    public string? Conversation { get; init; }
+
     /// <summary>
     /// The one sentence a text-only surface shows. Composed only from the registry and the agent's
     /// own method names and descriptions (text the agent addressed to its user), never from an
@@ -43,9 +52,12 @@ public sealed record AcpSignInRequired(
     {
         get
         {
-            var lead = Reason == AcpSignInReasons.SessionRefused
-                ? $"{AgentName} could not start a session and says it needs you to sign in."
-                : $"{AgentName} is signed out.";
+            var lead = Reason switch
+            {
+                AcpSignInReasons.SessionRefused => $"{AgentName} could not start a session and did not say why. It may need you to sign in.",
+                AcpSignInReasons.NoModels => $"{AgentName} has no model to work with. Its sign-in has probably expired.",
+                _ => $"{AgentName} is signed out.",
+            };
             if (LoginCommand is { Length: > 0 } cmd)
                 return $"{lead} Run `{cmd}` in a terminal, then Retry.";
             var described = Methods
@@ -68,6 +80,7 @@ public sealed record AcpSignInRequired(
         loginCommand = LoginCommand,
         methods = Methods.Select(m => new { id = m.Id, name = m.Name, description = m.Description }).ToArray(),
         message = Message,
+        conversation = Conversation,
     };
 }
 
@@ -89,6 +102,7 @@ public static class AcpSignIn
     // Phrases agents use when they answer with a generic code instead. Only ever matched, never echoed.
     private static readonly Regex AuthPhrase = new(
         @"\bauth(entication)?[\s_-]*required\b|\bnot\s+(logged|signed)\s*in\b|\bunauthori[sz]ed\b|" +
+        @"\bunauthenticated\b|\binvalid\s+authentication\s+credentials\b|" +
         @"\b(log|sign)\s*-?\s*in\s+(is\s+)?required\b|\bplease\s+(log|sign)\s*-?\s*in\b|\bnot\s+authenticated\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 
@@ -115,15 +129,33 @@ public static class AcpSignIn
 
     /// <summary>
     /// Classifies a failed <c>session/new</c>: auth-required when the agent said so; session-refused
-    /// when it listed <paramref name="methods"/> and refused anyway (an agent error, not a dead pipe or
-    /// a cancel); otherwise null — the failure is something else and is reported as it was.
+    /// when it listed <paramref name="methods"/> and refused without a reason (an agent error, not a dead pipe or
+    /// a cancel); otherwise null — the failure is something else and is reported as it was. Agents list their
+    /// methods to signed-in users too, so a reason of the agent's own ("Workspace Trust Required", a key the provider
+    /// refuses) is what the user reads: the card hid it behind a login that changes nothing.
     /// </summary>
     public static string? ClassifySessionNewFailure(Exception ex, IReadOnlyList<AcpAuthMethod> methods)
     {
         if (ex is OperationCanceledException) return null;
         if (IsAuthRequired(ex)) return AcpSignInReasons.AuthRequired;
-        return methods.Count > 0 && ex is AcpRpcErrorException ? AcpSignInReasons.SessionRefused : null;
+        return methods.Count > 0 && ex is AcpRpcErrorException { AgentMessage: var said } && !SaysWhy(said)
+            ? AcpSignInReasons.SessionRefused : null;
     }
+
+    /// <summary>
+    /// Whether a session that did start shows that the sign-in is no good: agy 1.6.6 starts one with a sign-in Google refuses, leaves
+    /// its models out, and then blames every prompt on a missing model.
+    /// </summary>
+    public static string? ClassifySession(AcpAgentDefinition? agent, IReadOnlyList<AcpConfigOption> options)
+        => agent is { NoModelsWhenSignedOut: true }
+            && !options.Any(o => (o.Category ?? o.Id) == "model" && o.Options.Count > 0)
+            ? AcpSignInReasons.NoModels : null;
+
+    /// <summary>False for no message, and for the sentence JSON-RPC itself gives the code.</summary>
+    private static bool SaysWhy(string? message)
+        => message?.Trim().TrimEnd('.') is { Length: > 0 } text
+            && !text.Equals("Internal error", StringComparison.OrdinalIgnoreCase)
+            && !text.Equals("unknown error", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// What to tell the user about <paramref name="command"/>: the registry's agent (by id or by its

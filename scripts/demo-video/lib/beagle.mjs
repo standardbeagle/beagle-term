@@ -100,7 +100,7 @@ export async function openApp(page, url, {timeout = 90_000, ready = true, colorS
   await page.emulateMedia({colorScheme});
   // A cold Vite (fresh node_modules) pre-bundles every dependency on the first load: minutes on a
   // busy runner, not the default 30 s.
-  await page.goto(url, {waitUntil: 'load', timeout: 180_000});
+  await load(page, url, {waitUntil: 'load', timeout: 180_000});
   if (ready === 'app') {
     // The restored desktop may have a terminal in front, which hides the command bar: the app is up
     // when the desktops list is (its + New), whatever is in front.
@@ -115,8 +115,22 @@ export async function openApp(page, url, {timeout = 90_000, ready = true, colorS
   try {
     await waitReady(page, Math.min(timeout, 30_000));
   } catch {
-    await page.goto(url, {waitUntil: 'load'});
+    await load(page, url, {waitUntil: 'load'});
     await waitReady(page, timeout);
+  }
+}
+
+/**
+ * page.goto that loads again when the runner's network changed under it: a container that starts or stops there adds
+ * or removes an interface, and Chromium then ends every load, one from 127.0.0.1 too.
+ */
+export async function load(page, url, options = {}) {
+  for (let left = 5; ; left--) {
+    try { return await page.goto(url, options); }
+    catch (e) {
+      if (left === 0 || !/ERR_NETWORK_CHANGED/.test(e.message)) throw e;
+      await page.waitForTimeout(1000);
+    }
   }
 }
 
@@ -124,9 +138,14 @@ export async function openApp(page, url, {timeout = 90_000, ready = true, colorS
 // It drops the query: `?auto-session` ADDS a new shell to the active desktop on every load, so a
 // reload with it would bury the restored terminal under a fresh empty one.
 // `ready: false` when the active desktop is mid-command: its bar says "Running...", not
-// "Enter command", so wait for what the segment shows instead.
+// "Enter command", so wait for what the segment shows instead. `ready: 'app'` when a terminal is in front, which hides
+// the bar.
 export async function reload(page, {timeout = 90_000, ready = true} = {}) {
-  await page.goto(page.url().split('?')[0], {waitUntil: 'load'});
+  await load(page, page.url().split('?')[0], {waitUntil: 'load'});
+  if (ready === 'app') {
+    await page.locator(sel.newDesktop).first().waitFor({state: 'visible', timeout});
+    return;
+  }
   if (!ready) {
     await page.locator(sel.textarea).waitFor({state: 'visible', timeout});
     return;
@@ -333,8 +352,11 @@ export async function waitText(page, selector, re, timeout = 30_000) {
 
 /** Give keyboard focus to the active desktop's last terminal (after a reload or a click elsewhere). */
 export async function focusPty(page) {
-  const x = page.locator(sel.anyPty).last();
-  await x.waitFor({state: 'visible', timeout: 30_000});
+  // A small pane that is not in front shows its screen as text; a click makes it a terminal again.
+  const glance = page.locator(`${ACTIVE}[data-testid="layout-pane"].glance`).last();
+  if (await glance.isVisible() && !await page.locator(`${ACTIVE}.xterm:visible`).count()) await clickOn(page, glance);
+  const x = page.locator(`${ACTIVE}.xterm:visible`).last();   // in a block or in a pane; a hidden copy may stay behind
+  await x.waitFor({timeout: 30_000});
   await x.click({position: {x: 20, y: 6}});
   await x.locator('.xterm-helper-textarea').focus().catch(() => {});
 }
@@ -345,14 +367,16 @@ export async function focusPty(page) {
  */
 export async function ptyScreen(page) {
   return page.evaluate((s) => {
-    const els = [...document.querySelectorAll(s)];
+    const all = [...document.querySelectorAll(s)];
+    const shown = all.filter((e) => e.checkVisibility({visibilityProperty: true}));
+    const els = shown.length ? shown : all;
     const t = els.length ? els[els.length - 1].__beagleXterm : null;
     if (!t) return {text: els.map((e) => e.textContent).join('\n'), alternate: null};
     const b = t.buffer.active;
     const lines = [];
     for (let i = 0; i < t.rows; i++) lines.push(b.getLine(b.viewportY + i)?.translateToString(true) ?? '');
     return {text: lines.join('\n'), alternate: b.type === 'alternate'};
-  }, sel.anyPty);
+  }, `${ACTIVE}.xterm`);
 }
 
 /** Wait until the active terminal's screen matches `re`. */
@@ -424,20 +448,49 @@ export async function frontConsole(page, {timeout = 15_000} = {}) {
   await ready.waitFor({timeout});
 }
 
+// Types code a few characters at a time: a long rule keeps up with the voice, and still appears as it is written.
+export async function typeCode(page, text, {delay = 45, chunk = 4} = {}) {
+  for (let i = 0; i < text.length; i += chunk) {
+    await page.keyboard.insertText(text.slice(i, i + chunk));
+    await sleep(page, delay);
+  }
+}
+// Brings one part of the window close while the voice talks about it. Returns the way back; nothing may be clicked before.
+export async function closeUp(page, locator, {scale = 1.6, ms = 1200, corner = 'left'} = {}) {
+  const b = await locator.boundingBox();
+  if (!b) throw new Error('nothing on the screen to bring close');
+  return moveIn(page, {x: corner === 'right' ? b.x + b.width : b.x, y: b.y}, {scale, ms});
+}
+/**
+ * The picture already moves when the film starts: call it just before `d.mark('go')`. Goes slowly to the first result's
+ * corner, or to `at`.
+ */
+export async function openMoving(page, {at, scale = 1.4, ms = 6500} = {}) {
+  const b = at ? null : await page.locator(ACTIVE.trim()).first().boundingBox();
+  const out = await moveIn(page, at ?? {x: b.x + 8, y: b.y + 40}, {scale, ms, ease: 'linear'});
+  const now = await page.evaluate(async () => {
+    const scaled = () => new DOMMatrix(getComputedStyle(document.body).transform).a;
+    for (let i = 0; i < 60 && scaled() <= 1; i++) await new Promise(requestAnimationFrame);
+    return scaled();
+  });
+  if (!(now > 1 && now < scale)) throw new Error(`the opening does not move: scale ${now}`);
+  return out;
+}
 /**
  * Move the picture in on a point of the window, so a film opens moving and small text can be read. Resolves
  * once it moves, to a function that moves it back out. Keep the pointer still meanwhile: it is drawn unscaled.
  */
 export async function moveIn(page, {x, y}, {scale = 1.7, ms = 2400, ease = 'cubic-bezier(.3,0,.2,1)'} = {}) {
   // An animation from script: on a busy machine the app is in its static motion tier, where a CSS transition jumps.
-  const move = (from, to, dur) => page.evaluate(({from, to, dur, x, y, ease}) => {
+  const move = (to, dur) => page.evaluate(({to, dur, x, y, ease}) => {
+    const from = new DOMMatrix(getComputedStyle(document.body).transform).a;   // where the picture is now: a move may be left early
     document.body.style.transformOrigin = `${x}px ${y}px`;
     window.__moveIn?.cancel();
     window.__moveIn = document.body.animate([{transform: `scale(${from})`}, {transform: `scale(${to})`}], {duration: dur, easing: ease, fill: 'forwards'});
-  }, {from, to, dur, x, y, ease});
-  await move(1, scale, ms);
+  }, {to, dur, x, y, ease});
+  await move(scale, ms);
   return async (back = 700) => {
-    await move(scale, 1, back);
+    await move(1, back);
     await sleep(page, back + 60);
     await page.evaluate(() => { window.__moveIn.cancel(); document.body.style.transformOrigin = ''; });
   };

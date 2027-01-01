@@ -20,6 +20,7 @@ there is generated from the same registry the commands dispatch from.
 | `/claude [options] [prompt]` | Claude chat, started that way: `--model`, `--effort`, `--permission-mode`, `--add-dir` | The same |
 | `/claude --resume [id \| words]` | An earlier conversation, from the list | The same |
 | `/claude --continue` | The newest conversation of this folder | The same |
+| `/acp --resume [agent]` | An earlier conversation of that agent, from the list | The same |
 | `/acp [agent [args]]` | ACP agent chat | An Agent Client Protocol agent CLI (`copilot`, `agy`, `opencode`, `codex`, `cursor`, or any other) |
 
 Text after `/claude` becomes the first prompt (`/claude Review my script`). There are no
@@ -32,6 +33,9 @@ The same in every agent chat, `/claude` and `/acp`:
 - **What you have not sent is kept**: through a reload, a closed window, another desktop and a restart of the agent, on the
   computer BeagleTerm's window runs from. It goes when you send or delete it, and when you close the chat. One nobody came back to
   goes after 60 days. Attached files are not kept.
+- **Attached files**: a picture is shown small in your message. An agent that takes pictures gets it with the message, up to 10 MB each;
+  any other reads the file. Reading a file you attached is not asked about for as
+  long as that agent runs; changing it is.
 - **Earlier prompts**: ↑ in an empty box brings back what you last sent to an agent in this folder on this host, ↑ and ↓ go on
   from there. Ctrl+R searches them for the words in the box; Enter puts one in the box, Escape closes the list. What you wrote yourself is
   never replaced by ↑. The last 100 are kept, none longer than 4,000 characters.
@@ -146,6 +150,13 @@ flags you type are passed verbatim and never added to (`/acp my-agent --serve`).
 uses its own sign-in; there is no API key or model setting in BeagleTerm. Gemini CLI is
 end-of-life and replaced by Antigravity: use `/acp agy`.
 
+**Earlier conversations.** `/resume` in the chat, **Resume an earlier conversation** in an empty one, or `/acp --resume agy` lists
+what the agent keeps for this folder, also from a terminal. Words after `/resume` search. The chosen conversation opens with its
+messages: in the chat's place while nothing was said there, else beside it. One that is open already is gone to. An agent that keeps no list says so.
+
+**Commands of the agent's terminal.** `/resume`, `/login` and `/artifact` are not sent to an agent that does not offer them here: the
+chat says what to do instead.
+
 **Bare `/acp` opens a picker.** It lists the built-in agents with their install hints, and the
 agent this project last started on this host is already selected, so **Enter** starts it again.
 Type to filter, use **Up**/**Down** to choose, **Esc** to cancel. The host that runs the session
@@ -206,6 +217,29 @@ above does the same job: Copilot's Allow all, Antigravity's Accept edits, or Cod
 BeagleTerm never adds a session grant the agent did not offer. An `/acp` permission prompt can
 carry BeagleTerm's own "Always allow in this project" button, which saves a
 [project rule](acp-review.md) on the host and answers later matching requests itself.
+
+**What an `/acp` chat shows of the work, so that you can judge it:**
+
+- **Approvals wait in line.** An agent and its subagents can ask several things at once. One is on screen, the oldest first, with
+  "1 of 2 requests that wait for you"; the chat says that it waits for you until the last is answered. The line is the same after a
+  reload and in a second window, and an answer given in one window is gone from the other.
+- **The change is on the card** of an edit, and a long one scrolls. **Deny, and say why** sends your reason as your next
+  message, because the protocol has no place for one in the answer.
+- **A row of the work opens** on what its command printed, its exit code, or the lines it changed. Long output keeps its beginning
+  and its end and says how much is left out. A command that ended with an error is marked as failed, whatever the agent calls it. What you
+  denied says so, and nothing counts as edited or run before it was.
+- **Plans** come as a card when the agent's turn is over: Approve, Change the plan (with what to change) or Reject. The answer goes
+  as a message, and an approval takes the agent out of its Plan mode first.
+- **Questions stay in the chat** with the answers that were chosen. An answer to a secret field is not shown.
+- **Subagents** have the name, task and state their agent gives them.
+
+An agent that sends less has plain rows and a plain card. What the agents do not send, and BeagleTerm does not guess:
+
+| Agent | Not sent |
+|-------|----------|
+| Antigravity | That a subagent ended, and how. Which of several subagents asks: the card then lists the ones it can be |
+| opencode | Approvals of its subagents |
+| Codex | Names of its subagents |
 
 **Codex and opencode ask because BeagleTerm has them ask.** Codex starts in Auto review, where it judges its own
 commands. Below Allow all, BeagleTerm puts it in Read-only before your first message; there it asks before it changes a file or runs a command

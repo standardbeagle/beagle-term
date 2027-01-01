@@ -15,6 +15,10 @@
 // Stop says what is left. When the run ends the agent goes on at once and
 // counts from then, whoever started meanwhile (`runEnds`): it is never held back, so the host may be over its cap until enough others end.
 //
+// A subagent can end without a word (`helperBegins`): TaskStop ends one and no hook fires. The agent's next Stop that accounts for its
+// subagents no longer lists it, and that settles it; a Stop without an account (`stopUnsaid`) settles nothing, nor does one of the turn
+// before, and a start that lands after that Stop (`lateHelperStart`) starts nothing, with the next session server too.
+//
 // Safety: only an agent that uses nothing here gives its slot up (`only-an-agent-at-rest-gives-its-slot-up`), and a free
 // slot is never left unused while an item waits (`a-free-slot-is-used`), however long the job elsewhere takes. An agent that
 // goes on, or whose job turns to this host, holds a slot again and the item started meanwhile keeps running (`prompt` and
@@ -30,7 +34,7 @@
 // The unprotected variant frees the slot of any idle agent: statewalk check finds
 // stopBehind, minutesPassFree. `helper-loses-slot` takes a wait with a helper at work for a wait alone: stopWithHelper. `returning-held-back`
 // lets an agent go on only when its old place is still free: stopWaiting, runEndsNoPlace. `restart-starts-the-grace-afresh` keeps
-// nothing over a restart: stopWaiting, restart.
+// nothing over a restart: stopWaiting, restart. `lost-end-is-kept` ends a subagent by its own word alone: helperBegins, stopDone.
 model "backlog-slot"
 fixture "backlog-one-slot"
 
@@ -70,22 +74,27 @@ machine "Turn" {
     action "stopSilent" environment=#true description="Stop: no background task, no wake-up, a closing statement, and no word of how its item ended" {
         move from="Working" to="Silent"
         roles "agent"
+        effect instance="helper" from="Begun" to="None"
     }
     action "stopDone" environment=#true description="backlog.finish, then Stop: no background task, no wake-up, a closing statement" {
         move from="Working" to="Done"
         roles "agent"
+        effect instance="helper" from="Begun" to="None"
     }
     action "stopAsked" environment=#true description="Stop: the closing message ends on a question" {
         move from="Working" to="Asked"
         roles "agent"
+        effect instance="helper" from="Begun" to="None"
     }
     action "stopBehind" environment=#true description="Stop: a background shell still runs" {
         move from="Working" to="Behind"
         roles "agent"
+        effect instance="helper" from="Begun" to="None"
     }
     action "stopElsewhere" environment=#true description="Stop: a background shell waits for a run on another machine" {
         move from="Working" to="Elsewhere"
         roles "agent"
+        effect instance="helper" from="Begun" to="None"
     }
     action "stopWaiting" environment=#true description="Stop: a background shell waits for a run booked in a machine's queue" {
         move from="Working" to="WaitsForRun"
@@ -93,6 +102,7 @@ machine "Turn" {
         effect instance="run" from="None" to="Goes"
         effect instance="slot" from="Held" to="Free"
         effect instance="next" from="Queued" to="Started"
+        effect instance="helper" from="Begun" to="None"
     }
     action "waitInTurn" environment=#true description="PreToolUse: it runs a command that waits for a booked run" {
         move from="Working" to="WaitsInTurn"
@@ -100,11 +110,13 @@ machine "Turn" {
         effect instance="run" from="None" to="Goes"
         effect instance="slot" from="Held" to="Free"
         effect instance="next" from="Queued" to="Started"
+        requires "helper is None" bound=#true
     }
     action "stopWithHelper" environment=#true description="Stop: a background shell waits for a booked run, and a subagent works" {
         move from="Working" to="HelperWorks"
         roles "agent"
         effect instance="run" from="None" to="Goes"
+        effect instance="helper" from="Begun" to="None"
     }
     action "runEnds" environment=#true description="the run it waited for ends, and the agent goes on, whatever the count is" {
         move from="WaitsForRun" to="Working"
@@ -216,6 +228,23 @@ machine "Word" {
     }
 }
 
+machine "Helper" {
+    state "None" initial=#true observe="no subagent of its counts as running"
+    state "Begun" observe="a subagent of its began, and nothing said since that it ended"
+    instance "helper"
+
+    action "helperBegins" environment=#true description="SubagentStart: a subagent begins, or is sent on; the word of its end will never come" {
+        move from="None" to="Begun"
+        roles "agent"
+        requires "turn is Working" bound=#true
+    }
+    action "lateHelperStart" environment=#true description="a SubagentStart from before the Stop that accounted for all subagents lands only now" {
+        move from="None" to="None"
+        roles "agent"
+        requires "turn is Done" bound=#true
+    }
+}
+
 machine "Run" {
     state "None" initial=#true observe="it waits for no booked run"
     state "Goes" observe="the run it waits for is queued or running, with room of its own"
@@ -230,7 +259,7 @@ machine "Work" {
     action "landed" environment=#true description="all its work is seen on main, while it rests and has not said how its turn ended" {
         move from="Open" to="OnMain"
         roles "agent"
-        requires "turn is Unsaid" bound=#true
+        requires "turn is Unsaid and helper is None" bound=#true
         effect instance="slot" from="Held" to="Free"
         effect instance="next" from="Queued" to="Started"
     }
@@ -265,6 +294,7 @@ invariant "a-returning-agent-goes-on" "(turn is WaitsForRun or turn is WaitsInTu
 invariant "an-agent-at-work-is-counted" "turn is Working => slot is Held"
 invariant "only-a-silent-agent-is-reminded" "(word is Once or word is Twice) => turn is Silent"
 invariant "a-session-closes-only-once-its-slot-is-free" "turn is Closed => slot is Free"
+invariant "a-lost-helper-holds-no-slot-for-ever" "helper is Begun => (turn is Working or turn is AsksAndBuilds or turn is Unsaid)"
 
 variant "unprotected" expect="only-an-agent-at-rest-gives-its-slot-up" description="every agent idle at its prompt gives its slot up, whatever it said about its turn" {
     change "Slot.minutesPassFree" "requires" from="turn is Done or turn is Elsewhere" to="turn is Done or turn is Elsewhere or turn is Behind or turn is Unsaid"
@@ -299,4 +329,8 @@ variant "returning-held-back" expect="a-returning-agent-goes-on" description="an
 
 variant "restart-starts-the-grace-afresh" expect="an-agent-that-only-waits-holds-no-slot" description="a session server that takes over has seen nobody rest, so everyone holds a slot until its grace is over again" {
     change "Slot.restart" "move" from="Free" to="Held"
+}
+
+variant "lost-end-is-kept" expect="a-lost-helper-holds-no-slot-for-ever" description="only its own SubagentStop ends a subagent, so one whose end was lost runs on behind a finished agent, which never gives its slot up" {
+    remove "Turn.stopDone" "effect" instance="helper"
 }

@@ -39,6 +39,8 @@ What doesn't cross over:
 
 ## Several machines in one command bar
 
+![npm test passes locally, fails on build-server; one command bar runs node --version on three machines, showing Node 12](film:several-machines)
+
 One console can hold shells on several machines at once. Click the target button or press `Ctrl+Alt+H` to switch machines or shells, or press `Ctrl+Alt+1` through `Ctrl+Alt+9` to jump straight to one.
 
 To run one command elsewhere without changing your target, prefix it with `@` and the target's label or number. Connecting with a `Host` name from `~/.ssh/config` (`/workspace build-server`) gives the target a short label, and numbers like `@2` work with any label:

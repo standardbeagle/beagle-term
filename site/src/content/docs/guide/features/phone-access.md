@@ -5,6 +5,8 @@ description: Watch live BeagleTerm terminals and reply to coding agents from you
 
 Say you started `npm run build` in one terminal at your desk and a coding agent in another, then stepped away. Because BeagleTerm's background **session server** owns your terminals instead of the window (see [Persistence](../../features/persistence/)), you can watch the build and answer the agent from your phone over Tailscale.
 
+![Build and coding assistant on a phone; tapping answers the assistant's question, and the answer appears at the desk](film:phone-terminals)
+
 Phone access uses an optional **web host** (`beagle-web`) that ships with BeagleTerm for Windows, Linux, and macOS. The desktop app never needs it, and it stays off until you start it. Tailscale publishes it over HTTPS, so only devices on your tailnet (your own private Tailscale network) can reach it. Because it listens on `127.0.0.1`, other programs on that computer can reach it as well. Your computer also has to stay awake while you use it.
 
 ## Set it up

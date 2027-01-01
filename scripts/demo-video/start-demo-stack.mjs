@@ -79,6 +79,8 @@ if (process.argv.includes('--prepare')) {
   fs.mkdirSync(shim, {recursive: true});
   fs.copyFileSync(path.join(binDir, 'bctl'), path.join(shim, 'tmux'));
   fs.chmodSync(path.join(shim, 'tmux'), 0o755);
+  // The `tbl` command of a PowerShell terminal runs the bctl beside the session server.
+  fs.copyFileSync(path.join(binDir, 'bctl'), path.join(path.dirname(serverDll), 'bctl'));
   if (containerWanted()) ensureImage();
   const py = findPillowPython();
   log(py ? `inline images: ${py} has Pillow` : 'inline images: no python3 with Pillow — the pure-python fallback card will be drawn');

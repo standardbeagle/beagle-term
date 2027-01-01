@@ -68,7 +68,7 @@ export function createAcpActivity() {
           : [];
         break;
       case 'current_mode_update':
-        currentModeId = str(update.modeId) ?? currentModeId;
+        currentModeId = str(update.currentModeId) ?? str(update.modeId) ?? currentModeId;
         break;
       case 'session_info_update':
         // Sparse: an absent title leaves it; an explicit null clears it.

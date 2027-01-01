@@ -234,9 +234,13 @@ internal sealed class AutoContinue
             if (verdict is { State: ActivityClassifier.Idle, ReportedAt: { } reportedAt, Source: { } source }
                 && ActivityClassifier.IsOwnWord(verdict))
             {
-                if (now.UtcDateTime - reportedAt >= Settle) return await FireAsync(target, request, ct).ConfigureAwait(false);
-                seenAtPrompt = true;
                 last = $"idle by {source}, settling";
+                if (now.UtcDateTime - reportedAt >= Settle)
+                {
+                    if (await FireAsync(target, request, ct).ConfigureAwait(false) is { Item2: not { Reason: InputOutcome.NoInputBox } } fired) return fired;
+                    last = "no input box on its screen";
+                }
+                seenAtPrompt = true;
             }
             else if (verdict.Busy)
             {
@@ -244,7 +248,12 @@ internal sealed class AutoContinue
                 last = "busy (still coming up)";
             }
             else if (idle && quiet >= ActivityClassifier.QuietBeforeIdle + Settle)
-                return await FireAsync(target, request, ct).ConfigureAwait(false);
+            {
+                // Idle by its silence, and something other than its input box is on the screen: waited out like the rest.
+                if (await FireAsync(target, request, ct).ConfigureAwait(false) is { Item2: not { Reason: InputOutcome.NoInputBox } } fired) return fired;
+                seenAtPrompt = true;
+                last = "no input box on its screen";
+            }
             else
             {
                 if (idle && quiet >= ActivityClassifier.QuietBeforeIdle) seenAtPrompt = true;
@@ -272,14 +281,25 @@ internal sealed class AutoContinue
     private async Task<(Outcome, InputOutcome?)> FireAsync(IAutoContinueTarget target, AutoContinueRequest request, CancellationToken ct)
     {
         if (target.DraftLength > 0) return (Outcome.DraftPresent, null);
+        var now = _time.GetUtcNow();
         lock (_lock)
         {
-            var now = _time.GetUtcNow();
             while (_fires.Count > 0 && now - _fires.Peek() >= CapWindow) _fires.Dequeue();
             if (_fires.Count >= CapCount) return (Outcome.RateLimited, null);
             _fires.Enqueue(now);
         }
         var outcome = await target.WriteAsync(request.Text, ct).ConfigureAwait(false);
+        if (outcome.Reason == InputOutcome.NoInputBox)
+        {
+            // Nothing was typed and it is tried again: that is none of the lines the cap counts.
+            lock (_lock)
+            {
+                var others = _fires.ToList();
+                others.Remove(now);
+                _fires.Clear();
+                foreach (var at in others) _fires.Enqueue(at);
+            }
+        }
         if (!outcome.Written) return (Outcome.WriteRefused, outcome);
         return (outcome.Submitted == false ? Outcome.NotSubmitted : Outcome.Fired, outcome);
     }

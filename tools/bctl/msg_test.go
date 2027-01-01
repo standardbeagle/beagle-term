@@ -509,6 +509,25 @@ func TestMsgSendWordsEachWhenReadyOutcome(t *testing.T) {
 	}
 }
 
+// A dialog in the way: the message is kept, and the daemon's words name what stands there. No Enter pressed is no confirmed submit.
+func TestMsgSendSaysWhatStandsInTheWay(t *testing.T) {
+	asks, no := "This session belongs to another account", false
+	var out, errOut bytes.Buffer
+	ok := printDeliveries(&out, &errOut, &msgSendReply{MessageID: "m6", Results: []msgDelivery{
+		{Address: "%1", Mode: "typed", Reason: "queued", Queued: true, InTheWay: &asks, Note: "queued: %1 shows \"" + asks + "\". The message is in its mailbox"},
+		{Address: "%2", Delivered: true, Mode: "typed", Reason: "not-submitted", Submitted: &no, Note: "a question came up before its Enter"},
+	}})
+	if !ok || errOut.Len() != 0 {
+		t.Fatalf("kept is not refused: ok %v err %q", ok, errOut.String())
+	}
+	for _, want := range []string{"m6 -> %1 queued: %1 shows \"" + asks + "\". The message is in its mailbox\n",
+		"m6 -> %2 (typed) [typed, but NOT submitted] [a question came up before its Enter]"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, out.String())
+		}
+	}
+}
+
 // A queued message for a terminal the user's window holds says the user is asked only once it is ready:
 // the question cannot appear before then, and a sender that expects it now tells the user to look for it.
 func TestMsgSendQueuedForAUserHeldTargetSaysTheUserIsAskedThen(t *testing.T) {

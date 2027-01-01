@@ -9,6 +9,7 @@ import path from 'node:path';
 import {pathToFileURL, fileURLToPath} from 'node:url';
 import {agy} from './lib/agy.mjs';
 import {claude} from './lib/claude.mjs';
+import {codex} from './lib/codex.mjs';
 import {openEvidence} from './lib/evidence.mjs';
 import {panelDriver, readPanel} from './lib/panel.mjs';
 import {seedProject} from './lib/seed.mjs';
@@ -20,7 +21,7 @@ const repo = path.resolve(here, '../..');
 const flag = (name, dflt) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : dflt; };
 const sides = flag('--side', 'panel,terminal').split(',');
 const wanted = flag('--tasks', '1,2,3,4,5,6,7,8,9').split(',').map(Number);
-const agent = {claude, agy}[flag('--agent', 'claude')];
+const agent = {claude, agy, codex}[flag('--agent', 'claude')];
 const model = flag('--model', agent.model);
 const out = path.join(here, 'out');
 fs.rmSync(out, {recursive: true, force: true});   // never mix an earlier run's evidence with this one's
@@ -85,7 +86,7 @@ try {
     const ev = await openEvidence(browser, {out, side: s, task: n, url: s === 'panel' ? base : term.url,
       readText: s === 'panel' ? readPanel(agent) : async () => term.screen(), permissions: ['clipboard-read', 'clipboard-write']});
     const ui = s === 'panel' ? panelDriver(ev, {url: base, agent}) : terminalDriver(ev, term, agent);
-    const ctx = {ev, ui, cwd, side: s, agent, run: (args, input) => runAgent(cwd, args, input), base, env,
+    const ctx = {ev, ui, cwd, side: s, agent, wrapper, run: (args, input) => runAgent(cwd, args, input), base, env,
       pictures: path.join(root, 'home', 'pictures'),
       mock: {on: (mode) => { mock.set(mode); fs.writeFileSync(mockFile, mock.url); }, off: () => fs.rmSync(mockFile, {force: true})}};
     try {

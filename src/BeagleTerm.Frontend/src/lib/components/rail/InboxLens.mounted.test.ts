@@ -57,6 +57,8 @@ import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svel
 import { inboxStore } from '$lib/stores/inbox.svelte';
 import { clearedAsks } from '$lib/stores/cleared-asks.svelte';
 import { needsYou } from '$lib/stores/needs-you.svelte';
+import { accountAsk } from '$lib/utils/account-ask';
+import { PROMPT_SETTLE_MS } from '$lib/utils/prompt-answer';
 import { waitKey, type NeedsYouList, type Wait } from '$lib/utils/needs-you-list';
 
 let host: HTMLElement | null = null;
@@ -272,6 +274,35 @@ describe('what only a daemon lists', () => {
     expect([...c.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['', 'See the question']);
     expect(host!.querySelector('[data-testid="inbox-needs-count"]')?.textContent).toBe('1');
     expect(host!.querySelector('[data-testid="inbox-not-listed"]')).toBeNull();
+  });
+
+  it('answers every session at the account question with one press, and names the one where it did not take', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const prompt = (id: string) => ({ id, question: 'This session belongs to another account', detail: [], choices: ['Exit Claude Code', 'Change login'].map((label, index) => ({ index, label, note: null, title: null, effect: null })) });
+      const account = accountAsk(['t1', 't2'].map((id) => ({ processId: id, hostKey: id === 't1' ? 'local' : 'ssh:b', name: `agent ${id}`, prompt: prompt(`q-${id}`) })));
+      const at: Wait = { ...planned, item: { ...planned.item, itemId: null }, account };
+      given({ waits: [at], total: 1, hidden: [] });
+      await render();
+      const c = host!.querySelector('[data-testid="inbox-account-choices"]')!.closest<HTMLElement>('[data-inbox-key]')!;
+      expect(c.dataset.inboxKey).toBe(`account:${account.key}`);
+      expect(c.textContent).toContain('Your choice goes to all 2 sessions.');
+      const buttons = [...c.querySelectorAll<HTMLButtonElement>('[data-testid="prompt-choice"]')];
+      expect(buttons.map((b) => b.textContent?.trim())).toEqual(['Exit Claude Code', 'Change login']);
+      await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_MS);
+      await settle();
+      mockSend.mockClear();
+      buttons[1].click();
+      await settle();
+      const asked = sent('project:answerPrompt') as { processId: string; correlationId: string }[];
+      expect(asked).toMatchObject([{ hostKey: 'local', processId: 't1', promptId: 'q-t1', choice: 1, label: 'Change login' }, { hostKey: 'ssh:b', processId: 't2', promptId: 'q-t2', choice: 1, label: 'Change login' }]);
+      emit('project:answerPrompt:result', { correlationId: asked[0].correlationId, confirmed: true });
+      emit('project:answerPrompt:error', { correlationId: asked[1].correlationId, message: 'The question changed. Nothing was sent.' });
+      await settle();
+      expect(c.querySelector('[data-testid="prompt-result"]')?.textContent).toContain('Sent to 1 of 2. Not taken: agent t2 (The question changed. Nothing was sent).');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('is counted also where its host counts more than it lists, and that is said', async () => {

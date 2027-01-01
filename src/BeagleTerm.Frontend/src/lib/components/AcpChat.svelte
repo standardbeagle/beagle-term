@@ -6,6 +6,8 @@
   import AcpPermissionControl from './AcpPermissionControl.svelte';
   import AcpActivity from './AcpActivity.svelte';
   import AcpSignInCard from './AcpSignInCard.svelte';
+  import CallResult from '$lib/components/ai/CallResult.svelte';
+  import AcpResumeList from '$lib/components/ai/AcpResumeList.svelte';
   import AiChat from '$lib/components/AiChat.svelte';
   import { putBackUnsent } from '$lib/utils/put-back-unsent';
   import type { AiChatProviderConfig } from '$lib/components/AiChat.svelte';
@@ -20,10 +22,11 @@
   import { addOlderPage } from '$lib/stores/chat-history';
   import { createAcpPrompts } from '$lib/stores/acp-prompts.svelte';
   import { createAcpSessionLink, type AcpChatContext } from '$lib/stores/acp-session-link.svelte';
-  import type { AiChatInit, AiChatSession } from '$lib/stores/ai-chat.svelte';
+  import { systemNote, type AiChatInit, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { runQueueOp } from '$lib/stores/chat-queue-state.svelte';
   import type { ChatTurnFoldRow } from '$lib/stores/chat-turn-fold';
   import { send } from '$lib/stores/messages';
+  import { tryRequest } from '$lib/stores/rpc';
 
   interface Props {
     session: AiChatSession;
@@ -81,6 +84,12 @@
      * (which BeagleTerm no longer starts) continues there: the daemon's resume record for it is a `/claude` one.
      */
     onContinueInClaude?: (init: AiChatInit) => void;
+    /** Opens another `/acp` chat with this init, beside this one. */
+    onOpenBeside?: (init: AiChatInit) => void;
+    /** Goes to another `/acp` chat, by its session id. Null, or why it could not. */
+    onShowChat?: (sessionId: string) => string | null;
+    /** Opens the list of earlier conversations once the agent is there (`/acp --resume`). */
+    resume?: boolean;
     onClose?: () => void;
     /** Ends the agent (Ctrl+C twice); the ✕ (onClose) only closes the view. */
     onEnd?: () => void;
@@ -90,7 +99,7 @@
 
   let { session, command, initialPrompt, cwd, folder = null, sessionManagerId, desktopId, ownerProcessId,
         attachSessionId, resumeAgentSessionId, permission, openedByCaller,
-        onRestart, onContinueInClaude, onClose, onEnd, onBackground, onInsertCommand }: Props = $props();
+        onRestart, onContinueInClaude, onOpenBeside, onShowChat, resume = false, onClose, onEnd, onBackground, onInsertCommand }: Props = $props();
 
   const agentLabel = $derived(command?.trim().split(/\s+/)[0] ?? '');
 
@@ -126,7 +135,8 @@
     get permission() { return permission; },
     get openedByCaller() { return openedByCaller; },
     get onRestart() { return onRestart; },
-    get onContinueInClaude() { return onContinueInClaude; }
+    get onContinueInClaude() { return onContinueInClaude; },
+    get onOpenBeside() { return onOpenBeside; }
   };
 
   const prompts = createAcpPrompts(chat);
@@ -147,6 +157,43 @@
       ? `Ask ${agentWord}.`
       : 'Ask the ACP agent (configure via BEAGLE_ACP_COMMAND).',
   });
+
+  // --- /resume: another conversation of this agent.
+  /** The open list of earlier conversations, and the words it is searched for. */
+  let resuming = $state.raw<{ query: string } | null>(null);
+  const canResume = $derived(!!onOpenBeside && !!onShowChat);
+
+  $effect(() => {
+    if (!resume || kept.resumeAsked || !canResume || !session.isConnected || kept.signedOut) return;
+    kept.resumeAsked = true;
+    resuming = { query: '' };
+  });
+
+  /**
+   * Commands the chat answers itself. An agent that offers one of that name keeps it. The others are the agents' own, which they do
+   * not take over ACP: sent on, the model would read the word as a question.
+   */
+  const RESUME_COMMAND = { name: 'resume', description: 'Open an earlier conversation: /resume [words to search for]' };
+  const offers = (name: string) => activity.commands.some((c) => c.name === name);
+
+  function handleLocalCommand(content: string): boolean {
+    const typed = /^\/(resume|login|artifact)(?:\s+([\s\S]*))?$/i.exec(content.trim());
+    const name = typed?.[1].toLowerCase();
+    if (!name || offers(name)) return false;
+    if (name === 'resume' && canResume && session.sessionId && session.isConnected) {
+      resuming = { query: (typed![2] ?? '').trim() };
+      return true;
+    }
+    const who = agentWord || 'This agent';
+    const login = kept.signedOut?.loginCommand;
+    systemNote(session, name === 'login'
+      ? `${who} cannot sign in from this chat. ${login ? `Run \`${login}\`` : 'Sign in with its own program'} in a terminal on its host, then ${kept.signedOut ? 'Retry here' : 'start the chat again'}.`
+      : name === 'resume' && kept.signedOut ? 'Sign in first: then /resume opens the earlier conversations.'
+      : name === 'resume' && !session.isConnected && !session.agentExit ? 'The agent is still starting. /resume works as soon as it is ready.'
+      : name === 'resume' && canResume ? 'This agent has ended. /resume works in a chat with a running agent.'
+      : `${who} does not offer /${name} in this chat, so it was not sent.`);
+    return true;
+  }
 
   let showReasoning = $state(false);
 
@@ -171,9 +218,10 @@
     return (row.terminals ?? []).map((id) => terminals.get(id)).filter((t): t is AcpTerminalState => !!t);
   }
 
-  function setConfigOption(optionId: string, value: string) {
-    if (!session.sessionId) return;
-    send('acp:setConfigOption', { sessionId: session.sessionId, optionId, value });
+  /** True once the agent took it. A refusal is said in the chat (`acp:error`), with what it says of it. */
+  async function setConfigOption(optionId: string, value: string): Promise<boolean> {
+    if (!session.sessionId) return false;
+    return (await tryRequest('acp:setConfigOption', { sessionId: session.sessionId, optionId, value }, { errorTypes: ['acp:error'] })).ok;
   }
 
   /**
@@ -196,6 +244,7 @@
   }
 
   function handleSendMessage(sess: AiChatSession, content: string) {
+    kept.plan.answered(content);
     send('acp:input', { sessionId: sess.sessionId, content });
   }
 
@@ -212,9 +261,29 @@
     const ok = await queueOp({ op: interrupt ? 'interrupt' : 'add', text: content });
     if (!ok) putBackUnsent(sess, content);
   }
+
+  /** A message a card sends for the user. While a turn runs it waits in the queue, like one that is typed then. */
+  function tell(message: string) {
+    if (!session.isProcessing) {
+      session.beginTurn();
+      session.messages = [...session.messages, { ...session.point.mark(), role: 'user', content: message }];
+      session.isProcessing = true;
+      session.updateStatus('Thinking...', session.lastResponse);
+      handleSendMessage(session, message);
+    } else if (kept.queueSupported) void handleQueueMessage(session, message, false);
+    else putBackUnsent(session, message);
+  }
+
+  function showOlder(lines: string[]): AiChatSession {
+    const page = showOlderAcp(lines);
+    kept.results.addOlder(acpChatStateOf(page).results);
+    return page;
+  }
 </script>
 
-{#snippet foldRowTerminals(row: ChatTurnFoldRow)}
+{#snippet foldRowView(row: ChatTurnFoldRow)}
+  {@const result = kept.results.get(row.id)}
+  {#if result}<CallResult {result} />{/if}
   {#each terminalsOf(row) as terminal (terminal.terminalId)}
     <AcpTerminalBlock {terminal} chatSessionId={session.sessionId} {sessionManagerId} />
   {/each}
@@ -222,11 +291,14 @@
 
 <AiChat
   foldRowDetail={{
-    has: (row) => terminalsOf(row).length > 0,
+    has: (row) => terminalsOf(row).length > 0 || kept.results.get(row.id) !== undefined,
     live: (row) => terminalsOf(row).some((t) => t.state === 'running'),
-    view: foldRowTerminals
+    // The card that asks about it shows it too.
+    stands: (row) => row.kind === 'plan' && !(prompts.planWaits && kept.plan.open?.callId === row.id),
+    view: foldRowView
   }}
-  slashCommands={activity.commands}
+  slashCommands={canResume && !offers('resume') ? [...activity.commands, RESUME_COMMAND] : activity.commands}
+  onLocalCommand={handleLocalCommand}
   reattachFailure={link.reattachFailure}
   recoveredNotice={link.recoveredNotice}
   {session}
@@ -234,9 +306,9 @@
   {desktopId}
   provider={providerConfig}
   onSetup={link.setup}
-  asks={asksInWords(kept.pendingPermission)}
+  asks={asksInWords(kept.pendingPermission) ?? (prompts.planWaits ? 'asks for your approval of its plan' : null)}
   folder={chatPlaces.get(session.sessionId)?.cwd ?? session.agentCwd ?? folder}
-  onLoadOlder={() => addOlderPage(session, { chat: 'acp', id: session.sessionId ?? '', sessionManagerId }, showOlderAcp)}
+  onLoadOlder={() => addOlderPage(session, { chat: 'acp', id: session.sessionId ?? '', sessionManagerId }, showOlder)}
   onSendMessage={handleSendMessage}
   {sessionManagerId}
   onQueueMessage={kept.queueSupported ? handleQueueMessage : undefined}
@@ -309,11 +381,22 @@
     {/if}
   {/snippet}
 
+  {#snippet emptyExtra()}
+    {#if canResume && session.isConnected && !kept.signedOut}
+      <button type="button" class="acp-resume-entry" data-testid="acp-resume-entry" onclick={() => { resuming = { query: '' }; }}>Resume an earlier conversation</button>
+    {/if}
+  {/snippet}
+
   {#snippet overlays()}
+    {#if resuming && session.sessionId && onShowChat}
+      <AcpResumeList sessionId={session.sessionId} agentName={agentWord || 'This agent'} query={resuming.query}
+        onClose={() => { resuming = null; }} onOpen={(c) => link.openConversation(c.id, c.cwd)} onShow={onShowChat} />
+    {/if}
     {#if kept.signedOut}
       <AcpSignInCard signIn={kept.signedOut} onRetry={link.retrySignIn} />
     {/if}
-    <AcpAsks asked={kept.pendingPermission} {prompts} agentId={callerId} />
+    <AcpAsks {kept} {prompts} agentId={callerId} agentName={agentWord || 'The agent'} folds={session.turnFolds}
+      onTell={tell} onSetOption={setConfigOption} />
   {/snippet}
 </AiChat>
 
@@ -357,6 +440,8 @@
     font-style: italic;
   }
 
+  .acp-resume-entry { background: var(--bg-tertiary); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 3px;
+    padding: 0.1rem 0.4rem; font-size: 0.75rem; cursor: pointer; }
   .acp-mode-warning { font-size: 0.75rem; color: var(--tx-warn); white-space: nowrap; }
   .acp-last-allowed { display: flex; align-items: center; gap: var(--spacing-sm); font-size: 0.8em; color: var(--fg-secondary); padding: 0 var(--spacing-sm); }
   .acp-last-allowed span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

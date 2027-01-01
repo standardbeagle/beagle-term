@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { showControls } from '$lib/utils/control-marks';
   /**
    * A tool the agent used, folded to a line where it happened. Open, it shows the change, the command with its output, the
    * to-do list or what the tool answered; a subagent's shows its assignment, the calls it made, and its report.
@@ -51,7 +52,7 @@
     {@render planText()}
   {:else}
     <dl class="answers" data-testid="answers">
-      {#each call.answers ?? [] as { question, answer } (question)}<div><dt>{question}</dt><dd>{answer}</dd></div>{/each}
+      {#each call.answers ?? [] as { question, answer }, i (i)}<div><dt>{showControls(question)}</dt><dd>{showControls(answer)}</dd></div>{/each}
     </dl>
   {/if}
 {/snippet}

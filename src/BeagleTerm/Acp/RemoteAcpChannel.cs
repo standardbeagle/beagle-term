@@ -58,6 +58,7 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.queue"] = "acp:queue",
             // The running or settled turn's work fold, reduced by the daemon (design §4.6).
             ["acp.turnFold"] = "acp:turnFold",
+            ["acp.callResult"] = "acp:callResult",
             // Where the agent works changed (a turn's end, a git state that moved): §6.3.
             ["acp.placeChanged"] = "acp:placeChanged",
             // Another client named this bridge in a takeover and the host handed it the chat.
@@ -132,7 +133,7 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
         await _context.Agents.CreateAcpSessionAsync(
             request.SessionId, request.CorrelationId, request.Command, cwd, request.InitialPrompt, ct,
             request.ResumeAgentSessionId, request.AdoptQueueOf, request.AutoContinue, request.Permission, request.DefaultPermission,
-            request.RemoteWindow, request.OpenedByCaller, request.Mcp, request.Model, request.Effort)
+            request.RemoteWindow, request.OpenedByCaller, request.Mcp, request.Model, request.Effort, request.NotIfOpen)
             .ConfigureAwait(false);
     }
 
@@ -254,6 +255,9 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ? place.Clone()
             : null;
     }
+
+    public Task<JsonElement?> ListConversationsAsync(string sessionId, string? query, string? cursor, CancellationToken ct = default)
+        => _context.Agents.ListAcpConversationsAsync(sessionId, query, cursor, ct);
 
     public void Dispose()
     {

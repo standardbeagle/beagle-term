@@ -173,6 +173,7 @@ internal sealed record FleetSnapshotWire(
 /// <c>over-limit</c> (it used more than a service may for minutes; <see cref="Cores"/>/<see cref="MemMb"/> as measured then) or
 /// <c>build-shaped</c> (it exited on its own within minutes with a build's cpu; <see cref="CpuSeconds"/> over <see cref="LifeSeconds"/>).
 /// Also <c>unproven-process</c>: a process left behind (<see cref="RunId"/> is <c>pid N</c>) whose owner BeagleTerm could not prove, with the <see cref="Reason"/>.
+/// And <c>unproven-leftover</c>: something on the disk (<see cref="RunId"/> is its path) that the clean-up could not judge or remove.
 /// </summary>
 internal sealed record FleetServiceFlagWire(string Kind, string Machine, string RunId, string? Name, long At,
     double? Cores, long? MemMb, double? CpuSeconds, long? LifeSeconds, string? Incident, string? Reason = null);

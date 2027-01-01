@@ -303,7 +303,7 @@ describe('what the real agy said', () => {
       collect(message?.method === 'session/prompt' ? { ...message, params: { ...message.params, prompt: null } } : message);
     }
     // A word of the protocol, a method, an id, a version. A path or an address is none.
-    const isWord = (text: string) => /^[A-Za-z0-9_.-]{1,40}$/.test(text) || /^[_a-z$]+(\/[a-z_]+)+$/.test(text);
+    const isWord = (text: string) => /^(subagent-\d+:)?[A-Za-z0-9_.-]{1,40}$/.test(text) || /^[_a-z$]+(\/[a-z_]+)+$/.test(text);
     expect([...said].filter((text) => !isWord(text) && !PUBLIC.includes(text) && !/^Gemini [A-Z][a-z]+( \([A-Za-z]+\))?$/.test(text))).toEqual([]);
   });
 });

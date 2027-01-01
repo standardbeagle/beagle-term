@@ -52,6 +52,9 @@ internal sealed record BacklogOwner(int Pid, long? Started)
 /// <summary>What the item expects to cost while it runs; a capacity provider may read it, the core never does.</summary>
 internal sealed record BacklogEstimate(double? Cores, long? MemMb);
 
+/// <summary>A file, or folder, of its plan that a started item let go of, and when (<see cref="BacklogService.ReleaseFilesAsync"/>).</summary>
+internal sealed record ReleasedFile(string Path, DateTime At);
+
 /// <summary>
 /// One queued agent session (docs/design/backlog/DESIGN.md §2): a prompt that, once admitted, starts a fresh
 /// <c>claude</c> or <c>agy</c> terminal in a project on this host. Immutable; the store swaps whole records.
@@ -211,6 +214,11 @@ internal sealed record BacklogItem
     /// <summary>What its agent really changed so far, beside what the plan names, and what of it is not on main: read anew at each look.</summary>
     public IReadOnlyList<string>? ChangedPaths { get; init; }
     /// <summary>
+    /// What of its plan it said it will not change (any more): that holds nobody up, while it is not among <see cref="ChangedPaths"/>. Of this
+    /// start alone; the plan stays as it was written.
+    /// </summary>
+    public IReadOnlyList<ReleasedFile>? ReleasedFiles { get; init; }
+    /// <summary>
     /// What became of a planned item's work (<see cref="BacklogLanding"/>): after its agent ended, or while that rests with its
     /// terminal open (<see cref="IsFreed"/>); null before that, and again once such an agent goes on.
     /// </summary>
@@ -282,6 +290,10 @@ internal sealed record BacklogItem
     /// <summary>Its files are taken: it is ready, at work or may be, or its work is not on main yet.</summary>
     [JsonIgnore]
     public bool HoldsFiles => State == BacklogStates.Ready || (IsActive && !IsFreed) || MayBeRunning || Landing == BacklogLanding.Waiting;
+
+    /// <summary>It works by a plan, or its work is not on main yet: it can let go of files of that plan.</summary>
+    [JsonIgnore]
+    public bool MayReleaseFiles => Plan is not null && (State == BacklogStates.Running || Landing == BacklogLanding.Waiting);
 
     /// <summary>Its agent rests with its terminal open, and all it did is on main or was given up: it holds nothing until it goes on.</summary>
     [JsonIgnore]

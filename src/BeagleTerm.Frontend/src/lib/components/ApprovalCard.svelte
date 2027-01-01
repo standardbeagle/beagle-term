@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The card a `/claude` chat asks for an approval with: where it stands, what has the keyboard, and the answers.
+   * The card an agent's chat asks for an approval with: where it stands, what has the keyboard, and the answers.
    * What is to be approved is its content (PermissionDialog).
    *
    * Keys, once the user is in it: a number chooses, Escape denies, Enter presses the button that has the focus and nothing
@@ -26,8 +26,9 @@
     title?: string;
     /** The ways to say yes: this once first, then those that reach further. */
     approvals: Choice[];
-    /** No, with what Claude is told when there is something to say. */
+    /** No, with what the agent is told when there is something to say. */
     onDeny: (reason?: string) => void;
+    denyLabel?: string;
     /** What saying no with a reason is called here. */
     denyWithReason?: { open: string; send: string; placeholder: string };
     /** Why the last answer to it was not sent; then it can also be closed without one ({@link onDismiss}). */
@@ -38,7 +39,7 @@
   }
 
   let {
-    children, title = 'Permission Request', approvals, onDeny,
+    children, title = 'Permission Request', approvals, onDeny, denyLabel = 'Deny',
     denyWithReason = { open: 'Give a reason…', send: 'Deny with this reason', placeholder: 'Why not, or what should Claude do instead?' },
     failure = null, draft = '', onDismiss
   }: Props = $props();
@@ -157,7 +158,7 @@
           <button type="button" class="always-btn" aria-keyshortcuts={String(i + 1)} data-testid="permission-always" title={scope} onclick={() => approve(choice)}>{@render key(i + 1)}{label}</button>
         {/if}
       {/each}
-      <button type="button" class="deny-btn" aria-keyshortcuts={`${denyKey} Escape`} data-testid="permission-deny" onclick={deny}>{@render key(denyKey)}Deny</button>
+      <button type="button" class="deny-btn" aria-keyshortcuts={`${denyKey} Escape`} data-testid="permission-deny" onclick={deny}>{@render key(denyKey)}{denyLabel}</button>
       {#if explaining}
         <button type="button" class="explain-btn" data-testid="permission-deny-reason" disabled={!reason.trim()} onclick={deny}>{denyWithReason.send}</button>
       {:else}

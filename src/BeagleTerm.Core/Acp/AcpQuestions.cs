@@ -91,6 +91,34 @@ public static class AcpQuestions
         };
     }
 
+    /// <summary>
+    /// A form's answer as it may be kept and shown: what was given in a field the agent marked secret is left out, also the
+    /// words written beside its choices (<c>key_…</c>). <paramref name="chatPayload"/> is the question (<see cref="Prepare"/>).
+    /// </summary>
+    public static JsonElement? WithoutSecrets(string chatPayload, JsonElement? content)
+    {
+        if (content is not { ValueKind: JsonValueKind.Object } given) return content;
+        using var asked = JsonDocument.Parse(chatPayload);
+        if (!asked.RootElement.TryGetProperty("elicitation", out var question) || !question.TryGetProperty("requestedSchema", out var schema)
+            || !schema.TryGetProperty("properties", out var fields) || fields.ValueKind != JsonValueKind.Object) return content;
+        var secret = fields.EnumerateObject().Where(f => IsSecret(f.Value)).Select(f => f.Name).ToList();
+        if (secret.Count == 0) return content;
+        return JsonSerializer.SerializeToElement(given.EnumerateObject()
+            .DistinctBy(f => f.Name)
+            .ToDictionary(f => f.Name, f => secret.Any(k => f.Name == k || f.Name.StartsWith(k + "_", StringComparison.Ordinal))
+                ? JsonSerializer.SerializeToElement(SecretGiven) : f.Value));
+    }
+
+    private const string SecretGiven = "given, not kept";
+
+    /// <summary>codex-acp's <c>_meta.codex.isSecret</c>, or JSON Schema's <c>format: password</c>.</summary>
+    private static bool IsSecret(JsonElement field)
+        => field.ValueKind == JsonValueKind.Object
+           && (GetString(field, "format") == "password"
+               || (field.TryGetProperty("_meta", out var meta) && meta.ValueKind == JsonValueKind.Object
+                   && meta.TryGetProperty("codex", out var codex) && codex.ValueKind == JsonValueKind.Object
+                   && codex.TryGetProperty("isSecret", out var flag) && flag.ValueKind == JsonValueKind.True));
+
     private static string? GetString(JsonElement el, string prop)
         => el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 }

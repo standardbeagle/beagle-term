@@ -20,6 +20,19 @@ export interface ChatTurnFoldCounts {
   fetches: number;
   other: number;
   failed: number;
+  /** Calls the user said no to. Not among the others: nothing was done. */
+  denied: number;
+  /** Subagents it started. */
+  subagents: number;
+}
+
+/** A subagent a call started, as far as its agent says: what it does not say is null. */
+export interface ChatSubagent {
+  name: string | null;
+  task: string | null;
+  type: string | null;
+  /** The agent's own word for how it goes. */
+  state: string | null;
 }
 
 export interface ChatTurnFoldRow {
@@ -27,7 +40,7 @@ export interface ChatTurnFoldRow {
   kind: string;
   title: string;
   path?: string;
-  /** pending | in_progress | completed | failed | interrupted */
+  /** pending | in_progress | completed | failed | interrupted | denied */
   status: string;
   /** How many text segments began before this call: it sits after segment `afterSeg - 1`. */
   afterSeg: number;
@@ -36,6 +49,11 @@ export interface ChatTurnFoldRow {
   parent?: string;
   /** Terminal ids the call's content names. The agent's word: which are BeagleTerm's is the terminal store's to say. */
   terminals?: string[];
+  /** How its command ended, when its agent says. */
+  exitCode?: number;
+  subagent?: ChatSubagent;
+  /** A subagent made this call. Which one, its agent does not say. */
+  bySubagent?: boolean;
   ms: number;
 }
 
@@ -90,6 +108,9 @@ function str(v: unknown): string | undefined {
   return typeof v === 'string' ? v : undefined;
 }
 
+const subagentOf = (raw: Record<string, unknown>): ChatSubagent =>
+  ({ name: str(raw.name) ?? null, task: str(raw.task) ?? null, type: str(raw.type) ?? null, state: str(raw.state) ?? null });
+
 /**
  * Reads a fold off the wire, or null when it is not one. Strict about the shape it renders, lenient
  * about the rest: a field it does not know is ignored, a row without an id is dropped.
@@ -117,6 +138,9 @@ export function parseTurnFold(raw: unknown, receivedAt = Date.now()): ChatTurnFo
       ...(row.awaitingUser === true ? { awaitingUser: true } : {}),
       ...(str(row.parent) ? { parent: str(row.parent) } : {}),
       ...(Array.isArray(row.terminals) ? { terminals: row.terminals.filter((t): t is string => typeof t === 'string') } : {}),
+      ...(typeof row.exitCode === 'number' ? { exitCode: row.exitCode } : {}),
+      ...(row.subagent && typeof row.subagent === 'object' ? { subagent: subagentOf(row.subagent as Record<string, unknown>) } : {}),
+      ...(row.bySubagent === true ? { bySubagent: true } : {}),
       ms: num(row.ms)
     });
   }
@@ -152,7 +176,9 @@ export function parseTurnFold(raw: unknown, receivedAt = Date.now()): ChatTurnFo
       searches: num(c.searches),
       fetches: num(c.fetches),
       other: num(c.other),
-      failed: num(c.failed)
+      failed: num(c.failed),
+      denied: num(c.denied),
+      subagents: num(c.subagents)
     },
     latest,
     rows,
@@ -192,9 +218,11 @@ export function foldCountsText(counts: ChatTurnFoldCounts): string {
   if (counts.reads) parts.push('read ' + plural(counts.reads, 'file', 'files'));
   if (counts.searches) parts.push('searched ' + plural(counts.searches, 'time', 'times'));
   if (counts.fetches) parts.push('fetched ' + plural(counts.fetches, 'page', 'pages'));
+  if (counts.subagents) parts.push('started ' + plural(counts.subagents, 'subagent', 'subagents'));
   if (counts.other) parts.push('used ' + plural(counts.other, 'other tool', 'other tools'));
   const otherFailed = counts.failed - counts.commandsFailed;
   if (otherFailed > 0) parts.push(`${otherFailed} failed`);
+  if (counts.denied) parts.push(`${counts.denied} denied`);
   const text = parts.join(' · ');
   return text ? text[0].toUpperCase() + text.slice(1) : '';
 }
@@ -327,12 +355,37 @@ export function foldEntries(fold: ChatTurnFold, folded: ChatMessage[]): FoldEntr
   return entries;
 }
 
-/** What a provider shows under a fold's rows: an ACP agent's terminals. */
+/** Who a subagent is, in the words its agent gave: its name, else what kind it is. */
+export const subagentName = (s: ChatSubagent): string => s.name ?? s.type ?? 'Subagent';
+
+/** How a subagent does, for its row. An agent that never says when one ends must not look as if it were done. */
+export function subagentState(s: ChatSubagent): string {
+  switch (s.state) {
+    case null: return 'started, its end is not reported';
+    case 'in_progress': case 'pending': return 'working';
+    case 'completed': return 'done';
+    case 'pendingInit': return 'starting';
+    default: return s.state.replace(/[a-z](?=[A-Z])/g, '$& ').replace(/_/g, ' ').toLowerCase();
+  }
+}
+
+/** Who asks, when a subagent makes the call: by name where there is only one it can be. Null when the agent itself does, or is not known to have another do it. */
+export function askedBy(folds: ChatTurnFold[], callId: string | undefined): string | null {
+  const rows = folds.flatMap((f) => f.rows);
+  if (!callId || !rows.some((r) => r.id === callId && r.bySubagent)) return null;
+  const known = rows.flatMap((r) => (r.subagent ? [r.subagent] : []));
+  if (known.length === 1) return subagentName(known[0]) + (known[0].task ? `: ${known[0].task}` : '');
+  return known.length ? `one of ${known.map(subagentName).join(', ')} (the agent does not say which)` : 'one the agent does not name';
+}
+
+/** What a provider shows under a fold's rows: what an ACP agent's call brought, and its terminals. */
 export interface FoldRowDetail {
   /** The row has something to show. */
   has: (row: ChatTurnFoldRow) => boolean;
   /** It is still going (a command still running), whatever the call's own status says. */
   live: (row: ChatTurnFoldRow) => boolean;
+  /** It is to be read, not looked up: open until the user folds it. */
+  stands?: (row: ChatTurnFoldRow) => boolean;
   view: Snippet<[ChatTurnFoldRow]>;
 }
 
