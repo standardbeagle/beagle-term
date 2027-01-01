@@ -121,7 +121,7 @@ test.describe('/acp survives a reload', () => {
     await closeAllSessions();
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
-    const allow = () => page.locator('.acp-layer .acp-option-btn', { hasText: 'Allow' });
+    const allow = () => page.locator('.acp-layer .acp-option-btn', { hasText: /^\s*Allow/ });
 
     try {
       await waitForSession(page, '/?auto-session');
@@ -150,7 +150,7 @@ test.describe('/acp survives a reload', () => {
 
       // Exactly one live prompt: the open one. The answered one is in the transcript, not a dialog.
       await expect(allow(), 'the open permission prompt was not restored').toBeVisible({ timeout: 30_000 });
-      await expect(page.locator('.acp-layer .acp-option-btn', { hasText: 'Allow' })).toHaveCount(1);
+      await expect(page.locator('.acp-layer .acp-option-btn', { hasText: /^\s*Allow/ })).toHaveCount(1);
 
       // And answering it now reaches the agent that is still waiting.
       await allow().click();

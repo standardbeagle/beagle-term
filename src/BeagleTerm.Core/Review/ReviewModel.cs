@@ -20,6 +20,8 @@ public sealed record ReviewRequest
     public IReadOnlyList<string> Paths { get; init; } = [];
     /// <summary>The tool's machine name, for a tool that is neither a file nor a command.</summary>
     public string? ToolName { get; init; }
+    /// <summary>What the tool is called with, as the agent wrote it; null when it did not say.</summary>
+    public string? ToolInput { get; init; }
     /// <summary>Why the adapter could not read the request fully; the user is then asked, with this reason.</summary>
     public string? Unreadable { get; init; }
 }

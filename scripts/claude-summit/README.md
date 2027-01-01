@@ -2,7 +2,7 @@
 
 Runs nine everyday tasks with a real agent twice, in BeagleTerm's panel and in a terminal, and keeps a recording,
 screenshots and a log of every key press for each. The agent is Claude Code in `/claude`, or with `--agent agy`
-Google's Antigravity CLI in `/acp`. The tasks, the scoring sheet and the results
+Google's Antigravity CLI in `/acp`. `--agent codex --side panel` drives codex-acp through the same panel, as a check; it has no terminal side. The tasks, the scoring sheet and the results
 are in `docs/design/claude-panel-summit/`.
 
 ```bash

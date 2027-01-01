@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  questionEntry,
   elicitationFields, initialValues, firstProblem, elicitationContent, readElicitation, type ElicitationField
 } from './acp-elicitation';
 
@@ -53,7 +54,7 @@ describe('acp-elicitation', () => {
       required: ['count']
     });
     expect(fields.map((f) => f.kind)).toEqual(['number', 'boolean', 'multi', 'text']);
-    expect(fields[3].kind === 'text' && fields[3].secret).toBe(true);
+    expect(fields[3].secret).toBe(true);
 
     const values = initialValues(fields);
     values.count = 7;
@@ -87,5 +88,19 @@ describe('acp-elicitation', () => {
     expect(readElicitation({
       kind: 'elicitation', elicitation: { mode: 'url', message: 'Sign in', url: 'https://x.test/a', site: 'x.test' }
     })).toEqual({ mode: 'url', message: 'Sign in', requestedSchema: undefined, url: 'https://x.test/a', site: 'x.test' });
+  });
+});
+
+describe('questionEntry', () => {
+  it('has one entry for a question and its box for other words, and keeps a secret choice to itself', () => {
+    const choices = { oneOf: [{ const: 'a', title: 'Alpha' }, { const: 'b', title: 'Beta' }] };
+    const asked = { mode: 'form' as const, message: 'Two', requestedSchema: { type: 'object', properties: {
+      q1: { type: 'string', title: 'First?', ...choices }, q1_other: { type: 'string', title: 'Other' },
+      q2: { type: 'string', title: 'Second?', ...choices, _meta: { codex: { isSecret: true } } }, q2_other: { type: 'string', title: 'Other' }
+    } } };
+    expect(elicitationFields(asked.requestedSchema).map((f) => f.secret ?? false)).toEqual([false, false, true, true]);
+    const entry = questionEntry('r', asked, { action: 'accept', content: { q1_other: 'mine', q2: 'b', q2_other: 'given, not kept' } });
+    expect(entry.input).toEqual({ questions: [{ question: 'First?' }, { question: 'Second?' }] });
+    expect(entry.answers).toEqual([{ question: 'First?', answer: 'mine' }, { question: 'Second?', answer: 'Given, not shown' }]);
   });
 });

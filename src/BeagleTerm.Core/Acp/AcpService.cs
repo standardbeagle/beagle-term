@@ -865,19 +865,24 @@ public sealed class AcpService : IAsyncDisposable
     private async Task<(AcpPermissionOptionChoice? Choice, ReviewVerdict? Verdict)> DecideAsync(
         AcpSession s, AcpPermissionLevel level, string requestId, JsonElement? prm)
     {
-        if (level != AcpPermissionLevel.Review) return (AcpPermissionPolicy.AutoAnswer(level, prm, s.Cwd, s.Agent), null);
-        var verdict = await ReviewAsync(s, AcpReviewAdapter.From(prm, s.Cwd)).ConfigureAwait(false);
+        if (level != AcpPermissionLevel.Review && AcpPermissionPolicy.AutoAnswer(level, prm, s.Cwd, s.Agent) is { } byLevel) return (byLevel, null);
+        var request = AcpReviewAdapter.From(prm, s.Cwd);
+        // Below Review nothing is judged: only what the user said of exactly this request in this project counts.
+        var verdict = level == AcpPermissionLevel.Review
+            ? await ReviewAsync(s, request).ConfigureAwait(false) : ActionReviewer.Standing(request, FactsOf(s));
         s.KeepReview(requestId, verdict);
         // Allowed, but the agent offers no allow option that can be told apart: the user's after all.
         return (verdict.Allow && prm is { } p ? AcpPermissionPolicy.AllowOnceOption(p) : null, verdict);
     }
 
-    private Task<ReviewVerdict> ReviewAsync(AcpSession s, ReviewRequest request) => Reviewer.ReviewAsync(request, new ReviewFacts
+    private Task<ReviewVerdict> ReviewAsync(AcpSession s, ReviewRequest request) => Reviewer.ReviewAsync(request, FactsOf(s));
+
+    private ReviewFacts FactsOf(AcpSession s) => new()
     {
         ChatCwd = s.Cwd,
         EditedByAgent = s.EditedTooMany ? null : s.Edited.Keys.ToArray(),
         RuleFor = ReviewRuleFor is { } rule ? key => rule(s.Cwd, key) : null,
-    });
+    };
 
     public async Task<IReadOnlyList<string>> SetPermissionAsync(string sessionId, AcpPermissionLevel level, CancellationToken ct = default)
     {
@@ -891,7 +896,7 @@ public sealed class AcpService : IAsyncDisposable
             if (decided is not { } choice || s.Permission != level) continue;
             if (!s.PendingPermissions.TryRemove(requestId, out var tcs)) continue;
             s.PendingRequests.TryRemove(requestId, out _);
-            if (!tcs.TrySetResult(AutoOutcome(level, choice.OptionId))) continue;
+            if (!tcs.TrySetResult(AutoOutcome(verdict is not null, choice.OptionId))) continue;
             answered.Add(requestId);
             PermissionAutoAnswered?.Invoke(s.Id, AcpAutoApproval.For(requestId, request, choice, level) with { Reason = verdict?.Reason, Subject = verdict?.Subject });
         }
@@ -916,14 +921,14 @@ public sealed class AcpService : IAsyncDisposable
         }).ToList()).ConfigureAwait(false);
     }
 
-    /// <summary>The selected outcome on the wire, as the level gave it: a review's is told apart from a person's.</summary>
-    private static object AutoOutcome(AcpPermissionLevel level, string optionId)
+    /// <summary>The selected outcome on the wire. One given to exactly this request, by review or standing answer, is told apart from a person's.</summary>
+    private static object AutoOutcome(bool toThisRequestOnly, string optionId)
     {
         var chosen = new { outcome = "selected", optionId };
-        return level == AcpPermissionLevel.Review ? new ReviewAnswer(chosen) : new { outcome = chosen };
+        return toThisRequestOnly ? new ReviewAnswer(chosen) : new { outcome = chosen };
     }
 
-    /// <summary>A permission answer BeagleTerm's review gave (its shape is the protocol's: one <c>outcome</c>).</summary>
+    /// <summary>A permission answer BeagleTerm's review or a standing answer gave (its shape is the protocol's: one <c>outcome</c>).</summary>
     private sealed record ReviewAnswer([property: System.Text.Json.Serialization.JsonPropertyName("outcome")] object Outcome);
 
     /// <summary>
@@ -933,7 +938,7 @@ public sealed class AcpService : IAsyncDisposable
     /// answer: what it records stands ahead of all that the agent does with it.
     /// </summary>
     public bool RespondPermission(
-        string sessionId, string requestId, string? optionId, bool cancelled, AcpQuestionAnswer? answer = null, Action? taken = null)
+        string sessionId, string requestId, string? optionId, bool cancelled, AcpQuestionAnswer? answer = null, Action<AcpAsk?>? taken = null)
     {
         if (!_sessions.TryGetValue(sessionId, out var s)) return false;
         if (!s.PendingPermissions.TryRemove(requestId, out var tcs)) return false;
@@ -941,7 +946,7 @@ public sealed class AcpService : IAsyncDisposable
 
         // An agent's question waits on the same table; its reply has its own shape.
         s.Asks.TryRemove(requestId, out var ask);
-        try { taken?.Invoke(); }
+        try { taken?.Invoke(ask); }
         finally
         {
             object outcome = cancelled || optionId is null
@@ -1458,7 +1463,7 @@ public sealed class AcpService : IAsyncDisposable
         {
             session.NoteGranted(prm);
             PermissionAutoAnswered?.Invoke(session.Id, AcpAutoApproval.For(requestId, prm, choice, level) with { Reason = verdict?.Reason, Subject = verdict?.Subject });
-            return AutoOutcome(level, choice.OptionId);
+            return AutoOutcome(verdict is not null, choice.OptionId);
         }
 
         var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1467,10 +1472,10 @@ public sealed class AcpService : IAsyncDisposable
         if (prm is { ValueKind: JsonValueKind.Object } held) session.PendingRequests[requestId] = held.Clone();
 
         var optionsJson = prm is { ValueKind: JsonValueKind.Object } p && p.TryGetProperty("options", out var opts) ? opts.GetRawText() : "[]";
-        var toolCallJson = prm is { ValueKind: JsonValueKind.Object } p2 && p2.TryGetProperty("toolCall", out var tc) ? tc.GetRawText() : "null";
+        var toolCallJson = prm is { ValueKind: JsonValueKind.Object } p2 && p2.TryGetProperty("toolCall", out var tc) ? ToolCallJson(tc) : "null";
 
         // Forward to the frontend as opaque JSON so the dialog can render options + tool.
-        var payload = $"{{\"requestId\":{JsonSerializer.Serialize(requestId)},\"options\":{optionsJson},\"toolCall\":{toolCallJson}{ReviewJson(verdict)}}}";
+        var payload = $"{{\"requestId\":{JsonSerializer.Serialize(requestId)},\"options\":{optionsJson},\"toolCall\":{toolCallJson}{ReviewJson(verdict, level, prm)}}}";
         PermissionRequested?.Invoke(session.Id, payload);
 
         var answer = await tcs.Task.ConfigureAwait(false);
@@ -1478,11 +1483,29 @@ public sealed class AcpService : IAsyncDisposable
         return answer;
     }
 
-    private static string ReviewJson(ReviewVerdict? v) => v is null ? "" : ",\"review\":" + JsonSerializer.Serialize(new
+    /// <summary>The call as the agent sent it, titled with its command where the agent's title leaves that out.</summary>
+    private static string ToolCallJson(JsonElement call)
     {
-        // Allowed, but the agent's options say nothing that reads as one allow.
-        reason = v.Allow ? "the agent offers no plain Allow to answer with" : v.Reason,
-        risky = v.Kind == ReviewAskKind.Risky, canRemember = v.Fingerprint is not null, subject = v.Subject,
+        if (call.ValueKind != JsonValueKind.Object || Agents.Turns.AcpTurnMapper.TitleWithCommand(call) is not { } told) return call.GetRawText();
+        using var bytes = new MemoryStream();
+        using (var json = new Utf8JsonWriter(bytes))
+        {
+            json.WriteStartObject();
+            json.WriteString("title", told);
+            foreach (var field in call.EnumerateObject())
+                if (field.Name != "title") field.WriteTo(json);
+            json.WriteEndObject();
+        }
+        return System.Text.Encoding.UTF8.GetString(bytes.ToArray());
+    }
+
+    private static string ReviewJson(ReviewVerdict? v, AcpPermissionLevel level, JsonElement? request) => v is null ? "" : ",\"review\":" + JsonSerializer.Serialize(new
+    {
+        // Only a review has a reason. Allowed, but the agent's options say nothing that reads as one allow.
+        reason = level != AcpPermissionLevel.Review ? null : v.Allow ? "the agent offers no plain Allow to answer with" : v.Reason,
+        risky = v.Kind == ReviewAskKind.Risky, subject = v.Subject,
+        // "Always" is an allow given ahead: not for what only the user decides, each time.
+        canRemember = v.Fingerprint is not null && request is { } r && AcpPermissionPolicy.AllowOnceOption(r) is not null,
     });
 
     /// <summary>Whether <paramref name="answer"/> chose one of the request's allow options.</summary>

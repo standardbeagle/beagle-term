@@ -207,6 +207,29 @@ BeagleTerm never adds a session grant the agent did not offer. An `/acp` permiss
 carry BeagleTerm's own "Always allow in this project" button, which saves a
 [project rule](acp-review.md) on the host and answers later matching requests itself.
 
+**What an `/acp` chat shows of the work, so that you can judge it:**
+
+- **Approvals wait in line.** An agent and its subagents can ask several things at once. One is on screen, the oldest first, with
+  "1 of 2 requests that wait for you"; the chat says that it waits for you until the last is answered. The line is the same after a
+  reload and in a second window, and an answer given in one window is gone from the other.
+- **The change is on the card** of an edit, and a long one scrolls. **Deny, and say why** sends your reason as your next
+  message, because the protocol has no place for one in the answer.
+- **A row of the work opens** on what its command printed, its exit code, or the lines it changed. Long output keeps its beginning
+  and its end and says how much is left out. A command that ended with an error is marked as failed, whatever the agent calls it. What you
+  denied says so, and nothing counts as edited or run before it was.
+- **Plans** come as a card when the agent's turn is over: Approve, Change the plan (with what to change) or Reject. The answer goes
+  as a message, and an approval takes the agent out of its Plan mode first.
+- **Questions stay in the chat** with the answers that were chosen. An answer to a secret field is not shown.
+- **Subagents** have the name, task and state their agent gives them.
+
+An agent that sends less has plain rows and a plain card. What the agents do not send, and BeagleTerm does not guess:
+
+| Agent | Not sent |
+|-------|----------|
+| Antigravity | That a subagent ended, and how. Which of several subagents asks: the card then lists the ones it can be |
+| opencode | Approvals of its subagents |
+| Codex | Names of its subagents |
+
 **Codex and opencode ask because BeagleTerm has them ask.** Codex starts in Auto review, where it judges its own
 commands. Below Allow all, BeagleTerm puts it in Read-only before your first message; there it asks before it changes a file or runs a command
 that does more than read. opencode acts without asking unless its rules say otherwise, so BeagleTerm starts it with rules that ask. What
