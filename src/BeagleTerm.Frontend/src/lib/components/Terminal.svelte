@@ -1050,8 +1050,9 @@ import type { Execution } from '$lib/types';
   const cliLive = $derived(cliInFront ? renderedExecutions.filter((r) => !r.parked && !r.execution.endTime).map((r) => r.execution) : []);
   let consoleHeader = $state<{ focusNeedsYou: () => boolean } | undefined>(undefined);
   let paneCorner = $state<{ focusCorner: () => boolean; openLiveList: () => void; focusLiveList: () => boolean } | undefined>(undefined);
+  // The console's own rows: a program in the pane beside it is not a newer command of this list, and folded its results.
   const cliPlan = $derived(cliInFront
-    ? planList(renderedExecutions.filter((r) => !r.parked && (!liveOnly || !r.execution.endTime)), {
+    ? planList(renderedExecutions.filter((r) => !r.parked && r.processId === foregroundId && (!liveOnly || !r.execution.endTime)), {
         userOpened: userOpenedRows,
         entryAtTop: listAtTop,
         earlierOpen,
@@ -1521,6 +1522,20 @@ import type { Execution } from '$lib/types';
   // Expose focusInput method for external callers (e.g., when closing overlays)
   export function focusInput() {
     commandInputRef?.focus();
+  }
+
+  /**
+   * The user asked for the command input (Ctrl+Shift+Tab out of a terminal, Ctrl+/). It belongs to a console, and is
+   * hidden while a program's pane is in front, so that desktop's console pane comes to the front first.
+   */
+  export function goToCommandInput() {
+    const processes = desktopForSplit?.processes ?? [];
+    const isConsole = (id: string | null | undefined) => frontKindOf(processes.find((p) => p.id === id)) === 'session';
+    const consolePane = isConsole(foregroundId) ? undefined : paneIds.find(isConsole);
+    if (!consolePane) { focusInput(); return; }
+    focusPane(consolePane);
+    // The input is disabled until its console is in front: the focus owner keeps trying until it can take the keyboard.
+    centerFocus.request(desktopId ?? desktopStore.activeDesktopId, { input: true });
   }
 
   // --- The center's keyboard (center-focus.svelte.ts) -----------------------------------------

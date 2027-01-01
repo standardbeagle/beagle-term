@@ -1,3 +1,5 @@
+using BeagleTerm.Capabilities;
+
 namespace BeagleTerm.SessionServer.Projects;
 
 /// <summary>
@@ -216,6 +218,16 @@ internal sealed class ProjectOffer(FolderPlaces places, Func<string, DateTime?>?
         if (running && (there || !found.Contains(FolderPlace.AgentWork))) return new(true, null, "in use");
         return standing;
     }
+
+    /// <summary>
+    /// Whether a run is enough to list its project where running things are listed (<c>project.summary</c>): it is pinned, or has a
+    /// folder that is a real place, by the path alone. A build or test in a throwaway copy makes no project of the copy.
+    /// </summary>
+    /// <param name="entry">The project, or null when the registry has not recorded it: then the repository's own folders count.</param>
+    public bool ListedByRuns(ProjectEntry? entry, RepoIdentity repo, string dir) => entry is not null
+        ? Judge(entry, Places.ByPath).Offered
+        : new[] { repo.Root, repo.MainRoot }.OfType<string>().DefaultIfEmpty(ProjectRegistry.NormalizeFolder(dir) ?? dir)
+            .Any(f => Places.ByPath(f) == FolderPlace.Real);
 
     /// <summary>Every folder an entry names.</summary>
     internal static IEnumerable<string> RootsOf(ProjectEntry e) =>

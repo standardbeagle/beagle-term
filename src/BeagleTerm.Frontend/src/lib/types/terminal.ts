@@ -239,9 +239,10 @@ export interface ExecutionRenderState {
    * torn down. A COMPLETED block has no process left to attach to, so a remount (a foreground
    * switch, a dock) has nothing else to draw from: it replays this into a read-only terminal.
    * Without it the block came back as an empty box where its output had been. `marks` are its
-   * OSC 133 prompts, which the serialized bytes cannot carry (see PromptMark).
+   * OSC 133 prompts, which the serialized bytes cannot carry (see PromptMark). `midRun`: taken while the
+   * program still ran (a dock, a foreground switch), so what it wrote after that is missing.
    */
-  screen?: { data: string; cols: number; /** Set for a full-screen program's screen: it has no scrollback, so it needs its rows. */ rows?: number; marks?: { line: number; code?: number }[] };
+  screen?: { data: string; cols: number; midRun?: true; /** Set for a full-screen program's screen: it has no scrollback, so it needs its rows. */ rows?: number; marks?: { line: number; code?: number }[] };
   /**
    * Where the program says it is now (OSC 7 / OSC 9;9), over the directory it was started in
    * (the pty output's `cwd`). Shown in the block header and kept here so a remount, a dock or a
