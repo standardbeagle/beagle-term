@@ -2,7 +2,7 @@
  * The smart cd's jump to ANOTHER host (docs/features/smart-cd.md, "Other hosts"). The daemon decided the place —
  * `cd agnt` typed on one host names a checkout on another — and its shell function said so with a
  * `BeagleTerm.SmartCdJump` row. A runspace cannot move its console; only the window can, so this carries the decided
- * fact from the row (execution-actions) to the console entry that owns the process (CommandInput), which retargets the
+ * fact from the row (execution-output.ts) to the console entry that owns the process (CommandInput), which retargets the
  * console to that host — adding and connecting it when it is not one of the console's machines — and runs the cd
  * there. Nothing here decides anything.
  */
