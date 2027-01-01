@@ -386,6 +386,28 @@ public class AgentHandoverStateTests
         Assert.Equal(1, adopter.RestAccount.Subtasks); // another run of it
     }
 
+    /// <summary>Whom the agent's last Stop listed as running is handed over: a start from before it that lands on the adopter counts only for those.</summary>
+    [Fact]
+    public void WhomTheLastStopListed_IsHandedOver()
+    {
+        var now = DateTime.UtcNow;
+        AgentHook Start(string id, int ago) => new("SubagentStart", null, null, id, "general-purpose", now.AddSeconds(-ago));
+        var donor = NewProcess(new FeedablePipe(), hasScreen: true);
+        donor.ReportHook(Start("a-stopped", 20));
+        donor.ReportTurnEnd(ActivityClassifier.Idle, ManagedProcess.StopHookSource, null, now, now.AddSeconds(-10),
+            [new ActivityClassifier.ReportedTask("subagent", "running", null, null, "a-listed")], "claude", 0, false);
+        Assert.Equal(0, donor.RestAccount.Subagents);
+        var adopter = NewProcess(new FeedablePipe(), hasScreen: true);
+        adopter.RestoreActivity(OverTheWire(donor.DescribeActivity()), now);
+
+        adopter.ReportHook(Start("a-late", 15));
+        Assert.Equal(0, adopter.RestAccount.Subagents);
+        adopter.ReportHook(Start("a-listed", 15));
+        Assert.Equal(1, adopter.RestAccount.Subagents);
+        adopter.ReportHook(Start("a-stopped", 5)); // sent on
+        Assert.Equal(2, adopter.RestAccount.Subagents);
+    }
+
     /// <summary>An older donor sends no announced set: a subagent it hands over as running is a subagent all the same.</summary>
     [Fact]
     public void ARunningSubagentFromAnOlderDonor_IsASubagent()
