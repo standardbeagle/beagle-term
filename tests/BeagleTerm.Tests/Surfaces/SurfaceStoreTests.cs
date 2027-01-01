@@ -1,3 +1,4 @@
+using BeagleTerm.Tests.Helpers;
 using System.Text.Json;
 using BeagleTerm.SessionServer.Surfaces;
 using Xunit;
@@ -117,6 +118,22 @@ public class SurfaceStoreTests
         Assert.Empty(await store.OfferEventsAsync("p1", "s", TimeSpan.Zero, claim: false, CancellationToken.None));
         live.Lost();
         Assert.Single(await store.OfferEventsAsync("p1", "s", TimeSpan.Zero, claim: false, CancellationToken.None));
+    }
+
+    /// <summary>With a pin the ended owner stays in the store, without one it does not: neither leaves the wait open.</summary>
+    [Theory]
+    [InlineData("panel")]
+    [InlineData("pinned")]
+    public async Task AWaitEndsWithItsOwner(string placement)
+    {
+        var store = new SurfaceStore();
+        store.Put(Record("p1", "s", placement: placement));
+        var waiting = store.OfferEventsAsync("p1", "s", TimeSpan.FromHours(1), claim: false, CancellationToken.None);
+        Assert.False(waiting.IsCompleted);
+
+        store.OwnerGone("p1");
+
+        Assert.Empty(await waiting.WaitAsync(TestTimeouts.Hang));
     }
 
     [Fact]

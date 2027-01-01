@@ -18,7 +18,7 @@
   import AskGuard from './AskGuard.svelte';
 
   /** `asked`: the one on screen. `agentId`: the chat in its host's list of paused agents. */
-  let { asked, prompts, agentId }: { asked: AcpPermissionPrompt | null; prompts: AcpPrompts; agentId: string } = $props();
+  let { asked, prompts, agentId }: { asked: AcpPermissionPrompt | null; prompts: AcpPrompts; agentId: string | null } = $props();
 </script>
 
 <AskGuard asked={asked?.requestId ?? null}>
