@@ -1,0 +1,79 @@
+{
+  "name": "failed-until-seen",
+  "poster": 40,
+  "segments": [
+    {
+      "id": "failed",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/failed.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ],
+      "args": {
+        "labels": {
+          "mark": "Tests failed: exit 1",
+          "card": "Card still in dock"
+        }
+      }
+    },
+    {
+      "id": "card-outro",
+      "title": "A desktop terminal where failed runs wait until you've seen them"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "I hate when tests fail in another tab and you don't notice until you look. <#0.2#> In BeagleTerm, a desktop terminal, I'm starting npm test."
+      },
+      {
+        "id": "n2",
+        "text": "Hit Dock to get it out of the way, and it becomes a small live card in the dock on the right."
+      },
+      {
+        "id": "n3",
+        "text": "Meanwhile, I'll look away on purpose. I'm over on my docs desktop, a tab in the sidebar, running ls."
+      },
+      {
+        "id": "n4",
+        "text": "Turns out the tests failed. In the sidebar, npm test under the first desktop now says exit 1."
+      },
+      {
+        "id": "n5",
+        "text": "A while later, I'm still on docs, and that exit 1 hasn't cleared."
+      },
+      {
+        "id": "n6",
+        "text": "Once I'm back on the first desktop, the card's still in the dock, saying exit 1 and test failed."
+      },
+      {
+        "id": "n7",
+        "text": "One click on the card opens the terminal right up, <#0.2#> and there's what broke: two failed, forty-six passed, with both failing tests named.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      },
+      {
+        "id": "n8",
+        "text": "If you don't open a failed card, it leaves eight seconds after its desktop is in view. A terminal you opened stays while it's on screen.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n9",
+        "text": "I looked away on purpose, <#0.2#> and this time the failure waited until I came back.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
