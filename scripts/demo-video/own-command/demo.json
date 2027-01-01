@@ -16,6 +16,10 @@
         ],
         [
           "mark:n1-on",
+          "mark:n2-skip"
+        ],
+        [
+          "mark:n2-back",
           "mark:n2-over"
         ],
         [
@@ -28,6 +32,10 @@
         ],
         [
           "mark:n4-on",
+          "mark:n5-skip"
+        ],
+        [
+          "mark:n5-back",
           "mark:n5-over"
         ],
         [
@@ -36,6 +44,10 @@
         ],
         [
           "mark:n6-on",
+          "mark:n7-skip"
+        ],
+        [
+          "mark:n7-back",
           "mark:n7-over"
         ],
         [

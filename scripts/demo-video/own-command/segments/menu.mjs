@@ -31,7 +31,7 @@ export default async (d) => {
 
   const at = await lived(page);
   d.mark('go');
-  const out = await moveIn(page, at, {ms: 2600, scale: 1.7});
+  const out = await moveIn(page, {x: (at.x * 1.7 - 16) / 0.7, y: at.y}, {ms: 2600, scale: 1.7});   // the terminal's left edge to the window's: the whole line fits
   const n1 = during(d, 'n1');
   await line(page, 'grep -rI TODO src | wc -l');
   await waitShown(page, /\n3\s*\n/);
@@ -39,10 +39,13 @@ export default async (d) => {
   await n1();
   await out();
   const n2 = during(d, 'n2');
-  await line(page, 'clear', {delay: 0});
+  await line(page, 'clear; echo', {delay: 0});
   const fromFirst = await closeUp(page);
-  await line(page, `bctl action register count-todos --title "Count TODOs" --target folder -- ${COUNT}`, {delay: 14});
-  await waitShown(page, /registered count-todos/);
+  await typeSlow(page, 'bctl action register count-todos ', {delay: 45});
+  await n2.skip(async () => {   // a long line: its typing is cut, and it stands there whole
+    await line(page, `--title "Count TODOs" --target folder -- ${COUNT}`, {delay: 0});
+    await waitShown(page, /registered count-todos/);
+  });
   d.mark('registered');
   await n2();
   await fromFirst();
@@ -63,11 +66,13 @@ export default async (d) => {
   await fromToast();
 
   const n5 = during(d, 'n5');
-  await line(page, 'clear', {delay: 0});
+  await line(page, 'clear; echo', {delay: 0});
   const fromSecond = await closeUp(page);
-  await typeSlow(page, 'bctl action register show-todos ', {delay: 14});
-  await line(page, `--title "Show TODOs" --target folder -- ${SHOW}`, {delay: 0});   // the rest at once, as a paste: the line is long
-  await waitShown(page, /registered show-todos/);
+  await typeSlow(page, 'bctl action register show-todos ', {delay: 45});
+  await n5.skip(async () => {
+    await line(page, `--title "Show TODOs" --target folder -- ${SHOW}`, {delay: 0});
+    await waitShown(page, /registered show-todos/);
+  });
   await n5();
   await fromSecond();
   const n7first = await shown(page);
@@ -92,10 +97,13 @@ export default async (d) => {
   await n6();
 
   const n7 = during(d, 'n7');
-  await line(page, 'clear', {delay: 0});
-  await line(page, `bctl action register count-todos --install --title "Count TODOs" --target folder -- ${COUNT}`, {delay: 10});
+  await line(page, 'clear; echo', {delay: 0});
   const ask = page.getByTestId('consent-dialog');
-  await ask.waitFor({timeout: 10_000});
+  await typeSlow(page, 'bctl action register count-todos --install ', {delay: 45});
+  await n7.skip(async () => {
+    await line(page, `--title "Count TODOs" --target folder -- ${COUNT}`, {delay: 0});
+    await ask.waitFor({timeout: 10_000});
+  });
   d.mark('asked');
   await n7();
   const n8 = during(d, 'n8');

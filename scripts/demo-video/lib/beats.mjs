@@ -100,7 +100,7 @@ export async function closeUpRow(page, index, {scale = 2, ms = 900, ring = 3000}
  * moving in on an empty dark terminal is no movement to the pacing check, nor to a viewer.
  */
 export async function lived(page) {
-  await stackSh(`for i in $(seq 40); do printf "[%2d/40] compiled  src/parts/part%02d.ts  ->  dist/parts/part%02d.js   %3d ms   %2d.4 kB\\n" $i $i $i $((i * 37 % 90 + 11)) $((i * 7 % 19 + 1)); done > ~/last-build.log; echo "build done" >> ~/last-build.log`);
+  await stackSh(`for i in $(seq 40); do printf "[%2d/40] compiled  src/parts/part%02d.ts  ->  dist/parts/part%02d.js   %3d ms\\n" $i $i $i $((i * 37 % 90 + 11)); done > ~/last-build.log; echo "build done" >> ~/last-build.log`);
   await line(page, 'clear; cat ~/last-build.log', {delay: 0});
   await waitShown(page, /build done/);
   const box = await page.locator(sel.activePty).last().boundingBox();
