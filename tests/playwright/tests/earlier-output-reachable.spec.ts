@@ -254,6 +254,38 @@ test.describe('output above a terminal stays reachable', () => {
     expect(cut, 'the terminal grew under the bottom edge of the pane').toBeLessThanOrEqual(1);
   });
 
+  // The label was drawn on the terminal's own title bar once the top of the terminal had scrolled under it.
+  for (const [what, name] of [['a terminal taller than the pane', 'builder'], ['an agent terminal that fills the pane', 'claude']] as const) {
+    test(`${what}, brought back from the dock: "earlier output" is below its title bar`, async ({ page }) => {
+      await open(page, 520);
+      await print(page, 'early', 200);
+      await start(page, writeProgram(name, 60, 10));
+      await page.keyboard.press('Control+Shift+D');
+      const card = page.locator('aside.dock-sidebar [data-testid="dock-card"]');
+      await expect(card).toHaveCount(1, { timeout: 15_000 });
+      await expect(card).toContainText(`${name}-row-60`, { timeout: 30_000 });
+      await card.click();
+      await expect(card).toHaveCount(0);
+      const block = blockOf(page, name);
+      const label = block.locator('.earlier-fade-label');
+      await expect(label).toBeVisible({ timeout: 30_000 });
+      await page.waitForTimeout(1000);
+      await shoot(page, `label-below-title-bar-${name}`);
+
+      const at = await block.evaluate((el) => {
+        const box = (q: string) => el.querySelector(q)!.getBoundingClientRect();
+        const [bar, fade, words] = [box('[data-block-header]'), box('.earlier-fade'), box('.earlier-fade-label')];
+        const hit = document.elementFromPoint(words.left + words.width / 2, words.top + words.height / 2);
+        return { bar: bar.bottom, fade: fade.top, words: words.top, onTop: !!hit?.closest('.earlier-fade-label') };
+      });
+      expect(at.fade, 'the fade is drawn on the title bar').toBeGreaterThanOrEqual(at.bar - 0.5);
+      expect(at.words, 'the words are drawn on the title bar').toBeGreaterThanOrEqual(at.bar - 0.5);
+      expect(at.onTop, 'something is drawn over the words').toBe(true);
+      await label.click();
+      await expect.poll(() => seen(page, 'early-200'), { message: 'the words do not go to the earlier output' }).toBe(true);
+    });
+  }
+
   test('a full-screen program taller than the pane does not trap the view', async ({ page }) => {
     await open(page, 520);
     await print(page, 'early', 200);

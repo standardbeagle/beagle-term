@@ -572,6 +572,18 @@
         title="Clear this output for good; the command stays in your history" aria-label="Clear this output">✕</button>
     {/if}
   {/snippet}
+  {#snippet earlierFade()}
+    {#if tileMode && onShowEarlier && !isFullscreen}
+      <!-- Decision 2: a 20 px fade at the terminal's top edge says there is earlier output above it; pressing its words
+           goes there (the same act as `⋯ → Earlier output`). Only the words take the pointer: the terminal's own top
+           rows stay the terminal's. It hangs from the header, which stays in sight while the terminal's top scrolls
+           under it; a header lent to a pane's tabs leaves it at the top of the terminal. -->
+      <div class="earlier-fade" class:under-header={!headerSlot} data-testid="earlier-fade">
+        <button type="button" class="earlier-fade-label" onclick={onShowEarlier}
+          title="Earlier output: scroll up to the output above this terminal">earlier output</button>
+      </div>
+    {/if}
+  {/snippet}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div
     class="command-header"
@@ -614,6 +626,7 @@
         trailing={tileTrailing}
         showWhere
         flow={tileFlow} />
+      {#if !headerSlot && !collapsed}{@render earlierFade()}{/if}
     {:else}
     <div class="what" style:flex-basis={whatWidth}>
     <button
@@ -809,15 +822,7 @@
   {#if hasPty || !collapsed || (autoCollapsed && !userToggled)}
     <div class="content" class:collapsed={collapsed} class:pty-fullscreen-content={hasPty && filled}
       class:capped style:--cap-lines={capped ? capLines : undefined}>
-      {#if tileMode && onShowEarlier && !isFullscreen}
-        <!-- Decision 2: a 20 px fade at the tile's top edge says there is earlier output above it; pressing its words
-             goes there (the same act as `⋯ → Earlier output`). Only the words take the pointer: the terminal's own top
-             rows stay the terminal's. -->
-        <div class="earlier-fade" data-testid="earlier-fade">
-          <button type="button" class="earlier-fade-label" onclick={onShowEarlier}
-            title="Earlier output: scroll up to the output above this terminal">earlier output</button>
-        </div>
-      {/if}
+      {#if headerSlot}{@render earlierFade()}{/if}
       {#if explaining}
         <ExplainPanel line={execution.command} sessionManagerId={execution.sessionManagerId} />
       {/if}
@@ -1012,6 +1017,8 @@
     pointer-events: none;
     background: linear-gradient(to bottom, color-mix(in srgb, var(--term-bg, var(--bg-primary)) 92%, transparent), transparent);
   }
+  /* Past the header's own bottom line. */
+  .earlier-fade.under-header { top: calc(100% + 1px); }
   .earlier-fade-label {
     pointer-events: auto;
     padding: 0 6px;
