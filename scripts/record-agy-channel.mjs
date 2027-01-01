@@ -160,6 +160,11 @@ const scenarios = {
     await c.start(cwd)
     await c.finish(c.prompt(oneCommand), deny)
   },
+  /** A command that runs and ends with an error of its own. */
+  async 'command-failed'(c, cwd) {
+    await c.start(cwd)
+    await c.finish(c.prompt('Run the shell command "echo before; echo wrong >&2; exit 3" with your run_command tool, once. Then reply done, whatever it prints.'))
+  },
   /** Two approvals open at once, answered in the other order than they came. */
   async 'two-approvals'(c, cwd) {
     await c.start(cwd)
@@ -261,6 +266,14 @@ const scenarios = {
     await c.request('session/set_mode', { sessionId: c.session, modeId: 'plan' })
     await c.finish(c.prompt('Plan how to add a second file next.txt holding the word next. Write the plan only.'))
   },
+  /** A plan, and the message that approves it after the mode is set back. */
+  async 'plan-approved'(c, cwd) {
+    await c.start(cwd)
+    await c.request('session/set_mode', { sessionId: c.session, modeId: 'plan' })
+    await c.finish(c.prompt('Plan how to add a second file next.txt holding the word next. Write the plan only.'))
+    await c.request('session/set_config_option', { sessionId: c.session, configId: 'mode', value: 'default' })
+    await c.finish(c.prompt('I approve the plan. Carry it out.'))
+  },
   /** Close, load with its replay, resume without one, fork, and the errors of an unknown session. */
   async 'load-resume-fork'(c, cwd) {
     await c.start(cwd)
@@ -347,6 +360,9 @@ function cleaner() {
       return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, k, at)]))
     }
     if (typeof value !== 'string') return value
+    // The id of a subagent's call is the subagent's own id, a colon and the call's.
+    const bySubagent = field === 'toolCallId' && /^([0-9a-f-]{36}):(.+)$/.exec(value)
+    if (bySubagent) return `${number('subagent', bySubagent[1])}:${number(ids[field], bySubagent[2])}`
     if (ids[field]) return number(ids[field], value)
     if (keep.has(field)) return value
     // Names agy gives to everybody: its modes, models and settings, its sign-in methods, the options of an approval.
