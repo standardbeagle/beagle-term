@@ -82,6 +82,9 @@ func (a *agentSetup) status() []agentState {
 			s.File, s.Problem = file, "its settings could not be read"
 		case c.keys == nil:
 			s.File, s.SetUp = file, hasCodexTable(string(raw))
+			if !s.SetUp && codexNamesItOtherwise.Match(raw) {
+				s.Problem = codexFormProblem
+			}
 		default:
 			s.File = file
 			doc := map[string]any{}

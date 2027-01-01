@@ -60,7 +60,8 @@ type agentSetup struct {
 // is installed or not, is not the agent.
 func lookPastShims(name string) (string, error) {
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-		if dir == "" || strings.EqualFold(filepath.Base(filepath.Dir(dir)), "agent-shim") {
+		// A relative folder joined with the name can lose its separator ("."), and LookPath then searches all of PATH.
+		if !filepath.IsAbs(dir) || strings.EqualFold(filepath.Base(filepath.Dir(dir)), "agent-shim") {
 			continue
 		}
 		if file, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
@@ -74,6 +75,8 @@ func lookPastShims(name string) (string, error) {
 // a file that says the same table twice, and Codex then does not start.
 var codexNamesItOtherwise = regexp.MustCompile(`(?m)^\s*(?:mcp_servers\s*=|(?:mcp_servers\s*\.\s*)?["']?` + mcpServerName +
 	`["']?\s*[.=]|\[\s*["']?mcp_servers["']?\s*\.\s*["']?` + mcpServerName + `["']?\s*\])`)
+
+const codexFormProblem = "it lists its MCP servers in a form BeagleTerm does not change"
 
 func newAgentSetup(dry bool) *agentSetup {
 	home, err := os.UserHomeDir()
@@ -495,7 +498,8 @@ func (a *agentSetup) setupCodex(scope string) error {
 		return nil
 	}
 	if codexNamesItOtherwise.Match(existing) {
-		return fmt.Errorf("%s has its MCP servers in a form %s does not change; add this there yourself:\n%s", file, cliName, codexBlock())
+		// The reason is the last line: that is the one Settings > Add-ons shows.
+		return fmt.Errorf("to add it yourself:\n%s\n%s: %s", codexBlock(), file, codexFormProblem)
 	}
 	block := codexBlock()
 	// A table may follow anything, so appending never changes what the file already says.

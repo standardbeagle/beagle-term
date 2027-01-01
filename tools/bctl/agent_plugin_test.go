@@ -592,6 +592,29 @@ func TestCodexSettingsThatNameTheServerOtherwiseAreLeftAlone(t *testing.T) {
 	}
 }
 
+// What Settings > Add-ons and the card go by: no offer that can't be kept, and the reason where a failure's last line is shown.
+func TestCodexSettingsInAnotherFormAreReportedAsSuch(t *testing.T) {
+	a, _, _ := newTestSetup(t, nil, false)
+	file := a.codexUserFile()
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("[mcp_servers]\nbeagleterm = { command = \"x\" }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s := statusOf(t, a, "codex"); s.Problem != codexFormProblem || s.SetUp {
+		t.Errorf("status: %+v", s)
+	}
+	err := a.setupCodex("user")
+	if err == nil {
+		t.Fatal("the file was changed")
+	}
+	lines := strings.Split(err.Error(), "\n")
+	if last := lines[len(lines)-1]; !strings.HasSuffix(last, codexFormProblem) {
+		t.Errorf("last line: %s", last)
+	}
+}
+
 func TestAShimIsNotTheAgent(t *testing.T) {
 	root := t.TempDir()
 	name := "goose"
