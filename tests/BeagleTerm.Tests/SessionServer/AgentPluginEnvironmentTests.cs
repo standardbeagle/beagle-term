@@ -186,7 +186,8 @@ public sealed class AgentPluginEnvironmentTests : IDisposable
         env["PATH"] = Path.GetDirectoryName(shim) + Path.PathSeparator + env["PATH"];
         Assert.Equal(name, SpawnCommandResolver.Resolve(name, env));
         MakeExecutable(Path.Combine(bin, Path.GetFileName(shim)));
-        Assert.Equal(shim, SpawnCommandResolver.Resolve(name, env));
+        // Windows: the resolver adds the extension as PATHEXT writes it, often in capitals.
+        Assert.Equal(shim, SpawnCommandResolver.Resolve(name, env), ignoreCase: OperatingSystem.IsWindows());
     }
 
     private static void MakeExecutable(string file)
