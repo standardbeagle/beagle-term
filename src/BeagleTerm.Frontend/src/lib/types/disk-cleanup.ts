@@ -49,8 +49,9 @@ export interface HostDiskCleanup {
   records: DiskCleanupRecord[];
   /** Bytes freed since the host began to count, without what the kept originals take up. */
   freed: number;
-  /** The same by the hour (its start, in milliseconds), for 30 days. Less than nothing when an original was put back. */
-  hours: { at: number; bytes: number }[];
+  /** The same by the hour (its start, in milliseconds), for 30 days. Less than nothing when an original was put back. `byAge`: how much of it was of
+   *  things that went by their age alone, since nothing said whose they were. */
+  hours: { at: number; bytes: number; byAge: number }[];
 }
 
 /** One connected host's answer, or why there is none. */
