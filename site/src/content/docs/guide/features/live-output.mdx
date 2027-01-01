@@ -64,6 +64,20 @@ A plain pipeline with several stages, like `Import-Csv orders.csv | Where-Object
 
 ![BeagleTerm X-ray strip showing pipeline stage counts with dropped rows struck through](film:pipeline-lost-rows)
 
+## Build a command in a form
+
+To zip a folder without memorizing flags, type `Compress-Archive` in the command bar and press `Ctrl+Shift+F` for its options form.
+
+Each option gets a field, fixed choices like `CompressionLevel` get lists, and empty required fields are named ("Still needed"). Options every PowerShell command shares, like `-Verbose`, aren't listed; add them on the command line. Only PowerShell commands, functions, and scripts get option fields; programs like `git` or `npm` get one arguments field.
+
+With `Path` `photos`, `DestinationPath` `photos.zip`, and `CompressionLevel` `NoCompression`, the form shows the whole command:
+
+```powershell
+Compress-Archive -Path 'photos' -DestinationPath 'photos.zip' -CompressionLevel 'NoCompression'
+```
+
+**Run** runs it in the session it was opened from, **Insert** puts it in the command bar for editing, and `Esc` closes the form. Afterward, **Form** on the result reopens the form with those values.
+
 ## Git panels
 
 Running `git status` in the command bar opens a git panel as a tab instead of printing status text (see [Background and dock](../../features/background-and-dock/)). Inside the panel, you can:
@@ -93,7 +107,7 @@ Even when a run hits those caps, the summary counts include every problem and fa
 
 ## Read-only SQLite browser
 
-Type `/db orders.db` in the command bar to open a SQLite file on the session's host in read-only mode. It opens SQLite files only, with tables and columns on the left beside a query box. Press `Ctrl+Enter` to run a query and `Esc` to close the viewer.
+Type `/db orders.db` in the command bar to open a SQLite file on the session's host in read-only mode. You can open a `.db`, `.sqlite`, or `.sqlite3` file the same way from an `ls` listing: point at its row, click the three dots, and choose **Database**. It opens SQLite files only, with tables and columns on the left beside a query box. Press `Ctrl+Enter` to run a query and `Esc` to close the viewer.
 
 You can run one `SELECT` or `WITH` statement at a time, and any other statement is refused. Queries stop after 2 seconds and return at most 1,000 rows and 256 columns. A text or blob cell over 64 KiB isn't shown whole, and an answer over 4 MiB is cut and says "Results truncated."
 
@@ -104,3 +118,13 @@ Inside a PowerShell terminal that BeagleTerm started (PowerShell 7 or Windows Po
 Only text leaves the PowerShell session, while the objects themselves stay inside your shell. Add `-PassThru` when you want to pick rows and send those original objects further down a pipeline: run `Get-Service | tbl -PassThru | Stop-Service`, tick the rows you want, and press **Use ticked rows**.
 
 A `tbl` table holds at most 500 rows, 24 columns, 500 characters per cell, and 240 KiB in total. If anything gets cut, the line below the table says how much was left out.
+
+## Show pictures in a terminal tile
+
+A terminal tile draws pictures that a program prints in the Sixel or iTerm2 inline image format, so you can check a chart without leaving your shell. Once you install `chafa` (a separate tool, not part of BeagleTerm), run:
+
+```
+chafa -f sixel chart.png
+```
+
+The session server keeps the picture, so it's still there after you reload or close and reopen the window. Only pictures wholly on the screen come back, not ones scrolled out of sight or from before the terminal's width changed. A picture over 4 MiB is shown but not kept; see [limitations](../../reference/limitations/) for the rest.
