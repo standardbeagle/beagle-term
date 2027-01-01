@@ -253,6 +253,10 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
     if (-not $files.ContainsKey('tmux-shim/tmux')) {
         $problems += "session-server/$variant missing tmux-shim/tmux"
     }
+    # ...and the shims that give Codex and the others BeagleTerm's tools at each start. Absent, those agents have none there.
+    foreach ($agent in @('codex', 'copilot', 'goose', 'pi')) {
+        if (-not $files.ContainsKey("agent-shim/$agent/$agent")) { $problems += "session-server/$variant missing agent-shim/$agent/$agent" }
+    }
     if (-not $files.ContainsKey('program-ask')) {
         $problems += "session-server/$variant missing program-ask"
     }
@@ -280,6 +284,10 @@ $legacyCtl = Join-Path $Path ($(if ($Rid -like 'win-*') { 'beaglectl.exe' } else
 if (-not (Test-Path $legacyCtl)) { $problems += "missing $(Split-Path $legacyCtl -Leaf) (the shim for bctl's old name)" }
 $shim = Join-Path $Path ($(if ($Rid -like 'win-*') { 'tmux-shim/tmux.exe' } else { 'tmux-shim/tmux' }))
 if (-not (Test-Path $shim)) { $problems += "missing tmux-shim/$(Split-Path $shim -Leaf)" }
+foreach ($agent in @('codex', 'copilot', 'goose', 'pi')) {
+    $file = "agent-shim/$agent/$agent$(if ($Rid -like 'win-*') { '.exe' })"
+    if (-not (Test-Path (Join-Path $Path $file))) { $problems += "missing $file (gives $agent BeagleTerm's tools)" }
+}
 $ask = Join-Path $Path ($(if ($Rid -like 'win-*') { 'program-ask.exe' } else { 'program-ask' }))
 if (-not (Test-Path $ask)) { $problems += "missing $(Split-Path $ask -Leaf) (the Program Question helper)" }
 if (-not (Test-Path (Join-Path $Path 'agent-plugin/beagleterm/.claude-plugin/plugin.json'))) {

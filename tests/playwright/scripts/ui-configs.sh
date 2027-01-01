@@ -1,9 +1,9 @@
 #!/bin/bash
-# The review run of tests/ui-configs.spec.ts: every screen in every configuration, pictured, with the faults it
-# measured, in $OUT (default ./ui-configs-out at the repo root). Its own app instance and stack, on free ports: two
+# The review run of the tests/ui-configs*.spec.ts files: every screen in every configuration, pictured, with the faults each
+# test measured, in $OUT (default ./ui-configs-out at the repo root). Its own app instance and stack, on free ports: two
 # runs can share a machine. SPECS names other specs to run in the same stack. A fault does not fail this run; a screen
-# that did not open does. Without BEAGLE_E2E_UI_SWEEP_OUT (`tman e2e1 tests/ui-configs.spec.ts`) the spec writes nothing
-# and fails on a fault.
+# that did not open does. Without BEAGLE_E2E_UI_SWEEP_OUT (`tman e2e1 tests/ui-configs.spec.ts`) the specs write nothing
+# and fail on a fault.
 #
 # $OUT must be empty or missing: nothing already there is removed.
 #
@@ -12,7 +12,7 @@ set -uo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd) || exit 2
 OUT=${OUT:-$root/ui-configs-out}
 mkdir -p "$OUT" || exit 2
-OUT=$(cd "$OUT" && pwd) || exit 2 # the spec runs in another folder
+OUT=$(cd "$OUT" && pwd) || exit 2 # the specs run in another folder
 if [ -n "$(ls -A "$OUT")" ]; then echo "ui-configs: $OUT is not empty; name another folder in OUT or empty it" >&2; exit 2; fi
 app=$(mktemp -d "${TMPDIR:-/tmp}/beagle-ui-configs-app.XXXXXX") || exit 2
 trap 'rm -rf "$app"' EXIT
@@ -36,4 +36,4 @@ free=($(node -e 'const n=require("net"),a=n.createServer(),b=n.createServer();a.
 export BACKEND_PORT=${free[0]} BASE_URL=http://127.0.0.1:${free[1]}
 export BEAGLE_E2E_UI_SWEEP_OUT=$OUT
 command -v pwsh >/dev/null && export PSHOME=$(dirname "$(readlink -f "$(command -v pwsh)")")
-pnpm --dir tests/playwright exec playwright test ${SPECS:-tests/ui-configs.spec.ts} --retries=0 --reporter=list "$@"
+pnpm --dir tests/playwright exec playwright test ${SPECS:-tests/ui-configs.spec.ts tests/ui-configs-more.spec.ts tests/ui-configs-states.spec.ts} --retries=0 --reporter=list "$@"

@@ -38,6 +38,16 @@ internal static class RepositoryGit
             OutputEncoding = System.Text.Encoding.UTF8, Environment = Unattended,
         }, ct);
 
+    /// <summary>
+    /// A download nobody waits for, which may take as long as it gets on: it ends when it has written nothing for <paramref name="quiet"/>
+    /// (ask for its progress), or after <paramref name="most"/>, and <paramref name="ending"/> is told before.
+    /// </summary>
+    public static Task<ProcessRunner.BoundedResult> DownloadAsync(string folder, IReadOnlyList<string> args, TimeSpan quiet, TimeSpan most, Action ending, CancellationToken ct) =>
+        GitAsync(folder, args, new ProcessRunner.Options
+        {
+            Timeout = most, QuietTimeout = quiet, Ending = ending, MaxOutputBytes = 1 << 20, NullStandardInput = true, Environment = Unattended,
+        }, ct);
+
     /// <summary>Told of every git that is started here, with its folder and what it is asked: for counting them.</summary>
     internal static event Action<string, IReadOnlyList<string>>? Asked;
 
@@ -51,7 +61,7 @@ internal static class RepositoryGit
         Asked?.Invoke(folder, args);
         Counting.Value?.Add();
         return ProcessRunner.RunCappedAsync("git",
-            ["-C", folder, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"), .. args], ct, options);
+            ["-C", folder, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"), .. args], ct, options with { AskToStop = true });
     }
 
     /// <summary>The git folder that all worktrees of a repository share, there as long as the repository is; null outside git.</summary>
@@ -118,6 +128,85 @@ internal static class RepositoryGit
     public static async Task<IReadOnlyList<string>?> ChangedAsync(string folder, string from, string to, CancellationToken ct) =>
         Paths(await AboutCommitsAsync(folder, [from, to], ["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", "--end-of-options", from, to, "--"], ct).ConfigureAwait(false));
 
+    /// <summary>The files two commits differ in, each as <paramref name="to"/> has it; null when that cannot be told, or there are too many.</summary>
+    public static async Task<IReadOnlyList<FileVersion>?> VersionsAsync(string folder, string from, string to, CancellationToken ct) =>
+        await AboutCommitsAsync(folder, [from, to], ["diff", .. Raw, "--end-of-options", from, to, "--"], ct).ConfigureAwait(false) is { ExitCode: 0, TimedOut: false, Truncated: false } r
+            && ParseVersions(r.Stdout) is { Count: <= MaxPaths } versions ? versions : null;
+
+    /// <summary>
+    /// Every version of <paramref name="paths"/> that <paramref name="main"/>'s own line had after <paramref name="fork"/>, a merge with all it brought. Null when
+    /// that cannot be told.
+    /// </summary>
+    public static async Task<IReadOnlySet<FileVersion>?> VersionsSinceAsync(string folder, string fork, string main, IReadOnlyCollection<string> paths, CancellationToken ct)
+    {
+        var versions = new HashSet<FileVersion>();
+        foreach (var some in Named(paths))
+        {
+            if (await LogAsync(folder, [fork, main], ["--first-parent", "--diff-merges=first-parent", .. Raw, $"{fork}..{main}", "--", .. some], ct).ConfigureAwait(false) is not { } log) return null;
+            versions.UnionWith(ParseVersions(log));
+        }
+        return versions;
+    }
+
+    /// <summary>
+    /// Which of <paramref name="paths"/> the commits up to <paramref name="tip"/> changed themselves that none of <paramref name="held"/> has: a merge only what somebody
+    /// wrote in it, which is in none of its sides, and not what git put together. Null when that cannot be told.
+    /// </summary>
+    public static async Task<IReadOnlySet<string>?> ChangedByCommitsAsync(string folder, string tip, IReadOnlyList<string> held, IReadOnlyCollection<string> paths, CancellationToken ct)
+    {
+        string[] commits = [tip, .. held];
+        if (await LogAsync(folder, commits, ["--no-merges", .. Raw, tip, "--not", .. held, "--"], ct).ConfigureAwait(false) is not { } log) return null;
+        var own = ParseVersions(log).Select(v => v.Path).ToHashSet(StringComparer.Ordinal);
+        foreach (var some in Named([.. paths.Where(p => !own.Contains(p))]))
+        {
+            // Only as a patch does git leave out what it put together by itself. Every line of the files in it begins with a blank, a plus or a minus.
+            if (await LogAsync(folder, commits, ["--merges", "--full-history", "--cc", "-p", "-U0", "--no-color", "--no-textconv", "--no-renames", "--no-ext-diff", "--no-relative", "-z",
+                tip, "--not", .. held, "--", .. some], ct).ConfigureAwait(false) is not { } merges) return null;
+            var named = merges.Split('\n', '\0').Where(l => l.StartsWith(Combined, StringComparison.Ordinal)).Select(l => l[Combined.Length..]).ToList();
+            own.UnionWith(named);
+            // A name with a quote, a backslash or a control character is written otherwise here: each of those counts as changed.
+            if (named.Exists(n => n[0] == '"')) own.UnionWith(paths.Where(p => p.Any(c => c is '"' or '\\' || char.IsControl(c))));
+        }
+        return own;
+    }
+
+    private const string Combined = "diff --cc ";
+
+    /// <summary>A log of commits alone, without what the user's own settings would add to it; null when it cannot be told in full.</summary>
+    private static async Task<string?> LogAsync(string folder, IReadOnlyList<string> commits, IReadOnlyList<string> args, CancellationToken ct) =>
+        await AboutCommitsAsync(folder, commits, ["-c", "core.quotePath=false", "log", "--no-follow", "--no-show-signature", "--format=", .. args], ct).ConfigureAwait(false) is { ExitCode: 0, TimedOut: false, Truncated: false } r ? r.Stdout : null;
+
+    /// <summary>The paths as arguments, as many at a time as go on a command line, which Windows ends at 32,767 characters.</summary>
+    private static IEnumerable<IReadOnlyList<string>> Named(IReadOnlyCollection<string> paths)
+    {
+        const int most = 500, mostChars = 16_000;
+        var (some, chars) = (new List<string>(), 0);
+        foreach (var path in paths)
+        {
+            if (some.Count == most || some.Count > 0 && chars + path.Length > mostChars)
+            {
+                yield return some;
+                (some, chars) = ([], 0);
+            }
+            some.Add(":(top,literal)" + path);
+            chars += path.Length;
+        }
+        if (some.Count > 0) yield return some;
+    }
+
+    private static readonly string[] Raw = ["--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-relative", "-z"];
+
+    /// <summary>Reads <c>--raw -z</c>: for each file ":mode mode content content letter", and then its path.</summary>
+    private static List<FileVersion> ParseVersions(string raw)
+    {
+        var versions = new List<FileVersion>();
+        var parts = raw.Split('\0');
+        for (var i = 0; i + 1 < parts.Length; i++)
+            if (parts[i].TrimStart('\n') is [':', ..] about && about.Split(' ') is [_, var mode, _, var content, ..])
+                versions.Add(new(parts[++i], mode + " " + content));
+        return versions;
+    }
+
     /// <summary>
     /// The checkouts of the repository, the main one first, without those that have no commit. One whose folder was removed is
     /// still named until git prunes it. Null when git gave no answer.
@@ -163,6 +252,9 @@ internal static class RepositoryGit
         return paths.Length > MaxPaths ? null : paths;
     }
 }
+
+/// <summary>A file as one commit has it: <paramref name="Version"/> is its mode and content, all zeros where it was deleted.</summary>
+internal readonly record struct FileVersion(string Path, string Version);
 
 /// <summary>How many git processes one look started (<see cref="RepositoryGit.Count"/>).</summary>
 internal sealed class GitCount

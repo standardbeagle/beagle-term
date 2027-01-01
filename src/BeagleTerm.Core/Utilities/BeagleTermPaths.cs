@@ -156,6 +156,11 @@ public static class BeagleTermPaths
     /// </summary>
     public static string LeftoverSettingsPath => Path.Combine(DataDirectory, "leftovers.json");
 
+    /// <summary>Whose the worktrees, branches, terminals and temporary folders are that this instance made here, and what ends them (docs/features/lifetimes.md).</summary>
+    public static string LifetimesDirectory => Path.Combine(DataDirectory, LifetimesFolderName);
+
+    public const string LifetimesFolderName = "lifetimes";
+
     /// <summary>
     /// Whether this instance's daemon stops containers nobody uses, and how many in one pass (<c>container.setting</c>). Which
     /// containers it may stop is in <c>containers.kdl</c> beside it, which the user writes.

@@ -3,6 +3,7 @@ using BeagleTerm.PtyHost;
 using BeagleTerm.SessionServer.WindowsShells;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Sessions;
@@ -209,6 +210,19 @@ internal sealed partial class SessionManagerInstance : IDisposable
     /// store. Set by <c>sm.connect</c> alongside <see cref="IndexKey"/>; null keeps them memory-only.
     /// </summary>
     public TranscriptStore? Transcripts { get; set; }
+
+    /// <summary>Where it is put down whose each terminal is, before it starts. Set where a manager is registered; null: nowhere.</summary>
+    internal LifetimeStore? Lifetimes { get; set; }
+
+    /// <summary>A terminal needs the worktree it starts in, when that is one BeagleTerm knows.</summary>
+    /// <param name="folder">Null for one on another computer.</param>
+    /// <param name="until">The time it is meant to go on to, when whoever started it named one.</param>
+    private void RecordTerminal(string processId, LifetimeOwner? owner, string? folder, DateTimeOffset? until = null)
+    {
+        if (Lifetimes is not { } records) return;
+        var tree = folder is null ? null : records.WorktreeHolding(folder);
+        records.Write(Thing.Terminal(processId), owner ?? LifetimeOwner.Session(Id), until is { } at ? LifetimeEnd.AtTime(at) : LifetimeEnd.WithOwner, needs: tree is null ? [] : [tree]);
+    }
 
     /// <summary>How OSC 7577 owners are verified (<see cref="ProgramResumeTracker"/>). A test seam.</summary>
     internal IResumeProcessInspector ResumeInspector { get; set; } = ProcResumeInspector.Instance;
@@ -1900,7 +1914,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
         bool jobControl = true,
         string? processId = null,
         bool continueChat = false,
-        CellPixelSize? cell = null)
+        CellPixelSize? cell = null,
+        LifetimeOwner? owner = null)
     {
         // A terminal for a remote session would start on THIS computer: refuse, naming the way to
         // run it on the host (PsRemoteTerminalPolicy). One on the host is StartRemoteTerminalAsync's, for a caller that asks for that.
@@ -1924,7 +1939,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
         try
         {
             return await SpawnProcessAdmittedAsync(command, args, cols, rows, onExited, cancellationToken,
-                usePty, cwdOverride, extraEnv, tmuxPane, jobControl, processId ?? NewProcessId(), continueChat, cell);
+                usePty, cwdOverride, extraEnv, tmuxPane, jobControl, processId ?? NewProcessId(), continueChat, cell, owner);
         }
         finally { lock (_processAdmission) _spawnsInFlight--; }
     }
@@ -1940,12 +1955,14 @@ internal sealed partial class SessionManagerInstance : IDisposable
         bool jobControl,
         string processId,
         bool continueChat,
-        CellPixelSize? cell)
+        CellPixelSize? cell,
+        LifetimeOwner? owner)
     {
         await _processGate.WaitAsync(cancellationToken);
         ManagedProcess? managed = null;
         IPtyConnection? ptyConnection = null;
         string? startingId = null;
+        var recorded = false;
         try
         {
             lock (_processAdmission)
@@ -2051,6 +2068,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
             // Nor for a Windows shell: Ctrl+Z is that shell's own key, and nothing on this side can be suspended.
             var jobParent = usePty && jobControl && windows is null ? JobControlBash() : null;
 
+            RecordTerminal(processId, owner, cwd, Leftovers.LeftoverRules.UntilOf(env.GetValueOrDefault(Leftovers.LeftoverRules.UntilVar)));
+            recorded = true;
             try
             {
                 if (usePty)
@@ -2104,6 +2123,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
             managed = new ManagedProcess(model, ptyConnection, onExited, hasScreen: usePty)
             {
                 UnderJobParent = jobParent is not null,
+                AgentShims = usePty ? AgentPluginEnvironment.ShimmedIn(env) : [],
                 ShellTitle = windows?.Title,
                 OpeningQuery = windows is not null && usePty ? new OpeningCursorQuery() : null,
                 SecretsWithheld = usePty && agent ? Secrets.SecretUsage.WithheldNamesNow(environment: env) : [],
@@ -2138,6 +2158,9 @@ internal sealed partial class SessionManagerInstance : IDisposable
         {
             // Never listed, so never retired: its token ends here.
             if (startingId is not null) ProcessTokens.Revoke(startingId);
+            // One that did start, or may have, keeps its record.
+            if (spawnError is PtyHost.PtyHostSpawnUnsureException) Lifetimes?.NoteUnsure(Thing.Terminal(processId));
+            else if (recorded && ptyConnection is null) Lifetimes?.Forget(Thing.Terminal(processId));
             if (ptyConnection is not null)
             {
                 try
@@ -2156,6 +2179,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
                         ptyConnection.Dispose();
                         _unpublishedConnections.Remove(ptyConnection);
                     }
+                    Lifetimes?.Forget(Thing.Terminal(processId));
                 }
                 catch (Exception cleanupError)
                 {

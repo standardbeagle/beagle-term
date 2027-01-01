@@ -171,6 +171,7 @@ internal sealed partial class BacklogService
         // What can't be read now is not settled by that: what held the project before goes on holding it.
         Hold(project, now.Leftovers.Any() || (now.Unread && !first && _heldByBranches.Contains(project)));
         Count(FollowedProjects());
+        TellFetchTroubles();
         if (!now.Unread || now.Leftovers.Any()) BranchesSeen?.Invoke(now, name);
         return now;
     }

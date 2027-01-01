@@ -8,7 +8,8 @@
  *   in and NOT sent; an edited header goes out on Send;
  * - the persisted panel has its typed Authorization blanked, and a reload brings the panel back
  *   asking for it again, WITHOUT re-sending;
- * - `bctl http --send --json` sends and opens nothing.
+ * - `bctl http --send --json` sends and opens nothing;
+ * - a picked environment fills a request in, and the panel names the variable whose value was not kept.
  *
  * The unit layers pin each seam: the importer (HttpCommandLineTests), the http.request RPC with a
  * fake window (HttpClientRpcHandlerTests), redaction (HttpCredentialsTests), the window verb
@@ -28,6 +29,7 @@ import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { closeAllSessions, textarea, tabs, addDesktop, runCommand } from '../fixtures';
 import { buildBctl } from '../fixtures/bctl';
+import { hostInFront } from '../fixtures/file-table';
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 
 const active = '.desktop-content:not(.hidden)';
@@ -196,5 +198,55 @@ test.describe('http client', () => {
     await tabs(page).nth(otherTab).click();
     await expect(tabs(page).nth(otherTab)).toHaveClass(/active/, { timeout: 10_000 });
     await expect(anyHttpWidget(page)).toHaveCount(0);
+  });
+
+  test('a picked environment fills the request in, and names the variable to keep as a secret', async ({ page }) => {
+    const mark = randomUUID().slice(0, 8);
+    const name = `env-${mark}`;
+    const bctl = buildBctl();
+    await installBackendSocketSeam(page);
+    await closeAllSessions();
+    await page.goto('/?auto-session');
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    const host = await hostInFront(page);
+    const ask = (method: string, params: Record<string, unknown>) => page.evaluate(async ({ method, params }) => {
+      const rpc = (await import('/src/lib/stores/rpc.ts' as string)) as
+        { request(m: string, p: Record<string, unknown>): Promise<Record<string, unknown>> };
+      return rpc.request(method, params);
+    }, { method, params: { sessionManagerId: host, ...params } });
+
+    const saved = await ask('http:saveEnvironment', { environment: { name, variables: [
+      { name: 'base', value: `http://127.0.0.1:${port}`, enabled: true },
+      { name: 'token', value: `typed-${mark}`, enabled: true },
+    ] } });
+    try {
+      expect(saved.redacted).toEqual(['token']);
+      const script = Buffer.from(`$bc = '${bctl}'; Write-Output ('ready-' + '${mark}')`, 'utf16le').toString('base64');
+      await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);
+      await textarea(page).press('Enter');
+      await expect.poll(() => terminalText(page), { timeout: 30_000, message: 'the tile never ran its script' }).toContain(`ready-${mark}`);
+      await typeIn(page, terminals(page).first(), `& $bc http -H 'X-Probe: ${mark}' '{{base}}/echo'`);
+      const panel = panelWidget(page);
+      await expect(panel).toHaveCount(1, { timeout: 30_000 });
+      const before = hits;
+
+      const notice = panel.getByTestId('http-environment-secrets');
+      await expect(notice).toHaveCount(0);
+      await panel.getByTestId('http-environment').selectOption(name);
+      await expect(notice).toContainText('token');
+      await expect(notice).toContainText('{{secret:NAME}}');
+      await expect(notice).not.toContainText('base');
+      await panel.getByTestId('http-send').click();
+      await expect(panel.getByTestId('http-response-body')).toContainText(mark, { timeout: 30_000 });
+      expect(hits).toBe(before + 1);
+
+      // The blanked variable itself: nothing is sent, and the panel says what to do.
+      await (await headerValue(panel, 0)).fill('{{token}}');
+      await panel.getByTestId('http-send').click();
+      await expect(panel.getByTestId('http-error')).toContainText('{{secret:NAME}}', { timeout: 30_000 });
+      expect(hits).toBe(before + 1);
+    } finally {
+      await ask('http:deleteEnvironment', { name });
+    }
   });
 });

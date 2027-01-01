@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
@@ -2955,6 +2956,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             if (managed.Model.State != ProcessModelState.Exited || !managed.ExitReported) continue;
             if (!_processIndex.TryRemove(new KeyValuePair<string, ManagedProcess>(processId, managed)))
                 continue;
+            Lifetimes?.Store.Forget(Thing.Terminal(processId));
             _processOwners.TryRemove(processId, out _);
             RaiseProcessGone(processId);
             // The backstop must also retire what OnProcessExited would have (operation record,

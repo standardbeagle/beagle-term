@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionState } from '$lib/web/device-auth';
-import { createPhonePage, LINK_FOR_MS, phoneOffer } from './phone-page.svelte';
+import { createPhonePage, LINK_FOR_MS, LOAD_MS, phoneOffer } from './phone-page.svelte';
 
 type Reply = { status?: number; body?: unknown } | Error;
 const LINK = 'https://box.example:8444/.beagleterm/open/t1';
@@ -125,6 +125,45 @@ describe('a localhost page on the phone', () => {
     expect(h.pages.available).toBe(false);
     await h.pages.refresh();
     expect(h.pages.available).toBe(false);
+  });
+
+  it('offers a page that did not load again, with a new link for the same address', async () => {
+    const look = (id: string, loaded: boolean) => ({ body: { available: true, pages: [{ id, computer: 'box', port: 5173, loaded }] } });
+    const again = { body: { ...opened.body, id: 'pg_2', link: LINK + '2' } };
+    const h = host({
+      look: [{ body: { available: true, pages: [] } }, look('pg_1', false), look('pg_1', false), look('pg_1', false), look('pg_2', false), look('pg_2', true)],
+      open: [opened, new Error('offline'), again]
+    });
+    const stop = h.pages.watch();
+    await settle();
+    await h.pages.openLink(from, 'pg_0');
+    await settle();
+    // It may still be on its way.
+    expect(h.pages.lost).toEqual([]);
+    await vi.advanceTimersByTimeAsync(LOAD_MS);
+    expect(h.pages.lost).toEqual(['pg_1']);
+    await h.pages.openAgain('pg_1');
+    expect(h.pages.problem).toEqual({ id: 'pg_1', text: expect.stringContaining('did not answer') });
+    await h.pages.openAgain('pg_1');
+    expect(h.calls.at(-1)).toEqual(h.calls[0]);
+    expect(h.calls[0].body).toMatchObject({ port: 5173, path: '/docs?a=b', over: 'pg_0' });
+    expect(h.tabs).toEqual([LINK + '#part', LINK + '2#part']);
+    expect(h.pages.lost).toEqual([]);
+    await vi.advanceTimersByTimeAsync(LOAD_MS);
+    expect(h.pages.open.map((p) => p.id)).toEqual(['pg_2']);
+    expect(h.pages.lost).toEqual([]);
+    stop();
+  });
+
+  it('does not offer a page again that was opened before this visit of the app', async () => {
+    const h = host({ look: [{ body: { available: true, pages: [{ id: 'pg_0', computer: 'box', port: 3000, loaded: false }] } }] });
+    const stop = h.pages.watch();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.pages.open).toHaveLength(1);
+    expect(h.pages.lost).toEqual([]);
+    await h.pages.openAgain('pg_0');
+    expect(h.calls).toEqual([]);
+    stop();
   });
 
   it('an answer from before the page opened does not take it away', async () => {

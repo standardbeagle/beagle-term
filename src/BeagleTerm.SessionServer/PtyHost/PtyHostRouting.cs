@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.PtyHost.Protocol;
 using BeagleTerm.Utilities;
 
@@ -326,7 +327,13 @@ internal static class PtyHostRouting
         // Only where a running program's folder cannot be renamed: that refusal is what keeps the sweep off a copy in use.
         var dir = MakeReady(options, sweepFormer: OperatingSystem.IsWindows());
         var psi = StartInfo(options, dir, PathSettings.Current);
-        using var process = Process.Start(psi) ?? throw new InvalidOperationException("the PTY host did not start");
+        var host = Thing.Host($"ptyhost-{Guid.NewGuid():N}"); // its own: one that finds the place taken ends at once, and the other goes on
+        var record = LifetimeStore.Current?.Write(host, LifetimeOwner.Server, LifetimeEnd.Outlives("terminals go on in it when the server is replaced, and it ends with the last of them"));
+        Process? started;
+        try { started = Process.Start(psi) ?? throw new InvalidOperationException("the PTY host did not start"); }
+        catch { LifetimeStore.Current?.Forget(host); throw; }
+        using var process = started;
+        if (record is not null) LifetimeStore.Current?.NameProcess(record, process.Id);
         // The host writes to no console; closing our ends keeps it from holding the daemon's.
         try { process.StandardInput.Close(); process.StandardOutput.Close(); process.StandardError.Close(); } catch { }
         ServerLog.Log($"ptyhost: started pid {process.Id} from {dir}");

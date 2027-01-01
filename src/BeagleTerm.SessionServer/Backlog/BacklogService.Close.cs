@@ -325,7 +325,7 @@ internal sealed partial class BacklogService
                 return (Outcome.Refused, null, "Its worktree could not be made again: " + missing);
             try
             {
-                await worktrees.RemakeAsync(removed, CancellationToken.None, planned => Commit(i => i with { Worktree = planned, WorktreeState = "active" }) is not null).ConfigureAwait(false);
+                await worktrees.RemakeAsync(removed, ended.Id, CancellationToken.None, planned => Commit(i => i with { Worktree = planned, WorktreeState = "active" }) is not null).ConfigureAwait(false);
             }
             catch (BacklogWorktreeNotRecordedException) { return (Outcome.NotSaved, null, null); }
             catch (Exception ex)

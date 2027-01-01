@@ -159,8 +159,8 @@ function describeEnvironment() {
 
 // The MCP servers the client offered at session/new or session/load (ACP `mcpServers`). MOCK_ACP_MCP_CAPS
 // ("http", "http,sse") is what the mock advertises as mcpCapabilities; MOCK_ACP_RECORD_MCP names a file the
-// offered list is written to (a unit test reads what the agent was given). `/mcp`, `/mcp-tools` and
-// `/mcp-notice <title>` are test probes: list the servers, or start the client's stdio `beagleterm` server
+// offered list is written to (a unit test reads what the agent was given). `/mcp`, `/mcp-tools`,
+// `/mcp-notice <title>` and `/mcp-call <tool> <json arguments>` are test probes: list the servers, or start the client's stdio `beagleterm` server
 // and speak MCP to it, as a real agent does.
 let mcpServers = [];
 // Also as arguments (--mcp-caps=http, --record-mcp=<file>), so a test sets them without touching the
@@ -181,7 +181,7 @@ function recordMcp(params) {
   }
 }
 // One MCP exchange with the offered stdio server `name`: initialize, initialized, then `calls` in order.
-function mcpSession(name, calls) {
+function mcpSession(name, calls, patienceMs = 30000) {
   return new Promise((resolve) => {
     const server = mcpServers.find((s) => s.name === name && !s.type);
     if (!server) { resolve({ error: 'no stdio server ' + name }); return; }
@@ -194,7 +194,7 @@ function mcpSession(name, calls) {
     let out = '';
     const waiting = new Map();
     let next = 1;
-    const timer = setTimeout(() => { try { child.kill(); } catch (_) {} resolve({ error: 'timeout' }); }, 30000);
+    const timer = setTimeout(() => { try { child.kill(); } catch (_) {} resolve({ error: 'timeout' }); }, patienceMs);
     child.on('error', (e) => { clearTimeout(timer); resolve({ error: 'spawn failed: ' + e.message }); });
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (d) => {
@@ -443,7 +443,7 @@ function handle(msg) {
       const trimmed = text.trim();
       if (process.argv.includes('--hold-turns')) break;
       if (lead) { ledTurn = { id, sessionId, text }; ledSession = sessionId; appendHistory(sessionId, text, null); lead('prompt', { text }); break; }
-      if (trimmed === '/mcp' || trimmed === '/mcp-tools' || trimmed.startsWith('/mcp-notice')) {
+      if (trimmed === '/mcp' || trimmed === '/mcp-tools' || trimmed.startsWith('/mcp-notice') || trimmed.startsWith('/mcp-call ')) {
         const say = (body) => {
           notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: body } } });
           reply(id, { stopReason: 'end_turn' });
@@ -455,6 +455,12 @@ function handle(msg) {
             if (r.error) { say('MCP-TOOLS: ERROR ' + r.error); return; }
             const tools = ((r.results[0].result || {}).tools || []).map((t) => t.name);
             say('MCP-TOOLS: ' + tools.length + ' ' + tools.filter((n) => /^(notice_post|message_send|terminal_list)$/.test(n)).join(','));
+          });
+        } else if (trimmed.startsWith('/mcp-call ')) {
+          // It may ask the user: as long as such a call waits for an answer.
+          const [, tool, args] = /^\/mcp-call (\S+) ([\s\S]*)$/.exec(trimmed) || [];
+          mcpSession('beagleterm', [['tools/call', { name: tool, arguments: JSON.parse(args || '{}') }]], 600000).then((r) => {
+            say('MCP-CALL: ' + (r.error ? 'ERROR ' + r.error : toolText(r.results[0])));
           });
         } else {
           const title = trimmed.slice('/mcp-notice'.length).trim() || 'Mock agent notice';

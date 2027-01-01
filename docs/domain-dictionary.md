@@ -36,6 +36,12 @@ nobody can read, even while its owner runs; **detached** when it was started to 
 **unproven** when nothing shows whose it is (left alone, a fault of ours).
 - Avoid: orphan (losing its parent proves nothing), zombie.
 
+**Lifetime record**
+What a **session server** puts down before it makes a worktree, branch, terminal, helper process or temporary folder: its **owner** (whom it
+was made for), its **end** (what ends it, or that it outlives its owner on purpose), what it **needs**, and what goes **with** it.
+Clean-up reads it first, and ends nothing that another record still needs.
+- Avoid: lease (room on a **machine**), lock, tag.
+
 **Idle container**
 A running container that nothing on its **host** has used for the idle time. It is stopped, never removed, and only when a setting or its own label
 says that it may be. One of which that can't be told is *unproven* and stays.
@@ -169,6 +175,11 @@ Several **questions** from one agent, asked in rounds and closed by a summary th
 Something a program shows beside its terminal: a note, table, chart, form, plan or page, with buttons that report back to it.
 - Avoid: panel (one of the places a surface can be shown), popup.
 
+**Page shelf**
+Where the **session server** keeps the text of the large pages that **surfaces**, **notices** and **questions** show: in `posts.db`, read
+when somebody opens one. A surface **holds** its page there while it is up. The code's type is `PageShelf`.
+- Avoid: page cache (nothing else has the text).
+
 **Permission request**
 An agent's question whether it may use a tool or change a file, asked in its chat or terminal.
 - Avoid: approval prompt, consent (another client asking to act on a terminal).
@@ -288,6 +299,11 @@ What a **backlog item** will change, needs and waits for, written before it may 
 The branch the work of a **backlog item** starts from and ends on, where that is not the repository's default. Named by the item or its **project**.
 - Avoid: target branch, main (unless it is the default).
 
+**Background fetch**
+The one download a **host** runs in a repository to bring the remote's branches here for the **backlog**. It goes on when whoever asked no longer waits
+("still being fetched"), and waits longer after each failure. In the code: `BacklogFetch`; a branch that failed more than once in a row is a `FetchTrouble`.
+- Avoid: sync, pull (that changes a worktree), poll.
+
 **Agent slot**
 Room for one working **agent** on a **host**. An agent that only waits can give it up and keep its terminal.
 - Avoid: seat, worker.
@@ -319,6 +335,15 @@ A finished item goes on in the conversation and the folder it had, in a new term
 **Prompt hold**
 The word of a terminal's **agent** that it needs something only the user can do at its prompt. It stands until the user has typed there, and keeps the terminal from its close.
 - Avoid: block, wait.
+
+**Agent setup**
+BeagleTerm's tools written into an **agent**'s own settings, with the user's yes: on the card that asks once, by the agent's switch in
+Settings > Add-ons, or with `bctl agents setup`. An agent that gets the tools for one start needs none.
+- Avoid: install, registration, integration (the code's `AgentIntegration` is one agent and whether it is set up).
+
+**Agent shim**
+The small program with an **agent**'s name that stands first on a **terminal**'s PATH and starts the real one with BeagleTerm's tools.
+- Avoid: wrapper, proxy.
 
 ## Runs and long-lived programs
 

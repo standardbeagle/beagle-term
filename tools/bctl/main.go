@@ -141,6 +141,7 @@ func init() {
 		{name: "notice", run: cmdNotice},
 		{name: "backlog", run: cmdBacklog},
 		{name: "branches", run: cmdBranches},
+		{name: "worktree", run: cmdWorktree},
 		{name: "ask", run: cmdAsk},
 		{name: "edit", run: cmdEdit},
 		{name: "project", run: cmdProject},
@@ -292,7 +293,7 @@ Usage:
   bctl plugin install [--scope user|project|local] [--dry-run]   Install the beagleterm Claude Code plugin (all skills +
                                 the MCP server) from files this binary carries; works offline, on any host
   bctl plugin export|path [--dir <path>]   Write the plugin's marketplace out / print where it goes
-  bctl agents setup --agent <claude|codex|opencode|gemini|copilot|all> [--scope user|project] [--dry-run]
+  bctl agents setup --agent <name>[,...]|all [--scope user|project] [--dry-run]
                                 Register the MCP server and skills with those agent CLIs (keeps your config, saves backups)
   bctl secret list|has|run|set|import  Use and add keys the user stored in Settings > Secrets: "secret run [<name>...] -- <cmd>"
                                 runs <cmd> with them in its environment (values are never printed)
@@ -350,6 +351,7 @@ Usage:
   bctl backlog add|list|remove|move|pause|resume|limit|retry|source   Queue agent sessions (claude, agy) for a project;
                                 this host's session server starts each when there is room (bctl backlog --help)
   bctl branches [merge|drop]    The work of a project that is not on main; bring it there or give it up on record
+  bctl worktree show [PATH]     Whose a worktree is, when it ends, and what still needs it
   bctl ask --title <q> [--option id=label[:detail]]... [--recommend id] [--multi|--text|--confirm]
                                 Ask the user and print their answer, through the open Program Question
                                 Protocol (any terminal that implements it); same as program-ask (--help)

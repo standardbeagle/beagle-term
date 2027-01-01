@@ -1,4 +1,7 @@
+using BeagleTerm.Lifetimes;
 using BeagleTerm.PowerShell.Git;
+using BeagleTerm.SessionServer.Branches;
+using BeagleTerm.SessionServer.Lifetimes;
 
 namespace BeagleTerm.SessionServer.Capabilities;
 
@@ -26,6 +29,12 @@ internal sealed class GitWorktreeOps
     private readonly GitService _git;
 
     internal GitWorktreeOps(GitService git) => _git = git;
+
+    /// <summary>Where it is put down whose each worktree and branch is, and read what still needs one; null: nowhere.</summary>
+    internal LifetimeKeeper? Lifetimes { get; set; }
+
+    /// <summary>Asked for by name, for work that goes on after whoever asked is gone.</summary>
+    private static readonly LifetimeEnd UntilRemoved = LifetimeEnd.Outlives("whoever asked for it removes it");
 
     internal sealed record Worktree(string Path, string? Head, string? Branch, bool IsMain, bool Locked, bool Prunable);
 
@@ -166,7 +175,14 @@ internal sealed class GitWorktreeOps
         return null;
     }
 
-    internal async Task<object> AddAsync(string cwd, string path, string branch, string? baseRef, CancellationToken ct)
+    /// <summary>Makes it with the user's own git, hooks and all. False also when nobody can tell which repository it would be in.</summary>
+    private async Task<bool> MakeAsync(WorktreeCreation creation, CancellationToken ct)
+    {
+        try { return (await creation.MakeAsync(Lifetimes?.Store, (folder, args, token) => _git.RunGitAsync(args, folder, token), r => r.ExitCode == 0, ct).ConfigureAwait(false)).ExitCode == 0; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    internal async Task<object> AddAsync(string cwd, string path, string branch, string? baseRef, LifetimeOwner owner, CancellationToken ct)
     {
         var full = ValidateNewWorktreePath(path);
         ValidateBranch(branch);
@@ -176,10 +192,8 @@ internal sealed class GitWorktreeOps
         if (existing.Any(w => string.Equals(w.Path, full, PathComparison)))
             throw new ArgumentException("A worktree already exists at that path");
 
-        var args = new List<string> { "worktree", "add", "-b", branch, "--", full };
-        if (baseRef is not null) args.Add(baseRef);
-        var r = await _git.RunGitAsync(args, cwd, ct).ConfigureAwait(false);
-        return new { success = r.ExitCode == 0, path = full, branch, error = r.ExitCode == 0 ? null : PublicGitError };
+        var made = await MakeAsync(new(cwd, branch, owner, UntilRemoved) { Path = full, From = baseRef }, ct).ConfigureAwait(false);
+        return new { success = made, path = full, branch, error = made ? null : PublicGitError };
     }
 
     /// <summary>
@@ -217,6 +231,8 @@ internal sealed class GitWorktreeOps
             // It may have written until it ended.
             if (await RefusedAsync(cwd, wt.Path, acknowledge, ct).ConfigureAwait(false) is { } late) return late;
         }
+        // Also when nothing would be lost: a program that works there would have its folder taken away.
+        if (Directory.Exists(wt.Path) && Lifetimes?.WhyKept(Thing.Worktree(wt.Path)) is not null) return InUse();
 
         if (Directory.Exists(wt.Path) && !IsCleared(wt.Path))
         {
@@ -231,7 +247,9 @@ internal sealed class GitWorktreeOps
             if (await RefusedAsync(cwd, wt.Path, acknowledge, ct).ConfigureAwait(false) is { } since) return since;
         }
         var r = await _git.RunGitAsync(["worktree", "remove", "--", wt.Path], cwd, ct).ConfigureAwait(false);
-        return r.ExitCode == 0 ? new { success = true } : Failed();
+        if (r.ExitCode != 0) return Failed();
+        Lifetimes?.Store.Forget(Thing.Worktree(wt.Path));
+        return new { success = true };
     }
 
     /// <summary>Why the folder may not be deleted as it is now, or null.</summary>
@@ -334,14 +352,12 @@ internal sealed class GitWorktreeOps
     /// <summary>Not an error of git: a program holds the folder, and the removal can be asked for again.</summary>
     private static object InUse() => new { success = false, reason = "in-use" };
 
-    internal async Task<object> BranchCreateAsync(string cwd, string name, string? baseRef, CancellationToken ct)
+    internal async Task<object> BranchCreateAsync(string cwd, string name, string? baseRef, LifetimeOwner owner, CancellationToken ct)
     {
         ValidateBranch(name);
         if (baseRef is not null) ValidateRevision(baseRef);
-        var args = new List<string> { "branch", name };
-        if (baseRef is not null) args.Add(baseRef);
-        var r = await _git.RunGitAsync(args, cwd, ct).ConfigureAwait(false);
-        return new { success = r.ExitCode == 0, error = r.ExitCode == 0 ? null : PublicGitError };
+        var made = await MakeAsync(new(cwd, name, owner, UntilRemoved) { From = baseRef }, ct).ConfigureAwait(false);
+        return new { success = made, error = made ? null : PublicGitError };
     }
 
     internal async Task<object> BranchDeleteAsync(string cwd, string name, IReadOnlyList<string>? acknowledge, CancellationToken ct)
@@ -351,6 +367,9 @@ internal sealed class GitWorktreeOps
         // the current branch of the requesting worktree).
         var worktrees = await ListAsync(cwd, ct).ConfigureAwait(false);
         if (worktrees.Any(w => w.Branch == name)) return Refused("checked-out", []);
+
+        if (Lifetimes is { } lifetimes && await RepositoryGit.CommonAsync(cwd, ct).ConfigureAwait(false) is { } repository
+            && lifetimes.WhyKept(Thing.Branch(repository, name)) is not null) return Refused("needed", []);
 
         var del = await _git.RunGitAsync(["branch", "-d", "--", name], cwd, ct).ConfigureAwait(false);
         if (del.ExitCode == 0) return new { success = true, error = (string?)null };

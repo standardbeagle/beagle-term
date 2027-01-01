@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
@@ -44,6 +45,12 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         Register("session.resize", RpcWork.Plumbing, HandleSessionResize);
         Register("session.input", RpcWork.Plumbing, HandleSessionInput);
     }
+
+    /// <summary>Where it is put down whose each terminal is, before it starts; null: nowhere.</summary>
+    internal LifetimeStore? Lifetimes { get; set; }
+
+    /// <summary>Whether it runs here; null when this handler does not have it.</summary>
+    internal bool? Runs(string sessionId) => _sessions.TryGetValue(sessionId, out var session) ? session.ExitedAt is null : null;
 
     /// <summary>
     /// Detaches all sessions attached to the specified client. Called during client disconnect cleanup.
@@ -177,6 +184,8 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             // E2E only, as process.spawn (MinimalShells): no profile or rc files in a test run's shells.
             (executable, commandLine) = MinimalShellPolicy.Apply(executable, commandLine);
             SpawnCommandResolver.ThrowIfUnresolvedForPty(executable);
+            Lifetimes?.Write(Thing.Terminal(sessionId), LifetimeOwner.User, LifetimeEnd.Outlives("it runs until whoever opened it closes it"),
+                needs: Lifetimes.WorktreeHolding(cwd) is { } tree ? [tree] : []);
             ptyConnection = await SpawnPtyAsync(new Porta.Pty.PtyOptions
             {
                 App = executable,
@@ -193,24 +202,32 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             ExecutableNotFoundException notFound)
         {
             RpcErrorScrub.LogFault("session.create", ex);
+            Lifetimes?.Forget(Thing.Terminal(sessionId));
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, notFound.Message,
                 new { command = notFound.Command, reason = notFound.Reason }, cancellationToken);
             return;
         }
         catch (PtyHost.PtyHostSpawnUnsureException ex)
         {
+            Lifetimes?.NoteUnsure(Thing.Terminal(sessionId));
             RpcErrorScrub.LogFault("session.create", ex);
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, ex.Message,
                 new { command, reason = PtyHost.PtyHostSpawnUnsureException.Reason }, cancellationToken);
             return;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException)
+        {
+            Lifetimes?.Forget(Thing.Terminal(sessionId));
+            throw;
+        }
+        catch (Exception ex)
         {
             // Any other start failure (a refused cwd, an exhausted pty pool, a ConPTY fault) used
             // to escape to the dispatcher's catch-all: answered, but not as a session.create
             // failure the client could tell apart. Fixed text — the exception names host paths
             // (security rule 3) — and the request's id.
             RpcErrorScrub.LogFault("session.create", ex);
+            Lifetimes?.Forget(Thing.Terminal(sessionId));
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, SpawnFailedMessage,
                 new { command, reason = "spawn-failed" }, cancellationToken);
             return;
@@ -234,6 +251,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             // Nothing holds the terminal yet: a failure here would strand its child and its master.
             try { ptyConnection.Kill(); } catch { }
             ptyConnection.Dispose();
+            Lifetimes?.Forget(Thing.Terminal(sessionId));
             throw;
         }
         ServerLog.Log($"Client {client.Id[..8]} attached to session {sessionId}");
@@ -242,6 +260,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         {
             ptyConnection.Kill();
             ptyConnection.Dispose();
+            Lifetimes?.Forget(Thing.Terminal(sessionId));
             if (!request.IsNotification)
             {
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
@@ -453,6 +472,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
 
         session.Exited -= OnSessionExited;
         session.Dispose();
+        Lifetimes?.Forget(Thing.Terminal(sessionId));
 
         if (!request.IsNotification)
         {
@@ -623,6 +643,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
     private void OnSessionExited(string sessionId, int exitCode)
     {
         ServerLog.Log($"OnSessionExited: session={sessionId} exitCode={exitCode} clientCount={_clients.Count}");
+        Lifetimes?.Forget(Thing.Terminal(sessionId));
 
         var notification = JsonRpcProtocol.SerializeNotification("session.exited", new
         {

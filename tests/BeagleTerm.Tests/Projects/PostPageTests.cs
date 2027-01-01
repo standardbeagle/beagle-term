@@ -195,4 +195,49 @@ public sealed class PostPageTests : IDisposable
         NoTextHeld(store);
         Assert.Equal(large, new PostStore(Db).PageOf(HashOf(large)));
     }
+
+    [Fact]
+    public void A_page_leaves_memory_only_once_the_file_has_it_as_it_is()
+    {
+        var (spoiled, html) = (Page('a'), Page('b'));
+        var store = new PostStore(Db);
+        using var db = new SqliteConnection($"Data Source={Db};Pooling=False");
+        db.Open();
+        void Run(string sql) { using var cmd = db.CreateCommand(); cmd.CommandText = sql; cmd.ExecuteNonQuery(); }
+        // Something else under its name already: put right.
+        Run($"INSERT INTO pages(hash, body) VALUES('{HashOf(html)}', 'x')");
+        Assert.Equal(html, store.HtmlOf(store.Add(Notice("n", html)).Post));
+        NoTextHeld(store);
+        // What the file gives back is not what was written: the text stays.
+        Run("CREATE TRIGGER spoil AFTER INSERT ON pages BEGIN UPDATE pages SET body = 'x' WHERE hash = NEW.hash; END");
+        Assert.Equal(spoiled, store.Get(store.Add(Notice("s", spoiled)).Post.Id)!.Html);
+    }
+
+    /// <summary>A build that kept pages up to 1 MB in the row left them there; the rows are rewritten once no other daemon writes them.</summary>
+    [Fact]
+    public void A_page_an_older_build_left_in_its_row_moves_out_once_the_file_is_this_daemons()
+    {
+        var html = Page('a');
+        var post = new PostStore(Db).Add(Notice("n", "<p>x</p>")).Post;
+        using (var db = new SqliteConnection($"Data Source={Db};Pooling=False"))
+        {
+            db.Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "UPDATE posts SET post_json = replace(post_json, $was, $html)";
+            cmd.Parameters.AddWithValue("$was", JsonSerializer.Serialize("<p>x</p>").Trim('"'));
+            cmd.Parameters.AddWithValue("$html", JsonSerializer.Serialize(html).Trim('"'));
+            Assert.Equal(1, cmd.ExecuteNonQuery());
+        }
+        var store = new PostStore(Db);
+        Assert.Equal(html, store.Get(post.Id)!.Html);
+        Assert.Equal(0, PagesInFile());
+
+        store.SettlePages();
+        foreach (var s in new[] { store, new PostStore(Db) })
+        {
+            NoTextHeld(s);
+            Assert.Equal(html, s.HtmlOf(s.Get(post.Id)!));
+        }
+        Assert.Equal(1, PagesInFile());
+    }
 }

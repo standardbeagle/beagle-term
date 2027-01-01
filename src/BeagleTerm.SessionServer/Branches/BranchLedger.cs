@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using BeagleTerm.Capabilities;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Lifetimes;
 
 namespace BeagleTerm.SessionServer.Branches;
 
@@ -56,6 +58,8 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     /// <summary>How long nobody has touched a branch before its work counts as left behind.</summary>
     public TimeSpan Quiet { get; set; } = BranchRule.DefaultQuiet;
     public BranchDrops Drops => drops;
+    /// <summary>What still needs a worktree or a branch; null: nobody put that down, as in a test without a server.</summary>
+    public LifetimeKeeper? Lifetimes { get; init; }
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
@@ -402,13 +406,17 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     {
         // Asked now: the copy took a while to make, and somebody can have come since.
         if (WorkersOf(project, facts).InUse) return "somebody has its folder open";
+        if (facts.Local && Lifetimes is { } lifetimes && await RepositoryGit.CommonAsync(folder, CancellationToken.None).ConfigureAwait(false) is { } repository
+            && lifetimes.WhyKept(Thing.Branch(repository, facts.Name)) is { } wanted) return wanted;
         if (facts.Worktree is { } tree && Directory.Exists(tree))
         {
+            if (Lifetimes?.WhyKept(Thing.Worktree(tree)) is { } needed) return needed;
             if (!await IsLinkedAsync(tree, CancellationToken.None).ConfigureAwait(false)) return "it is checked out in the project's own folder";
             if ((await RepositoryGit.CommitAsync(tree, "HEAD", CancellationToken.None).ConfigureAwait(false)).Sha != facts.Tip) return "something was committed there since";
             // Never forced: git refuses when a file in it was changed or added since. What the repository ignores goes with the folder.
             var gone = await RepositoryGit.RunAsync(folder, ["worktree", "remove", "--", tree], CancellationToken.None).ConfigureAwait(false);
             if (gone.ExitCode != 0) return "its worktree could not be removed";
+            Lifetimes?.Store.Forget(Thing.Worktree(tree));
         }
         else if (facts.Worktree is not null) await RepositoryGit.RunAsync(folder, ["worktree", "prune"], CancellationToken.None).ConfigureAwait(false);
         if (facts.Local && (await RepositoryGit.RunAsync(folder, ["update-ref", "-d", "refs/heads/" + facts.Name, facts.Tip], CancellationToken.None).ConfigureAwait(false)).ExitCode != 0)

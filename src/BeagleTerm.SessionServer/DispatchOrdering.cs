@@ -229,6 +229,9 @@ internal static class DispatchOrdering
         // Leftover processes: a list reads the process table; ending them and the setting keep the order they were sent in.
         Add(Unordered, Leftovers.LeftoverRpcHandler.ListMethod);
         Add((_, _) => "leftover", Leftovers.LeftoverRpcHandler.ReapMethod, Leftovers.LeftoverRpcHandler.ModeMethod);
+        // Whose a worktree is: a look reads small files; a record and its end keep the order they were sent in.
+        Add(Unordered, Lifetimes.LifetimeRpcHandler.ShowMethod);
+        Add((_, _) => "lifetime", Lifetimes.LifetimeRpcHandler.RecordMethod, Lifetimes.LifetimeRpcHandler.ForgetMethod);
         // Containers: a list looks at the host; a start waits for a health check, and holds up nothing else its client asks.
         Add(Unordered, Containers.ContainerRpcHandler.ListMethod, Containers.ContainerRpcHandler.StartMethod);
         Add((_, _) => "container", Containers.ContainerRpcHandler.StopIdleMethod, Containers.ContainerRpcHandler.SettingMethod);

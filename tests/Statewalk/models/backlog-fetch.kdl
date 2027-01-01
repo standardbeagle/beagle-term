@@ -1,0 +1,111 @@
+// How the backlog keeps its copy of origin's branches up to date in the background (BacklogFetch).
+//
+// A fetch may take longer than anyone waits for it. Ended by that clock, it left a file as large as what had come, the next try began
+// from nothing, and none was ever done: in a folder far behind, 96 such files filled a disk in an afternoon. So whoever asks has an
+// answer after 25 seconds and the fetch goes on. It is ended only when nothing comes any more, and what it wrote is removed then, because git
+// itself never does that, however it ends. After a failure the next try waits longer each time, unless the user wants something
+// of the repository or its remote was reached by another way.
+//
+// Safety: a repository has at most one fetch (`one-fetch-per-repository`), and nothing of a try that has ended stays on the disk
+// (`no-file-of-an-ended-try`).
+//
+// Left out: what the limits are and that a git that is asked to stop gets time for it (ProcessRunnerStopTests), files that are not of this
+// try or that somebody has open, how long the wait is after which failure, and the clean-up of old files (BacklogFetchTests).
+//
+// Driven against the real BacklogFetch and its clean-up on a repository's folder; git is the driver's, which writes the file git would and
+// ends when the step says so. The clock is the test's.
+model "backlog-fetch"
+fixture "a-repository-behind-its-remote"
+
+actor "backlog" role="backlog"
+
+machine "Fetch" {
+    state "Idle" initial=#true terminal=#true observe="no fetch runs, and the last one did not fail"
+    state "Running" observe="git downloads, and whoever asked waits for it"
+    state "AnsweredLate" observe="git still downloads; whoever asks is told at once that it is not known yet"
+    state "Stopping" observe="nothing came any more: git is being ended, and what it left is still there"
+    state "BackedOff" terminal=#true observe="the last try failed, and the next one waits"
+    instance "fetch"
+
+    action "asked" description="a look needs main as it is now; while the last try's wait lasts, it starts nothing" {
+        move from="Idle" to="Running"
+        roles "backlog"
+        effect instance="file" from="None" to="Written"
+    }
+    action "answerDue" environment=#true description="25 seconds have passed: whoever waits is answered, and git goes on" {
+        move from="Running" to="AnsweredLate"
+        roles "backlog"
+    }
+    action "arrived" environment=#true description="the download is complete: git gives its file its name" {
+        move from="Running" to="Idle"
+        move from="AnsweredLate" to="Idle"
+        roles "backlog"
+        effect instance="file" from="Written" to="None"
+    }
+    action "cutOff" environment=#true description="the remote hangs up: git ends and leaves its file, which is removed" {
+        move from="Running" to="BackedOff"
+        move from="AnsweredLate" to="BackedOff"
+        roles "backlog"
+        effect instance="file" from="Written" to="None"
+    }
+    action "wentQuiet" environment=#true description="nothing came for too long: git is asked to stop" {
+        move from="Running" to="Stopping"
+        move from="AnsweredLate" to="Stopping"
+        roles "backlog"
+    }
+    action "stopped" environment=#true description="git has ended: its file is removed" {
+        move from="Stopping" to="BackedOff"
+        roles "backlog"
+        effect instance="file" from="Written" to="None"
+    }
+    action "waitOver" environment=#true description="a look comes after the wait" {
+        move from="BackedOff" to="Running"
+        roles "backlog"
+        effect instance="file" from="None" to="Written"
+    }
+    action "userWants" environment=#true description="the user starts or plans an item there: the next look does not wait" {
+        move from="BackedOff" to="Running"
+        roles "backlog"
+        effect instance="file" from="None" to="Written"
+    }
+    action "reachedElsewhere" environment=#true description="the user fetched by hand: the next look does not wait" {
+        move from="BackedOff" to="Running"
+        roles "backlog"
+        effect instance="file" from="None" to="Written"
+    }
+}
+
+machine "File" {
+    state "None" initial=#true terminal=#true observe="no temporary file of the fetch in the repository"
+    state "Written" observe="the temporary file of the fetch is there"
+    instance "file"
+}
+
+machine "Second" {
+    state "None" initial=#true terminal=#true observe="no second git downloads into the repository"
+    state "Running" terminal=#true observe="two at once download into the repository"
+    instance "second"
+
+    action "askedToo" description="another look asks meanwhile: it waits for the same fetch, or is told that it waits" {
+        move from="None" to="None"
+        roles "backlog"
+        requires "not (fetch is Idle)" bound=#true
+    }
+}
+
+invariant "one-fetch-per-repository" "second is None"
+invariant "no-file-of-an-ended-try" "file is Written => (fetch is Running or fetch is AnsweredLate or fetch is Stopping)"
+
+variant "left-lying" expect="no-file-of-an-ended-try" description="git is ended, and nobody removes what it left" {
+    remove "Fetch.stopped" "effect"
+}
+
+variant "each-its-own" expect="one-fetch-per-repository" description="whoever asks starts a fetch" {
+    change "Second.askedToo" {
+        description "another look asks meanwhile, and starts a second git"
+    }
+    remove "Second.askedToo" "move"
+    add "Second.askedToo" {
+        move from="None" to="Running"
+    }
+}

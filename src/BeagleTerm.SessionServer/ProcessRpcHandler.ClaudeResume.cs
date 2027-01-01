@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -152,7 +154,7 @@ internal sealed partial class ProcessRpcHandler
             else
             {
                 if (!gone.CanRecreate) throw new ResumeRefusedException(ResumeRefusals.FolderGone, "Its branch is gone or in use, so the worktree cannot be made again.");
-                made = await RecreateWorktreeAsync(gone.Project!, gone.Root!, gone.Branch!, gone.Registered, ct);
+                made = await RecreateWorktreeAsync(sessionId, gone.Project!, gone.Root!, gone.Branch!, gone.Registered, ct);
                 if (!Directory.Exists(cwd))
                 {
                     cwd = made.Path;
@@ -201,7 +203,7 @@ internal sealed partial class ProcessRpcHandler
         var mayRun = false;
         try
         {
-            try { place = await _threadHost.CreateInAsync(from); }
+            try { place = await _threadHost.CreateInAsync(from, sessionId); }
             catch (ChatQueueRefusedException) { throw new ResumeRefusedException(ResumeRefusals.NoWorktree, "A new worktree could not be made of this folder."); }
             if (ThreadSlots is { } slots)
             {
@@ -387,11 +389,20 @@ internal sealed partial class ProcessRpcHandler
         return (project.Main, root, branch, free, trees?.Any(t => t.Path == root) == true);
     }
 
-    private static async Task<BacklogWorktree> RecreateWorktreeAsync(string project, string root, string branch, bool registered, CancellationToken ct)
+    private async Task<BacklogWorktree> RecreateWorktreeAsync(string sessionId, string project, string root, string branch, bool registered, CancellationToken ct)
     {
         // Forced only past git's own memory of this removed folder. Else git itself refuses a branch that is in use elsewhere.
-        string[] force = registered ? ["--force"] : [];
-        var add = await RepositoryGit.RunAsync(project, ["worktree", "add", .. force, "--", root, branch], ct);
+        ProcessRunner.BoundedResult add;
+        try
+        {
+            add = await new WorktreeCreation(project, branch, LifetimeOwner.Session(sessionId), LifetimeEnd.Merged) { Path = root, BranchExists = true, MayBeListed = registered }
+                .MakeAsync(Lifetimes?.Store, ct);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException)
+        {
+            RpcErrorScrub.LogFault("process.claudeResume worktree", ex);
+            throw new ResumeRefusedException(ResumeRefusals.NoWorktree, "The worktree could not be made again.");
+        }
         if (add.ExitCode != 0)
         {
             ServerLog.Log($"process.claudeResume: git worktree add: {add.Stderr.Trim()}");

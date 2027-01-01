@@ -111,6 +111,28 @@ public sealed class BacklogReadyRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task An_item_that_waits_names_the_files_in_common_and_what_brings_each()
+    {
+        async Task<string> Add(params string[] touches)
+        {
+            var id = Item(await CallAsync("backlog.add", new { project = "app", prompt = "x" })).GetProperty("id").GetString()!;
+            await CallAsync("backlog.setPlan", new { id, revision = 0, plan = Plan(touches) });
+            return id;
+        }
+        var one = await Add("src/a.cs", "src/b.cs");
+        _service.Store.Put(_service.Store.Get(one)! with { ChangedPaths = ["src/b.cs", "src/c.cs", "src/d.cs", "src/e.cs"] });
+        var two = await Add("src/a.cs", "src/b.cs", "src/c.cs", "src/d.cs");
+        var why = Planning(two).GetProperty("why");
+        Assert.Equal(("overlaps", one, 4), (why.GetProperty("code").GetString(), why.GetProperty("itemId").GetString(), why.GetProperty("filesTotal").GetInt32()));
+        Assert.Equal(["src/a.cs plan plan", "src/b.cs plan both", "src/c.cs plan branch", "src/d.cs plan branch"],
+            why.GetProperty("files").EnumerateArray().Select(f => $"{f.GetProperty("path").GetString()} {f.GetProperty("by").GetString()} {f.GetProperty("otherBy").GetString()}"));
+
+        // Any other reason has none.
+        var three = Item(await CallAsync("backlog.add", new { project = "app", prompt = "x" })).GetProperty("id").GetString()!;
+        Assert.Equal(JsonValueKind.Null, Planning(three).GetProperty("why").GetProperty("files").ValueKind);
+    }
+
+    [Fact]
     public async Task An_item_that_changes_nothing_says_so_until_a_change_of_it_was_seen()
     {
         async Task<bool> NoFile(string id) => (await CallAsync("backlog.list", new { })).GetProperty("result").GetProperty("items").EnumerateArray()

@@ -747,6 +747,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
     }
 
+    /// <summary>The agents whose shims this terminal was started with (<see cref="AgentPluginEnvironment.ShimmedIn"/>). Not known after a live upgrade.</summary>
+    internal IReadOnlyList<string> AgentShims { private get; init; } = [];
+
+    /// <summary>Its agent runs without BeagleTerm's tools although the terminal offers them: its shell found the real program before the shim.</summary>
+    internal bool AgentWentPastShim { get { lock (_activityLock) return _foundAgentWentPast; } }
+    private bool _foundAgentWentPast;
+
     /// <summary>The agent this terminal was started as, by a name that is only that agent's; any other start is looked up in the process table.</summary>
     private string? SpawnedAgent => AgentCatalog.Named(ActivityClassifier.ProgramName(Model.Command))?.Program;
 
@@ -842,6 +849,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                         ServerLog.Log($"activity: {Model.Id} {previous} is gone: its working/blocked/idle status records and background report dropped");
                 }
                 _foundAgent = found;
+                _foundAgentWentPast = found is not null && AgentShims.Contains(found) && AgentPluginEnvironment.WentPastShim(found, agentProcess!.Args);
                 // Another process is another run of the agent: its session is not the one before it, however that one ended.
                 if (_foundAgentPid != 0 && _foundAgentPid != (agentProcess?.Pid ?? 0))
                 {

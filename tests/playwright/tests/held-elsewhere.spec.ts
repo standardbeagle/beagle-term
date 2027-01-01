@@ -16,6 +16,7 @@
  *   1. A runs a terminal. B takes it over: A's Inbox card appears, named, with Take over here and Dismiss.
  *   2. A takes it back from its Inbox: the card goes, and A's terminal takes keys again.
  *   3. B takes it again, then B closes (its backend stops): A's card goes without a reload, and A's pane is live.
+ *      bctl reaches A again: B, started last, had the instance's control socket.
  */
 import { test, expect, type Page } from '@playwright/test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -32,6 +33,7 @@ import {
 } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted } from '../fixtures/layout-signals';
 import { backendWsOptions } from '../fixtures/dev-token';
+import { buildBctl } from '../fixtures/bctl';
 
 const repo = resolve(__dirname, '../../..');
 const backendPort = Number(process.env.BACKEND_PORT || '5280');
@@ -69,6 +71,16 @@ async function secondBackendUp(): Promise<boolean> {
     req.on('error', () => done(false));
     req.on('timeout', () => { req.destroy(); done(false); });
   });
+}
+
+/** What `bctl status` says went wrong, or '' when a window answered on the instance's control socket. */
+function bctlStatusError(): string {
+  const env: NodeJS.ProcessEnv = { ...process.env, BEAGLETERM_INSTANCE: instance, UID: process.env.BEAGLE_E2E_UID ?? 'beagle-e2e' };
+  // The window this run was started from, if any, is not the one asked.
+  delete env.BEAGLE_CONTROL_SOCKET;
+  delete env.BEAGLE_CONTROL_KEY;
+  const run = spawnSync(buildBctl(), ['status'], { env, encoding: 'utf8', timeout: 20_000 });
+  return run.status === 0 ? '' : run.stderr || String(run.error ?? `exit ${run.status}`);
 }
 
 type Frame = { type: string; payload: Record<string, unknown> };
@@ -207,6 +219,8 @@ test('a "held in another window" card names its terminal, follows takeovers, and
     await openInbox(a);
     await expect(heldCards(a)).toHaveCount(0);
 
+    expect(bctlStatusError()).toBe('');
+
     // 1. Window B (a second backend on the same instance) takes the terminal: A is told, and its card is named.
     second = startSecondBackend();
     await expect.poll(secondBackendUp, { timeout: 120_000, message: 'the second backend never answered /health' }).toBe(true);
@@ -237,6 +251,7 @@ test('a "held in another window" card names its terminal, follows takeovers, and
     await typeLine(a, `Write-Output "${marker}-after"`);
     await expect.poll(() => readXtermContent(a), { timeout: 20_000, message: 'window A did not get its terminal back' })
       .toContain(`${marker}-after`);
+    await expect.poll(bctlStatusError, { timeout: 30_000, message: 'bctl did not reach window A after window B closed' }).toBe('');
   } finally {
     b?.close();
     stopSecondBackend();

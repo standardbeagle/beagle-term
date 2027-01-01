@@ -128,6 +128,21 @@ public sealed class HttpRequestRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task ATypedValueAroundASecret_IsMaskedWhole()
+    {
+        _handler.Respond = req => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(req.Headers.GetValues("X").Single()) };
+        var env = new HttpEnvironment { Name = "e", Variables = [new HttpKeyValue { Name = "token", Value = "typed-{{secret:API_TOKEN}}" }] };
+
+        var result = await _runner.SendAsync(new HttpRequestSpec
+        {
+            Url = "https://echo.test",
+            Headers = [new HttpKeyValue { Name = "X", Value = "{{secret:API_TOKEN}} {{token}}" }],
+        }, env, CancellationToken.None);
+
+        Assert.Equal("[secret] [secret]", result.Response.Body);
+    }
+
+    [Fact]
     public async Task MissingVariablesAndSecrets_FailByName_AndSendNothing()
     {
         var env = new HttpEnvironment { Name = "e" };
