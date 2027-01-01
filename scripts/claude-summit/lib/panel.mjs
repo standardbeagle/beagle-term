@@ -104,7 +104,9 @@ export function panelDriver(ev, {url, agent}) {
       const fold = chat.getByTestId('turn-fold').last();
       if (await fold.count()) {
         await d.click(fold.getByTestId('turn-fold-toggle'), "the line of the turn's work");
-        for (const row of await fold.locator('.row-toggle[aria-expanded="false"]').all()) await d.click(row, (await row.innerText()).trim());
+        const closed = fold.locator('.row-toggle[aria-expanded="false"]');
+        // One that is opened is no longer in the list.
+        while (await closed.count()) await d.click(closed.first(), (await closed.first().innerText()).trim());
         return;
       }
       if (!await chat.getByTestId('chat-work').count()) return ev.note('the finished turn shows nothing of the tools it used');

@@ -23,7 +23,7 @@ export const agy = {
     open: (cwd, rest) => `/acp --cwd ${cwd} agy${rest ? ' ' + rest : ''}`,
     layer: '.acp-layer',
     /** A plan has the card that `/claude` has. */
-    permission: '.acp-permission:not(:has(.acp-question)), [data-testid="acp-plan"] .permission-overlay',
+    permission: '.acp-permission:not(:has(.acp-question)), .permission-overlay:has([data-testid="acp-plan"])',
     approve: '.acp-option-btn:not(.deny), .approve-btn >> nth=0', deny: '.acp-option-btn:text-matches("reject|deny|^no", "i")',
     question: '.acp-permission:has(.acp-question)',
     prepareHome() {},
