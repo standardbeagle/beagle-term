@@ -35,7 +35,8 @@ themselves; `ProjectRegistry.ListOffered()` is the same list in the daemon.
   operation or check); one with a folder that is really there. A folder on a drive that isn't there now counts as there.
 - Not offered: a project whose every folder is in a system temp directory, gone, or an agent's work folder (`.cache`,
   `.local/state`, `.local/share`, the agents' own dot folders and those named after them such as `.claude-empty-…`, and a
-  folder named `scratch`, all under the home directory).
+  folder named `scratch`, all under the home directory; and, anywhere, a `.tman` folder and Worktrack's copy of a task,
+  `<repository>.tasks/<task id>`).
 - One folder is one project: when its remote changes, or it gains one, the entry under the old key is listed no more. What is
   filed under it (backlog items and sources, posts, goals, sightings, dropped branches, the pin) moves to the new key once
   the old one has been out of use for an hour, unless the folder now holds a repository made since (another project). What
@@ -65,7 +66,9 @@ that as "too old to summarize" and the dock showed no Projects section at all, a
 plugin's hooks reported was dropped. `DaemonRoutingTests` holds the daemon to "registered means routed".
 
 A project is listed while it has a terminal, a running check or operation, or one that finished in the
-last 6 hours. A listing carries no turns and reads no commits; `project.summary {key}` (detail) does.
+last 6 hours. A check or operation lists only a project that is pinned or has a folder outside the temporary and
+agents' places above, judged by path (`ProjectOffer.ListedByRuns`): runs in a throwaway copy are hidden with it. A
+terminal always lists its project, and `project.summary {key}` answers for a hidden one too. A listing carries no turns and reads no commits; `project.summary {key}` (detail) does.
 
 ## Pull requests and issues: `project.work`
 

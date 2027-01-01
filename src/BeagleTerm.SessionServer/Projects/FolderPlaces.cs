@@ -38,6 +38,12 @@ internal sealed class FolderPlaces
     /// <summary>A folder of this name under the home directory holds throwaway copies.</summary>
     private const string Scratch = "scratch";
 
+    /// <summary>tman's own folder, wherever it is: in a repository, or a Windows one seen from WSL.</summary>
+    private const string TmanFolder = ".tman";
+
+    /// <summary>Worktrack checks each task out in <c>&lt;repository&gt;.tasks/&lt;task id&gt;</c>, beside the repository.</summary>
+    private const string TaskCopies = ".tasks";
+
     private static readonly string[] MountParents = ["/mnt", "/media", "/run/media", "/Volumes", "/net"];
 
     private static readonly HashSet<string> RemoteFileSystems = new(StringComparer.Ordinal)
@@ -109,12 +115,32 @@ internal sealed class FolderPlaces
     public FolderPlace ByPath(string folder)
     {
         if (_tempRoots.Any(t => Within(folder, t))) return FolderPlace.Temporary;
+        if (IsToolsCopy(folder)) return FolderPlace.AgentWork;
         if (_homes.FirstOrDefault(h => Within(folder, h)) is not { } home) return FolderPlace.Real;
         var under = folder[home.Length..].Replace('\\', '/').Trim('/');
         return AgentHomes.Any(a => under == a || under.StartsWith(a + "/", StringComparison.Ordinal)
                 || (!a.Contains('/') && under.StartsWith(a + "-", StringComparison.Ordinal))) || under.Split('/').Contains(Scratch)
             ? FolderPlace.AgentWork : FolderPlace.Real;
     }
+
+    /// <summary>
+    /// In a folder a tool makes for its copies wherever the work is. The task id is asked for too, so that a folder of the
+    /// user's own that only ends in <c>.tasks</c> stays a project.
+    /// </summary>
+    private static bool IsToolsCopy(string folder)
+    {
+        var parts = folder.Split('/', '\\');
+        for (var i = 0; i < parts.Length; i++)
+        {
+            if (parts[i] == TmanFolder) return true;
+            if (i > 0 && IsTaskId(parts[i]) && parts[i - 1].Length > TaskCopies.Length
+                && parts[i - 1].EndsWith(TaskCopies, StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>A ULID, as Worktrack names a task's folder.</summary>
+    private static bool IsTaskId(string name) => name.Length == 26 && name[0] is >= '0' and <= '7' && name.All(char.IsAsciiLetterOrDigit);
 
     /// <summary>What is mounted now, read once for a whole review.</summary>
     public Look Now() => new(this, MountsIn(_mounts()), MountsIn(_fstab()));
