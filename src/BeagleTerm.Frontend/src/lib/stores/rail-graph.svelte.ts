@@ -8,7 +8,7 @@
  * Two layers, so that "exactly one desktop's derivation ran" is true:
  *
  * 1. **Cells.** Keyed boxes of small plain objects (`rail-cells.ts`). A store that replaces a whole
- *    collection on every write is read ONLY by its splitter, an `$effect` that projects every key and
+ *    collection on every write is read ONLY by its splitter, an `$effect.pre` that projects every key and
  *    writes the cells whose projection changed. The comparison is against the splitter's own last
  *    projection, a plain `Map` (IMPL-NOTES 1), so a splitter never subscribes to the cells it writes.
  *    Cells are seeded synchronously before any effect exists (IMPL-NOTES 2).
@@ -475,15 +475,18 @@ export function createRailGraph(src: RailGraphSources) {
   });
 
   const disposeRoot = $effect.root(() => {
-    $effect(splitStructure);
-    $effect(splitTasks);
-    $effect(splitPanels);
-    $effect(splitInterruptions);
-    $effect(splitHosts);
-    $effect(splitTurns);
-    $effect(splitChats);
-    $effect(splitActivity);
-    $effect(splitFailures);
+    // Before the page is drawn, never after: a cell written in a plain `$effect` lands when this pass has drawn its
+    // lists already, and Svelte (5.62 to 5.64) then loses the second drawing. A desktop whose docked terminal came back
+    // into the console stayed at "2 running".
+    $effect.pre(splitStructure);
+    $effect.pre(splitTasks);
+    $effect.pre(splitPanels);
+    $effect.pre(splitInterruptions);
+    $effect.pre(splitHosts);
+    $effect.pre(splitTurns);
+    $effect.pre(splitChats);
+    $effect.pre(splitActivity);
+    $effect.pre(splitFailures);
     // The standing reader: keeps every desktop's list and aggregate live while nothing on screen
     // reads them (rail collapsed, another lens), so a badge is right the moment it is shown.
     $effect(() => {

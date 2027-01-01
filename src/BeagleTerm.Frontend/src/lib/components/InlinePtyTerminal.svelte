@@ -1557,7 +1557,9 @@
           flow?.parsed(data.length);
           inputLatency.outputParsed(sid);
           if (perfEnabled()) perfEchoPainted(sid, arrivedAt);
-          maxCursorY = nextMaxCursorY(maxCursorY, pty!.terminal.buffer.active);
+          // A dock can take the terminal away while this was being written.
+          if (!pty) return;
+          maxCursorY = nextMaxCursorY(maxCursorY, pty.terminal.buffer.active);
           notePainted();
           scheduleGrowLiveFit();
         });
