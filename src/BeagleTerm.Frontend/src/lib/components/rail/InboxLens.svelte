@@ -865,7 +865,7 @@
   }
   .choices {
     padding: 0 10px 10px;
-    color: var(--text-secondary);
+    color: var(--text-muted);
   }
 
   .choices > p {

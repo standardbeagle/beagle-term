@@ -284,7 +284,8 @@ describe('what only a daemon lists', () => {
       const at: Wait = { ...planned, item: { ...planned.item, itemId: null }, account };
       given({ waits: [at], total: 1, hidden: [] });
       await render();
-      const c = card(`account:${account.key}`)!;
+      const c = host!.querySelector('[data-testid="inbox-account-choices"]')!.closest<HTMLElement>('[data-inbox-key]')!;
+      expect(c.dataset.inboxKey).toBe(`account:${account.key}`);
       expect(c.textContent).toContain('Your choice goes to all 2 sessions.');
       const buttons = [...c.querySelectorAll<HTMLButtonElement>('[data-testid="prompt-choice"]')];
       expect(buttons.map((b) => b.textContent?.trim())).toEqual(['Exit Claude Code', 'Change login']);
