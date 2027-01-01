@@ -9,7 +9,8 @@ namespace BeagleTerm.Capabilities;
 /// THE rule for which parts of an HTTP request definition are credentials, and what becomes of a
 /// typed one when the definition leaves the request panel. One copy, asked by every place that
 /// persists a request (the daemon's collection store, the daemon's desktop layout and the GUI's own
-/// layout: an <c>httpRequest</c> panel's attachment payload), by copy-as-curl and by the history.
+/// layout: an <c>httpRequest</c> panel's attachment payload), by copy-as-curl, by the history and by the
+/// environments a request takes its variables from.
 ///
 /// <para>
 /// A credential is a basic-auth password, a bearer token, an API key value, the password in a URL's
@@ -97,7 +98,46 @@ public static partial class HttpCredentials
     public static HttpRequestSpec NamesOnly(HttpRequestSpec request) =>
         Withhold(request, Placeholder, everyValue: true) with { RedactedFields = null };
 
-    private static HttpRequestSpec Withhold(HttpRequestSpec request, string with, bool everyValue = false)
+    /// <summary>
+    /// The environment as it may be written down, and as the window is given it: a variable that holds a
+    /// typed credential is empty and marked <c>redacted</c>.
+    /// </summary>
+    public static HttpEnvironment ForPersistence(HttpEnvironment environment) =>
+        Blanked(environment, v => TypedCredentials(v.Name, v.Value).Count > 0);
+
+    /// <summary>The environment for a caller that needs no values: names and references.</summary>
+    public static HttpEnvironment NamesOnly(HttpEnvironment environment) =>
+        Blanked(environment, v => !HoldsNoTypedCredential(v.Value, IsCookie(v.Name)));
+
+    // A file written by hand can hold a null anywhere.
+    private static HttpEnvironment Blanked(HttpEnvironment environment, Func<HttpKeyValue, bool> withheld) => environment with
+    {
+        Variables = (environment.Variables ?? []).Where(v => v is not null)
+            .Select(v => v with { Name = v.Name ?? "", Value = v.Value ?? "" })
+            .Select(v => withheld(v) ? v with { Value = "", Redacted = true } : v with { Redacted = v.Redacted && v.Value.Length == 0 })
+            .ToList(),
+    };
+
+    /// <summary>
+    /// The credentials typed into an environment's variable, each as it can come back in a response: the
+    /// whole value when the name says it is one, and what a URL holds (its password, a query parameter
+    /// named like one). Empty when there is none.
+    /// </summary>
+    public static IReadOnlyList<string> TypedCredentials(string name, string value)
+    {
+        var typed = new List<string>();
+        var cookie = IsCookie(name);
+        if ((cookie || NamesCredential(name)) && !IsCount(name, value) && !HoldsNoTypedCredential(value, cookie))
+        {
+            typed.Add(value);
+            typed.Add(Scheme().Replace(value, "").Trim());
+        }
+        Withhold(new HttpRequestSpec { Url = value }, "", typed: typed);
+        return typed.Concat(typed.Select(Uri.UnescapeDataString)).Where(t => t.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    /// <param name="typed">Takes each value that is withheld.</param>
+    private static HttpRequestSpec Withhold(HttpRequestSpec request, string with, bool everyValue = false, List<string>? typed = null)
     {
         // What an earlier persist blanked and the user has not yet re-entered stays listed: a restored
         // panel re-persists its (still blank) definition, and the notice must survive that.
@@ -116,6 +156,7 @@ public static partial class HttpCredentials
         {
             if (HoldsNoTypedCredential(value, cookie)) return value;
             Note(field);
+            typed?.Add(value);
             return with;
         }
 
@@ -187,7 +228,11 @@ public static partial class HttpCredentials
         if (mark && selected(safeAuth) != selected(auth)) safeAuth = safeAuth with { Redacted = true };
 
         var url = WithoutUserinfoPassword(request.Url ?? "", out var password);
-        if (password) Note("URL password");
+        if (password is not null)
+        {
+            Note("URL password");
+            typed?.Add(password);
+        }
         if (url.IndexOfAny(['?', '#']) is >= 0 and var start) url = url[..(start + 1)] + Pairs(url[(start + 1)..], QueryKind, "&#");
         // A row goes out as it is written, so its value can hold more pairs, or the URL's fragment.
         var query = Named(Rows(request.Query, (name, value) =>
@@ -290,9 +335,9 @@ public static partial class HttpCredentials
     /// <c>https://user:pass@host/…</c> → <c>https://user@host/…</c>, unless the password is only references.
     /// A password with an unencoded <c>/</c>, <c>?</c> or <c>#</c> makes the URL invalid; it is left out all the same.
     /// </summary>
-    private static string WithoutUserinfoPassword(string url, out bool redacted)
+    private static string WithoutUserinfoPassword(string url, out string? password)
     {
-        redacted = false;
+        password = null;
         // A reference holds a ':' of its own, so positions are found with references blotted out.
         var text = Reference().Replace(url, m => new string('_', m.Length));
         var start = LeadingScheme().Match(text).Length;
@@ -309,14 +354,14 @@ public static partial class HttpCredentials
             at = text.LastIndexOf('@');
         }
         if (at < colon || HoldsNoTypedCredential(url[(colon + 1)..at])) return url;
-        redacted = true;
+        password = url[(colon + 1)..at];
         return url[..colon] + url[at..];
     }
 
     /// <summary>
     /// A desktop attachment payload as it may be stored. An <c>httpRequest</c> panel's payload carries
     /// its definition as a JSON string (<c>args.request</c>); that definition is put through
-    /// <see cref="ForPersistence"/>. A definition that cannot be read is dropped rather than stored
+    /// <see cref="ForPersistence(HttpRequestSpec)"/>. A definition that cannot be read is dropped rather than stored
     /// unchecked (the panel then does not come back, which loses nothing it could not re-create).
     /// Every other payload is returned as it came.
     /// </summary>

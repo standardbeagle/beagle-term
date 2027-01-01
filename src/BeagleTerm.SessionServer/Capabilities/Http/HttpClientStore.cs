@@ -12,7 +12,8 @@ internal sealed record HttpStoreList<T>(IReadOnlyList<T> Items, string? Problem,
 
 /// <summary>
 /// Why a save or delete was refused, as an allowlisted message; null on success. <c>Redacted</c> names
-/// the typed credentials a saved collection had blanked (<c>"&lt;request&gt;: Authorization header"</c>).
+/// the typed credentials that were blanked: in a collection <c>"&lt;request&gt;: Authorization header"</c>, in
+/// an environment the variable.
 /// </summary>
 internal sealed record HttpStoreOutcome(string? Error, string? Preserved = null, IReadOnlyList<string>? Redacted = null)
 {
@@ -35,6 +36,8 @@ internal sealed record HttpStoreOutcome(string? Error, string? Preserved = null,
 /// <para>
 /// A secret's VALUE is refused on save: an environment stores <c>{{secret:NAME}}</c>, and the value is
 /// resolved at send time from the host's leases. The check is against every value this host holds.
+/// A typed credential is blanked on save (<see cref="HttpCredentials"/>). One that stands in
+/// <c>environments.json</c> already, written by hand or by an earlier version, is the user's and stays.
 /// </para>
 /// </summary>
 internal sealed class HttpClientStore
@@ -141,7 +144,35 @@ internal sealed class HttpClientStore
             if (v.Name.Length == 0 || v.Name.Length > MaxNameChars) return new("Every variable needs a name of at most 200 characters");
         if (AnyString(JsonSerializer.SerializeToElement(environment, Json), _containsSecretValue))
             return new("This environment contains a secret's value; refer to it as {{secret:NAME}} instead");
-        return Upsert(EnvironmentsFile, environment, e => e.Name, MaxEnvironments);
+        var safe = HttpCredentials.ForPersistence(environment);
+        var redacted = safe.Variables.Zip(environment.Variables).Where(v => v.First.Value != (v.Second.Value ?? ""))
+            .Select(v => v.First.Name).Distinct(StringComparer.Ordinal).ToList();
+        lock (_gate)
+        {
+            var current = Read<HttpEnvironment>(EnvironmentsFile);
+            if (current.Unavailable) return new(NotRead);
+            var saved = current.Items.FirstOrDefault(e => e.Name == environment.Name);
+            var outcome = Upsert(EnvironmentsFile, WithSavedValues(safe, environment, saved), e => e.Name, MaxEnvironments);
+            return outcome.Error is null && redacted.Count > 0 ? outcome with { Redacted = redacted } : outcome;
+        }
+    }
+
+    /// <summary>
+    /// A variable that came blank and marked, as a listing gives it, was not changed by the caller: what the
+    /// file holds for it stays. Variables of one name are matched in their order.
+    /// </summary>
+    private static HttpEnvironment WithSavedValues(HttpEnvironment safe, HttpEnvironment given, HttpEnvironment? saved)
+    {
+        var values = (saved?.Variables ?? []).Where(v => v?.Name is not null)
+            .GroupBy(v => v.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => new Queue<HttpKeyValue>(g), StringComparer.Ordinal);
+        return safe with
+        {
+            Variables = safe.Variables.Zip(given.Variables, (variable, came) =>
+                values.TryGetValue(variable.Name, out var same) && same.TryDequeue(out var old) && came is { Redacted: true, Value.Length: 0 }
+                    ? variable with { Value = old.Value ?? "", Redacted = old.Redacted }
+                    : variable).ToList(),
+        };
     }
 
     public HttpStoreOutcome DeleteCollection(string name) => Delete<HttpCollection>(CollectionsFile, c => c.Name == name);
