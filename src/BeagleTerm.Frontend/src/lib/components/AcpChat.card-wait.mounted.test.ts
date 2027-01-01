@@ -138,4 +138,11 @@ describe('what the agent of an /acp chat asks on a surface', () => {
     expect(shown('post-marker')).not.toBeNull();
     expect(shown('interview-chip')).not.toBeNull();
   });
+
+  it('draws a report nobody is asked about above the transcript', async () => {
+    await attached();
+    asks('report', `acp-${SESSION}`, { review: undefined, data: { markdown: 'Three tables moved' } });
+    await settle();
+    expect(shown('agent-carousel')?.textContent).toContain('report');
+  });
 });

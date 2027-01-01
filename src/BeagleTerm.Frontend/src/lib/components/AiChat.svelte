@@ -495,7 +495,7 @@
 
   <!-- The agent detail view's carousel: what this chat's agent posted for the user, one card at a time above
        the transcript, which keeps the rest of the height. -->
-  {#if surfaceOwner}<AgentCarousel owners={[surfaceOwner]} {desktopId} />{/if}
+  {#if surfaceOwner}<AgentCarousel owners={[surfaceOwner]} {desktopId} panels />{/if}
 
   {#if brief}<ProjectBriefLine {brief} />{/if}
   <ChatTranscript bind:this={transcript} onFindClosed={() => { if (!composer?.focusInput()) rootRef?.focus({ preventScroll: true }); }} {session} {provider} chatRoot={rootRef} {hostId} agentDir={place?.cwd ?? pane?.cwd}
