@@ -31,7 +31,8 @@ mode: `off`, `report` (it looks and says what it would do) or `auto` (it also do
 
 **Leftover**
 A process that a terminal, or an agent in it, left running after it ended, with everything under it. It is **clear** when its owner
-provably ended (the **session server** ends it), **detached** when it was started to outlive its owner (left alone while it works), and
+provably ended (the **session server** ends it), or when it is a follower such as `tail -f` whose parent is gone and whose output
+nobody can read, even while its owner runs; **detached** when it was started to outlive its owner (left alone while it works), and
 **unproven** when nothing shows whose it is (left alone, a fault of ours).
 - Avoid: orphan (losing its parent proves nothing), zombie.
 

@@ -329,6 +329,12 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
             var fullBytes = JsonSerializer.SerializeToUtf8Bytes(full, RunspaceHostProtocol.Json).Length;
             var trimmedBytes = JsonSerializer.SerializeToUtf8Bytes(trimmed, RunspaceHostProtocol.Json).Length;
             Assert.True(trimmedBytes * 10 < fullBytes * 7, $"trimmed {trimmedBytes} bytes of {fullBytes}");
+
+            // The members left out come from the host too, which has the runspace.
+            var one = trimmed.Single(r => r.DisplayName == "one.txt");
+            Assert.True(one.Partial);
+            Assert.Equal(full.Single(r => r.DisplayName == "one.txt").Properties.Keys, sm.GetRowDetails(one.Id, one.Path)!.Properties.Keys);
+            Assert.Null(sm.GetRowDetails("gone", null));
         }
         finally
         {

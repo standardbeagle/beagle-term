@@ -11,7 +11,7 @@ namespace BeagleTerm.Statewalk;
 /// process table on a test clock.
 ///
 /// Bindings: a sweep = <see cref="LeftoverWatch.SweepAsync"/> every minute for longer than <see cref="LeftoverWatch.IdleFor"/>;
-/// userEndsAll = <see cref="LeftoverWatch.ReapNowAsync"/> with every pid of the table, of the server that has the terminals (during the
+/// readerGoes = the kernel's answer about the follower's pipe turns; userEndsAll = <see cref="LeftoverWatch.ReapNowAsync"/> with every pid of the table, of the server that has the terminals (during the
 /// hand-over: of both); begins = the first server lets go of its terminals and what it saw goes over as in the manifest; finishes = the
 /// next one reads it; userPresses = the press as the notices get it.
 /// Observed: whether each process is in the table and its owner is, and the host notices' store.
@@ -19,7 +19,7 @@ namespace BeagleTerm.Statewalk;
 sealed class LeftoverReaperDriver : IScenarioDriver, ILeftoverHost
 {
     public const string Fixture = "agent-with-a-server-and-a-job-through-an-upgrade";
-    private const int AgentPid = 50, Server = 90, Detached = 91, Job = 92;
+    private const int AgentPid = 50, Server = 90, Detached = 91, Job = 92, Follower = 93, Logger = 94, Child = 95;
     private const string First = "first", Second = "second";
 
     private readonly FakeTimeProvider _time = new(DateTimeOffset.Parse("2026-12-30T16:43:45Z", CultureInfo.InvariantCulture));
@@ -30,7 +30,7 @@ sealed class LeftoverReaperDriver : IScenarioDriver, ILeftoverHost
     private readonly LeftoverWatch _first, _next;
     private HandedLeftovers? _handed;
     private string _upgrade = "Before";
-    private bool _idle, _closed;
+    private bool _idle, _closed, _readerGone;
     private long _cpu;
 
     public LeftoverReaperDriver()
@@ -43,6 +43,9 @@ sealed class LeftoverReaperDriver : IScenarioDriver, ILeftoverHost
         Add(Started(Server, First, agent: true));
         Add(Started(Detached, First, agent: true) with { IgnoresHangup = true });
         Add(Started(Job, Second, agent: false));
+        Add(Started(Follower, First, agent: true) with { Name = "tail", Args = ["-f", "one.log"] });
+        Add(Started(Logger, First, agent: true) with { Name = "tail", Args = ["-f", "two.log"] });
+        Add(Started(Child, First, agent: true) with { Name = "tail", Args = ["-f", "three.log"], ParentPid = AgentPid });
         _posts.Add(new Post("", Post.HostProjectKey, "hub", "action", "warning", "beagleterm.server", HostNotices.LeftoversFoundKey,
             "36 leftover processes on hub", "", null, [new PostAction("reap", "Clean up", "event"), new PostAction("keep", "Keep", "event")],
             new PostFrom(null, "BeagleTerm", null), default, default, null, null, Scope: Post.HostScope, Demand: "decide"));
@@ -97,11 +100,15 @@ sealed class LeftoverReaperDriver : IScenarioDriver, ILeftoverHost
                 return await EndAllAsync(_next);
             case "agentEnds":
                 _table.Remove(AgentPid);
+                if (_table.TryGetValue(Child, out var child)) Add(child with { ParentPid = 1 });
                 return Reply.Done();
             case "closes":
                 _closed = true;
                 (_upgrade == "Before" ? _firstHas : _nextHas).Remove(Second);
                 (_upgrade == "Before" ? _first : _next).OnTerminalEnded(Second);
+                return Reply.Done();
+            case "readerGoes":
+                _readerGone = true;
                 return Reply.Done();
             case "runsDry":
                 _idle = true;
@@ -113,11 +120,14 @@ sealed class LeftoverReaperDriver : IScenarioDriver, ILeftoverHost
         return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
     }
 
+    /// <summary>A minute, not the watch's own interval: a detached job is over only after half an hour of them.</summary>
+    private static readonly TimeSpan Look = TimeSpan.FromMinutes(1);
+
     private async Task<Reply> SweepAsync(LeftoverWatch watch)
     {
-        for (var looked = TimeSpan.Zero; looked <= LeftoverWatch.IdleFor + LeftoverWatch.Grace; looked += LeftoverWatch.Interval)
+        for (var looked = TimeSpan.Zero; looked <= LeftoverWatch.IdleFor + LeftoverWatch.Grace; looked += Look)
         {
-            _time.Advance(LeftoverWatch.Interval);
+            _time.Advance(Look);
             if (!_idle) _cpu++;
             await watch.SweepAsync(CancellationToken.None);
         }
@@ -137,7 +147,15 @@ sealed class LeftoverReaperDriver : IScenarioDriver, ILeftoverHost
         "Upgrade" => Reply.Ok(_upgrade),
         "Agent" => Reply.Ok(AgentRuns ? "Running" : "Ended"),
         "Terminal" => Reply.Ok(_closed ? "Closed" : "Open"),
-        "Process" => Reply.Ok(instance == "server" ? Of(Server, AgentRuns) : Of(Job, !_closed)),
+        "Process" => Reply.Ok(instance switch
+        {
+            "job" => Of(Job, !_closed),
+            "follower" => Of(Follower, AgentRuns && !_readerGone),
+            "logger" => Of(Logger, AgentRuns),
+            "child" => Of(Child, AgentRuns),
+            _ => Of(Server, AgentRuns),
+        }),
+        "Reader" => Reply.Ok(_readerGone ? "Gone" : "There"),
         "Detached" => Reply.Ok(Of(Detached, AgentRuns) is var state && state == "Left" ? (_idle ? "Idle" : "Working") : state),
         "Question" => Reply.Ok(Question() is null ? "Gone" : "Up"),
         _ => Reply.Unsupported($"no observation for {machine}"),
@@ -158,4 +176,7 @@ sealed class LeftoverReaperDriver : IScenarioDriver, ILeftoverHost
     public SignalOutcome Signal(int pid, ulong startTicks, int signal) => _table.Remove(pid) ? SignalOutcome.Sent : SignalOutcome.Gone;
     public bool IsAlive(int pid, ulong startTicks) => _table.ContainsKey(pid);
     public bool MayBeConnected(IReadOnlyCollection<int> pids) => false;
+    /// <summary>The logger writes to a file; nobody ever read what the agent's own child writes.</summary>
+    public bool OutputIsUnread(int pid) => pid == Child || (pid == Follower && _readerGone);
+    public Func<int, IReadOnlyCollection<int>?> InputWriters() => _ => [];
 }

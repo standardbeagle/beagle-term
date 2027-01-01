@@ -24,6 +24,8 @@ const procsUsage = `bctl procs — leftover processes of this host's terminals
         minutes. "detached" (nohup, setsid, BEAGLE_UNTIL): left alone while it works, ended after 30 minutes
         without processor time and without a connection. "unproven": nothing shows that its owner ended; left
         alone, a fault of BeagleTerm's. What has a running agent or an open terminal in it is no leftover.
+        A follower (tail -f and the like) whose parent is gone and whose output pipe has no reader is "clear"
+        even while its agent runs, and is ended within half a minute, unless a program still writes into it.
   bctl procs leftover --reap [--pid N]... [--json]
         End them now (SIGTERM, then SIGKILL). Without --pid: the clear ones. With --pid: exactly those, detached
         ones too, but never live work or unproven ones - the user's or the operator's; a terminal is refused.

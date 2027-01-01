@@ -11,7 +11,7 @@ namespace BeagleTerm.SessionServer.LiveUpgrade;
 /// <para>
 /// The successor must see the same caller. A terminal proves itself with the token in its request, which goes along
 /// unread; a window said it is one on its connection, so this one says it too, with where that window is. A
-/// connection that has presented a terminal's token is never declared a window. Parameters can carry a secret and are never logged.
+/// connection that has presented a terminal's token is said to be a terminal's, and never declared a window. Parameters can carry a secret and are never logged.
 /// </para>
 /// </summary>
 internal static class HandoverForwarder
@@ -54,6 +54,11 @@ internal static class HandoverForwarder
                 object window = remote ? new { clientIds = Array.Empty<string>(), window = true, remote = true }
                     : new { clientIds = Array.Empty<string>(), window = true };
                 if (await AskAsync(2, SessionServer.ClientSupersedeMethod, window).ConfigureAwait(false) is not { IsError: false }) return new(false, null);
+            }
+            else if (client.IsProcessCaller)
+            {
+                if (await AskAsync(2, SessionServer.ClientSupersedeMethod, new { clientIds = Array.Empty<string>(), process = true }).ConfigureAwait(false)
+                    is not { IsError: false }) return new(false, null);
             }
             sent = true;
             return new(true, await AskAsync(3, request.Method, request.Params).ConfigureAwait(false));

@@ -105,7 +105,7 @@ internal sealed partial class BacklogService
             foreach (var gone in held.Where(p => !known.Contains(p)).ToList()) Hold(gone, false);
             foreach (var (key, name) in projects)
             {
-                try { await FollowAsync(ledger, key, name, ct).ConfigureAwait(false); }
+                try { await FollowAsync(ledger, key, name, asked: false, ct).ConfigureAwait(false); }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
                     ServerLog.Log($"backlog: the branches of {name} could not be looked at ({ex.GetType().Name}: {ex.Message})");
@@ -133,7 +133,7 @@ internal sealed partial class BacklogService
             {
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, FreezeToken);
                 await _follows.WaitAsync(cts.Token).ConfigureAwait(false);
-                try { return await FollowAsync(ledger, project, name, cts.Token).ConfigureAwait(false); }
+                try { return await FollowAsync(ledger, project, name, asked: true, cts.Token).ConfigureAwait(false); }
                 finally { _follows.Release(); }
             }, CancellationToken.None));
         }
@@ -141,14 +141,19 @@ internal sealed partial class BacklogService
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
     }
 
-    private async Task<ProjectBranches> FollowAsync(BranchLedger ledger, string project, string name, CancellationToken ct)
+    /// <param name="asked">Somebody looks at the list: every worktree is read as it is now.</param>
+    private async Task<ProjectBranches> FollowAsync(BranchLedger ledger, string project, string name, bool asked, CancellationToken ct)
     {
         var first = ledger.Last(project) is null;
-        var now = await ledger.LookAsync(project, ct).ConfigureAwait(false);
+        // No item is over, and no leftover settled, on the word of files that were read before.
+        var open = _store.List().Where(i => i.Project == project && (i.Settles is not null || i is { State: BacklogStates.Finished, Plan: null, Landing: null or BacklogLanding.Waiting }))
+            .Select(i => Owns(i)).ToList();
+        bool Decides(BranchFacts f) => f.Commits == 0 && open.Any(own => IsOneOf(own, f));
+        var now = await ledger.LookAsync(project, ct, asked, Decides).ConfigureAwait(false);
         // Only what BeagleTerm made goes by itself; a branch the user made is theirs, merged or not.
         if ((now.Dropped.Count > 0 || now.Branches.Any(b => b.Standing == BranchStanding.Merged && MayGo(b.Facts)))
             && await ledger.TidyAsync(project, MayGo, ct).ConfigureAwait(false) > 0)
-            now = await ledger.LookAsync(project, ct).ConfigureAwait(false);
+            now = await ledger.LookAsync(project, ct, now: false, Decides).ConfigureAwait(false);
 
         var given = ledger.Drops.List().Where(d => d.Project == project).Select(d => d.Branch).ToHashSet(StringComparer.Ordinal);
         foreach (var item in _store.List().Where(i => i.Project == project))

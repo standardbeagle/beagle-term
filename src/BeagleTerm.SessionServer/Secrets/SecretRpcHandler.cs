@@ -19,6 +19,13 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// No log line ever carries a value. Errors name the field, never echo the input.
 /// </summary>
 /// <remarks>
+/// A terminal and the vault's changes:
+/// <list type="bullet">
+/// <item><c>secret.put</c>, <c>secret.update</c>, <c>secret.delete</c>: refused (<see cref="RefusedTerminalAsync"/>); they are
+/// the window's.</item>
+/// <item><c>secret.store</c>, <c>secret.setDelivery</c>, <c>secret.backup.hook.set</c>: the user is asked in a local window
+/// (<see cref="AsksUser"/>).</item>
+/// </list>
 /// Who is answered, for each method that replies with a value:
 /// <list type="bullet">
 /// <item><c>secret.leasesFor</c>, <c>secret.credential</c> and <c>secret.recovery.create</c> (the recovery key): anyone but a
@@ -166,6 +173,7 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
 
     private async Task HandlePut(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
+        if (await RefusedTerminalAsync(client, request, ct)) return;
         if (await NoVaultAsync(client, request, ct) is not { } vault) return;
         var name = request.GetStringParam("name");
         var value = request.GetStringParam("value");
@@ -189,6 +197,7 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
 
     private async Task HandleUpdate(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
+        if (await RefusedTerminalAsync(client, request, ct)) return;
         if (await NoVaultAsync(client, request, ct) is not { } vault) return;
         if (request.GetStringParam("name") is not { } name)
         {
@@ -215,6 +224,7 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
 
     private async Task HandleDelete(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
+        if (await RefusedTerminalAsync(client, request, ct)) return;
         if (await NoVaultAsync(client, request, ct) is not { } vault) return;
         if (request.GetStringParam("name") is not { } name)
         {
@@ -337,6 +347,8 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         await client.ReplyAsync(request, new
         {
             hasVault = _vault is not null,
+            // Whether this caller's store, delivery change or backup hook waits for the user.
+            asksUser = AsksUser(client, request),
             held = _cache.Snapshot().Select(l => new
             {
                 name = l.Name,
@@ -503,16 +515,22 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// The caller rule of the methods that answer with a value for the window alone: true, and refused with <c>not-you</c>,
+    /// The caller rule of the methods that are the window's alone: true, and refused with <c>not-you</c>,
     /// when a terminal asks (<see cref="CallerIdentity.IsTerminal"/>).
     /// </summary>
     private static async Task<bool> RefusedTerminalAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (!CallerIdentity.IsTerminal(client, request)) return false;
         await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-            "A terminal is not given this", new { reason = "not-you" }, ct);
+            "This is not open to a terminal; use Settings > Secrets", new { reason = "not-you" }, ct);
         return true;
     }
+
+    /// <summary>
+    /// Whether a change this caller wants is a question to the user: always on a host without a vault, and for a terminal
+    /// (<see cref="CallerIdentity.IsTerminal"/>) on the vault's own computer too.
+    /// </summary>
+    private bool AsksUser(ServerClient client, JsonRpcRequest request) => _vault is null || CallerIdentity.IsTerminal(client, request);
 
     private async Task<SecretVault?> NoVaultAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {

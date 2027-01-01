@@ -877,6 +877,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
     /// "Pipelines cannot be executed concurrently" a user sees when typing a second command
     /// while the first runs.
     /// </param>
+    /// <param name="listingRows">File rows come without the members no listing shows (<see cref="ListingRows"/>).</param>
     public async Task ExecuteAsync(
         string command,
         Action<OutputBlock> onOutput,
@@ -888,7 +889,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
         string? executionId = null,
         BeagleTerm.PowerShell.Prompts.IConsolePromptHandler? prompts = null,
         bool bashMode = false,
-        string? historyLine = null)
+        string? historyLine = null,
+        bool listingRows = false)
     {
         RefuseWithoutShell();
         if (ConnectionKind is not (ConnectionKind.Local or ConnectionKind.PsRemote))
@@ -926,7 +928,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
                 try
                 {
                     var result = await hosted.ExecuteAsync(executionId ?? Guid.NewGuid().ToString("N"), command, syncCwd,
-                        onXray is not null, onOutput, onObject, onError, onXray, cancellationToken, bashMode).ConfigureAwait(false);
+                        onXray is not null, onOutput, onObject, onError, onXray, cancellationToken, bashMode, listingRows).ConfigureAwait(false);
                     LastExitCode = result.ExitCode;
                 }
                 finally
@@ -958,7 +960,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
                 // see (BashExitStatus). Only a local runspace: a remote one has no ps-bash and no transpile.
                 var bashMark = bashMode && _remote is null ? BashExitStatus.Mark(_host) : null;
                 if (await _host.RunInOwnFolderAsync(command, bashMode, () => _host.ExecuteAsync(command + ExitCaptureSuffix,
-                        onOutput, onObject, onError, cancellationToken, onXray, prompts)) is { } why)
+                        onOutput, onObject, onError, cancellationToken, onXray, prompts, listingRows)) is { } why)
                     throw new CwdSyncException(Cwd, why);
                 var snapshot = Unwrapped(_host.GetVariable(ExitCaptureVar)) as System.Collections.IDictionary;
                 LastExitCode = bashMark is not null
@@ -969,7 +971,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
             {
                 // A constrained endpoint (JEA: NoLanguage) refuses the capture suffix's script, and
                 // would refuse the user's command along with it. Success is "it did not throw".
-                await _host.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray, prompts);
+                await _host.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray, prompts, listingRows);
                 LastExitCode = 0;
             }
         }
@@ -1140,6 +1142,13 @@ internal sealed partial class SessionManagerInstance : IDisposable
         return (render, missing);
     }
 
+    /// <summary>
+    /// Every member of one row's object, for its info panel (<see cref="PowerShellExecutionEngine.GetRowDetails"/>). A read
+    /// like any other: under the gate, busy after <see cref="ReadWait"/>. Null when the item is no longer there.
+    /// </summary>
+    public ObjectData? GetRowDetails(string rowId, string? path) =>
+        _hosted is { } hosted ? hosted.GetRowDetails(rowId, path) : WithRunspace(() => _host.GetRowDetails(rowId, path), ReadWait);
+
     /// <summary>The command that would set one cell of a retained row (<see cref="ObjectEditMap"/>).</summary>
     public EditPlan PlanCellEdit(string rowId, string property, string? value)
     {
@@ -1215,13 +1224,13 @@ internal sealed partial class SessionManagerInstance : IDisposable
         => _hosted is { } hosted ? hosted.GetCompletions(input, cursorPosition, cancellationToken) : WithRunspace(() => _host.GetCompletions(input, cursorPosition, cancellationToken), ReadWait, cancellationToken);
 
     /// <summary>
-    /// A directory's entries as rows; <paramref name="rows"/> <see cref="ListingRows.Listing"/> trims file-system rows
-    /// to what a file tree reads (<see cref="ListingRows"/>). Trimmed here too, so a host older than <c>rows</c> is
-    /// answered the same.
+    /// A directory's entries as rows; <paramref name="rows"/> <see cref="ListingRows.Listing"/> leaves out of a
+    /// file-system row what no listing shows (<see cref="ListingRows"/>). Trimmed here too, so a host older than
+    /// <c>rows</c> is answered the same.
     /// </summary>
     public object GetChildren(string path, string? rows = null)
     {
-        var children = _hosted is { } hosted ? hosted.GetChildren(path, rows) : WithRunspace(() => _host.GetChildren(path), ReadWait);
+        var children = _hosted is { } hosted ? hosted.GetChildren(path, rows) : WithRunspace(() => _host.GetChildren(path, rows == ListingRows.Listing), ReadWait);
         return rows == ListingRows.Listing ? ListingRows.Trim(children) : children;
     }
 

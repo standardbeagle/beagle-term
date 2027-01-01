@@ -229,7 +229,7 @@ internal sealed class HostNotices
         var mb = bytes / (1024.0 * 1024.0);
         Write(LeftoversReapedKey, "info", "ambient", $"Cleaned up {total} leftover process{(total == 1 ? "" : "es")}",
             $"The session server on {_hostName} ended {total} process{(total == 1 ? "" : "es")} ({mb:0.#} MB) that its "
-            + "terminals and their agents left running after they ended. `bctl procs leftover` lists them. Latest:\n"
+            + "terminals and their agents left behind. `bctl procs leftover` lists them. Latest:\n"
             + string.Join("\n", lines.Take(8).Select(l => "- " + l)), []);
     }
 

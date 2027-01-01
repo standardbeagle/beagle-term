@@ -204,10 +204,11 @@ public class LeftoverReapLinuxTests
 
             async Task<List<int>> SweepAsync(TimeSpan span)
             {
+                var look = TimeSpan.FromMinutes(1);
                 var ended = new List<int>();
-                for (var left = span; left > TimeSpan.Zero; left -= LeftoverWatch.Interval)
+                for (var left = span; left > TimeSpan.Zero; left -= look)
                 {
-                    time.Advance(LeftoverWatch.Interval);
+                    time.Advance(look);
                     var sweep = watch.SweepAsync(CancellationToken.None);
                     using var bound = TestTimeouts.HangToken();
                     while (!sweep.IsCompleted) { await Task.Delay(10, bound.Token); time.Advance(TimeSpan.FromMilliseconds(100)); }
@@ -229,6 +230,79 @@ public class LeftoverReapLinuxTests
         {
             foreach (var pid in pids)
                 try { Process.GetProcessById(pid).Kill(); } catch (Exception) { /* already gone */ }
+        }
+    }
+
+    /// <summary>
+    /// A living agent's shell leaves followers behind. The one whose pipe nobody reads is ended by the watch's own second sweep; the one that
+    /// is read, the one that writes to a file, the agent's own child, which nobody reads either, and one a living program writes into, stay. They are <c>cat</c>s that wait for
+    /// input which never comes: some versions of <c>tail</c> notice by themselves that their reader has gone, and would end before the watch looks.
+    /// </summary>
+    [SkippableFact]
+    public async Task AFollowerNobodyReads_IsEnded_WhileItsAgentRuns()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash") && File.Exists("/usr/bin/mkfifo"), "needs Linux /proc, bash and mkfifo");
+        using var temp = TestTempDir.Create("leftover-unread");
+        var instance = "lefttest" + Guid.NewGuid().ToString("N")[..8];
+        // The inner bash is the tool shell that ends. Opened for reading and writing, the FIFO never says that it is over.
+        const string agentScript = """
+            export CLAUDE_PID=$$
+            mkfifo wait
+            bash -c 'cat <>wait 2>/dev/null > >(exec sleep 0.01) & echo $!
+                     cat <>wait 2>/dev/null > >(exec cat >/dev/null) & echo $!
+                     cat <>wait 2>/dev/null >kept.log & echo $!
+                     sleep 600 | cat 2>/dev/null > >(exec sleep 0.01) & echo $!'
+            cat <>wait 2>/dev/null > >(exec sleep 0.01) & echo $!
+            read -r
+            """;
+        var psi = new ProcessStartInfo("/bin/bash")
+        {
+            WorkingDirectory = temp.Path, ArgumentList = { "-c", agentScript },
+            RedirectStandardOutput = true, RedirectStandardInput = true, UseShellExecute = false,
+        };
+        foreach (var v in Scrubbed) psi.Environment.Remove(v);
+        psi.Environment["BEAGLE_PROCESS_ID"] = "term-a";
+        psi.Environment["BEAGLETERM_INSTANCE"] = instance;
+        var pids = new List<int>();
+        using var agent = Process.Start(psi)!;
+        try
+        {
+            for (var i = 0; i < 5; i++) pids.Add(int.Parse((await agent.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang))!));
+            var (unread, read, toFile, fed, child) = (pids[0], pids[1], pids[2], pids[3], pids[4]);
+            var host = LinuxLeftoverHost.Create(snapshot: AgentProcessDetector.Snapshot)!;
+            using (var bound = TestTimeouts.HangToken())
+                while (!host.OutputIsUnread(unread) || !host.OutputIsUnread(child) || !host.OutputIsUnread(fed)
+                    || pids.Any(p => File.ReadAllText($"/proc/{p}/cmdline") != "cat\0")) await Task.Delay(10, bound.Token);
+            Assert.False(host.OutputIsUnread(read));
+            Assert.False(host.OutputIsUnread(toFile));
+            Assert.Empty(host.InputWriters()(unread)!);
+            var writer = Assert.Single(host.InputWriters()(fed)!);
+            pids.Add(writer);
+            Assert.NotEqual(fed, writer);
+
+            var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow);
+            using var watch = new LeftoverWatch(host, () => new HashSet<string> { "term-a" }, () => new HashSet<int>(), instance: instance, time: time);
+            Assert.Empty(await watch.SweepAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang));
+            Assert.Equal((unread, "clear"), Assert.Single(watch.List().Select(e => (e.Pid, e.Kind))));
+
+            time.Advance(LeftoverWatch.Interval);
+            var sweep = watch.SweepAsync(CancellationToken.None);
+            using (var bound = TestTimeouts.HangToken())
+                while (!sweep.IsCompleted) { await Task.Delay(10, bound.Token); time.Advance(TimeSpan.FromMilliseconds(100)); }
+            Assert.Equal(unread, Assert.Single(await sweep).Pid);
+            Assert.False(Alive(unread));
+            Assert.True(Alive(read), "one that is read stays");
+            Assert.True(Alive(toFile), "one that writes to a file stays");
+            Assert.True(Alive(fed) && Alive(writer), "one that a living program writes into stays, and so does that program");
+            Assert.True(Alive(child), "one whose parent runs stays");
+            Assert.False(agent.HasExited);
+            Assert.Empty(watch.List());
+        }
+        finally
+        {
+            foreach (var pid in pids)
+                try { Process.GetProcessById(pid).Kill(); } catch (Exception) { /* already gone */ }
+            try { agent.Kill(entireProcessTree: true); } catch (Exception) { /* already gone */ }
         }
     }
 

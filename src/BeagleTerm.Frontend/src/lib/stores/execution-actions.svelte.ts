@@ -34,7 +34,7 @@ import { turnIndex } from './turn-index.svelte';
 import { CAME_BACK_NOTE } from '$lib/utils/replace-flow';
 import { notTypedText, type ReopenedNote } from '$lib/utils/gone-work';
 import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
-import { coalesceText } from './text-coalesce';
+import { coalesceText, textRecord } from './text-coalesce';
 import { xrayEnabled } from './object-preferences.svelte';
 import { consolePrompts, type ConsolePromptOutcome, type ConsolePromptWire } from './console-prompts.svelte';
 import type { SmXrayPayload } from '$lib/types/xray';
@@ -51,7 +51,7 @@ import { rememberContinued } from './continued-terminals';
 interface SmOutputPayload {
   sessionId: string;
   executionId: string;
-  output: OutputBlock;
+  output: OutputBlock | string;
 }
 
 /** `sm:outputs` — a batch of an execution's lines, in order (the daemon's OutputLineBatch). */
@@ -1659,9 +1659,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
         perfCommandFirstOutput(payload.executionId);
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmOutput(payload));
-        bufferOutput(processId, payload.executionId, [
-          { type: 'text', block: payload.output }
-        ]);
+        bufferOutput(processId, payload.executionId, [textRecord(payload.output)]);
       })
     );
 

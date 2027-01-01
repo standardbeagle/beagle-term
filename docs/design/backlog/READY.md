@@ -106,8 +106,8 @@ Entered again, and an agent looks at the plan again, but only when nothing else 
 per item (three times in 24 hours, 30 minutes apart, the first plan included), and the count outlives a rewritten plan. What cannot be told counts as changed.
 
 **What a look costs.** What git says about commits alone (where work left main, what differs between two commits) is asked once and kept
-(`RepositoryGit.AboutCommitsAsync`); no failed answer is. Where the branches are is read once per repository and look (`GitRefs`), and anew for each item
-that may have landed. The folder of an agent at work is read at most every 30 seconds, that of one that rests or has ended at each look.
+(`RepositoryGit.AboutCommitsAsync`); no failed answer is. Where the branches are is read once per repository for everyone who asks, and again when a file
+behind its references changed (`RefsReading`); a look goes by the one that held when it began (`GitRefs`), and each item that may have landed begins anew. The folder of an agent at work is read at most every 30 seconds, that of one that rests or has ended at each look.
 
 **No item waits for that limit.** While an agent may not look again, planning is turned off, the AI account is short, or a look gave no plan, the item is ready all the same: it starts on main
 as it is then, and its agent is told which paths changed since the plan, to compare the two before it edits. Overlaps are still checked. While an item
