@@ -273,7 +273,6 @@ test('a page of several MB leaves the window its keyboard while it opens and whi
     await expect.poll(() => page.locator(`${active} .xterm-rows`).last().innerText(), { message: 'the terminal did not take what was typed' }).toContain(`still here ${token}`);
   } finally {
     await page.screenshot({ path: test.info().outputPath('last.png') }).catch(() => {});
-    await textarea(page).fill('').catch(() => {});
     await page.setViewportSize({ width: 1280, height: 720 }).catch(() => {});
     await putAllAway(page).catch(() => {});
     await closeAllSessions().catch(() => {});
