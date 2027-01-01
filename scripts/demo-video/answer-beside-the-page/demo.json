@@ -19,7 +19,7 @@
       "keep": [
         [
           "mark:go-0.1",
-          "mark:end"
+          "end"
         ]
       ]
     },

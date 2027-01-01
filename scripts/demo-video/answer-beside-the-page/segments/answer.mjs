@@ -71,20 +71,19 @@ export default async (d) => {
   await clickOn(page, column.getByTestId('post-send'));
   const sent = column.getByText(/\(delivered\)/).first();
   await sent.waitFor({state: 'visible', timeout: 10_000});
-  await glide(page, q.x + q.width * 0.5, q.y + q.height * 0.7);                  // off the buttons, on nothing
-  await v.until('n5', 'delivered', 1500);
-  const line = await sent.boundingBox();
-  const sentOut = await moveIn(page, {x: q.x + q.width, y: line.y}, {scale: 1.8, ms: 900});    // the smallest words on screen, and the proof
-  await d.sleep(950);
-  await spotlight(page, sent, {ms: 2600, pad: 5});
-  await d.sleep(500);
+  const line = await sent.boundingBox();                                         // the card closes itself 2.5 s after the answer: in and out before that
+  const sentOut = await moveIn(page, {x: q.x + q.width, y: line.y}, {scale: 1.8, ms: 500});    // the smallest words on screen, and the proof
+  await d.sleep(540);
+  await spotlight(page, sent, {ms: 1600, pad: 5});
+  await d.sleep(450);
   await d.mark('delivered');
-  await d.sleep(1500);
-  await sentOut();
+  await d.sleep(550);
+  if (!(await sent.isVisible())) throw new Error('the card closed before its line could be read');
+  await sentOut(450);
   await cafe.locator('main .book').waitFor({state: 'visible', timeout: 40_000});
   await chat.getByText('under the opening hours now').waitFor({timeout: 20_000});
   await n5;
-  if (await column.isVisible()) await clickOn(page, page.getByTestId('notice-column-close'));       // the card has done its part
+  await column.waitFor({state: 'hidden', timeout: 10_000});                       // the card has done its part and closes itself
   await d.sleep(900);
   const n6 = v.say('n6');
   const c = await chat.boundingBox();
