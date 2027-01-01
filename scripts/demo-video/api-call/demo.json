@@ -1,0 +1,73 @@
+{
+  "name": "api-call",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "panel",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/panel.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "Turn your curl line into an editable request"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "This curl line in my terminal adds a chair and fails: stock must be a number. <#0.2#> I'm not editing that."
+      },
+      {
+        "id": "n2",
+        "text": "BeagleTerm is a desktop terminal with its own tool, bctl. I press Up, put bctl http in front of that same line, and press Enter."
+      },
+      {
+        "id": "n3",
+        "text": "The request opens in a panel: method, address, and body filled in. A curl line from API docs loads the same way, and nothing's sent yet."
+      },
+      {
+        "id": "n4",
+        "text": "Let's see that error properly. I click Send, and status 422 comes back in red, with the same message, actually readable this time."
+      },
+      {
+        "id": "n5",
+        "text": "In the Body tab, there's my bug. Stock is 4 in quotes, so it's text instead of a number. I take the quotes away."
+      },
+      {
+        "id": "n6",
+        "text": "Now that stock is a plain number, I click Send again. <#0.2#> Status 201 comes back, along with the new chair and its ID.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      },
+      {
+        "id": "n7",
+        "text": "I don't want to rebuild this later, so I save the request in a collection. Tomorrow, sending it again takes one click."
+      },
+      {
+        "id": "n8",
+        "text": "My demo shop runs on localhost, and the request goes out from the computer my terminal runs on. On a server, that means the server.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n9",
+        "text": "Next time a curl call fails, I won't edit a long quoted line again. <#0.2#> I just fix one field and click Send.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
