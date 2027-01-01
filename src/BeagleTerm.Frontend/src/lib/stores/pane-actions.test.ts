@@ -75,9 +75,16 @@ describe('split from a pane header', () => {
     const openTerminalSplit = vi.fn();
     const { actions } = setup({ openTerminalSplit });
     actions.splitNew('d1', 'shell', 'right');
-    expect(openTerminalSplit).toHaveBeenLastCalledWith('d1', 'shell', { dir: 'h' });
+    expect(openTerminalSplit).toHaveBeenLastCalledWith('d1', 'shell', { dir: 'h' }, undefined);
     actions.splitNew('d1', 'shell', 'down');
-    expect(openTerminalSplit).toHaveBeenLastCalledWith('d1', 'shell', { dir: 'v' });
+    expect(openTerminalSplit).toHaveBeenLastCalledWith('d1', 'shell', { dir: 'v' }, undefined);
+  });
+
+  it('starts the chosen program in the new half', () => {
+    const openTerminalSplit = vi.fn();
+    const { actions } = setup({ openTerminalSplit });
+    actions.splitNew('d1', 'shell', 'down', 'codex');
+    expect(openTerminalSplit).toHaveBeenLastCalledWith('d1', 'shell', { dir: 'v' }, 'codex');
   });
 
   it('the new terminal opens on the pane\'s host, in its directory', () => {

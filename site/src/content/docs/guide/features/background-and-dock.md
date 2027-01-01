@@ -1,52 +1,97 @@
 ---
 title: Background tasks and the dock
-description: A dock of live cards for long-running terminals, plus a CLI that starts work that outlives the window.
+description: Keep jobs, bctl op commands, and terminals in the dock, read finished output later, and control them with bctl.
 ---
 
-After this page you can park a terminal in the dock, read its state at a glance, and start a command that keeps running with the window closed.
+In BeagleTerm, a **session server** runs your work behind the scenes instead of the window owning it. That lets you keep jobs, `bctl op` commands, and terminals in the **dock** on the right side of the window, open running output with a click, and read finished output later. Failures wait in the dock until you see them, and you can start or drive the same work from scripts with `bctl`.
 
-## The dock
+In a plain terminal, an hour-old build is buried somewhere up in the scrollback of the tab where you ran it, mixed in between other commands. In plain PowerShell, a background job doesn't show its output by itself—you have to ask for it with `Receive-Job`.
 
-Backgrounded terminals appear as cards in the right rail. A card shows:
+Each sidebar tab is a **desktop** with its own shell and terminals. Its **command bar** runs one **console command** at a time in that desktop's shell (PowerShell, or bash syntax run by PowerShell through PsBash). A **terminal** runs a program with its own screen or output stream—either started with `/x <program>` or opened automatically when BeagleTerm sees a tool that needs one, like `npm run dev` or `htop`—and it leaves your prompt free right away. The **dock** is a single column on the right side of the window that shows background jobs from all desktops alongside the open desktop's docked terminals.
 
-- A ring for the activity state: `disconnected`, `needs-input`, `stalled`, `working`, or `ready`, in that priority order.
-- The program's own status line and a progress bar, when the program reports them.
-- A live miniature of the terminal screen at its real proportions, coloured from the terminal's styled output. It appears on the expanded rail for processes that are still running.
-- A marker when the session was lost to a daemon restart.
+## Try a job in the dock
 
-Dock cards never show `stalled`, because they have no per-output timestamp.
+To see a background job without blocking your prompt, paste this at the command bar:
 
-### Background commands and jobs
-
-A command you move to the background, a PowerShell job and a terminal no desktop shows sit in the same list, each with a drawing of what it is: server, tests, linter, build, script, monitor or job. Monitors, linters, tests and scripts are miniatures with the end of their output; servers and jobs are icons. **Always show as** in the item's menu changes that for the command, and a project can set it in its own config.
-
-Press an item to open its output, with Stop beside it. Only running work is listed. A run that failed stays near the top, right after anything that needs you, until you have seen it, and says what it found: `2 failed`. The dock's menu lists what finished.
-
-## Attention
-
-Attention rises to the desktop tab and to an operating-system notification when something needs you. Nothing is raised for the tab you have open while the window has focus. Attention clears when you look at the tab.
-
-## Reporting state from a program
-
-Any program can report through the terminal itself, over local, WSL, or SSH, with nothing installed on the host:
-
-| Sequence | Meaning |
-| --- | --- |
-| `OSC 9;text` | Notification. |
-| `OSC 9;4;state;percent` | Progress (0 clear, 1 normal, 2 error, 3 indeterminate, 4 paused). |
-| `OSC 777;notify;title;body` | Notification with title. |
-| `OSC 1337;BeagleState=needs-input\|working\|idle` | Activity state. |
-| `OSC 1337;BeagleStatus=text` | Status line. |
-
-```bash
-printf '\e]1337;BeagleStatus=building\a' > /dev/tty
+```powershell
+Start-Job -Name nightly-import -ScriptBlock { 1..12 | ForEach-Object { Start-Sleep 3; "imported $($_ * 100) rows" } }
 ```
 
-The daemon also reads the screen for the permission prompts of Claude Code, Codex CLI, and Gemini CLI and marks those terminals `needs-input`.
+Your prompt stays free right away. Once the job has run for 2 seconds, `nightly-import` appears in the dock. Click it to open its output view beside the dock, which updates by itself with a new line every 3 seconds—from `imported 100 rows` to `imported 1200 rows`—until the job finishes after 36 seconds and leaves the dock.
 
-## Work that outlives the window
+Open the dock's own `⋯` menu to read its full output afterward. You can close the BeagleTerm window while the job runs or after it ends. Reopen it, and that full output is still in that menu. If the dock is hidden when nothing is running, press `Ctrl+Shift+F` or use the status bar's `⋯ > Show the dock`.
 
-The `bctl` command-line tool talks to the daemon directly:
+Next, try a job that fails so you can see how BeagleTerm holds onto errors:
+
+```powershell
+Start-Job -Name unit-tests -ScriptBlock { "running 48 tests"; Start-Sleep 5; throw "2 failed" }
+```
+
+After 5 seconds, `unit-tests` fails and stays in the dock marked `failed`. Because you're at the window (a key, a click, or a pointer move in the last minute), once it sits in front of you for 8 seconds—or sooner if you click it to open its output—BeagleTerm counts it as seen and moves it into the dock's own `⋯` menu marked `(failed)`, with its full output still there. If a job fails while you're away, it waits in the dock until you come back.
+
+## Putting work out of the way
+
+When a slow console command is taking up space on your desktop, click **Background** (tooltip "Move to background") beside `Running...` to move its block out of the way. It doesn't go to the dock. Instead, its block reads `(backgrounded)` and shows `✓` or its exit code once the command finishes.
+
+Today, output printed after you click **Background** doesn't appear in that block; the fix that streams it there isn't in the latest release yet. Either way, the command still holds the desktop's shell, so the command bar reads `Still running <command>... (type to queue)` and runs any lines you type after it finishes.
+
+If you want your prompt free right away, start the work with `/x <program>` or `Start-Job` instead. Don't use bash `./build.sh &`, because it gets no dock item and its block just says `no output`; for a shell build, use `bctl op start`. Because a terminal already leaves your prompt free, docking it with the **Dock** button in its header or `Ctrl+Shift+D` only makes room on the desktop while the terminal keeps running.
+
+## What the dock shows
+
+The dock holds two kinds of entries:
+
+- A **card** is a docked terminal belonging to the desktop you have open.
+- An **item** is background work that appears on its own: a PowerShell job (`Start-Job`), a command started with `bctl op start`, or a terminal that no desktop shows.
+
+### Docked terminal cards
+
+When you dock a terminal, its card shows the project, the program, a live miniature of its screen, a ring for its state, and any status line or progress the program reports.
+
+A card's state is one of five words: `Needs you`, `Quiet`, `Working`, `Idle`, or `Disconnected`.
+
+- Click a card to bring the terminal to the front, or click `↗` to undock it.
+- Click `×` on a card to **shut the process down**.
+
+### Background items and display modes
+
+PowerShell jobs, `bctl op start` commands, and terminals that no desktop shows appear in the dock automatically once they've run for 2 seconds, with no button needed.
+
+Each item gets an icon for what it is: `server`, `tests`, `linter`, `build`, `script`, `monitor`, or `job`. Builds, monitors, linters, tests, scripts, and coding agents start as miniatures showing the end of their output, while servers, terminals, and other jobs start as icons.
+
+To change how a command displays, pick **Always show `<command>` as a mini** or **Always show `<command>` as an icon** from its item's `⋯` menu, or set a `dock` rule in [Project config](../../../docs/features/project-config/).
+
+### Opening items and reading job output
+
+Click a job item to open its output view beside the dock. The view updates by itself as the job prints new lines, and it gives you **Refresh** to read the output again, **Stop** while the job is running or **Remove** once it has ended, and **✕** to close the view. Unlike `×` on a docked card, `✕` on an output view only closes the view and doesn't stop the job. Reading a job's output here also leaves it in the PowerShell job, so `Receive-Job` can still read it.
+
+Click an item for a terminal that no desktop shows to open it on the desktop you currently have open.
+
+### The three `⋯` menus
+
+Because cards, items, and the dock itself each have a `⋯` menu, they're easy to mix up:
+
+- A **card's `⋯`** opens more options for that docked terminal.
+- An **item's `⋯`** switches that command between mini and icon display.
+- The **dock's own `⋯`** holds finished jobs and dock-wide controls.
+
+## When work ends and when it needs you
+
+Finished console commands stay on the desktop with `✓` or their exit code and their output (aside from the **Background** limit above). Finished `/x` terminals also keep their output, show an exit code such as `exit 1`, and offer **Rerun**, **Fullscreen**, and **✕**. Reloading the window drops finished terminal blocks, while console commands return from command history with only their first rows.
+
+- **Succeeded items** leave the dock and move to the dock's own `⋯` menu (for example, `beagle-demo: report (done)`, where `beagle-demo` is the project's name). Open an entry to read its output. That menu also holds **Clear finished (1)**, **Stop all N background jobs** (when two or more are running), and **Hide background work**.
+- **Failed items** stay in the dock marked `failed` until you've seen them: either you open their output, or they sit in front of you for 8 seconds while you're at the window. While you're away, they wait in the dock. Once you've seen them, they move to the dock's own `⋯` menu marked `(failed)` (for example, `beagle-demo: unit-tests (failed)`), keeping their full output.
+- **Failed docked terminals** (whose cards read something like `exit 1` or `test failed`) are the only failures that wait for their own desktop to be open. They stay in the dock until that desktop has been in front of you for 8 seconds. When a card leaves, the ended terminal and its output are gone from its desktop too—one you've opened stays as long as it's on screen—so open it if you need the output.
+
+When work needs your attention, BeagleTerm marks its desktop's tab in the sidebar and lists it in the **Inbox** (beta); the mark clears when you view that desktop. The session server also watches terminal screens for Claude Code, Codex CLI, and Gemini CLI permission prompts and marks those terminals as needing you automatically.
+
+If the BeagleTerm window isn't focused, your operating system shows a notification and Windows flashes the taskbar button. Nothing fires for the desktop you're already looking at in a focused window. An optional chime is off by default under **Settings > General > Notifications > Sound when something needs you**.
+
+## Running and driving work from scripts with bctl
+
+When you want to start commands or drive terminals from scripts and coding agents, use `bctl`. It's already on `PATH` in every terminal BeagleTerm starts and works even with the window closed; from a shell BeagleTerm didn't start, add the app's folder to `PATH`. Both `bctl op` and `bctl term` accept `--host` (such as `--host wsl://Ubuntu`).
+
+Use `bctl op` to start, list, wait on, or cancel a command. Running `bctl op start` prints JSON that contains the operation's `<id>`—which you pass to `wait` or `cancel`—and shows the command in the dock as a live miniature:
 
 ```bash
 bctl op start --host wsl://Ubuntu --cwd ~/src -- make test
@@ -55,13 +100,15 @@ bctl op wait <id> --timeout 600
 bctl op cancel <id>
 ```
 
-`op wait` exits with the operation's own exit code, 122 if the session server stopped while it ran, 124 if it is still running, 125 if unknown, and 130 if cancelled. The GUI does not need to be open.
+To watch a command's output stream without an interactive shell, pipe a new command into a read-only terminal:
 
-A command cut off by a stop of the session server does not run again by itself. Start it with `--rerun` if it should.
+```bash
+npm run dev 2>&1 | bctl term create --readonly --from-stdin --title web --desktop Dev
+```
 
-## Driving terminals from a script or an agent
+A read-only terminal takes no typing and runs nothing itself, so ending the command that feeds it ends the stream. With `--desktop`, the open window shows it on that desktop; without `--desktop`, it waits in the dock. After the stream reaches EOF, the terminal stays open unless you pass `--close-on-eof`. A read-only terminal shows what is piped into it when it's created, and two terminals that are already running can't be connected.
 
-`bctl term` works on the terminals the daemon owns, so it needs no open window and takes `--host` like `op`:
+Use `bctl term` to inspect a terminal's screen, type into it, or wait for it to settle. Run `bctl term list` to print JSON that contains each terminal's `<id>` (or add `--needs-input` to list only terminals waiting on you):
 
 ```bash
 bctl term list --needs-input          # which terminals are blocked on you (JSON)
@@ -72,18 +119,42 @@ bctl term wait <id> --until idle --after-change --timeout 600
 bctl term kill <id>
 ```
 
-`term wait` exits 0 when the state is reached, 124 on timeout, and 125 if the terminal does not exist or ended first. `--after-change` ignores the state the terminal is in when you start waiting, so `send` followed by `wait --until idle` does not return before the program begins working. If another client is attached to the terminal, `send`, `key` and `kill` refuse and print the holder; repeat with `--force <clientId>` to override.
+Pass `--after-change` to ignore the state the terminal is already in when you start waiting, so a `send` followed by `wait --until idle` doesn't return before the program starts working. If another client is attached to that terminal, `send`, `key`, and `kill` refuse and print that client's ID; pass `--force <clientId>` with the reported ID to override.
 
-## Giving an agent these tools (MCP)
+Both `wait` commands report their outcome through their exit code:
 
-`bctl mcp` is a Model Context Protocol server on standard input and output. Register it with any MCP client:
+| Exit code | `bctl op wait` | `bctl term wait` |
+| --- | --- | --- |
+| `0` | The command exited with `0` | The terminal reached the target state |
+| Command's non-zero code | The command's own exit code | — |
+| `124` | The command is still running when `--timeout` expires | `--timeout` expired before the state was reached |
+| `125` | The operation ID is unknown | The terminal doesn't exist or ended first |
+| `130` | The operation was canceled | — |
+
+If the session server stops while an operation is running, that command never runs again by itself. Exit code `122` for that case and `bctl op start --rerun` to run it again automatically aren't in the latest release yet.
+
+See the [bctl reference](../../reference/bctl/) for all flags, or the [agent plugin](../../agents/plugin/) and [MCP tools reference](../../reference/mcp-tools/) to give coding agents the same controls as MCP tools.
+
+## Reporting state from a program
+
+Any program or script can print escape sequences (OSC, operating system commands) to report notifications, progress, or status from local, WSL, or SSH terminals, with nothing extra installed; they start with ESC ] and end with BEL, as in the sample below.
+
+| Escape sequence | Meaning |
+| --- | --- |
+| `OSC 9;text` | Notification |
+| `OSC 9;4;state;percent` | Progress (`0` clear, `1` normal, `2` error, `3` indeterminate, `4` paused) |
+| `OSC 777;notify;title;body` | Notification with title |
+| `OSC 1337;BeagleState=needs-input\|working\|idle` | Activity state |
+| `OSC 1337;BeagleStatus=text` | Status line |
+
+For example, to set a terminal's status line from a shell script, print the sequence to `/dev/tty`:
 
 ```bash
-claude mcp add beagleterm -- bctl mcp
+printf '\e]1337;BeagleStatus=building\a' > /dev/tty
 ```
 
-It offers `terminal_list`, `terminal_read`, `terminal_send`, `terminal_key`, `terminal_wait`, `terminal_kill`, `run_command`, `operation_get`, `operation_wait` and `operation_cancel`. They are the `term` and `op` commands above, over the same daemon calls, and each takes an optional `host`. A refusal because another client holds the terminal comes back as a tool error that names the holder, so the agent can tell you before it passes `force`.
+## What outlives the window
 
-`bctl` is built from `tools/bctl`. The Windows package carries `bctl.exe` beside `BeagleTerm.exe`, and every WSL and SSH host receives a Linux build with the session server. Terminals that BeagleTerm starts have that directory at the end of `PATH`, so `bctl` works in them with no install step. To use it from a shell that BeagleTerm did not start, add the app directory (`%USERPROFILE%\.local\opt\beagle-term` after `tman install-win`) to your `PATH`.
+Closing the BeagleTerm window doesn't stop any of these jobs, operations, or terminals, because the session server owns them. Stopping the session server or rebooting the machine does end them all; see [Persistence](../../features/persistence/).
 
-Plain `dotnet run` and `dotnet build` runs put no `bctl` beside the daemon (the source publish scripts `tman publish-win` and `scripts/build.sh` build and place it beside the app and session server). Build it with `go build` in `tools/bctl`.
+Today, BeagleTerm doesn't restart stopped programs after a crash or reboot.

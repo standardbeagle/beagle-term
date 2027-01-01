@@ -14,6 +14,9 @@ import type { SplitOptions } from '$lib/utils/pane-layout';
 /** A pane header's Split right / Split down: the new half beside the pane, or below it. */
 export type PaneSplitSide = 'right' | 'down';
 
+/** What a split can start in the new half instead of a shell: an agent's command-line program, in a terminal. */
+export type SplitProgram = 'claude' | 'codex';
+
 /** The layout's split for a side (tmux split-window -h / -v). */
 export function splitOptionsFor(side: PaneSplitSide): SplitOptions {
   return { dir: side === 'right' ? 'h' : 'v' };
@@ -70,9 +73,10 @@ export interface PaneActionDeps {
   merge?(desktopId: string, processId: string): boolean;
   /**
    * Opens a new terminal as a pane made by splitting `processId`'s (desktop-panes `addPane`, the
-   * layout tmux split-window and `bctl desktop split` change) and focuses it.
+   * layout tmux split-window and `bctl desktop split` change) and focuses it. It runs `program`, or the host's
+   * default shell when there is none.
    */
-  openTerminalSplit?(desktopId: string, processId: string, split: SplitOptions): void;
+  openTerminalSplit?(desktopId: string, processId: string, split: SplitOptions, program?: SplitProgram): void;
   /** The pane the desktop's layout is zoomed to, or null (desktop-panes, tmux resize-pane -Z). */
   zoomedPane?(desktopId: string): string | null;
   /** Zooms the layout to `processId`, or back to every pane. */
@@ -132,11 +136,11 @@ export function createPaneActions(deps: PaneActionDeps) {
 
   /**
    * Split right / Split down from a pane's header: the pane is halved and a new terminal takes the
-   * new half. A modal or docked process is shown first by its own control (PaneControls leaves the
+   * new half, running `program` when one is chosen. A modal or docked process is shown first by its own control (PaneControls leaves the
    * modal; a docked one is not drawn, so it has no header to split from).
    */
-  function splitNew(desktopId: string, processId: string, side: PaneSplitSide): void {
-    deps.openTerminalSplit?.(desktopId, processId, splitOptionsFor(side));
+  function splitNew(desktopId: string, processId: string, side: PaneSplitSide, program?: SplitProgram): void {
+    deps.openTerminalSplit?.(desktopId, processId, splitOptionsFor(side), program);
   }
 
   /** The header's Zoom: this pane alone, the layout kept; again, every pane. */
