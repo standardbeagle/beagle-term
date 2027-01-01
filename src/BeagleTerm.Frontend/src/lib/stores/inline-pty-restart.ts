@@ -81,7 +81,7 @@ function claimBackgroundAttach(sessionId: string, now: number): boolean {
  * refuses and exits, naming the session. The conversation is alive, so the restart is not over:
  * it attaches to it (`claude attach <id>`) through `spawn` — a new block under the refusal, which
  * stays on screen to say why. Once only: an attach that fails is reported by its own block. Both
- * restart paths use it (an inline block's, and a desktop tile's in desktop-restore.ts). Returns
+ * restart paths use it (an inline block's, and a desktop tile's in restore-terminal-tiles.ts). Returns
  * the cancel.
  */
 export function followBackgroundRefusal(

@@ -1,0 +1,65 @@
+{
+  "name": "answer-beside-the-page",
+  "poster": 22.4,
+  "segments": [
+    {
+      "id": "hook",
+      "type": "coldopen",
+      "from": "answer",
+      "at": "mark:look",
+      "dur": 2.4
+    },
+    {
+      "id": "answer",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/answer.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "Answer a question right beside the page"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "\"Add a button to book a table,\" I tell my coding assistant in BeagleTerm, a desktop terminal. <#0.2#> I can't decide where it goes without seeing the page."
+      },
+      {
+        "id": "n2",
+        "text": "The Harbor Café page opens beside the chat, and I didn't open it. My coding assistant is scripted for this film; what BeagleTerm shows is real.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n3",
+        "text": "A question card opens on the right. The assistant's asking where the button should go, and it recommends \"At the top.\""
+      },
+      {
+        "id": "n4",
+        "text": "I look at the opening hours: <#0.2#> Sunday closes earlier, at four. Anyone booking should see that first, so the button belongs after the hours, and I'm not taking the assistant's recommendation."
+      },
+      {
+        "id": "n5",
+        "text": "I pick \"Under the opening hours\" and press Answer. The card shows my answer was delivered to the assistant."
+      },
+      {
+        "id": "n6",
+        "text": "The assistant puts the yellow \"Book a table\" button under the hours, and the page reloads. <#0.2#> With the page beside the question, I saw why the recommendation didn't fit.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}

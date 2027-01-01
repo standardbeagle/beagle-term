@@ -18,11 +18,13 @@
   import AgentCarousel from './surfaces/AgentCarousel.svelte';
   import PostMarker from './posts/PostMarker.svelte';
   import ChatAnnouncer from './ai/ChatAnnouncer.svelte';
+  import ChatChanges from './ai/ChatChanges.svelte';
   import ChatComposer from './ai/ChatComposer.svelte';
   import ChatTranscript from './ai/ChatTranscript.svelte';
   import { createChatStop } from '$lib/stores/chat-stop.svelte';
   import { attachToChat } from '$lib/stores/chat-attachments.svelte';
   import { createFileIntake } from '$lib/utils/file-intake.svelte';
+  import type { ChatChanges as Changes } from '$lib/utils/chat-changes';
   import type { FoldRowDetail } from '$lib/stores/chat-turn-fold';
   import AgentIcon from './AgentIcon.svelte';
   import ChatPlaceChip from './ChatPlaceChip.svelte';
@@ -57,6 +59,8 @@
     onSetup: (session: AiChatSession) => () => void;
     /** Puts an older page of the chat's record in front of the first message. Answers why it could not, or null. */
     onLoadOlder?: () => Promise<string | null>;
+    /** Reads which files the chat changed, all of its record. Omitted: the chat has no list of them. */
+    onReadChanges?: (signal: AbortSignal) => Promise<Changes>;
     /** Called when user presses Enter to send a message. */
     onSendMessage: (session: AiChatSession, content: string) => void;
     /**
@@ -174,7 +178,7 @@
   }
 
   let {
-    session, surfaceOwner = null, brief = null, sessionManagerId, provider, onSetup, onLoadOlder, onSendMessage, onAbortRequest, onStopSettled,
+    session, surfaceOwner = null, brief = null, sessionManagerId, provider, onSetup, onLoadOlder, onReadChanges, onSendMessage, onAbortRequest, onStopSettled,
     onQueueMessage, onNewThread, queuedCount = 0,
     desktopId,
     onClose, onEnd, onBackground, onInsertCommand,
@@ -226,6 +230,10 @@
     return true;
   }
   let rootRef = $state<HTMLDivElement>();
+
+  /** The list of the files the chat changed is open. */
+  let showsChanges = $state(false);
+  let changesButton = $state<HTMLButtonElement>();
 
   /**
    * Panel state, shown as a ring and escalated to the desktop tab when it needs the user.
@@ -457,6 +465,11 @@
         <button type="button" class="background-btn" data-testid="chat-find-open" onclick={() => transcript?.find()}
           title="Find in this chat (Ctrl+F). Page Up and Page Down scroll; with Alt they go from one of your messages to the next"
         >Find</button>
+        {#if onReadChanges}
+          <button type="button" class="background-btn" data-testid="chat-changes-open" bind:this={changesButton} aria-haspopup="dialog"
+            onclick={() => (showsChanges = true)} title="Every file this chat changed, with its diff"
+          >Changes</button>
+        {/if}
       {/if}
       {#if canCompact && session.isConnected}
         <button
@@ -547,6 +560,11 @@
 
   {#if intake.dropping}
     <div class="drop-files" data-testid="chat-drop">Drop to attach to your message</div>
+  {/if}
+
+  {#if showsChanges && onReadChanges}
+    <ChatChanges read={onReadChanges} {sessionManagerId} agent={provider.assistantLabel}
+      onClose={() => { showsChanges = false; changesButton?.focus(); }} />
   {/if}
 
   {#if overlays}

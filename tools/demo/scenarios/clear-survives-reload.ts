@@ -66,7 +66,7 @@ export const clearSurvivesReload: Scenario = {
       await demo.caption('Reloading — restore will ask the daemon for this tab\'s history.');
       await demo.reloadForRestore();
       await expect(fx.textarea(page)).toHaveAttribute('placeholder', IDLE, { timeout: 45_000 });
-      // The history reply restore renders the transcript from (desktop-restore.ts
+      // The history reply restore renders the transcript from (restore-transcripts.ts
       // `restoreTranscript`: `sm:get-history` → `sm:history`).
       await demo.ws.waitFor('sm:history', { dir: 'received', since: mark, timeoutMs: 45_000 });
     });

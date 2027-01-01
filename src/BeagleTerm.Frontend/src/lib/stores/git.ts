@@ -52,7 +52,12 @@ export interface GitClient {
   dispose(): void;
   call<TResult = Record<string, unknown>>(
     method: string,
-    params?: Record<string, unknown>
+    params?: Record<string, unknown>,
+    /**
+     * With a signal of its own, the call is a step of work the user started: only that signal ends it, and it is made also
+     * when the surface was frozen or closed meanwhile. Whoever passes one does not start such work while frozen.
+     */
+    options?: { signal?: AbortSignal }
   ): Promise<RpcOutcome<TResult>>;
 }
 
@@ -95,8 +100,8 @@ export function createGitClient(target: GitTarget): GitClient {
       connected = false;
       abortInFlight();
     },
-    call<TResult = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}) {
-      if (!connected || disposed) {
+    call<TResult = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, options: { signal?: AbortSignal } = {}) {
+      if (!options.signal && (!connected || disposed)) {
         // Not an error the user needs to see — it is the state they asked for. Reported as a
         // failed outcome so callers have exactly one shape to handle.
         return Promise.resolve<RpcOutcome<TResult>>({
@@ -108,7 +113,7 @@ export function createGitClient(target: GitTarget): GitClient {
       return tryRequest<TResult>(
         method,
         { ...params, sessionId: target.sessionManagerId, cwd: target.repoPath },
-        { resultTypes: [gitResultEvent(method)], signal: lifetime.signal }
+        { resultTypes: [gitResultEvent(method)], signal: options.signal ?? lifetime.signal }
       );
     }
   };

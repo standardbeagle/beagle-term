@@ -1,5 +1,5 @@
 // A tab whose session is still being connected, moved to another desktop meanwhile (process-state.svelte.ts
-// `createPowerShellProcess` and `createAndConnectProcess`, desktop-restore.ts `standingOf`).
+// `createPowerShellProcess` and `createAndConnectProcess`, restore-connects.ts `standingOf`).
 //
 // The tab is on screen before its session exists, so the user can move it or close it while the connect is out, and another
 // window can move it to a desktop this one does not show. The connect settles by where the tab is THEN. It used to look at the

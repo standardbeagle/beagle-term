@@ -72,10 +72,12 @@ Add a line for a new type only if delivering it hours later does what the user w
 `GuiRequestCancellation.Token`; a handler that passes it to the bridge makes `SessionBridge` send
 `$/cancelRequest {id}`; and the daemon (`ClientRequestCancellations`) cancels the handler token of a
 request whose method `DispatchOrdering.IsCancellable` lists — skipped if still queued (the chain's
-order is kept), stopped if running. Only `sm:completions` opts in today: a superseded completion
-used to run `TabExpansion2` to the end on the session's runspace and chain, and the command typed
-next waited for it (2.1s → 0.09s measured). Never list a mutating method — a cancel can land
-anywhere in its handler. A handler token can now be a single request's, which is why
+order is kept), stopped if running. Most that opt in are reads
+the user has typed past: a superseded completion used to run `TabExpansion2` to the end on the session's
+runspace and chain, and the command typed next waited for it (2.1s → 0.09s measured). Never list a mutating method — a cancel can land
+anywhere in its handler. `git.fetch` and `git.push` are listed because git leaves each ref moved or not moved, and
+`GitServiceBase` removes what a download left; the panel says that the remote may have a cancelled push. `git.pull` is
+not: it merges, so the panel fetches first and cancels only that. A handler token can now be a single request's, which is why
 `ServerClient` applies the caller's token to the write-lock wait and never to the write itself.
 
 **A command's output can arrive before the frame that says which pane it belongs to.** `sm:exec`

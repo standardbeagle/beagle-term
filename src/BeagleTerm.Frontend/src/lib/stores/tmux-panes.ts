@@ -125,7 +125,7 @@ export interface TmuxPanesDeps {
   ): string | null;
   /** Makes a program this page did not start known to it, with the session manager its requests go to. */
   adoptProcess(processId: string, sessionManagerId: string, command: string): void;
-  /** Connects a session for a tile that has none and attaches it to its running process (desktop-restore.ts). */
+  /** Connects a session for a tile that has none and attaches it to its running process (restore-terminal-tiles.ts). */
   bringUp(desktopId: string, tile: DesktopProcess): void;
   panes: Pick<DesktopPanes, 'addPane' | 'movePane' | 'replaceProcess' | 'selectLayout' | 'swap' | 'zoom' | 'resize' | 'setShare'
     | 'neighborOf' | 'layoutOf' | 'setLayout'>;
