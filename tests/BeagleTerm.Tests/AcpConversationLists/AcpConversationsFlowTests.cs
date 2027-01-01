@@ -10,15 +10,15 @@ namespace BeagleTerm.Tests.AcpConversationLists;
 public sealed class AcpConversationsFlowTests : IDisposable
 {
     private static readonly TimeSpan Timeout = TestTimeouts.Hang;
-    private readonly string _dir = Directory.CreateTempSubdirectory("bt-acp-conversations-").FullName;
-    private string ListFile => Path.Combine(_dir, "sessions.json");
+    private readonly TestTempDir _dir = TestTempDir.Create("acp-conversations");
+    private string ListFile => _dir.File("sessions.json");
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    public void Dispose() => _dir.Dispose();
 
     private static string? MockCommand(string flags)
     {
         var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "Fixtures", "mock-acp.js"));
-        if (!File.Exists(script) || script.Contains(' ') || flags.Contains(' ') && Path.GetTempPath().Contains(' ')) return null;
+        if (!File.Exists(script) || script.Contains(' ') || flags.Contains(' ') && TestTemp.Root.Contains(' ')) return null;
         try
         {
             using var p = Process.Start(new ProcessStartInfo
@@ -52,8 +52,8 @@ public sealed class AcpConversationsFlowTests : IDisposable
         {
             new object[]
             {
-                new { sessionId = "old-1", title = "Fix the build", updatedAt = "2026-12-30T10:00:00Z", cwd = _dir },
-                new { sessionId = "old-2", title = "Moved away", updatedAt = "2026-12-29T10:00:00Z", cwd = Path.Combine(_dir, "gone") },
+                new { sessionId = "old-1", title = "Fix the build", updatedAt = "2026-12-30T10:00:00Z", cwd = _dir.Path },
+                new { sessionId = "old-2", title = "Moved away", updatedAt = "2026-12-29T10:00:00Z", cwd = _dir.File("gone") },
             },
             new object[] { new { sessionId = "old-3", title = "The oldest" } },
         }));
@@ -69,7 +69,7 @@ public sealed class AcpConversationsFlowTests : IDisposable
         Assert.Equal(2, items.GetArrayLength());
         Assert.Equal("old-1", items[0].GetProperty("id").GetString());
         Assert.Equal("Fix the build", items[0].GetProperty("title").GetString());
-        Assert.Equal("2026-12-30T10:00:00.000Z", items[0].GetProperty("lastActivity").GetString());
+        Assert.Equal("2026-12-30T10:00:00Z", items[0].GetProperty("lastActivity").GetString());
         Assert.True(items[0].GetProperty("folderExists").GetBoolean());
         Assert.False(items[1].GetProperty("folderExists").GetBoolean());
 
@@ -134,6 +134,31 @@ public sealed class AcpConversationsFlowTests : IDisposable
         var answer = (await wire.RequestAsync("acp.conversations", new { sessionId = "open-2" })).GetProperty("result");
 
         Assert.Equal("open-1", answer.GetProperty("items")[0].GetProperty("openIn").GetString());
+    }
+
+    /// <summary>A list can be old: what was chosen from it is not opened twice, and is again once the other chat is closed.</summary>
+    [SkippableFact]
+    public async Task AConversationChosenFromAList_IsNotOpenedByTwoChats()
+    {
+        var command = MockCommand("--load-session");
+        Skip.If(command is null, "Node or a space-free path unavailable");
+        await using var server = IsolatedDaemon.Create();
+        await server.StartLocalAsync();
+        await using var wire = await DaemonWireClient.ConnectSocketAsync(server.LocalSocketPath);
+        await CreateAsync(wire, "two-1", command!);
+        var chats = (await wire.RequestAsync("acp.list", new { })).GetProperty("result").GetProperty("sessions");
+        var conversation = chats[0].GetProperty("agentSessionId").GetString();
+        object Chosen(string id) => new
+        {
+            sessionId = id, correlationId = "c-" + id, command, cwd = AppContext.BaseDirectory, resumeAgentSessionId = conversation, notIfOpen = true,
+        };
+
+        var refused = await wire.RequestAsync("acp.create", Chosen("two-2"));
+        Assert.Contains("open in another chat", refused.GetProperty("error").GetProperty("message").GetString());
+
+        Assert.False((await wire.RequestAsync("acp.close", new { sessionId = "two-1" })).TryGetProperty("error", out _));
+        var opened = await wire.RequestAsync("acp.create", Chosen("two-2"));
+        Assert.False(opened.TryGetProperty("error", out _), opened.GetRawText());
     }
 
     [Fact]

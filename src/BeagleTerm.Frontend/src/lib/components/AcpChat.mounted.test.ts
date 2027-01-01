@@ -1246,6 +1246,29 @@ describe('AcpChat resumed conversation', () => {
     expect(sent('acp:close').map((p) => p.sessionId)).toEqual(closed);
   });
 
+  it.each([false, true])('closes a chat it replaced in which nothing was said, also when the agent did not resume (unmounted: %s)', async (unmounted) => {
+    const session = openSession();
+    session.open({ resumeAgentSessionId: 'agent-conv-1', restartOf: 'acp-old', replacesUnused: true });
+    mountChat(session);
+    await settle();
+    const { correlationId } = sent('acp:create')[0];
+    if (unmounted) await destroy();
+    deliver('acp:created', { sessionId: 'acp-1', correlationId, contextRestored: false });
+    await settle();
+    if (unmounted) mountChat(session);
+    await settle();
+    expect(sent('acp:close').map((p) => p.sessionId)).toEqual(['acp-old']);
+    expect(session.messages.filter((m) => /could not resume the previous conversation/.test(m.content))).toHaveLength(1);
+  });
+
+  it('asks the host not to open a conversation chosen from the list twice', async () => {
+    const session = openSession();
+    session.open({ resumeAgentSessionId: 'agent-conv-1', fromList: true });
+    mountChat(session);
+    await settle();
+    expect(sent('acp:create')[0]).toMatchObject({ resumeAgentSessionId: 'agent-conv-1', notIfOpen: true });
+  });
+
   it('keeps it, and says the agent does not remember it, when the refusal came while unmounted', async () => {
     const session = openSession();
     session.open({ resumeAgentSessionId: 'agent-conv-1', restartOf: 'acp-old' });

@@ -188,6 +188,9 @@
     const login = kept.signedOut?.loginCommand;
     systemNote(session, name === 'login'
       ? `${who} cannot sign in from this chat. ${login ? `Run \`${login}\`` : 'Sign in with its own program'} in a terminal on its host, then ${kept.signedOut ? 'Retry here' : 'start the chat again'}.`
+      : name === 'resume' && kept.signedOut ? 'Sign in first: then /resume opens the earlier conversations.'
+      : name === 'resume' && !session.isConnected && !session.agentExit ? 'The agent is still starting. /resume works as soon as it is ready.'
+      : name === 'resume' && canResume ? 'This agent has ended. /resume works in a chat with a running agent.'
       : `${who} does not offer /${name} in this chat, so it was not sent.`);
     return true;
   }

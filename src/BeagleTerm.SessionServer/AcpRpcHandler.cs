@@ -763,6 +763,15 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             return;
         }
 
+        // Chosen from a list that can be old: two agents never write one conversation.
+        var chosen = request.GetParam("notIfOpen") is { ValueKind: JsonValueKind.True } && !string.IsNullOrEmpty(resumeId) ? resumeId : null;
+        if (chosen is not null && !ReserveConversation(chosen))
+        {
+            _creating.TryRemove(sessionId, out _);
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "This conversation is open in another chat by now.", ct);
+            return;
+        }
+
         AgentSessionEntry? registration = null;
         AgentSessionEntry? previous = null;
         var committed = false;
@@ -944,6 +953,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         {
             EndLatestRestart(sessionId, [adoptFrom, conversation]);
             restart?.Gate.Release();
+            if (chosen is not null) _openingConversations.TryRemove(chosen, out _);
             _creating.TryRemove(sessionId, out _);
         }
     }

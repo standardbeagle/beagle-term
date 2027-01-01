@@ -306,6 +306,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             // A restart of a recovered chat names the agent's own session id so the agent can
             // pick the conversation up (session/load) where the daemon restart cut it.
             ResumeAgentSessionId = JsonPayload.String(payload, "resumeAgentSessionId"),
+            NotIfOpen = payload.TryGetProperty("notIfOpen", out var notIfOpen) && notIfOpen.ValueKind == JsonValueKind.True,
             // ...and takes over that chat's prompt queue (the daemon moves it to the new session).
             AdoptQueueOf = JsonPayload.String(payload, "adoptQueueOf"),
             AutoContinue = payload.TryGetProperty("autoContinue", out var autoContinue)

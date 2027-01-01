@@ -90,6 +90,8 @@ public sealed record AcpCreateRequest
     /// by agents that advertise <c>loadSession</c>; otherwise a new session starts.
     /// </summary>
     public string? ResumeAgentSessionId { get; init; }
+    /// <summary>The conversation was chosen from a list, which can be old: refused when a chat has it open by now.</summary>
+    public bool NotIfOpen { get; init; }
     /// <summary>
     /// The recovered chat this one restarts, whose prompt queue it takes over (the daemon moves it to this
     /// session). Null for a fresh chat.

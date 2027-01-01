@@ -1,4 +1,3 @@
-using System.Globalization;
 using BeagleTerm.Acp;
 using BeagleTerm.Terminal;
 
@@ -11,6 +10,18 @@ namespace BeagleTerm.SessionServer;
 /// </summary>
 internal sealed partial class AcpRpcHandler
 {
+    /// <summary>Conversations that a create chosen from the list is loading.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _openingConversations = new(StringComparer.Ordinal);
+
+    /// <summary>Keeps the conversation for one create. False: a running chat has it, or another create is loading it.</summary>
+    private bool ReserveConversation(string conversation)
+    {
+        if (!_openingConversations.TryAdd(conversation, 0)) return false;
+        if (!_journal.List().Any(chat => !chat.Exited && chat.AgentSessionId == conversation)) return true;
+        _openingConversations.TryRemove(conversation, out _);
+        return false;
+    }
+
     private void RegisterConversations() => Register("acp.conversations", RpcWork.Plumbing, HandleConversations);
 
     /// <summary>
@@ -67,7 +78,7 @@ internal sealed partial class AcpRpcHandler
             {
                 id = c.Id,
                 title = c.Title,
-                lastActivity = c.LastActivity?.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+                lastActivity = c.LastActivity?.UtcDateTime,
                 cwd = c.Cwd ?? own,
                 folderExists = (c.Cwd ?? own) is { } folder && Exists(folder),
                 openIn = open.GetValueOrDefault(c.Id),
