@@ -219,7 +219,7 @@ public sealed class SecretLeaseCacheTests
         Assert.Equal(["A", "C"], cache.AutoEnvironment().Keys.Order());
         time.Advance(TimeSpan.FromMinutes(2));
         Assert.Equal(["A"], cache.AutoEnvironment().Keys);
-        Assert.DoesNotContain(cache.Redaction.Patterns, p => Encoding.UTF8.GetString(p.Needle) == "value-c-12345");
+        Assert.Equal("‹secret:C›", SecretText.Redact(cache.Redaction, "value-c-12345")); // a program started with it has it still
     }
 
     [Fact]
@@ -233,7 +233,36 @@ public sealed class SecretLeaseCacheTests
 
         Assert.Equal(1, cache.Revoke(["B", "nope"]));
         Assert.Empty(cache.AutoEnvironment());
-        Assert.True(cache.Redaction.IsEmpty);
+        Assert.Equal("‹secret:A› ‹secret:B›", SecretText.Redact(cache.Redaction, "value-a-12345 value-b-12345"));
+    }
+
+    [Fact]
+    public void AReplacedValue_StaysMasked_AndOnlyTheNewOneIsGiven()
+    {
+        var cache = new SecretLeaseCache();
+        var later = DateTimeOffset.UtcNow.AddHours(1);
+        cache.Lease([L("A", "first-value-123", later)], replace: true);
+        cache.Lease([L("A", "second-value-123", later)], replace: true);
+
+        Assert.Equal("‹secret:A› ‹secret:A›", SecretText.Redact(cache.Redaction, "first-value-123 second-value-123"));
+        Assert.Equal("second-value-123", cache.AutoEnvironment()["A"]);
+        Assert.Equal("second-value-123", Assert.Single(cache.Resolve(["A"]).Found).Value);
+    }
+
+    [Fact]
+    public async Task AMaskedValueThatIsNoLongerHeld_IsNotHeldAgain()
+    {
+        var cache = new SecretLeaseCache();
+        cache.Lease([L("A", "value-a-12345", DateTimeOffset.UtcNow.AddHours(1))], replace: true);
+        cache.Revoke(null);
+
+        Assert.Empty(cache.Snapshot());
+        Assert.Equal(["A"], cache.Resolve(["A"]).Missing);
+        using var stop = new CancellationTokenSource();
+        var waits = cache.CanReplaceAsync(["A"], stop.Token);
+        Assert.False(waits.IsCompleted);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waits);
     }
 
     [Fact]

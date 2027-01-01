@@ -70,6 +70,18 @@ public sealed class HttpClientStoreTests : IDisposable
     }
 
     [Fact]
+    public void SavingOneRequest_SaysWhatItBlankedInTheOthers_Once()
+    {
+        Directory.CreateDirectory(_root);
+        File.WriteAllText(Path.Combine(_root, HttpClientStore.CollectionsFile),
+            """{"version":1,"items":[{"name":"api","items":[{"id":"1","name":"old","request":{"url":"https://x.test/a?token=made-up"}}]}]}""");
+        HttpCollectionItem Item(string name) => new() { Name = name, Request = new HttpRequestSpec { Url = "https://x.test" } };
+
+        Assert.Equal(["old: token query parameter"], _store.SaveRequest("api", Item("new")).Redacted!);
+        Assert.Null(_store.SaveRequest("api", Item("newer")).Redacted);
+    }
+
+    [Fact]
     public void SavingOneRequest_IntoANewCollection_MakesIt()
     {
         Assert.Null(_store.SaveRequest("fresh", Collection("x").Items[0]).Error);

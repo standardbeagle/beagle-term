@@ -110,11 +110,36 @@ public sealed class CurlRoundTripTests
         Assert.DoesNotContain("hunter2", redacted);
         Assert.Contains("{{secret:API_KEY}}", redacted);
         Assert.Contains("Accept: text/plain", redacted);
-        Assert.Contains(CurlFormatter.Redacted, redacted);
+        Assert.Contains(HttpCredentials.Placeholder, redacted);
 
         var full = CurlFormatter.Format(request, includeCredentials: true);
         Assert.Contains("live-token", full);
         Assert.Contains("me:hunter2", full);
+    }
+
+    [Fact]
+    public void Format_WithoutCredentials_LeavesThemOutOfTheUrlAndTheBodyToo()
+    {
+        var request = new HttpRequestSpec
+        {
+            Url = "https://me:made-up-1@x.test/a?api_key=made-up-2",
+            Query = [new HttpKeyValue { Name = "sig", Value = "made-up-3" }, new HttpKeyValue { Name = "page", Value = "2" }],
+            Headers = [new HttpKeyValue { Name = "X-Demo-Token", Value = "made-up-4" }, new HttpKeyValue { Name = "Authorization", Value = "Bearer {{secret:GH}}" }],
+            Body = new HttpBodySpec { Mode = HttpBodyModes.Json, Text = "{\"password\":\"made-up-5\",\"name\":\"demo\"}" },
+        };
+
+        var line = CurlFormatter.Format(request, includeCredentials: false);
+        Assert.DoesNotContain("made-up", line);
+        Assert.Contains("api_key=REDACTED", line);
+        Assert.Contains("sig=REDACTED&page=2", line);
+        Assert.Contains("Bearer {{secret:GH}}", line);
+        Assert.Contains("{\"password\":\"REDACTED\",\"name\":\"demo\"}", line);
+
+        var form = request with { Body = new HttpBodySpec { Mode = HttpBodyModes.Form, Fields = [new HttpKeyValue { Name = "password", Value = "made-up-6" }] } };
+        Assert.Contains("password=REDACTED", CurlFormatter.Format(form, includeCredentials: false));
+
+        var full = CurlFormatter.Format(request, includeCredentials: true);
+        Assert.All(Enumerable.Range(1, 5), n => Assert.Contains($"made-up-{n}", full));
     }
 
     [Fact]

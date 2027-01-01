@@ -149,11 +149,58 @@ public sealed class HttpClientRpcHandlerTests : IDisposable
             // A terminal gets the entry, not an error.
             var request = reply.GetProperty("result").GetProperty("entry").GetProperty("request");
             Assert.Equal(given ? "https://user:typed-url-pw@echo.test/a" : "https://user@echo.test/a", request.GetProperty("url").GetString());
-            Assert.Equal(given ? "Bearer typed-token" : CurlFormatter.Redacted, request.GetProperty("headers")[0].GetProperty("value").GetString());
+            Assert.Equal(given ? "Bearer typed-token" : HttpCredentials.Placeholder, request.GetProperty("headers")[0].GetProperty("value").GetString());
             if (!given) Assert.DoesNotContain("typed-", reply.GetRawText());
 
             parameters.Remove("id");
             Assert.DoesNotContain("typed-", (await Dispatch(HttpCapabilityMethods.History, parameters)).GetRawText());
+        }
+        finally
+        {
+            ProcessTokens.Revoke(terminal);
+        }
+    }
+
+    /// <summary>A terminal needs no value from the history, so none has to be recognised: it gets names and references.</summary>
+    [Fact]
+    public async Task History_GivesATerminalNames_AndNoValues()
+    {
+        var terminal = "terminal-" + Guid.NewGuid().ToString("N");
+        var token = ProcessTokens.Issue(terminal);
+        try
+        {
+            object Row(string name, string value) => new { name, value, enabled = true };
+            foreach (var body in new object[]
+                     {
+                         new { mode = "raw", contentType = "text/plain", text = "typed-body" },
+                         new { mode = "form", fields = new[] { Row("colour", "typed-field") } },
+                     })
+            {
+                await Dispatch(HttpCapabilityMethods.Send, new
+                {
+                    request = new
+                    {
+                        method = "POST",
+                        url = "https://echo.test/a?colour=typed-url&typed-bare#typed-end",
+                        query = new[] { Row("shape", "a&typed-query"), Row("typed-word", "") },
+                        headers = new[] { Row("X-Unlisted", "typed-header"), Row("X-Ref", "{{secret:TOKEN}}") },
+                        body,
+                    },
+                });
+                var id = _handler.Runner.History(1)[0].Id;
+
+                var entry = (await Dispatch(HttpCapabilityMethods.History, new Dictionary<string, object>
+                    { ["id"] = id, ["includeCredentials"] = true, [ProcessTokens.Param] = token })).GetRawText();
+                var list = (await Dispatch(HttpCapabilityMethods.History, new Dictionary<string, object> { [ProcessTokens.Param] = token })).GetRawText();
+                Assert.DoesNotContain("typed-", entry);
+                Assert.DoesNotContain("typed-", list);
+                Assert.Contains("echo.test/a?colour=", list);
+                Assert.Contains("X-Unlisted", entry);
+                Assert.Contains("{{secret:TOKEN}}", entry);
+
+                // The window's own list names what is no credential as it was typed.
+                Assert.Contains("colour=typed-url", (await Dispatch(HttpCapabilityMethods.History, new { })).GetRawText());
+            }
         }
         finally
         {
