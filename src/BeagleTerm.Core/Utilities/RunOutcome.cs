@@ -7,8 +7,13 @@ namespace BeagleTerm.Utilities;
 /// <b>A failing test is a success for the terminal.</b> A run that executed and delivered a verdict — tests
 /// that failed, lint findings, a build error in the user's code — did its job: it is <c>failed-verdict</c>, a
 /// finding to show, never a red terminal, an alarm or an escalation. Only a fault of the machinery itself
-/// (<c>infra-failed</c>: a missing tool, a kill, a lost link, a harness that could not read its own reports) or
-/// a cancel by the system alerts. <c>unknown</c> is shown plainly, without alarm.
+/// (<c>infra-failed</c>: a program that could not be started, a limit, a lost link, a harness that could not read its own
+/// reports) or a cancel by the system alerts. <c>unknown</c> is shown plainly, without alarm.
+/// </para>
+/// <para>
+/// <b>An exit code alone never proves a fault of the machinery</b>: the program, or a script around it, can return any of
+/// them. Whoever caused or saw the fault says so: tman's limit or stop, the kernel's out-of-memory record, the connection,
+/// a program that never started. What nobody can prove is <c>unknown</c>.
 /// </para>
 /// <para>
 /// The daemon decides (and the GUI, for the work it runs itself); the window and <c>bctl</c> render <see cref="Wire"/> and never re-decide from the
@@ -54,6 +59,13 @@ public sealed record RunOutcome(string Outcome, string? Cause = null, string? Ca
         _ => null,
     };
 
+    /// <summary>The cause of a program that crashed: a verdict on the program, like a failing test.</summary>
+    public const string Crashed = "crashed";
+    /// <summary>The cause of a program somebody ended with SIGKILL, and nobody says who.</summary>
+    public const string KilledBySigkill = "killed-sigkill";
+    /// <summary>The cause of a test that failed with no sign that a test ran: its tool may have been missing, or broken before the first.</summary>
+    public const string NoTestSeen = "no-test-seen";
+
     /// <summary>The wire shape: <c>{ outcome, cause, cancelledBy, alerts }</c>, and <c>reason</c> where there is one. <c>alerts</c> and <c>reason</c> are the daemon's answers, so no client derives them.</summary>
     public object Wire() => Reason is { } reason
         ? new { outcome = Outcome, cause = Cause, cancelledBy = CancelledBy, alerts = Alerts, reason }
@@ -93,18 +105,30 @@ public sealed record RunOutcome(string Outcome, string? Cause = null, string? Ca
         }
         return c switch
         {
-            75 => new(InfraFailed, "tempfail"),
-            124 => new(InfraFailed, "timeout"),
-            126 or 127 => new(InfraFailed, "tool-missing"),
             130 or 143 or WindowsControlCExit => new(Cancelled, "interrupted", ByOwner),
-            137 => new(InfraFailed, "killed-sigkill"),
+            _ when IsCrash(c) => new(FailedVerdict, Crashed),
+            137 => new(Unknown, KilledBySigkill),
             >= 128 and <= 255 => new(Unknown, $"signal-{c - 128}"),
-            >= 1 and <= 125 => new(FailedVerdict, $"exit-{c}"),
-            // Windows exit codes above 255 and NTSTATUS crash codes (negative as an int): a crash may be the code's
-            // or the harness's, which nothing here can prove.
+            >= 1 and <= 127 => new(FailedVerdict, $"exit-{c}"),
             _ => new(Unknown, $"exit-{c}"),
         };
     }
+
+    /// <summary>
+    /// Whether an exit is one the system gives a program that crashed: 128 and SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGFPE, SIGSEGV or
+    /// SIGSYS; on Windows the status of the exception nobody caught.
+    /// </summary>
+    private static bool IsCrash(int exitCode) => exitCode is 132 or 133 or 134 or 135 or 136 or 139 or 159
+        || unchecked((uint)exitCode) is 0x80000003 // breakpoint
+            or 0xC0000005 // access violation
+            or 0xC0000006 // in-page error
+            or 0xC000001D // illegal instruction
+            or 0xC0000094 // integer division by zero
+            or 0xC00000FD // stack overflow
+            or 0xC0000374 // heap corruption
+            or 0xC0000409 // fail fast
+            or 0xE0434352 // an exception of .NET
+            or 0xE06D7363; // an exception of C++
 
     /// <summary>
     /// <see cref="FromExit(int?, string?)"/> for a program the session server was told to end: when the hang-up, or the

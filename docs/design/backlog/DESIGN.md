@@ -987,4 +987,5 @@ against it.
   else fetched, or when a merge was heard of.
 - **Shown**: a branch that failed twice in a row, on the project's page (`fetchTroubles` of `backlog.list` and `backlog.state`).
 
-The Git panel's fetch and pull are asked to stop and cleaned up after in the same way (`GitServiceBase`). They still end after 120 seconds.
+The Git panel's fetch and pull are asked to stop and cleaned up after in the same way (`GitServiceBase`), and they and its push end
+after the same 5 minutes or 2 hours.

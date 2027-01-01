@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json;
 using System.Threading.Channels;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Events;
 
@@ -272,7 +273,7 @@ internal sealed class EventLog : IAsyncDisposable
             || !parsed.Json.TryGetProperty("data", out var data) || data.TryGetProperty("serverStopping", out _)) return;
         var cause = data.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.Object
             && o.TryGetProperty("cause", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString()! : "";
-        if (cause is "lost" or "interrupted" || cause.StartsWith("killed-", StringComparison.Ordinal)
+        if (cause is "lost" or "interrupted" or RunOutcome.Crashed || cause.StartsWith("killed-", StringComparison.Ordinal)
             || cause.StartsWith("signal-", StringComparison.Ordinal)) return;
         _ends[id] = cause != "cancelled" && data.TryGetProperty("exitCode", out var code) && code.TryGetInt32(out var value) ? value : null;
     }

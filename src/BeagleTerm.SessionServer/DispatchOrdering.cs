@@ -187,6 +187,12 @@ internal static class DispatchOrdering
     private static readonly Policy GitWrite = (r, _) => "git:" + (r.GetStringParam("cwd") ?? "<default>");
 
     /// <summary>
+    /// A fetch or a push may go on for two hours, and stage and commit must not wait for it. It changes no file, index or
+    /// local branch. A pull does, and stays with the writes. The panel offers no push while its commit is on the way.
+    /// </summary>
+    private static readonly Policy GitTransfer = (r, _) => "git-transfer:" + (r.GetStringParam("cwd") ?? "<default>");
+
+    /// <summary>
     /// Pushes a named commit and touches no file, index or branch here, so a commit need not wait for a
     /// <c>pre-push</c> hook that runs a test suite.
     /// </summary>
@@ -537,13 +543,14 @@ internal static class DispatchOrdering
             G.StashPush, G.StashPop, G.StashDrop, G.StashApply,
             G.TagCreate, G.TagDelete,
             G.BisectStart, G.BisectGood, G.BisectBad, G.BisectSkip, G.BisectReset,
-            G.Push, G.Pull, G.Fetch,
+            G.Pull,
             G.Merge, G.MergeAbort, G.MergeContinue,
             G.Rebase, G.RebaseContinue, G.RebaseAbort, G.RebaseSkip, G.RebaseEditTodo,
             G.CherryPick, G.CherryPickAbort, G.CherryPickContinue,
             G.ResolveFile, G.CheckoutConflict,
             G.WorktreeAdd, G.WorktreeRemove, G.BranchCreate, G.BranchDelete,
             G.HistoryApply, G.HistoryRequestApply, G.HistoryGoBack, G.HistoryForget);
+        Add(GitTransfer, G.Fetch, G.Push);
         Add(GitLeasedPush, G.HistoryPush);
         Add(Unordered,
             G.Version, G.Status, G.Diff, G.Blame, G.StashList, G.StashShow, G.Reflog, G.TagList,
@@ -696,7 +703,8 @@ internal static class DispatchOrdering
     /// Requests a client may abandon with <c>$/cancelRequest</c> (<see cref="ClientRequestCancellations"/>):
     /// side-effect-free reads that are superseded at keystroke rate and share a session's chain with
     /// <c>sm.exec</c>. Cancelling one skips it if still queued and stops its pipeline if running.
-    /// Never add a method that mutates state: a cancel can land at any point in its handler.
+    /// Never add a method that mutates state: a cancel can land at any point in its handler. Two are here all the same,
+    /// because what they leave is whole at any point: see below.
     /// </summary>
     public static bool IsCancellable(string method) =>
         method is "sm.getCompletions" or "ps.getCompletions" or "sm.commandHelp" or SmRpcHandler.EnhancePreviewMethod
@@ -707,5 +715,8 @@ internal static class DispatchOrdering
             // The panel's Cancel. Its only effects are the exchange itself and a history entry; a
             // cancel that lands mid-send stops waiting for a request the user abandoned (a server
             // may still have acted on it, exactly as with curl and Ctrl+C).
-            or BeagleTerm.Capabilities.HttpCapabilityMethods.Send;
+            or BeagleTerm.Capabilities.HttpCapabilityMethods.Send
+            // The Git panel's Cancel. Git is asked to stop, and what a download left is removed (GitServiceBase); each ref has
+            // moved or has not. The remote may have taken a push already, which the panel says. Never G.Pull: it merges.
+            or G.Fetch or G.Push;
 }

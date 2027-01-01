@@ -268,7 +268,7 @@ public sealed class GitRpcHandlerTests
             new GitPushRequest("/repo", "origin", "feature/foo.Bar", true));
 
         Assert.True(result.GetProperty("success").GetBoolean());
-        Assert.Equal(["push", "-u", "--", "origin", "feature/foo.Bar"], observed);
+        Assert.Equal(["push", "--progress", "-u", "--", "origin", "feature/foo.Bar"], observed);
     }
 
     [Fact]
@@ -1494,7 +1494,7 @@ public sealed class GitRpcHandlerTests
         await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test with { Command = quoted });
         Assert.Equal(["failed-verdict", "passed"], (await Until(quoted, "done")).GetProperty("results").EnumerateArray().Select(r => r.GetProperty("outcome").GetString()));
         await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test with { Command = "no-such-program-here" });
-        Assert.All((await Until("no-such-program-here", "done")).GetProperty("results").EnumerateArray(), r => Assert.Equal("infra-failed", r.GetProperty("outcome").GetString()));
+        Assert.All((await Until("no-such-program-here", "done")).GetProperty("results").EnumerateArray(), r => Assert.Equal("no-test-seen", r.GetProperty("cause").GetString()));
 
         if (OperatingSystem.IsWindows())
         {

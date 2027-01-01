@@ -8,6 +8,7 @@
 # record.sh there under a booking, and this script then copies <name>/ from the runner into
 # BEAGLE_DEMO_PULL_TO (default ./scripts/demo-video/out/deliver). The fleet-run worktree is named
 # FLEET_NAME (default bt-demo-videos) and kept, so the next recording's .NET build is incremental;
+# FLEET_HOST keeps it on one runner (its fonts are in the picture).
 # `fleet-run done --name <FLEET_NAME>` when the work is over. Use your own FLEET_NAME when another
 # agent records at the same time.
 #
@@ -33,7 +34,7 @@ speak() {
 ssh_opts=(-o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o LogLevel=ERROR)
 # The runner as ssh knows it, from fleet-run's own last line: what a machine calls itself need not resolve here.
 ran_on() { grep -aoE '^fleet-run: .* on [^ ]+: exit ' "$log" | tail -1 | sed -E 's/.* on ([^ ]+): exit $/\1/'; }
-run() { fleet-run --dirty --name "$name" --kind e2e --cores "${FLEET_CORES:-3}" --mem "${FLEET_MEM:-4G}" ${FLEET_MAX_TIME:+--max-time "$FLEET_MAX_TIME"} -- "$1" 2>&1 | tee "$log"; }
+run() { fleet-run --dirty ${FLEET_HOST:+--host "$FLEET_HOST"} --name "$name" --kind e2e --cores "${FLEET_CORES:-3}" --mem "${FLEET_MEM:-4G}" ${FLEET_MAX_TIME:+--max-time "$FLEET_MAX_TIME"} -- "$1" 2>&1 | tee "$log"; }
 
 if [ "${1:-}" = --rehearse ]; then
   shift

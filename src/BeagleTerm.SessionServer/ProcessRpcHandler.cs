@@ -2747,7 +2747,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 ? exiting.Pump.TryScreenTail(OperationStore.MaxTailLines, OperationStore.MaxTailChars)
                 : null;
             _operations?.Complete(processId, code, tail, endedWithParent, neverRan: exiting is { NeverRan: true },
-                stopped: exiting is { Stopped: true }, unknownExit: code is null ? exiting?.UnknownExitCause : null);
+                stopped: exiting is { Stopped: true }, unknownExit: code is null ? exiting?.UnknownExitCause : null,
+                underTman: Jobs.JobEnd.IsTman(exiting?.Model.Command));
             if (checking)
             {
                 var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled
@@ -2788,7 +2789,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         new Jobs.JobEnd(command)
         {
             ExitCode = exitCodeKnown ? exitCode : null, LostWithHost = lostWithHost, NeverRan = neverRan, Stopped = stopped,
-            UnknownExit = unknownExit,
+            UnknownExit = unknownExit, UnderTman = Jobs.JobEnd.IsTman(command),
         }.Outcome;
 
     internal void OnProcessExited(string sessionManagerId, string processId, int exitCode)

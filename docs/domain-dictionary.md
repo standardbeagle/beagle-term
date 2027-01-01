@@ -204,6 +204,11 @@ An agent's question whether it may use a tool or change a file, asked in its cha
 The lines a **permission request** would add to and remove from a file, compared with the file as it is.
 - Avoid: preview, patch.
 
+**Changes of a chat**
+Every file an agent's **chat** changed as far as the agent reported it, each with all its edits as one change, against the file as it is
+now. What a command changed is not among them, and the list says so.
+- Avoid: thread's changes (what a thread's folder has that its start had not), working tree.
+
 **Agent's plan**
 What an agent intends to do, handed over in its **chat** for approval before it changes anything.
 - Avoid: plan alone where the **plan** of a backlog item could be meant, proposal.

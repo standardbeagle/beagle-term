@@ -53,6 +53,9 @@ export function stackSh(cmd, {timeout = 60_000} = {}) {
   });
 }
 
+/** Tell the scripted stand-in (lib/fake-agent.sh, `cued <name>`) to take its next step: the picture follows the voice. */
+export const cue = (name) => stackSh(`mkdir -p "$HOME/.cache/demo-cue" && touch "$HOME/.cache/demo-cue/${name}"`);
+
 /** Start `cmd` in the stack and return the child (for something that runs beside the take). */
 export function stackSpawn(cmd) {
   const [file, args] = argv(cmd);
@@ -81,6 +84,18 @@ export async function killWindow() {
     const pid = Number(fs.readFileSync(path.join(path.dirname(t.envFile), 'stack.pid'), 'utf8'));
     process.kill(pid, 'SIGUSR2');
   }
+}
+
+/**
+ * "Another computer": the stack's window and session server end, their data directory is put aside, and both start
+ * again with an empty one. The home folder stays. Resolves once the old data is gone; the window needs a moment more.
+ */
+export async function freshComputer() {
+  if (!stackTarget().container) throw new Error('freshComputer needs the container stack: it ends every session server of its user');
+  await killWindow();
+  const data = '/tmp/beagleterm-demo/data/instances/demo';
+  await stackSh(`pkill -x beagle-sessiond; for i in $(seq 20); do pgrep -x beagle-sessiond >/dev/null || break; sleep 0.1; done
+    ! pgrep -x beagle-sessiond && mv ${data} ${data}.old-computer`);
 }
 
 /** The SessionServer dll inside the stack (for --upgrade-daemon and friends). */

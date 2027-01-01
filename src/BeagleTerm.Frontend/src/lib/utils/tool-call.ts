@@ -51,15 +51,34 @@ export function changeOf(name: string, input: Input, detail?: Input): FileChange
     oldStart: num(h.oldStart), newStart: num(h.newStart),
     lines: Array.isArray(h.lines) ? h.lines.filter((l): l is string => typeof l === 'string') : []
   }));
-  if (patch.length) return { path, hunks: patch };
   const edits = Array.isArray(input.edits) ? records(input.edits) : [input];
+  const known = { ...textsOf(edits, detail), ...originalOf(input, detail) };
+  if (patch.length) return { path, hunks: patch, ...known };
   const hunks = edits.map((e) => ({
     lines: [
       ...linesOf(str(e.old_string) ?? '').map((l) => `-${l}`),
       ...linesOf(str(e.new_string) ?? str(e.content) ?? str(e.new_source) ?? '').map((l) => `+${l}`)
     ]
   })).filter((h) => h.lines.length);
-  return { path, hunks };
+  return { path, hunks, ...known };
+}
+
+function textsOf(edits: Input[], detail: Input | undefined): Pick<FileChange, 'texts'> {
+  if (!edits.length || !edits.every((e) => typeof e.old_string === 'string' && typeof e.new_string === 'string')) return {};
+  // The CLI may write another text than it was asked to (without the spaces at a line's end): its word counts.
+  const said = edits.length === 1 && typeof detail?.oldString === 'string' && typeof detail.newString === 'string'
+    ? { before: detail.oldString, after: detail.newString } : undefined;
+  return { texts: edits.map((e) => ({
+    ...(said ?? { before: e.old_string as string, after: e.new_string as string }), ...(e.replace_all === true ? { all: true as const } : {})
+  })) };
+}
+
+/** The file before the call, where the CLI's account of it has that: it says null both for "none" and for "not told". */
+function originalOf(input: Input, detail: Input | undefined): Pick<FileChange, 'original'> {
+  if (typeof detail?.originalFile === 'string') return { original: detail.originalFile };
+  if (detail?.type === 'create') return { original: null };
+  // An edit that replaces nothing is taken only where the file is empty or not there.
+  return detail && input.old_string === '' ? { original: '' } : {};
 }
 
 export function countChange(change: FileChange): { added: number; removed: number } {

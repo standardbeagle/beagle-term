@@ -53,7 +53,10 @@ The panel has seven tabs. Number keys `1` to `7` switch between them when the pa
   - Stage or unstage a file, a single hunk, or everything.
   - View the diff for a file.
   - Write a commit message and commit.
-  - Fetch (with prune), pull and push from the header.
+  - Fetch (with prune), pull and push from the header. While one runs, its button shows for how long, and **Cancel**
+    beside it ends it. You can stage and commit during a fetch or a push, look at another desktop, or close the panel: it
+    goes on. A pull can be cancelled while it downloads, and not while it merges. The remote may already have a push
+    that you cancel.
 - **Log:** the last 15 commits. Click one to expand it and see its files and statistics. Each
   commit has three actions:
   - **Cherry-pick** applies the commit to the current branch.
@@ -114,7 +117,8 @@ rebase is stopped on a conflict is not covered, and neither is `git rebase` type
 ### No time limit on a rebase
 
 A rebase, cherry-pick or merge runs until git is done, however many commits there are. Other git
-commands stop after 60 seconds, and fetch, pull and push after 120. A fetch or pull that ends early leaves no partial download behind. `Pull-Git -Rebase` fetches first,
+commands stop after 60 seconds. Fetch, pull and push go on for as long as they get on: they stop when git has written
+nothing for 5 minutes, or after 2 hours. A fetch or pull that ends early leaves no partial download behind. `Pull-Git -Rebase` fetches first,
 so a remote that does not answer still ends it.
 
 ### Conflicts take over

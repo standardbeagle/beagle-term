@@ -1,0 +1,77 @@
+{
+  "name": "tick-and-pipe",
+  "poster": 40,
+  "segments": [
+    {
+      "id": "pick",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/pick.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "A desktop terminal whose output grids let you pick rows and pipe them on"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "This is BeagleTerm, a desktop terminal. Four dev servers are running, <#0.2#> and I'll stop three without typing a process ID."
+      },
+      {
+        "id": "n2",
+        "text": "Normally I'd copy process IDs into the next command and hope I got them right."
+      },
+      {
+        "id": "n3",
+        "text": "To find my dev servers, I type a column name and what to look for in the filter box. Four rows are left, without running Get-Process again."
+      },
+      {
+        "id": "n4",
+        "text": "I only need the last one, so I tick the first three. Now dollar sel is a variable holding them."
+      },
+      {
+        "id": "n5",
+        "text": "To stop them, I click Pipe to… and the command bar starts with dollar sel and a pipe."
+      },
+      {
+        "id": "n6",
+        "text": "PowerShell returns objects, so I pipe the processes themselves into Stop-Process, not their names. Stopping by name would've ended all four."
+      },
+      {
+        "id": "n7",
+        "text": "The first grid still shows what Get-Process said before. For the current state, I run it again: Get-Process dev-server.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n8",
+        "text": "One row comes back: <#0.2#> it has the same process ID as the row I left unticked.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      },
+      {
+        "id": "n9",
+        "text": "Those servers are gone, yet the picked rows stay in my session until I tick something else. Dollar sel dot Count still prints three."
+      },
+      {
+        "id": "n10",
+        "text": "I ticked three rows, piped them on, <#0.2#> and never copied a process ID.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}

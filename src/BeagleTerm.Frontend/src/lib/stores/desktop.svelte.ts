@@ -34,7 +34,8 @@ import { createDesktopCore } from './desktop-core.svelte';
 import { createProcessState } from './process-state.svelte';
 import { createExecutionActions } from './execution-actions.svelte';
 import { createHistoryStore } from './history-store.svelte';
-import { createDesktopRestore, insertBySortOrder } from './desktop-restore';
+import { createDesktopRestore } from './desktop-restore';
+import { insertBySortOrder } from './restore-layout';
 import { widgetPanelStore } from './widget-panels.svelte';
 import { browserPanelStore, panelLabel } from './browser-panels.svelte';
 import { restoreStatus } from './restore-status.svelte';
@@ -90,8 +91,8 @@ import { railSources } from './rail-sources';
 import { forgetPayload } from './continued-terminals';
 import { parseRunOutcome, type RunOutcome } from '../utils/run-outcome';
 
-// The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
-// existing importers.
+// The restore pipeline lives in desktop-restore.ts and the restore-*.ts modules; the helper stays
+// exported from here for its existing importers.
 export { insertBySortOrder };
 
 /** What an inline terminal spawned — enough to send the same spawn again (see registerInlineSpawn). */
@@ -489,7 +490,7 @@ function createDesktopStore() {
 
   /**
    * Records which daemon process a desktop-level PTY tile runs under, so a reload can verify it
-   * against the daemon (desktop-restore.ts) instead of keeping it as an inert tile forever.
+   * against the daemon (restore-terminal-tiles.ts) instead of keeping it as an inert tile forever.
    *
    * The same three facts an inline PTY attachment carries — the `process.*` id, the daemon that
    * owns it, and the session it lives in — stamped the same way (`recordInlinePtySession`).
@@ -501,7 +502,7 @@ function createDesktopStore() {
     const proc = owner?.process;
     if (!owner || !proc || proc.type !== 'pty') return;
     // A tile restore already verified by id was reconnected under `sessionKey ?? id`
-    // (desktop-restore.ts verifyDesktopPty), so that key is known too.
+    // (restore-terminal-tiles.ts verifyDesktopPty), so that key is known too.
     const sessionKey = proc.sessionKey ?? (proc.daemonProcessId ? proc.id : undefined);
     if (!sessionKey) return;
     const smId = sessionManagerId ?? proc.sessionManagerId;
