@@ -29,6 +29,8 @@ removes, and never a thing without its record.
 
 A terminal needs the worktree it starts in.
 
+The temporary folder of a job is its terminal's, and its handler removes it ([job-endings](job-endings.md)).
+
 ## Who reads it
 
 Removing a worktree or a branch, by the backlog, by the branch clean-up or from the window, is refused while a record that is still true
