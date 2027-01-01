@@ -529,6 +529,8 @@ export interface ChatSummary {
   agent: string | null;
   busy: boolean;
   waiting: number;
+  /** One of `waiting` is the question on a card, which the Inbox lists. */
+  waitsOnCard: boolean;
   exited: boolean;
   recovered: boolean;
   /** A window holds it now (the desktop shows it). */
@@ -551,6 +553,7 @@ export function parseChatList(raw: unknown, via: string | null): ChatSummary[] {
       agent: str(c.agent) ?? null,
       busy: c.busy === true,
       waiting: typeof c.waiting === 'number' ? c.waiting : 0,
+      waitsOnCard: c.waitsOnCard === true,
       exited: c.exited === true,
       recovered: c.recovered === true,
       attached: c.attached === true,
@@ -573,6 +576,10 @@ export function summaryActivity(c: ChatSummary): ActivityState {
   if (c.waiting > 0) return 'needs-input';
   return c.busy ? 'working' : 'ready';
 }
+
+/** Chats with something to answer in the chat itself, for the dock's count: a card is the Inbox's, and counted there. */
+export const chatsToAnswer = (chats: readonly ChatSummary[]): number =>
+  chats.filter((c) => !c.exited && c.waiting > (c.waitsOnCard ? 1 : 0)).length;
 
 /** The agent's display name. */
 export function agentName(agent: string | null): string {

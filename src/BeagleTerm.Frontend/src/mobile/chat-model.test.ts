@@ -3,6 +3,7 @@ import {
   applyEvent,
   applyTerminal,
   chatActivity,
+  chatsToAnswer,
   chatTitle,
   createChat,
   enqueue,
@@ -278,6 +279,14 @@ describe('chat-model: the list', () => {
 });
 
 describe('an agent that waits on a card', () => {
+  it('rings in the list, and the dock counts only what is answered in the chat: the Inbox counts the card', () => {
+    const count = (...chats: object[]) => chatsToAnswer(parseChatList({ chats: chats.map((c, i) => ({ chatId: `c${i}`, ...c })) }, null));
+    expect(summaryActivity(parseChatList({ chats: [{ chatId: 'c', waiting: 1, waitsOnCard: true }] }, null)[0])).toBe('needs-input');
+    expect(count({ waiting: 1, waitsOnCard: true })).toBe(0);
+    expect(count({ waiting: 1 })).toBe(1);
+    expect(count({ waiting: 2, waitsOnCard: true }, { waiting: 1, exited: true })).toBe(1);
+  });
+
   it('needs the user while it waits, whether the phone was there when it began or not', () => {
     const chat = createChat('c1', 'codex', 0);
     applyEvent(chat, attached(true, { waitingOn: 'Push it?' }));

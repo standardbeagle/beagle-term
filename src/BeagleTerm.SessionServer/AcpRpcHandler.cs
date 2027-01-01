@@ -1258,6 +1258,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             // What a list of chats shows without opening one (the phone's): working, waiting on the user, where.
             busy = !s.Exited && (_acp.IsTurnInFlight(s.SessionId) || _acp.HasRunningTerminals(s.SessionId)),
             waiting = s.Exited ? 0 : _acp.PendingPermissionRequestIds(s.SessionId).Count + (WaitingOn(s.SessionId) is null ? 0 : 1),
+            // One of those is the question on a card, which a list of posts counts already.
+            waitsOnCard = !s.Exited && WaitingOn(s.SessionId) is not null,
             place = PeekPlace(s.Cwd),
         }).ToList();
 

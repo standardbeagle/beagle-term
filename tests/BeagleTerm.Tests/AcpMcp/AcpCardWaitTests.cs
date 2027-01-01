@@ -73,8 +73,11 @@ public sealed partial class AcpCardWaitTests : IAsyncLifetime
 
     private string StateInTheLedger() => Assert.Single(_chats.LiveChats()).State;
 
-    private async Task<int> WaitingInTheListAsync() =>
-        Assert.Single(Result(await _window.RequestAsync("acp.list")).GetProperty("sessions").EnumerateArray()).GetProperty("waiting").GetInt32();
+    private async Task<(int All, bool OnCard)> WaitingInTheListAsync()
+    {
+        var chat = Assert.Single(Result(await _window.RequestAsync("acp.list")).GetProperty("sessions").EnumerateArray());
+        return (chat.GetProperty("waiting").GetInt32(), chat.GetProperty("waitsOnCard").GetBoolean());
+    }
 
     [Fact]
     public async Task WhileItsAgentWaitsForTheAnswer_TheChatNeedsTheUser_AndAWindowThatComesMeanwhileHearsIt()
@@ -88,13 +91,13 @@ public sealed partial class AcpCardWaitTests : IAsyncLifetime
         Assert.Equal(Question, await HeardAsync());
         Assert.Equal(Question, WaitingOn(await AttachAsync()));
         Assert.Equal(ActivityClassifier.NeedsInput, StateInTheLedger());
-        Assert.Equal(1, await WaitingInTheListAsync());
+        Assert.Equal((1, true), await WaitingInTheListAsync());
 
         Result(await _window.RequestAsync("post.answer", new { id, choices = new[] { "pg" } }));
         Assert.Equal("pg", Result(await _agent.AwaitReplyAsync(waiting)).GetProperty("answer").GetProperty("choice").GetString());
         Assert.Null(await HeardAsync());
         Assert.Null(WaitingOn(await AttachAsync()));
-        Assert.Equal(0, await WaitingInTheListAsync());
+        Assert.Equal((0, false), await WaitingInTheListAsync());
     }
 
     [Theory]
