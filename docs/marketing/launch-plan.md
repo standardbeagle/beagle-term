@@ -79,13 +79,14 @@ The README gets one silent autoplaying hero loop and four click-to-play clips. E
 | session-survival | `survival/` (#109) | README clip 1 | 40-45 s | Kill the app process, reopen, build and htop repainted; detach and reattach a desktop |
 | talk | `talk/` (#109) | README clip 2 | 45-50 s | Option card with a recommendation, interview page, plan approval, live table and chart, teammate pane |
 | phone-terminals | `phone-terminals/` | README clip 3 | 70 s | A build and an assistant on the phone, a question answered with a tap, the answer at the desk |
-| ps-grids | `powershell/ps-grids/` (#115) | README clip 4, inside a collapsed "PowerShell" block | 30 s | Filter and sort a grid, tick rows into `$sel`, Pipe to |
+| tick-and-pipe | `tick-and-pipe/` | Live output page; README clip 4, inside a collapsed "PowerShell" block | 69 s | Filter a grid, tick rows into `$sel`, Pipe to |
 | **remote-in-one-command** (new) | new `remote/` | Feature page, YouTube, Show HN comment | 40-50 s | `/workspace` to a fresh container host, server deploys itself, a real (unscripted) `claude` starts, window closed and reopened, port offered in the Ports drawer |
 | agent-fleet | `fleet/` (#109) | Agents feature page, r/ClaudeAI post | 50 s | Four agent cards with one set of states, attention follows you, server restart mid-work |
-| live-upgrade | `upgrade/` (#109) | Engineering article, r/commandline | 30 s | Upgrade the server; the shell keeps its pid, htop and a counter never stop. Labelled "Linux" |
+| server-upgraded | `server-upgraded/` | Persistence page, engineering article, r/commandline | 66 s | Upgrade the server; the shell keeps its pid, htop and a counter never stop. Labelled "Linux" |
 | project-view | `project/` (#109) | Projects feature page | 40 s | Agent work and wait time, test history, prompts linked to files and runs |
 | tour | `tour/` (#109) | YouTube overview, Product Hunt gallery | 60 s | Objects, htop inline, Sixel surviving reload, bctl driving the window |
-| ps-objects, ps-forms, ps-assist, ps-xray, ps-strata, windows-extras | `powershell/*` (#115) | PowerShell feature pages, r/PowerShell, YouTube | 30-40 s each | As titled |
+| pipeline-lost-rows | `pipeline-lost-rows/` | Live output page, r/PowerShell | 62 s | X-ray shows which pipeline stage dropped which rows |
+| ps-objects, ps-forms, ps-assist, ps-strata, windows-extras | `powershell/*` (#115) | PowerShell feature pages, r/PowerShell, YouTube | 30-40 s each | As titled |
 | latest, latest-tail | `latest*/` (#109) | Release notes and changelog only | as is | UI changes in this release |
 | **install-quickstart** (new, after one-line installers land) | new `install/` | Download page, YouTube | 60 s | One-line install on a clean Windows VM, SmartScreen shown honestly if still unsigned, first session |
 
@@ -240,7 +241,7 @@ Body: a four-paragraph version of article 2 (server-side screen: 50 redraw frame
 
 **Title:** A terminal where PowerShell output stays objects: sortable grids, ticked rows become $sel, a per-stage pipeline X-ray
 
-Lead with the ps-grids clip. Body: `ls -la | Select-Object -First 5` runs as bash through PsBash and keeps its objects; grids filter and sort, ticked rows become `$sel`; Pipeline X-ray; any command as a form. Limits and repo link.
+Lead with the tick-and-pipe clip. Body: `ls -la | Select-Object -First 5` runs as bash through PsBash and keeps its objects; grids filter and sort, ticked rows become `$sel`; Pipeline X-ray; any command as a form. Limits and repo link.
 
 ### X / Bluesky thread (Jan 12, a few hours after Show HN; native video upload)
 
@@ -271,7 +272,7 @@ Bluesky gets the same text; every post fits in 300 characters.
 - **Tagline (60 max; this is 56):** The terminal where your coding agents outlive the window
 - **Description (260 max; this is 240):** A desktop terminal whose shells and AI coding agents keep running after you close it, on your machine, WSL or SSH hosts. Every agent's questions land in one Inbox, on desktop or phone. Claude Code, Codex, Gemini, Copilot. Free, open source.
 - **Topics:** Developer Tools, Open Source, Artificial Intelligence, Terminal.
-- **Gallery:** session-survival, agent-fleet, phone-terminals, talk and ps-grids posters; the 45 s survival cut as the video.
+- **Gallery:** session-survival, agent-fleet, phone-terminals, talk and tick-and-pipe posters; the 45 s survival cut as the video.
 - **Maker comment:** the Show HN first comment, shortened, with the same limits list.
 - **Do not:** ask for upvotes anywhere, send "support us" DMs, or schedule while SmartScreen still warns.
 

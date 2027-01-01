@@ -105,5 +105,5 @@ keep list.
 ## Where
 
 `src/BeagleTerm.SessionServer/Cleanup/`: `DiskCleanup` (the passes), `TemporaryFolders` and `TranscriptCleanup` (what may go), `TranscriptTrim` (what is cut
-from a transcript), `OpenThreads` (which threads are in use), `CleanupLog` (the record), `CleanupRpcHandler` (`cleanup.*`). The mode and the passes
+from a transcript), `OpenThreads` (which threads are in use; what BeagleTerm keeps of its panels it reads through `Conversations/PanelRecords`), `CleanupLog` (the record), `CleanupRpcHandler` (`cleanup.*`). The mode and the passes
 are `HostDuties/HostDuty`'s. The states: [disk-cleanup](../states/disk-cleanup.md).

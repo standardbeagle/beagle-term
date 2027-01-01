@@ -118,7 +118,7 @@ async function keepMotion(page) {
  * did not fire (a connection picker instead of a command bar), navigate once more, as the E2E
  * fixture does.
  */
-export async function openApp(page, url, {timeout = 90_000, ready = true, colorScheme = 'dark'} = {}) {
+async function openWindow(page, url, {timeout = 90_000, ready = true, colorScheme = 'dark'} = {}) {
   // The app follows the OS appearance, and the recording browser reports light unless told.
   await page.emulateMedia({colorScheme});
   // A cold Vite (fresh node_modules) pre-bundles every dependency on the first load: minutes on a
@@ -142,6 +142,19 @@ export async function openApp(page, url, {timeout = 90_000, ready = true, colorS
     await load(page, url, {waitUntil: 'load'});
     await waitReady(page, timeout);
   }
+}
+
+/**
+ * Opens the app with Motion on "Always animate": on Auto it turns every transition off while the machine is busy,
+ * and a runner that records is. `moveIn` would then jump, which the pacing check calls a still picture.
+ */
+export async function openApp(page, url, options) {
+  await openWindow(page, url, options);
+  await page.evaluate(async () => {
+    const {settingsStore} = await import('/src/lib/stores/settings.svelte.ts');
+    settingsStore.setMotionPreference('always');
+  });
+  await page.waitForFunction(() => document.documentElement.dataset.motion === 'full', null, {timeout: 15_000});
 }
 
 /**

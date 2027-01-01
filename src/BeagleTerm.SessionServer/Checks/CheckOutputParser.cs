@@ -413,6 +413,12 @@ internal sealed class CheckOutputParser(CheckParserFamilies families, IReadOnlyD
         _testErrors += _diagErrors - before;
     }
 
+    /// <summary>
+    /// Whether this reads the tests of a tool from its output. Of any other (playwright, mocha, ctest, gradle, what make runs) no test
+    /// seen says nothing about whether one ran.
+    /// </summary>
+    internal static bool ReadsTestsOf(string? tool) => tool is "dotnet" or "tman" or "vitest" or "jest" or "cargo" or "go" or "pytest";
+
     private void AddFailedTest(string name, string? message = null, string? file = null)
     {
         var n = CheckLimits.Clip(name, CheckLimits.MaxNameChars);

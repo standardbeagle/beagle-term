@@ -91,6 +91,18 @@ export const windowBack = () => stackSh('port=$(basename "$BEAGLE_DEV_TOKEN_FILE
   + 'for i in $(seq 1 100); do curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port/health/session-capacity" && exit 0; sleep 0.2; done; '
   + 'echo "the backend on port $port did not come back" >&2; exit 1');
 
+/**
+ * "Another computer": the stack's window and session server end, their data directory is put aside, and both start
+ * again with an empty one. The home folder stays. Resolves once the old data is gone; the window needs a moment more.
+ */
+export async function freshComputer() {
+  if (!stackTarget().container) throw new Error('freshComputer needs the container stack: it ends every session server of its user');
+  await killWindow();
+  const data = '/tmp/beagleterm-demo/data/instances/demo';
+  await stackSh(`pkill -x beagle-sessiond; for i in $(seq 20); do pgrep -x beagle-sessiond >/dev/null || break; sleep 0.1; done
+    ! pgrep -x beagle-sessiond && mv ${data} ${data}.old-computer`);
+}
+
 /** The SessionServer dll inside the stack (for --upgrade-daemon and friends). */
 export function serverDll() {
   const t = stackTarget();
