@@ -51,7 +51,7 @@ export function start({ link }: ScenarioHost): Scenario {
       page.proxyBase = proxy('second');
       page.targetOrigin = site('second');
     },
-    dismiss: () => browserClipboard.dismiss(id),
+    dismiss: () => browserClipboard.closeBar(id),
     try: () => {
       first = 'Open';
       giveText = null;

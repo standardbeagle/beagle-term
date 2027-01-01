@@ -10,7 +10,7 @@
 #
 # The number of entries below. The check fails when there are more, and when there are fewer it asks to lower this
 # line, so a cleared entry stays cleared. Raising it takes a reason a reviewer accepts: a user outside this repository.
-# max-entries: 101
+# max-entries: 100
 
 message-unheard filetree:unwatchResult  # the answer to filetree:unwatch, which the page does not wait for
 message-unheard process:resized  # old, nothing waits for it; delete it with its test
@@ -26,7 +26,6 @@ message-unsent perf:reset  # the performance browser tests send it (fixtures/per
 message-unsent perf:snapshot  # the performance browser tests send it (fixtures/perf.ts)
 message-unsent profile:detect-docker  # old, its page function is gone; delete the handler
 message-unsent telemetry:e2eReset  # the browser tests send it (telemetry-consent.spec.ts)
-message-unsent ui:pref:list  # written for the left rail design; decide when that work ends
 message-unsent ui:pref:rekey  # written for the left rail design; decide when that work ends
 request-uncalled acp.detach  # an outside program may use it
 request-uncalled browser.unwatch  # an outside program may use it

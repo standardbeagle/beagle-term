@@ -125,7 +125,7 @@ function createBrowserClipboard() {
     },
 
     /** "Not now", or the bar closed. */
-    dismiss(panelId: string): void {
+    closeBar(panelId: string): void {
       const ask = asks.get(panelId);
       if (ask) waved.set(panelId, ask.site);
       say(panelId, null);

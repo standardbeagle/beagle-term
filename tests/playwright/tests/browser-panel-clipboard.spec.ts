@@ -146,7 +146,7 @@ test.describe('the clipboard in a browser panel', () => {
       await expect(out).toHaveText('NotAllowedError');
       await expect(bar).toContainText(second);
       await ctrlV(SECRET);
-      await panel.getByTestId('browser-clipboard-dismiss').click();
+      await panel.getByTestId('browser-clipboard-close').click();
       await expect(bar).toHaveCount(0);
 
       // ---- seen and taken back in Settings --------------------------------------------------------

@@ -217,15 +217,15 @@
         <button type="button" data-testid="browser-clipboard-allow" disabled={!allowReady}
           title="Settings > General > Browser lists the sites you allowed" onclick={() => browserClipboard.allow(panel.id, asking)}>Allow for this site</button>
       {/if}
-      <button type="button" aria-label={asking ? 'Not now' : 'Close'} title={asking ? 'Not now' : 'Close'}
-        data-testid="browser-clipboard-dismiss" onclick={() => browserClipboard.dismiss(panel.id)}>✕</button>
+      <button data-panel-close type="button" aria-label={asking ? 'Not now' : 'Close'} title={asking ? 'Not now' : 'Close'}
+        data-testid="browser-clipboard-close" onclick={() => browserClipboard.closeBar(panel.id)}>✕</button>
     </div>
   {/if}
   {#if panel.wantsWindow}
     <div class="page-bar" role="status" data-testid="browser-window-bar">
       <span class="page-bar-text">This page asked for a window of its own, which a panel can't give it. Some sign-ins need one.</span>
       <button type="button" onclick={openInSystemBrowser}>Open in system browser</button>
-      <button type="button" aria-label="Close" title="Close" onclick={() => { panel.wantsWindow = false; }}>✕</button>
+      <button data-panel-close type="button" aria-label="Close" title="Close" onclick={() => { panel.wantsWindow = false; }}>✕</button>
     </div>
   {/if}
   <!-- Copying, on a press in the page, is the page's own. Reading the clipboard is never given here: browser-clipboard.svelte.ts.

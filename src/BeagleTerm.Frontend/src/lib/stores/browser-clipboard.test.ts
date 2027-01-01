@@ -107,7 +107,7 @@ describe('a page that reads the clipboard', () => {
 describe('the bar', () => {
   it('stays away after "not now" until the user presses something in the page', async () => {
     await read();
-    browserClipboard.dismiss(page.id);
+    browserClipboard.closeBar(page.id);
     await read(false);
     expect(browserClipboard.ask(page.id)).toBeNull();
     await read(true);
