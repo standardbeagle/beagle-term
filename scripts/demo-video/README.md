@@ -73,6 +73,9 @@ scripts/demo-video/record.sh close-the-window
 (`KEEP_TAKES=1` keeps them for `--only` / `--assemble-only`). The engine's own flags pass through:
 `--inspect` renders contact sheets for choosing `keep` cuts.
 
+Both video files are in the limited colour range (`lib/deliver-video.sh`): full-range films stopped at their first picture in a
+viewer's BeagleTerm, although they played on every test machine.
+
 Two recordings on one machine wait for each other (a lock per frontend port). `fleet.sh` keeps its
 fleet-run worktree (`FLEET_NAME`, default `bt-demo-videos`) so the next build is incremental; use
 your own `FLEET_NAME` when another agent is recording, and `fleet-run done --name <it>` at the end.
