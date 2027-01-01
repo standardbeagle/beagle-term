@@ -170,8 +170,10 @@
     overflow: hidden;
     background: var(--bg-secondary, #1e1e1e);
   }
+  /* In a narrow pane the address takes a second row with the buttons after it: squeezed between them it shows nothing. */
   .bar {
     display: flex;
+    flex-wrap: wrap;
     gap: 4px;
     padding: 4px;
     align-items: center;
@@ -194,7 +196,7 @@
     align-self: stretch;
   }
   form {
-    flex: 1;
+    flex: 1 1 calc(140 * var(--px));
     min-width: 0;
     display: flex;
   }

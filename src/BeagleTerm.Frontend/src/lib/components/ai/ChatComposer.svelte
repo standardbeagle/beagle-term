@@ -437,8 +437,12 @@
     cursor: not-allowed;
   }
 
+  /* One line, ended with an ellipsis: the box is one line high while it is empty, so a second line would be cut through. */
   .input-area textarea::placeholder {
     color: var(--fg-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .attach-btn {
