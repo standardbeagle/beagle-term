@@ -502,8 +502,8 @@ internal static class DispatchOrdering
         Add((_, _) => "secret-vault", "secret.put", "secret.update", "secret.delete", "secret.leasesFor");
         Add((_, _) => "secret-lease", "secret.lease", "secret.revoke");
         Add(Unordered, "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential");
-        // secret.store and secret.setDelivery on a host without a vault wait minutes for the user's answer in the window;
-        // the window's take/answer must never queue behind it.
+        // secret.store and secret.setDelivery wait minutes for the user's answer in the window on a host without a vault, and
+        // for a terminal (secret.backup.hook.set too, below); the window's take/answer and the vault's writes must never queue behind it.
         Add(Unordered, "secret.store", "secret.setDelivery", "secret.takeStore", "secret.answerStore");
         // The recovery key changes the vault's own files: in the vault's chain. Backups serialise themselves
         // and may wait on a slow cloud folder; a restore on a host without a vault waits minutes for the

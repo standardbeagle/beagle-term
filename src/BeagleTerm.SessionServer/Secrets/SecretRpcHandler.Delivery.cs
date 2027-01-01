@@ -8,8 +8,8 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// holds reach new terminals. The value is neither asked for nor touched.
 /// </summary>
 /// <remarks>
-/// With a vault it is done at once, as <c>secret.update</c> is. Without one it is a request to the user, like
-/// <c>secret.store</c> and over the same question: every local window is told <c>secret.deliveryRequested</c>
+/// With a vault it is done at once, unless a terminal asks. For a terminal, and without a vault, it is a request to the
+/// user, like <c>secret.store</c> and over the same question: every local window is told <c>secret.deliveryRequested</c>
 /// (names and the delivery), the one the user approves in takes it, changes the vault on its computer and
 /// answers. All of the names change, or none: a name the vault lacks refuses the whole request. With
 /// <c>forHost</c> (the window, acting for a host) only secrets that host may use take part.
@@ -30,7 +30,7 @@ internal sealed partial class SecretRpcHandler
             return;
         }
 
-        if (_vault is { } vault)
+        if (_vault is { } vault && !AsksUser(client, request))
         {
             var (changed, unchanged, missing) = vault.SetDelivery(names, delivery, request.GetStringParam("forHost"));
             if (missing.Count > 0)
@@ -44,8 +44,8 @@ internal sealed partial class SecretRpcHandler
             return;
         }
 
-        await AskWindowsAsync(client, request, new PendingStore(new { names, delivery }, "changed", client.Id),
-            "secret.deliveryRequested", id => new { storeId = id, names, delivery },
+        await AskWindowsAsync(client, request, new PendingStore(new { names, delivery }, "changed", client.Id, _vault is not null),
+            "secret.deliveryRequested", id => new { storeId = id, processId = CallerIdentity.Of(client, request).ProcessId, names, delivery },
             new AskWords("approve the change", "change the delivery", "nothing was changed"),
             (done, answer) => new { changed = done, unchanged = answer.TryGetProperty("unchanged", out var u) ? u : default(JsonElement?), via = "window" }, ct);
     }

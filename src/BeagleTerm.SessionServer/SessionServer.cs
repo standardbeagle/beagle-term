@@ -3247,6 +3247,13 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private async Task HandleClientSupersede(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
+        // "This connection is a terminal's" (HandoverForwarder). Taken from anyone: it only ever allows less.
+        if (request.GetParam("process") is { ValueKind: System.Text.Json.JsonValueKind.True })
+        {
+            client.MarkProcessCaller();
+            if (!request.IsNotification) await client.WriteResponseAsync(request.Id, new { superseded = 0 }, ct);
+            return;
+        }
         if (!client.TryDeclareWindow(request))
         {
             if (!request.IsNotification)
