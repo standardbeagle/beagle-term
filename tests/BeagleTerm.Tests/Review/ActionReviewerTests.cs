@@ -633,6 +633,12 @@ public class ActionReviewerTests(ReviewProject project) : IClassFixture<ReviewPr
             Assert.False((await project.RunAsync("cd inner && cd ../.. && rm -rf dist")).Allow);
             Assert.False((await project.RunAsync("cat inner/../notes.txt")).Allow);
             Assert.True((await project.RunAsync("cat inner/jest")).Allow);
+
+            // Which file such a path is, is not known: it may be any, and no standing answer is for it.
+            Assert.False((await project.RunAsync("npm test", edited: [Path.Combine(link, "..", "x.js")])).Allow);
+            var request = new ReviewRequest { Action = ReviewAction.Edit, Paths = ["inner/../notes.txt"], Cwd = project.Root };
+            var always = await new ActionReviewer(project.Probe).ReviewAsync(request, new ReviewFacts { ChatCwd = project.Root, Shell = ReviewProject.Host, RuleFor = _ => ReviewRuleAnswer.Allow });
+            Assert.Equal((false, null), (always.Allow, always.Fingerprint));
         }
         finally { Directory.Delete(link); }
     }

@@ -113,9 +113,9 @@ internal sealed partial class ReviewPaths
         }
         if (Physical(from, raw) is not { } real) return new(null, "its path could not be followed");
         if (!Same(real, Root) && !Under(real, Root)) return new(real, "it goes outside the project folder");
-        // `link/../x` is beside the link by spelling, and beside what it leads to for the kernel.
+        // `link/../x` is beside the link by spelling, and beside what it leads to for the kernel: no one place to name.
         var spelled = Path.GetFullPath(Path.Combine(from, raw));
-        if (Physical(spelled, spelled) is not { } same || !Same(same, real)) return new(real, "it goes back up through a link");
+        if (Physical(spelled, spelled) is not { } same || !Same(same, real)) return new(null, "it goes back up through a link");
         return new(real, null);
     }
 
@@ -127,7 +127,7 @@ internal sealed partial class ReviewPaths
     {
         var at = Locate(raw, cwd);
         return at.Problem is not null || InANameOfRoot(Path.Combine(cwd, Slashes(raw)), at.Real!) ? at
-            : new(at.Real, "it goes through a link into the middle of the project");
+            : new(null, "it goes through a link into the middle of the project");
     }
 
     /// <summary>A Windows path read on another system (the tests): its separators are separators there too.</summary>
