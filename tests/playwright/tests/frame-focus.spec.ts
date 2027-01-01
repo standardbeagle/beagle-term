@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { closeAllSessions, runCommand, textarea } from '../fixtures';
 import { firstPressLands, openersCostNoKey, openersPoster, openPinnedPage, ordinaryPageCostsNoKey, ordinaryPoster, placeInTerminal, pressPoster, pressTerminal, TAKE_FOCUS } from '../fixtures/press-page';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
+import { TINY_FILM } from '../fixtures/tiny-film';
 
 const active = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
@@ -251,6 +252,62 @@ test.describe('a page and the keyboard', () => {
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
     try {
       await openersCostNoKey(page, openersPoster((temp = testTempDir('frame-openers'))));
+    } finally {
+      await closeAllSessions().catch(() => {});
+    }
+  });
+
+  // Where a press lands: on the browser's own play button, which keeps it from the page, or on the picture.
+  for (const [where, x, y] of [['its play button', 25, -49], ['its picture', 300, 90]] as const)
+  for (const [kind, script] of [['a film', ''], ['a film that asks for the focus', `setInterval(() => film.focus(), ${EVERY_MS});`]] as const)
+  test(`${kind} plays by a press on ${where}, and takes no key of the terminal's`, async ({ page }) => {
+    const { fake, inTerminal, id } = poster(`<video id="film" controls preload="auto" style="display:block;width:480px;height:270px" src="${TINY_FILM}"></video>
+<p>heard: <b id="heard"></b></p><p>film: <b id="did"></b></p><script>
+  const film = document.getElementById('film');
+  addEventListener('keydown', (e) => { document.getElementById('heard').textContent += e.key; }, true);
+  for (const type of ['play', 'pause', 'emptied']) film.addEventListener(type, () => { document.getElementById('did').textContent += type + ' '; });
+  ${script}
+</script>`);
+    await closeAllSessions();
+    await page.setViewportSize({ width: 1400, height: 820 });
+    await page.goto('/?auto-session');
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    try {
+      await runCommand(page, `/x ${fake}`);
+      const { card } = await openPinnedPage(page, id);
+      const inPage = card.frameLocator('iframe');
+      const film = inPage.locator('#film');
+      const did = inPage.locator('#did');
+      await expect.poll(() => film.evaluate((v: HTMLVideoElement) => v.readyState)).toBe(4);
+      const screen = page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited) .xterm-screen`).last();
+      /** As a hand does it: the button stays down longer than the window waits for the page's word of a press. */
+      const press = async (settle = 800) => {
+        const box = (await film.boundingBox())!;
+        await page.mouse.move(box.x + x, box.y + (y < 0 ? box.height + y : y), { steps: 8 });
+        await page.waitForTimeout(400);
+        await page.mouse.down();
+        await page.waitForTimeout(250);
+        await page.mouse.up();
+        await page.waitForTimeout(settle);
+      };
+      await pressTerminal(page, screen);
+      await page.keyboard.type('before', { delay: 50 });
+      await expect.poll(inTerminal, 'the terminal lost what was typed').toBe('before');
+      await press();
+      await expect.soft(did, 'one press did not start the film, or it did not go on').toHaveText('play');
+      expect.soft(await focusedTag(page), 'the user was sent out of the page').toBe('IFRAME');
+      await press();
+      await expect.soft(did, 'a second press did not stop the film').toHaveText('play pause');
+      // Straight back to the terminal: what the page asks for in the seconds after a press is no press.
+      const terminal = page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited) .xterm-helper-textarea`).last();
+      for (const [how, back] of [['by a press', () => pressTerminal(page, screen)], ['by the keyboard, the pointer still on the film', () => terminal.focus()]] as const) {
+        await press(0);
+        const already = inTerminal().length;
+        await back();
+        await page.keyboard.type(KEYS, { delay: 50 });
+        await expect.configure({ soft: true }).poll(() => inTerminal().slice(already), `back ${how}, the terminal lost what was typed`).toBe(KEYS);
+      }
+      await expect(inPage.locator('#heard'), 'the page heard keys meant for the terminal').toHaveText('');
     } finally {
       await closeAllSessions().catch(() => {});
     }
