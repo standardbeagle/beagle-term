@@ -20,7 +20,7 @@
       {/snippet}
     </Field>
     {#if d.mode === 'interval'}
-      <Field label="Every (seconds)" error={errors.interval} hint={`At least ${MIN_INTERVAL_SECONDS}. A run still going when the next is due is skipped.`}>
+      <Field label="Every (seconds)" error={errors.interval} hint={`At least ${MIN_INTERVAL_SECONDS}. Counted from the end of the last run.`}>
         {#snippet children({ id, describedBy, invalid })}
           <input {id} class="sk-input" inputmode="numeric" bind:value={d.intervalText}
             aria-describedby={describedBy} aria-invalid={invalid} />
