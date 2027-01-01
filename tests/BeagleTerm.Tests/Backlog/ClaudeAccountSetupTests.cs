@@ -24,7 +24,7 @@ public sealed class ClaudeAccountSetupTests : IDisposable
     public ClaudeAccountSetupTests()
     {
         _account = Directory.CreateDirectory(Path.Combine(_dir.Path, "account")).FullName;
-        _project = BeagleTerm.SessionServer.Capabilities.ClaudeAccounts.ClaudeHost.RealPath(Directory.CreateDirectory(Path.Combine(_dir.Path, "project")).FullName);
+        _project = BeagleTerm.SessionServer.Capabilities.RepoPaths.RealPath(Directory.CreateDirectory(Path.Combine(_dir.Path, "project")).FullName);
         WriteNormal();
     }
 

@@ -202,7 +202,7 @@ internal sealed class ClaudeConversationList : CapabilityHandler
     }
 
     /// <summary>A conversation records the folder with its links followed; the window's folder may be named through one.</summary>
-    private static string Real(string folder) => Path.TrimEndingDirectorySeparator(ClaudeAccounts.ClaudeHost.RealPath(folder));
+    private static string Real(string folder) => Path.TrimEndingDirectorySeparator(RepoPaths.RealPath(folder));
 
     private ClaudeConversationPage Page(Project project, ClaudeConversationListRequest asked, CancellationToken ct)
     {
