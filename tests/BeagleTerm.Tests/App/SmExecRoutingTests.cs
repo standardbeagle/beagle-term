@@ -198,6 +198,7 @@ public sealed class SmExecRoutingTests : IDisposable
         var sent = Assert.IsType<Dictionary<string, object?>>(Assert.Single(_bridge.SentParams));
         Assert.Equal(true, sent["objectBatches"]);
         Assert.Equal(true, sent["outputBatches"]);
+        Assert.Equal("listing", sent["rows"]);
     }
 
     [Fact]

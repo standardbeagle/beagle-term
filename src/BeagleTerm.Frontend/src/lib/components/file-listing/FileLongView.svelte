@@ -392,7 +392,7 @@
     {/if}
 
     {#if isInfo && e.hasProperties}
-      <FileInfoPanel entry={e} {actions} {indent} onAction={(a) => rowActions.dispatch(a, e.obj)} />
+      <FileInfoPanel entry={e} sessionManagerId={ls.sessionManagerId} {actions} {indent} onAction={(a) => rowActions.dispatch(a, e.obj)} />
     {/if}
 
     {#if ls.childErrors.has(e.id) && !isLoading}

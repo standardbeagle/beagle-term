@@ -159,6 +159,8 @@ export interface ObjectData {
   actions?: ObjectActionDef[];
   /** Set when the daemon sent the row reduced (it was over its per-row cap): the row's original JSON size. */
   truncated?: number;
+  /** `properties` leaves members out (a file row of a listing): an info panel asks for them all (`sm:grid-details`). */
+  partial?: boolean;
 }
 
 export interface HistoryEntry {
