@@ -68,11 +68,17 @@ try {
     await page.goto(base, {timeout: 180_000});   // a cold Vite pre-bundles on the first load
     let n = 0;
     const t0 = Date.now();
+    const sayDurs = Object.fromEntries((spec.narration?.segments ?? []).map((s) => [s.id, s.text.replace(/<#[^#]*#>/g, '').length / 14]));
     const d = {
-      page, env: {UPSTREAM_URL: base}, viewport,
+      page, env: {UPSTREAM_URL: base}, viewport, sayDurs,
       sleep: (ms) => page.waitForTimeout(ms),
-      // Engine pacing calls, as no-ops or plain waits (no voice here).
-      say: (_id, {wait = true} = {}) => (wait ? page.waitForTimeout(1500) : Promise.resolve(page.waitForTimeout(1500))),
+      // Engine pacing calls, as no-ops or plain waits. There is no voice here, but a line lasts about as long as it
+      // takes to say (14 characters a second), so a picture that runs ahead of its sentence shows in a rehearsal.
+      say: (id) => {
+        const ms = Math.max(1500, Math.round((sayDurs[id] ?? 0) * 1000));
+        console.log(`  say ${id} +${((Date.now() - t0) / 1000).toFixed(1)}s for ${(ms / 1000).toFixed(1)}s`);
+        return page.waitForTimeout(ms);
+      },
       hold: (_why, ms) => page.waitForTimeout(ms),
       beat: () => {}, sfx: () => {},
       mark: async (m) => {

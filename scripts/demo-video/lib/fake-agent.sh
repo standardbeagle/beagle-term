@@ -32,7 +32,7 @@ done
 task="${rest[*]:-}"
 marker="$state_dir/${session_id:-$role}.ran"
 
-dim=$'\e[2m'; bold=$'\e[1m'; orange=$'\e[38;5;208m'; green=$'\e[32m'; cyan=$'\e[36m'; red=$'\e[31m'; off=$'\e[0m'
+dim=$'\e[2m'; bold=$'\e[1m'; orange=$'\e[38;5;208m'; green=$'\e[32m'; cyan=$'\e[36m'; red=$'\e[91m'; off=$'\e[0m'
 h() { printf '%s' "${2:-"{}"}" | bctl activity hook "$1" >/dev/null 2>&1; }
 t() { printf '%s' "${2:-"{}"}" | bctl turn hook "$1" >/dev/null 2>&1; }
 json() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"; }
@@ -71,15 +71,20 @@ ask() {  # ask <question> <tool line>: Claude's permission menu, answered in the
   h post-tool-use
 }
 
+# Wait for the film (`cue` in lib/stack.mjs), so that a step happens with its sentence and not after a guessed pause; on its own it goes on after a minute.
+cued() { local i; for ((i = 0; i < 600; i++)); do [ -e "$HOME/.cache/demo-cue/$1" ] && return; sleep 0.1; done; }
 turn_start() { h user-prompt-submit; t user-prompt-submit "{\"prompt\":$(json "$1")}"; printf '%s> %s%s\n' "$bold" "$1" "$off"; }
 turn_end() { say "$1"; h stop; t stop; }
+
+# A line the user typed at the prompt: the turn's line takes its place on the screen.
+typed() { printf '\e[A\r\e[K'; turn_start "$1"; }
 
 prompt_loop() {
   while :; do
     printf '\n%s>%s ' "$bold" "$off"
     IFS= read -r line || exit 0
     [ -z "$line" ] && continue
-    turn_start "$line"
+    typed "$line"
     if [ -n "$resumed" ]; then
       step "Reading the last change" "Thinking" 1.4
       step "Picking up where it stopped" "Working" 1.8
@@ -100,7 +105,8 @@ prompt_loop() {
 # Its title names the role, as Claude Code titles its terminal with its task: the dock card reads
 # "claude · api", and a segment finds this terminal by it (`findTerminal(['claude', 'api'])`).
 printf '\e]0;claude · %s\a' "$role"
-printf '%s✻%s %sDemo agent%s %s· %s · a scripted stand-in, no model%s\n\n' "$orange" "$off" "$bold" "$off" "$dim" "$role" "$off"
+# An empty line first: the window lays its "earlier output" button over the top one, and this one says what the film shows.
+printf '\n%s✻%s %sDemo agent%s %s· %s · scripted stand-in, no model%s\n\n' "$orange" "$off" "$bold" "$off" "$dim" "$role" "$off"
 
 resumed=
 if [ -n "$resume_id" ]; then
@@ -167,6 +173,115 @@ case $role in
     h session-end
     printf '\n%sResume this session with:%s\nclaude --resume %s\n' "$dim" "$off" "$sid"
     exit 0
+    ;;
+  release)
+    # Its report ends in three questions nobody finds; asked again, it asks them in the window, waits for each
+    # answer and goes on with what the user chose (the film asks-with-buttons).
+    step "Reading CHANGELOG.md and 14 commits since 0.2.0" "Thinking" 1.2
+    say "$(fold -s -w 50 "$(dirname "$(readlink -f "$0")")/release-report.txt" | sed '2,$s/^/  /')"
+    h stop; t stop
+    printf '\n%s>%s ' "$bold" "$off"; IFS= read -r line || exit 0
+    typed "$line"
+    say "One decision first, in the window."
+    id=$(bctl notice post --title "Which region gets 0.3.0 first?" \
+      --summary "The release goes out one region at a time." \
+      --body "A bad deploy hurts the fewest people where traffic is lowest." \
+      --option "eu=EU West:lowest traffic right now" --option "us=US East:most users, best monitoring" --option "ap=AP South:its peak starts in an hour" \
+      --recommend eu)
+    region=$(bctl notice wait "$id" --timeout 10m | head -1)
+    case $region in eu) place="EU West" ;; us) place="US East" ;; ap) place="AP South" ;; *) place="no region" ;; esac
+    sub "$off${green}You chose: $place${off}"
+    say "Two more, on one page."
+    answers=$(bctl interview ask rollout --title "Two details of the rollout" --wait 600 --questions - <<'JSON'
+[
+  {"id": "pace", "title": "How fast should it go out?", "recommended": "slow", "options": [
+    {"id": "slow", "label": "10%, 50%, everyone"},
+    {"id": "fast", "label": "Everyone at once"}]},
+  {"id": "flag", "title": "Keep the new retries behind a flag?", "kind": "confirm", "recommended": "yes"}
+]
+JSON
+)
+    while IFS= read -r line; do [ -n "$line" ] && sub "$off${green}${line##*\?: }${off}"; done < <(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("text") or "")' "$answers" 2>/dev/null)
+    bctl interview done --id rollout "Thanks. The plan is next." >/dev/null 2>&1
+    say "Here is the plan. I wait for your go."
+    verdict=$(bctl surface ask plan --title "Approve the 0.3.0 rollout plan?" --wait 600 - <<EOF2
+1. **$place** first, for 10% of its users
+2. Watch the error rate for 30 minutes
+3. Then 50%, then everyone
+4. New retries stay behind a flag
+EOF2
+)
+    sub "$off${green}Plan: ${verdict:-no answer}${off}"
+    case ${verdict,,} in *approve*) ;; *) turn_end "Nothing released."; prompt_loop ;; esac
+    wrote release/0.3.0.md
+    check_run vitest 3 41
+    turn_end "0.3.0 is ready for $place."
+    ;;
+  measure)
+    # Claims something, and on "show me" measures it for real (lib/measure-search.mjs): the chart and the table are redrawn
+    # after every size. The index it praised is built again for every request and loses; kept, it wins (the film show-me).
+    here=$(dirname "$(readlink -f "$0")")
+    step "Reading src/search.mjs" "Thinking" 1.2
+    say "Yes. It uses an index, so it is much faster."
+    h stop; t stop
+    printf '\n%s>%s ' "$bold" "$off"; IFS= read -r line || exit 0
+    typed "$line"
+    say "Measuring both, from 10 to 30,000 entries."
+    node "$here/measure-search.mjs" "$state_dir/measured.json" | while IFS= read -r line; do sub "$line"; done
+    [ "${PIPESTATUS[0]}" = 0 ] || { say "The measuring failed."; exit 1; }
+    say "I was wrong. The index is slower at every size."
+    say "It is built again for every request."
+    step "Writing a plan" "Thinking" 9      # time to read the chart before the card comes
+    verdict=$(bctl surface ask plan --title "Fix the new search?" --wait 600 - <<'EOF2'
+1. Build the index **once**, when the list is loaded
+2. Keep it for every request after that
+3. Measure again, all three in one chart
+EOF2
+)
+    sub "$off${green}Plan: ${verdict:-no answer}${off}"
+    case ${verdict,,} in *approve*) ;; *) turn_end "Nothing changed."; prompt_loop ;; esac
+    wrote src/search.mjs
+    node "$here/measure-search.mjs" "$state_dir/measured.json" kept | while IFS= read -r line; do sub "$line"; done
+    [ "${PIPESTATUS[0]}" = 0 ] || { say "The measuring failed."; exit 1; }
+    turn_end "Now it is faster, and the chart shows it."
+    ;;
+  app)
+    # Builds a small web page, serves it, opens it in a panel beside its terminal and tries it there. The page's fault, the
+    # error in its console and the result after the fix are real: it stops if the panel says anything else (the film app-in-a-panel).
+    here=$(dirname "$(readlink -f "$0")"); site="$state_dir/split"; mkdir -p "$site"
+    try() { bctl browser click --selector '#split' >/dev/null 2>&1; sleep 1; bctl browser text --selector '#each' 2>/dev/null; }
+    step "Planning one page: a bill and the number of people" "Thinking" 1.4
+    sed -e 's/@BUILD@/1/' -e 's/@TIP@/hidden/' -e 's/@PEOPLE@/count/' "$here/split-the-bill.html" > "$site/index.html"
+    wrote split/index.html
+    python3 -m http.server 4173 --bind 127.0.0.1 --directory "$site" >/dev/null 2>&1 &
+    server=$!; trap 'kill $server 2>/dev/null' EXIT
+    until curl -fs -o /dev/null http://127.0.0.1:4173/; do sleep 0.2; done
+    say "It runs. I open it beside us and try it."
+    bctl browser open http://localhost:4173/ >/dev/null || { say "The panel did not open."; exit 1; }
+    bctl browser wait_for --text "Split it" --timeout 20 >/dev/null || { say "The page did not load."; exit 1; }
+    cued click
+    sub "Clicked Split it"; try >/dev/null; cued console      # the page shows nothing, and the viewer sees that first
+    fault=$(bctl browser console --level error 2>/dev/null | grep -oE 'ReferenceError: [a-z]+ is not defined' | head -1)
+    [ -n "$fault" ] || { say "No error in the page's console."; exit 1; }
+    sub "${off}Read the page's console with BeagleTerm"
+    sub "$off$red$fault${off}"
+    say "Nothing happened, and the page's console says why. I fix it."
+    busy "Thinking"; cued fix
+    step "${off}count should be people" "Thinking" 1.5
+    sed -e 's/@BUILD@/2/' -e 's/@TIP@/hidden/' -e 's/@PEOPLE@/people/' "$here/split-the-bill.html" > "$site/index.html"
+    wrote split/index.html
+    bctl browser reload >/dev/null; bctl browser wait_for --selector '[data-build="2"]' --timeout 20 >/dev/null; sub "Reloaded the page"; sleep 1.2      # the new page, not the old one still in place
+    each=$(try); [[ $each == *'$21.00'* ]] || { say "Still wrong: $each"; exit 1; }
+    sub "$off${green}Clicked Split it: \$21.00 each${off}"
+    turn_end "It works now. \$84 for four people is \$21.00 each. Try it."
+    printf '\n%s>%s ' "$bold" "$off"; IFS= read -r line || exit 0
+    typed "$line"
+    step "A tip of 0, 10 or 20 percent" "Thinking" 1.4
+    sed -e 's/@BUILD@/3/' -e 's/@TIP@//' -e 's/@PEOPLE@/people/' "$here/split-the-bill.html" > "$site/index.html"
+    wrote split/index.html
+    bctl browser reload >/dev/null; bctl browser wait_for --selector '[data-build="3"]' --timeout 20 >/dev/null; sub "Reloaded the page"
+    turn_end "The tip is on the page."
+    prompt_loop
     ;;
   *)
     step "Working on it" "Working" 2

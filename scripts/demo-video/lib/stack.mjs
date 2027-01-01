@@ -53,6 +53,9 @@ export function stackSh(cmd, {timeout = 60_000} = {}) {
   });
 }
 
+/** Tell the scripted stand-in (lib/fake-agent.sh, `cued <name>`) to take its next step: the picture follows the voice. */
+export const cue = (name) => stackSh(`mkdir -p "$HOME/.cache/demo-cue" && touch "$HOME/.cache/demo-cue/${name}"`);
+
 /** Start `cmd` in the stack and return the child (for something that runs beside the take). */
 export function stackSpawn(cmd) {
   const [file, args] = argv(cmd);

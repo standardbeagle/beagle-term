@@ -79,6 +79,9 @@ if (process.argv.includes('--prepare')) {
   fs.mkdirSync(shim, {recursive: true});
   fs.copyFileSync(path.join(binDir, 'bctl'), path.join(shim, 'tmux'));
   fs.chmodSync(path.join(shim, 'tmux'), 0o755);
+  // bctl itself too, as in the published payload: without it beside the daemon, a chat is offered no BeagleTerm tools.
+  fs.copyFileSync(path.join(binDir, 'bctl'), path.join(path.dirname(serverDll), 'bctl'));
+  fs.chmodSync(path.join(path.dirname(serverDll), 'bctl'), 0o755);
   if (containerWanted()) ensureImage();
   const py = findPillowPython();
   log(py ? `inline images: ${py} has Pillow` : 'inline images: no python3 with Pillow — the pure-python fallback card will be drawn');
@@ -244,7 +247,12 @@ fs.chmodSync(path.join(demoBin, 'upgrade-session-server'), 0o755);
 // `claude`: the scripted stand-in agent (lib/fake-agent.sh). Agent detection is by program name, so
 // it is installed under that name, and BEAGLE_CLAUDE_PATH points the daemon's claude override at it too.
 fs.copyFileSync(path.join(here, 'lib', 'fake-agent.sh'), path.join(demoBin, 'claude'));
+for (const f of ['release-report.txt', 'measure-search.mjs', 'split-the-bill.html']) fs.copyFileSync(path.join(here, 'lib', f), path.join(demoBin, f));   // what its film roles read and run
 fs.chmodSync(path.join(demoBin, 'claude'), 0o755);
+// `demo-agent`: the stand-in for a chat panel, started as `/acp demo-agent` (lib/fake-chat.mjs); node reads the .mjs beside the page it serves.
+for (const f of ['fake-chat.mjs', 'cafe.html']) fs.copyFileSync(path.join(here, 'lib', f), path.join(demoBin, f));
+fs.writeFileSync(path.join(demoBin, 'demo-agent'), '#!/bin/bash\nexec node "$(dirname "$(readlink -f "$0")")/fake-chat.mjs"\n');
+fs.chmodSync(path.join(demoBin, 'demo-agent'), 0o755);
 // `release-agent`: the stand-in that talks to the user through notices, an interview, a plan to
 // approve, a table and a chart, and a teammate pane (lib/talker.sh).
 fs.copyFileSync(path.join(here, 'lib', 'talker.sh'), path.join(demoBin, 'release-agent'));

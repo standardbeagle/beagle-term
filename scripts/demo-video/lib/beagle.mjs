@@ -10,6 +10,8 @@
 // when it says so again after the new execution block appeared. They are copied, not imported,
 // so a demo never loads the test tree.
 
+import fs from 'node:fs';
+
 export const ACTIVE = '.desktop-content:not(.hidden) ';
 export const sel = {
   textarea: `${ACTIVE}.command-input textarea`,
@@ -37,11 +39,16 @@ const CURSOR_SCRIPT = `(() => {
       'transition:transform .12s ease,background .12s ease;opacity:0}' +
       '#__demo_cursor.down{transform:scale(.7);background:rgba(79,140,255,.55)}';
     document.head.appendChild(s);
-    const c = document.createElement('div'); c.id = '__demo_cursor'; document.body.appendChild(c);
+    const c = document.createElement('div'); c.id = '__demo_cursor';
+    document.documentElement.appendChild(c);     // beside body, not in it: moveIn scales body, and the pointer must stay true
     const at = (e) => { c.style.opacity = '1'; c.style.left = e.clientX + 'px'; c.style.top = e.clientY + 'px'; };
     addEventListener('mousemove', at, true);
     addEventListener('mousedown', (e) => { at(e); c.classList.add('down'); }, true);
     addEventListener('mouseup', () => c.classList.remove('down'), true);
+    // One pointer at a time: a page in a panel (an iframe) draws its own, so this one hides while the pointer is in there.
+    const hide = () => { c.style.opacity = '0'; };
+    addEventListener('mouseover', (e) => { if (e.target.tagName === 'IFRAME') hide(); }, true);
+    document.documentElement.addEventListener('mouseleave', hide);
     if (window.__demoCursorAt) at(window.__demoCursorAt);
   };
   mount();
@@ -58,19 +65,29 @@ export async function installCursor(page) {
 /** Glide the pointer to a point in `steps` moves (~16ms apart), like a hand would. */
 export async function glide(page, x, y, {steps = 22} = {}) {
   const from = lastPointer;
-  for (let i = 1; i <= steps; i++) {
-    const t = i / steps;
+  const way = Array.from({length: steps}, (_, k) => {
+    const t = (k + 1) / steps;
     const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; // ease in-out
-    await page.mouse.move(from.x + (x - from.x) * e, from.y + (y - from.y) * e);
+    return [from.x + (x - from.x) * e, from.y + (y - from.y) * e];
+  });
+  // A page of another origin in a panel draws its own pointer, and the window is not always told that the pointer went in there.
+  const inside = await page.evaluate((way) => way.map(([x, y]) => document.elementFromPoint(x, y)?.tagName === 'IFRAME'), way);
+  for (const [i, [px, py]] of way.entries()) {
+    await page.mouse.move(px, py);
+    if (inside[i] && !inside[i - 1]) await page.evaluate(() => { const c = document.getElementById('__demo_cursor'); if (c) c.style.opacity = '0'; });
     await sleep(page, 14);
   }
   lastPointer = {x, y};
 }
 
+/** Takes every `spotlight` ring away: the picture under it is about to change. */
+const ringsOff = (page) => page.evaluate(() => document.querySelectorAll('.__demo_spot').forEach((r) => r.remove()));
+
 /** Move to an element's centre (or `position` within it) and click it. */
 export async function clickOn(page, locator, {position, pause = 220} = {}) {
   const loc = typeof locator === 'string' ? page.locator(locator) : locator;
   await loc.waitFor({state: 'visible', timeout: 15_000});
+  await ringsOff(page);
   const box = await loc.boundingBox();
   const x = box.x + (position ? position.x : box.width / 2);
   const y = box.y + (position ? position.y : box.height / 2);
@@ -78,6 +95,18 @@ export async function clickOn(page, locator, {position, pause = 220} = {}) {
   await sleep(page, pause);
   await page.mouse.down();
   await sleep(page, 90);
+  await page.mouse.up();
+  await sleep(page, 160);
+}
+
+/** Drag an element's centre by `dx`, `dy` pixels, as a hand does. */
+export async function dragBy(page, locator, dx, dy = 0) {
+  await locator.waitFor({state: 'visible', timeout: 15_000});
+  const box = await locator.boundingBox();
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await glide(page, x, y);
+  await page.mouse.down();
+  await glide(page, x + dx, y + dy);
   await page.mouse.up();
   await sleep(page, 160);
 }
@@ -403,6 +432,26 @@ export function say(d, id, {wait = true, fallbackMs = 2500} = {}) {
 }
 
 /**
+ * Narration whose words the picture can wait for: a click belongs with the words that name it, and a line is as long as
+ * the voice makes it. `voice(d, import.meta.url)` reads the demo.json beside the segment's folder; `say(id)` starts a line
+ * and resolves when it ends, `until(id, 'so I click Save', lead)` resolves `lead` ms before the voice reaches those words
+ * (their place in the text, times the line's spoken length).
+ */
+export function voice(d, segmentUrl) {
+  const texts = new Map(JSON.parse(fs.readFileSync(new URL('../demo.json', segmentUrl), 'utf8')).narration.segments
+    .map((s) => [s.id, s.text.replace(/\s*<#[^#]*#>/g, '')]));
+  const started = new Map();
+  return {
+    say(id) { started.set(id, Date.now()); return say(d, id, {wait: false}); },
+    until(id, words, lead = 900) {
+      const text = texts.get(id) ?? '', at = text.indexOf(words);
+      if (at < 0 || !started.has(id)) throw new Error(`line ${id} ${at < 0 ? `does not say "${words}"` : 'has not started'}`);
+      return d.sleep(Math.max(0, started.get(id) + (at / text.length) * d.sayDurs[id] * 1000 - lead - Date.now()));
+    },
+  };
+}
+
+/**
  * Bring the active desktop's PowerShell tab back to the front (its row in the sidebar). A `/tile`
  * puts its new terminal in front, which disables the command bar ("A terminal is in front").
  */
@@ -426,7 +475,7 @@ export async function frontConsole(page, {timeout = 15_000} = {}) {
 
 /**
  * Move the picture in on a point of the window, so a film opens moving and small text can be read. Resolves
- * once it moves, to a function that moves it back out. Keep the pointer still meanwhile: it is drawn unscaled.
+ * once it moves, to a function that moves it back out. While it is in, only what the picture still shows can be clicked.
  */
 export async function moveIn(page, {x, y}, {scale = 1.7, ms = 2400, ease = 'cubic-bezier(.3,0,.2,1)'} = {}) {
   const move = (to, dur) => page.evaluate(({to, dur, x, y, ease}) => {
@@ -436,10 +485,13 @@ export async function moveIn(page, {x, y}, {scale = 1.7, ms = 2400, ease = 'cubi
     s.transform = to === 1 ? 'none' : `scale(${to})`;
   }, {to, dur, x, y, ease});
   await move(scale, ms);
+  // A page that takes the focus (a click in a panel) makes the browser scroll the enlarged body: it stays where it is.
+  await page.evaluate(() => { window.__demoStill ??= () => window.scrollTo(0, 0); addEventListener('scroll', window.__demoStill); });
   return async (back = 700) => {
+    await ringsOff(page);
     await move(1, back);
     await sleep(page, back + 60);
-    await page.evaluate(() => { for (const k of ['transform', 'transition', 'transformOrigin']) document.body.style[k] = ''; });
+    await page.evaluate(() => { for (const k of ['transform', 'transition', 'transformOrigin']) document.body.style[k] = ''; removeEventListener('scroll', window.__demoStill); });
   };
 }
 
@@ -458,11 +510,23 @@ export async function spotlight(page, locator, {ms = 2200, pad = 6} = {}) {
       height: `${h + pad * 2}px`, border: '3px solid #ffcc33', borderRadius: '8px', pointerEvents: 'none',
       boxShadow: '0 0 0 4px rgba(255,204,51,.25), 0 0 18px rgba(255,204,51,.55)', zIndex: 2147483646,
       opacity: '0', transition: 'opacity .25s ease'});
-    document.body.appendChild(r);
+    document.documentElement.appendChild(r);
     requestAnimationFrame(() => { r.style.opacity = '1'; });
     setTimeout(() => { r.style.opacity = '0'; setTimeout(() => r.remove(), 300); }, ms);
   }, {x: box.x, y: box.y, w: box.width, h: box.height, ms, pad});
   return true;
+}
+
+/** The ring of `spotlight` around the lines of the last terminal's screen from the one matching `first` to the one matching `last`. */
+export async function spotlightRows(page, first, last, {ms = 2200, pad = 4} = {}) {
+  const rows = (await ptyScreen(page)).text.split('\n');
+  const [a, b] = [rows.findIndex((r) => first.test(r)), rows.findIndex((r) => last.test(r))];
+  if (a < 0 || b < a) throw new Error(`the terminal does not show ${first} … ${last}:\n${rows.join('\n')}`);
+  const s = await page.locator(sel.anyPty).last().locator('.xterm-screen').boundingBox();
+  const h = s.height / rows.length, w = Math.max(...rows.slice(a, b + 1).map((r) => r.length));
+  const cols = await page.evaluate((q) => [...document.querySelectorAll(q)].at(-1).__beagleXterm.cols, sel.anyPty);
+  const box = {x: s.x, y: s.y + a * h, width: (w / cols) * s.width, height: (b - a + 1) * h};
+  return spotlight(page, {boundingBox: async () => box}, {ms, pad});
 }
 
 /** Open the status bar's ⋯ menu (if it is not open) and resolve to it. */
