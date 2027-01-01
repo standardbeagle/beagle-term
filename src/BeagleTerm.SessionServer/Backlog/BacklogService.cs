@@ -1403,7 +1403,8 @@ internal sealed partial class BacklogService : IDisposable
     {
         try
         {
-            folder = Path.GetFullPath(folder); // `/repo/.` is `/repo`
+            // `/repo/.` is `/repo`, and an agent may name through a link the folder a project has by where it really is.
+            folder = RepoPaths.RealPath(folder);
             return RepoIdentityResolver.Locate(folder)?.Root ?? folder;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return folder; }

@@ -183,7 +183,10 @@ public sealed class ActionReviewer
 
     private async Task<ReviewVerdict> StepsAsync(IReadOnlyList<CommandStep> steps, string cwd, ReviewFacts facts, ReviewPaths paths, int depth, CancellationToken ct)
     {
-        if (paths.Locate(".", cwd) is { Problem: { } cwdProblem }) return Outside(cwdProblem);
+        var start = paths.Locate(".", cwd);
+        if (start.Problem is { } cwdProblem) return Outside(cwdProblem);
+        // Every step starts from the real folder: what looks upwards for the project's root would never meet it from a link.
+        cwd = start.Real!;
         // After a `cd` every later step must run only if it worked, or where the rest runs is a guess.
         if (steps.Any(s => s.Argv[0] == "cd") && steps.Skip(1).Any(s => s.JoinedBy != "&&"))
             return ReviewVerdict.Unclear("it changes folder in a way BeagleTerm does not follow");
@@ -203,7 +206,7 @@ public sealed class ActionReviewer
             {
                 if (step.Argv.Count != 2 || step.Argv[1] is "-" || step.Argv[1].StartsWith('-') || step.Redirects.Count > 0 || step.Env.Count > 0)
                     return ReviewVerdict.Unclear("it changes folder in a way BeagleTerm does not follow");
-                var at = paths.Locate(step.Argv[1], cwd);
+                var at = paths.LocateFolder(step.Argv[1], cwd);
                 if (at.Problem is { } problem) return Outside(problem);
                 if (!Directory.Exists(at.Real)) return ReviewVerdict.Unclear("it goes to a folder that isn't there yet");
                 cwd = at.Real!;
@@ -384,7 +387,7 @@ public sealed class ActionReviewer
             if (w[i] == "--no-pager") continue;
             if (w[i] == "-C" && i + 1 < w.Count)
             {
-                var dir = paths.Locate(w[++i], at);
+                var dir = paths.LocateFolder(w[++i], at);
                 if (dir.Problem is { } problem) return Outside(problem);
                 at = dir.Real!;
                 continue;
