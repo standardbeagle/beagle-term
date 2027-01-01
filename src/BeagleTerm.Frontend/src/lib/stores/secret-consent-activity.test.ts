@@ -26,7 +26,7 @@ describe('consent holds (SPEC §6.2)', () => {
   });
 
   it('a question of a terminal on this computer holds that one alone, and none when it has gone', () => {
-    const here = (processId: string | null) => ({ ...q('local'), kind: 'store' as const, terminal: { processId, stores: [], command: '', timeoutSeconds: null } });
+    const here = (processId: string | null) => ({ ...q('local'), kind: 'store' as const, terminal: { processId, stores: [], command: '', timeoutSeconds: null, folder: null, currentFolder: null, adoptsRecoveryKey: false } });
     const two = [{ id: 'x1', daemonProcessId: 'p1' }, { id: 'x2', daemonProcessId: 'p2' }];
     expect([...consentHolds([here('p1')], two, () => 'local', none)]).toEqual([['p1', { evidence: 'Asking whether to store A', ask: 'local' }]]);
     expect(consentHolds([here(null)], two, () => 'local', none).size).toBe(0);

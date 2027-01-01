@@ -106,6 +106,8 @@
     'on-request': 'handed out only when asked for'
   } as const;
 
+  type TerminalAsk = NonNullable<SecretConsentQuestion['terminal']>;
+
   function countOf(q: SecretConsentQuestion): string {
     return q.names.length === 1 ? q.names[0] : `${q.names.length} secrets`;
   }
@@ -117,6 +119,18 @@
     }
   }
 </script>
+
+<!-- Each secret as it would be in the vault. -->
+{#snippet places(stores: TerminalAsk['stores'], testId: string)}
+  <ul class="names" data-testid={testId}>
+    {#each stores as s (s.name)}
+      <li>
+        <code>{s.name}</code>{#if s.aliases.length > 0}, also set as <code>{s.aliases.join(', ')}</code>{/if}:
+        {placesOf(s.scopes)}; {HANDED_OUT[s.delivery]}{#if s.description}; described as “{showControls(s.description)}”{/if}
+      </li>
+    {/each}
+  </ul>
+{/snippet}
 
 {#if current}
   {@const q = current}
@@ -137,14 +151,7 @@
       <p id="secret-consent-body" class="body">
         {askerOf(q)} on this computer asked for this. Only store {q.names.length === 1 ? 'it' : 'them'} if you know about this request.
       </p>
-      <ul class="names" data-testid="secret-store-places">
-        {#each q.terminal.stores as s (s.name)}
-          <li>
-            <code>{s.name}</code>{#if s.aliases.length > 0}, also set as <code>{s.aliases.join(', ')}</code>{/if}:
-            {placesOf(s.scopes)}; {HANDED_OUT[s.delivery]}{#if s.description}; described as “{showControls(s.description)}”{/if}
-          </li>
-        {/each}
-      </ul>
+      {@render places(q.terminal.stores, 'secret-store-places')}
       {:else}
       <p id="secret-consent-body" class="body">
         A program on that host asked to add {q.names.length === 1 ? 'this secret' : 'these secrets'} to your vault on this
@@ -237,6 +244,59 @@
         <button type="button" class="plain" bind:this={refuseRef} onclick={() => answer(q, 'deny')}
           data-testid="secret-hook-deny">Don't set it</button>
         <button type="button" class="primary" onclick={() => answer(q, 'change')} data-testid="secret-hook-accept">Set the command</button>
+      </div>
+    </div>
+    {:else if q.kind === 'folder' && q.terminal}
+    <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="secret-consent-title"
+      aria-describedby="secret-consent-body" use:focusTrap data-kind="folder">
+      <h2 id="secret-consent-title">{q.terminal.folder ? 'Keep the backups of your secrets in this folder?' : 'Stop backing up your secrets?'}</h2>
+      {#if q.terminal.folder}<pre class="command" data-testid="secret-folder-path">{showControls(q.terminal.folder)}</pre>{/if}
+      <p id="secret-consent-body" class="body">
+        {askerOf(q)} on this computer asked for this.
+        {#if q.terminal.currentFolder}Backups go to <code data-testid="secret-folder-current">{showControls(q.terminal.currentFolder)}</code> now.{:else}No folder is set now.{/if}
+        Only change it if you know about this request.
+      </p>
+      <p class="note">
+        Not answering changes nothing ({secondsLeft(q)}s).
+        {#if more > 0}{more} more {more === 1 ? 'question' : 'questions'} waiting.{/if}
+      </p>
+      <div class="actions">
+        <span class="spacer"></span>
+        <button type="button" class="plain" bind:this={refuseRef} onclick={() => answer(q, 'deny')}
+          data-testid="secret-folder-deny">Don't change</button>
+        <button type="button" class="primary" onclick={() => answer(q, 'change')}
+          data-testid="secret-folder-accept">{q.terminal.folder ? 'Use this folder' : 'Stop backups'}</button>
+      </div>
+    </div>
+    {:else if q.kind === 'restore' && q.terminal}
+    <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="secret-consent-title"
+      aria-describedby="secret-consent-body" use:focusTrap data-kind="restore">
+      <h2 id="secret-consent-title">
+        {q.names.length === 0 ? "Use this backup's recovery key?" : `Restore ${countOf(q)} from a backup?`}
+      </h2>
+      <p id="secret-consent-body" class="body">
+        {askerOf(q)} on this computer asked for this. Only restore it if you know about this request.
+      </p>
+      {#if q.terminal.stores.length > 0}{@render places(q.terminal.stores, 'secret-restore-places')}{/if}
+      {#if q.replacing.length > 0}
+        <p class="body" data-testid="secret-restore-replacing">
+          Replaces what the vault holds for {q.replacing.join(', ')}.
+        </p>
+      {/if}
+      {#if q.terminal.adoptsRecoveryKey}
+        <p class="body" data-testid="secret-restore-recovery">
+          This computer has no recovery key. The backup's becomes its key: whoever has that key can open the backups made here.
+        </p>
+      {/if}
+      <p class="note">
+        Not answering restores nothing ({secondsLeft(q)}s).
+        {#if more > 0}{more} more {more === 1 ? 'question' : 'questions'} waiting.{/if}
+      </p>
+      <div class="actions">
+        <span class="spacer"></span>
+        <button type="button" class="plain" bind:this={refuseRef} onclick={() => answer(q, 'deny')}
+          data-testid="secret-restore-deny">Don't restore</button>
+        <button type="button" class="primary" onclick={() => answer(q, 'change')} data-testid="secret-restore-accept">Restore</button>
       </div>
     </div>
     {:else}
