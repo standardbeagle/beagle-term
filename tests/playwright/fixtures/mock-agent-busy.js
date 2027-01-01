@@ -6,7 +6,7 @@
 // reads the terminal as working for as long as it runs — the state in which a held-until-ready message waited. Like
 // Claude Code's TUI it takes a line typed mid-turn into its own queue:
 //
-//   any key   echoed into the input line
+//   any key   echoed into the input box, which is drawn as Claude Code's: BeagleTerm types into nothing else
 //   Enter     QUEUED-BY-TUI:<the line>, and the input line empties
 //
 // Every line it writes is greppable, so the spec can tell from the desktop's terminal what reached the program.
@@ -14,6 +14,7 @@
 
 const token = process.argv[2] || 'tok';
 const out = (s) => process.stdout.write(s);
+const rule = '─'.repeat(40);
 const spinner = ['✻', '✶', '✳', '✢'];
 const queued = [];
 let line = '';
@@ -24,7 +25,7 @@ function draw() {
   out(`agent-${token}\r\n\r\n`);
   for (const q of queued) out(`QUEUED-BY-TUI:${q}\r\n`);
   out(`\r\n${spinner[tick % spinner.length]} Working… (${tick}s · esc to interrupt)\r\n\r\n`);
-  out(`> ${line}`);
+  out(`${rule}\r\n❯ ${line}\r\n${rule}\x1b[1A\x1b[${line.length + 3}G`);
 }
 
 draw();

@@ -1,5 +1,5 @@
 // The size a program is told, when its terminal's pane changes while the terminal is still attaching to it
-// (InlinePtyTerminal.svelte, HandleProcessAttachAsync, HandleProcessResizeAsync).
+// (inline-pty/sizing.svelte.ts, HandleProcessAttachAsync, HandleProcessResizeAsync).
 //
 // An attach carries the size the terminal had when it was sent, and sets it. A pane that has just been opened is still
 // moving, so a second size often follows at once. The backend handles the two side by side: while it is still reaching the

@@ -1,0 +1,174 @@
+// What becomes of a worktree and its branches once the work is merged (Branches/MergedCleanup.cs, Branches/BranchLedger.Merged.cs;
+// docs/features/merged-cleanup.md).
+//
+// The rule: when the work of an item is merged and the item is over, its worktree, its branch and the branch's copy on the remote go with the
+// next look, on record and with a copy of the commits. Whatever can't be had back any other way keeps all three: work that is not merged or
+// not committed, an item that goes on, a program in the folder, and an ignored file that may hold keys or data.
+//
+// Safety: nothing that is not merged goes (`only-merged`), an open item keeps what it has (`open-keeps`), a folder in use stays
+// (`in-use-stays`), so does a file nobody else has (`keys-stay`), nothing goes unrecorded (`on-record`), a removal that was cut off is ended or
+// put back (`no-halves`), and what somebody brought back stays (`back-stays`).
+//
+// Each step but a cut-off is followed by one look, as the server takes one every few minutes.
+//
+// Not modelled: whose a branch is that no item was given, the limit of a run, and a remote that does not answer
+// (MergedCleanupTests).
+model "merged-cleanup"
+fixture "merged-item"
+
+actor "daemon" role="daemon"
+
+machine "Work" {
+    state "Running" initial=#true observe="its item's agent works on it, with a commit that is not merged"
+    state "Merged" observe="its request was merged, and its item is not over: all three are there"
+    state "Unsaved" observe="its item is over, and a file in the folder is not committed: all three are there"
+    state "Ahead" observe="its item is over, and the branch has a commit that is not merged: all three are there"
+    state "InUse" observe="its item is over, and a program has the folder open: all three are there"
+    state "Keys" observe="its item is over, and an ignored file in the folder may hold keys: all three are there, and that is flagged"
+    state "SetAside" observe="the server ended after it had set the folder aside and before it was sure: nothing is lost"
+    state "HalfGone" observe="the server ended while it deleted the folder; the branch is there, and the removal is on record"
+    state "Gone" observe="none of the three is there, and the record has the commits"
+    state "Back" observe="somebody had it brought back: branch, worktree and copy are there as they were"
+    state "LostWork" terminal=#true observe="work that is not merged or not committed is gone"
+    state "Taken" terminal=#true observe="an item that is not over lost its worktree or branch"
+    state "Pulled" terminal=#true observe="the folder is gone from under a program"
+    state "KeysGone" terminal=#true observe="the folder went with a file that is nowhere else"
+    state "Unrecorded" terminal=#true observe="it is gone, and nothing says so or can bring it back"
+    state "Half" terminal=#true observe="a look later a removal that was cut off is neither ended nor put back"
+    state "GoneAgain" terminal=#true observe="what somebody brought back is gone again"
+    instance "one"
+
+    action "merge" environment=#true description="its request is merged as one commit while its agent still works" {
+        move from="Running" to="Merged"
+        move from="Ahead" to="Gone"
+        roles "daemon"
+    }
+    action "end" environment=#true description="its agent ends" {
+        move from="Merged" to="Gone"
+        roles "daemon"
+    }
+    action "endUnsaved" environment=#true description="its agent ends and leaves a file it did not commit" {
+        move from="Merged" to="Unsaved"
+        roles "daemon"
+    }
+    action "endAhead" environment=#true description="its agent commits once more and ends" {
+        move from="Merged" to="Ahead"
+        roles "daemon"
+    }
+    action "endInUse" environment=#true description="its agent ends, and something it started stays in the folder" {
+        move from="Merged" to="InUse"
+        roles "daemon"
+    }
+    action "endWithKeys" environment=#true description="its agent ends and leaves an ignored file with a key" {
+        move from="Merged" to="Keys"
+        roles "daemon"
+    }
+    action "discard" environment=#true description="somebody deletes the file that was left" {
+        move from="Unsaved" to="Gone"
+        move from="Keys" to="Gone"
+        roles "daemon"
+    }
+    action "close" environment=#true description="the program ends" {
+        move from="InUse" to="Gone"
+        roles "daemon"
+    }
+    action "cutEarly" environment=#true description="the program ends, and the server is killed just after it set the folder aside" {
+        move from="InUse" to="SetAside"
+        roles "daemon"
+    }
+    action "cutLate" environment=#true description="the program ends, and the server is killed while it deletes the folder" {
+        move from="InUse" to="HalfGone"
+        roles "daemon"
+    }
+    action "startAgain" environment=#true description="the server starts again and looks" {
+        move from="SetAside" to="Gone"
+        move from="HalfGone" to="Gone"
+        roles "daemon"
+    }
+    action "reopen" environment=#true description="its item goes on, before anything went or after a removal was cut off" {
+        move from="InUse" to="Merged"
+        move from="SetAside" to="Merged"
+        roles "daemon"
+    }
+    action "undo" environment=#true description="somebody has it brought back" {
+        move from="Gone" to="Back"
+        roles "daemon"
+    }
+    action "timePasses" environment=#true description="the server looks again, a while later" {
+        move from="Merged" to="Merged"
+        move from="Unsaved" to="Unsaved"
+        move from="Ahead" to="Ahead"
+        move from="InUse" to="InUse"
+        move from="Keys" to="Keys"
+        move from="Gone" to="Gone"
+        move from="Back" to="Back"
+        roles "daemon"
+    }
+}
+
+invariant "only-merged" "count(Work, LostWork) == 0"
+invariant "open-keeps" "count(Work, Taken) == 0"
+invariant "in-use-stays" "count(Work, Pulled) == 0"
+invariant "keys-stay" "count(Work, KeysGone) == 0"
+invariant "on-record" "count(Work, Unrecorded) == 0"
+invariant "no-halves" "count(Work, Half) == 0"
+invariant "back-stays" "count(Work, GoneAgain) == 0"
+
+variant "merged-once" expect="only-merged" description="a branch that was merged once goes, whatever is in its folder or came after" {
+    add "Work" {
+        action "takesUnmerged" environment=#true description="the next look removes it" {
+            move from="Unsaved" to="LostWork"
+            move from="Ahead" to="LostWork"
+            roles "daemon"
+        }
+    }
+}
+variant "merged-is-over" expect="open-keeps" description="merged is enough, whether the item is over or goes on" {
+    add "Work" {
+        action "takesOpen" environment=#true description="the next look removes it" {
+            move from="Merged" to="Taken"
+            roles "daemon"
+        }
+    }
+}
+variant "unasked" expect="in-use-stays" description="nobody asks whether a program is in the folder" {
+    add "Work" {
+        action "takesInUse" environment=#true description="the next look removes it" {
+            move from="InUse" to="Pulled"
+            roles "daemon"
+        }
+    }
+}
+variant "git-says-clean" expect="keys-stay" description="what git ignores counts as nothing" {
+    add "Work" {
+        action "takesKeys" environment=#true description="the next look removes it" {
+            move from="Keys" to="KeysGone"
+            roles "daemon"
+        }
+    }
+}
+variant "record-after" expect="on-record" description="the removal is written down once it is done" {
+    add "Work" {
+        action "cutUnwritten" environment=#true description="the server is killed in between" {
+            move from="InUse" to="Unrecorded"
+            roles "daemon"
+        }
+    }
+}
+variant "no-settling" expect="no-halves" description="a look does not ask what an earlier one left" {
+    add "Work" {
+        action "leavesHalf" environment=#true description="the server starts again and looks" {
+            move from="SetAside" to="Half"
+            move from="HalfGone" to="Half"
+            roles "daemon"
+        }
+    }
+}
+variant "undo-forgotten" expect="back-stays" description="nothing says that it was brought back" {
+    add "Work" {
+        action "takesBack" environment=#true description="the next look finds a merged branch" {
+            move from="Back" to="GoneAgain"
+            roles "daemon"
+        }
+    }
+}
