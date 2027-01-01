@@ -236,9 +236,9 @@ fits it to its content again. The width is remembered per window. The page follo
 
 The page may share the window's thread, so what `frame.html` does to a large page holds the whole window. It reads the size of every
 table and code block first and changes them after that, as each change between two reads has the whole page laid out again; one that
-scrolls by itself is left so while it still has to; and what
+scrolls by itself is left so while the page gets narrower; and what
 comes in numbers (pictures, the steps of a drag) is measured together, at most a third of the time. What is left is the browser's own
-layout of the page. A page is drawn up to 16,000,000 px high; several MB of text take about 2,000,000.
+layout of the page. A page is drawn up to 10,000,000 px high; several MB of text take about 2,000,000.
 
 The panel's top is dragged like the bar of any other panel: what it shows becomes a pane, a card on the dock or a process of
 another desktop, and **Back to the side panel** returns it. **To a pane** does the same from the keyboard. Closing such a pane

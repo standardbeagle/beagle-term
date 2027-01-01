@@ -255,7 +255,7 @@ test('a page of several MB leaves the window its keyboard while it opens and whi
     const [x, y] = [grip.x + grip.width / 2, grip.y + 200];
     await page.mouse.move(x, y);
     await page.mouse.down();
-    for (const to of [40, 80, 120]) await page.mouse.move(x + to, y);
+    for (const to of [40, 80, 120, 60]) await page.mouse.move(x + to, y);
     await page.mouse.up();
     await page.waitForTimeout(1_000); // what the last step left to measure
     const dragging = await longestStop();

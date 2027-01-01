@@ -209,6 +209,9 @@ if (parent !== window && self.origin === 'null') (() => {
   const tooWide = (el, r) => el.localName === 'pre' ? el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX === 'visible'
     : el.offsetWidth > (el.parentElement?.clientWidth || r.clientWidth) + 1 || el.offsetWidth > r.clientWidth + 1;
   const scrolls = (el) => el.classList.contains('beagle-scroll');
+  const unscroll = (el) => el.classList.remove('beagle-scroll', 'beagle-more-left', 'beagle-more-right');
+  // What the page was last fitted to.
+  let fitted = { width: 0, factor: 1 };
   // Makes those scroll by themselves that are too wide; of one inside another, the outer one alone.
   const scrollWide = (els, r) => {
     const wide = els.filter((el) => tooWide(el, r));
@@ -225,7 +228,7 @@ if (parent !== window && self.origin === 'null') (() => {
       void getComputedStyle(chosen[0]).color;
     }
     // One that did so before what holds it.
-    if (chosen.length) for (const el of document.querySelectorAll('.beagle-scroll .beagle-scroll')) el.classList.remove('beagle-scroll', 'beagle-more-left', 'beagle-more-right');
+    if (chosen.length) for (const el of document.querySelectorAll('.beagle-scroll .beagle-scroll')) unscroll(el);
   };
   const fit = () => {
     const r = root();
@@ -234,15 +237,22 @@ if (parent !== window && self.origin === 'null') (() => {
     const zoomTo = (z) => { zoomed = z; r.style.zoom = z === 1 ? '' : String(z); viewport(); };
     zoomTo(factor);
     const all = [...document.querySelectorAll(boxes)];
-    // One that scrolls already goes on doing so while it has more than it shows: undone and done again, all of them cost a large
-    // page two more layouts at each step of a drag.
-    let wished = r.scrollWidth / (r.clientWidth || 1);
-    for (const el of all) if (scrolls(el)) wished = max(wished, 1 + (el.scrollWidth - el.clientWidth) / (r.clientWidth || 1));
+    // In less room, one that scrolls already goes on doing so: undone and done again, all of them cost a large page two more layouts at
+    // each step of a drag. In more room only the page as it was written tells which still have to.
+    const at = new Map();
+    if (innerWidth > fitted.width || factor !== fitted.factor) {
+      const had = all.filter(scrolls);
+      for (const el of had) if (el.scrollLeft) at.set(el, el.scrollLeft);
+      had.forEach(unscroll);
+    }
+    fitted = { width: innerWidth, factor };
+    const wished = r.scrollWidth / (r.clientWidth || 1);
     scrollWide(all.filter((el) => !scrolls(el)), r);
-    // One that was wide only because another had stretched what holds both, or at another width, fits by itself now.
+    // One that was wide only because another had stretched what holds both fits by itself now.
     const fits = all.filter((el) => scrolls(el) && el.scrollWidth <= el.clientWidth + 1);
-    for (const el of fits) el.classList.remove('beagle-scroll', 'beagle-more-left', 'beagle-more-right');
-    if (fits.length) scrollWide(fits, r);
+    fits.forEach(unscroll);
+    if (fits.length) scrollWide(all.filter((el) => !scrolls(el)), r);
+    for (const [el, left] of at) el.scrollLeft = left;
     if (hides) return;
     // Of one element in one unit, whatever that is under a zoom.
     const over = () => r.scrollWidth / (r.clientWidth || 1);
@@ -319,17 +329,18 @@ if (parent !== window && self.origin === 'null') (() => {
   };
   // What comes in numbers (pictures, the steps of a drag) is measured together: at once after a pause, and then no more than a
   // third of the time, however long this page takes to lay out. A timer, as a frame out of view is given no animation frames.
-  let waitsToReport = false, restsUntil = 0;
+  // The page can clear that timer: one that is long overdue is not waited for.
+  let dueAt = null, restsUntil = 0;
   const reportTimed = () => {
     const from = now();
-    waitsToReport = false;
+    dueAt = null;
     report();
     restsUntil = now() + max(16, 2 * (now() - from));
   };
   const reportSoon = () => {
-    if (waitsToReport) return;
+    if (dueAt !== null && now() < dueAt + 1000) return;
     const rest = restsUntil - now();
-    if (rest <= 0) reportTimed(); else { waitsToReport = true; later(reportTimed, rest); }
+    if (rest <= 0) reportTimed(); else { dueAt = restsUntil; later(reportTimed, rest); }
   };
   const sizes = new ResizeObserver(reportSoon), observe = sizes.observe.bind(sizes), forget = sizes.disconnect.bind(sizes);
   const measure = () => {
