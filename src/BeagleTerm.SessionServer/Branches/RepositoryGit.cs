@@ -41,9 +41,15 @@ internal static class RepositoryGit
     /// <summary>Told of every git that is started here, with its folder and what it is asked: for counting them.</summary>
     internal static event Action<string, IReadOnlyList<string>>? Asked;
 
+    private static readonly AsyncLocal<GitCount?> Counting = new();
+
+    /// <summary>Counts every git that whoever calls this starts from here on, until their method ends.</summary>
+    public static GitCount Count() => Counting.Value = new();
+
     private static Task<ProcessRunner.BoundedResult> GitAsync(string folder, IReadOnlyList<string> args, ProcessRunner.Options options, CancellationToken ct)
     {
         Asked?.Invoke(folder, args);
+        Counting.Value?.Add();
         return ProcessRunner.RunCappedAsync("git",
             ["-C", folder, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"), .. args], ct, options);
     }
@@ -156,6 +162,14 @@ internal static class RepositoryGit
         var paths = r.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
         return paths.Length > MaxPaths ? null : paths;
     }
+}
+
+/// <summary>How many git processes one look started (<see cref="RepositoryGit.Count"/>).</summary>
+internal sealed class GitCount
+{
+    private int _started;
+    public int Started => Volatile.Read(ref _started);
+    internal void Add() => Interlocked.Increment(ref _started);
 }
 
 /// <summary>One checkout of a repository; <paramref name="Branch"/> null: on none.</summary>

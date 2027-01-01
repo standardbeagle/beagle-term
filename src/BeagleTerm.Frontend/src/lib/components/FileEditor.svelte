@@ -6,7 +6,7 @@
   import { EditorState, Compartment } from '@codemirror/state';
   import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightSpecialChars, drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightActiveLine } from '@codemirror/view';
   import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
-  import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, foldGutter, indentOnInput } from '@codemirror/language';
+  import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, foldGutter, indentOnInput, indentUnit } from '@codemirror/language';
   import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
   import { searchKeymap, highlightSelectionMatches, gotoLine, openSearchPanel } from '@codemirror/search';
   import { tryRequest } from '$lib/stores/rpc';
@@ -26,6 +26,7 @@
   } from '$lib/utils/editor-file';
 
   import { getLanguageExtension } from '$lib/utils/language-detect';
+  import { detectIndent } from '$lib/utils/indent-detect';
 
   interface Props {
     filePath: string;
@@ -162,6 +163,7 @@
 
   function createEditor(content: string) {
     const languageExt = getLanguageExtension(targetPath);
+    const indent = detectIndent(content);
 
     const state = EditorState.create({
       doc: content,
@@ -176,6 +178,7 @@
         dropCursor(),
         EditorState.allowMultipleSelections.of(true),
         indentOnInput(),
+        ...(indent ? [indentUnit.of(indent)] : []),
         syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
         bracketMatching(),
         closeBrackets(),

@@ -14,9 +14,9 @@ import (
 //
 // The value is never an argument: it comes from an environment variable (--from-env, which is how
 // `direnv exec . bctl secret import VAR...` stores a key without it passing through a
-// terminal), from a pipe on stdin, or from a prompt that does not echo. On the computer that runs
-// BeagleTerm it is stored at once; on a WSL or SSH host the daemon there has no vault, so the
-// request goes to the BeagleTerm window and waits for the user to press Store (secret.store).
+// terminal), from a pipe on stdin, or from a prompt that does not echo. From a BeagleTerm terminal,
+// on this computer or on a WSL or SSH host, the request goes to the BeagleTerm window and waits for
+// the user to press Store (secret.store).
 
 // storeInput is where set/import read values from; the tests replace every part of it.
 type storeInput struct {
@@ -172,13 +172,7 @@ func runSecretStore(c caller, sub string, args []string, in storeInput, out, err
 		}
 	}
 
-	// Say where it is going before a call that may wait minutes for the user.
-	if raw, err := c.Call("secret.status", map[string]any{}); err == nil {
-		var st secretStatus
-		if json.Unmarshal(raw, &st) == nil && !st.HasVault {
-			fmt.Fprintln(errOut, "bctl: this host keeps no vault; approve storing in the BeagleTerm window…")
-		}
-	}
+	sayTheUserIsAsked(c, "storing", false, errOut)
 
 	params := map[string]any{"secrets": items}
 	if opts.replace {

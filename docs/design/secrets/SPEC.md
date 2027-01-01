@@ -99,6 +99,21 @@ shown a live one, is a terminal's.
 - `secret.resolve`: any caller, terminals included. `bctl secret run` asks it, and it gives what the
   host holds.
 
+**Who changes the vault.** The same rule, on the computer that has the vault:
+
+- `secret.put`, `secret.update`, `secret.delete`: anyone but a terminal, which is refused with `not-you`.
+- `secret.store`, `secret.setDelivery`, `secret.backup.hook.set`: done at once for the window, and for a
+  program that shows no token. For a terminal they are a question to the user in a local window, over the
+  exchange a host without a vault uses (`secret.storeRequested`, `secret.deliveryRequested`,
+  `secret.hookRequested`; model `secret-terminal-request`). The dialog names the terminal and shows each
+  secret as it would be stored (places, aliases, delivery, description; what the request leaves out stays
+  as it is in a secret it replaces), or the whole command. With no window the caller hears `no-window`. What the vault
+  would refuse is refused before anybody is asked, and one window's answer ends the request, because all
+  windows of this computer have the same vault.
+- `secret.backup.hook.clear`, `.test` and `.log`: any caller.
+
+`secret.status` tells a caller with `asksUser` that its change will wait for the user.
+
 New code: `BeagleTerm.SessionServer/Secrets/` — `SecretVault` (storage), `SecretPolicy` (who may
 have what), `SecretRpcHandler` (`secret.*`), plus `SecretLeaseCache` on the remote side (§5.2).
 The vault is a **capability-plane** feature: DTOs in `BeagleTerm.Capabilities`, handler in the
@@ -472,7 +487,7 @@ suspended while a person is answering), and `$/progress` keeps the RPC alive acr
 
 **Changing it.** Settings > Secrets, or `bctl secret delivery on-request NAME...` for several at once
 (`secret.setDelivery {names, delivery}`). The value is neither read nor sent, and all of the names
-change or none. On a host without a vault it is a request to the user over the exchange `secret set`
+change or none. For a terminal, and on a host without a vault, it is a request to the user over the exchange `secret set`
 uses: the windows are told `secret.deliveryRequested`, one dialog lists every name that would change,
 and the window it is approved in changes the vault (`SecretRpcHandler.Delivery.cs`, `SecretStoreRelay`,
 model `secret-delivery-request`). A caller told "nothing was changed" can rely on it; when the window

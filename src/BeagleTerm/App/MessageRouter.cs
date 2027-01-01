@@ -304,6 +304,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         {
             _smHandler.WireHost(bridge, hostId);
             if (hostId is not null) _processHandler.WireIfNeeded(bridge);
+            _secretBroker.OnHostLinked(bridge, hostId);
         }) { SavedScreens = _savedScreensOnHosts = new SavedScreensOnHosts() };
         // Desktops live on the daemon that owns them; this window relays to it. The default owner
         // is this computer's daemon, reached the way every local session is.
