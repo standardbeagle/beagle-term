@@ -162,6 +162,37 @@ public sealed class HttpClientStoreTests : IDisposable
         Assert.DoesNotContain("made-up", File.ReadAllText(path));
     }
 
+    /// <summary>A listed variable whose saved value can't be found again is refused, never saved blank or with another's value.</summary>
+    [Theory]
+    [InlineData("renamed")]
+    [InlineData("other environment")]
+    [InlineData("one of two removed")]
+    [InlineData("two swapped")]
+    public void AListedEnvironment_ThatNoLongerMatches_IsRefused_AndTheFileStays(string change)
+    {
+        var path = Path.Combine(_root, HttpClientStore.EnvironmentsFile);
+        File.WriteAllText(path,
+            """{"version":1,"items":[{"name":"e","variables":[{"name":"token","value":"made-up-old","enabled":false},{"name":"token","value":"made-up-live"},{"name":"key","value":"made-up-key"}]}]}""");
+        var before = File.ReadAllText(path);
+        var listed = HttpCredentials.ForPersistence(Assert.Single(_store.ListEnvironments().Items));
+        var v = listed.Variables;
+
+        var refused = _store.SaveEnvironment(change switch
+        {
+            "renamed" => listed with { Variables = [v[0], v[1], v[2] with { Name = "api_key" }] },
+            "other environment" => listed with { Name = "copy" },
+            "one of two removed" => listed with { Variables = [v[1], v[2]] },
+            _ => listed with { Variables = [v[1], v[0], v[2]] },
+        });
+
+        Assert.Contains("{{secret:NAME}}", refused.Error);
+        Assert.Contains(change == "renamed" ? "api_key" : "token", refused.Error);
+        Assert.Equal(before, File.ReadAllText(path));
+        // Another order of different names is no loss.
+        Assert.Null(_store.SaveEnvironment(listed with { Variables = [v[2], v[0], v[1]] }).Error);
+        Assert.Equal(["made-up-key", "made-up-old", "made-up-live"], _store.FindEnvironment("e")!.Variables.Select(x => x.Value));
+    }
+
     [Fact]
     public void ASecretValue_IsRefused_AReferenceIsKept()
     {

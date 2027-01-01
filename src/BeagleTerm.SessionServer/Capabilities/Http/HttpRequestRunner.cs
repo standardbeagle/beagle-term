@@ -116,6 +116,9 @@ internal sealed partial class HttpRequestRunner : IDisposable
             secrets.InsertRange(0, [sent, Uri.EscapeDataString(sent), sent.Replace("+", "\\u002B", StringComparison.Ordinal)]);
         }
 
+        // Longest first: a value that is part of another would leave the rest of it standing.
+        secrets = secrets.OrderByDescending(v => v.Length).ToList();
+
         string Redact(string text)
         {
             foreach (var value in secrets) text = text.Replace(value, "[secret]", StringComparison.Ordinal);

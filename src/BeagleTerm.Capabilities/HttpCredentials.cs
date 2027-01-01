@@ -44,6 +44,10 @@ public static partial class HttpCredentials
     [GeneratedRegex(@"^\s*([A-Za-z][A-Za-z0-9+.\-]*://)?", RegexOptions.CultureInvariant)]
     private static partial Regex LeadingScheme();
 
+    /// <summary>A variable can hold any text: a URL starts with its scheme, or is <c>user:password@host</c> and no <c>mailto:</c> or the like.</summary>
+    [GeneratedRegex(@"^\s*(?:[A-Za-z][A-Za-z0-9+.\-]*://|(?!(?i:mailto|acct|sips?|xmpp|urn|tel):)[^\s:/@""]+:[^\s@]+@[^\s@]+\s*$)", RegexOptions.CultureInvariant)]
+    private static partial Regex UrlStart();
+
     [GeneratedRegex(@"(^|;)\s*[^=;\s]+\s*=", RegexOptions.CultureInvariant)]
     private static partial Regex CookieName();
 
@@ -131,8 +135,11 @@ public static partial class HttpCredentials
         {
             typed.Add(value);
             typed.Add(Scheme().Replace(value, "").Trim());
+            // A server can send its cookies back one by one. A short one is a setting (theme=1), and would be masked all over the response.
+            if (cookie) typed.AddRange(value.Split(';').Select(pair => pair[(pair.IndexOf('=') + 1)..].Trim()).Where(v => v.Length >= 8 && !HoldsNoTypedCredential(v)));
         }
-        Withhold(new HttpRequestSpec { Url = value }, "", typed: typed);
+        var url = UrlStart().IsMatch(value) ? value : value.IndexOfAny(['?', '#']) is >= 0 and var query ? value[query..] : "";
+        Withhold(new HttpRequestSpec { Url = url }, "", typed: typed);
         return typed.Concat(typed.Select(Uri.UnescapeDataString)).Where(t => t.Length > 0).Distinct(StringComparer.Ordinal).ToList();
     }
 

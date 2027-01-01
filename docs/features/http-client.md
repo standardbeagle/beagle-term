@@ -128,7 +128,8 @@ says to store the value as a BeagleTerm secret and set the variable to `{{secret
 stand in `environments.json` already, written by hand or by an earlier version, stay there and keep
 working, and a response that sends one back is masked. `http.environments.list` gives the window every
 value but those, and a terminal names and references only; what is left out is blank and marked, and
-keeps its saved value when it is saved back that way. The panel names the variables to move into a
+keeps its saved value when it is saved back that way. Saving it under another name, or in another
+environment, is refused, because its value would be lost. The panel names the variables to move into a
 secret when their environment is picked, and reads the file again on each pick.
 
 Environments substitute `{{var}}`. `{{secret:NAME}}` names a BeagleTerm secret; the host resolves

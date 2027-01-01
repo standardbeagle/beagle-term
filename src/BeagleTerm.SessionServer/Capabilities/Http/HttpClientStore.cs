@@ -152,27 +152,43 @@ internal sealed class HttpClientStore
             var current = Read<HttpEnvironment>(EnvironmentsFile);
             if (current.Unavailable) return new(NotRead);
             var saved = current.Items.FirstOrDefault(e => e.Name == environment.Name);
-            var outcome = Upsert(EnvironmentsFile, WithSavedValues(safe, environment, saved), e => e.Name, MaxEnvironments);
+            if (WithSavedValues(safe, environment, saved, out var unmatched) is not { } whole)
+                return new($"{unmatched} was listed without its value, and no saved variable matches it; nothing was saved. Keep its name and environment, or give its value as {{{{secret:NAME}}}}");
+            var outcome = Upsert(EnvironmentsFile, whole, e => e.Name, MaxEnvironments);
             return outcome.Error is null && redacted.Count > 0 ? outcome with { Redacted = redacted } : outcome;
         }
     }
 
     /// <summary>
     /// A variable that came blank and marked, as a listing gives it, was not changed by the caller: what the
-    /// file holds for it stays. Variables of one name are matched in their order.
+    /// file holds for it stays. Null when the file holds no such variable, or several that can't be told
+    /// apart any more (renamed, one of them removed or moved): blank would lose a value nobody meant to drop.
     /// </summary>
-    private static HttpEnvironment WithSavedValues(HttpEnvironment safe, HttpEnvironment given, HttpEnvironment? saved)
+    private static HttpEnvironment? WithSavedValues(HttpEnvironment safe, HttpEnvironment given, HttpEnvironment? saved, out string? unmatched)
     {
-        var values = (saved?.Variables ?? []).Where(v => v?.Name is not null)
-            .GroupBy(v => v.Name, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => new Queue<HttpKeyValue>(g), StringComparer.Ordinal);
-        return safe with
+        unmatched = null;
+        var held = (saved?.Variables ?? []).Where(v => v?.Name is not null).ToLookup(v => v.Name, StringComparer.Ordinal);
+        var came = given.Variables.ToLookup(v => v.Name, StringComparer.Ordinal);
+        var taken = new Dictionary<string, int>(StringComparer.Ordinal);
+        var variables = new List<HttpKeyValue>(safe.Variables.Count);
+        foreach (var (variable, original) in safe.Variables.Zip(given.Variables))
         {
-            Variables = safe.Variables.Zip(given.Variables, (variable, came) =>
-                values.TryGetValue(variable.Name, out var same) && same.TryDequeue(out var old) && came is { Redacted: true, Value.Length: 0 }
-                    ? variable with { Value = old.Value ?? "", Redacted = old.Redacted }
-                    : variable).ToList(),
-        };
+            var at = taken.GetValueOrDefault(variable.Name);
+            taken[variable.Name] = at + 1;
+            if (original is not { Redacted: true, Value: null or "" })
+            {
+                variables.Add(variable);
+                continue;
+            }
+            var (old, now) = (held[variable.Name].ToList(), came[variable.Name].ToList());
+            if (old.Count != now.Count || (old.Count > 1 && !old.Select(v => v.Enabled).SequenceEqual(now.Select(v => v.Enabled))))
+            {
+                unmatched = variable.Name;
+                return null;
+            }
+            variables.Add(variable with { Value = old[at].Value ?? "", Redacted = old[at].Redacted });
+        }
+        return safe with { Variables = variables };
     }
 
     public HttpStoreOutcome DeleteCollection(string name) => Delete<HttpCollection>(CollectionsFile, c => c.Name == name);
