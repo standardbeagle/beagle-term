@@ -1,5 +1,5 @@
 // A command whose accept got no answer because the page lost its link to the backend (console.svelte.ts `claimToRun` and
-// `withdrawWhenBack`, CommandInput.svelte `commandNotTaken`, console-dispatch.svelte.ts `dispatchRow`).
+// `withdrawWhenBack`, command-input/submit.svelte.ts `commandNotTaken`, console-dispatch.svelte.ts `dispatchRow`).
 // Pressing Enter writes the command as a waiting row at the desktop's owner, and the window runs it once the owner has answered.
 // If the link drops in between, the window cannot know whether the row was written. It gives the line back to the user and says it
 // may have run. But a waiting row is also what a reloaded or a second window picks up and runs, so the row must not be left there:

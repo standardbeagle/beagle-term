@@ -33,8 +33,10 @@ internal sealed class GitWorktreeOps
     /// <summary>Where it is put down whose each worktree and branch is, and read what still needs one; null: nowhere.</summary>
     internal LifetimeKeeper? Lifetimes { get; set; }
 
-    /// <summary>Asked for by name, for work that goes on after whoever asked is gone.</summary>
-    private static readonly LifetimeEnd UntilRemoved = LifetimeEnd.Outlives("whoever asked for it removes it");
+    /// <summary>Whether an agent is at work in a terminal (<see cref="LifetimeEnd.AsAskedBy"/>).</summary>
+    internal Func<string, bool> RunsAgent { get; set; } = static _ => false;
+
+    private LifetimeEnd EndFor(LifetimeOwner owner) => LifetimeEnd.AsAskedBy(owner is { Kind: OwnerKind.Terminal, Id: { } id } && RunsAgent(id));
 
     internal sealed record Worktree(string Path, string? Head, string? Branch, bool IsMain, bool Locked, bool Prunable);
 
@@ -192,7 +194,7 @@ internal sealed class GitWorktreeOps
         if (existing.Any(w => string.Equals(w.Path, full, PathComparison)))
             throw new ArgumentException("A worktree already exists at that path");
 
-        var made = await MakeAsync(new(cwd, branch, owner, UntilRemoved) { Path = full, From = baseRef }, ct).ConfigureAwait(false);
+        var made = await MakeAsync(new(cwd, branch, owner, EndFor(owner)) { Path = full, From = baseRef }, ct).ConfigureAwait(false);
         return new { success = made, path = full, branch, error = made ? null : PublicGitError };
     }
 
@@ -356,7 +358,7 @@ internal sealed class GitWorktreeOps
     {
         ValidateBranch(name);
         if (baseRef is not null) ValidateRevision(baseRef);
-        var made = await MakeAsync(new(cwd, name, owner, UntilRemoved) { From = baseRef }, ct).ConfigureAwait(false);
+        var made = await MakeAsync(new(cwd, name, owner, EndFor(owner)) { From = baseRef }, ct).ConfigureAwait(false);
         return new { success = made, error = made ? null : PublicGitError };
     }
 

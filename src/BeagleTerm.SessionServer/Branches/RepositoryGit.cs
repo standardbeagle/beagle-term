@@ -31,10 +31,10 @@ internal static class RepositoryGit
         GitAsync(folder, args, new ProcessRunner.Options { Timeout = RunTimeout, MaxOutputBytes = 1 << 20, NullStandardInput = true, Environment = Unattended }, ct);
 
     /// <summary>A look nobody waits for: it takes no lock the user's own git could meet, and asks nobody anything.</summary>
-    public static Task<ProcessRunner.BoundedResult> ReadAsync(string folder, IReadOnlyList<string> args, CancellationToken ct, TimeSpan? timeout = null) =>
+    public static Task<ProcessRunner.BoundedResult> ReadAsync(string folder, IReadOnlyList<string> args, CancellationToken ct, TimeSpan? timeout = null, int most = 4 << 20) =>
         GitAsync(folder, args, new ProcessRunner.Options
         {
-            Timeout = timeout ?? ReadTimeout, MaxOutputBytes = 4 << 20, NullStandardInput = true,
+            Timeout = timeout ?? ReadTimeout, MaxOutputBytes = most, NullStandardInput = true,
             OutputEncoding = System.Text.Encoding.UTF8, Environment = Unattended,
         }, ct);
 

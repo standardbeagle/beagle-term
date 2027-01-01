@@ -191,7 +191,7 @@ export interface RestoreDeps {
   forgetAgentSession(sessionId: string): void;
   forgetInlinePtySession(sessionId: string): void;
   /**
-   * Starts a recorded inline terminal again under its owner, on its host (desktop.svelte.ts owns
+   * Starts a recorded inline terminal again under its owner, on its host (inline-pty-ends.ts owns
    * it: the same act serves the backend's `process:interrupted` path).
    */
   restartInlinePty(ownerProcessId: string, rec: RestartRecord, sessionManagerId: string, choice?: RestartChoice): RestartResult | Promise<RestartResult>;
@@ -211,6 +211,8 @@ export interface RestoreDeps {
 
 /** desktopId → the inline terminals and agent chats recorded against it. */
 export type RecordedByDesktop = Map<string, { ptys: RecordedPtySession[]; agents: RecordedAgentSession[] }>;
+
+export type DesktopRestore = ReturnType<typeof createDesktopRestore>;
 
 export function createDesktopRestore(deps: RestoreDeps) {
   const { ctx, exec } = deps;
