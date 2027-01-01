@@ -1,4 +1,4 @@
-// A terminal's size follows the box it is shown in, without asking for it on a timer (first-box.ts, InlinePtyTerminal.svelte).
+// A terminal's size follows the box it is shown in, without asking for it on a timer (first-box.ts, inline-pty/session.ts).
 //
 // A docked terminal, or one on a desktop nobody looks at, has no box. It used to measure itself 20 times a second until it got
 // one. Now the browser reports: one observer waits for the first box, and once the terminal has been sized in it, a second

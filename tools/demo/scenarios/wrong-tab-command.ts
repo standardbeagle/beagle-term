@@ -3,7 +3,7 @@ import { activeDesktop, allDesktops, echoMarker, IDLE, RUNNING, stamp, submit } 
 
 /**
  * The fix: where a command runs is decided at the keypress (`captureExecutionTarget` in
- * CommandInput.svelte `handleExecute`) and carried through the PTY-routing await, which waits
+ * command-input/submit `handleExecute`) and carried through the PTY-routing await, which waits
  * behind a running command (Terminal.svelte `routeViaPtyDetection`). Before it, the command was
  * sent to whichever tab was in front when routing came back.
  */

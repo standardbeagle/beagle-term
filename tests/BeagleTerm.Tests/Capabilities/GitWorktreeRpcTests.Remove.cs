@@ -51,7 +51,7 @@ public sealed partial class GitWorktreeRpcTests
         Assert.False(Listed(a));
     }
 
-    /// <summary>A program that takes ten seconds to end. Only Windows keeps the folder it runs in from being deleted.</summary>
+    /// <summary>A program that runs until the test ends it. Only Windows keeps the folder it runs in from being deleted.</summary>
     [SkippableFact]
     [Trait("Category", "Integration")]
     public async Task ARemovalWhileAProgramHoldsTheFolder_WorksOnceItHasEnded_OnWindows()
@@ -59,10 +59,12 @@ public sealed partial class GitWorktreeRpcTests
         Skip.IfNot(OperatingSystem.IsWindows(), "only Windows keeps the folder a program runs in");
         var a = Wt("ten");
         await Ok(GitCapabilityMethods.WorktreeAdd, new { cwd = _main, path = a, branch = "task/ten" });
-        using var program = Process.Start(new ProcessStartInfo(LaunchDirectory.Program("ping"), "-n 11 127.0.0.1")
+        using var program = Process.Start(new ProcessStartInfo(LaunchDirectory.Program("ping"), "-n 300 127.0.0.1")
             { WorkingDirectory = a, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
 
-        var held = await Call(GitCapabilityMethods.WorktreeRemove, new { cwd = _main, path = a });
+        JsonElement held;
+        try { held = await Call(GitCapabilityMethods.WorktreeRemove, new { cwd = _main, path = a }); }
+        finally { program.Kill(); }
         Assert.False(held.TryGetProperty("result", out var first) && first.GetProperty("success").GetBoolean(), held.ToString());
         Assert.True(Directory.Exists(a));
 

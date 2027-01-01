@@ -171,6 +171,8 @@ export function splitOptions(split: PaneSplitWire | undefined): SplitOptions {
   };
 }
 
+export type TmuxPanes = ReturnType<typeof createTmuxPanes>;
+
 export function createTmuxPanes(deps: TmuxPanesDeps) {
   const { ctx } = deps;
   const newId = deps.newId ?? (() => crypto.randomUUID());
@@ -257,7 +259,7 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
     // A docked terminal is outside the pane tree (desktop-panes layoutOf prunes it), so a pane split
     // off it used to be laid in beside whatever else was a pane — or, with no layout, become a tab
     // no one could see. A split is a layout of the two, as the user's own Split of a docked process
-    // does (desktop.svelte tileProcess): it comes out of the drawer, the same act as a click on its
+    // does (desktop-placement tileProcess): it comes out of the drawer, the same act as a click on its
     // dock card, recorded on its desktop.
     if (place.owner && deps.isDocked(place.desktopId, place.owner.id)) deps.undock(place.desktopId, place.owner.id);
 
