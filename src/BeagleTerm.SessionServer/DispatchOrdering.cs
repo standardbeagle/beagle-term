@@ -245,7 +245,7 @@ internal static class DispatchOrdering
         Add(Unordered, Containers.ContainerRpcHandler.ListMethod, Containers.ContainerRpcHandler.StartMethod);
         Add((_, _) => "container", Containers.ContainerRpcHandler.StopIdleMethod, Containers.ContainerRpcHandler.SettingMethod);
         // Clean-up: a list goes through the disk; a pass, an undo and a setting keep the order they were asked in.
-        Add(Unordered, Cleanup.CleanupRpcHandler.ListMethod);
+        Add(Unordered, Cleanup.CleanupRpcHandler.ListMethod, Conversations.ConversationRpcHandler.ListMethod);
         Add((_, _) => "cleanup", Cleanup.CleanupRpcHandler.RunMethod, Cleanup.CleanupRpcHandler.UndoMethod, Cleanup.CleanupRpcHandler.SettingMethod);
         // After a merge: a list answers from the last look; an undo and a setting keep the order they were asked in.
         Add(Unordered, Branches.MergedCleanupRpcHandler.ListMethod);

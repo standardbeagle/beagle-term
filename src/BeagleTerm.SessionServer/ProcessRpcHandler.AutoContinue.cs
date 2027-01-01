@@ -117,6 +117,9 @@ internal sealed partial class ProcessRpcHandler
             ? request with { Params = JsonSerializer.SerializeToElement(p.EnumerateObject().Where(x => x.Name != "continueOf").DistinctBy(x => x.Name).ToDictionary(x => x.Name, x => x.Value)) }
             : request;
 
+    /// <summary>A lost terminal or chat was started again: its id, and the new one's.</summary>
+    internal Action<string, string>? Reopened { get; set; }
+
     /// <summary>
     /// The record a restart names (<c>process.spawn {continueOf}</c>), taken as soon as the program runs — once: a second
     /// spawn naming it finds nothing. Taken before the spawn's reply, which tells a pipes chat (<c>/claude</c>) what to
@@ -126,6 +129,7 @@ internal sealed partial class ProcessRpcHandler
     internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf, bool autoContinueOff = false, string? heldBy = null, bool heldByShell = false, string? pastOf = null)
     {
         if (continueOf is null) return null;
+        if (heldBy is not null && !_processIndex.ContainsKey(continueOf)) Reopened?.Invoke(continueOf, heldBy);
         // After a restart of the computer the record says what a shell was running, and offers it: a line held here too
         // would offer it twice.
         var told = RestartRecord?.Peek(continueOf) is { EndedEverything: true };

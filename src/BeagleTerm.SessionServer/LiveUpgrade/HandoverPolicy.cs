@@ -205,7 +205,7 @@ internal static class HandoverPolicy
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",
         "file.stat", "file.read", "file.serve", "file.complete", "filetree.list", "filetree.stat", "net.listeners",
         "addon.list", "service.list", "addon.hooked", "addon.offers", PromptCache.PromptCacheRpcHandler.ListMethod,
-        CommandPolicy.CommandPolicyRpcHandler.JudgeMethod, CommandPolicy.CommandPolicyRpcHandler.GetMethod, Leftovers.LeftoverRpcHandler.ListMethod, Lifetimes.LifetimeRpcHandler.ShowMethod, Containers.ContainerRpcHandler.ListMethod, Cleanup.CleanupRpcHandler.ListMethod, Branches.MergedCleanupRpcHandler.ListMethod, Shutdown.SavedScreensRpcHandler.GetMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
+        CommandPolicy.CommandPolicyRpcHandler.JudgeMethod, CommandPolicy.CommandPolicyRpcHandler.GetMethod, Leftovers.LeftoverRpcHandler.ListMethod, Lifetimes.LifetimeRpcHandler.ShowMethod, Containers.ContainerRpcHandler.ListMethod, Cleanup.CleanupRpcHandler.ListMethod, Conversations.ConversationRpcHandler.ListMethod, Branches.MergedCleanupRpcHandler.ListMethod, Shutdown.SavedScreensRpcHandler.GetMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
         HubGuard.HubStepGuard.Method,
         HttpCapabilityMethods.History, HttpCapabilityMethods.Parse, HttpCapabilityMethods.Format,
         HttpCapabilityMethods.CollectionsList, HttpCapabilityMethods.EnvironmentsList,
