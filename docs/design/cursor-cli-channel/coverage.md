@@ -29,8 +29,8 @@ on purpose, with the reason. **Missing**: BeagleTerm does not handle it. What a 
 | Message | | In BeagleTerm |
 |---|---|---|
 | `-32000` | handled | the sign-in card |
-| `-32600` "Workspace Trust Required" | missing | **shown as a sign-in**: any refusal of `session/new` by an agent that has a sign-in is taken for one. The user signs in, tries again and gets the same card. Task: sessions, sign-in and the keyboard |
-| `-32603` "Your team has switched" | handled | in a turn: the chat shows the text and that Cursor is gone. At the start it has the fault of the line above |
+| `-32600` "Workspace Trust Required" | handled | the chat does not start, and says so in Cursor's words |
+| `-32603` "Your team has switched" | handled | in a turn: the chat shows the text and that Cursor is gone. At the start as the line above |
 | other errors at `session/prompt` | handled | the text is in the chat |
 | a limit or failure as text | missing | it is in the chat, as if it was the answer, and nothing marks the turn as failed. Task: approvals, plans and work you can judge |
 

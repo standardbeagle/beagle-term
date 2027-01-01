@@ -71,7 +71,7 @@ describe('AcpSignInCard', () => {
 
   it('says only what the agent said when it refused the session', () => {
     const el = render({ sessionId: 's', reason: 'session-refused', agentName: 'opencode', methods: [] });
-    expect(q(el, 'acp-signin-title')?.textContent).toBe('opencode could not start a session and says it needs you to sign in');
+    expect(q(el, 'acp-signin-title')?.textContent).toBe('opencode could not start a session and did not say why. It may need you to sign in');
     expect(el.textContent).toContain('Sign it in from a terminal, then Retry.');
   });
 

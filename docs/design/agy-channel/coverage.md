@@ -63,7 +63,7 @@ in Worktrack, by the ids in the last column.
 | an error for the prompt | handled | the message | |
 | `-32000` | handled | the sign-in card | |
 | `-32002`, `-32601`, `-32602` | handled | the message, or a new conversation after a failed load | |
-| an error other than `-32000` for `session/new` | missing | the sign-in card, also to a user who is signed in | `01mb502984y680b2w3xts1dh83` |
+| an error other than `-32000` for `session/new` | handled | the agent's own reason; the sign-in card only when it gives none | |
 | agy ends in a turn | handled | the turn ends, the chat says that the agent is gone, and its open requests go | |
 
 ## Known fault, now gone

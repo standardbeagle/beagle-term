@@ -73,6 +73,14 @@ public class AcpSignInTests
         => Assert.Equal(AcpSignInReasons.SessionRefused,
             AcpSignIn.ClassifySessionNewFailure(new AcpRpcErrorException(-32603, "Internal error"), Methods));
 
+    /// <summary>Agents list their methods to signed-in users too: with a reason of their own, that is what is wrong.</summary>
+    [Theory]
+    [InlineData(-32600, "Workspace Trust Required. Run `agent` in this folder first.")]
+    [InlineData(-32603, "Your team has switched to another plan")]
+    [InlineData(-32603, "Incorrect API key provided")]
+    public void SessionNew_RefusedWithAReason_IsReportedAsThatReason(int code, string said)
+        => Assert.Null(AcpSignIn.ClassifySessionNewFailure(new AcpRpcErrorException(code, said), Methods));
+
     [Fact]
     public void SessionNew_OtherFailures_AreNotSignIn()
     {
@@ -134,7 +142,7 @@ public class AcpSignInTests
 
     [Fact]
     public void Message_ForSessionRefused_DoesNotClaimMoreThanTheAgentSaid()
-        => Assert.StartsWith("opencode could not start a session and says it needs you to sign in.",
+        => Assert.StartsWith("opencode could not start a session and did not say why. It may need you to sign in.",
             AcpSignIn.For(AcpSignInReasons.SessionRefused, "opencode", Methods).Message);
 
     [Fact]

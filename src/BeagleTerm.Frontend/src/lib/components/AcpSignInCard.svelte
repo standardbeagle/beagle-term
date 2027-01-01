@@ -24,7 +24,7 @@
   }
 
   const title = $derived(signIn.reason === 'session-refused'
-    ? `${signIn.agentName} could not start a session and says it needs you to sign in`
+    ? `${signIn.agentName} could not start a session and did not say why. It may need you to sign in`
     : `${signIn.agentName} is signed out`);
 </script>
 
