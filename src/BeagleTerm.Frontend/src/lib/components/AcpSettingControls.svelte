@@ -87,7 +87,7 @@
   }
 
   .acp-config-label {
-    opacity: 0.7;
+    color: var(--text-muted);
   }
 
   .acp-config select {

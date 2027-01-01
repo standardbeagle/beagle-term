@@ -32,13 +32,36 @@ describe('parseClaudeCommand', () => {
   });
 
   it.each([
-    ['/claude --model opus', '--model'],
     ['/claude -p hello', '-p'],
     ['/claude --resumes', '--resumes'],
     ['/claude --dangerously-skip-permissions fix it', '--dangerously-skip-permissions'],
     ['/claude --resume --fork-session', '--fork-session']
   ])('%j is refused by name', (line, option) => {
     expect(parseClaudeCommand(line)).toEqual({ kind: 'error', message: expect.stringContaining(`does not know the option ${option}.`) });
+  });
+
+  it.each([
+    ['/claude --model opus fix it', { kind: 'chat', args: ['--model', 'opus'], prompt: 'fix it' }],
+    ['/claude --effort=high --permission-mode plan', { kind: 'chat', args: ['--effort', 'high', '--permission-mode', 'plan'] }],
+    ['/claude --add-dir ../lib --add-dir "a b" ~/web fix it', { kind: 'chat', cwd: '~/web', addDirs: ['../lib', 'a b'], prompt: 'fix it' }],
+    ['/claude ~/web --model claude-opus-4-1[1m] --continue', { kind: 'resume', cwd: '~/web', args: ['--model', 'claude-opus-4-1[1m]'], what: { latest: true } }],
+    ['/claude --effort low --resume parser', { kind: 'resume', args: ['--effort', 'low'], what: { query: 'parser' } }],
+    ['/claude --model opus -- --effort?', { kind: 'chat', args: ['--model', 'opus'], prompt: '--effort?' }],
+    ['/claude explain --model to me', { kind: 'chat', prompt: 'explain --model to me' }]
+  ])('%j starts Claude that way', (line, expected) => { expect(parseClaudeCommand(line)).toEqual(expected); });
+
+  it.each([
+    ['/claude --model', '--model needs the name of a model'],
+    ['/claude --model --effort high', '--model needs the name of a model'],
+    ['/claude --effort huge', '--effort needs one of low, medium, high, xhigh, max'],
+    ['/claude --permission-mode yolo', '--permission-mode needs one of default, acceptEdits, plan, auto, dontAsk, bypassPermissions, manual'],
+    ['/claude --add-dir', '--add-dir needs a directory'],
+    ['/claude --add-dir "a b', '--add-dir: unclosed "'],
+    ['/claude --model opus --model sonnet', '--model is there twice']
+  ])('%j says what is wrong with it', (line, message) => { expect(parseClaudeCommand(line)).toEqual({ kind: 'error', message }); });
+
+  it('says where a start option goes, not that it is unknown', () => {
+    expect(parseClaudeCommand('/claude --resume --model opus')).toEqual({ kind: 'error', message: expect.stringContaining('--model goes before --resume') });
   });
 
   it('refuses words after --continue, and a --cwd without a directory', () => {

@@ -36,6 +36,7 @@ scripts/demo-video/
   open-a-database/             film: an SQLite file opened from the ls listing
   test-failed-click-it/        film: from a failed test to the line in the editor
   more-than-one-prompt/  film: more than one prompt in one window (README, landing page, guide)
+  needs-you/             film: two coding agents that report nothing, and their tabs say who waits (played back, no account)
   latest/                what's new: dock columns, rail lenses, status bar, project chips, exited tiles
   <name>/                one directory per video: demo.json + segments/*.mjs
   powershell/            PowerShell / Windows feature videos (a separate body of work)

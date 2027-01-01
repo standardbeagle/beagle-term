@@ -49,6 +49,10 @@ const FACES: Record<string, AgentFace> = {
   crush: { label: 'Crush', mark: 'Cr', color: '#e54d9a' },
   'cursor-agent': { label: 'Cursor Agent', mark: 'Cu', color: '#8a8f98' },
   qwen: { label: 'Qwen Code', mark: 'Qw', color: '#7c3aed' },
+  droid: { label: 'Factory Droid', mark: 'Dr', color: '#ef6f2e' },
+  pi: { label: 'Pi', mark: 'Pi', color: '#0f9d8a' },
+  atomic: { label: 'Atomic', mark: 'At', color: '#d4508b' },
+  'kiro-cli': { label: 'Kiro', mark: 'Kr', color: '#9046ff' },
   acp: { label: 'ACP agent', mark: 'Ac', color: '#0ea5e9' }
 };
 
@@ -85,9 +89,13 @@ function hashHue(name: string): number {
   return h % 360;
 }
 
+/** Names that unrelated programs have as well: only the daemon, which sees the process, says that the agent runs. */
+const SHARED_NAMES = new Set(['pi', 'atomic']);
+
 /** Whether a program is an agent this table has a face for: its name then says who runs, before the daemon has. */
 export function isKnownAgent(name: string): boolean {
-  return Object.hasOwn(FACES, name.trim().toLowerCase());
+  const key = name.trim().toLowerCase();
+  return Object.hasOwn(FACES, key) && !SHARED_NAMES.has(key);
 }
 
 /** The face for an agent name: a known one, else one made from the name itself. */

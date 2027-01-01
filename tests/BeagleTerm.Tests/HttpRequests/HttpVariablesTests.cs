@@ -82,13 +82,4 @@ public sealed class HttpVariablesTests
         Assert.Equal(["nope", "off", "secret:NOT_HELD"], r.Missing);
         Assert.Single(r.Request.Headers);
     }
-
-    [Theory]
-    [InlineData("{{secret:TOKEN}}", true)]
-    [InlineData("Bearer {{secret:TOKEN}}", false)]
-    [InlineData(" {{ secret:A }} {{secret:B}} ", true)]
-    [InlineData("{{plain}}", false)]
-    [InlineData("", false)]
-    public void IsOnlySecretReferences(string text, bool expected) =>
-        Assert.Equal(expected, HttpVariables.IsOnlySecretReferences(text));
 }

@@ -22,6 +22,9 @@
           <option value={m.value}>{m.displayName}</option>
         {/each}
       </select>
+      {#if controls.answering}
+        <span data-testid="claude-answering" title="Claude answered with another model than the one chosen here, as it does in plan mode or when one is overloaded">{controls.answering} answers</span>
+      {/if}
     </label>
   {/if}
   {#if controls.modelChoice?.effortLevels.length}
@@ -58,7 +61,7 @@
   }
 
   .claude-config-label {
-    opacity: 0.7;
+    color: var(--text-muted);
   }
 
   .claude-config select {

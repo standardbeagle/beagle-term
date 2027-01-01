@@ -158,7 +158,8 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
     if (parts.link.replaying) { replayedPrompts.set(permReq.requestId, { permission: permReq }); return; }
     // A turn the user stopped: refuse rather than leave the CLI waiting on nobody.
     if (session.turnAbandoned) { answerPermission(permReq, { allow: false }); return; }
-    const auto = shouldAutoApprove(permReq, parts.controls.permissionMode);
+    const attached = permReq.tool === 'Read' && session.attachments.gave(permReq.input.file_path);
+    const auto = attached || shouldAutoApprove(permReq, parts.controls.permissionMode);
     if (auto !== null) answerPermission(permReq, { allow: auto });
     else raise({ permission: permReq });
   }

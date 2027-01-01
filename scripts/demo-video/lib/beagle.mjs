@@ -448,10 +448,6 @@ export async function frontConsole(page, {timeout = 15_000} = {}) {
   await ready.waitFor({timeout});
 }
 
-/**
- * Move the picture in on a point of the window, so a film opens moving and small text can be read. Resolves
- * once it moves, to a function that moves it back out. Keep the pointer still meanwhile: it is drawn unscaled.
- */
 // Types code a few characters at a time: a long rule keeps up with the voice, and still appears as it is written.
 export async function typeCode(page, text, {delay = 45, chunk = 4} = {}) {
   for (let i = 0; i < text.length; i += chunk) {
@@ -480,19 +476,23 @@ export async function openMoving(page, {at, scale = 1.4, ms = 6500} = {}) {
   if (!(now > 1 && now < scale)) throw new Error(`the opening does not move: scale ${now}`);
   return out;
 }
+/**
+ * Move the picture in on a point of the window, so a film opens moving and small text can be read. Resolves
+ * once it moves, to a function that moves it back out. Keep the pointer still meanwhile: it is drawn unscaled.
+ */
 export async function moveIn(page, {x, y}, {scale = 1.7, ms = 2400, ease = 'cubic-bezier(.3,0,.2,1)'} = {}) {
-  const move = (to, dur) => page.evaluate(async ({to, dur, x, y, ease}) => {
-    for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);   // the move starts from a fresh frame, not the last one drawn
-    const s = document.body.style;
-    s.transformOrigin = `${x}px ${y}px`;
-    s.setProperty('transition', `transform ${dur}ms ${ease}`, 'important');   // the app stops its own motion on a busy computer (data-motion), not the camera's
-    s.transform = to === 1 ? 'none' : `scale(${to})`;
+  // An animation from script: on a busy machine the app is in its static motion tier, where a CSS transition jumps.
+  const move = (to, dur) => page.evaluate(({to, dur, x, y, ease}) => {
+    const from = new DOMMatrix(getComputedStyle(document.body).transform).a;   // where the picture is now: a move may be left early
+    document.body.style.transformOrigin = `${x}px ${y}px`;
+    window.__moveIn?.cancel();
+    window.__moveIn = document.body.animate([{transform: `scale(${from})`}, {transform: `scale(${to})`}], {duration: dur, easing: ease, fill: 'forwards'});
   }, {to, dur, x, y, ease});
   await move(scale, ms);
   return async (back = 700) => {
     await move(1, back);
     await sleep(page, back + 60);
-    await page.evaluate(() => { for (const k of ['transform', 'transition', 'transformOrigin']) document.body.style[k] = ''; });
+    await page.evaluate(() => { window.__moveIn.cancel(); document.body.style.transformOrigin = ''; });
   };
 }
 
@@ -511,7 +511,7 @@ export async function spotlight(page, locator, {ms = 2200, pad = 6} = {}) {
       height: `${h + pad * 2}px`, border: '3px solid #ffcc33', borderRadius: '8px', pointerEvents: 'none',
       boxShadow: '0 0 0 4px rgba(255,204,51,.25), 0 0 18px rgba(255,204,51,.55)', zIndex: 2147483646,
       opacity: '0', transition: 'opacity .25s ease'});
-    document.body.appendChild(r);
+    document.documentElement.appendChild(r);   // not in the body: moveIn scales that, and the ring with it
     requestAnimationFrame(() => { r.style.opacity = '1'; });
     setTimeout(() => { r.style.opacity = '0'; setTimeout(() => r.remove(), 300); }, ms);
   }, {x: box.x, y: box.y, w: box.width, h: box.height, ms, pad});

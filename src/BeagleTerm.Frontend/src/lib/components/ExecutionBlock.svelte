@@ -132,6 +132,8 @@
     onToggleStretch?: () => void;
     /** The terminal is all its pane shows and there is output above it: scrolls the pane up to that. */
     onShowEarlier?: () => void;
+    /** The terminal fills the pane with its first row right under the header: no fade goes over that row. */
+    firstRowShown?: boolean;
     /** Its pane has the focus: the header's focus treatment (one step lighter, a heavier name, a neutral rule). */
     focused?: boolean;
     /** The desktop's home machine (Decision 3): the machine slot is plain text there, a chip anywhere else. */
@@ -174,7 +176,7 @@
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
     onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onRunStandard, onClear, onDock, placementControls, closeControl, headerHost = null, besidePanels = false, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
-    stretched = false, onToggleStretch, onShowEarlier,
+    stretched = false, onToggleStretch, onShowEarlier, firstRowShown = false,
     focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
     inShell = false,
     autoCollapsed = false, onUserToggle, rowMachine = null, lastLine = '', failureTail = [], capLines = 0, needsYou = false,
@@ -572,6 +574,18 @@
         title="Clear this output for good; the command stays in your history" aria-label="Clear this output">✕</button>
     {/if}
   {/snippet}
+  {#snippet earlierFade()}
+    {#if tileMode && onShowEarlier && !isFullscreen && !firstRowShown}
+      <!-- Decision 2: a 20 px fade at the terminal's top edge says there is earlier output above it; pressing its words
+           goes there (the same act as `⋯ → Earlier output`). Only the words take the pointer: the terminal's own top
+           rows stay the terminal's. It hangs from the header, which stays in sight while the terminal's top scrolls
+           under it; a header lent to a pane's tabs leaves it at the top of the terminal. -->
+      <div class="earlier-fade" class:under-header={!headerSlot} data-testid="earlier-fade">
+        <button type="button" class="earlier-fade-label" onclick={onShowEarlier}
+          title="Earlier output: scroll up to the output above this terminal">earlier output</button>
+      </div>
+    {/if}
+  {/snippet}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div
     class="command-header"
@@ -614,6 +628,7 @@
         trailing={tileTrailing}
         showWhere
         flow={tileFlow} />
+      {#if !headerSlot && !collapsed}{@render earlierFade()}{/if}
     {:else}
     <div class="what" style:flex-basis={whatWidth}>
     <button
@@ -809,15 +824,7 @@
   {#if hasPty || !collapsed || (autoCollapsed && !userToggled)}
     <div class="content" class:collapsed={collapsed} class:pty-fullscreen-content={hasPty && filled}
       class:capped style:--cap-lines={capped ? capLines : undefined}>
-      {#if tileMode && onShowEarlier && !isFullscreen}
-        <!-- Decision 2: a 20 px fade at the tile's top edge says there is earlier output above it; pressing its words
-             goes there (the same act as `⋯ → Earlier output`). Only the words take the pointer: the terminal's own top
-             rows stay the terminal's. -->
-        <div class="earlier-fade" data-testid="earlier-fade">
-          <button type="button" class="earlier-fade-label" onclick={onShowEarlier}
-            title="Earlier output: scroll up to the output above this terminal">earlier output</button>
-        </div>
-      {/if}
+      {#if headerSlot}{@render earlierFade()}{/if}
       {#if explaining}
         <ExplainPanel line={execution.command} sessionManagerId={execution.sessionManagerId} />
       {/if}
@@ -1012,12 +1019,15 @@
     pointer-events: none;
     background: linear-gradient(to bottom, color-mix(in srgb, var(--term-bg, var(--bg-primary)) 92%, transparent), transparent);
   }
+  /* Past the header's own bottom line. */
+  .earlier-fade.under-header { top: calc(100% + 1px); }
   .earlier-fade-label {
     pointer-events: auto;
     padding: 0 6px;
     border: 0;
     border-radius: 0 0 4px 4px;
-    background: none;
+    /* The terminal's first line runs on under it. */
+    background: var(--term-bg, var(--bg-primary));
     color: var(--fg-muted);
     font: inherit;
     font-size: 10.5px;
@@ -1025,7 +1035,11 @@
     cursor: pointer;
   }
   .earlier-fade-label:hover,
-  .earlier-fade-label:focus-visible { color: var(--fg-secondary); background: var(--surface-hover-scrim); outline: none; }
+  .earlier-fade-label:focus-visible {
+    color: var(--fg-secondary);
+    background-image: linear-gradient(var(--surface-hover-scrim), var(--surface-hover-scrim));
+    outline: none;
+  }
 
   .content.capped {
     height: calc(var(--cap-lines) * 1.35em + 8px);

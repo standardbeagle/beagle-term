@@ -125,8 +125,10 @@ internal sealed class HttpClientStore
             if (at < 0) items.Add(item);
             else items[at] = item with { Id = items[at].Id, Folder = item.Folder.Length > 0 ? item.Folder : items[at].Folder };
             var outcome = SaveCollection(new HttpCollection { Name = collection, Items = items });
-            // The others were saved, and reported, before.
-            var redacted = outcome.Redacted?.Where(r => r.StartsWith($"{item.Name}: ", StringComparison.Ordinal)).ToList();
+            // What the others list already was reported when it was blanked.
+            var known = items.Where(i => i.Name != item.Name)
+                .SelectMany(i => (i.Request.RedactedFields ?? []).Select(field => $"{i.Name}: {field}")).ToHashSet(StringComparer.Ordinal);
+            var redacted = outcome.Redacted?.Where(r => !known.Contains(r)).ToList();
             return outcome with { Redacted = redacted is { Count: > 0 } ? redacted : null };
         }
     }

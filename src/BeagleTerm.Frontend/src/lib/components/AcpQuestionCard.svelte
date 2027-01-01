@@ -101,7 +101,7 @@
         {/if}
 
         {#if field.kind === 'choice'}
-          <div class="acp-q-choices" role="radiogroup">
+          <div class="acp-q-choices" role="radiogroup" aria-label={field.title}>
             {#each field.choices as choice (choice.value)}
               <label class="acp-q-choice" class:selected={values[field.key] === choice.value} title={choice.description}>
                 <input type="radio" name={field.key} value={choice.value}
@@ -131,17 +131,17 @@
             <span>Yes</span>
           </label>
         {:else if field.kind === 'number'}
-          <input class="acp-q-input" type="number" step={field.integer ? 1 : 'any'} min={field.minimum} max={field.maximum}
+          <input class="acp-q-input" type="number" aria-label={field.title} step={field.integer ? 1 : 'any'} min={field.minimum} max={field.maximum}
             value={values[field.key] ?? ''}
             oninput={(e) => { const raw = (e.currentTarget as HTMLInputElement).value; values[field.key] = raw === '' ? undefined : Number(raw); }} />
         {:else if field.secret}
-          <input class="acp-q-input" type="password" autocomplete="off" value={values[field.key] ?? ''}
+          <input class="acp-q-input" type="password" aria-label={field.title} autocomplete="off" value={values[field.key] ?? ''}
             oninput={(e) => (values[field.key] = (e.currentTarget as HTMLInputElement).value)} />
         {:else if field.multiline}
-          <textarea class="acp-q-input" rows="2" value={String(values[field.key] ?? '')} onkeydown={handleTextKey}
+          <textarea class="acp-q-input" rows="2" aria-label={field.title} value={String(values[field.key] ?? '')} onkeydown={handleTextKey}
             oninput={(e) => (values[field.key] = (e.currentTarget as HTMLTextAreaElement).value)}></textarea>
         {:else}
-          <input class="acp-q-input" type="text" value={values[field.key] ?? ''}
+          <input class="acp-q-input" type="text" aria-label={field.title} value={values[field.key] ?? ''}
             oninput={(e) => (values[field.key] = (e.currentTarget as HTMLInputElement).value)} />
         {/if}
         {#if 'ownWordsKey' in field && field.ownWordsKey}
@@ -176,13 +176,13 @@
 <style>
   .acp-question { display: flex; flex-direction: column; gap: var(--spacing-sm); width: 100%; max-height: 50vh; overflow-y: auto; }
   .acp-question-title { font-size: 0.9em; font-weight: 600; color: var(--text-primary); white-space: pre-wrap; }
-  .acp-question-failure { font-size: 0.8em; color: var(--intent-error); }
+  .acp-question-failure { font-size: 0.8em; color: var(--tx-error); }
   .acp-question-url { display: flex; flex-direction: column; gap: 4px; font-size: 0.85em; color: var(--fg-secondary); }
   .acp-question-link { font-size: 0.8em; word-break: break-all; color: var(--text-muted); }
   .acp-question-failure.problem { flex-basis: 100%; }
   .acp-q-field { border: none; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .acp-q-field legend { font-size: 0.85em; color: var(--fg-secondary); padding: 0; margin-bottom: 2px; }
-  .req { color: var(--intent-warning); }
+  .req { color: var(--tx-warn); }
   .acp-q-desc { font-size: 0.75em; color: var(--text-muted); }
   .acp-q-choices { display: flex; flex-wrap: wrap; gap: 6px; }
   .acp-q-choice {

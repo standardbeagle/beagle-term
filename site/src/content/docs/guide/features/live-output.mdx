@@ -23,6 +23,10 @@ Tick only the rows you want to stop. Both servers here are forgotten ones, so ti
 
 Click **Pipe to…** to put `$sel | ` in the command bar. If you'd rather check before stopping anything, finish the line with `Stop-Process -WhatIf` (`$sel | Stop-Process -WhatIf`) and press `Enter`. It prints one line per process, such as `What if: Performing the operation "Stop-Process" on target "python3 (176)".`, and stops nothing. When you're ready to stop them, click **Pipe to…** again, finish the line with `Stop-Process` (`$sel | Stop-Process`), and press `Enter`: it prints nothing, and the processes are gone. Click **Clear** to empty the ticks.
 
+That's how three of four dev servers are stopped in the film below.
+
+![BeagleTerm process grid filtered to four dev servers, with three ticked and piped into Stop-Process](film:tick-and-pipe)
+
 Run `python3 -m http.server 8000` again, and it serves.
 
 The table below uses sample rows built for this page so you can try sorting and filtering, and it isn't BeagleTerm itself.

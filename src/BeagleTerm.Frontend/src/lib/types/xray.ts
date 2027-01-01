@@ -18,7 +18,7 @@ export type XrayNextStage = 'passed' | 'filtered' | 'stopped' | 'transformed' | 
 
 export interface XrayStage {
   index: number;
-  /** The stage as it ran (a bash line's, as transpiled). */
+  /** The stage as typed; as it ran when a bash line's translation has other stages than the typed line. */
   text: string;
   /** False: nothing recorded it (it is beside a native program). */
   captured: boolean;

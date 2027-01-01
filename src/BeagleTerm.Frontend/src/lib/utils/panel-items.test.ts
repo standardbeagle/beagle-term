@@ -32,6 +32,13 @@ describe('panelItems', () => {
     ]);
   });
 
+  it('says of a chat that it asks in its chat', () => {
+    const thread = (key: string, node: object) => ({ key, kind: 'thread', title: key, since: 1, where: 'Desktop 1', entry: { item: { kind: 'thread', node } } }) as unknown as QuestionItem;
+    const listed = { key: 'l', kind: 'listed', title: 'l', since: 1, where: 'shop', item: { noticeId: null, surfaceId: null, owner: { processId: 'acp-s1' } } } as unknown as QuestionItem;
+    expect(panelItems([thread('chat', { kind: 'agent' }), thread('term', { kind: 'process' }), listed], [], () => false).map((i) => i.what))
+      .toEqual(['asked in its chat', 'asked in its terminal', 'asked in its chat']);
+  });
+
   it('what was read leaves the list, unless it was looked at since the panel opened', () => {
     const read = post('r', { kind: 'update', answerable: false, readAt: '2026-12-01T10:00:00Z', cleared: true });
     const putAway = post('q', { cleared: true });

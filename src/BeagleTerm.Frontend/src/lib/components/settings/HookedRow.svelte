@@ -96,7 +96,7 @@
         {#if item.kind === 'program' && item.state === 'running' && !item.output}
           <dt>Last output</dt><dd class="when">Nothing printed yet</dd>
         {:else if item.output && !item.trouble}
-          <dt>Last output</dt><dd class="mono">{item.output}{#if whenWords(item.outputAt)} <span class="when">({whenWords(item.outputAt)})</span>{/if}</dd>
+          <dt>Last output</dt><dd class="mono">{item.output}{#if whenWords(item.outputAt)}{' '}<span class="when">({whenWords(item.outputAt)})</span>{/if}</dd>
         {/if}
       </dl>
     {/if}
