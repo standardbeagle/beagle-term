@@ -155,7 +155,7 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
             if (taken.ExitCode != 0) planned = new BacklogWorktree(path, branch, baseSha, root);
         }
         if (record is not null && !record(planned)) throw new BacklogWorktreeNotRecordedException();
-        var add = await RepositoryGit.RunAsync(root, ["worktree", "add", "-b", planned.Branch, "--", planned.Path, baseSha], ct).ConfigureAwait(false);
+        var add = await new WorktreeCreation(root, planned.Branch) { Path = planned.Path, From = baseSha }.MakeAsync(RepositoryGit.RunAsync, ct).ConfigureAwait(false);
         if (add.ExitCode != 0) throw new InvalidOperationException("git worktree add failed: " + FirstLine(add.Stderr));
         return planned;
     }
@@ -177,8 +177,8 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
         }
         var planned = removed with { Branch = branch, BaseSha = baseSha };
         if (!record(planned)) throw new BacklogWorktreeNotRecordedException();
-        // -f: git may still have the folder on its list, when somebody deleted it without git.
-        var add = await RepositoryGit.RunAsync(root, ["worktree", "add", "-f", "-b", branch, "--", planned.Path, baseSha], ct).ConfigureAwait(false);
+        // Listed still, when somebody deleted the folder without git.
+        var add = await new WorktreeCreation(root, branch) { Path = planned.Path, From = baseSha, MayBeListed = true }.MakeAsync(RepositoryGit.RunAsync, ct).ConfigureAwait(false);
         if (add.ExitCode != 0) throw new BacklogRemakeRefusedException("git refused to add it", FirstLine(add.Stderr));
         return planned;
     }
