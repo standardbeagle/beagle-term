@@ -13,8 +13,8 @@
     read: (what: { query: string; cursor: string | null }, signal: AbortSignal) => Promise<RpcOutcome<{ items: T[]; nextCursor?: string | null }>>;
     /** Words the list opens searched for. */
     query?: string;
-    /** Said when there is no conversation at all. */
-    none: string;
+    /** Said when there is no conversation at all; null: the caller says it above the rows. */
+    none: string | null;
     testid: string;
     /** A conversation is being opened: no other row can be pressed. */
     busy: boolean;
@@ -132,13 +132,13 @@
 
     <ul class="rows">
       {#each rows as { conversation: c, depth } (c.id)}
-        {@const at = Date.parse(c.lastActivity)}
+        {@const at = Date.parse(c.lastActivity ?? '')}
         <li style:padding-left="{Math.min(depth, 3) * 1.25}rem" data-testid="resume-row" data-id={c.id} data-depth={depth}>
           <div class="line">
             <button type="button" class="row" disabled={busy} title={says(c)} onclick={() => onPick(c)}>
               <span class="title">{#if depth > 0}<span class="from" aria-label="Started from the one above">↳</span>{/if}{c.title}</span>
               <span class="facts">
-                <time datetime={c.lastActivity} title={full(at)}>{clock(at, now)}</time>
+                {#if !Number.isNaN(at)}<time datetime={c.lastActivity} title={full(at)}>{clock(at, now)}</time>{/if}
                 <span title={c.cwd}>{folderName(c.cwd)}{c.folderExists ? '' : ' (folder gone)'}</span>
                 {@render facts?.(c)}
               </span>
@@ -154,7 +154,7 @@
       <p class="muted" role="status">Reading conversations…</p>
     {:else if cursor}
       <button type="button" class="more" data-testid="resume-more" onclick={() => { void readPage(true); }}>Show older</button>
-    {:else if rows.length === 0 && !error}
+    {:else if rows.length === 0 && !error && none}
       <p class="muted" data-testid="resume-none">{text.trim() ? 'No conversation matches.' : none}</p>
     {/if}
   </div>

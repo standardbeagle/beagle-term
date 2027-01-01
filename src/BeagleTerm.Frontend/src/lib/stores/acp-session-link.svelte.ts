@@ -43,6 +43,8 @@ export interface AcpChatContext {
   readonly openedByCaller?: boolean;
   readonly onRestart?: (init: AiChatInit) => void;
   readonly onContinueInClaude?: (init: AiChatInit) => void;
+  /** Opens another chat with this init, beside this one. */
+  readonly onOpenBeside?: (init: AiChatInit) => void;
 }
 
 /**
@@ -145,6 +147,28 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       ...carriedPermission()
     });
   } : undefined);
+
+  /** Started here and told nothing: another chat in its place loses nothing. */
+  function unused(): boolean {
+    return !chat.attachSessionId && !chat.resumeAgentSessionId && !chat.initialPrompt && !session.isProcessing && !session.agentExit
+      && !session.messages.some((m) => m.role !== 'system') && kept.queue.items.length === 0
+      && !session.inputValue.trim() && session.attachments.items.length === 0;
+  }
+
+  /**
+   * Goes on with one of the agent's earlier conversations: in this chat's place while nothing was said here, else beside it.
+   * No permission level goes along: the host knows the one the conversation had.
+   */
+  function openConversation(id: string, cwd: string): void {
+    const command = chat.command || attachedCommand;
+    const init = {
+      ...(command ? { command } : {}), cwd, resumeAgentSessionId: id, ...(chat.openedByCaller ? { openedByCaller: true } : {})
+    };
+    if (unused() && chat.onRestart) {
+      lifecycle.requestRestart();
+      chat.onRestart(init);
+    } else chat.onOpenBeside?.(init);
+  }
 
   /** Resumed by itself once: a recovered chat a server replace cut off mid-turn (the daemon's verdict, auto-resume.ts). */
   let autoResumed = false;
@@ -645,6 +669,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
 
   return {
     setup,
+    openConversation,
     /** What the host says this session runs, for a chat brought back without its command. */
     get attachedCommand() { return attachedCommand; },
     get reattachFailure() { return reattachFailure; },

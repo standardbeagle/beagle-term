@@ -85,6 +85,10 @@ export interface PtyRequestEvent {
   thread?: { threadOf: string; threadItem: string; title: string };
   /** A `/claude` chat that runs already: attached to, not started. */
   attachProcessId?: string;
+  /** An `/acp` chat that goes on with one of its agent's earlier conversations (the agent's own id). */
+  resumeAgentSessionId?: string;
+  /** An `/acp` chat that runs already: attached to, not started. */
+  attachSessionId?: string;
   /** `/claude`, with `attachProcessId`: no process to attach to, its kept conversation is read back instead. */
   recovered?: boolean;
   /**
@@ -92,7 +96,10 @@ export interface PtyRequestEvent {
    * `--resume <id>`), run as given. A recovered Claude-through-ACP chat's "Continue in /claude".
    */
   resumeArgv?: string[];
-  /** `/claude --resume` and `--continue`: opens the resume list on the project of `cwd`, not a chat. */
+  /**
+   * `/claude --resume` and `--continue`: opens the resume list on the project of `cwd`, not a chat. `/acp --resume`: a new chat,
+   * which opens the list itself, for only its running agent knows its conversations.
+   */
   resume?: ResumeWanted;
 }
 
@@ -755,7 +762,10 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
           ...(event.permission ? { permission: event.permission } : {}),
           ...(event.model ? { model: event.model } : {}),
           ...(event.effort ? { effort: event.effort } : {}),
-          ...(event.openedByCaller ? { openedByCaller: true } : {})
+          ...(event.openedByCaller ? { openedByCaller: true } : {}),
+          ...(event.resume ? { resume: true } : {}),
+          ...(event.resumeAgentSessionId ? { resumeAgentSessionId: event.resumeAgentSessionId } : {}),
+          ...(event.attachSessionId ? { attachSessionId: event.attachSessionId } : {})
         }, { ownerProcessId });
       }
       linkNewChat(desktop?.id, overlay, slot, event.thread?.title);

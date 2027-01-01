@@ -527,7 +527,7 @@
   let resuming = $state.raw<{ from: AskingChat; what: ResumeWanted; asker: Asker; went?: boolean } | null>(null);
 
   function openRequested(event: PtyRequestEvent): void {
-    if (!event.resume) overlayManager.handlePtyRequest(overlay, event);
+    if (!event.resume || event.type === 'acp') overlayManager.handlePtyRequest(overlay, event);
     else if (event.sessionManagerId && event.cwd) {
       resuming = {
         from: { sessionManagerId: event.sessionManagerId, cwd: event.cwd, argv: ['claude', ...buildClaudeSpawnArgs(event.args)] },
@@ -564,6 +564,22 @@
     if (holder.state === 'terminal') return goToTerminal({ processId: holder.processId, name: holder.title });
     const there = desktopStore.locateClaudeChat(holder.processId);
     if (!there) { attachClaudeChat(asker, holder.processId, holder); return null; }
+    const show = () => openNode({ to: 'process', desktopId: there.desktopId, processId: there.processId }, overlayManager);
+    if (there.detached) desktopStore.reattachDesktop(there.desktopId, show); else show();
+    return null;
+  }
+
+  /** Goes to an /acp chat on whatever desktop; one that no desktop shows is opened here. */
+  function showAcpChat(asker: AgentChatSlot, sessionId: string): string | null {
+    const here = overlay.findChat('acp', sessionId);
+    if (here) { overlay.selectChat('acp', here.id); return null; }
+    const there = desktopStore.locateAcpChat(sessionId);
+    if (!there) {
+      overlayManager.handlePtyRequest(overlay, {
+        type: 'acp', args: [], command: asker.session.init?.command as string | undefined, attachSessionId: sessionId, ...askerOf(asker)
+      });
+      return null;
+    }
     const show = () => openNode({ to: 'process', desktopId: there.desktopId, processId: there.processId }, overlayManager);
     if (there.detached) desktopStore.reattachDesktop(there.desktopId, show); else show();
     return null;
@@ -1042,6 +1058,9 @@
             cwd={slot.session.init?.cwd as string | undefined}
             permission={slot.session.init?.permission as string | undefined}
             openedByCaller={slot.session.init?.openedByCaller as boolean | undefined}
+            resume={slot.session.init?.resume === true}
+            onOpenBeside={(init) => overlayManager.handlePtyRequest(overlay, { type: 'acp', args: [], ...init, ...askerOf(slot) })}
+            onShowChat={(sessionId) => showAcpChat(slot, sessionId)}
             onRestart={(init) => void restart('acp', slot, init)}
             onContinueInClaude={(init) => overlayManager.handlePtyRequest(overlay, {
               type: 'claude',
