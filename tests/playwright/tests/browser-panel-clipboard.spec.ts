@@ -131,6 +131,11 @@ test.describe('the clipboard in a browser panel', () => {
       expect(await drive(page, id, 'eval', { expression: readNow })).toMatchObject({ value: 'NotAllowedError' });
       // ... nor when it takes the focus by itself
       expect(await drive(page, id, 'eval', { expression: `(document.getElementById('box').focus(), ${readNow})` })).toMatchObject({ value: 'NotAllowedError' });
+      // ... nor while the mouse rests on the page and the user types beside it
+      await site.getByRole('heading', { name: 'first' }).hover();
+      await panel.getByLabel('Address').focus();
+      await page.keyboard.press('End');
+      expect(await drive(page, id, 'eval', { expression: `(document.getElementById('box').focus(), ${readNow})` })).toMatchObject({ value: 'NotAllowedError' });
       // ... nor in a window of its own, where the panel's rules for its frame would not hold
       expect(await drive(page, id, 'eval', { expression: 'String(window.open())' })).toMatchObject({ value: 'null' });
 

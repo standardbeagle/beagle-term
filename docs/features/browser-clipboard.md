@@ -34,7 +34,8 @@ gets nothing, also when the page takes the focus by itself.
 - A page on `localhost`, or on a port forwarded from another machine, is known by its address only. When another app is served on
   the same port later, it has the same permission.
 - A page gets text, not pictures or files. Ctrl+V gives it whatever the clipboard holds.
-- A page cannot open a window of its own from a panel. A link that would open one opens in the panel.
+- A page cannot open a window of its own from a panel. A link in it that would open one opens in the panel. For a sign-in that
+  needs its own window, use **Open in system browser**.
 - A remote screen inside a page (noVNC, for example) has its own clipboard, and this does not change it.
 
 ## How it works

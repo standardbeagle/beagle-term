@@ -6,6 +6,7 @@
   import PaneControls from './PaneControls.svelte';
   import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import { servedPageLinks } from '$lib/stores/served-page-links.svelte';
+  import { pressedInFrame } from '$lib/utils/press-in-frame';
   import { browserClipboard, clipboardRead, type ClipboardRead } from '$lib/stores/browser-clipboard.svelte';
 
   interface Props {
@@ -84,18 +85,25 @@
     page.postMessage({ __bt: 1, clipboard: read.ask, ...(text === null ? { refused: true } : { text }) }, origin);
   }
 
-  /** How long the web view counts a key or a press as the user's (its "transient activation"). */
-  const PRESS_LASTS_MS = 5000;
+  // What userIsInPage goes by (press-in-frame.ts).
+  let mouseCameAt: number | null = null;
   let ownPressAt = -Infinity;
+  let otherFrameAt = -Infinity;
   const noteOwnPress = () => { ownPressAt = performance.now(); };
-  /**
-   * The user has just pressed something in the page. A page can take the focus by script, so the focus alone is not enough,
-   * and its own word is none. The web view tells this window of a press in the frame too, but not where it was: it was in
-   * the page when the mouse is over it, or when this window has had none of its own.
-   */
+  const noteOtherFrame = () => {
+    const focused = document.activeElement;
+    if (focused !== frame && focused instanceof HTMLIFrameElement) otherFrameAt = performance.now();
+  };
+  // No event says that the focus went from one frame to another.
+  $effect(() => {
+    const timer = setInterval(noteOtherFrame, 1000);
+    return () => clearInterval(timer);
+  });
+
+  /** The user has just pressed something in the page. The page's own word for it is none. */
   function userIsInPage(): boolean {
     return !!frame && document.activeElement === frame && document.hasFocus() && navigator.userActivation.isActive
-      && (frame.matches(':hover') || performance.now() - ownPressAt > PRESS_LASTS_MS);
+      && pressedInFrame(performance.now(), { mouseCameAt, ownPressAt, otherFrameAt });
   }
 
   const ask = $derived(browserClipboard.ask(panel.id));
@@ -221,6 +229,8 @@
       src={panel.proxyUrl}
       sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads"
       allow="clipboard-write"
+      onpointerenter={() => { mouseCameAt = performance.now(); }}
+      onpointerleave={() => { mouseCameAt = null; }}
     ></iframe>
   {/key}
 </section>
