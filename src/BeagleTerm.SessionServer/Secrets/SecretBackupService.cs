@@ -108,15 +108,7 @@ internal sealed class SecretBackupService : IDisposable
     /// <summary>Sets (or, with null, clears) the folder. Throws <see cref="ArgumentException"/> with a message for the user.</summary>
     public void Configure(string? folder)
     {
-        if (!string.IsNullOrWhiteSpace(folder))
-        {
-            folder = folder.Trim();
-            if (folder.Length > 1024 || !Path.IsPathFullyQualified(folder))
-                throw new ArgumentException("Choose a folder by its full path");
-            if (!Directory.Exists(folder)) throw new ArgumentException("That folder does not exist");
-            folder = Path.GetFullPath(folder);
-        }
-        else folder = null;
+        folder = FolderOf(folder);
         lock (_gate)
         {
             _settings.Folder = folder;
@@ -129,6 +121,18 @@ internal sealed class SecretBackupService : IDisposable
         }
         if (folder is null) ClearAlert?.Invoke(AlertBackup);
         else SweepStaging();
+    }
+
+    /// <summary>The folder this names, or null for none. Throws <see cref="ArgumentException"/> for what no backup folder may be.</summary>
+    public static string? FolderOf(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder)) return null;
+        folder = folder.Trim();
+        if (folder.Length > 1024 || !Path.IsPathFullyQualified(folder))
+            throw new ArgumentException("Choose a folder by its full path");
+        if (folder.Any(char.IsControl)) throw new ArgumentException("The folder's path has a line break or another control character in it");
+        if (!Directory.Exists(folder)) throw new ArgumentException("That folder does not exist");
+        return Path.GetFullPath(folder);
     }
 
     public void SetHook(string command, IReadOnlyList<string> secrets, TimeSpan? timeout) => SetHook(HookOf(command, secrets, timeout));

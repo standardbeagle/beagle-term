@@ -346,7 +346,10 @@ internal sealed partial class SecretVault
     /// changes. All or nothing; never deletes a secret the backup lacks. Values are re-sealed under THIS
     /// vault's key. Adopts the recovery key when this vault has none.
     /// </summary>
-    public RestoreOutcome Restore(OpenedBackup backup, string? onConflict, IReadOnlyDictionary<string, string>? choices)
+    /// <param name="names">When given, the only secrets it may add or replace: any other refuses it.</param>
+    /// <param name="checkOnly">Only refuses what a restore would refuse now, and says what it would do: nothing changes.</param>
+    public RestoreOutcome Restore(OpenedBackup backup, string? onConflict, IReadOnlyDictionary<string, string>? choices,
+        IReadOnlyList<string>? names = null, bool checkOnly = false)
     {
         onConflict ??= "ask";
         if (onConflict is not ("ask" or "newer" or "local" or "backup"))
@@ -379,8 +382,19 @@ internal sealed partial class SecretVault
             if (undecided.Count > 0)
                 throw new SecretBackupException(SecretBackupException.Conflicts,
                     $"Choose which to keep for {string.Join(", ", undecided)}: the backup's or this computer's", undecided);
+            if (names is not null && take.Except(names, StringComparer.Ordinal).ToList() is { Count: > 0 } others)
+                throw new SecretBackupException(SecretBackupException.Conflicts,
+                    $"The restore would also change {string.Join(", ", others)}: start it again", others);
+
+            RestoreOutcome Outcome(string recovery) => new(added, take.Except(added).ToList(), keep,
+                plan.Where(p => p.Status == StatusSame).Select(p => p.Name).ToList(), recovery);
 
             var before = new Dictionary<string, Entry>(_entries, StringComparer.Ordinal);
+            void PutBack()
+            {
+                _entries.Clear();
+                foreach (var kv in before) _entries[kv.Key] = kv.Value;
+            }
             var bySecret = backup.Secrets.ToDictionary(s => s.Name, StringComparer.Ordinal);
             try
             {
@@ -401,24 +415,24 @@ internal sealed partial class SecretVault
                     entry.Seal(_key, b.Value);
                     _entries[name] = entry;
                 }
-                if (take.Count > 0)
+                if (take.Count > 0) ThrowOnNewConflictLocked(before.Values, take);
+                if (checkOnly)
                 {
-                    ThrowOnNewConflictLocked(before.Values, take);
-                    SaveLocked();
+                    PutBack();
+                    return Outcome(KeptRecoveryLocked(backup) ?? "adopted");
                 }
+                if (take.Count > 0) SaveLocked();
             }
             catch
             {
-                _entries.Clear();
-                foreach (var kv in before) _entries[kv.Key] = kv.Value;
+                PutBack();
                 throw;
             }
 
             var recovery = AdoptRecoveryLocked(backup);
             ServerLog.Log($"[secrets] restored a backup: {added.Count} added, {take.Count - added.Count} replaced, " +
                 $"{keep.Count} kept, recovery {recovery}");
-            return new RestoreOutcome(added, take.Except(added).ToList(), keep,
-                plan.Where(p => p.Status == StatusSame).Select(p => p.Name).ToList(), recovery);
+            return Outcome(recovery);
         }
     }
 
@@ -429,8 +443,7 @@ internal sealed partial class SecretVault
     /// </summary>
     private string AdoptRecoveryLocked(OpenedBackup backup)
     {
-        if (_recovery is { } current)
-            return current.IsFor(backup.RecoveryKeyBytes) ? "same" : "kept";
+        if (KeptRecoveryLocked(backup) is { } kept) return kept;
         try
         {
             SaveRecoveryLocked(RecoveryWrap.Create(_key, backup.RecoveryKeyBytes, backup.Header.Recovery?.CreatedAt ?? _time.GetUtcNow()),
@@ -442,4 +455,8 @@ internal sealed partial class SecretVault
             return "not-adopted";
         }
     }
+
+    /// <summary><c>same</c> or <c>kept</c> when this vault has a recovery key, which stays; null when it has none.</summary>
+    private string? KeptRecoveryLocked(OpenedBackup backup) =>
+        _recovery is not { } current ? null : current.IsFor(backup.RecoveryKeyBytes) ? "same" : "kept";
 }
