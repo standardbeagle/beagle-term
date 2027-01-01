@@ -2,7 +2,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, runCommand, closeDockedProcesses } from '../fixtures/index';
-import { dockOpen } from '../fixtures/dock';
 
 /**
  * The sidebar's line of a desktop counts its running terminals. A terminal that goes to the dock and comes back into the
@@ -34,7 +33,7 @@ test('a terminal that comes back from the dock is counted once', async ({ localP
   await expect(card).toHaveCount(1, { timeout: 15_000 });
   await expect(line(page)).toContainText('1 running');
 
-  await dockOpen(card).click();
+  await card.locator('.dock-name').click();
   await expect(card).toHaveCount(0, { timeout: 15_000 });
   await expect(block.getByTestId('pane-dock')).toBeVisible({ timeout: 15_000 });
   // What the page draws for the move is drawn: a count that is wrong now stays wrong.
