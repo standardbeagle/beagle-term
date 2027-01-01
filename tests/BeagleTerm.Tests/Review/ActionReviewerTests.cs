@@ -599,6 +599,34 @@ public class ActionReviewerTests(ReviewProject project) : IClassFixture<ReviewPr
             Assert.False((await Ask(ReviewAction.Edit, path)).Allow, path);
     }
 
+    /// <summary>A program that joins paths by spelling goes up from the link, one that follows links from the real folder.</summary>
+    [SkippableFact]
+    public async Task AChatFolderThatIsALinkIntoTheProject_AsksAboutWhatItNamesFromThere()
+    {
+        Skip.IfNot(project.Links, "symbolic links need a privilege here");
+        using var elsewhere = TestTempDir.Create("review-link-sub");
+        var link = Path.Combine(elsewhere.Path, "code");
+        Directory.CreateSymbolicLink(link, Path.Combine(project.Root, "src"));
+        Task<ReviewVerdict> Edit(string path) => new ActionReviewer(project.Probe).ReviewAsync(
+            new ReviewRequest { Action = ReviewAction.Edit, Paths = [path], Cwd = link }, new ReviewFacts { ChatCwd = link, Shell = ReviewProject.Host });
+
+        Assert.Equal(ActionReviewer.ProjectOf(project.Root), ActionReviewer.ProjectOf(link));
+        foreach (var path in new[] { "../notes.txt", "../docs/new.md", "app.ts" }) Assert.False((await Edit(path)).Allow, path);
+        foreach (var line in new[] { "cd .. && rm -rf dist", "cd .. && npm test", "git status" })
+            Assert.False((await project.RunAsync(line, cwd: link, chatCwd: link)).Allow, line);
+        // A full path means one place from anywhere.
+        Assert.True((await Edit(Path.Combine(project.Root, "notes.txt"))).Allow);
+    }
+
+    [Theory]
+    [InlineData(@"\\server\share\proj")]
+    [InlineData(@"\\?\C:\proj")]
+    public void ANetworkFolderThatARequestNames_IsRefusedByItsSpelling(string cwd)
+    {
+        var found = new ReviewPaths(project.Root, ReviewShell.Windows).Locate(".", cwd);
+        Assert.Equal((null, "it names a network or device path"), (found.Real, found.Problem));
+    }
+
     // --- standing answers -----------------------------------------------------------------------------------------------
 
     [Fact]
