@@ -407,7 +407,7 @@ export function createPtyInstance(
   // A focused terminal takes the whole keyboard. xterm cancels every key it turns into input, so
   // what bubbles up to here is what it did not take — and that would otherwise reach the page's
   // own listeners and then WebView2's accelerators (reload, zoom, DevTools, print). See
-  // unclaimedTerminalKey. Only the app's eject chord is handled before this (App.svelte).
+  // unclaimedTerminalKey. Only the app's eject chord is handled before this (window-keys.ts).
   const onUnclaimedKey = (event: KeyboardEvent) => {
     switch (unclaimedTerminalKey(event)) {
       case 'paste':

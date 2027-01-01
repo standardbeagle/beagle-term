@@ -148,7 +148,7 @@ function createHostLinks() {
   };
 }
 
-/** Started by the window (App.svelte); a store may subscribe before that. */
+/** Started by the window (window-start.ts); a store may subscribe before that. */
 export const hostLinks = createHostLinks();
 
 hostRoutes.bind({

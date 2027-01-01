@@ -1,7 +1,7 @@
 /**
  * Wires the `window:call` handlers (window-command-handlers.ts) to the real stores and the bus.
  *
- * Started from App.svelte rather than beside `browserPanelStore.start` in desktop-placement.ts: the
+ * Started from window-start.ts rather than beside `browserPanelStore.start` in desktop-placement.ts: the
  * editor, viewer and chat verbs act through the overlay manager, which is a component context
  * created in App.svelte, and the desktop store must not import the overlay manager (it imports the
  * desktop store).

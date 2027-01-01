@@ -3,7 +3,7 @@
  *
  * A focused terminal is a keyboard sink: Esc, Ctrl+C, Ctrl+L, Ctrl+W, Ctrl+B, Ctrl+arrows and
  * the rest are the program's input, not the app's shortcuts. Two window-level listeners used to
- * take them first — `App.svelte`'s keybinding dispatcher (capture phase, so it ran before xterm
+ * take them first — `window-keys.ts`'s keybinding dispatcher (capture phase, so it ran before xterm
  * ever saw the event) and `Terminal.svelte`'s Ctrl+C/L/H handler. The result was a terminal that
  * could not interrupt, clear, or delete a word, and a `Ctrl+B` that switched sidebars instead of
  * reaching tmux.
@@ -14,7 +14,7 @@
 
 /**
  * The single app shortcut that still wins while a terminal has focus: it ejects the keyboard from
- * the terminal to the command input of the same desktop (App.svelte). Pressed again — focus is no
+ * the terminal to the command input of the same desktop (window-keys.ts). Pressed again — focus is no
  * longer in a terminal — it is its ordinary binding, cycling to the previous desktop. Ejecting to
  * the command bar rather than to another desktop keeps the user where they were.
  */

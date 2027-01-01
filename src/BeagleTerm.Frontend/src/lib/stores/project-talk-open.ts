@@ -11,7 +11,7 @@ import { planView } from './plan-view.svelte';
 
 let overlays: Pick<OverlayManager, 'getOrCreateOverlay' | 'handlePtyRequest'> | null = null;
 
-/** The window's chats, once it has them (App.svelte). Returns the end of it. */
+/** The window's chats, once it has them (window-start.ts). Returns the end of it. */
 export function bindTalkChats(manager: NonNullable<typeof overlays>): () => void {
   overlays = manager;
   return () => { overlays = null; };

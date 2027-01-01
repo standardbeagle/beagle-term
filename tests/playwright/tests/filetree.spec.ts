@@ -15,7 +15,7 @@ import { closeAllSessions, gotoApp, runCommand, tabs, newTabButton, clickNewDesk
  * existing unit test and only surface here.
  *
  * The tree is mounted per-desktop inside `.desktop-content` behind the status bar's
- * status bar's ⋯ > Show file tree (App.svelte). `openFileTree()` clicks it when the panel isn't
+ * status bar's ⋯ > Show file tree (WindowStatusBar.svelte). `openFileTree()` clicks it when the panel isn't
  * already open, then waits past the "Waiting for session…" placeholder for the real root listing.
  *
  * The spec is written against the components' real selectors:
