@@ -1514,7 +1514,16 @@ internal sealed class PtyOutputPump
     private static readonly byte[] RepaintReset = "\u001bc"u8.ToArray();
 
     /// <summary>
-    /// Under the lock: a reset followed by the current screen, in a pooled buffer, for a holder
+    /// The size a repaint is drawn for, right after its reset: <c>OSC 7748 ; COLS ; ROWS ST</c> (repaint-size.ts reads it; any
+    /// other terminal ignores it). The snapshot ends by placing the cursor on a row of the screen, and a window whose pane is
+    /// still moving has more rows than it attached with by the time the repaint comes: lines that are scrolled off here are on
+    /// its screen, the cursor lands that many rows too high, and what the program prints next goes over the lines below it.
+    /// </summary>
+    private static byte[] RepaintSize(int cols, int rows) =>
+        System.Text.Encoding.ASCII.GetBytes(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"\u001b]7748;{cols};{rows}\u001b\\"));
+
+    /// <summary>
+    /// Under the lock: a reset, the size and the current screen, in a pooled buffer, for a holder
     /// whose stream has a gap. False when the screen cannot be serialized.
     /// </summary>
     private bool TryRepaintLocked(out byte[] repaint, out int length)
@@ -1527,11 +1536,12 @@ internal sealed class PtyOutputPump
         var lacksLines = ScreenLacksLinesLocked();
         var missing = _ended && lacksLines ? MissingLine(_screen.Scrollback) : [];
         _repaintLeftUnsaid = lacksLines && !_ended;
-        length = RepaintReset.Length + snapshotLength + missing.Length;
+        byte[] head = [.. RepaintReset, .. RepaintSize(_screen.Cols, _screen.Rows)];
+        length = head.Length + snapshotLength + missing.Length;
         repaint = ArrayPool<byte>.Shared.Rent(length);
-        RepaintReset.CopyTo(repaint, 0);
-        snapshot.AsSpan(0, snapshotLength).CopyTo(repaint.AsSpan(RepaintReset.Length));
-        missing.CopyTo(repaint, RepaintReset.Length + snapshotLength);
+        head.CopyTo(repaint, 0);
+        snapshot.AsSpan(0, snapshotLength).CopyTo(repaint.AsSpan(head.Length));
+        missing.CopyTo(repaint, head.Length + snapshotLength);
         ArrayPool<byte>.Shared.Return(snapshot);
         return true;
     }

@@ -48,6 +48,7 @@
   import { createGpuVisibility, type GpuVisibility } from '$lib/terminal/gpu-renderer';
   import { createOutputFlow, type OutputFlow } from '$lib/terminal/output-flow';
   import { questionAnswersOf, type AnswerName } from '$lib/terminal/question-answers';
+  import { writesRepaintsAtTheirSize } from '$lib/terminal/repaint-size';
   import { hasTerminalBox, onFirstBox } from '$lib/terminal/first-box';
   import { createOutputGate, type OutputGate, type OutputGateMode } from '$lib/terminal/output-gate';
   import { isUserTyping } from '$lib/terminal/input-activity';
@@ -1291,6 +1292,7 @@
       watchGpuVisibility();
       /** Names the terminal's own replies, so that with several windows open the program gets each one once. */
       const questionAnswers = questionAnswersOf(pty.terminal);
+      const writeRepaint = writesRepaintsAtTheirSize(pty.terminal);
       outputGate = createOutputGate({
         write: (chunks) => { for (const c of chunks) writeOutputData(c.data, c.seq); },
         // Dropped unparsed: acknowledged at once, so the daemon never stalls a hidden program.
@@ -1550,7 +1552,7 @@
         const flow = flowFor(processId);
         questionAnswers?.written(seq);
         const asked = paintsAsked;
-        pty.terminal.write(data, () => {
+        const parsed = () => {
           if (asked === paintsAsked) modesKnown = true;
           questionAnswers?.parsed();
           pendingWrites--;
@@ -1560,7 +1562,10 @@
           maxCursorY = nextMaxCursorY(maxCursorY, pty!.terminal.buffer.active);
           notePainted();
           scheduleGrowLiveFit();
-        });
+        };
+        // Output the program wrote has a number; a repaint has none (PtyOutputPump).
+        if (seq === undefined) writeRepaint(data, parsed);
+        else pty.terminal.write(data, parsed);
       }
 
       /** When the first layout was asked for: how long this terminal has been without a box. */
