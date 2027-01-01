@@ -61,9 +61,32 @@ vi.mock('$lib/stores/rpc', async (importOriginal) => {
   };
 });
 vi.mock('$lib/stores/desktop.svelte', () => ({
-  desktopStore: { desktops: [], activeDesktopId: 'd1', createPtyProcess: vi.fn(() => 'tile'), setActiveDesktop: vi.fn(), foregroundProcess: vi.fn() }
+  desktopStore: { desktops: [], activeDesktopId: 'd1', createPtyProcess: vi.fn(() => 'tile'), setActiveDesktop: vi.fn(), foregroundProcess: vi.fn(),
+    placeOfSession: () => ({ desktopId: 'd1', processId: 'p1' }), consoleOfSession: () => ({ desktopId: 'd1', processId: 'p1' }),
+    addSystemInfo: vi.fn(), addSystemError: vi.fn() }
 }));
-vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: () => undefined } }));
+/** How the tree's session is connected; unset is a session the window does not know. */
+const connection = vi.hoisted(() => ({ kind: undefined as string | undefined }));
+vi.mock('$lib/stores/session-manager.svelte', () => ({
+  sessionManagerStore: { getSessionManager: () => (connection.kind ? { connectionKind: connection.kind } : undefined) }
+}));
+const opened = vi.hoisted(() => [] as unknown[][]);
+vi.mock('$lib/stores/overlay-manager.svelte', () => ({
+  getOverlayManager: () => ({
+    activeOverlay: { id: 'd1' },
+    openViewer: (_: unknown, ...args: unknown[]) => opened.push(['view', ...args]),
+    openEditor: (_: unknown, ...args: unknown[]) => opened.push(['edit', ...args])
+  })
+}));
+const picked = vi.hoisted(() => ({ paths: [] as string[], kinds: [] as string[] }));
+vi.mock('$lib/utils/pick-local-paths', () => ({
+  pickLocalPaths: (kind: string) => { picked.kinds.push(kind); return Promise.resolve({ ok: true, paths: picked.paths }); }
+}));
+const dropped = vi.hoisted(() => [] as string[]);
+vi.mock('$lib/utils/drop-upload', async (importOriginal) => ({
+  ...await importOriginal<typeof import('$lib/utils/drop-upload')>(),
+  uploadDropped: (_: unknown, targetDir: string) => { dropped.push(targetDir); return Promise.resolve({ ok: true, entry: {} }); }
+}));
 vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { showToast: vi.fn(), toasts: [] } }));
 vi.mock('$lib/stores/browser-open', () => ({ openPage: vi.fn() }));
 
@@ -74,6 +97,7 @@ import FileTreeNode from './FileTreeNode.svelte';
 import { fileTreeStore, type FileTreeEntry } from '$lib/stores/filetree.svelte';
 import { serveStore } from '$lib/stores/serve.svelte';
 import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
+import { ObjectRowActions } from './object-row-actions.svelte';
 
 const SM = 'sm-1';
 const ROOT = '/home/user/project';
@@ -109,6 +133,8 @@ async function settle() {
 function mountInto(component: unknown, props: Record<string, unknown>) {
   host = document.createElement('div');
   document.body.appendChild(host);
+  // Set on the props given, not on a copy: a test passes a getter that must stay live.
+  if (component === FileTreeNode) props.actions = new ObjectRowActions(() => SM);
   mounted = mount(component as never, { target: host, props }) as Record<string, unknown>;
 }
 
@@ -130,6 +156,11 @@ afterEach(async () => {
   actionAnswers.clear();
   actionCalls.length = 0;
   uiActionsStore.reset();
+  connection.kind = undefined;
+  opened.length = 0;
+  dropped.length = 0;
+  picked.paths = [];
+  picked.kinds.length = 0;
 });
 
 const fileA: FileTreeEntry = { name: 'a.txt', path: `${ROOT}/a.txt`, kind: 'file', size: 1, mtime: '' };
@@ -229,7 +260,7 @@ describe('FileTreeNode torn down while the page has more to draw', () => {
 
       const going = document.createElement('div');
       document.body.appendChild(going);
-      const old = mount(FileTreeNode as never, { target: going, props: { sessionManagerId: SM, entry: dirOf('src'), level: 0 } });
+      const old = mount(FileTreeNode as never, { target: going, props: { sessionManagerId: SM, entry: dirOf('src'), level: 0, actions: new ObjectRowActions(() => SM) } });
       await settle();
       (going.querySelector('.row') as HTMLButtonElement).click();
       await settle();
@@ -424,7 +455,7 @@ describe('FileTreeNode folder menu', () => {
     expect(document.querySelector('[data-testid="ui-action-item"]')).toBeNull();
   });
 
-  it('Enter on a focused file row opens its menu at the row (a file has no other action)', async () => {
+  it('Enter on a focused file row opens its menu at the row ', async () => {
     mountInto(FileTreeNode, { sessionManagerId: SM, entry: fileA, level: 0 });
     await settle();
     const row = host!.querySelector('.row') as HTMLButtonElement;
@@ -439,5 +470,89 @@ describe('FileTreeNode folder menu', () => {
     item!.click();
     await settle();
     expect(sends('transfer:download')).toEqual([expect.objectContaining({ path: fileA.path, sessionManagerId: SM })]);
+  });
+});
+
+describe('What a row does on its host', () => {
+  const dir: FileTreeEntry = { name: 'src', path: `${ROOT}/src`, kind: 'dir', size: 0, mtime: '' };
+
+  async function openMenuOf(entry: FileTreeEntry) {
+    mountInto(FileTreeNode, { sessionManagerId: SM, entry });
+    await settle();
+    host!.querySelector('.row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    await settle();
+  }
+
+  function menuItem(id: string): HTMLButtonElement | null {
+    return document.querySelector(`[data-testid="${id}"]`);
+  }
+
+  it.each(['view', 'edit'] as const)('a file\'s %s opens that file for the process of the tree\'s session', async (how) => {
+    await openMenuOf(fileA);
+    menuItem(`filetree-${how}`)!.click();
+    await settle();
+    expect(opened).toEqual([[how, fileA.path, { ownerProcessId: 'p1', fromViewer: false }]]);
+    expect(menuItem(`filetree-${how}`)).toBeNull();
+  });
+
+  it.each(['files', 'folder'] as const)('Upload %s on a remote folder sends what was picked into that folder', async (what) => {
+    connection.kind = 'ssh';
+    picked.paths = ['C:\\pictures\\mug.png'];
+    await openMenuOf(dir);
+    menuItem(`filetree-upload-${what}`)!.click();
+    await settle();
+    expect(picked.kinds).toEqual([what === 'files' ? 'files' : 'folders']);
+    expect(sends('transfer:uploadTree')).toEqual([
+      expect.objectContaining({ localPaths: picked.paths, targetDir: dir.path, sessionManagerId: SM })
+    ]);
+  });
+
+  it('a folder on this computer offers no upload', async () => {
+    connection.kind = 'local';
+    await openMenuOf(dir);
+    expect(menuItem('filetree-download-folder')).not.toBeNull();
+    expect(menuItem('filetree-upload-files')).toBeNull();
+  });
+
+  /** A drag event that carries files, as the browser makes one. */
+  function drag(type: string, at: Element, types = ['Files']): Event {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    const file = new File(['x'], 'mug.png');
+    Object.defineProperty(event, 'dataTransfer', { value: {
+      types, files: [file], dropEffect: 'none',
+      items: [{ kind: 'file', getAsFile: () => file, webkitGetAsEntry: () => null }]
+    } });
+    at.dispatchEvent(event);
+    return event;
+  }
+
+  it('files dropped on a folder go into it, on a file beside it, and elsewhere into the folder the tree shows', async () => {
+    connection.kind = 'ssh';
+    mountInto(FileTree, { sessionManagerId: SM, rootPath: ROOT });
+    await settle();
+    answerLastList({ entries: [dir, { ...fileA, path: `${ROOT}/a.txt` }] });
+    await settle();
+    const tree = host!.querySelector('.filetree')!;
+    const [folderRow, fileRow] = [...host!.querySelectorAll('.row')];
+
+    drag('dragover', folderRow);
+    await settle();
+    expect(folderRow.classList.contains('drop-into')).toBe(true);
+    expect(tree.classList.contains('drop-into')).toBe(false);
+
+    for (const at of [folderRow, fileRow, tree]) {
+      expect(drag('drop', at).defaultPrevented).toBe(true);
+      await settle();
+    }
+    expect(dropped).toEqual([dir.path, ROOT, ROOT]);
+    expect(folderRow.classList.contains('drop-into')).toBe(false);
+  });
+
+  it('something dragged that is not a file is left alone', async () => {
+    connection.kind = 'ssh';
+    mountInto(FileTree, { sessionManagerId: SM, rootPath: ROOT });
+    await settle();
+    expect(drag('drop', host!.querySelector('.filetree')!, ['text/plain']).defaultPrevented).toBe(false);
+    expect(dropped).toEqual([]);
   });
 });
