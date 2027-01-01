@@ -253,9 +253,21 @@ export interface BacklogHostState {
   plans?: BacklogPlans;
   /** The projects with work that is not on main. Absent: a daemon that does not follow branches. */
   branches?: BacklogBranchCount[];
+  /** The branches that could not be fetched from their remote more than once in a row. Absent: an older daemon. */
+  fetchTroubles?: BacklogFetchTrouble[];
 }
 
 export interface BacklogBranchCount { project: string; name: string; notOnMain: number; leftovers: number }
+
+export interface BacklogFetchTrouble { project: string; branch: string; since: number; failures: number; nextAt: number }
+
+function parseFetchTroubles(raw: unknown): BacklogFetchTrouble[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return raw.flatMap((x) => {
+    const [project, branch] = [str(x?.project), str(x?.branch)];
+    return project && branch ? [{ project, branch, since: num(x.since, 0), failures: num(x.failures, 0), nextAt: num(x.nextAt, 0) }] : [];
+  });
+}
 
 function parseBranchCounts(raw: unknown): BacklogBranchCount[] | undefined {
   if (!Array.isArray(raw)) return undefined;
@@ -564,6 +576,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
   const settingsProblem = r.settingsProblem === undefined ? prior?.settingsProblem : str(r.settingsProblem);
   const limitOpen = typeof r.limitSet === 'boolean' ? !r.limitSet : prior?.limitOpen;
   const branches = parseBranchCounts(r.branches) ?? prior?.branches;
+  const fetchTroubles = parseFetchTroubles(r.fetchTroubles) ?? prior?.fetchTroubles;
   const plans = parsePlans(r.plans) ?? (r.plans === null ? null : prior?.plans);
   return {
     paused: p
@@ -581,6 +594,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
     ...(takesFiles ? { takesFiles } : {}),
     ...(plans ? { plans } : {}),
     ...(branches ? { branches } : {}),
+    ...(fetchTroubles ? { fetchTroubles } : {}),
     capacity: c ? { provider: str(c.provider), state: str(c.state), text: str(c.text) } : (r.capacity === null ? null : (prior?.capacity ?? null))
   };
 }
