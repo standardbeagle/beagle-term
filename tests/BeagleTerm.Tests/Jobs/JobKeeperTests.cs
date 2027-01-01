@@ -400,7 +400,9 @@ public sealed class JobKeeperTests : IDisposable
         Directory.CreateDirectory(record);
         Assert.Equal(job.ProcessId, Assert.Single(_rig.Keeper.Unfinished(out var all)).ProcessId);
         Assert.False(all);
-        await _rig.EndAsync(job, exit: 1); // it ends at that very moment
+        var ending = _rig.Keeper.Ended(JobRig.Over(job, exit: 1)); // it ends at that very moment
+        Directory.Delete(record);
+        await _rig.PassUntilAsync(() => ending.IsCompleted);
         Assert.False(Path.Exists(job.Folder));
     }
 

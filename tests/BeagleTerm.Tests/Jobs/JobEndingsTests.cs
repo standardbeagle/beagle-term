@@ -115,7 +115,7 @@ public sealed class JobEndingsTests : IAsyncLifetime
     [Theory]
     [InlineData("passed", "exit 0", "exit 0")]
     [InlineData("failed", "exit 3", "exit 3")]
-    [InlineData("crashed", "kill -SEGV $$", "exit -1073741819")]
+    [InlineData("crashed", "exit 139", "exit -1073741819")] // the code of a crash, without the dump that a real one leaves on the machine
     public async Task ItEndsByItself(string ending, string onUnix, string onWindows)
     {
         var job = await StartAsync(WhenTold(OperatingSystem.IsWindows() ? onWindows : onUnix));
