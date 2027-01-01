@@ -9,7 +9,7 @@ using Xunit;
 
 namespace BeagleTerm.Tests.App;
 
-/// <summary>What the Fleet panel asks about the hosts' duties (<c>container:*</c>, <c>cleanup:*</c>): of whom, what crosses, and what a refusal says.</summary>
+/// <summary>What the Fleet panel asks about the hosts' duties (<c>container:*</c>, <c>cleanup:*</c>, <c>mergedCleanup:*</c>): of whom, what crosses, and what a refusal says.</summary>
 public sealed class HostDutyMessageHandlerTests
 {
     private readonly RecordingTransport _transport = new();
@@ -27,6 +27,7 @@ public sealed class HostDutyMessageHandlerTests
         var resolver = new SessionManagerBridgeResolver(new StubManager(_local), new StubResolver(new StubManager(_remote)), registry);
         new ContainerMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_local), resolver).Register((t, h) => _routes[t] = h);
         new CleanupMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_local), resolver).Register((t, h) => _routes[t] = h);
+        new MergedCleanupMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_local), resolver).Register((t, h) => _routes[t] = h);
         new CommandPolicyMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_local), resolver) { Window = WindowDeclaration.Local }.Register((t, h) => _routes[t] = h);
     }
 
@@ -96,10 +97,12 @@ public sealed class HostDutyMessageHandlerTests
     [InlineData("cleanup:run", "cleanup.run", "{}")]
     [InlineData("cleanup:undo", "cleanup.undo", """{"name":"r1"}""")]
     [InlineData("cleanup:setting", "cleanup.setting", """{"mode":"off","limit":7}""")]
+    [InlineData("mergedCleanup:undo", "mergedCleanup.undo", """{"id":"m1"}""")]
+    [InlineData("mergedCleanup:setting", "mergedCleanup.setting", """{"mode":"off","limit":7}""")]
     public async Task ACleanUp_IsAskedOfItsHost(string type, string method, string sent)
     {
         _remote.On(method, "{}");
-        Assert.Equal(type + ":result", (await SendAsync(type, $$"""{"hostKey":"{{_remoteKey}}","name":"r1","mode":"off","limit":7}""")).Type);
+        Assert.Equal(type + ":result", (await SendAsync(type, $$"""{"hostKey":"{{_remoteKey}}","name":"r1","id":"m1","mode":"off","limit":7}""")).Type);
         Assert.Equal((method, sent), Assert.Single(_remote.Requests));
         Assert.Empty(_local.Requests);
     }

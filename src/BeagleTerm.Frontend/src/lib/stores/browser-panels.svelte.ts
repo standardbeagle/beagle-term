@@ -233,7 +233,7 @@ function createBrowserPanelStore() {
   }
 
   async function lookup(url: string): Promise<ProxyReply> {
-    const outcome = await tryRequest<ProxyReply>('browser:proxy', { url });
+    const outcome = await tryRequest<ProxyReply>('browser:proxy', { url, windowOrigin: location.origin });
     if (!outcome.ok) throw new Error(outcome.error.message);
     return outcome.value;
   }

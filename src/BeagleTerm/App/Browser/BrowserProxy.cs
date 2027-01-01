@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.WebSockets;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using BeagleTerm.PowerShell.Network;
 using BeagleTerm.Utilities;
@@ -47,6 +48,8 @@ internal sealed class BrowserProxy : IDisposable
     {
         "X-Frame-Options", "Content-Security-Policy", "Content-Security-Policy-Report-Only",
         "Content-Length", "Content-Encoding",
+        // Nothing of a site is kept under its port, which another site can have in a later run: see RelayResponseAsync.
+        "Cache-Control", "Expires", "Pragma", "ETag", "Last-Modified",
     };
 
     private static readonly Regex HeadOpen = new(@"<head(\s[^>]*)?>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -79,6 +82,9 @@ internal sealed class BrowserProxy : IDisposable
 
     /// <summary>Where the iframe points, e.g. <c>http://127.0.0.1:53412</c>.</summary>
     public string BaseUrl => $"http://127.0.0.1:{Port}";
+
+    /// <summary>The origin of the window whose panel shows this, which the bridge obeys (bridge.js); null gives no page a bridge.</summary>
+    public string? WindowOrigin { get; set; }
 
     private BrowserProxy(HttpListener listener, int port, Uri target, HttpMessageHandler? handler,
         Func<IPEndPoint, IPEndPoint, LoopbackPeer.Owner>? ownerOf)
@@ -176,6 +182,9 @@ internal sealed class BrowserProxy : IDisposable
                 return;
             }
 
+            // A site's service worker would stay with the port in the web view's data, and serve whichever site has the port next.
+            if (ctx.Request.Headers["Service-Worker"] is not null) { await RefuseAsync(ctx, 403, "Service workers do not run in a browser panel"); return; }
+
             var path = ctx.Request.Url?.AbsolutePath ?? "/";
             if (path == BridgePath) { await WriteBridgeAsync(ctx); return; }
             if (path == GotoPath) { await WriteGotoAsync(ctx); return; }
@@ -241,6 +250,7 @@ internal sealed class BrowserProxy : IDisposable
         HttpListenerResponse res, CancellationToken ct)
     {
         res.StatusCode = (int)inbound.StatusCode;
+        res.Headers["Cache-Control"] = "no-store";
 
         foreach (var h in inbound.Headers.Concat(inbound.Content.Headers))
         {
@@ -380,9 +390,10 @@ internal sealed class BrowserProxy : IDisposable
         catch (OperationCanceledException) { /* shutting down */ }
     }
 
-    private static async Task WriteBridgeAsync(HttpListenerContext ctx)
+    private async Task WriteBridgeAsync(HttpListenerContext ctx)
     {
-        var bytes = Encoding.UTF8.GetBytes(BridgeScript.Value);
+        var script = BridgeScript.Value.Replace("'__BEAGLE_WINDOW_ORIGIN__'", JsonSerializer.Serialize(WindowOrigin));
+        var bytes = Encoding.UTF8.GetBytes(script);
         ctx.Response.ContentType = "text/javascript; charset=utf-8";
         ctx.Response.Headers["Cache-Control"] = "no-store";
         ctx.Response.ContentLength64 = bytes.Length;

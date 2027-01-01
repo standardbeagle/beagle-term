@@ -23,9 +23,12 @@ internal sealed class LifetimeRpcHandler : RpcHandlerBase
     internal const int MaxRecords = 20_000;
 
     private readonly LifetimeKeeper _keeper;
+    private readonly Func<string, bool> _runsAgent;
 
-    public LifetimeRpcHandler(LifetimeKeeper keeper)
+    /// <param name="runsAgent">Whether an agent is at work in a terminal (<see cref="LifetimeEnd.AsAskedBy"/>).</param>
+    public LifetimeRpcHandler(LifetimeKeeper keeper, Func<string, bool>? runsAgent = null)
     {
+        _runsAgent = runsAgent ?? (static _ => false);
         _keeper = keeper;
         // Literal names, beside the consts: bctl's capability test reads the daemon's source for them.
         Register("lifetime.show", RpcWork.Plumbing, HandleShowAsync);
@@ -128,7 +131,7 @@ internal sealed class LifetimeRpcHandler : RpcHandlerBase
             return;
         }
         var owner = OwnerAsking(client, request);
-        var end = LifetimeEnd.Outlives("whoever asked for it removes it");
+        var end = LifetimeEnd.AsAskedBy(owner is { Kind: OwnerKind.Terminal, Id: { } id } && _runsAgent(id));
         var branch = Thing.Branch(repository, name);
         try
         {
