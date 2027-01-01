@@ -62,25 +62,33 @@ public sealed class GitHistoryGitStartsTests
         Assert.Equal(["status", "rev-parse", "log", "for-each-ref", "merge-tree"], starts);
     }
 
-    [SkippableFact]
-    public async Task Apply_LooksOnce_WritesACommitForEachStep_AndMovesTheBranch()
+    /// <param name="ignoresCase">As on Windows and macOS: there another branch can have the same name but for case, and is looked for.</param>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Apply_LooksOnce_WritesACommitForEachStep_AndMovesTheBranch(bool ignoresCase)
     {
         Skip.If(InstalledGit.Version < GitMergeStream.MinimumGit, "a git that merges one at a time");
         using var repo = new ScratchRepo("history-starts", "a", "b", "c");
+        repo.Git("config", "core.ignorecase", ignoresCase ? "true" : "false");
         var draft = Draft(Plan(repo, "c b a"));
         var seen = new HistorySeen(repo.HashOf("c"), repo.HashOf("Base"), draft.Version);
 
         var starts = await Starts(async () => Assert.Null((await new GitHistoryApplyService(Previews).ApplyAsync(repo.Path, "main", seen, _ => draft)).Refusal));
 
         Assert.Equal(["status", "rev-parse", "log", "for-each-ref", "merge-tree", "config", "commit-tree", "commit-tree", "commit-tree",
-            "log", "pack-objects", "update-ref", "rev-list", "update-ref", "update-ref"], starts);
+            "log", "pack-objects", .. ignoresCase ? ["for-each-ref"] : Array.Empty<string>(), "update-ref", "rev-list", "update-ref", "update-ref"], starts);
     }
 
     /// <summary>Where git changes files, the branch and the files are looked at again right before and right after it: another terminal may be at work.</summary>
-    [SkippableFact]
-    public async Task ApplyThatChangesFiles_LooksAgain_BeforeAndAfterTheCheckout()
+    /// <param name="ignoresCase">There it also lists the names of both versions and of the index, for two that are one file on disk.</param>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ApplyThatChangesFiles_LooksAgain_BeforeAndAfterTheCheckout(bool ignoresCase)
     {
         using var repo = new ScratchRepo("history-starts", "a", "b");
+        repo.Git("config", "core.ignorecase", ignoresCase ? "true" : "false");
         var draft = Draft(new HistoryPlan([[repo.HashOf("a")]], [repo.HashOf("b")]));
         var seen = new HistorySeen(repo.HashOf("b"), repo.HashOf("Base"), draft.Version);
 
@@ -89,7 +97,10 @@ public sealed class GitHistoryGitStartsTests
         var at = Array.IndexOf(starts, "checkout");
         Assert.Equal(("status", "status"), (starts[at - 1], starts[at + 1]));
         Assert.Equal(3, starts.Count(s => s == "status"));
-        Assert.InRange(starts.Length, 1, 17);
+        // A Mac takes two spellings of é for one, whatever the setting says.
+        string[] names = ignoresCase || OperatingSystem.IsMacOS() ? ["ls-tree", "ls-tree", "ls-files"] : [];
+        Assert.Equal(names, starts.Where(s => s.StartsWith("ls-", StringComparison.Ordinal)));
+        Assert.InRange(starts.Length, 1, 17 + names.Length + (ignoresCase ? 1 : 0));
     }
 
     [SkippableFact]
