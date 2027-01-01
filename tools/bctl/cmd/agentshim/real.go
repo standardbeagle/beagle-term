@@ -58,7 +58,39 @@ func isFile(path string) bool {
 
 func isProgram(path string) bool {
 	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode()&0o111 != 0)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	// On Windows a program from the Store is an alias in WindowsApps: it can be started, and is no regular file.
+	return runtime.GOOS == "windows" || info.Mode().IsRegular() && info.Mode()&0o111 != 0
+}
+
+// pathWithout is PATH without the shims of this name. The real program gets that: it may be a wrapper that starts the next
+// program of its name on PATH, which would be the shim again, for ever.
+func pathWithout(name, path string) string {
+	var keep []string
+	for _, dir := range filepath.SplitList(path) {
+		if !strings.EqualFold(filepath.Base(dir), name) || !isShim(filepath.Join(dir, name)) {
+			keep = append(keep, dir)
+		}
+	}
+	return strings.Join(keep, string(os.PathListSeparator))
+}
+
+// cmdReads says whether cmd.exe, which runs a .cmd or .bat file, would read something of its own in one of the arguments: it
+// takes the line apart once more, and what stands after a quote and an & is then a command.
+func cmdReads(program string, args []string) bool {
+	switch strings.ToLower(filepath.Ext(program)) {
+	case ".cmd", ".bat":
+	default:
+		return false
+	}
+	for _, a := range args {
+		if strings.ContainsAny(a, "\"%&|<>^!\r\n") {
+			return true
+		}
+	}
+	return false
 }
 
 // nodeCall is the line of the .cmd file npm and pnpm write for a command, which hands its arguments to a script:

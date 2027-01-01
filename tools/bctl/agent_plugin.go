@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -55,6 +56,25 @@ type agentSetup struct {
 	out       io.Writer
 }
 
+// lookPastShims is exec.LookPath, but an agent shim (cmd/agentshim), which stands first on a terminal's PATH whether the agent
+// is installed or not, is not the agent.
+func lookPastShims(name string) (string, error) {
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == "" || strings.EqualFold(filepath.Base(filepath.Dir(dir)), "agent-shim") {
+			continue
+		}
+		if file, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+			return file, nil
+		}
+	}
+	return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
+}
+
+// codexNamesItOtherwise finds BeagleTerm's server, or the whole list, in a form the plain table cannot stand beside: TOML refuses
+// a file that says the same table twice, and Codex then does not start.
+var codexNamesItOtherwise = regexp.MustCompile(`(?m)^\s*(?:mcp_servers\s*=|(?:mcp_servers\s*\.\s*)?["']?` + mcpServerName +
+	`["']?\s*[.=]|\[\s*["']?mcp_servers["']?\s*\.\s*["']?` + mcpServerName + `["']?\s*\])`)
+
 func newAgentSetup(dry bool) *agentSetup {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -65,7 +85,7 @@ func newAgentSetup(dry bool) *agentSetup {
 		fatal(err.Error())
 	}
 	return &agentSetup{
-		home: home, cwd: cwd, getenv: os.Getenv, lookPath: exec.LookPath, now: time.Now(), dry: dry, out: os.Stdout,
+		home: home, cwd: cwd, getenv: os.Getenv, lookPath: lookPastShims, now: time.Now(), dry: dry, out: os.Stdout,
 		run: func(name string, args ...string) (string, error) {
 			b, err := exec.Command(name, args...).CombinedOutput()
 			return string(b), err
@@ -473,6 +493,9 @@ func (a *agentSetup) setupCodex(scope string) error {
 		}
 		a.say("codex: brought [mcp_servers.%s] in %s up to date; it now runs %s", mcpServerName, file, cliName)
 		return nil
+	}
+	if codexNamesItOtherwise.Match(existing) {
+		return fmt.Errorf("%s has its MCP servers in a form %s does not change; add this there yourself:\n%s", file, cliName, codexBlock())
 	}
 	block := codexBlock()
 	// A table may follow anything, so appending never changes what the file already says.

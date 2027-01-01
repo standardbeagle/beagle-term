@@ -17,6 +17,10 @@ import (
 func TestMain(m *testing.M) {
 	if self, err := os.Executable(); err == nil {
 		if os.Getenv("SHIM_TEST_AGENT") != "" && !isShim(self) {
+			if os.Getenv("SHIM_TEST_WRAPPER") != "" && findOnPath() != "" {
+				_, _ = os.Stdout.WriteString("the shim again")
+				os.Exit(1)
+			}
 			_, _ = os.Stdout.WriteString(strings.Join(os.Args[1:], "\n"))
 			_, _ = os.Stderr.WriteString("to stderr")
 			os.Exit(7)
@@ -26,6 +30,17 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(m.Run())
+}
+
+// findOnPath is a shim of this program's name on its PATH: what a wrapper that starts the next one would find.
+func findOnPath() string {
+	name := programName(os.Args[0])
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if file := filepath.Join(dir, exe(name)); isProgram(file) && isShim(file) {
+			return file
+		}
+	}
+	return ""
 }
 
 func exe(name string) string {
@@ -72,7 +87,7 @@ func payload(t *testing.T, name string) (root, shim string) {
 func start(t *testing.T, shim string, path []string, token string, args ...string) (out, errOut string, code int) {
 	t.Helper()
 	cmd := exec.Command(shim, args...)
-	cmd.Env = []string{"SHIM_TEST_AGENT=1", "BEAGLE_PROCESS_TOKEN=" + token, "PATH=" + strings.Join(path, string(os.PathListSeparator)),
+	cmd.Env = []string{"SHIM_TEST_AGENT=1", "SHIM_TEST_WRAPPER=" + os.Getenv("SHIM_TEST_WRAPPER"), "BEAGLE_PROCESS_TOKEN=" + token, "PATH=" + strings.Join(path, string(os.PathListSeparator)),
 		"SystemRoot=" + os.Getenv("SystemRoot")}
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
@@ -195,5 +210,36 @@ func TestANodeCommandIsRunByNodeItself(t *testing.T) {
 	}
 	if program, args := throughNode(other, []string{"x"}); program != other || len(args) != 1 {
 		t.Errorf("another .cmd file: %s %q", program, args)
+	}
+}
+
+// A version manager's codex starts the next codex on PATH: that must not be the shim, and other agents' shims stay.
+func TestAWrapperDoesNotFindTheShimAgain(t *testing.T) {
+	t.Setenv("SHIM_TEST_WRAPPER", "1")
+	root, shim := payload(t, "codex")
+	self, _ := os.Executable()
+	wrapper := put(t, self, filepath.Join(t.TempDir(), exe("codex")))
+	out, _, code := start(t, shim, []string{filepath.Dir(shim), filepath.Dir(wrapper)}, "secret", "hi")
+	if code != 7 || !strings.HasSuffix(out, "hi") {
+		t.Fatalf("exit %d, %q", code, out)
+	}
+	other := put(t, self, filepath.Join(root, shimDirName, "pi", exe("pi")))
+	path := strings.Join([]string{filepath.Dir(shim), filepath.Dir(other), "/usr/bin"}, string(os.PathListSeparator))
+	if got, want := pathWithout("codex", path), strings.Join([]string{filepath.Dir(other), "/usr/bin"}, string(os.PathListSeparator)); got != want {
+		t.Errorf("%s, not %s", got, want)
+	}
+}
+
+func TestABatchFileIsNotGivenWhatCmdWouldRead(t *testing.T) {
+	for _, c := range []struct {
+		program, arg string
+		reads        bool
+	}{
+		{`C:\x\codex.cmd`, `x" & calc & "`, true}, {`C:\x\codex.BAT`, "100%", true}, {`C:\x\codex.cmd`, "fix the tests", false},
+		{`C:\x\codex.exe`, `x" & calc`, false}, {"/usr/bin/codex", "a & b", false},
+	} {
+		if got := cmdReads(c.program, []string{c.arg}); got != c.reads {
+			t.Errorf("%s %q: %v", c.program, c.arg, got)
+		}
 	}
 }

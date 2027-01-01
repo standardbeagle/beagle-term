@@ -44,6 +44,14 @@ func main() {
 		}
 	}
 	program, args := throughNode(real, args)
+	if cmdReads(program, args) {
+		fmt.Fprintf(os.Stderr, "%s: not started: %s is run by cmd.exe, which would read the quotes, %% or & in these arguments as its own. Start %s without them and type the text there.\n", name, program, name)
+		os.Exit(126)
+	}
+	if err := os.Setenv("PATH", pathWithout(name, os.Getenv("PATH"))); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
+		os.Exit(126)
+	}
 	os.Exit(passthrough.Run(name, program, args))
 }
 
