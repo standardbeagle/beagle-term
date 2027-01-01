@@ -53,6 +53,7 @@ export default async (d) => {
   }
   const n4 = v.say('n4');
   await spotlightRows(page, /\s10\s+old /, /\s30,000\s+old /, {ms: 3000});                     // slower at every size: the rows say it, the chart cannot
+  await d.sleep(500);
   await d.mark('rows');
   await v.until('n4', 'more than twice', 1100);
   const c = await chart.boundingBox();
@@ -87,6 +88,7 @@ export default async (d) => {
   const rowsOut = await moveIn(page, {x: t.x, y: t.y + t.height}, {scale: 1.5, ms: 1100});      // the last row: old, new, kept
   await d.sleep(1200);
   await spotlightRows(page, /30,000\s+old .*kept/, /30,000\s+old .*kept/, {ms: 3000});
+  await d.sleep(500);
   await d.mark('numbers');
   await v.until('n6', 'it hugs the bottom', 1900);
   await rowsOut();
