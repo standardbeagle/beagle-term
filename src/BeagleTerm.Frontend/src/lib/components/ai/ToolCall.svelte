@@ -88,11 +88,11 @@
 
 <style>
   .path { font-family: var(--font-mono); overflow-wrap: anywhere; }
-  .none { opacity: 0.7; }
+  .none { color: var(--text-muted); }
   .answers { margin: 0; display: grid; gap: 0.3rem; overflow-wrap: anywhere; }
   .answers dt { color: var(--text-muted); }
   .answers dd { margin: 0; font-weight: 600; }
   .todos { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.1rem; }
-  .todos .completed { opacity: 0.7; text-decoration: line-through; }
+  .todos .completed { color: var(--text-muted); text-decoration: line-through; }
   .todos .in_progress { font-weight: 600; }
 </style>

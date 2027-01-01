@@ -16,7 +16,7 @@ To start a Claude Code chat, run `/claude` with a prompt in the **command bar** 
 
 A chat panel opens on your desktop and streams Claude's text and tool calls. You can also start Agent Client Protocol (ACP) agents with `/acp`, or run a CLI at a shell prompt.
 
-When an agent waits for approval, its card in the right-hand **dock** (where parked chats and terminals sit) shows **Needs you** with a colored ring. Its desktop tab lights up unless it's in front in a focused window. When BeagleTerm isn't focused, your OS also notifies you (sound is off by default). `Ctrl+Alt+J` jumps to the next waiting item. BeagleTerm knows for certain when an agent in a chat waits. At a prompt, it has to recognize approval prompts on the screen, which covers only a few CLIs, detailed below.
+When an agent waits for approval, its card in the right-hand **dock** (where parked chats and terminals sit) shows **Needs you** with a colored ring. Its desktop tab lights up unless it's in front in a focused window. When BeagleTerm isn't focused, your OS also notifies you (sound is off by default). `Ctrl+Alt+J` jumps to the next waiting item. BeagleTerm knows for certain when an agent in a chat waits. At a prompt, it goes by what the CLI reports, what is on its screen, and its notifications or bell, as detailed below.
 
 ## Start a chat
 
@@ -82,9 +82,15 @@ Older Copilot chats from `/pilot` reopen read-only with a button to start an `/a
 
 ## Agent CLIs started at a shell prompt
 
-On Windows and Linux hosts, the session server inspects child processes below a shell (including under Node or Python) and recognizes `claude`, `codex`, `gemini`, `opencode`, `copilot`, `kimi`, `goose`, `aider`, `amp`, `crush`, `cursor-agent`, `qwen`, and `agy`. A macOS client's local sessions rely on a CLI reporting its own state through hooks or `OSC 7501` (an escape sequence a program prints).
+On Windows and Linux hosts, the session server inspects child processes below a shell (including under Node or Python) and recognizes `claude`, `codex`, `gemini`, `opencode`, `copilot`, `kimi`, `goose`, `aider`, `amp`, `crush`, `cursor-agent`, `qwen`, `agy`, `droid`, `pi`, `atomic`, and `kiro-cli`. A macOS client's local sessions rely on a CLI reporting its own state through hooks or `OSC 7501` (an escape sequence a program prints).
 
-Every recognized CLI shows **Working** and **Ready** from how recently it wrote output. Hooks and `bctl` (BeagleTerm's command-line tool) call Ready `idle`. Screen detection for **Needs you** reads approval prompts only for Claude Code, Codex CLI, and Gemini CLI—not Copilot CLI or the rest. `agy` reports its own state, and self-reports from hooks or `OSC 7501` override screen reading.
+Every recognized CLI shows **Working** and **Ready** from how recently it wrote output. Hooks and `bctl` (BeagleTerm's command-line tool) call Ready `idle`. **Needs you** comes from one of three places:
+
+- **The CLI's own report** (`OSC 7501` or a hook), which overrides the other two. Recent versions of most of these CLIs report by themselves: Claude Code, Codex CLI, Antigravity, Copilot CLI, opencode 2, Qwen Code, Goose, Crush, Kimi, Pi, Atomic, Factory Droid, Amp, and Kiro.
+- **Its screen**: approval prompts of Claude Code, Codex CLI, Gemini CLI, and opencode.
+- **Its desktop notification or bell**, when it doesn't report its state. This never counts as done.
+
+Cursor CLI and Aider show only Working and Ready at a prompt, unless they send a notification or ring the bell.
 
 To let a shell-prompt CLI report its state directly, install BeagleTerm's hooks with `bctl`. `bctl hooks install` keeps your existing settings and saves a `.beagle-bak-*` backup. These hooks don't work on native Windows because there's no `/dev/tty`. Claude Code on Windows uses the BeagleTerm plugin instead, whose hooks work there. Because Claude Code already reports its state through the plugin, you only need `bctl hooks install claude` if you turn the plugin off or run a version older than `2.1.280`.
 

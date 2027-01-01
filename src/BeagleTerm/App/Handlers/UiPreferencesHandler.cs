@@ -10,7 +10,7 @@ namespace BeagleTerm.App.Handlers;
 ///
 /// <para>
 /// Two surfaces share the table. The plain one — <c>ui:pref:get</c>, <c>ui:pref:set { key, value }</c>,
-/// <c>ui:pref:list</c> with no prefix — is today's preferences, unconditional and unchanged. The
+/// <c>ui:pref:delete { key }</c>, <c>ui:pref:list</c> with no prefix — is today's preferences, unconditional and unchanged. The
 /// stamped one is the rail's thread marks (SPEC §3.7, B8), under <see cref="SessionStore.StampedKeyPrefix"/>
 /// only: <c>ui:pref:set { key, value, inc, turn, rev, by }</c> is a conditional write decided by the
 /// stored row, <c>ui:pref:delete</c> leaves a tombstone, <c>ui:pref:rekey</c> moves a row to a new
@@ -28,6 +28,10 @@ internal sealed class UiPreferencesHandler : IMessageHandler
     internal const int MaxByChars = 128;
     // Stamps reach the page as JS numbers; nothing above 2^53 survives the round trip intact.
     internal const long MaxStampNumber = (1L << 53) - 1;
+
+    /// <summary>Messages written in a chat and not sent (chat-drafts.ts). One goes with its chat; a chat that ended with no window open leaves it.</summary>
+    internal const string DraftPrefix = "chat.draft.";
+    internal static readonly TimeSpan DraftRetention = TimeSpan.FromDays(60);
 
     private readonly MessageSender _sender;
     private readonly SessionStore _store;
@@ -96,6 +100,8 @@ internal sealed class UiPreferencesHandler : IMessageHandler
         {
             var pruned = _store.PruneUiPreferenceTombstones(SessionStore.UiPreferenceTombstoneRetention);
             if (pruned > 0) DiagnosticLog.Log($"[UiPreferences] pruned {pruned} preference tombstone(s)");
+            var drafts = _store.PruneUiPreferences(DraftPrefix, DraftRetention);
+            if (drafts > 0) DiagnosticLog.Log($"[UiPreferences] dropped {drafts} unsent chat message(s) nobody came back to");
         }
         catch (Exception ex)
         {
@@ -184,7 +190,17 @@ internal sealed class UiPreferencesHandler : IMessageHandler
         _sender.Send("ui:pref:saved", new { key });
     }
 
-    private void HandleDelete(JsonElement payload) => HandleStampedWrite("ui:pref:delete", payload, delete: true);
+    private void HandleDelete(JsonElement payload)
+    {
+        const string method = "ui:pref:delete";
+        if (!IsStamped(payload) && TryText(payload, "key", MaxKeyChars, out var key) && !SessionStore.IsStampedUiPreferenceKey(key))
+        {
+            _store.DeleteUiPreference(key);
+            _sender.Reply(method, RequestIds.From(payload), new Dictionary<string, object?> { ["key"] = key });
+            return;
+        }
+        HandleStampedWrite(method, payload, delete: true);
+    }
 
     /// <summary>
     /// <c>ui:pref:set</c> with a stamp, and <c>ui:pref:delete</c>: one rule for both. Replies

@@ -402,6 +402,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       // Nothing can answer it now; leaving it up invited a click into a dead session.
       kept.pendingPermission = null;
       kept.answeredPermissions = [];
+      sess.pendingInputRequest = null;
       sess.updateStatus('Exited', sess.lastResponse);
       if (duringStart) {
         reattachFailure = null;
@@ -421,7 +422,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
      */
     const unsubAttached = lifecycle.on<{
       sessionId: string; correlationId?: string; exited?: boolean; busy?: boolean;
-      pendingPermissionIds?: string[]; recovered?: boolean;
+      pendingPermissionIds?: string[]; waitingOn?: string | null; recovered?: boolean;
       recoveredFromDaemonInstanceId?: string | null;
       command?: string | null; cwd?: string | null; agentSessionId?: string | null;
       resume?: unknown;
@@ -501,6 +502,9 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
           activity.noteUserResponded();
           sess.updateStatus(kept.signedOut ? SIGNED_OUT : payload.busy ? 'Responding...' : 'Ready', sess.lastResponse);
         }
+        // The question on a card it waits on now; an older daemon says none.
+        sess.pendingInputRequest = payload.waitingOn ? { question: payload.waitingOn } : null;
+        if (payload.waitingOn) activity.noteAwaitingUser();
       });
     });
     const unsubDisplaced = lifecycle.on<{ sessionId: string }>('acp:displaced', (payload) => {
@@ -515,6 +519,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
         // refused, and the refusal's handler left this chat stuck on "processing".
         kept.pendingPermission = null;
         kept.answeredPermissions = [];
+        sess.pendingInputRequest = null;
         sess.updateStatus('Open in another window', sess.lastResponse);
         sess.messages = [...sess.messages, {
           id: crypto.randomUUID(),

@@ -25,6 +25,15 @@ describe('flagsToPassOn', () => {
     expect(flagsToPassOn(['--model=opus', '--dangerously-skip-permissions'], { model: 'sonnet', permissionMode: 'plan' }))
       .toEqual(['--model', 'sonnet', '--permission-mode', 'plan']);
   });
+
+  it('takes the extra directories along, and an effort chosen since, also when that is the default', () => {
+    const args = ['--effort', 'high', '--add-dir', '/a', '/b', '--add-dir=/c'];
+    const dirs = ['--add-dir', '/a', '--add-dir', '/b', '--add-dir', '/c'];
+    expect(flagsToPassOn(args, {})).toEqual(['--effort', 'high', ...dirs]);
+    expect(flagsToPassOn(args, { effort: 'low' })).toEqual([...dirs, '--effort', 'low']);
+    expect(flagsToPassOn(args, { effort: null })).toEqual(dirs);
+    expect(flagsToPassOn(['--effort', 'default'], {}), 'no level the CLI takes').toEqual([]);
+  });
 });
 
 describe('nestConversations', () => {

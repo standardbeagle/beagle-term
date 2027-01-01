@@ -83,8 +83,8 @@
   import DropZone from './DropZone.svelte';
   import { parseTransferCommand } from '$lib/utils/transfer-commands';
   import { launchAsking, programOf as launchedProgram } from '$lib/stores/launch-confirm.svelte';
-  import { parseClaudeCommand, type ResumeWanted } from '$lib/utils/claude-command';
-  import { resolveAgentStartDir } from '$lib/stores/agent-start-dir';
+  import { parseClaudeCommand, type ClaudeStart, type ResumeWanted } from '$lib/utils/claude-command';
+  import { resolveAgentStartDir, resolveClaudeStart } from '$lib/stores/agent-start-dir';
   import { parsePathArguments, parseSinglePathArgument } from '$lib/utils/path-arguments';
   import { transferStore, type TransferOutcome } from '$lib/stores/transfer.svelte';
   import { resolveHostPath } from '$lib/utils/host-path';
@@ -157,6 +157,7 @@ import type { Execution } from '$lib/types';
     host?: string; // Remote host URI for /ssh, /docker, /wsl
     cwd?: string; // `--cwd <path>` for /claude and /acp, as typed (the host resolves it)
     cwdError?: string; // Why a `--cwd` could not be read
+    addDirs?: string[]; // `/claude --add-dir <path>`, as typed (the host resolves them)
     resume?: ResumeWanted; // `/claude --resume` or `--continue`: the resume list, not a new chat
     refused?: string; // `/claude` with an option it does not know
   }
@@ -193,7 +194,8 @@ import type { Execution } from '$lib/types';
       return {
         type: 'claude',
         command: 'claude',
-        args: [], // No extra CLI args - use standard JSON streaming mode
+        args: claude.kind === 'error' ? [] : claude.args ?? [],
+        ...(claude.kind !== 'error' && claude.addDirs ? { addDirs: claude.addDirs } : {}),
         initialPrompt: claude.kind === 'chat' ? claude.prompt : undefined,
         label: 'Claude CLI',
         ...(claude.kind === 'error' ? { refused: claude.message } : claude.cwd ? { cwd: claude.cwd } : {}),
@@ -497,47 +499,45 @@ import type { Execution } from '$lib/types';
   }
 
   /**
-   * {@link launchPty} for `--cwd <path>`: the host of the tab the command was typed in resolves the path (captured at
+   * {@link launchPty} for `--cwd <path>` and `--add-dir <path>`: the host of the tab the command was typed in resolves the path (captured at
    * the keypress — the tab may change during the await), and the agent is started there.
    */
-  async function launchPtyAt(params: ParsedPtyCommand, typedCwd: string, line: string, target: ExecutionTarget | null): Promise<void> {
+  async function launchPtyAt(params: ParsedPtyCommand, line: string, target: ExecutionTarget | null): Promise<void> {
     const ctx = promptPlace(target);
-    const dir = await resolveAgentStartDir(ctx.sessionManagerId, typedCwd);
+    const dir = await resolveClaudeStart(ctx.sessionManagerId, params);
     if (!dir.ok) {
       // In the transcript, under the line that asked: a folder that is not there starts nothing, and says so where the
       // user is looking (a blocking alert took the keyboard from the bar).
       desktopStore.addCommandError(line, dir.error, target ?? undefined);
       return;
     }
-    // The line named the folder, so nothing is asked; it is still the session's latest launch.
+    // A line that named the folder asks nothing; it is still the session's latest launch.
     void launchAsking(ctx.sessionManagerId, programNamed(params.command, 'an agent'), () => dispatchPtyRequest({
       type: params.type,
       command: params.command,
-      args: params.args,
+      args: dir.args,
       label: params.label,
       initialPrompt: params.initialPrompt,
       host: params.host ?? ctx.host,
       psSessionId: ctx.sessionId,
       sessionManagerId: ctx.sessionManagerId,
       ...ownerOf(params.type, ctx),
-      cwd: dir.cwd
-    }), { confirmed: true });
+      ...(dir.cwd ? { cwd: dir.cwd } : {})
+    }), { confirmed: !!dir.cwd });
   }
 
   /** `/claude --resume` and `--continue`: the resume list on the project of the tab the line was typed in, or of `--cwd`. */
-  async function openEarlier(resume: ResumeWanted, typedCwd: string | undefined, line: string, target: ExecutionTarget | null): Promise<void> {
+  async function openEarlier(resume: ResumeWanted, start: ClaudeStart, line: string, target: ExecutionTarget | null): Promise<void> {
     const refuse = (why: string) => { desktopStore.addCommandError(line, why, target ?? undefined); };
     const notReady = placeNotReady(target);
     if (notReady) return refuse(notReady);
     const place = promptPlace(target);
-    let cwd = sessionManagerStore.getCwd(place.sessionManagerId);
-    if (typedCwd) {
-      const dir = await resolveAgentStartDir(place.sessionManagerId, typedCwd);
-      if (!dir.ok) return refuse(dir.error);
-      cwd = dir.cwd;
-    }
+    const here = sessionManagerStore.getCwd(place.sessionManagerId);
+    const at = await resolveClaudeStart(place.sessionManagerId, start);
+    if (!at.ok) return refuse(at.error);
+    const cwd = at.cwd ?? here;
     if (!cwd) return refuse('The folder of this terminal is not known yet, so its conversations cannot be listed. Try again in a moment.');
-    dispatchPtyRequest({ type: 'claude', args: [], resume, cwd, sessionManagerId: place.sessionManagerId, ...ownerOf('claude', place) });
+    dispatchPtyRequest({ type: 'claude', args: at.args, resume, cwd, sessionManagerId: place.sessionManagerId, ...ownerOf('claude', place) });
   }
 
   /** Whose it is: an edited file belongs to the shell whose machine it is on, a chat to the tab it was asked for in. */
@@ -740,7 +740,7 @@ import type { Execution } from '$lib/types';
       return true;
     }
     if (parsed.resume) {
-      void openEarlier(parsed.resume, parsed.cwd, command, target);
+      void openEarlier(parsed.resume, parsed, command, target);
       return true;
     }
 
@@ -750,8 +750,8 @@ import type { Execution } from '$lib/types';
         alert(`${parsed.cwdError}\nUsage: /${parsed.type} --cwd <directory> ${parsed.type === 'acp' ? '[agent]' : '[prompt]'}`);
         return true;
       }
-      if (parsed.cwd) {
-        void launchPtyAt(parsed, parsed.cwd, command, target);
+      if (parsed.cwd || parsed.addDirs) {
+        void launchPtyAt(parsed, command, target);
         return true;
       }
       if (parsed.type === 'edit') launchPty(parsed, target);

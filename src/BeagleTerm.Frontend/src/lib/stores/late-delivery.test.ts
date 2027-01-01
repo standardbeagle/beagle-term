@@ -13,6 +13,10 @@ describe('what may reach the backend late', () => {
     expect(safeToDeliverLate(type)).toBe(false);
   });
 
+  it('holds the removal of a preference as it holds its value, so that the last of them wins', () => {
+    for (const type of ['ui:pref:set', 'ui:pref:delete']) expect(safeToDeliverLate(type)).toBe(true);
+  });
+
   it('refuses a type it does not know', () => {
     expect(safeToDeliverLate('something:new')).toBe(false);
   });

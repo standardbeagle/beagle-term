@@ -69,19 +69,19 @@
 <style>
   .change { min-width: 0; }
   .size, .note { margin: 0 0 0.4rem; font-size: 0.85em; color: var(--text-muted); overflow-wrap: anywhere; }
-  .refused { color: var(--intent-warning); }
+  .refused { color: var(--tx-warn); }
   .rows { max-height: 45vh; overflow: auto; border-radius: 3px; background: var(--bg-tertiary); font-family: var(--font-mono); font-size: 0.85em; }
   .row { display: grid; grid-template-columns: 1.4em minmax(0, 1fr); }
   .numbered .row { grid-template-columns: 3.6em 3.6em 1.4em minmax(0, 1fr); }
-  .n { padding-right: 0.6em; text-align: right; color: var(--text-muted); opacity: 0.7; user-select: none; }
+  .n { padding-right: 0.6em; text-align: right; color: var(--text-muted); user-select: none; }
   .sign { text-align: center; user-select: none; }
   .text { white-space: pre-wrap; overflow-wrap: anywhere; }
   .text em { color: var(--text-muted); }
-  .text em.more { color: var(--intent-warning); }
+  .text em.more { color: var(--tx-warn); }
   .same { color: var(--fg-muted); }
-  .added { color: var(--accent-green); background-color: color-mix(in srgb, var(--accent-green) 10%, transparent); }
-  .removed { color: var(--accent-red); background-color: color-mix(in srgb, var(--accent-red) 10%, transparent); }
-  .gap { padding: 0.1rem 0.6rem; color: var(--text-muted); opacity: 0.8; border-block: 1px dashed var(--border-color); }
+  .added { color: var(--tx-done); background-color: color-mix(in srgb, var(--accent-green) 10%, transparent); }
+  .removed { color: var(--tx-error); background-color: color-mix(in srgb, var(--accent-red) 10%, transparent); }
+  .gap { padding: 0.1rem 0.6rem; color: var(--text-muted); border-block: 1px dashed var(--border-color); }
   button { padding: 0.2rem 0; border: none; background: transparent; color: var(--accent); font: inherit; font-size: 0.85em; cursor: pointer; }
   button:hover { text-decoration: underline; }
 </style>

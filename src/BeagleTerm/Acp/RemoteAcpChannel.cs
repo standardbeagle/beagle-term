@@ -67,6 +67,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             // Another window (the paired phone) sent a prompt, or answered the question this chat shows (AcpRpcHandler.Watch).
             ["acp.prompted"] = "acp:prompted",
             ["acp.permissionResolved"] = "acp:permissionResolved",
+            // The agent waits for the user's answer on a card, or no longer does (AcpRpcHandler.Waits).
+            ["acp.waitingOn"] = "acp:waitingOn",
             // Something the agent said is missing from the chat here.
             ["acp.gap"] = "acp:gap",
         };

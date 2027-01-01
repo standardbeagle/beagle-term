@@ -1026,7 +1026,8 @@
     padding: 0 6px;
     border: 0;
     border-radius: 0 0 4px 4px;
-    background: none;
+    /* The terminal's first line runs on under it. */
+    background: var(--term-bg, var(--bg-primary));
     color: var(--fg-muted);
     font: inherit;
     font-size: 10.5px;
@@ -1034,7 +1035,11 @@
     cursor: pointer;
   }
   .earlier-fade-label:hover,
-  .earlier-fade-label:focus-visible { color: var(--fg-secondary); background: var(--surface-hover-scrim); outline: none; }
+  .earlier-fade-label:focus-visible {
+    color: var(--fg-secondary);
+    background-image: linear-gradient(var(--surface-hover-scrim), var(--surface-hover-scrim));
+    outline: none;
+  }
 
   .content.capped {
     height: calc(var(--cap-lines) * 1.35em + 8px);

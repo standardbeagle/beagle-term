@@ -38,8 +38,8 @@
   .long-text { min-width: 0; }
   pre { margin: 0; padding: 0.3rem 0.5rem; max-height: 60vh; overflow: auto; border-radius: 3px; background: var(--bg-tertiary);
     font-family: var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-  .diff-add { color: var(--accent-green); background-color: color-mix(in srgb, var(--accent-green) 10%, transparent); }
-  .diff-del { color: var(--accent-red); background-color: color-mix(in srgb, var(--accent-red) 10%, transparent); }
+  .diff-add { color: var(--tx-done); background-color: color-mix(in srgb, var(--accent-green) 10%, transparent); }
+  .diff-del { color: var(--tx-error); background-color: color-mix(in srgb, var(--accent-red) 10%, transparent); }
   .diff-ctx { color: var(--fg-muted); }
   button { padding: 0.1rem 0; border: none; background: transparent; color: var(--accent); font: inherit; cursor: pointer; }
   button:hover { text-decoration: underline; }

@@ -88,8 +88,8 @@ const SOURCES = new Set<NameSource>(['user', 'title', 'agent', 'command', 'shell
 
 const PRODUCT_TITLES = new Set([
   'claude', 'claude code', 'antigravity', 'agy', 'codex', 'openai codex', 'copilot', 'github copilot', 'gemini', 'gemini cli',
-  'opencode', 'aider', 'amp', 'goose', 'kimi', 'crush', 'cursor agent', 'cursor-agent', 'qwen', 'qwen code', 'new session',
-  'new conversation'
+  'opencode', 'aider', 'amp', 'goose', 'kimi', 'crush', 'cursor agent', 'cursor-agent', 'qwen', 'qwen code', 'droid', 'factory',
+  'factory droid', 'pi', 'atomic', 'kiro', 'kiro cli', 'kiro-cli', 'new session', 'new conversation'
 ]);
 
 const SHELLS: Record<string, string> = {

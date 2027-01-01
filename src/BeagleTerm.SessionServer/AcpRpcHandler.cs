@@ -158,7 +158,11 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         // are raised by AcpService OUTSIDE its turn-state lock and in state-version order, and
         // only queue onto the session's ordered chain here.
         Action<string, AgentTurnSnapshot> onIdle = (sid, state) =>
+        {
+            // Stopped in the middle of a wait: the agent let go of the call, whose connection (its MCP server's) stays.
+            EndUserWaits(sid, _ => true);
             _surface.SendGated(sid, "acp.idle", new { sessionId = sid, turnState = state.ToWire() });
+        };
         Action<string, AgentTurnSnapshot> onTurnBegan = (sid, state) =>
             _surface.SendGated(sid, "acp.turnBegan", new { sessionId = sid, turnState = state.ToWire() });
         Action<string, string> onError = (sid, error) =>
@@ -447,8 +451,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
     }
 
     /// <summary>
-    /// The live chats as the ledger records them at a stop or replace: working (a turn in flight), waiting on the user
-    /// (a permission prompt), or idle — and the agent's conversation, which the resume names.
+    /// The live chats as the ledger records them at a stop or replace: waiting on the user (a permission prompt, a
+    /// question on a card), which outranks the turn it holds up as everywhere, working (a turn in flight), or idle — and the agent's conversation, which the resume names.
     /// </summary>
     internal IReadOnlyList<Shutdown.LedgerTerminal> LiveChats()
     {
@@ -456,9 +460,11 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         foreach (var s in _journal.List())
         {
             if (s.Exited || s.Recovered) continue;
-            // A command the agent left running in a terminal is the chat working, turn or no turn.
-            var state = _acp.IsTurnInFlight(s.SessionId) || _acp.HasRunningTerminals(s.SessionId) ? ActivityClassifier.Working
-                : _acp.PendingPermissionRequestIds(s.SessionId).Count > 0 ? ActivityClassifier.NeedsInput
+            // A command the agent left running in a terminal is the chat working, turn or no turn, and also while the
+            // agent waits on the user: a shutdown "when idle" must not cut it off.
+            var state = _acp.HasRunningTerminals(s.SessionId) ? ActivityClassifier.Working
+                : NeedsUser(s.SessionId) ? ActivityClassifier.NeedsInput
+                : _acp.IsTurnInFlight(s.SessionId) ? ActivityClassifier.Working
                 : ActivityClassifier.Idle;
             var conversation = s.AgentSessionId ?? _acp.AgentSessionIdOf(s.SessionId);
             rows.Add(new Shutdown.LedgerTerminal(Shutdown.LedgerKinds.ChatId(Shutdown.LedgerKinds.Acp, s.SessionId), state,
@@ -1251,7 +1257,9 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             turnState = _acp.TurnState(s.SessionId)?.ToWire(),
             // What a list of chats shows without opening one (the phone's): working, waiting on the user, where.
             busy = !s.Exited && (_acp.IsTurnInFlight(s.SessionId) || _acp.HasRunningTerminals(s.SessionId)),
-            waiting = s.Exited ? 0 : _acp.PendingPermissionRequestIds(s.SessionId).Count,
+            waiting = s.Exited ? 0 : _acp.PendingPermissionRequestIds(s.SessionId).Count + (WaitingOn(s.SessionId) is null ? 0 : 1),
+            // One of those is the question on a card, which a list of posts counts already.
+            waitsOnCard = !s.Exited && WaitingOn(s.SessionId) is not null,
             place = PeekPlace(s.Cwd),
         }).ToList();
 
@@ -1350,6 +1358,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
                 // replayed acp.terminal history says how each got here, this says where it is.
                 terminals = _terminals?.Snapshot(sessionId) ?? [],
                 pendingPermissionIds = _acp.PendingPermissionRequestIds(sessionId),
+                // The question on a card the agent waits on. Later changes arrive as acp.waitingOn.
+                waitingOn = WaitingOn(sessionId),
                 // The level as it stands, after the replay (whose acp.permissionLevel lines are history).
                 permission = _acp.PermissionOf(sessionId) is { } level ? AcpPermissionPolicy.Wire(level) : null,
                 // A recovered chat a replace cut off: whether it comes back by itself (ShutdownLedger).
