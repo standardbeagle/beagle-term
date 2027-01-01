@@ -33,24 +33,38 @@ internal static class PreparedRepo
             .. commits.SelectMany(c => new[] { "", c.Branch, c.Subject, c.From ?? "" }.Concat(c.Files.Select(f => $"{f.Path}\u0001{f.Text ?? "\u0002"}")))]);
         var (from, hashes) = Made.GetOrAdd(kind, _ => new(() => Build(branch, settings, commits))).Value;
 
-        Directory.CreateDirectory(folder);
-        foreach (var directory in Directory.EnumerateDirectories(from, "*", SearchOption.AllDirectories))
-            Directory.CreateDirectory(Path.Combine(folder, Path.GetRelativePath(from, directory)));
-        foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
-            File.Copy(file, Path.Combine(folder, Path.GetRelativePath(from, file)));
-        // The index knows a file by more than its content (inode, creation time): until git has looked at the copies, a command
-        // that does not look by itself calls each of them changed.
-        Git(folder, null, "update-index", "-q", "--refresh");
+        CopyTree(from, folder);
+        // Here and not in the prepared one: the index knows a file by more than its content (inode, creation time), and would
+        // call each copy changed.
+        Git(folder, null, "reset", "-q", "--hard");
         return hashes;
+    }
+
+    /// <summary>A repository without a commit.</summary>
+    private static readonly Lazy<string> Empty = new(() =>
+    {
+        var folder = TestTemp.CreateSubdirectory("prepared-").FullName;
+        // Without git's template: its example hooks never run, and would be a dozen files more in every copy.
+        Git(folder, null, "init", "-q", "--template=");
+        foreach (var name in new[] { "hooks", "info" }) Directory.CreateDirectory(Path.Combine(folder, ".git", name));
+        return folder;
+    });
+
+    private static void CopyTree(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        foreach (var directory in Directory.EnumerateDirectories(from, "*", SearchOption.AllDirectories))
+            Directory.CreateDirectory(Path.Combine(to, Path.GetRelativePath(from, directory)));
+        foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+            File.Copy(file, Path.Combine(to, Path.GetRelativePath(from, file)));
     }
 
     /// <summary>In the run's temp root, which goes with the test host.</summary>
     private static (string Folder, string[] Hashes) Build(string branch, (string Key, string Value)[] settings, PreparedCommit[] commits)
     {
         var folder = TestTemp.CreateSubdirectory("prepared-").FullName;
-        // Without git's template: its example hooks never run, and would be a dozen files more in every copy.
-        Git(folder, null, "init", "-q", "-b", branch, "--template=");
-        foreach (var name in new[] { "hooks", "info" }) Directory.CreateDirectory(Path.Combine(folder, ".git", name));
+        CopyTree(Empty.Value, folder);
+        File.WriteAllText(Path.Combine(folder, ".git", "HEAD"), $"ref: refs/heads/{branch}\n");
         (string Key, string Value)[] all =
             [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false"), .. settings];
         File.AppendAllLines(Path.Combine(folder, ".git", "config"), all.Select(s => s.Key.Split('.') is var key ? $"[{key[0]}]\n\t{key[1]} = {s.Value}" : ""));
@@ -60,8 +74,6 @@ internal static class PreparedRepo
         // ":<number of the commit> <hash>".
         var hashes = File.ReadLines(marks).Select(l => l.Split(' ')).OrderBy(l => int.Parse(l[0][1..])).Select(l => l[1]).ToArray();
         File.Delete(marks);
-        Git(folder, null, "reset", "-q", "--hard");
-
         // git writes its objects read-only, and Windows then refuses to remove the temp root at exit.
         foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
             File.SetAttributes(file, FileAttributes.Normal);

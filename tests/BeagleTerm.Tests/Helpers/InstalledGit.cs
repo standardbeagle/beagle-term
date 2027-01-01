@@ -24,9 +24,6 @@ internal static class InstalledGit
     /// <summary>A file that is never made: to git, a config without settings.</summary>
     private static readonly string NoConfig = TestTemp.NewPath("no-config-");
 
-    /// <summary>Told the arguments of every git that a test starts from here on in this flow of calls.</summary>
-    public static readonly AsyncLocal<Action<IReadOnlyList<string>>?> Started = new();
-
     public static Version Version => Installed.Value;
 
     /// <summary>Runs git in <paramref name="folder"/>, away from this machine's settings.</summary>
@@ -34,7 +31,6 @@ internal static class InstalledGit
     /// <param name="objects">The private objects of a result, or null for only the repository's own.</param>
     public static (int Code, string Output) Run(string folder, string[] args, string? objects = null, string? input = null)
     {
-        Started.Value?.Invoke(args);
         var start = new ProcessStartInfo(LaunchDirectory.Program("git"), args)
         {
             WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,

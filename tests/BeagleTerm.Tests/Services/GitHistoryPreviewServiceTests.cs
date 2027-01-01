@@ -148,7 +148,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Write("a.txt", "a, fixed\n");
         Write("new.txt", "new\n");
         Write("other.txt", "stays\n");
-        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var commits = Hashes("Add a", "Add b");
         var before = Snapshot();
 
         var preview = await Preview(replayAs: replayAs, plan: Into(commits, ("a.txt", commits[0]), ("new.txt", commits[0])));
@@ -168,7 +168,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         StartFeature();
         Commit("Add a", ("a.txt", "a\n"));
         Write("a.txt", "one\n");
-        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var commits = Hashes("Add a");
         var plan = Into(commits, ("a.txt", commits[0]));
 
         var first = (await Preview(plan: plan)).Uncommitted;
@@ -190,7 +190,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Write("b.txt", "b2\n");
         // The preview's own index must leave nothing in the repository.
         Git("config", "core.splitIndex", "true");
-        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var commits = Hashes("Add a", "Add c");
         var changes = await new GitHistoryPreviewService().OpenChangesAsync(Repo, "a.txt");
         var plan = Into(commits) with { Uncommitted = [new("b.txt", commits[0])], Chosen = [new("a.txt", commits[0], [0], changes.Diff!)] };
         // A session server from before there were chosen changes reads only this, and must not take the whole file.
@@ -250,7 +250,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Commit("Add a", ("a.txt", "one\n"));
         Commit("Edit a", ("a.txt", "two\n"));
         Write("a.txt", "three\n");
-        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var commits = Hashes("Add a", "Edit a");
         var plan = Into(commits, ("a.txt", commits[0]));
 
         var preview = await Preview(plan: plan);
@@ -273,7 +273,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Write("a.txt", "a2\n");
         Write("shared.txt", Lines(20, (18, "mine")));
         File.Delete(Path.Combine(Repo, "b.txt"));
-        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var commits = Hashes("Add a", "Add b");
 
         var preview = await Preview(plan: Into(commits, ("a.txt", commits[1]), ("shared.txt", commits[0]), ("b.txt", commits[1])));
 
@@ -293,7 +293,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Git("add", "a.txt");
         Write("a.txt", "later\n");
         Write("new.txt", "new\n");
-        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var commits = Hashes("Add a", "Add b");
 
         var part = await Preview(plan: Into(commits, ("a.txt", commits[0])));
         var dropped = await Preview(plan: new HistoryPlan([[commits[0]]], [commits[1]], Uncommitted: [new("new.txt", commits[1])]));
@@ -319,7 +319,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         File.Delete(Path.Combine(Repo, "folder.txt"));
         Directory.CreateDirectory(Path.Combine(Repo, "folder.txt"));
         Write("folder.txt/in.txt", "in\n");
-        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var commits = Hashes("Add a", "Add folder");
 
         var preview = await Preview(plan: Into(commits, ("a.txt", commits[0]), ("bad.txt", commits[0]), ("nested/", commits[0]),
             ("folder.txt", commits[0]), ("folder.txt/in.txt", commits[0])));
@@ -343,7 +343,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Write(".git/info/exclude", "key.env\n");
         Git("rm", "-q", "--cached", "key.env");
         Write("key.env", "not for a commit\n");
-        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var commits = Hashes("Add a", "Add key");
 
         var preview = await Preview(plan: Into(commits, ("key.env", commits[1])));
 
@@ -360,7 +360,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Write("a.txt", "top\n");
         Write("below/a.txt", "below\n");
         Git("rm", "-q", "gone.txt");
-        var commits = (await Preview()).Steps.Select(s => s[0]).ToArray();
+        var commits = Hashes("Add both", "Add gone");
         var draft = new HistoryDraft(1, 1, [new HistoryVersion("Put", Into(commits, ("a.txt", commits[0]), ("gone.txt", commits[1])))]);
 
         async Task<HistoryPreview> From(string folder) => await new GitHistoryPreviewService().PreviewAsync(folder, "main", draftOf: _ => draft);
@@ -407,13 +407,13 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     }
 
     /// <summary>Three commits; the second changes two places of a file and adds one. Returns them, oldest first.</summary>
-    private async Task<string[]> TwoThingsInOneCommit()
+    private string[] TwoThingsInOneCommit()
     {
         StartFeature();
         Commit("First", ("first.txt", "1\n"));
         Commit("Two things", ("shared.txt", Lines(20, (3, "early"), (17, "late"))), ("new.txt", "n\n"));
         Commit("Last", ("last.txt", "l\n"));
-        return [.. (await Preview()).Steps.Select(s => s[0])];
+        return Hashes("First", "Two things", "Last");
     }
 
     /// <summary>The steps in the notation of the plan tests, where 2 is the commit that is split and 2/1 its first piece.</summary>
@@ -433,7 +433,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     [InlineData("1 2/2 3+2/1", "2.45")]
     public async Task ASplitCommit_WhereverItsPiecesGo_EndsWithTheSameFiles_AndChangesNothingInTheRepository(string steps, string? replayAs)
     {
-        var commits = await TwoThingsInOneCommit();
+        var commits = TwoThingsInOneCommit();
         var before = Snapshot();
 
         var preview = await Preview(replayAs: replayAs, plan: Split(commits, steps, "", [new("shared.txt", [1])]));
@@ -449,7 +449,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     [SkippableFact]
     public async Task APieceThatIsDropped_TakesOnlyItsOwnChangesAlong()
     {
-        var commits = await TwoThingsInOneCommit();
+        var commits = TwoThingsInOneCommit();
         var plan = Split(commits, "1 2/2 3", "2/1", [new("new.txt"), new("shared.txt", [0])]);
         var trees = new List<string>();
 
@@ -469,7 +469,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     [SkippableFact]
     public async Task ASplit_IsTheSame_FromAFolderBelow()
     {
-        var commits = await TwoThingsInOneCommit();
+        var commits = TwoThingsInOneCommit();
         var plan = Split(commits, "1 2/2 3", "2/1", [new("new.txt"), new("shared.txt", [0])]);
         Directory.CreateDirectory(Path.Combine(Repo, "below"));
 
@@ -483,7 +483,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     [SkippableFact]
     public async Task ASplit_LeavesNothingInTheRepository_AndRunsNoHook()
     {
-        var commits = await TwoThingsInOneCommit();
+        var commits = TwoThingsInOneCommit();
         Run("config", "core.splitIndex", "true");
         var hooks = Directory.CreateDirectory(Path.Combine(Repo, ".git", "hooks")).FullName;
         var hook = Path.Combine(hooks, "post-index-change");
@@ -505,7 +505,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     [InlineData("*", 0)]
     public async Task AChoiceThatDoesNotFitTheCommit_IsRefused_AndTheDraftStays(string path, int part)
     {
-        var commits = await TwoThingsInOneCommit();
+        var commits = TwoThingsInOneCommit();
         HistoryChoice[] piece = path == "*" ? [new("new.txt"), new("shared.txt")] : [new(path, [part])];
 
         var preview = await Preview(plan: Split(commits, "1 2/1 2/2 3", "", piece));
@@ -517,7 +517,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     [SkippableFact]
     public async Task ABranchOnASplitCommit_IsOnItsLastPiece_AndKeepsAllOfIt()
     {
-        var commits = await TwoThingsInOneCommit();
+        var commits = TwoThingsInOneCommit();
         Git("branch", "below", commits[1]);
 
         var preview = await Preview(plan: Split(commits, "1 2/1 2/2 3", "", [new("shared.txt", [1])]));
@@ -826,8 +826,8 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
 
         Assert.Equal(before, Snapshot());
         Assert.True(question.CanAnswer);
-        Assert.Equal((Git("rev-parse", "main~1:shared.txt"), Git("rev-parse", "main:shared.txt"), Git("rev-parse", "feature~1:shared.txt")),
-            (question.Base, question.BelowHash, question.CommitHash));
+        Assert.Equal(Git("rev-parse", "main~1:shared.txt", "main:shared.txt", "feature~1:shared.txt"),
+            string.Join('\n', question.Base, question.BelowHash, question.CommitHash));
         // The view tells its marks by this form (history-answers.ts).
         Assert.Matches("(?m)^<<<<<<< [0-9a-f]{40}(:.*)?$", question.Merged);
         Assert.Matches("(?m)^>>>>>>> [0-9a-f]{40}(:.*)?$", question.Merged);
@@ -968,12 +968,13 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
 
     private async Task NothingToAnswer()
     {
-        var asked = (await Preview()).Rows[^1];
+        var shown = await Preview();
+        var asked = shown.Rows[^1];
         Assert.NotEmpty(asked.Questions);
         Assert.Contains(asked.Questions, q => !q.CanAnswer);
         foreach (var take in new[] { HistoryAnswer.Below, HistoryAnswer.Commit })
         {
-            var plan = new HistoryPlan([.. (await Preview()).Steps], [], null, [.. asked.Questions.Select(q => Answer(q, take))]);
+            var plan = new HistoryPlan([.. shown.Steps], [], null, [.. asked.Questions.Select(q => Answer(q, take))]);
             var (preview, result) = await Answered("main", null, plan);
             Assert.Equal(HistoryRowOutcome.Conflict, preview.Rows[^1].Outcome);
             Assert.Null(result);
@@ -1206,10 +1207,16 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal(Git("log", "-1", "--format=%s"), row.Subject.Trim());
     }
 
-    private HistoryPlan Plan(string steps, string dropped)
+    /// <summary>Of the commits a test began with, by their subjects.</summary>
+    private string[] Hashes(params string[] subjects)
     {
         _ = Repo;
-        string Hash(string subject) => _hashes[subject];
+        return [.. subjects.Select(s => _hashes[s])];
+    }
+
+    private HistoryPlan Plan(string steps, string dropped)
+    {
+        string Hash(string subject) => Hashes(subject)[0];
         string[] Words(string text) => text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         return new([.. Words(steps).Select(s => (IReadOnlyList<string>)[.. s.Split('+').Select(Hash)])], [.. Words(dropped).Select(Hash)]);
     }

@@ -1347,11 +1347,13 @@ public sealed class GitHistoryApplyServiceTests
         using var hang = TestTimeouts.HangToken();
         var preview = new GitHistoryPreviewService();
         var draft = new HistoryDraft(7, 1, [new HistoryVersion("Edit", plan)]);
-        var shown = await preview.PreviewAsync(repo.Path, "main", hang.Token, _ => draft);
-        var saw = new HistorySeen(shown.Head!, shown.OntoHash!, draft.Version, Uncommitted: shown.Uncommitted);
+        // Only files that are not committed have a name that takes a preview to know.
+        var files = plan.Uncommitted.Count + plan.Chosen.Count > 0 ? (await preview.PreviewAsync(repo.Path, "main", hang.Token, _ => draft)).Uncommitted : null;
+        var at = repo.Git("rev-parse", "HEAD", "refs/heads/main").Split('\n');
+        var saw = new HistorySeen(at[0], at[1], draft.Version, Uncommitted: files);
         var service = new GitHistoryApplyService(preview)
         {
-            After = (at, _) => { after?.Invoke(at); return Task.CompletedTask; },
+            After = (step, _) => { after?.Invoke(step); return Task.CompletedTask; },
         };
         return await service.ApplyAsync(Path.Combine(repo.Path, from), "main", seen?.Invoke(saw) ?? saw, _ => draft, hang.Token);
     }
