@@ -1,0 +1,73 @@
+{
+  "name": "pipeline-lost-rows",
+  "poster": 34,
+  "segments": [
+    {
+      "id": "xray",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/xray.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "A desktop terminal that shows what each pipeline stage kept and dropped"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "This is BeagleTerm, a desktop terminal. I'm filtering twelve orders for large German ones, <#0.2#> but only three come back instead of five."
+      },
+      {
+        "id": "n2",
+        "text": "Normally, I'd cut the pipeline after each stage and run it again. Instead, the X-ray strip above the result recorded every stage while it ran."
+      },
+      {
+        "id": "n3",
+        "text": "Five should clear the total filter, but only five pass the country filter. Start there."
+      },
+      {
+        "id": "n4",
+        "text": "I click Import-Csv to see all twelve. The seven dropped by the country filter are struck through."
+      },
+      {
+        "id": "n5",
+        "text": "There it is: <#0.2#> two large struck-through rows have Germany as their country, not DE."
+      },
+      {
+        "id": "n6",
+        "text": "I add Germany to the country filter and run it. Only four drop there, so three more orders get past.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      },
+      {
+        "id": "n7",
+        "text": "Did the total filter drop the right three? I click to check: all three are below 100."
+      },
+      {
+        "id": "n8",
+        "text": "A plain pipeline with several stages gets this strip by itself. A big stage lists only the first rows, but the counts still cover all of them.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n9",
+        "text": "All five large German orders are back, <#0.2#> and I never had to cut the pipeline apart.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}

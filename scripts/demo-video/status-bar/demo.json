@@ -1,0 +1,101 @@
+{
+  "name": "status-bar",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "bar",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/bar.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:n2-over"
+        ],
+        [
+          "mark:n2-on",
+          "mark:n3-over"
+        ],
+        [
+          "mark:n3-on",
+          "mark:n4-over"
+        ],
+        [
+          "mark:n4-on",
+          "mark:n5-over"
+        ],
+        [
+          "mark:n5-on",
+          "mark:n6-skip"
+        ],
+        [
+          "mark:n6-back",
+          "mark:n6-over"
+        ],
+        [
+          "mark:n6-on",
+          "mark:n7-over"
+        ],
+        [
+          "mark:n7-on",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "What you keep checking, on the status bar"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "The right half of this status bar sits nearly empty. <#0.2#> My test count belongs here, not in another tab."
+      },
+      {
+        "id": "n2",
+        "text": "BeagleTerm's a desktop terminal. My demo script runs tests on file edits; its last line calls BeagleTerm's bctl tool to add 142 passed with a green dot."
+      },
+      {
+        "id": "n3",
+        "text": "Now I switch to my other project tab. Nice thing is, 142 passed stays right on the status bar."
+      },
+      {
+        "id": "n4",
+        "text": "A file changed, so the tests ran again by themselves, and three fail. <#0.2#> The same item on the bar now says 3 failed with a red dot."
+      },
+      {
+        "id": "n5",
+        "text": "I want to see what broke, so I click 3 failed. The terminal that set it comes to the front with all three failures.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      },
+      {
+        "id": "n6",
+        "text": "Nothing I run prints how busy this machine is. In Settings, Add-ons, I add a status-bar command named Load that checks it every 5 seconds."
+      },
+      {
+        "id": "n7",
+        "text": "Load and its number sit on the bar now. A few seconds later, it changes by itself. I didn't touch a thing."
+      },
+      {
+        "id": "n8",
+        "text": "Of course, the test item goes away when its terminal ends. Load comes back after a restart, though it only runs while BeagleTerm's window is open.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n9",
+        "text": "Both items sit right on the status bar now, <#0.2#> so I don't have to switch tabs just to check my tests.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
