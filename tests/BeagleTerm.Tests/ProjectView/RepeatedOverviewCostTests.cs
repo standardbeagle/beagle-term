@@ -136,6 +136,20 @@ public sealed class RepeatedOverviewCostTests : IDisposable
         finally { RepositoryGit.Asked -= Note; }
     }
 
+    [Fact]
+    public async Task ABranchsStart_IsKnown_ThoughAnotherReferenceIsBroken()
+    {
+        PreparedRepo.Copy(App, "x", [], "a");
+        await Git("update-ref", "refs/remotes/origin/main", "main");
+        // As a power cut leaves it: git then lists no references at all.
+        await File.WriteAllTextAsync(Path.Combine(App, ".git", "refs", "heads", "broken"), new string('1', 40) + "\n");
+        await using var starts = new BranchStarts(new FakeTimeProvider(DateTimeOffset.UtcNow));
+        var branch = new BranchStarts.Branch(App, "feature", "main");
+        starts.Of([branch]);
+        await starts.Idle.WaitAsync(TestTimeouts.Hang);
+        Assert.NotNull(starts.Of([branch])[branch].At);
+    }
+
     private async Task Git(params string[] args)
     {
         // Not through RepositoryGit, which is what is counted.

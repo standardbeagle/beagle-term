@@ -113,12 +113,17 @@ internal sealed class BranchStarts : IAsyncDisposable
         if (!Directory.Exists(branch.Root)) return default;
         // Full names: a branch called like an option or a tag is still that branch.
         var refs = new GitRefs();
-        if ((await refs.TipAsync(branch.Root, "refs/remotes/origin/" + branch.Default, ct).ConfigureAwait(false)).Sha is not { } shared
-            || (await refs.TipAsync(branch.Root, "refs/heads/" + branch.Name, ct).ConfigureAwait(false)).Sha is not { } tip) return default;
+        if (await TipAsync("refs/remotes/origin/" + branch.Default).ConfigureAwait(false) is not { } shared
+            || await TipAsync("refs/heads/" + branch.Name).ConfigureAwait(false) is not { } tip) return default;
         // Asked of the commits and not of the names: it is then asked once, until one of the two branches moves. A merge only brings in what others did.
         var result = await RepositoryGit.AboutCommitsAsync(branch.Root, [shared, tip],
             ["log", "--reverse", "--no-merges", "--no-show-signature", "--format=%at %ct", $"{shared}..{tip}", "--"], ct).ConfigureAwait(false);
         return result is { ExitCode: 0, TimedOut: false, Truncated: false } ? new Start(First(result.Stdout, branch.After), Known: true) : default;
+
+        // Not in the list of all: a broken reference elsewhere keeps git from giving one, and where case does not count, HEAD can name a
+        // branch otherwise than the list does. Git still finds the one asked for.
+        async Task<string?> TipAsync(string reference) =>
+            (await refs.TipAsync(branch.Root, reference, ct).ConfigureAwait(false)).Sha ?? (await RepositoryGit.CommitAsync(branch.Root, reference, ct).ConfigureAwait(false)).Sha;
     }
 
     /// <summary>
