@@ -11,7 +11,7 @@ import type { Extension } from '@codemirror/state';
 
 /**
  * Return the CodeMirror language extension for a given file path — the one rule the desktop editor
- * (`FileEditor.svelte`) and the phone's viewer and editor (`mobile/components/CodeView.svelte`) share.
+ * (`file-editor/code-view.ts`) and the phone's viewer and editor (`mobile/components/CodeView.svelte`) share.
  * Falls back to an empty array (no highlighting) for unknown extensions. Import it only from a lazily
  * loaded module: it brings nine language packs.
  */
