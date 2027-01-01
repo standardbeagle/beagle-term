@@ -100,10 +100,10 @@
                 {#each r.records as x (x.id)}
                   <li data-testid="merged-cleanup-record" data-state={x.state}>
                     <span class="name" title={placeOf(x)}>{x.branch}</span>
-                    <span class="muted">{nameOf(x.repository)}, {STATES[x.state]} {clock(x.at, now)}</span>
-                    {#if x.state === 'gone'}
-                      <button type="button" disabled={busy === h.hostKey} aria-label="Bring {x.branch} back"
-                        onclick={() => act(h.hostKey, () => mergedCleanupStore.undo(h.hostKey, x.id))}>Bring back</button>
+                    <span class="muted">{nameOf(x.repository)}, {STATES[x.state]} {clock(x.at, now)}{x.notPushedBack ? '; its copy on the remote is not back' : ''}</span>
+                    {#if x.state === 'gone' || x.notPushedBack}
+                      <button type="button" disabled={busy === h.hostKey} aria-label={x.notPushedBack ? `Push ${x.branch} again` : `Bring ${x.branch} back`}
+                        onclick={() => act(h.hostKey, () => mergedCleanupStore.undo(h.hostKey, x.id))}>{x.notPushedBack ? 'Push again' : 'Bring back'}</button>
                     {/if}
                   </li>
                 {/each}

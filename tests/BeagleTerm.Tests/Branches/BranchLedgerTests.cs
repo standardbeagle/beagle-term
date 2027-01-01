@@ -74,7 +74,7 @@ public sealed class BranchLedgerTests : IDisposable
         return await Git(Topic, "rev-parse", "HEAD");
     }
 
-    private static Func<BranchFacts, BranchClaim?> Named(string branch) => f => f.Name == branch ? BranchClaim.Ended : null;
+    private static Func<BranchFacts, string?, BranchClaim?> Named(string branch) => (f, _) => f.Name == branch ? BranchClaim.Ended : null;
 
     private Task<int> Tidy() => _ledger.TidyAsync(Project, Named("topic"), CancellationToken.None);
 
@@ -123,7 +123,7 @@ public sealed class BranchLedgerTests : IDisposable
         };
         var (left, _) = await ledger.LeftAsync(Project, Checkout, _ => true, CancellationToken.None);
         Assert.Equal(named ? [] : ["develop", "topic"], left.Select(f => f.Name).Order());
-        Assert.Equal(named ? 1 : 0, await ledger.TidyAsync(Project, _ => BranchClaim.Ended, CancellationToken.None));
+        Assert.Equal(named ? 1 : 0, await ledger.TidyAsync(Project, (_, _) => BranchClaim.Ended, CancellationToken.None));
         Assert.Equal(named ? "develop main | develop main" : "develop main topic | develop main topic", await Branches());
     }
 
@@ -163,7 +163,7 @@ public sealed class BranchLedgerTests : IDisposable
         await Git(Checkout, "branch", "-q", "-D", "develop");
         await Git(Remote, "branch", "-q", "-D", "develop");
         _time.Advance(BacklogMain.FetchEvery);
-        Assert.Equal(0, await ledger.TidyAsync(Project, _ => BranchClaim.Ended, CancellationToken.None));
+        Assert.Equal(0, await ledger.TidyAsync(Project, (_, _) => BranchClaim.Ended, CancellationToken.None));
         Assert.Contains("topic", await Branches());
     }
 

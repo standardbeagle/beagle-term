@@ -16,8 +16,10 @@ internal sealed record BranchDrop(string Id, string Project, string Repository, 
     public string? Worktree { get; init; }
     /// <summary>The remote <see cref="Pushed"/> was on.</summary>
     public string? Remote { get; init; }
-    /// <summary>When somebody had a merged one brought back: it stays from then on.</summary>
+    /// <summary>When a merged one was there again because somebody asked for it: it stays from then on.</summary>
     public DateTime? BroughtBackAt { get; init; }
+    /// <summary>It was brought back, and its copy on the remote was not.</summary>
+    public bool NotPushedBack { get; init; }
 }
 
 /// <summary>

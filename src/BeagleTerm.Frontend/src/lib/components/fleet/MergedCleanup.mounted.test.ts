@@ -67,6 +67,7 @@ const reading = (over: Partial<HostMergedCleanup> = {}): HostMergedCleanup => ({
   records: [
     { id: 'merged_1', repository: '/work/app', branch: 'bl/three', tip: 'a4', worktree: '/work/wt/three', pushed: true, why: '', at: Date.now() - HOUR, state: 'gone' },
     { id: 'merged_2', repository: '/work/app', branch: 'bl/four', tip: 'a5', pushed: false, why: '', at: Date.now() - HOUR, state: 'broughtBack' },
+    { id: 'merged_4', repository: '/work/app', branch: 'bl/six', tip: 'a7', pushed: true, why: '', at: Date.now() - HOUR, state: 'broughtBack', notPushedBack: true },
     { id: 'merged_3', repository: '/work/app', branch: 'bl/five', tip: 'a6', pushed: false, why: '', at: Date.now() - HOUR, state: 'going' }
   ],
   ...over
@@ -134,7 +135,7 @@ describe('Merged work in the Fleet panel', () => {
       'bl/two site, stays: its item bl_2 is not over'
     ]);
     const records = [...host!.querySelectorAll<HTMLElement>('[data-testid="merged-cleanup-record"]')];
-    expect(records.map((r) => [r.dataset.state, !!r.querySelector('button')])).toEqual([['gone', true], ['broughtBack', false], ['going', false]]);
+    expect(records.map((r) => [r.dataset.state, !!r.querySelector('button')])).toEqual([['gone', true], ['broughtBack', false], ['broughtBack', true], ['going', false]]);
     records[0].querySelector('button')!.click();
     await settle();
     expect(acts()).toEqual([{ type: 'mergedCleanup:undo', payload: { hostKey: 'local', id: 'merged_1' } }]);

@@ -68,6 +68,7 @@ internal sealed class MergedCleanupRpcHandler : RpcHandlerBase
         why = d.Reason,
         at = Ms(d.At),
         state = d.BroughtBackAt is not null ? "broughtBack" : d.GoneAt is null ? "going" : "gone",
+        notPushedBack = d.NotPushedBack,
     };
 
     private static long Ms(DateTime at) => new DateTimeOffset(at).ToUnixTimeMilliseconds();

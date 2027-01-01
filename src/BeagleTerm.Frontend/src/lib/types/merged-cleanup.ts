@@ -29,6 +29,8 @@ export interface MergedCleanupRecord {
   at: number;
   /** `gone` is the one that can be brought back. */
   state: 'going' | 'gone' | 'broughtBack';
+  /** It is there again, and its copy on the remote is not. */
+  notPushedBack?: boolean;
 }
 
 export interface HostMergedCleanup {

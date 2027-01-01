@@ -23,13 +23,16 @@ The projects it looks at are those the backlog follows, every five minutes and w
 
 | The branch | Goes when it is merged and |
 |---|---|
-| was made for a backlog item or a thread | that is over. A reopened item keeps everything. |
-| was made by an item's agent, under a name of its own | the item is over, and git says that the branch was made after the item began |
+| was made for a backlog item or a thread, or has the name of an item here | that is over. A reopened item keeps everything. |
+| was made by an item's agent, under a name of its own | the item is over, and git's record of the item's folder says that the branch was made there. One the agent only worked on is not the item's. |
 | was asked for by an agent in a terminal (the window's git functions, `bctl agent-here new`) | something was committed on it, or that terminal has ended |
-| was asked for by a person | never: whoever asked removes it |
+| was asked for by a person, or was there before anything was put down | never: whoever asked removes it |
 | is nobody's that is known | never. It is *unproven*. |
 
-The [lifetime record](lifetimes.md) that is written before a worktree or branch is made says which one it is.
+The [lifetime record](lifetimes.md) that is written before a worktree or branch is made says which one it is. It counts for the branch it was written for, and not for a
+later one of the same name. A branch whose name only looks like an item's (`bl/…`) is nobody's: another BeagleTerm can work in the same repository.
+
+The worktree has to be the item's too, by its record or because it was made together with the branch. A second folder somebody made for the branch keeps both.
 
 ## What keeps all three
 
@@ -39,7 +42,9 @@ The [lifetime record](lifetimes.md) that is written before a worktree or branch 
 - A rebase or merge that is half done, a worktree that is locked, and another repository or a submodule inside the folder.
 - An ignored file that may hold keys, passwords or data, since no commit has it: `.env*`, `*.pem`, `*.key`, `*.sqlite`, `*.db`, `*secret*.json` and more. A copy of a
   committed file, as a build makes them, does not count, nor does what is in `node_modules` and the like. `bctl branches setting` shows the names, and `--keep-file` sets others.
-- One that somebody had brought back.
+- A file git was told to overlook (`assume-unchanged`, `skip-worktree`), since git says nothing of changes in it.
+- A branch that is checked out in another folder.
+- One that somebody had brought back, also after more work on it was merged.
 
 Everything else git ignores goes with the folder, such as build output.
 
@@ -50,15 +55,19 @@ once for each folder.
 
 1. A record is written: the branch, its commit, its folder and its remote. Commits that main doesn't have as they are (after a squash or a rebase) are
    copied to a bundle beside it first. If that fails, nothing is removed.
-2. The folder gets another name (`….beagleterm-going`) and is looked at once more there. On Windows this fails while a program has a file in it open, and then nothing has happened.
+2. The folder gets another name (`….beagleterm-going`) and is looked at once more there, for the same things. On Windows this fails while a program has a file in it open, and then nothing has happened.
 3. Git forgets the worktree, the branch goes if it is still at that commit, its copy on the remote goes if nobody pushed to it since, and the files are deleted.
+
+A remote that answers and keeps the copy, because somebody pushed to it or the branch is protected, is not asked again. One that does not answer is
+asked again after ten minutes, and nothing more is removed from that repository for it meanwhile.
 
 While this lasts its item can't be reopened. A run that is cut off is ended by the next one: before the second step is decided the folder is put back, after it the rest goes.
 
 ## Bringing one back
 
 `bctl branches undo <id>`, or **Bring back** in the Fleet panel, makes the branch, the worktree and the copy on the remote again, for 90 days. What git ignored
-in the folder is not in it. From then on it stays. It never overwrites: if there is another branch of that name or something in the folder's place, it says so.
+in the folder is not in it. From then on it stays. It never overwrites: if there is another branch of that name or something in the folder's place, it says so. When only the copy on the remote could not be
+put back, the list says that, and asking once more tries it again.
 
 ```bash
 bctl branches cleanup          # what goes next, what can't be told, what was removed
@@ -72,6 +81,7 @@ An agent can look (`merged_cleanup_list`). Bringing one back and the setting are
 
 - Commits that only git's own history of a branch still has, such as those an amend replaced, are not kept.
 - A worktree on no branch stays.
+- When a branch is renamed after it was pushed, the copy under its old name stays, unless that is an item's name.
 - A project the backlog doesn't follow is not looked at.
 - "Remove worktree" in the window is its own way, and asks.
 

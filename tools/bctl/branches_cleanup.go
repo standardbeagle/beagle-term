@@ -37,6 +37,8 @@ type mergedCleanupRecord struct {
 	Pushed     bool   `json:"pushed"`
 	At         int64  `json:"at"`
 	State      string `json:"state"`
+
+	NotPushedBack bool `json:"notPushedBack"`
 }
 
 type mergedCleanupList struct {
@@ -84,6 +86,9 @@ func (r mergedCleanupRecord) text() string {
 	case "gone":
 		return "removed: " + of + "; bctl branches undo " + r.ID
 	case "broughtBack":
+		if r.NotPushedBack {
+			return "brought back: " + of + "; its copy on the remote is not back: bctl branches undo " + r.ID + " tries again"
+		}
 		return "brought back: " + of
 	case "going":
 		return "being removed: " + of

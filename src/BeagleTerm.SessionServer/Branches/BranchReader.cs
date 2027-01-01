@@ -75,6 +75,35 @@ internal sealed class BranchReader(BacklogMain main, TimeProvider? time = null)
         return (await RepositoryGit.CommitAsync(folder, "HEAD", ct).ConfigureAwait(false)).Sha is { } commit ? commit[..12] : null;
     }
 
+    /// <summary>
+    /// The branches that were made in a folder since then, by git's own record of it: the folder moved to one in the second it was made, or it is
+    /// one of these, or of the folder's own, under another name. One that was there before and was only visited is none. Null: git did not say.
+    /// </summary>
+    public static async Task<IReadOnlySet<string>?> MadeInAsync(string folder, DateTime since, Func<string, bool> isOwn, CancellationToken ct)
+    {
+        const string Moved = "checkout: moving from ", Renamed = "Branch: renamed refs/heads/", To = " to ", ToBranch = " to refs/heads/";
+        if (await BranchLedger.HistoryAsync(folder, "HEAD", ct).ConfigureAwait(false) is not { } history) return null;
+        var visited = new Dictionary<string, HashSet<DateTime>>(StringComparer.Ordinal);
+        var made = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (at, what) in history.Reverse().Where(h => h.At >= since.AddSeconds(-1)))
+        {
+            if (what.StartsWith(Moved, StringComparison.Ordinal) && what.LastIndexOf(To, StringComparison.Ordinal) is > 0 and var to)
+            {
+                if (!visited.TryGetValue(what[(to + To.Length)..], out var when)) visited[what[(to + To.Length)..]] = when = [];
+                when.Add(at);
+            }
+            else if (what.StartsWith(Renamed, StringComparison.Ordinal) && what.IndexOf(ToBranch, StringComparison.Ordinal) is > 0 and var now)
+            {
+                var (before, after) = (what[Renamed.Length..now], what[(now + ToBranch.Length)..]);
+                if (isOwn(before) || made.Contains(before)) made.Add(after);
+                else if (visited.TryGetValue(before, out var when)) visited[after] = when;
+            }
+        }
+        foreach (var (branch, when) in visited.Where(v => !made.Contains(v.Key)))
+            if (await BranchLedger.BeginningAsync(folder, branch, ct).ConfigureAwait(false) is { } began && when.Any(w => (w - began.At).Duration() <= TimeSpan.FromSeconds(1))) made.Add(branch);
+        return made;
+    }
+
     /// <summary>What was committed in a folder before it moved on, by git's own record of what stood there (the reflog).</summary>
     /// <param name="Left">The last commit before each move, and the branch it was made on, or the commit when it was on none; null: not known.</param>
     /// <param name="Any">False: git keeps no such record here.</param>

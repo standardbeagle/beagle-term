@@ -337,7 +337,7 @@ public sealed class BacklogCloseTests : IDisposable
         Assert.Equal(BacklogStates.Running, s.Store.Get(next)!.State);
     }
 
-    /// <summary>A branch an agent has just made for its item has no commit yet, which is not the same as merged.</summary>
+    /// <summary>A branch an agent has just made for its item has no commit yet, which is not the same as merged. One that only looks like an item's is nobody's here.</summary>
     [Fact]
     public async Task A_new_branch_named_for_an_item_at_work_is_not_tidied_away()
     {
@@ -346,7 +346,7 @@ public sealed class BacklogCloseTests : IDisposable
         await Git(Checkout, "branch", item.Worktree!.Branch + "-next");
         await Git(Checkout, "branch", "bl/0123456789");
         await s.FollowBranchesAsync(Project, "app", CancellationToken.None);
-        Assert.Equal([item.Worktree.Branch, item.Worktree.Branch + "-next"], (await Git(Checkout, "for-each-ref", "--format=%(refname:short)", "refs/heads/bl")).Split('\n'));
+        Assert.Equal(new[] { "bl/0123456789", item.Worktree.Branch, item.Worktree.Branch + "-next" }.Order(StringComparer.Ordinal), (await Git(Checkout, "for-each-ref", "--format=%(refname:short)", "refs/heads/bl")).Split('\n'));
     }
 
     /// <summary>With its own folder gone, the only one left to read is the user's: what they do there is not the agent's.</summary>

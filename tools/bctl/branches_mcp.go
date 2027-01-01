@@ -63,7 +63,7 @@ func branchesMCPTools() []mcpTool {
 		{
 			Name: "merged_cleanup_list",
 			Description: "The merged branches this host's session server knows of, whether each goes by itself and why not, and what it removed: worktree, branch and the copy on the remote. " +
-				"Returns {mode, limit, counts, items:[{repository, branch, tip, worktree, verdict: due|stays|unproven, why}], records:[{id, branch, tip, worktree, at, state: going|gone|broughtBack}]}. Changes nothing.",
+				"Returns {mode, limit, counts, items:[{repository, branch, tip, worktree, verdict: due|stays|unproven, why}], records:[{id, branch, tip, worktree, at, state: going|gone|broughtBack, notPushedBack}]}. Changes nothing.",
 			InputSchema: schema(map[string]map[string]any{}),
 			Annotations: readOnly,
 			handler: func(s *mcpServer, a map[string]any) (string, error) {

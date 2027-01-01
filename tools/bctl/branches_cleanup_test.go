@@ -11,13 +11,14 @@ const mergedListJSON = `{"supported":true,"mode":"auto","pinned":false,"limit":2
 	`{"repository":"/work/app","branch":"old","tip":"a2","worktree":null,"verdict":"unproven","why":"nobody put down whose it is"},` +
 	`{"repository":"/work/app","branch":"bl/two","tip":"a3","worktree":"/work/wt/two","verdict":"stays","why":"its item bl_2 is not over"}],` +
 	`"records":[{"id":"merged_1","repository":"/work/app","branch":"bl/three","tip":"a4","worktree":"/work/wt/three","pushed":true,"at":1767088800000,"state":"gone"},` +
-	`{"id":"merged_2","repository":"/work/app","branch":"bl/four","tip":"a5","worktree":null,"pushed":false,"at":1767088800000,"state":"broughtBack"}]}`
+	`{"id":"merged_2","repository":"/work/app","branch":"bl/four","tip":"a5","worktree":null,"pushed":false,"at":1767088800000,"state":"broughtBack"},
+	{"id":"merged_3","repository":"/work/app","branch":"bl/six","pushed":false,"at":1767088800000,"state":"broughtBack","notPushedBack":true}]}`
 
 func TestMergedCleanup_SaysWhatGoesWhatCannotBeToldAndHowToBringBack(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"mergedCleanup.list": {mergedListJSON}}}
 	code, out, _ := runBranchesTest(c, "cleanup")
 	for _, want := range []string{"auto, at most 20 in one run", "1 due, 1 unproven, 1 stay", "its item is over", "nobody put down whose it is",
-		"removed: bl/three, /work/wt/three, its copy on the remote (/work/app); bctl branches undo merged_1", "brought back: bl/four (/work/app)"} {
+		"removed: bl/three, /work/wt/three, its copy on the remote (/work/app); bctl branches undo merged_1", "brought back: bl/four (/work/app)", "its copy on the remote is not back: bctl branches undo merged_3 tries again"} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Errorf("exit %d, no %q in:\n%s", code, want, out)
 		}

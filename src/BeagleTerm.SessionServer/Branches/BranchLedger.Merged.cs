@@ -2,6 +2,7 @@ using System.Globalization;
 using BeagleTerm.Capabilities;
 using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Lifetimes;
 
 namespace BeagleTerm.SessionServer.Branches;
 
@@ -15,43 +16,49 @@ internal sealed partial class BranchLedger
     /// Whether <see cref="TidyAsync"/> has anything to do for a project, going by the last look. It reads the repositories once more, which
     /// every look would double for a branch that only waits for somebody to end.
     /// </summary>
-    public bool HasToTidy(ProjectBranches seen, Func<BranchFacts, BranchClaim?> claim)
+    public bool HasToTidy(ProjectBranches seen, Func<BranchFacts, string?, BranchClaim?> claim)
     {
         if (seen.Dropped.Count > 0 || drops.Merged().Concat(drops.List()).Any(d => d.GoneAt is null && d.Project == seen.Project)) return true;
         var merged = seen.Branches.Where(b => b.Standing == BranchStanding.Merged).Select(b => b.Facts).ToList();
         if (merged.Count == 0 && Merged.Found.All(f => f.Project != seen.Project)) return false;
-        var now = string.Join('\n', merged.Select(f => $"{f.Name} {f.Tip} {f.Worktree} {WorkersOf(seen.Project, f).InUse} {claim(f)}"));
+        var now = string.Join('\n', merged.Select(f => $"{f.Name} {f.Tip} {f.Worktree} {WorkersOf(seen.Project, f).InUse} {claim(f, null)}"));
         if (!Merged.IsDue(seen.Project, now)) return false;
         Merged.WentThrough(seen.Project, now);
         return true;
     }
 
-    /// <summary>What is known of whoever a merged branch was made for: put down when it was made, else by the backlog. Null: nothing, or it is the user's.</summary>
-    private BranchClaim? ClaimOn(string repository, BranchFacts facts, Func<BranchFacts, BranchClaim?> claim)
+    /// <summary>
+    /// What is known of whoever a merged branch was made for: put down when it was made, else by the backlog. Null: nothing, or it is the user's.
+    /// What was made to stay stays, whoever's name it has.
+    /// </summary>
+    private BranchClaim? ClaimOn(string repository, BranchFacts facts, Func<BranchFacts, string?, BranchClaim?> claim)
     {
-        var known = claim(facts);
-        if (known is { Verdict: not MergedVerdict.Due }) return known;
-        LifetimeRecord? record;
+        LifetimeRecord? branch, tree;
         try
         {
-            record = Lifetimes?.Store is not { } store ? null
-                : (facts.Local ? store.Get(Thing.Branch(repository, facts.Name)) : null) ?? (facts.Worktree is { } tree ? store.Get(Thing.Worktree(tree)) : null);
+            branch = facts.Local ? Lifetimes?.Store.Get(Thing.Branch(repository, facts.Name)) : null;
+            tree = facts.Worktree is { } at ? Lifetimes?.Store.Get(Thing.Worktree(at)) : null;
         }
         catch (IOException) { return new(MergedVerdict.Unproven, "whose it is could not be read"); }
-        return record?.End.Kind switch
-        {
-            null => known,
-            // An item's own, which the backlog knows, or had forgotten when it was over.
-            EndKind.Merged when record.Owner.Kind == OwnerKind.BacklogItem => known is { MadeAfter: null } ? known : BranchClaim.Ended,
-            EndKind.Merged => new(MergedVerdict.Due, "its work is merged, and it was made to end then") { MustHoldWork = Lifetimes!.OwnerIsOver(record) != true },
-            // Made to stay, or to end some other way.
-            _ => known is { MadeAfter: null } ? known : null,
-        };
+        var record = branch ?? tree;
+        var ends = record?.End.Kind == EndKind.Merged;
+        var known = claim(facts, ends && record!.Owner is { Kind: OwnerKind.BacklogItem, Id: { } item } ? item : null);
+        if (known is { Verdict: MergedVerdict.Stays }) return known;
+        if (new[] { branch, tree }.FirstOrDefault(r => r?.End.Kind == EndKind.Outlives) is { } stays)
+            return known is null ? null : new(MergedVerdict.Stays, $"it was made to stay: {stays.End.Why}");
+        var folder = tree?.End.Kind == EndKind.Merged ? tree.Made : (DateTimeOffset?)null;
+        if (known is { Verdict: MergedVerdict.Due }) return known with { FolderPutDown = folder };
+        // Made to end some other way.
+        if (!ends) return record is null ? known : null;
+        // An item the backlog has forgotten is over.
+        return (record!.Owner.Kind == OwnerKind.BacklogItem ? BranchClaim.Ended
+            : new(MergedVerdict.Due, "its work is merged, and it was made to end then") { MustHoldWork = Lifetimes!.OwnerIsOver(record) != true })
+            with { Hold = known?.Hold, Folders = known?.Folders ?? [], PutDown = record.Made, FolderPutDown = folder };
     }
 
     /// <summary>Whether a merged branch goes, and why not. Null: it is none that the clean-up has to do with.</summary>
     private async Task<MergedFinding?> JudgeAsync(string project, string folder, string repository, BranchFacts facts, GitHubWork? requests,
-        Func<BranchFacts, BranchClaim?> claim, string stashes, CancellationToken ct)
+        Func<BranchFacts, string?, BranchClaim?> claim, string stashes, CancellationToken ct)
     {
         MergedFinding Says(MergedVerdict verdict, string why) => new(project, repository, facts.Name, facts.Tip, facts.Worktree, verdict, why);
         MergedFinding Stays(string why) => Says(MergedVerdict.Stays, why);
@@ -75,21 +82,35 @@ internal sealed partial class BranchLedger
         if (WorkersOf(project, facts).InUse) return Stays("somebody works in its folder");
         if (facts.Local && Lifetimes?.WhyKept(Thing.Branch(repository, facts.Name)) is { } wanted) return Stays(wanted);
         if (isThere && Lifetimes?.WhyKept(Thing.Worktree(facts.Worktree!)) is { } needed) return Stays(needed);
-        if (drops.Merged().Any(d => d.Repository == repository && d.Branch == name && d.Tip == facts.Tip && d.BroughtBackAt is not null)) return Stays("somebody had it brought back");
+        var past = drops.Merged().Where(d => d.Repository == repository && d.Branch == name).ToList();
+        if (past.Any(d => d.Tip == facts.Tip && d.BroughtBackAt is not null)) return Stays("somebody had it brought back");
+        // Its remote answered, and kept it: asked again it would say the same.
+        if (!facts.Local && past.Any(d => d.GoneAt is not null && (d.Tip == facts.Tip || d.Pushed == facts.Tip))) return Stays("its copy on the remote did not go");
         if (stashes.Split('\n').Any(s => s.StartsWith($"WIP on {name}: ", StringComparison.Ordinal) || s.StartsWith($"On {name}: ", StringComparison.Ordinal)))
             return Stays("changes of it are put away with git stash");
-        if (its.MadeAfter is not null || its.MustHoldWork)
+        var began = facts.Local ? await BeginningAsync(folder, facts.Name, ct).ConfigureAwait(false) : null;
+        if (its.PutDown is not null || its.MustHoldWork)
         {
-            if (!facts.Local || await BeginningAsync(folder, facts.Name, ct).ConfigureAwait(false) is not { } began) return Unproven("git does not say when it was made");
-            if (its.MadeAfter is { } since && began.At < since.AddSeconds(-1)) return Unproven("an agent worked on it that did not make it");
-            if (its.MustHoldWork && !began.HoldsWork) return Stays("nothing was committed on it yet");
+            if (began is null) return Unproven("git does not say when it was made");
+            if (IsAnother(began.Value.At, its.PutDown)) return Unproven("nobody put down whose it is: what is known is of an earlier branch of that name");
+            if (its.MustHoldWork && !began.Value.HoldsWork) return Stays("nothing was committed on it yet");
         }
-        if (!isThere) return Says(MergedVerdict.Due, its.Why);
+        if (isThere && !its.Folders.Any(f => WorktreeRemoval.IsSame(f, facts.Worktree)))
+        {
+            // Without a record it is theirs only if it was made together with the branch.
+            if (await BeginningOfAsync(facts.Worktree!, ct).ConfigureAwait(false) is not { } made
+                || (its.FolderPutDown is { } put ? IsAnother(made, put) : began is null || (made - began.Value.At).Duration() > TimeSpan.FromSeconds(2)))
+                return Unproven("nobody put down whose its folder is");
+        }
+        if (!isThere) return Says(MergedVerdict.Due, its.Why) with { Hold = its.Hold };
         var (_, loose, _, problem) = await LeftBehindAsync(facts.Worktree!, DateTime.UnixEpoch, ct).ConfigureAwait(false);
         if (problem is not null) return Unproven(problem);
         if (loose is not null) return Unproven($"commit {loose} was made in its folder on no branch");
-        return await Merged.WhyFolderStaysAsync(facts.Worktree!, ct).ConfigureAwait(false) is var (verdict, why) ? Says(verdict, why) : Says(MergedVerdict.Due, its.Why);
+        return await Merged.WhyFolderStaysAsync(facts.Worktree!, ct).ConfigureAwait(false) is var (verdict, why) ? Says(verdict, why) : Says(MergedVerdict.Due, its.Why) with { Hold = its.Hold };
     }
+
+    /// <summary>It was made so long after that was put down that it is another one of the same name.</summary>
+    private static bool IsAnother(DateTime made, DateTimeOffset? putDown) => putDown is { } at && made > at.UtcDateTime + LifetimeKeeper.Making;
 
     /// <summary>Somebody put down whose it is, and it is not for the clean-up.</summary>
     private bool IsOnRecord(string repository, BranchFacts facts)
@@ -105,14 +126,29 @@ internal sealed partial class BranchLedger
         (await RepositoryGit.ReadAsync(folder, ["stash", "list", "--format=%gs"], ct).ConfigureAwait(false)).Stdout;
 
     /// <summary>When a branch was made here and whether anything was committed on it, by git's own record of it (the reflog). Null: it does not go back that far.</summary>
-    private static async Task<(DateTime At, bool HoldsWork)?> BeginningAsync(string folder, string branch, CancellationToken ct)
+    internal static async Task<(DateTime At, bool HoldsWork)?> BeginningAsync(string folder, string branch, CancellationToken ct)
     {
-        var log = await RepositoryGit.ReadAsync(folder, ["log", "--walk-reflogs", "--date=unix", "--format=%gd%x00%gs", "refs/heads/" + branch, "--"], ct).ConfigureAwait(false);
+        if (await HistoryAsync(folder, "refs/heads/" + branch, ct).ConfigureAwait(false) is not { } lines) return null;
+        if (lines is not [.., var first] || !first.What.StartsWith("branch: Created", StringComparison.Ordinal)) return null;
+        return (first.At, lines.Any(l => l.What.StartsWith("commit", StringComparison.Ordinal) || l.What.StartsWith("cherry-pick", StringComparison.Ordinal)));
+    }
+
+    /// <summary>When a worktree was made, by git's record of what was checked out in it. Null: not known.</summary>
+    private static async Task<DateTime?> BeginningOfAsync(string worktree, CancellationToken ct) =>
+        await HistoryAsync(worktree, "HEAD", ct).ConfigureAwait(false) is [.., var first] ? first.At : null;
+
+    /// <summary>Git's own record of a name (the reflog), the newest first. Null: git did not say.</summary>
+    internal static async Task<IReadOnlyList<(DateTime At, string What)>?> HistoryAsync(string folder, string name, CancellationToken ct)
+    {
+        var log = await RepositoryGit.ReadAsync(folder, ["log", "--walk-reflogs", "--date=unix", "--format=%gd%x00%gs", name, "--"], ct).ConfigureAwait(false);
         if (log is not { ExitCode: 0, TimedOut: false, Truncated: false }) return null;
-        var lines = log.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        if (lines.Length == 0 || lines[^1].Split('\0') is not [var at, var what] || !what.StartsWith("branch: Created", StringComparison.Ordinal)
-            || !long.TryParse(at.AsSpan(at.LastIndexOf('{') + 1).TrimEnd('}'), NumberStyles.None, CultureInfo.InvariantCulture, out var second)) return null;
-        return (DateTimeOffset.FromUnixTimeSeconds(second).UtcDateTime, lines.Any(l => l.Split('\0') is [_, var did] && (did.StartsWith("commit", StringComparison.Ordinal) || did.StartsWith("cherry-pick", StringComparison.Ordinal))));
+        var lines = new List<(DateTime, string)>();
+        foreach (var line in log.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (line.Split('\0', 2) is not [var at, var what] || !long.TryParse(at.AsSpan(at.LastIndexOf('{') + 1).TrimEnd('}'), NumberStyles.None, CultureInfo.InvariantCulture, out var second)) return null;
+            lines.Add((DateTimeOffset.FromUnixTimeSeconds(second).UtcDateTime, what));
+        }
+        return lines;
     }
 
     /// <summary>
@@ -140,7 +176,7 @@ internal sealed partial class BranchLedger
             ServerLog.Log($"branches: that {name} goes could not be put on record ({ex.GetType().Name}); nothing was removed");
             return "that it goes could not be put on record";
         }
-        if (await RemoveAsync(project, folder, repository, facts, ct).ConfigureAwait(false) is not { } left)
+        if (await RemoveAsync(project, folder, repository, facts, ct, async at => (await Merged.WhyFolderStaysAsync(at, CancellationToken.None).ConfigureAwait(false))?.Why).ConfigureAwait(false) is not { } left)
         {
             drops.Gone(record);
             ServerLog.Log($"branches: {name} at {facts.Tip[..12]} is merged and gone{(facts.Worktree is { } was ? ", with " + was : "")}");
@@ -178,12 +214,19 @@ internal sealed partial class BranchLedger
             {
                 // All of it is there: nothing has happened.
                 if (isThere || record.Worktree is null) drops.Withdraw(record);
+                // Its folder went, and somebody has the branch in another one: that is as far as it goes.
+                else if (await new WorktreeRemoval(repository) { Branch = record.Branch }.IsCheckedOutAsync(null).ConfigureAwait(false)) drops.Gone(record);
                 continue;
             }
             if (tip is null && !isThere)
             {
                 var copy = record is { Remote: { } remote, Pushed: not null } ? new PushedCopy(folder, remote, record.Branch) : null;
-                if (await new WorktreeRemoval(repository) { Path = record.Worktree, Tip = record.Tip, Pushed = copy }.RemoveAsync(Lifetimes?.Store, ct).ConfigureAwait(false) is not null) continue;
+                if (copy is not null && IsAway(repository, copy.Remote)) continue;
+                if (await new WorktreeRemoval(repository) { Path = record.Worktree, Tip = record.Tip, Pushed = copy }.RemoveAsync(Lifetimes?.Store, ct).ConfigureAwait(false) is { } rest)
+                {
+                    if (rest.Step == RemovalStep.Pushed) NotAnswered(repository, copy?.Remote);
+                    continue;
+                }
                 done++;
             }
             // Somebody went on with it, or made another of that name: that one is judged by what it is.
@@ -204,17 +247,19 @@ internal sealed partial class BranchLedger
         try
         {
             if (drops.Merged().FirstOrDefault(d => d.Id == id) is not { } record || !Directory.Exists(record.Repository)) return UndoOutcome.NotFound;
-            if (record.GoneAt is null) return UndoOutcome.StillGoing;
             var (repository, reference) = (record.Repository, "refs/heads/" + record.Branch);
             var (tip, told) = await GitHereAsync(["rev-parse", "--verify", "--quiet", reference]).ConfigureAwait(false) is var at && at.ExitCode == 0 ? (at.Stdout.Trim(), true) : ((string?)null, at is { TimedOut: false, ExitCode: 1 });
             if (!told) return UndoOutcome.Failed;
+            // Of one whose branch and folder are gone, only the remote or some files are waited for.
+            if (record.GoneAt is null && (tip is not null || record.Worktree is { } going && (Directory.Exists(going) || File.Exists(Path.Combine(going + WorktreeRemoval.Aside, ".git"))))) return UndoOutcome.StillGoing;
             if (tip is not null && tip != record.Tip) return UndoOutcome.Moved;
             // There, and a worktree: it was brought back before.
             var isBack = record.Worktree is { } own && Directory.Exists(own) && (await RepositoryGit.CommitAsync(own, "HEAD", ct).ConfigureAwait(false)).Sha == record.Tip && tip is not null;
             if (record.Worktree is { } path && !isBack && Path.Exists(path)) return UndoOutcome.FolderTaken;
-            // On record first: a run that comes upon the branch leaves it alone.
-            try { drops.Write(record with { BroughtBackAt = Now }); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return UndoOutcome.Failed; }
+            // Whose it is now comes first: a run that comes upon the branch leaves it alone, also if this is cut off.
+            var end = LifetimeEnd.Outlives("somebody had it brought back");
+            try { Lifetimes?.Store.Write(Thing.Branch(repository, record.Branch), LifetimeOwner.User, end); }
+            catch (IOException) { return UndoOutcome.Failed; }
             if (tip is null)
             {
                 if (record.Bundle is not null) await GitHereAsync(["bundle", "unbundle", drops.BundleFor(record.Id)]).ConfigureAwait(false);
@@ -224,18 +269,26 @@ internal sealed partial class BranchLedger
             var folder = Path.GetFileName(repository) == ".git" ? Path.GetDirectoryName(repository)! : repository;
             if (record.Worktree is { } tree && !isBack)
             {
-                var creation = new WorktreeCreation(folder, record.Branch, LifetimeOwner.User, LifetimeEnd.Outlives("somebody had it brought back")) { Path = tree, BranchExists = true, MayBeListed = true };
+                var creation = new WorktreeCreation(folder, record.Branch, LifetimeOwner.User, end) { Path = tree, BranchExists = true, MayBeListed = true };
                 if ((await creation.MakeAsync(Lifetimes?.Store, CancellationToken.None).ConfigureAwait(false)).ExitCode != 0) return UndoOutcome.Failed;
             }
-            ServerLog.Log($"branches: {record.Branch} was brought back at {record.Tip[..12]}");
-            if (record is { Remote: { } remote, Pushed: { } pushed }
-                && (await RepositoryGit.RunUnattendedAsync(folder, ["push", "--quiet", "--no-verify", remote, $"{pushed}:{reference}"], ct).ConfigureAwait(false)).ExitCode != 0)
-                ServerLog.Log($"branches: {record.Branch} could not be pushed again");
+            var lacks = record is { Remote: { } remote, Pushed: { } pushed } && !await PushAgainAsync(folder, remote, pushed, reference, ct).ConfigureAwait(false);
+            try { drops.Write(record with { BroughtBackAt = Now, GoneAt = record.GoneAt ?? Now, NotPushedBack = lacks }); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return UndoOutcome.Failed; }
+            ServerLog.Log($"branches: {record.Branch} was brought back at {record.Tip[..12]}{(lacks ? ", and could not be pushed again" : "")}");
             return UndoOutcome.Done;
 
             Task<BeagleTerm.Utilities.ProcessRunner.BoundedResult> GitHereAsync(IReadOnlyList<string> args) =>
                 RepositoryGit.RunAsync(repository, ["--git-dir=" + repository, .. args], CancellationToken.None);
         }
         finally { _removing.Release(); }
+    }
+
+    /// <summary>Puts the copy on the remote again, where there is none: somebody may have made another of that name.</summary>
+    private static async Task<bool> PushAgainAsync(string folder, string remote, string commit, string reference, CancellationToken ct)
+    {
+        if ((await RepositoryGit.RunUnattendedAsync(folder, ["push", "--quiet", "--no-verify", $"--force-with-lease={reference}:", remote, $"{commit}:{reference}"], ct).ConfigureAwait(false)).ExitCode == 0) return true;
+        var there = await RepositoryGit.RunUnattendedAsync(folder, ["ls-remote", remote, reference], ct).ConfigureAwait(false);
+        return there is { ExitCode: 0, TimedOut: false } && there.Stdout.StartsWith(commit, StringComparison.Ordinal);
     }
 }

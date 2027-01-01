@@ -1,6 +1,8 @@
 using BeagleTerm.Capabilities;
+using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Branches;
+using BeagleTerm.SessionServer.Lifetimes;
 using BeagleTerm.Utilities;
 using Microsoft.Extensions.Time.Testing;
 
@@ -60,16 +62,17 @@ sealed class MergedCleanupDriver : IScenarioDriver
     private void StartServer()
     {
         var merged = new MergedCleanup(time: _time) { HeldOpen = _ => _held, Unproven = (path, _) => _flagged.Add(path) };
+        var lifetimes = new LifetimeKeeper(new LifetimeStore(Path.Combine(_root, "records"), _time), _time) { Temporary = Path.Combine(_root, "temporary") };
         _ledger = new BranchLedger(_main, _drops, _time)
         {
-            FoldersOf = _ => [Checkout], Merged = merged,
+            FoldersOf = _ => [Checkout], Merged = merged, Lifetimes = lifetimes,
             RequestsOf = (_, _) => Task.FromResult<GitHubWork?>(new GitHubWork(GitHubWorkStates.Ok, DefaultBranch: "main") { Merged = [.. _merged] }),
             WorkersOf = (_, _) => BranchWorkers.None,
         };
         _backlog = new BacklogService(_store, _time, maxRunning: 2)
         {
             NudgeOnChange = false, InstanceId = "statewalk", ProjectRoot = _ => Checkout, IsLive = _live.Contains, AgentFolders = () => [Checkout],
-            Worktrees = new GitBacklogWorktrees { Main = _main, Merged = merged }, Main = _main, Branches = _ledger, FollowedProjects = () => [(Project, "app")],
+            Worktrees = new GitBacklogWorktrees { Main = _main, Merged = merged, Lifetimes = lifetimes }, Main = _main, Branches = _ledger, FollowedProjects = () => [(Project, "app")],
             Start = (item, _, _, _) =>
             {
                 var pid = item.ProcessId ?? "p-" + item.Id;

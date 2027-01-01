@@ -15,8 +15,12 @@ internal sealed record BranchClaim(MergedVerdict Verdict, string Why)
 {
     public static readonly BranchClaim Ended = new(MergedVerdict.Due, "its work is merged and its item is over");
 
-    /// <summary>An agent was seen on it, and it is that agent's only if it was made since then; null: whose it is, is known.</summary>
-    public DateTime? MadeAfter { get; init; }
+    /// <summary>When it was put down whose the branch is: a branch of that name made later is another one. Null: its name says whose it is.</summary>
+    public DateTimeOffset? PutDown { get; init; }
+    /// <summary>The same of its worktree; null: nothing was put down.</summary>
+    public DateTimeOffset? FolderPutDown { get; init; }
+    /// <summary>The folders its items had: one of these is theirs without a record.</summary>
+    public IReadOnlyList<string> Folders { get; init; } = [];
     /// <summary>Keeps its items from going on while it is removed; null from it: one has just done so. Null: nobody could.</summary>
     public Func<IDisposable?>? Hold { get; init; }
     /// <summary>Its owner may be there still: as long as nothing was committed on it, it is not merged but new.</summary>
@@ -24,7 +28,11 @@ internal sealed record BranchClaim(MergedVerdict Verdict, string Why)
 }
 
 /// <summary>A merged branch, and what the clean-up makes of it.</summary>
-internal sealed record MergedFinding(string Project, string Repository, string Branch, string Tip, string? Worktree, MergedVerdict Verdict, string Why);
+internal sealed record MergedFinding(string Project, string Repository, string Branch, string Tip, string? Worktree, MergedVerdict Verdict, string Why)
+{
+    /// <inheritdoc cref="BranchClaim.Hold"/>
+    public Func<IDisposable?>? Hold { get; init; }
+}
 
 /// <summary>
 /// The host duty that removes a worktree, its branch and the branch's copy on the remote once the work is merged and whoever it was made
@@ -169,8 +177,17 @@ internal sealed class MergedCleanup : IDisposable
             named = files;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (MergedVerdict.Unproven, "its files could not be gone through"); }
-        return named.Count > 0 && await NotInGitAsync(folder, named, ct).ConfigureAwait(false) is { } file
-            ? (MergedVerdict.Unproven, $"{file} may hold keys or data, and no commit has it") : null;
+        if (named.Count > 0 && await NotInGitAsync(folder, named, ct).ConfigureAwait(false) is { } file) return (MergedVerdict.Unproven, $"{file} may hold keys or data, and no commit has it");
+        return await OverlookedAsync(folder, ct).ConfigureAwait(false) is { } overlooked ? (MergedVerdict.Unproven, overlooked) : null;
+    }
+
+    /// <summary>A file git was told not to look at for changes (assume-unchanged, skip-worktree): its status says nothing of it. A sparse checkout has none of those here.</summary>
+    private static async Task<string?> OverlookedAsync(string folder, CancellationToken ct)
+    {
+        var all = await RepositoryGit.ReadAsync(folder, ["ls-files", "-v", "-z"], ct).ConfigureAwait(false);
+        if (all is not { ExitCode: 0, TimedOut: false, Truncated: false }) return "git does not say which of its files it overlooks";
+        return all.Stdout.Split('\0').FirstOrDefault(l => l.Length > 2 && (char.IsAsciiLetterLower(l[0]) || l[0] == 'S') && File.Exists(Path.Combine(folder, l[2..]))) is { } file
+            ? $"git was told to overlook changes of {file[2..]}" : null;
     }
 
     /// <summary>

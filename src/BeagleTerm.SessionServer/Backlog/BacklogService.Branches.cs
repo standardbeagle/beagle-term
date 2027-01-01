@@ -1,3 +1,4 @@
+using BeagleTerm.Lifetimes;
 using BeagleTerm.Utilities;
 using BeagleTerm.SessionServer.Branches;
 
@@ -151,7 +152,7 @@ internal sealed partial class BacklogService
             .Select(i => Owns(i)).ToList();
         bool Decides(BranchFacts f) => f.Commits == 0 && open.Any(own => IsOneOf(own, f));
         var now = await ledger.LookAsync(project, ct, asked, Decides).ConfigureAwait(false);
-        await NoteOwnBranchesAsync(project, now, ct).ConfigureAwait(false);
+        await NoteOwnBranchesAsync(ledger, project, now, ct).ConfigureAwait(false);
         var claim = ClaimsOn(project);
         if (ledger.HasToTidy(now, claim) && await ledger.TidyAsync(project, claim, ct).ConfigureAwait(false) > 0)
             now = await ledger.LookAsync(project, ct, now: false, Decides).ConfigureAwait(false);
@@ -245,46 +246,54 @@ internal sealed partial class BacklogService
     private readonly Dictionary<string, DateTime?> _askedWhatItMade = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Puts the branches an ended item's agent made in its folder on the item, as git's record of that folder has them: nothing else says whose
-    /// those are that nobody saw it on, and the record goes with the folder. Asked once, while the project has a branch nobody is known to have made.
-    /// Within <see cref="_follows"/>.
+    /// Puts down that the branches an ended item's agent made in its folder are the item's, and end when they are merged: on the item, and on
+    /// record (<see cref="LifetimeStore"/>). Git's own record of that folder has them, and it goes with the folder. One the agent only worked on
+    /// is not among them. Asked once for each end. Within <see cref="_follows"/>.
     /// </summary>
-    private async Task NoteOwnBranchesAsync(string project, ProjectBranches now, CancellationToken ct)
+    private async Task NoteOwnBranchesAsync(BranchLedger ledger, string project, ProjectBranches now, CancellationToken ct)
     {
-        var items = _store.List().Where(i => i.Project == project && !i.IsBranchSettler).ToList();
-        var owns = items.Select(i => Owns(i)).ToList();
-        var nobodys = now.Branches.Select(b => b.Facts).Where(f => f is { Local: true, Detached: false } && !IsOurs(f.Name) && !owns.Any(own => own(f.Name))).ToDictionary(f => f.Name, f => f.Tip, StringComparer.Ordinal);
-        if (nobodys.Count == 0) return;
-        foreach (var item in items.Where(i => i is { State: BacklogStates.Finished or BacklogStates.Failed, StartedAt: not null, Worktree: { } tree } && Directory.Exists(tree.Path)))
+        foreach (var item in _store.List().Where(i => i.Project == project && !i.IsBranchSettler
+            && i is { State: BacklogStates.Finished or BacklogStates.Failed, StartedAt: not null, Worktree: { } tree } && Directory.Exists(tree.Path)).ToList())
         {
             if (_askedWhatItMade.TryGetValue(item.Id, out var ended) && ended == item.EndedAt) continue;
             var folder = item.Worktree!.Path;
-            if (await BranchReader.TrailAsync(folder, item.StartedAt!.Value, ct).ConfigureAwait(false) is not { } trail
-                || await BranchReader.StandsOnAsync(folder, ct).ConfigureAwait(false) is not { } stands) continue;
+            if (await BranchReader.MadeInAsync(folder, item.StartedAt!.Value, b => BacklogBranchName.IsFor(b, item.Id) || b == item.Worktree.Branch, ct).ConfigureAwait(false) is not { } names
+                || await RepositoryGit.CommonAsync(folder, ct).ConfigureAwait(false) is not { } repository) continue;
+            var made = now.Branches.Select(b => b.Facts).Where(f => f is { Local: true, Detached: false } && names.Contains(f.Name) && MayBeOwn(item, f.Name)).ToDictionary(f => f.Name, f => f.Tip, StringComparer.Ordinal);
+            try
+            {
+                foreach (var branch in made.Keys.Select(b => Thing.Branch(repository, b)))
+                    if (ledger.Lifetimes?.Store is { } records && records.Get(branch) is null) records.Write(branch, LifetimeOwner.Item(item.Id), LifetimeEnd.Merged);
+            }
+            catch (IOException) { continue; } // the next look asks again
             _askedWhatItMade[item.Id] = item.EndedAt;
-            var made = trail.Left.Select(l => l.On).Append(stands).OfType<string>().Where(nobodys.ContainsKey).Distinct(StringComparer.Ordinal).ToList();
             if (made.Count > 0)
-                Touch(item.Id, i => i.EndedAt == item.EndedAt ? i with { BranchTips = new Dictionary<string, string>(made.ToDictionary(b => b, b => nobodys[b]).Concat(i.BranchTips ?? new Dictionary<string, string>()).DistinctBy(t => t.Key), StringComparer.Ordinal) } : i);
+                Touch(item.Id, i => i.EndedAt == item.EndedAt ? i with { BranchTips = new Dictionary<string, string>(made.Concat(i.BranchTips ?? new Dictionary<string, string>()).DistinctBy(t => t.Key), StringComparer.Ordinal) } : i);
         }
     }
 
     /// <summary>
     /// What the backlog says of a merged branch. An item that is not over keeps all of its branches: its agent may have done nothing yet, which
-    /// is not the same as merged, and one that was reopened goes on with them. Those BeagleTerm named for an item or a thread go once that is
-    /// over, and so does one the item's agent made under a name of its own. Of any other it knows nothing.
+    /// is not the same as merged, and one that was reopened goes on with them. Those named for an item, and those put down for it, go once it is
+    /// over. That its agent was seen on one does not make it the item's, and neither does a name like an item's that no item here has.
     /// </summary>
-    private Func<BranchFacts, BranchClaim?> ClaimsOn(string project)
+    private Func<BranchFacts, string?, BranchClaim?> ClaimsOn(string project)
     {
         var items = _store.List().Where(i => i.Project == project).ToList();
-        // One that settles branches has none of its own: what it came for goes as soon as it is merged, if its agent is not in the folder.
-        var owners = items.Where(i => !i.IsBranchSettler).Select(i => (Item: i, Owns: Owns(i))).ToList();
-        return facts =>
+        // One that settles branches has none of its own but that named for it: what it came for goes as soon as it is merged, if its agent is not in the folder.
+        var owners = items.Select(i => (Item: i, Owns: i.IsBranchSettler ? b => BacklogBranchName.IsFor(b, i.Id) : Owns(i), IsNamed: IsNamedFor(i))).ToList();
+        return (facts, putDownFor) =>
         {
             if (items.FirstOrDefault(i => i.IsActive && (i.Worktree?.Branch == facts.Name || BacklogBranchName.IsFor(facts.Name, i.Id))) is { } atIt) return Open(atIt);
             var its = owners.Where(o => IsOneOf(o.Owns, facts)).Select(o => o.Item).ToList();
+            // As it is now: it may have been added since.
+            if (putDownFor is not null && its.All(i => i.Id != putDownFor) && _store.Get(putDownFor) is { } put) its.Add(put);
             if (its.FirstOrDefault(i => i.State is not (BacklogStates.Finished or BacklogStates.Failed)) is { } open) return Open(open);
-            if (IsOurs(BranchLedger.NameThere(facts))) return BranchClaim.Ended with { Hold = () => Hold(its) };
-            return its.Count == 0 ? null : BranchClaim.Ended with { Hold = () => Hold(its), MadeAfter = its.Min(i => i.StartedAt ?? i.CreatedAt) };
+            if (its.Count == 0) return null;
+            return (owners.Any(o => IsOneOf(o.IsNamed, facts)) ? BranchClaim.Ended : new(MergedVerdict.Unproven, "an agent worked on it, and nothing says that it made it")) with
+            {
+                Hold = () => Hold(its), Folders = [.. its.SelectMany(i => (i.KeptWorktrees ?? []).Select(k => k.Worktree.Path).Append(i.Worktree?.Path)).OfType<string>()],
+            };
         };
         IDisposable? Hold(IReadOnlyList<BacklogItem> its)
         {
@@ -298,6 +307,10 @@ internal sealed partial class BacklogService
         }
         static BranchClaim Open(BacklogItem item) => new(MergedVerdict.Stays, $"its item {item.Id} is not over");
     }
+
+    /// <summary>BeagleTerm gave it to the item, or it has the item's name.</summary>
+    private static Func<string, bool> IsNamedFor(BacklogItem item) => branch => BacklogBranchName.IsFor(branch, item.Id)
+        || !item.IsBranchSettler && (item.Worktree?.Branch == branch || item.KeptWorktrees?.Any(k => k.Worktree.Branch == branch) == true);
 
     private sealed class Releaser(Action release) : IDisposable
     {

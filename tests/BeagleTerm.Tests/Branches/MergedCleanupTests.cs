@@ -30,7 +30,7 @@ public sealed class MergedCleanupTests : IDisposable
     private readonly BranchDrops _drops;
     private readonly BranchLedger _ledger;
     private GitHubWork? _requests;
-    private Func<BranchFacts, BranchClaim?> _claim = f => f.Name.StartsWith("bl/", StringComparison.Ordinal) ? BranchClaim.Ended : null;
+    private Func<BranchFacts, string?, BranchClaim?> _claim = (f, _) => f.Name.StartsWith("bl/", StringComparison.Ordinal) ? BranchClaim.Ended : null;
 
     public MergedCleanupTests()
     {
@@ -155,6 +155,8 @@ public sealed class MergedCleanupTests : IDisposable
     [InlineData("half", false, "half done")]
     [InlineData("nested", true, "another repository")]
     [InlineData("loose", true, "on no branch")]
+    [InlineData("assumed", true, "overlook changes of bl-one.txt")]
+    [InlineData("skipped", true, "overlook changes of bl-one.txt")]
     [InlineData("request", false, "pull request 7")]
     [InlineData("needed", false, "the terminal t1")]
     public async Task What_somebody_may_still_want_keeps_all(string what, bool unproven, string why)
@@ -175,6 +177,10 @@ public sealed class MergedCleanupTests : IDisposable
                 await Git(tree, "add", "loose.txt");
                 await Git(tree, "commit", "-q", "-m", "loose");
                 await Git(tree, "checkout", "-q", "bl/one");
+                break;
+            case "assumed" or "skipped":
+                await Git(tree, "update-index", what == "assumed" ? "--assume-unchanged" : "--skip-worktree", "bl-one.txt");
+                await File.AppendAllTextAsync(Path.Combine(tree, "bl-one.txt"), "more\n");
                 break;
             case "request":
                 _requests = new GitHubWork(GitHubWorkStates.Ok, PullRequestsTotal: 1, DefaultBranch: "main")
@@ -221,23 +227,106 @@ public sealed class MergedCleanupTests : IDisposable
     }
 
     [Fact]
-    public async Task A_branch_an_agent_worked_on_is_its_own_only_if_it_was_made_since()
+    public async Task A_record_is_of_the_branch_it_was_written_for_and_not_of_a_later_one_of_that_name()
     {
-        await Merged("theirs");
-        _claim = _ => BranchClaim.Ended with { MadeAfter = DateTime.UtcNow.AddMinutes(5) };
-        await Stays(MergedVerdict.Unproven, "did not make it", "theirs");
-        _claim = _ => BranchClaim.Ended with { MadeAfter = DateTime.UtcNow.AddMinutes(-5) };
-        await Goes("theirs");
+        await Merged("fix");
+        var old = new LifetimeStore(Under("records"), new FakeTimeProvider(DateTimeOffset.UtcNow.AddHours(-1)));
+        foreach (var thing in new[] { Thing.Branch(Repository, "fix"), Thing.Worktree(Tree("fix")) }) old.Write(thing, LifetimeOwner.Item("bl_gone"), LifetimeEnd.Merged);
+        await Stays(MergedVerdict.Unproven, "earlier branch", "fix");
+
+        _records.Write(Thing.Branch(Repository, "fix"), LifetimeOwner.Item("bl_gone"), LifetimeEnd.Merged);
+        _records.Write(Thing.Worktree(Tree("fix")), LifetimeOwner.Item("bl_gone"), LifetimeEnd.Merged);
+        await Goes("fix");
+        Assert.Null(_records.Get(Thing.Branch(Repository, "fix")));
+        Assert.Null(_records.Get(Thing.Worktree(Tree("fix"))));
+    }
+
+    [Fact]
+    public async Task A_second_folder_somebody_made_for_the_branch_keeps_it()
+    {
+        var tree = await Merged();
+        await Git(Checkout, "worktree", "remove", tree);
+        // Git's record has seconds.
+        await Task.Delay(TimeSpan.FromSeconds(3));
+        await Git(Checkout, "worktree", "add", "-q", tree, "bl/one");
+        await Stays(MergedVerdict.Unproven, "whose its folder is");
+        _claim = (_, _) => BranchClaim.Ended with { Folders = [tree] };
+        await Goes();
+    }
+
+    [Fact]
+    public async Task A_branch_somebody_switched_to_meanwhile_is_not_taken_from_under_their_folder()
+    {
+        var tree = await Merged();
+        var tip = await Git(tree, "rev-parse", "HEAD");
+        await Git(Checkout, "worktree", "remove", tree);
+        await Git(Checkout, "checkout", "-q", "bl/one");
+        Assert.Equal(RemovalStep.Branch, (await new WorktreeRemoval(Repository) { Branch = "bl/one", Tip = tip }.RemoveAsync(null, CancellationToken.None))?.Step);
+        Assert.Equal(tip, await Git(Checkout, "rev-parse", "HEAD"));
+    }
+
+    [Fact]
+    public async Task What_came_into_the_folder_after_it_was_judged_keeps_it()
+    {
+        var tree = await Merged();
+        var left = await new WorktreeRemoval(Repository) { Path = tree, WhyKept = at => Task.FromResult<string?>(Directory.Exists(tree) ? null : "keys") }.RemoveAsync(null, CancellationToken.None);
+        Assert.Equal((RemovalStep.Worktree, "keys"), (left!.Step, left.Printed));
+        Assert.Equal("", await Git(tree, "status", "--porcelain"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task What_the_remote_keeps_is_not_asked_for_again(bool pushedTo)
+    {
+        var tree = await Merged();
+        if (pushedTo)
+        {
+            await Git(_temp.Path, "clone", "-q", "-b", "bl/one", Remote, Under("theirs"));
+            await Git(Under("theirs"), "commit", "-q", "--allow-empty", "-m", "theirs");
+            await Git(Under("theirs"), "push", "-q", "origin", "bl/one");
+        }
+        else await Git(Remote, "config", "receive.denyDeletes", "true");
+        Assert.Equal(1, await Tidy());
+        Assert.False(Directory.Exists(tree) || await IsHere("bl/one"));
+        Assert.True(await IsThere("bl/one"));
+        Assert.NotNull(_drops.Merged().Single().GoneAt);
+        Assert.Equal(0, await Tidy());
+        Assert.Contains("did not go", Finding().Why);
+    }
+
+    [Fact]
+    public async Task A_remote_that_does_not_answer_holds_up_neither_the_others_nor_the_way_back()
+    {
+        var tree = await Merged();
+        await Merged("bl/two");
+        Directory.Move(Remote, Under("away"));
+        Assert.Equal(0, await Tidy());
+        var record = _drops.Merged().Single();
+        Assert.Null(record.GoneAt);
+        // Nothing more is begun while the remote is away.
+        var other = record.Branch == "bl/one" ? "bl/two" : "bl/one";
+        Assert.Contains("once its remote answers", Finding(other).Why);
+        Assert.True(Directory.Exists(Tree(other)));
+
+        Assert.Equal(BranchLedger.UndoOutcome.Done, await _ledger.UndoAsync(record.Id, CancellationToken.None));
+        Assert.True(_drops.Merged().Single().NotPushedBack && Directory.Exists(Tree(record.Branch)));
+        Directory.Move(Under("away"), Remote);
+        Assert.Equal(BranchLedger.UndoOutcome.Done, await _ledger.UndoAsync(record.Id, CancellationToken.None));
+        Assert.False(_drops.Merged().Single().NotPushedBack);
+        _time.Advance(BranchLedger.AwayFor);
+        await Goes(other);
+        Assert.True(Directory.Exists(Tree(record.Branch)) && await IsThere(record.Branch));
     }
 
     [Fact]
     public async Task Nobody_goes_on_with_it_while_it_is_removed()
     {
         var tree = await Merged();
-        _claim = _ => BranchClaim.Ended with { Hold = () => null };
+        _claim = (_, _) => BranchClaim.Ended with { Hold = () => null };
         await Stays(MergedVerdict.Stays, "has just gone on");
         var held = new List<bool>();
-        _claim = _ => BranchClaim.Ended with { Hold = () => { held.Add(Directory.Exists(tree)); return new Held(() => held.Add(Directory.Exists(tree))); } };
+        _claim = (_, _) => BranchClaim.Ended with { Hold = () => { held.Add(Directory.Exists(tree)); return new Held(() => held.Add(Directory.Exists(tree))); } };
         await Goes();
         Assert.Equal([true, false], held);
     }
@@ -295,6 +384,13 @@ public sealed class MergedCleanupTests : IDisposable
         Assert.Equal((tip, tip, "work\n"), (await Git(tree, "rev-parse", "HEAD"), await Git(Remote, "rev-parse", "bl/one"), await File.ReadAllTextAsync(Path.Combine(tree, "bl-one.txt"))));
         Assert.Equal(0, await Tidy());
         Assert.True(Directory.Exists(tree) && await IsThere("bl/one"));
+        // Also once it was gone on with, and that is merged.
+        await Git(tree, "commit", "-q", "--allow-empty", "-m", "on");
+        await Git(Checkout, "merge", "-q", "--no-ff", "bl/one", "-m", "again");
+        await Git(Checkout, "push", "-q", "origin", "main");
+        Assert.Equal(0, await Tidy());
+        Assert.Contains("brought back", Finding().Why);
+        await Git(tree, "reset", "-q", "--hard", tip);
         // Asked twice, it is the same.
         Assert.Equal(BranchLedger.UndoOutcome.Done, await _ledger.UndoAsync(id, CancellationToken.None));
     }
