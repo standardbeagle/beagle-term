@@ -1155,12 +1155,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
     /// <summary>
     /// The outcome of a command that ended without throwing: abandoned (it ignored the cancel and still runs on the
-    /// host) is not known; cancelled is the owner's; otherwise its exit code decides (<see cref="RunOutcome.FromExit"/>).
+    /// host) was not seen to end, whatever else is known of it (<see cref="Jobs.JobEnd"/>).
     /// </summary>
     internal static RunOutcome ExecOutcome(int exitCode, string? command, bool cancelled, bool abandoned) =>
-        abandoned ? new(RunOutcome.Unknown, "abandoned")
-        : cancelled ? new(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner)
-        : RunOutcome.FromExit(exitCode, command);
+        new Jobs.JobEnd(command) { ExitCode = exitCode, Cancelled = cancelled, Unseen = abandoned ? "abandoned" : null }.Outcome;
 
     /// <summary>
     /// How long a cancelled RUNNING command gets to stop before it is reported abandoned, however it was cancelled:
