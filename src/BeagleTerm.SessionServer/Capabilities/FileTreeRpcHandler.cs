@@ -58,9 +58,23 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
     internal const int MaxNativeOperations = 8;
     private readonly SemaphoreSlim _nativeSlots;
     private readonly TimeSpan _listStatTimeout;
+    private readonly TimeProvider _time;
+
+    /// <summary>How long an operation waits for a free slot before it is refused. Part of its <see cref="ListStatTimeout"/>.</summary>
+    internal static readonly TimeSpan SlotWait = TimeSpan.FromSeconds(5);
+    /// <summary>
+    /// Operations that may wait for a slot at once. Each also holds one of its client's
+    /// <see cref="ClientDispatchScheduler.MaxOutstanding"/> execution slots, so this many and
+    /// <see cref="MaxNativeOperations"/> together stay below that.
+    /// </summary>
+    internal const int MaxWaitingOperations = 16;
+    /// <summary>Public message for an operation that got no slot.</summary>
+    internal const string BusyMessage = "The file system is busy with other requests. Try again in a moment.";
+    private readonly int _maxWaiting;
+    private int _waiting;
     // Slots released by the deadline while their syscall is still wedged. A dead mount never
     // answers, so without the deadline-side release eight of those held the whole pool for the
-    // daemon's lifetime and every later list/stat answered "capacity reached".
+    // daemon's lifetime and every later list/stat was refused.
     private int _lostNativeSlots;
     /// <summary>
     /// Wedged syscalls whose slot may be reclaimed while they are still running. Reclaiming is
@@ -69,7 +83,7 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
     /// limit into eight NEW threads every <see cref="ListStatTimeout"/> for as long as a client
     /// kept asking about that mount. Past this many, a timed-out call keeps its slot until its
     /// syscall really ends: blocked threads are capped at
-    /// <see cref="MaxNativeOperations"/> + this, and a mount that dead answers "capacity reached".
+    /// <see cref="MaxNativeOperations"/> + this, and a mount that dead answers <see cref="BusyMessage"/>.
     /// </summary>
     internal const int MaxAbandonedNativeOperations = 16;
     private readonly int _maxAbandoned;
@@ -102,14 +116,20 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
     /// <summary>Timed-out syscalls still parked on a thread after their slot was reclaimed.</summary>
     internal int AbandonedNativeOperations => Volatile.Read(ref _abandonedRunning);
 
+    /// <summary>Operations waiting for a slot.</summary>
+    internal int WaitingOperations => Volatile.Read(ref _waiting);
+
     public FileTreeRpcHandler() : this(new SemaphoreSlim(MaxNativeOperations, MaxNativeOperations), ListStatTimeout) { }
 
     internal FileTreeRpcHandler(SemaphoreSlim nativeSlots, TimeSpan listStatTimeout,
-        int maxAbandoned = MaxAbandonedNativeOperations)
+        int maxAbandoned = MaxAbandonedNativeOperations, int maxWaiting = MaxWaitingOperations,
+        TimeProvider? time = null)
     {
         _nativeSlots = nativeSlots;
         _listStatTimeout = listStatTimeout;
         _maxAbandoned = maxAbandoned;
+        _maxWaiting = maxWaiting;
+        _time = time ?? TimeProvider.System;
         Register("filetree.list", RpcWork.Plumbing, HandleList);
         Register("filetree.stat", RpcWork.Plumbing, HandleStat);
         Register("filetree.watch", RpcWork.Plumbing, HandleWatch);
@@ -175,7 +195,7 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
             object result;
             try
             {
-                result = await RunNativeAsync(connectionToken, compute).ConfigureAwait(false);
+                result = await RunNativeAsync(connectionToken, compute, client.ReadLoopOver).ConfigureAwait(false);
             }
             catch (RpcFault fault)
             {
@@ -184,8 +204,8 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
             }
             catch (OperationCanceledException)
             {
-                // Client disconnected while we worked — no one to answer.
-                if (connectionToken.IsCancellationRequested) return;
+                // Client disconnected while we waited or worked — no one to answer.
+                if (connectionToken.IsCancellationRequested || client.ReadLoopOver.IsCompleted) return;
                 await TryWriteErrorAsync(client, requestId, JsonRpcProtocol.InternalError,
                     "Filesystem operation timed out").ConfigureAwait(false);
                 return;
@@ -216,12 +236,14 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
     /// such calls at a time; beyond that the slot stays with its thread, so the number of threads
     /// parked in the kernel has a ceiling.
     /// </summary>
+    /// <param name="callerLeft">Done when the caller's connection ended. It ends the wait for a slot; an operation that
+    /// has its slot runs on. <paramref name="connectionToken"/> does not say it: the daemon gives handlers its own lifetime.</param>
     internal async Task<T> RunNativeAsync<T>(CancellationToken connectionToken,
-        Func<CancellationToken, T> compute)
+        Func<CancellationToken, T> compute, Task? callerLeft = null)
     {
         connectionToken.ThrowIfCancellationRequested();
-        if (!_nativeSlots.Wait(0))
-            throw new RpcFault(JsonRpcProtocol.InternalError, "Filesystem operation capacity reached");
+        var began = _time.GetTimestamp();
+        await TakeSlotAsync(connectionToken, callerLeft).ConfigureAwait(false);
 
         var slotReleased = 0;
         void ReleaseSlot()
@@ -230,8 +252,11 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
         }
 
         var id = Interlocked.Increment(ref _opSeq);
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
-        cts.CancelAfter(_listStatTimeout);
+        // One deadline for the wait and the work. Disposed when the work ends, so its timer does not outlive a fast one.
+        var left = _listStatTimeout - _time.GetElapsedTime(began);
+        var deadline = new CancellationTokenSource(left > TimeSpan.Zero ? left : TimeSpan.Zero, _time);
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(connectionToken, deadline.Token);
+        var timeout = Task.Delay(Timeout.Infinite, cts.Token);
         Task<T> work;
         try
         {
@@ -248,6 +273,7 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
         catch
         {
             cts.Dispose();
+            deadline.Dispose();
             ReleaseSlot();
             throw;
         }
@@ -274,18 +300,11 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
                 try { orphan.Dispose(); } catch { }
             }
             cts.Dispose();
+            deadline.Dispose();
             _inFlight.TryRemove(id, out _);
         }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
 
-        // The timeout runs on its own CTS so it can be torn down the instant work wins — otherwise
-        // its underlying system timer would linger the full ListStatTimeout after every fast op.
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
-        Task timeout;
-        try { timeout = Task.Delay(_listStatTimeout, timeoutCts.Token); }
-        catch (OperationCanceledException) { throw new OperationCanceledException(); }
-
         var winner = await Task.WhenAny(work, timeout).ConfigureAwait(false);
-        timeoutCts.Cancel(); // stop the timer (whichever side won)
 
         // If the work finished as the timeout's cancellation raced in, the work's answer stands.
         // The abandon claim is a compare-and-swap against the continuation's: exactly one side
@@ -316,6 +335,41 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
             throw new OperationCanceledException("Filesystem operation timed out");
         }
         return await work.ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Takes a native slot, waiting for one in a line of at most <see cref="MaxWaitingOperations"/>, first come first
+    /// served, for at most <see cref="SlotWait"/>. Waits without a thread. A caller that leaves gives up its place.
+    /// </summary>
+    /// <exception cref="RpcFault">No slot: the line is full, or the wait is over.</exception>
+    /// <exception cref="OperationCanceledException">The caller left, or the daemon is going.</exception>
+    private async Task TakeSlotAsync(CancellationToken connectionToken, Task? callerLeft)
+    {
+        if (_nativeSlots.Wait(0)) return;
+        try
+        {
+            if (Interlocked.Increment(ref _waiting) > _maxWaiting)
+                throw new RpcFault(JsonRpcProtocol.InternalError, BusyMessage);
+
+            using var bound = new CancellationTokenSource(SlotWait < _listStatTimeout ? SlotWait : _listStatTimeout, _time);
+            using var ends = CancellationTokenSource.CreateLinkedTokenSource(connectionToken, bound.Token);
+            var slot = _nativeSlots.WaitAsync(ends.Token);
+            if (callerLeft is not null && await Task.WhenAny(slot, callerLeft).ConfigureAwait(false) != slot)
+                ends.Cancel();
+            try { await slot.ConfigureAwait(false); }
+            catch (OperationCanceledException)
+                when (!connectionToken.IsCancellationRequested && callerLeft is not { IsCompleted: true })
+            {
+                throw new RpcFault(JsonRpcProtocol.InternalError, BusyMessage);
+            }
+            if (callerLeft is { IsCompleted: true })
+            {
+                // It left as the slot came free: the slot goes to the next in line.
+                _nativeSlots.Release();
+                throw new OperationCanceledException("The caller left while it waited");
+            }
+        }
+        finally { Interlocked.Decrement(ref _waiting); }
     }
 
     private static async Task TryWriteErrorAsync(ServerClient client, object? requestId, int code, string message)
@@ -387,7 +441,7 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
                 if (!Directory.Exists(path))
                     throw new RpcFault(JsonRpcProtocol.InvalidParams, "Not a directory");
                 return new WatchRegistration(client, path, sessionId);
-            }).ConfigureAwait(false);
+            }, client.ReadLoopOver).ConfigureAwait(false);
         }
         catch (RpcFault fault)
         {
@@ -396,7 +450,7 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
         }
         catch (OperationCanceledException)
         {
-            if (!cancellationToken.IsCancellationRequested)
+            if (!cancellationToken.IsCancellationRequested && !client.ReadLoopOver.IsCompleted)
                 await TryWriteErrorAsync(client, request.Id, JsonRpcProtocol.InternalError,
                     "Filesystem operation timed out");
             return;
