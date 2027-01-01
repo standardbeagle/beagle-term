@@ -38,7 +38,7 @@ gives opencode 2, so a user who follows it has another program (spec.md says wha
 
 | Message | State | Status | How, or why not | Model |
 |---|---|---|---|---|
-| `session/request_permission` | `Turn` | handled | a card with opencode's three answers, or the chat's permission level answers. opencode acts unasked by its own default, so the host starts it with rules that ask ([below](#what-makes-opencode-ask)). The change of an edit is not on the card: missing (A) | opencode-requests |
+| `session/request_permission` | `Turn` | handled | a card with opencode's three answers, or the chat's permission level answers. opencode acts unasked by its own default, so the host starts it with rules that ask ([below](#what-makes-opencode-ask)). The change of an edit is on the card | opencode-requests |
 | the same after `session/cancel` | `Cancelling` | handled | opencode ends its tool call before the turn, and the host then answers `cancelled`. Without an answer opencode would hold back every later approval | opencode-requests and opencode-approvals, `all-answered` |
 | a subagent's | `Turn` | missing: A | opencode does not send it, so BeagleTerm can't show it. The turn waits until Stop, and the chat doesn't say why | |
 | `fs/write_text_file` | `Turn` | handled | host writes the file; the approval just given covers it | opencode-requests |
@@ -53,7 +53,7 @@ gives opencode 2, so a user who follows it has another program (spec.md says wha
 | `agent_thought_chunk` | as above | handled | the reasoning | |
 | `user_message_chunk` | `SettingUp` | handled | the user's side of a conversation that is loaded | opencode-session |
 | `tool_call` | as `agent_message_chunk` | handled | a row in the turn's work | opencode-turn |
-| `tool_call_update` | as above | handled | its state. Output and changes can't be opened: missing (A) | opencode-turn |
+| `tool_call_update` | as above | handled | its state. The row opens on its output, exit code and change. A refused call is marked as denied, not as failed | opencode-turn |
 | `available_commands_update` | session | handled | offered when the user types `/`; `/compact` also has a button | |
 | `config_option_update` | session | handled | the pickers | opencode-session |
 | `usage_update` | `Turn`, `Cancelling` | handled | context and cost | opencode-turn |

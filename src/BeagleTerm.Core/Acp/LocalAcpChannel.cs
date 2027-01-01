@@ -60,6 +60,8 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         _turns = new AcpTurnTracker(service);
         Action<string, ChatTurnFoldSnapshot> onTurnFold = OnTurnFold;
         _tracker.Track(() => _turns.Changed += onTurnFold, () => _turns.Changed -= onTurnFold);
+        Action<string, ChatCallResult> onCallResult = (sid, result) => Emit("acp:callResult", result.ToWire(sid), sid);
+        _tracker.Track(() => _turns.CallReported += onCallResult, () => _turns.CallReported -= onCallResult);
 
         // Through the tracker, not bare `+=`: AcpService outlives this channel (the handler
         // rebuilds channels on reconnect), so an unpaired subscription would double-forward
@@ -309,9 +311,16 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         // an answer that changed nothing: the chat had dismissed its dialog, and the agent stayed
         // blocked (or the question was long gone) with no sign of it. The daemon's acp.permission
         // handler refuses the same way, so both channels fail alike.
-        if (!_service.RespondPermission(sessionId, requestId, optionId, cancelled, answer))
+        if (!_service.RespondPermission(sessionId, requestId, optionId, cancelled, answer, taken: ask =>
+            {
+                _turns.NoteSettled(sessionId, requestId, cancelled ? null : optionId);
+                Emit("acp:permissionResolved", new
+                {
+                    sessionId, requestId, optionId, cancelled, answered = answer is not null,
+                    answer = answer is null || ask is null ? null : new { action = answer.Action, content = AcpQuestions.WithoutSecrets(ask.ChatPayload, answer.Content) },
+                }, sessionId);
+            }))
             throw new AcpUserFacingException(PermissionNotWaitingError);
-        _turns.NoteUserAnswered(sessionId);
         return Task.CompletedTask;
     }
 
@@ -394,10 +403,7 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         => Emit("acp:permissionAutoApproved", approval.Wire(sessionId), sessionId);
 
     private void OnPermissionSettled(string sessionId, string requestId)
-    {
-        _turns.NoteUserAnswered(sessionId);
-        Emit("acp:permissionResolved", new { sessionId, requestId, cancelled = true }, sessionId);
-    }
+        => Emit("acp:permissionResolved", new { sessionId, requestId, cancelled = true }, sessionId);
 
     // Carries the correlation id when the agent dies BEFORE created: the chat has no session id
     // yet and would otherwise drop the one event telling it the agent is gone.

@@ -65,6 +65,9 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
     });
   }
 
+  /** A plan is asked about once the turn that made it is over, and only while its agent is there to hear the answer. */
+  const planWaits = () => kept.plan.open !== null && !session.isProcessing && session.isConnected;
+
   // The prompt's details are this component's; the FACT that the agent is blocked on the user
   // belongs on the shared session, where the chat's own ring and the overlay's switcher tab
   // both read it (`session.blockedOnUser`). One write, here, so every path that sets or clears
@@ -75,8 +78,9 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
   $effect(() => {
     // A signed-out session stays signed out (a Retry starts another), so its id names the ask, also after a reload.
     session.providerAskId = kept.pendingPermission?.requestId
+      ?? (planWaits() ? `plan:${kept.plan.open!.callId}` : null)
       ?? (kept.signedOut && session.sessionId ? `signed-out:${session.sessionId}` : null);
-    session.providerNeedsInput = kept.pendingPermission !== null || kept.signedOut !== null;
+    session.providerNeedsInput = kept.pendingPermission !== null || planWaits() || kept.signedOut !== null;
   });
 
   /**
@@ -156,18 +160,19 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
     return sm?.connectionKey && sm.connectionKey !== 'local' && sm.state !== 'connected' && sm.state !== 'retired' ? notSentAway(hostLabelOf(sm.connectionKey)) : null;
   }
 
-  function respondPermission(optionId: string | null, answer?: { action: string; content?: Record<string, unknown> }) {
-    if (!kept.pendingPermission) return;
+  /** Returns whether the answer went out. */
+  function respondPermission(optionId: string | null, answer?: { action: string; content?: Record<string, unknown> }): boolean {
+    if (!kept.pendingPermission) return false;
     if (!session.sessionId) {
       // Nothing to deliver it to. Say so on the card instead of leaving a dead button.
       kept.pendingPermission = { ...kept.pendingPermission, failure: 'This chat is not connected to its agent.' };
-      return;
+      return false;
     }
     const away = awayWord();
     if (away) {
       // Never kept for later: what the agent asks for may be another thing by then. What was filled in stays on the card.
       kept.pendingPermission = { ...kept.pendingPermission, failure: away };
-      return;
+      return false;
     }
     const { failure: _previous, ...prompt } = kept.pendingPermission;
     kept.answeredPermissions.push(answer?.content ? { ...prompt, draft: answer.content } : prompt);
@@ -180,6 +185,7 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
     // The turn that asked is still running; an idle chat that answered a prompt stayed on
     // "Ready" with the composer open while the agent went back to work.
     goesOn();
+    return true;
   }
 
   /**
@@ -258,7 +264,7 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
         elicitation?: unknown;
         review?: { reason?: unknown; risky?: unknown; canRemember?: unknown; subject?: unknown };
         options?: AcpPermissionOption[];
-        toolCall?: { title?: string; kind?: string; content?: unknown } | null;
+        toolCall?: { toolCallId?: unknown; title?: string; kind?: string; content?: unknown } | null;
       };
       try {
         req = JSON.parse(payload.request);
@@ -282,15 +288,19 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
       // The agent asking a question (elicitation) arrives on this same path: it blocks the turn
       // the way a permission does, and is journaled, restated and released the same way.
       const elicitation = readElicitation(req);
-      const changes = changesIn(req.toolCall?.content);
+      const inRequest = changesIn(req.toolCall?.content);
+      // Copilot puts the change on the call it then asks about, not in the request.
+      const callId = req.toolCall?.toolCallId;
+      const changes: AcpFileChange[] = inRequest.length || typeof callId !== 'string' ? inRequest : kept.results.get(callId)?.changes ?? [];
       const prompt = {
         requestId: req.requestId,
+        ...(typeof req.toolCall?.toolCallId === 'string' ? { callId: req.toolCall.toolCallId } : {}),
         title: req.toolCall?.title ?? (elicitation ? elicitation.message : 'The agent requests permission'),
         options: req.options ?? [],
         ...(changes.length || req.toolCall?.kind === 'edit' ? { changes } : {}),
         ...(elicitation ? { elicitation } : {}),
-        ...(typeof req.review?.reason === 'string' ? { review: {
-          reason: req.review.reason, risky: req.review.risky === true, canRemember: req.review.canRemember === true,
+        ...(req.review && typeof req.review === 'object' ? { review: {
+          reason: typeof req.review.reason === 'string' ? req.review.reason : null, risky: req.review.risky === true, canRemember: req.review.canRemember === true,
           subject: typeof req.review.subject === 'string' ? req.review.subject : null
         } } : {}),
       };
@@ -338,6 +348,8 @@ export function createAcpPrompts(chat: AcpPromptsChat) {
     answerQuestion,
     dismissPermission,
     remember,
+    /** The agent's plan is what the user is asked about now. */
+    get planWaits() { return planWaits(); },
     /** The standing answer is being saved. */
     get remembering() { return remembering; },
     takeRefused,

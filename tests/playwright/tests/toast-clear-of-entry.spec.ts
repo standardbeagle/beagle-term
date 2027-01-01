@@ -257,7 +257,7 @@ test.describe('a notification that waits keeps clear of the command bar', () => 
 
     await acpChatInput(page).fill('/permission');
     await acpChatInput(page).press('Enter');
-    const allow = acpChat(page).locator('.acp-option-btn', { hasText: 'Allow' });
+    const allow = acpChat(page).locator('.acp-option-btn', { hasText: /^\s*Allow/ });
     await expect(allow).toBeVisible({ timeout: 30_000 });
     await expectAllFree(page, 'the chat with its question', 'chat-question');
 

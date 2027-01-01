@@ -59,7 +59,7 @@ public sealed class ChatTurnFoldTests
         var f = NewFold();
         f.ToolStarted("w", "edit", "write", "/w/x", "completed");
         f.ToolStarted("p", "edit", "write y", "/w/y", "pending");
-        Assert.True(f.AwaitUser("p"));
+        Assert.True(f.AwaitUser("r", "p"));
         f.ToolStarted("q", "question", "Which branch?", null, "completed");
 
         var rows = f.Snapshot().Rows.ToDictionary(r => r.Id);
@@ -69,7 +69,7 @@ public sealed class ChatTurnFoldTests
         Assert.False(rows["q"].Folded);
 
         // Answered: the call moves on, and once it has finished it folds like any other.
-        Assert.True(f.UserAnswered());
+        Assert.True(f.Settled("r"));
         f.ToolUpdated("p", "completed");
         Assert.True(f.Snapshot().Rows.Single(r => r.Id == "p").Folded);
     }
@@ -79,9 +79,9 @@ public sealed class ChatTurnFoldTests
     {
         var f = NewFold();
         f.ToolStarted("a", "read", "a", null, "completed");
-        Assert.True(f.AwaitUser("unknown"));
+        Assert.True(f.AwaitUser("r", "unknown"));
         Assert.True(f.Snapshot().AwaitingUser);
-        f.UserAnswered();
+        f.Settled("r");
         Assert.False(f.Snapshot().AwaitingUser);
     }
 
@@ -230,7 +230,7 @@ public sealed class ChatTurnFoldTests
         f.ToolStarted("left-running", "execute", "npm run dev", null, "completed", terminals: ["t-dev"]);
         f.ToolStarted("running", "execute", "npm test", null, "in_progress", terminals: ["t-test"]);
         f.ToolStarted("asks", "execute", "rm x", null);
-        f.AwaitUser("asks");
+        f.AwaitUser("r", "asks");
 
         var s = f.Snapshot();
         Assert.Equal(ChatTurnFold.MaxRows, s.Rows.Count);
@@ -334,6 +334,200 @@ public sealed class ChatTurnFoldTests
         Assert.True(f.Snapshot().AwaitingUser);
         Assert.False(AcpTurnMapper.ApplyPermission(f, "not json"));
     }
+
+    /// <summary>Two subagents ask side by side: an answer to one is no answer to the other.</summary>
+    [Fact]
+    public void Acp_AnsweringOneRequest_LeavesTheOthersRowWaiting()
+    {
+        var f = NewFold();
+        foreach (var n in new[] { "1", "2" })
+            Assert.True(AcpTurnMapper.ApplyPermission(f, Ask(n)));
+
+        Assert.True(f.Settled("r1", "yes"));
+        var rows = f.Snapshot().Rows.ToDictionary(r => r.Id);
+        Assert.False(rows["c1"].AwaitingUser);
+        Assert.True(rows["c2"].AwaitingUser);
+
+        // Its agent says that it goes on with it while the request is still open: it is waiting all the same.
+        AcpTurnMapper.Apply(f, "tool_call_update", Json("""{"toolCallId":"c2","status":"in_progress"}"""), out _);
+        Assert.True(f.Snapshot().Rows.Single(r => r.Id == "c2").AwaitingUser);
+        Assert.False(f.Settled("r1"));
+        Assert.True(f.Settled("r2", "no"));
+        Assert.DoesNotContain(f.Snapshot().Rows, r => r.AwaitingUser);
+    }
+
+    private static string Ask(string n) => $$$"""
+        {"requestId":"r{{{n}}}","options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}],
+         "toolCall":{"toolCallId":"c{{{n}}}","title":"touch {{{n}}}.txt","kind":"execute"}}
+        """;
+
+    /// <summary>"Ran 1 command" is said of what ran: not of one that waits, was refused, or never began.</summary>
+    [Fact]
+    public void Acp_NothingCountsAsDone_BeforeItWasAllowed()
+    {
+        var f = NewFold();
+        foreach (var n in new[] { "1", "2", "3" }) AcpTurnMapper.ApplyPermission(f, Ask(n));
+        Assert.Equal(0, f.Snapshot().Counts.Commands);
+
+        f.Settled("r1", "yes");
+        AcpTurnMapper.Apply(f, "tool_call_update", Json("""{"toolCallId":"c1","status":"completed"}"""), out _);
+        f.Settled("r2", "no");
+        // agy reports a refused call as in progress, then failed, with a word to its model as the output.
+        AcpTurnMapper.Apply(f, "tool_call_update", Json("""{"toolCallId":"c2","status":"in_progress"}"""), out _);
+        var failed = Json("""{"toolCallId":"c2","status":"failed","rawOutput":"user denied permission"}""");
+        AcpTurnMapper.Apply(f, "tool_call_update", failed, out _);
+        Assert.Null(AcpTurnMapper.ResultOf(f, "tool_call_update", failed));
+        f.End(ChatTurnStates.Stopped);
+
+        var s = f.Snapshot();
+        Assert.Equal((1, 0, 1, 0), (s.Counts.Commands, s.Counts.CommandsFailed, s.Counts.Denied, s.Counts.Failed));
+        Assert.Equal(["completed", "denied", "interrupted"], s.Rows.Select(r => r.Status));
+    }
+
+    [Theory]
+    [InlineData("""{"toolCallId":"c","status":"completed","rawOutput":{"output":"wrong","exit_code":3},"content":[{"type":"content","content":{"type":"text","text":"wrong"}}]}""")]
+    [InlineData("""{"toolCallId":"c","status":"completed","rawOutput":{"output":"wrong","metadata":{"exit":3}}}""")]
+    [InlineData("""{"toolCallId":"c","status":"completed","_meta":{"terminal_output_delta":{"data":"wrong"},"terminal_exit":{"exit_code":3}}}""")]
+    public void Acp_ACommandsOutputAndExitCode_AndOneThatEndedBadly_Failed(string update)
+    {
+        var f = NewFold();
+        AcpTurnMapper.Apply(f, "tool_call", Json("""{"toolCallId":"c","title":"make","kind":"execute","status":"in_progress"}"""), out _);
+        Assert.True(AcpTurnMapper.Apply(f, "tool_call_update", Json(update), out _));
+
+        var row = Assert.Single(f.Snapshot().Rows);
+        Assert.Equal(("failed", 3, false), (row.Status, row.ExitCode, row.Folded));
+        Assert.Equal("wrong", AcpTurnMapper.ResultOf(f, "tool_call_update", Json(update))?.Output);
+    }
+
+    [Theory]
+    [InlineData("1\n2\n3\n4\nold\n5\n6\n7\n8\n", "1\n2\n3\n4\nnew\n5\n6\n7\n8\n", "2\n3\n4\nold\n5\n6\n7\n", "2\n3\n4\nnew\n5\n6\n7\n")]
+    [InlineData("a", "a\nb", "a", "a\nb")]
+    [InlineData("xa\nb", "ya\nb", "xa\nb", "ya\nb")]
+    [InlineData("1\n1\n", "1\n1\n1\n", "1\n1\n", "1\n1\n1\n")]
+    [InlineData("", "new\n", "", "new\n")]
+    public void AChange_IsWholeLines_WithThreeAround(string before, string after, string keptBefore, string keptAfter)
+    {
+        var change = ChatFileChange.Of("a", before, after);
+        Assert.Equal((keptBefore, keptAfter, false), (change.Before, change.After, change.Cut));
+    }
+
+    [Theory]
+    [InlineData("Run command", "\"sed -i s/1/0/ a.js\"", "sed -i s/1/0/ a.js")]
+    [InlineData("Run command", "[\"npm\",\"test\"]", "npm test")]
+    [InlineData("Run `npm test` in src", "\"npm test\"", "Run `npm test` in src")]
+    [InlineData("Show how", "\"ho\"", "ho")]
+    [InlineData("Delete ../../../up/x", "\"rm ../../../up/x\"", "rm ../../../up/x")]
+    [InlineData("Push", "\"git\",\"args\":[\"push\",\"a b\"]", "git push 'a b'")]
+    [InlineData("List", "[\"ls\"]", "ls")]
+    [InlineData("Odd", "[\"rm\",1]", "Odd")]
+    [InlineData("Test", "null,\"CommandLine\":\"npm test\"", "npm test")]
+    public void Acp_ACommandsRow_TellsTheCommand(string title, string command, string shown)
+    {
+        var f = NewFold();
+        AcpTurnMapper.ApplyPermission(f, "{\"requestId\":\"r\",\"toolCall\":{\"toolCallId\":\"c\",\"kind\":\"execute\",\"title\":\"" + title + "\",\"rawInput\":{\"command\":" + command + "}}}");
+        Assert.Equal(shown, f.Snapshot().Rows.Single().Title);
+    }
+
+    [Fact]
+    public void Acp_AChangeSaidAgain_IsReportedOnce()
+    {
+        var f = NewFold();
+        var results = new[] { "pending", "in_progress", "completed" }.Select((status, i) =>
+        {
+            var kind = i == 0 ? "tool_call" : "tool_call_update";
+            var update = Json($$$"""{"toolCallId":"e","kind":"edit","status":"{{{status}}}","content":[{"type":"diff","path":"/w/a","oldText":"1","newText":"2"}]}""");
+            AcpTurnMapper.Apply(f, kind, update, out _);
+            return AcpTurnMapper.ResultOf(f, kind, update);
+        }).ToList();
+        Assert.Equal([true, false, false], results.Select(r => r?.Changes is not null));
+    }
+
+    [Fact]
+    public void AnExitCode_ThatComesBeforeTheCallIsOver_StillMakesItFailed()
+    {
+        var f = NewFold();
+        f.ToolStarted("c", "execute", "make", null, "in_progress");
+        f.Exited("c", 3);
+        f.ToolUpdated("c", "completed");
+        Assert.Equal("failed", Assert.Single(f.Snapshot().Rows).Status);
+    }
+
+    [Fact]
+    public void Acp_Output_IsBounded_ToItsBeginningAndItsEnd()
+    {
+        var f = NewFold();
+        AcpTurnMapper.Apply(f, "tool_call", Json("""{"toolCallId":"c","kind":"execute","status":"in_progress"}"""), out _);
+        var update = JsonSerializer.SerializeToElement(new { toolCallId = "c", status = "completed", rawOutput = "first" + new string('x', 1_000_000) + "last" });
+        AcpTurnMapper.Apply(f, "tool_call_update", update, out _);
+        var result = AcpTurnMapper.ResultOf(f, "tool_call_update", update)!;
+        Assert.StartsWith("first", result.Output);
+        Assert.EndsWith("last", result.Output);
+        Assert.True(result.Output!.Length < 20_000);
+        Assert.Equal(1_000_009 - 16 * 1024, result.Omitted);
+    }
+
+    [Fact]
+    public void Acp_AnEditsChange_IsItsLines_NotTheFile()
+    {
+        var f = NewFold();
+        var lines = Enumerable.Range(1, 5000).Select(i => $"line {i}\n").ToArray();
+        var before = string.Concat(lines);
+        lines[2499] = "changed\n";
+        var update = JsonSerializer.SerializeToElement(new
+        {
+            toolCallId = "e", kind = "edit", status = "completed",
+            content = new object[] { new { type = "diff", path = "/p/a.txt", oldText = before, newText = string.Concat(lines) }, new { type = "diff", path = "/p/new.txt", newText = "x" } },
+        });
+        AcpTurnMapper.Apply(f, "tool_call", update, out _);
+        var changes = AcpTurnMapper.ResultOf(f, "tool_call", update)!.Changes!;
+        Assert.Equal("line 2497\nline 2498\nline 2499\nline 2500\nline 2501\nline 2502\nline 2503\n", changes[0].Before);
+        Assert.Equal("line 2497\nline 2498\nline 2499\nchanged\nline 2501\nline 2502\nline 2503\n", changes[0].After);
+        Assert.Equal(new ChatFileChange("/p/new.txt", null, "x", false), changes[1]);
+    }
+
+    [Fact]
+    public void Acp_APlanThatWantsAnAnswer_IsAPlan_NotAnEdit_AndItsPathIsShort()
+    {
+        var f = NewFold();
+        var plan = Json("""
+            {"toolCallId":"p","kind":"edit","status":"completed","title":"File ../../../../home/dev/.agent/plan.md",
+             "rawInput":{"ArtifactMetadata":{"RequestFeedback":true},"Content":"# The plan"}}
+            """);
+        AcpTurnMapper.Apply(f, "tool_call", plan, out _);
+        Assert.Equal(new ChatPlan("# The plan", false), AcpTurnMapper.ResultOf(f, "tool_call", plan)!.Plan);
+        AcpTurnMapper.Apply(f, "tool_call", Json("""{"toolCallId":"n","kind":"edit","status":"completed","title":"File ../../../../home/dev/notes/walk.md"}"""), out _);
+
+        var s = f.Snapshot();
+        Assert.Equal([("plan", "Plan"), ("edit", "File …/walk.md")], s.Rows.Select(r => (r.Kind, r.Title)));
+        Assert.Equal(1, s.Counts.Edits);
+    }
+
+    /// <summary>agy says that it launched one, and with a call's id that a subagent makes it; not when one ends.</summary>
+    [Fact]
+    public void Acp_Subagents_AreNamedAsTheAgentNamesThem_AndAStateIsNotMadeUp()
+    {
+        var f = NewFold();
+        AcpTurnMapper.Apply(f, "tool_call", Json("""
+            {"toolCallId":"s","kind":"other","status":"completed","title":"Run invoke_subagent","rawInput":{"Role":"Tester","Prompt":"Run the tests","TypeName":"self"}}
+            """), out _);
+        AcpTurnMapper.ApplyPermission(f, """
+            {"requestId":"r","options":[],"toolCall":{"toolCallId":"9934a289-5790-42ce-bbb9-528b1dcabf47:call_1","title":"npm test","kind":"execute"}}
+            """);
+        // opencode's call is open as long as its subagent works.
+        AcpTurnMapper.Apply(f, "tool_call", Json("""
+            {"toolCallId":"o","kind":"think","status":"in_progress","rawInput":{"description":"Look around","prompt":"Read it all","subagent_type":"general"}}
+            """), out _);
+        AcpTurnMapper.Apply(f, "tool_call_update", Json("""{"toolCallId":"o","status":"completed"}"""), out _);
+        // codex-acp tells of a thread in the calls after the one that started it.
+        AcpTurnMapper.Apply(f, "tool_call", Json("""{"toolCallId":"x","kind":"other","status":"completed","rawInput":{"prompt":"Count","receiverThreadIds":["t2"],"agentsStates":{"t2":{"status":"pendingInit"}}}}"""), out _);
+        AcpTurnMapper.Apply(f, "tool_call", Json("""{"toolCallId":"w","kind":"other","status":"completed","rawInput":{"prompt":null,"receiverThreadIds":["t2"],"agentsStates":{"t2":{"status":"completed"}}}}"""), out _);
+
+        var s = f.Snapshot();
+        Assert.Equal([new ChatSubagent("Tester", "Run the tests", "self", null), new ChatSubagent("Look around", "Read it all", "general", "completed"),
+            new ChatSubagent(null, "Count", null, "completed", "t2")], s.Rows.Select(r => r.Subagent).OfType<ChatSubagent>());
+        Assert.Equal(["9934a289-5790-42ce-bbb9-528b1dcabf47:call_1"], s.Rows.Where(r => r.BySubagent).Select(r => r.Id));
+        Assert.Equal(3, s.Counts.Subagents);
+    }
 }
 
 /// <summary>/claude's mapper: stream-json lines onto the same fold. Gate-run namespace.</summary>
@@ -375,6 +569,8 @@ public sealed class ClaudeTurnMapperTests
         var f = new ChatTurnFold(1, new FakeTimeProvider());
         Feed(f, """{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"task","name":"Task","input":{"description":"Survey the repo"}}]}}""");
         Feed(f, """{"type":"assistant","message":{"id":"sub","content":[{"type":"text","text":"sub prose"},{"type":"tool_use","id":"g","name":"Grep","input":{"pattern":"TODO"}}]},"parent_tool_use_id":"task"}""");
+        Assert.Equal(0, f.Snapshot().Counts.Searches); // it still searches
+        Feed(f, """{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"g","content":"a.cs"}]},"parent_tool_use_id":"task"}""");
         Feed(f, """{"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"q","name":"AskUserQuestion","input":{"questions":[{"question":"Which branch?"}]}}]}}""");
 
         var s = f.Snapshot();

@@ -160,7 +160,7 @@ test("/acp: a finished terminal's recorded screen has working links", async ({ p
   const input = chat.locator('.input-area textarea');
   await input.fill('/term ' + JSON.stringify({ command: 'node', args: [script], ask: { title: `node ${script}`, rawInput: { command: 'node', args: [script] } } }));
   await input.press('Enter');
-  await page.locator('.acp-layer .acp-option-btn', { hasText: 'Allow' }).click({ timeout: 30_000 });
+  await page.locator('.acp-layer .acp-option-btn', { hasText: /^\s*Allow/ }).click({ timeout: 30_000 });
   await expect(chat.locator('.message.assistant').filter({ hasText: 'TERMINAL: exit=0' }).last()).toBeVisible({ timeout: 30_000 });
 
   // Only a terminal that had ended when the page opened shows its recorded screen.

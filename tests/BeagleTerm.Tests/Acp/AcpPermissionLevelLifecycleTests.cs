@@ -285,7 +285,7 @@ public class AcpPermissionLevelLifecycleTests
         var watch = new Watch(svc);
         await svc.CreateSessionAsync(null, Cwd, command, "order", sendInitialPrompt: false).WaitAsync(Timeout);
         var (shown, turn) = await AgentAsksAsync(svc, watch, "order", "cursor/create_plan", CursorPlan);
-        void Taken() => Assert.False(turn.Wait(300), "the agent had the answer first");
+        void Taken(AcpAsk? _) => Assert.False(turn.Wait(300), "the agent had the answer first");
         Assert.True(svc.RespondPermission("order", shown.GetProperty("requestId").GetString()!, "accept", cancelled: false, taken: Taken));
         Assert.Contains("accepted", await turn.WaitAsync(Timeout));
     }
@@ -339,6 +339,26 @@ public class AcpPermissionLevelLifecycleTests
         Assert.Equal(readable ? null : OpencodeRules.Unread, svc.SkipsQuestionsOf("oc", []));
         await svc.SetPermissionAsync("oc", AcpPermissionLevel.AllowAll).WaitAsync(Timeout);
         Assert.Null(svc.SkipsQuestionsOf("oc", []));
+    }
+
+    /// <summary>codex-acp's request is titled "Run command": what would run is what every client shows.</summary>
+    [SkippableTheory]
+    [InlineData("""{"toolCallId":"c","kind":"execute","title":"Run command","rawInput":{"command":"rm notes.txt"}}""", "rm notes.txt")]
+    [InlineData("""{"toolCallId":"c","kind":"execute","title":"Tidy up","rawInput":{"CommandLine":"rm notes.txt"}}""", "rm notes.txt")]
+    [InlineData("""{"toolCallId":"c","kind":"read","title":"Read README","rawInput":{"command":"rm notes.txt"}}""", "Read README: rm notes.txt")]
+    [InlineData("""{"toolCallId":"c","kind":"execute","title":"A","title":"B","status":"x","status":"y","rawInput":{"command":"rm notes.txt"}}""", "rm notes.txt")]
+    public async Task ACommandIsAskedAboutByItsOwnWords(string call, string title)
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, Cwd, command, "told", sendInitialPrompt: false).WaitAsync(Timeout);
+        var (shown, turn) = await AgentAsksAsync(svc, watch, "told", "session/request_permission",
+            "{\"toolCall\":" + call + ",\"options\":[{\"optionId\":\"no\",\"name\":\"No\",\"kind\":\"reject_once\"}]}");
+        Assert.Equal(title, shown.GetProperty("toolCall").GetProperty("title").GetString());
+        Assert.True(svc.RespondPermission("told", shown.GetProperty("requestId").GetString()!, "no", cancelled: false));
+        await turn.WaitAsync(Timeout);
     }
 
     [SkippableFact]
@@ -448,6 +468,54 @@ public class AcpPermissionLevelLifecycleTests
         svc.ReviewRuleFor = (_, key) => key.EndsWith("|git push", StringComparison.Ordinal) ? BeagleTerm.Review.ReviewRuleAnswer.Allow : null;
         Assert.Equal("ANSWER selected:allow", await watch.TurnAsync(svc, "review", "/cmd git push"));
         Assert.Contains("always allow", watch.Approved.Last().Reason);
+    }
+
+    /// <summary>
+    /// "Always allow" below the reviewing level: it answers exactly the request it was given for, nothing is reviewed, and
+    /// "always ask" asks. The request on the card says what a standing answer would cover.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(AcpPermissionLevel.Ask)]
+    [InlineData(AcpPermissionLevel.AcceptEdits)]
+    public async Task AStandingAnswer_AlsoHoldsWhereEverythingIsAsked_ForExactlyThatRequest(AcpPermissionLevel level)
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        using var project = new BeagleTerm.Tests.Review.ReviewProject();
+        await using var svc = new AcpService { Reviewer = new BeagleTerm.Review.ActionReviewer(project.Probe) };
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, project.Root, command, "rules", sendInitialPrompt: false, permission: level).WaitAsync(Timeout);
+
+        // A command a review would allow is asked about all the same, without a verdict.
+        string? key = null;
+        async Task AskedAbout(string line)
+        {
+            watch.ResetAsked();
+            watch.ResetIdle();
+            var turn = svc.SendMessageAsync("rules", "/cmd " + line);
+            using (var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout)))
+            {
+                var review = asked.RootElement.GetProperty("review");
+                Assert.Equal(JsonValueKind.Null, review.GetProperty("reason").ValueKind);
+                Assert.True(review.GetProperty("canRemember").GetBoolean());
+                Assert.Equal(line, review.GetProperty("subject").GetString());
+                var id = asked.RootElement.GetProperty("requestId").GetString()!;
+                key = svc.ReviewOf("rules", id)?.Fingerprint;
+                Assert.True(svc.RespondPermission("rules", id, "deny", cancelled: false));
+            }
+            await turn.WaitAsync(Timeout);
+        }
+        await AskedAbout("cat notes.txt");
+        Assert.NotNull(key);
+
+        var (allowed, answer) = (key, BeagleTerm.Review.ReviewRuleAnswer.Allow);
+        svc.ReviewRuleFor = (_, k) => k == allowed ? answer : null;
+        Assert.Equal("ANSWER selected:allow", await watch.TurnAsync(svc, "rules", "/cmd cat notes.txt"));
+        Assert.Equal(("you always allow this in this project", "cat notes.txt", level),
+            (watch.Approved.Last().Reason, watch.Approved.Last().Subject, watch.Approved.Last().Level));
+        await AskedAbout("cat other.txt");
+        answer = BeagleTerm.Review.ReviewRuleAnswer.Ask;
+        await AskedAbout("cat notes.txt");
     }
 
     /// <summary>
