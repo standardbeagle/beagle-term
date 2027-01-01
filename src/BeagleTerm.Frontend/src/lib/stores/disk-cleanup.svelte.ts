@@ -12,12 +12,13 @@ export function cleanupOf(host: DiskCleanupHost): HostDiskCleanup | null {
 export const diskCleanupStore = {
   get hosts() { return duty.hosts; },
   /** What each host that freed any space freed since a moment. */
-  freedSince: (from: number): { label: string; bytes: number; byAge: number }[] => duty.hosts
+  freedSince: (from: number): { label: string; bytes: number; byAge: number; countByAge: number }[] => duty.hosts
     .map((h) => {
       const hours = (cleanupOf(h)?.hours ?? []).filter((x) => x.at >= from);
-      return { label: h.label, bytes: hours.reduce((sum, x) => sum + x.bytes, 0), byAge: hours.reduce((sum, x) => sum + x.byAge, 0) };
+      return { label: h.label, bytes: hours.reduce((sum, x) => sum + x.bytes, 0), byAge: hours.reduce((sum, x) => sum + x.byAge, 0),
+        countByAge: hours.reduce((sum, x) => sum + (x.countByAge ?? 0), 0) };
     })
-    .filter((h) => h.bytes > 0),
+    .filter((h) => h.bytes > 0 || h.countByAge > 0),
   start: duty.start,
   refresh: duty.refresh,
   set: (hostKey: string, change: { mode?: DiskCleanupMode; limit?: number }) => duty.act('cleanup:setting', hostKey, change),

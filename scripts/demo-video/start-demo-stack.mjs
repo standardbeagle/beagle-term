@@ -130,16 +130,20 @@ if (!process.argv.includes('--prepare') && containerWanted()) {
   // Docker runs the container outside the caller's cgroup (a fleet-run booking), so cap it here.
   // Labelled with its owner and the tman run it belongs to (as the E2E fixtures are), so a container a
   // killed run leaves behind can be told apart and reaped by its owner only.
-  const args = ['run', '--rm', '--init', '--name', containerName, '--hostname', 'devbox',
+  const args = ['create', '--rm', '--init', '--name', containerName, '--hostname', 'devbox',
     '--label', 'owner=bt-demo-video', '--label', `tman.run=${process.env.TMAN_RUN_ID || ''}`,
     '--cpus', process.env.BEAGLE_DEMO_STACK_CPUS || '3', '--memory', process.env.BEAGLE_DEMO_STACK_MEM || '4g',
     '-p', `127.0.0.1:${frontendPort}:${frontendPort}`, '-v', `${repo}:${mount}`,
-    // BEAGLE_DEMO_DOCKER_NETWORK: join a network a demo's own upstream made (an SSH host to connect to).
-    ...(process.env.BEAGLE_DEMO_DOCKER_NETWORK ? ['--network', process.env.BEAGLE_DEMO_DOCKER_NETWORK] : []),
     '-e', 'BEAGLE_DEMO_IN_CONTAINER=1', ...pass, image,
     'node', `${mount}/scripts/demo-video/start-demo-stack.mjs`];
   log(`container ${containerName} (${image})`);
-  const child = spawn('docker', args, {stdio: 'inherit'});
+  run('docker', args);
+  // BEAGLE_DEMO_DOCKER_NETWORK: also join a network a demo's own upstream made (an SSH host to connect to). The page is
+  // served over docker's own bridge, so a take can cut the other one and keep its window. `docker create` takes only one
+  // of the two.
+  const upstreamNetwork = process.env.BEAGLE_DEMO_DOCKER_NETWORK;
+  if (upstreamNetwork) run('docker', ['network', 'connect', upstreamNetwork, containerName]);
+  const child = spawn('docker', ['start', '--attach', containerName], {stdio: 'inherit'});
   let stoppingContainer = false;
   const stop = () => {
     if (stoppingContainer) return;

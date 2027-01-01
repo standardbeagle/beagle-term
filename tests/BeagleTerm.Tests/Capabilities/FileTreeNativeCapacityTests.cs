@@ -2,6 +2,8 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Capabilities;
+using BeagleTerm.Terminal;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
 
@@ -161,39 +163,148 @@ public class FileTreeNativeCapacityTests
         }
     }
 
-    /// <summary>A window asks for all its open folders at once: more than there are slots is a short wait, not a refusal.</summary>
+    /// <summary>A burst larger than the pool is answered: what finds no free slot waits for one.</summary>
     [Fact]
-    public async Task MoreRequestsThanSlots_AreAllAnswered()
+    public async Task MoreListsThanSlots_AreAllAnswered()
     {
-        using var nativeSlots = new SemaphoreSlim(1, 1);
-        using var handler = new FileTreeRpcHandler(nativeSlots, TestTimeouts.Hang) { SlotWait = TestTimeouts.Hang };
+        // The clock stands still, so a slow machine refuses nobody.
+        using var nativeSlots = new SemaphoreSlim(FileTreeRpcHandler.MaxNativeOperations, FileTreeRpcHandler.MaxNativeOperations);
+        using var handler = new FileTreeRpcHandler(nativeSlots, FileTreeRpcHandler.ListStatTimeout, time: new FakeTimeProvider());
+        await using var client = new Connection();
         using var release = new ManualResetEventSlim();
-
-        var asked = Enumerable.Range(0, 3).Select(i => handler.RunNativeAsync(CancellationToken.None, _ =>
+        try
         {
-            release.Wait();
-            return i;
-        })).ToArray();
-        release.Set();
+            var burst = await HoldEverySlotAsync(handler, nativeSlots, client, release);
+            for (var i = 0; i < FileTreeRpcHandler.MaxWaitingOperations; i++)
+            {
+                var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(101 + i, "filetree.list",
+                    new { path = AppContext.BaseDirectory, depth = 1 }))!;
+                burst.Add(handler.HandleAsync("filetree.list", client.Client, request, CancellationToken.None));
+            }
+            Assert.Equal(FileTreeRpcHandler.MaxWaitingOperations, handler.WaitingOperations);
 
-        var answers = await Task.WhenAll(asked).WaitAsync(TestTimeouts.Hang);
-        Assert.Equal([0, 1, 2], answers);
+            release.Set();
+            await Task.WhenAll(burst).WaitAsync(TestTimeouts.Hang);
+        }
+        finally { release.Set(); }
+
+        var replies = client.Replies();
+        Assert.Equal(FileTreeRpcHandler.MaxNativeOperations + FileTreeRpcHandler.MaxWaitingOperations, replies.Count);
+        Assert.All(replies, reply => Assert.False(reply.TryGetProperty("error", out _), reply.GetRawText()));
+        Assert.Equal(0, handler.WaitingOperations);
+        Assert.Equal(FileTreeRpcHandler.MaxNativeOperations, nativeSlots.CurrentCount);
     }
 
+    /// <summary>With every slot wedged the line has a limit in length and in time, and neither leaves anything behind.</summary>
     [Fact]
-    public async Task ARequestThatGetsNoSlot_IsRefusedAfterItsWait_AndOneWhoseClientLeavesIsNot()
+    public async Task EverySlotWedged_RefusesPastTheLineAndPastTheWait()
     {
-        using var nativeSlots = new SemaphoreSlim(0, 1);
-        using var handler = new FileTreeRpcHandler(nativeSlots, TestTimeouts.Hang) { SlotWait = TimeSpan.FromMilliseconds(20) };
-        using var patient = new FileTreeRpcHandler(nativeSlots, TestTimeouts.Hang) { SlotWait = TestTimeouts.Hang };
-        using var left = new CancellationTokenSource();
+        var time = new FakeTimeProvider();
+        using var nativeSlots = new SemaphoreSlim(1, 1);
+        using var handler = new FileTreeRpcHandler(nativeSlots, FileTreeRpcHandler.ListStatTimeout, maxWaiting: 1, time: time);
+        await using var client = new Connection();
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            var held = await HoldEverySlotAsync(handler, nativeSlots, client, release);
+            var waits = handler.OffloadAndRespond(client.Client, 101, CancellationToken.None, _ => new { });
+            await handler.OffloadAndRespond(client.Client, 102, CancellationToken.None, _ => new { }).WaitAsync(TestTimeouts.Hang);
+            Assert.Equal(FileTreeRpcHandler.BusyMessage, client.Error(102));
 
-        var fault = await Assert.ThrowsAnyAsync<Exception>(() => handler.RunNativeAsync(CancellationToken.None, _ => 1).WaitAsync(TestTimeouts.Hang));
-        Assert.Contains("capacity", fault.Message);
+            time.Advance(FileTreeRpcHandler.SlotWait - TimeSpan.FromMilliseconds(1));
+            Assert.Equal(1, handler.WaitingOperations);
+            time.Advance(TimeSpan.FromMilliseconds(1));
+            await waits.WaitAsync(TestTimeouts.Hang);
+            Assert.Equal(FileTreeRpcHandler.BusyMessage, client.Error(101));
+            Assert.Equal(0, handler.WaitingOperations);
 
-        var waiting = patient.RunNativeAsync(left.Token, _ => 1);
-        left.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(TestTimeouts.Hang));
+            release.Set();
+            await Task.WhenAll(held).WaitAsync(TestTimeouts.Hang);
+        }
+        finally { release.Set(); }
+        Assert.Equal(1, nativeSlots.CurrentCount);
+    }
+
+    /// <summary>
+    /// A connection that ends gives up its place, and the next in line gets the slot. The daemon says so by ending the
+    /// read loop: the token it gives a handler is its own lifetime, and is not cancelled.
+    /// </summary>
+    [Fact]
+    public async Task ACallerThatDisconnectsWhileItWaits_LeavesTheLine()
+    {
+        using var nativeSlots = new SemaphoreSlim(1, 1);
+        using var handler = new FileTreeRpcHandler(nativeSlots, FileTreeRpcHandler.ListStatTimeout, time: new FakeTimeProvider());
+        await using var stays = new Connection();
+        await using var leaves = new Connection();
+        using var release = new ManualResetEventSlim();
+        var ranForNobody = false;
+        try
+        {
+            var all = await HoldEverySlotAsync(handler, nativeSlots, stays, release);
+            var left = handler.OffloadAndRespond(leaves.Client, 101, CancellationToken.None, _ =>
+            {
+                ranForNobody = true;
+                return new { };
+            });
+            all.Add(handler.OffloadAndRespond(stays.Client, 102, CancellationToken.None, _ => new { }));
+            Assert.Equal(2, handler.WaitingOperations);
+
+            leaves.Client.MarkReadLoopEnded();
+            await left.WaitAsync(TestTimeouts.Hang);
+            Assert.Equal(1, handler.WaitingOperations);
+
+            release.Set();
+            await Task.WhenAll(all).WaitAsync(TestTimeouts.Hang);
+        }
+        finally { release.Set(); }
+        Assert.False(ranForNobody);
+        Assert.Empty(leaves.Replies());
+        Assert.Null(stays.Error(102));
+        Assert.Equal(1, nativeSlots.CurrentCount);
+    }
+
+    /// <summary>Operations that hold every slot until <paramref name="release"/>; returns when all of them run.</summary>
+    private static async Task<List<Task>> HoldEverySlotAsync(FileTreeRpcHandler handler, SemaphoreSlim slots,
+        Connection client, ManualResetEventSlim release)
+    {
+        var answers = new List<Task>();
+        for (var id = 1; slots.CurrentCount > 0; id++)
+        {
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            answers.Add(handler.OffloadAndRespond(client.Client, id, CancellationToken.None, _ =>
+            {
+                started.SetResult();
+                release.Wait(TestTimeouts.Hang);
+                return new { };
+            }));
+            await started.Task.WaitAsync(TestTimeouts.Hang);
+        }
+        return answers;
+    }
+
+    /// <summary>A client whose replies are kept in memory. Read them when its requests are answered.</summary>
+    private sealed class Connection : IAsyncDisposable
+    {
+        private readonly MemoryStream _output = new();
+        public ServerClient Client { get; }
+
+        public Connection() => Client = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(_output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true });
+
+        public List<JsonElement> Replies() => Encoding.UTF8.GetString(_output.ToArray())
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToList();
+
+        /// <summary>The error the request was answered with; null when it has a result.</summary>
+        public string? Error(int id) =>
+            Assert.Single(Replies(), r => r.GetProperty("id").GetInt32() == id).TryGetProperty("error", out var e)
+                ? e.GetProperty("message").GetString() : null;
+
+        public async ValueTask DisposeAsync()
+        {
+            await Client.DisposeAsync();
+            _output.Dispose();
+        }
     }
 
     /// <summary>The pool lives on the handler instance, never static: two default-constructed
