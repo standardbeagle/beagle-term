@@ -1,5 +1,5 @@
 /**
- * Where a key typed into the command input goes in the moments after a submit (CommandInput `typingAhead`).
+ * Where a key typed into the command input goes in the moments after a submit (command-input/submit `typingAhead`).
  *
  * The field shows the FOREGROUND's text. A submit whose program comes to the front makes that program the
  * foreground while the field is still on screen, so a key typed then was written to the program's own empty
