@@ -1,16 +1,19 @@
-<!-- Every property the host sent for one entry, with its actions spelled out. -->
+<!-- Every property of one entry, with its actions spelled out. -->
 <script lang="ts">
   import type { ObjectActionDef } from '$lib/types';
   import type { FileEntry } from './file-entry';
+  import RowDetails from '../object-grid/RowDetails.svelte';
 
   interface Props {
     entry: FileEntry;
+    /** The session that produced the listing. */
+    sessionManagerId: string | undefined;
     actions: ObjectActionDef[];
     onAction: (action: ObjectActionDef) => void;
     indent?: string;
   }
 
-  let { entry, actions, onAction, indent }: Props = $props();
+  let { entry, sessionManagerId, actions, onAction, indent }: Props = $props();
 
   function formatValue(value: unknown): string {
     if (value === null || value === undefined) return '';
@@ -35,10 +38,14 @@
       {/each}
     </div>
   {/if}
-  <div class="info-properties">
-    {#each Object.entries(entry.obj.properties ?? {}) as [key, value] (key)}
-      <span class="property-key">{key}</span>
-      <span class="property-value">{formatValue(value)}</span>
-    {/each}
-  </div>
+  <RowDetails obj={entry.obj} {sessionManagerId}>
+    {#snippet children(properties)}
+      <div class="info-properties">
+        {#each Object.entries(properties) as [key, value] (key)}
+          <span class="property-key">{key}</span>
+          <span class="property-value">{formatValue(value)}</span>
+        {/each}
+      </div>
+    {/snippet}
+  </RowDetails>
 </div>

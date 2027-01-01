@@ -29,6 +29,38 @@ public sealed class ListingRowsTests(ObjectConversionRunspace rs) : IClassFixtur
             ?? throw new InvalidOperationException("no row"));
     }
 
+    private T OnFile<T>(string script, Func<System.Management.Automation.PSObject, T> read) =>
+        rs.OnRunspaceThread(() => read(Assert.Single(rs.Invoke($"$f = Get-Item -LiteralPath '{Path.Combine(rs.Dir, "notes.txt")}'; {script}; $f"))));
+
+    /// <summary>The point of the exercise: a member a listing leaves out is never read, not read and then dropped.</summary>
+    [Fact]
+    public void AMemberLeftOut_IsNotRead()
+    {
+        // A left-out member as type data that counts its reads.
+        rs.Invoke("$global:reads = 0; Update-TypeData -TypeName System.IO.FileInfo -MemberType ScriptProperty -MemberName Root -Value { $global:reads++; 'r' } -Force");
+        int Reads() => (int)Assert.Single(rs.Invoke("$global:reads")).BaseObject;
+        try
+        {
+            var listing = OnFile("", f => PowerShellExecutionEngine.ConvertToObjectData(f, [], listingRow: true))!;
+            Assert.Equal(0, Reads());
+            Assert.True(listing.Partial);
+            var whole = OnFile("", f => PowerShellExecutionEngine.ConvertToObjectData(f, []))!;
+            Assert.Equal(1, Reads());
+            Assert.Null(whole.Partial);
+            Assert.Equal("r", whole.Properties["Root"]);
+        }
+        finally { rs.Invoke("Remove-TypeData -TypeName System.IO.FileInfo; Update-TypeData"); }
+    }
+
+    [Fact]
+    public void AMemberAddedToTheObject_IsKept_WhateverItsName()
+    {
+        var row = OnFile("$f.PSObject.Properties.Add([psnoteproperty]::new('Root', 'mine'))",
+            f => PowerShellExecutionEngine.ConvertToObjectData(f, [], listingRow: true))!;
+        Assert.Equal("mine", row.Properties["Root"]);
+        Assert.False(row.Properties.ContainsKey("VersionInfo"));
+    }
+
     private static int Bytes(ObjectData row) => JsonSerializer.SerializeToUtf8Bytes(row, JsonRpcProtocol.SerializerOptions).Length;
 
     [Theory]
@@ -44,6 +76,9 @@ public sealed class ListingRowsTests(ObjectConversionRunspace rs) : IClassFixtur
         if (full.Properties.ContainsKey("Length")) Assert.True(trimmed.Properties.ContainsKey("Length"));
         Assert.True(full.Properties.ContainsKey("LastWriteTimeUtc"), "the full row carries the UTC duplicate");
         Assert.Empty(trimmed.Properties.Keys.Intersect(ListingRows.DroppedMembers.Except(["FullName"])));
+
+        Assert.True(trimmed.Partial);
+        Assert.Null(full.Partial);
 
         // Everything else about the row is the same; the full row is not changed under its holder.
         Assert.Equal(full.Path, trimmed.Path);
