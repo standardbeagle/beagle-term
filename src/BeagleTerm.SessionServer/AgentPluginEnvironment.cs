@@ -101,8 +101,27 @@ internal static class AgentPluginEnvironment
         if (KeyOf(env, QwenDefaultsVar) is { } defaults
             && env[defaults].Replace('\\', '/').EndsWith("/agent-plugin/beagleterm/.mcp.json", StringComparison.Ordinal)) env.Remove(defaults);
         if (KeyOf(env, "PATH") is { } path && env[path].Contains(ShimDirName, StringComparison.OrdinalIgnoreCase))
-            env[path] = string.Join(Path.PathSeparator, env[path].Split(Path.PathSeparator).Where(d => !IsShimDirectory(d)));
+            env[path] = WithoutShims(env[path]);
     }
+
+    /// <summary>A search path as it is without BeagleTerm: where an agent's own program is looked for.</summary>
+    internal static string WithoutShims(string path) => string.Join(Path.PathSeparator, path.Split(Path.PathSeparator).Where(d => !IsShimDirectory(d)));
+
+    /// <summary>
+    /// At the daemon's start: one started from a BeagleTerm terminal has that terminal's shims on its own PATH, and would take them for
+    /// the agents whenever it looks one up (an /acp agent, what is installed here).
+    /// </summary>
+    internal static void RemoveShimsFromProcess()
+    {
+        if (Environment.GetEnvironmentVariable("PATH") is { } path && WithoutShims(path) is var without && without != path)
+            Environment.SetEnvironmentVariable("PATH", without);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="found"/>, found for <paramref name="command"/> on the child's PATH, is a shim. The daemon's own search
+    /// then goes on behind it: a shim whose program is elsewhere (<c>~/.bashrc</c> alone names its folder) could only say "not found".
+    /// </summary>
+    internal static bool IsShim(string found) => Path.GetDirectoryName(found) is { } directory && IsShimDirectory(directory);
 
     private static bool IsShimDirectory(string directory) =>
         string.Equals(Path.GetFileName(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(directory))), ShimDirName, StringComparison.OrdinalIgnoreCase);
@@ -110,9 +129,10 @@ internal static class AgentPluginEnvironment
     private static string? KeyOf(Dictionary<string, string> env, string name) => env.Keys.FirstOrDefault(k => string.Equals(k, name, Names));
     private static string? Lookup(Dictionary<string, string> env, string name) => KeyOf(env, name) is { } key ? env[key] : null;
 
-    /// <summary>Whether a terminal with this environment starts the shimmed agents through their shims, unless its shell puts another folder first.</summary>
-    internal static bool HasShims(IReadOnlyDictionary<string, string> env) =>
-        env.FirstOrDefault(kv => string.Equals(kv.Key, "PATH", Names)).Value is { } path && path.Split(Path.PathSeparator).Any(IsShimDirectory);
+    /// <summary>The agents a terminal with this environment starts through their shims, unless its shell puts another folder first.</summary>
+    internal static IReadOnlyList<string> ShimmedIn(IReadOnlyDictionary<string, string> env) =>
+        env.FirstOrDefault(kv => string.Equals(kv.Key, "PATH", Names)).Value is { } path
+            ? [.. path.Split(Path.PathSeparator).Where(IsShimDirectory).Select(d => Path.GetFileName(Path.TrimEndingDirectorySeparator(d)))] : [];
 
     /// <summary>
     /// Whether a running agent was started past its shim (a shell profile put another folder first), by its arguments. False for an

@@ -125,7 +125,7 @@ public sealed class AgentPluginEnvironmentTests : IDisposable
         var path = PathOf(env).Split(Path.PathSeparator);
         Assert.Equal("/usr/bin", path[^1]); // the shims stand before the real programs
         Assert.Equal(AgentPluginEnvironment.Shimmed.Select(ShimDir).Order(), path[..^1].Order());
-        Assert.True(AgentPluginEnvironment.HasShims(env));
+        Assert.Equal(AgentPluginEnvironment.Shimmed.Order(), AgentPluginEnvironment.ShimmedIn(env).Order());
     }
 
     [Fact]
@@ -133,6 +133,7 @@ public sealed class AgentPluginEnvironmentTests : IDisposable
     {
         var env = Applied(new HashSet<string> { "codex", "opencode", "qwen", "claude" });
         Assert.DoesNotContain(ShimDir("codex"), PathOf(env));
+        Assert.DoesNotContain("codex", AgentPluginEnvironment.ShimmedIn(env)); // started here, it did not go past anything
         Assert.Contains(ShimDir("copilot"), PathOf(env));
         Assert.DoesNotContain(env.Keys, k => k is Var or AgentPluginEnvironment.OpencodeConfigVar or AgentPluginEnvironment.QwenDefaultsVar);
     }
@@ -169,6 +170,29 @@ public sealed class AgentPluginEnvironmentTests : IDisposable
             new System.Collections.Hashtable(terminal)).Process!;
         Assert.DoesNotContain(AgentPluginEnvironment.ShimDirName, launch["PATH"]);
         Assert.DoesNotContain(AgentPluginEnvironment.OpencodeConfigVar, launch.Keys);
+    }
+
+    /// <summary>A shim with no program behind it must not stand in for "not installed", nor for what the shell's own PATH has.</summary>
+    [Fact]
+    public void ASpawnFindsTheShim_OnlyWithItsAgentBehindIt()
+    {
+        var env = Applied();
+        var bin = Directory.CreateDirectory(Path.Combine(_dir, "bin")).FullName;
+        env["PATH"] = PathOf(env) + Path.PathSeparator + bin;
+        var name = "pi-" + Guid.NewGuid().ToString("N"); // an agent no machine has
+        var shim = Path.Combine(_dir, AgentPluginEnvironment.ShimDirName, name, OperatingSystem.IsWindows() ? name + ".exe" : name);
+        Directory.CreateDirectory(Path.GetDirectoryName(shim)!);
+        MakeExecutable(shim);
+        env["PATH"] = Path.GetDirectoryName(shim) + Path.PathSeparator + env["PATH"];
+        Assert.Equal(name, SpawnCommandResolver.Resolve(name, env));
+        MakeExecutable(Path.Combine(bin, Path.GetFileName(shim)));
+        Assert.Equal(shim, SpawnCommandResolver.Resolve(name, env));
+    }
+
+    private static void MakeExecutable(string file)
+    {
+        File.WriteAllText(file, "");
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     }
 
     [Fact]

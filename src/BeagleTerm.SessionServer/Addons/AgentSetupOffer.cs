@@ -76,8 +76,12 @@ internal sealed class AgentSetupOffer
         {
             if (_off() is not { } off || off.Contains(HookedItems.AgentPrefix + agent)) return;
             var found = (await _agents.ListAsync(CancellationToken.None).ConfigureAwait(false)).FirstOrDefault(a => a.Agent == agent);
-            if (found is not { Installed: true, SetUp: false, Problem: null, File: not null, Adds: not null }) return;
-            if (found.PerStart && !pastShim) return;
+            if (found is { SetUp: true } || (found is { PerStart: true } && !pastShim))
+            {
+                lock (_lock) _lookedAt[(agent, pastShim)] = DateTimeOffset.MaxValue; // it has the tools: not looked at again by this server
+                return;
+            }
+            if (found is not { Installed: true, Problem: null, File: not null, Adds: not null }) return;
             lock (_lock)
             {
                 var now = _time.GetUtcNow();

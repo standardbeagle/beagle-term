@@ -32,8 +32,11 @@ public sealed class AgentSetupOfferTests
     private static AgentIntegration Gemini => new("gemini", "Gemini CLI", true, false, "/home/u/.gemini/settings.json", null, Adds: "{ \"mcpServers\": 1 }");
     private static AgentIntegration Codex => new("codex", "Codex", true, false, "/home/u/.codex/config.toml", null, PerStart: true, Adds: "[mcp_servers.beagleterm]");
 
+    private int _read;
+
     private AgentSetupOffer Offer(AgentIntegration agent) => new(new AgentIntegrations("bctl", _time, (_, args, _) =>
     {
+        if (args[1] == "status") Interlocked.Increment(ref _read);
         if (args[1] != "status") lock (_ran) _ran.Add(string.Join(' ', args));
         return Task.FromResult((0, JsonSerializer.Serialize(new[] { agent }, JsonSerializerOptions.Web), ""));
     }), _notices, null, () => _off, _time);
@@ -78,6 +81,19 @@ public sealed class AgentSetupOfferTests
     {
         Assert.Empty(await SeenAsync(Codex));
         Assert.Single(await SeenAsync(Codex, pastShim: true));
+    }
+
+    [Fact]
+    public async Task An_agent_that_has_the_tools_is_looked_at_once()
+    {
+        var offer = Offer(Codex);
+        for (var i = 0; i < 3; i++)
+        {
+            offer.Seen("codex", pastShim: false);
+            await offer.Looking.WaitAsync(TestTimeouts.Hang);
+            _time.Advance(TimeSpan.FromHours(1));
+        }
+        Assert.Equal(1, _read);
     }
 
     [Fact]
