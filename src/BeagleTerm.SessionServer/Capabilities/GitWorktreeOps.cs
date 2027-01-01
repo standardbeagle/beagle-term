@@ -1,4 +1,5 @@
 using BeagleTerm.PowerShell.Git;
+using BeagleTerm.SessionServer.Branches;
 
 namespace BeagleTerm.SessionServer.Capabilities;
 
@@ -166,6 +167,8 @@ internal sealed class GitWorktreeOps
         return null;
     }
 
+    private Task<GitCommandResult> RunUsersGitAsync(string folder, IReadOnlyList<string> args, CancellationToken ct) => _git.RunGitAsync(args, folder, ct);
+
     internal async Task<object> AddAsync(string cwd, string path, string branch, string? baseRef, CancellationToken ct)
     {
         var full = ValidateNewWorktreePath(path);
@@ -176,9 +179,7 @@ internal sealed class GitWorktreeOps
         if (existing.Any(w => string.Equals(w.Path, full, PathComparison)))
             throw new ArgumentException("A worktree already exists at that path");
 
-        var args = new List<string> { "worktree", "add", "-b", branch, "--", full };
-        if (baseRef is not null) args.Add(baseRef);
-        var r = await _git.RunGitAsync(args, cwd, ct).ConfigureAwait(false);
+        var r = await new WorktreeCreation(cwd, branch) { Path = full, From = baseRef }.MakeAsync(RunUsersGitAsync, ct).ConfigureAwait(false);
         return new { success = r.ExitCode == 0, path = full, branch, error = r.ExitCode == 0 ? null : PublicGitError };
     }
 
@@ -338,9 +339,7 @@ internal sealed class GitWorktreeOps
     {
         ValidateBranch(name);
         if (baseRef is not null) ValidateRevision(baseRef);
-        var args = new List<string> { "branch", name };
-        if (baseRef is not null) args.Add(baseRef);
-        var r = await _git.RunGitAsync(args, cwd, ct).ConfigureAwait(false);
+        var r = await new WorktreeCreation(cwd, name) { From = baseRef }.MakeAsync(RunUsersGitAsync, ct).ConfigureAwait(false);
         return new { success = r.ExitCode == 0, error = r.ExitCode == 0 ? null : PublicGitError };
     }
 

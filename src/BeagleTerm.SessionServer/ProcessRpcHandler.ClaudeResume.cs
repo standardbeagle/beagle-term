@@ -390,8 +390,7 @@ internal sealed partial class ProcessRpcHandler
     private static async Task<BacklogWorktree> RecreateWorktreeAsync(string project, string root, string branch, bool registered, CancellationToken ct)
     {
         // Forced only past git's own memory of this removed folder. Else git itself refuses a branch that is in use elsewhere.
-        string[] force = registered ? ["--force"] : [];
-        var add = await RepositoryGit.RunAsync(project, ["worktree", "add", .. force, "--", root, branch], ct);
+        var add = await new WorktreeCreation(project, branch) { Path = root, BranchExists = true, MayBeListed = registered }.MakeAsync(RepositoryGit.RunAsync, ct);
         if (add.ExitCode != 0)
         {
             ServerLog.Log($"process.claudeResume: git worktree add: {add.Stderr.Trim()}");
