@@ -69,6 +69,7 @@ type cleanupList struct {
 	OriginalHours float64         `json:"originalHours"`
 	Counts        map[string]int  `json:"counts"`
 	DueBytes      int64           `json:"dueBytes"`
+	DueByAge      int             `json:"dueByAge"`
 	Items         []cleanupItem   `json:"items"`
 	Records       []cleanupRecord `json:"records"`
 	Freed         int64           `json:"freed"`
@@ -237,6 +238,9 @@ func printCleanup(out io.Writer, r cleanupList, all bool) {
 		fmt.Fprintln(out, "still looking at the disk; ask again in a minute")
 	} else {
 		fmt.Fprintf(out, "%d due (%s), %d unproven, %d stay, %d not old enough\n", r.Counts["due"], cleanupBytes(r.DueBytes), r.Counts["unproven"], r.Counts["stays"], r.Counts["early"])
+		if r.DueByAge > 0 {
+			fmt.Fprintf(out, "%d of the due ones go by their age alone: what makes them neither removes them nor says whose they are\n", r.DueByAge)
+		}
 	}
 	if r.Unread > 0 {
 		fmt.Fprintf(out, "%d more were not looked at this time\n", r.Unread)

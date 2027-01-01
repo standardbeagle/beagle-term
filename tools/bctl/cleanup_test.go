@@ -9,7 +9,7 @@ import (
 )
 
 const cleanupListAnswer = `{"supported":true,"goesOn":false,"problem":null,"mode":"report","pinned":false,"limit":20,"at":1767088800000,"unread":3,
- "originalHours":12,"counts":{"due":1,"unproven":1,"stays":1,"early":1},"dueBytes":5242880,"items":[
+ "originalHours":12,"counts":{"due":1,"unproven":1,"stays":1,"early":1},"dueBytes":5242880,"dueByAge":1,"items":[
   {"kind":"folder","path":"/work/t/run-1","verdict":"due","why":"the run that made it ended","bytes":5242880},
   {"kind":"folder","path":"/work/t/odd","verdict":"unproven","why":"its files can't be read","bytes":0},
   {"kind":"transcript","path":"/c/one.jsonl","verdict":"stays","why":"a chat has it open","bytes":0},
@@ -38,7 +38,7 @@ func TestCleanupList_SaysWhatAPassWouldDoWhatWasDoneAndHowToUndo(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
 	}
-	for _, want := range []string{"report, at most 20 in one pass; 3 MiB freed so far", "1 due (5 MiB), 1 unproven, 1 stay, 1 not old enough",
+	for _, want := range []string{"report, at most 20 in one pass; 3 MiB freed so far", "1 due (5 MiB), 1 unproven, 1 stay, 1 not old enough", "1 of the due ones go by their age alone",
 		"3 more were not looked at", "the run that made it ended", "its files can't be read", "bctl cleanup undo a1", "freed 1 MiB: /work/t/gone"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)
