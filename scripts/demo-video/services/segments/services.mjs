@@ -1,0 +1,96 @@
+// A dev server is declared as a service, killed, and started again by the session server; then stopped for good.
+// The take stops if the window did not ask, if the service came back as the same process, or if Stop did not hold.
+import {installCursor, openApp, runCommand, waitForPty, focusPty, typeSlow, waitAnyPty, clickOn, showDock, spotlight, say, openOn} from '../../lib/beagle.mjs';
+import {bctl, stackSh} from '../../lib/stack.mjs';
+import {note} from '../../lib/slate.mjs';
+
+const pid = async () => (await stackSh('pgrep -x dev-server.sh || true')).trim().split('\n').pop();
+
+export default async (d, {labels}) => {
+  const {page} = d;
+  await stackSh(`mkdir -p ~/shop && printf '#!/bin/sh\\necho "shop dev server on http://localhost:4321"\\ni=0; while :; do sleep 1; i=$((i+1)); echo "GET /products?page=$i 200"; done\\n' > ~/shop/dev-server.sh && chmod +x ~/shop/dev-server.sh`);
+  await installCursor(page);
+  await openApp(page, d.env.UPSTREAM_URL + '?auto-session');
+  await runCommand(page, 'cd ~/shop', {delay: 0, jitter: 0});
+  await runCommand(page, '/x bash', {wait: 'started', delay: 0, jitter: 0});
+  await waitForPty(page);
+  await showDock(page);
+  await focusPty(page);
+  await waitAnyPty(page, /demo@devbox/);
+  await typeSlow(page, '~/shop/dev-server.sh\n', {delay: 0});
+  await waitAnyPty(page, /page=14 200/, 40_000);
+
+  d.mark('go');
+  const moveOut = await openOn(page, page.locator('.desktop-content:not(.hidden) .execution-block').last(), {top: true});
+  const n1 = say(d, 'n1', {wait: false});
+  await d.sleep(1600);
+  await stackSh(`kill -9 ${await pid()}`);          // run by hand, it stays dead
+  await waitAnyPty(page, /Killed/);
+  d.mark('dead');
+  await d.sleep(2300);
+  await typeSlow(page, 'bctl service add web --cwd ~/shop', {delay: 90});
+  await n1;
+  const n2 = say(d, 'n2', {wait: false});
+  await typeSlow(page, ' -- ~/shop/dev-server.sh', {delay: 90});
+  await d.sleep(1500);
+  await page.keyboard.press('Enter');
+  await moveOut();
+  const ask = page.getByTestId('consent-dialog');
+  await ask.waitFor({state: 'visible', timeout: 20_000});
+  d.mark('asked');
+  await n2;
+  const n3 = say(d, 'n3', {wait: false});
+  await d.sleep(3800);
+  await clickOn(page, ask.getByTestId('consent-allow'));
+  const line = page.getByTestId('services-line').first();
+  await line.filter({hasText: '1 running'}).waitFor({timeout: 30_000});
+  d.mark('running');
+  await n3;
+  const n4 = say(d, 'n4', {wait: false});
+  await spotlight(page, line, {ms: 2000});
+  await d.sleep(1800);
+  await clickOn(page, line);
+  const row = page.getByTestId('service-row').filter({hasText: 'web'}).first();
+  await row.waitFor({timeout: 10_000});
+  d.mark('listed');
+  await n4;
+  const before = await pid();
+  if (!before) throw new Error('the service has no process');
+  const n5 = say(d, 'n5', {wait: false});
+  await focusPty(page);
+  await typeSlow(page, 'clear\n', {delay: 40});
+  await typeSlow(page, 'pgrep dev-server\n', {delay: 60});
+  await waitAnyPty(page, new RegExp(`^\\s*${before}\\s*$`, 'm'));
+  d.mark('process-id');
+  await d.sleep(3300);   // it restarts six seconds after the kill, and "just now" lasts five: n7 has to start within those
+  await typeSlow(page, `kill -9 ${before}\n`, {delay: 80});
+  const unmark = await note(page, `${labels.pid_before} ${before}`);
+  await row.filter({hasText: /Crashed, restarting/}).waitFor({timeout: 15_000});
+  d.mark('killed');
+  await n5;
+  await say(d, 'n6');
+  await row.filter({hasText: /Restarted just now/i}).waitFor({timeout: 30_000});
+  const after = await pid();
+  if (!after || after === before) throw new Error(`not a new process: ${before} -> ${after}`);
+  await unmark();
+  const n7 = say(d, 'n7', {wait: false});
+  const unmarkAfter = await note(page, `${labels.pid_before} ${before} · ${labels.pid_after} ${after}`);
+  d.mark('restarted');
+  await focusPty(page);
+  await d.sleep(1500);
+  await typeSlow(page, 'pgrep dev-server\n', {delay: 60});
+  await waitAnyPty(page, new RegExp(`^\\s*${after}\\s*$`, 'm'));
+  d.mark('new-process-id');
+  await n7;
+  await unmarkAfter();
+  await say(d, 'n8');
+  const n9 = say(d, 'n9', {wait: false});
+  if (!await row.isVisible()) await clickOn(page, line);
+  await clickOn(page, row.getByTestId('service-stop'));
+  await row.filter({hasText: /Stopped/}).waitFor({timeout: 20_000});
+  d.mark('stopped');
+  await n9;
+  await say(d, 'n10');
+  if (!/web\s+stopped/.test(await bctl('service', 'list')) || await pid()) throw new Error('Stop did not hold');
+  d.mark('end');
+};

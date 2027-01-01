@@ -1,0 +1,83 @@
+{
+  "name": "services",
+  "poster": 40,
+  "segments": [
+    {
+      "id": "services",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/services.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ],
+      "args": {
+        "labels": {
+          "pid_before": "Killed process ID",
+          "pid_after": "New process ID"
+        }
+      }
+    },
+    {
+      "id": "card-outro",
+      "title": "A desktop terminal whose session server keeps your services running"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "A crashed dev server stays dead until you restart it. In BeagleTerm, a desktop terminal, I'll add mine as a service, <#0.2#> then crash it."
+      },
+      {
+        "id": "n2",
+        "text": "A service is a program that should always be on. With bctl, BeagleTerm's command-line tool, I add the dev server for project shop and call it web."
+      },
+      {
+        "id": "n3",
+        "text": "Because I added web from the command line, the window asks me first, and I click Allow."
+      },
+      {
+        "id": "n4",
+        "text": "Healthy services stay quiet at the bottom of the dock. I click the line to open the list and watch web."
+      },
+      {
+        "id": "n5",
+        "text": "Now I'll try kill -9, the hardest way to end it, using web's process ID from pgrep. The dock says Crashed, restarting."
+      },
+      {
+        "id": "n6",
+        "text": "Nobody touches anything. In a few seconds, the session server, a background program, starts it again."
+      },
+      {
+        "id": "n7",
+        "text": "It's back: <#0.2#> Running, Restarted just now. The same command now prints a new process ID.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      },
+      {
+        "id": "n8",
+        "text": "After three crashes in ten minutes, BeagleTerm gives up and tells you, with the last output.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n9",
+        "text": "When I want web off, I click Stop. The dock says Stopped, and it stays stopped."
+      },
+      {
+        "id": "n10",
+        "text": "After a crash, it comes back by itself. When I stop it, it stays off.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
