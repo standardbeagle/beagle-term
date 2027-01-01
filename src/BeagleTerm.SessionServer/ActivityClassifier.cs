@@ -440,6 +440,12 @@ internal static partial class ActivityClassifier
         /// the one thing a "finished" notice can say that the program's name cannot.
         /// </summary>
         public Regex? Reply { get; init; }
+
+        /// <summary>
+        /// The rules know every question it asks, so a screen without one is the agent at its prompt and may be typed into.
+        /// False: they know some, and another of its dialogs still reads as idle.
+        /// </summary>
+        public bool KnowsEveryQuestion { get; init; } = true;
     }
 
     /// <summary>
@@ -554,7 +560,11 @@ internal static partial class ActivityClassifier
             new(OpencodeQuestionFooter, OpencodeQuestionFooter, Says: "a question"),
             new(OpencodeQuestion, OpencodeQuestionFooter, Reach: 40),
         ],
-        EscInterrupt);
+        EscInterrupt)
+    {
+        // Its permission and its question. Not its pickers, its sign-in or its update notice: an Enter typed there would choose.
+        KnowsEveryQuestion = false,
+    };
 
     /// <summary>The <see cref="Verdict.Source"/> of a verdict the program stated itself over OSC 7501 (or an alias).</summary>
     internal const string OwnWordOsc = "osc";
@@ -574,10 +584,11 @@ internal static partial class ActivityClassifier
         AgentCatalog.Find(name) is not null;
 
     /// <summary>
-    /// Whether this agent CLI has prompt rules here, so its screen can tell idle from needs-input. A
-    /// ruleless agent's idle is only "quiet for a while": a question on its screen reads the same.
+    /// Whether the prompt rules for this agent CLI can tell its idle from its needs-input, so that it may be typed into. The
+    /// idle of an agent without rules, or with rules for some of its questions (<see cref="ScreenReading.KnowsEveryQuestion"/>),
+    /// is only "quiet for a while": a question on its screen reads the same.
     /// </summary>
-    internal static bool HasPromptRules(string? name) => AgentCatalog.Find(name)?.Screen is not null;
+    internal static bool HasPromptRules(string? name) => AgentCatalog.Find(name)?.Screen is { KnowsEveryQuestion: true };
 
     /// <summary>The agents with prompt rules, for tests and diagnostics.</summary>
     internal static IEnumerable<string> KnownPrograms => AgentCatalog.All.Where(a => a.Screen is not null).Select(a => a.Program);
