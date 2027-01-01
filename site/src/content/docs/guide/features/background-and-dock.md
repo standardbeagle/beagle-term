@@ -157,4 +157,4 @@ printf '\e]1337;BeagleStatus=building\a' > /dev/tty
 
 Closing the BeagleTerm window doesn't stop any of these jobs, operations, or terminals, because the session server owns them. Stopping the session server or rebooting the machine does end them all; see [Persistence](../../features/persistence/).
 
-Today, BeagleTerm doesn't restart stopped programs after a crash or reboot; [Services](../../features/services/) handles that, and it isn't in the latest release yet.
+Today, BeagleTerm doesn't restart stopped programs after a crash or reboot.
