@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using BeagleTerm.SessionServer.Jobs;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer;
@@ -43,10 +44,24 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         Register("operation.list", RpcWork.Plumbing, HandleList);
         Register("operation.wait", RpcWork.Plumbing, HandleWait);
         Register("operation.cancel", RpcWork.Plumbing, HandleCancel);
+        Register("operation.repaired", RpcWork.Plumbing, HandleRepaired);
     }
 
-    internal static object Project(OperationStore.Operation op) => new
+    /// <summary>The jobs and what is kept of their output, once wired (<see cref="SessionServer"/>).</summary>
+    internal JobKeeper? Jobs { get; set; }
+
+    private object Project(OperationStore.Operation op) => Project(op, Jobs?.Find(op.ResourceId) is { Ending: not null } job ? new
     {
+        // How it ended, in the one list every job has (Jobs.JobEnding), and what became of its output.
+        ending = JobEndings.Wire(job.Ending.Value),
+        output = JobEndings.Wire(job.Phase),
+        kept = job.Kept.Count > 0 ? new { directory = Jobs.KeptOf(job), files = job.Kept.Select(f => new { name = f.Name, bytes = f.Bytes }), leftOut = job.LeftOut } : null,
+        problem = job.Problem,
+    } : null);
+
+    internal static object Project(OperationStore.Operation op, object? job) => new
+    {
+        job,
         operationId = op.Id,
         kind = op.Kind,
         processId = op.ResourceId,
@@ -81,7 +96,7 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
             return null;
         }
 
-        var op = _store.Get(id);
+        var op = Get(id);
         if (op is null && !request.IsNotification)
         {
             // Distinguishable from "still running": the record is gone (reaped, or the daemon restarted
@@ -90,6 +105,48 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
                 $"Operation '{id}' not found", new { operationId = id, reason = "not-found" }, ct);
         }
         return op;
+    }
+
+    /// <summary>The operation, or what is on record of its job when the operation itself is forgotten: after a restart, or some minutes.</summary>
+    private OperationStore.Operation? Get(string id) => _store.Get(id)
+        ?? (id.StartsWith("op-", StringComparison.Ordinal) && Jobs?.Find(id[3..]) is { State: not null } job ? OfJob(job) : null);
+
+    private static OperationStore.Operation OfJob(JobRecord job)
+    {
+        var op = new OperationStore.Operation
+        {
+            Id = OperationStore.IdForProcess(job.ProcessId), Kind = "process", ResourceId = job.ProcessId, SessionManagerId = "",
+            Command = job.Name, Cwd = job.Cwd, Launched = true, StartedAt = job.StartedAt.UtcDateTime,
+            State = job.State!, ExitCode = job.ExitCode, Cut = job.Cut, FinishedAt = job.EndedAt?.UtcDateTime,
+            NeverRan = job.Outcome?.Cause == ProgramNeverRan.Cause,
+        };
+        op.Done.TrySetResult();
+        return op;
+    }
+
+    /// <summary>
+    /// Somebody has repaired what made a job fail, or needs its output no more: what is kept of it goes. Refused while it runs, and while
+    /// something of it can't be removed.
+    /// </summary>
+    private async Task HandleRepaired(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await ResolveAsync(client, request, ct) is not { } op) return;
+        switch (Jobs is null ? null : await Jobs.RepairedAsync(op.ResourceId))
+        {
+            case true:
+                await client.ReplyAsync(request, new { operationId = op.Id, repaired = true }, ct);
+                break;
+            case null:
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    $"Nothing is kept of operation '{op.Id}'", new { operationId = op.Id, reason = "nothing-kept" }, ct);
+                break;
+            default:
+                var problem = Jobs!.Find(op.ResourceId)?.Problem;
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    problem is null ? $"Operation '{op.Id}' has not ended yet" : $"Something of operation '{op.Id}' is left: {problem}",
+                    new { operationId = op.Id, reason = problem is null ? "not-ended" : "not-removed" }, ct);
+                break;
+        }
     }
 
     private async Task HandleGet(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -104,10 +161,14 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         var runningOnly = request.GetParam("runningOnly") is { ValueKind: JsonValueKind.True };
         await client.WriteResponseAsync(request.Id, new
         {
-            operations = _store.List(runningOnly).Select(Project).ToArray(),
+            operations = (request.GetParam("unrepaired") is { ValueKind: JsonValueKind.True } ? Unrepaired() : _store.List(runningOnly)).Select(op => Project(op)).ToArray(),
             daemonInstanceId = SessionServer.InstanceId,
         }, ct);
     }
+
+    /// <summary>The jobs that failed and that nobody has marked as repaired, and those that left something: the newest first.</summary>
+    private IEnumerable<OperationStore.Operation> Unrepaired() =>
+        (Jobs?.Unrepaired ?? []).Select(job => _store.Get(OperationStore.IdForProcess(job.ProcessId)) ?? OfJob(job));
 
     private async Task HandleWait(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
@@ -135,7 +196,7 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         OperationStore.Operation? op = null;
         if (key != AllOperations)
         {
-            op = _store.Get(key);
+            op = Get(key);
             if (op is null)
             {
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,

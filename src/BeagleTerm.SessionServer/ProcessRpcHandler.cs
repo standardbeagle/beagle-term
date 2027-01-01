@@ -742,6 +742,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             return;
         }
 
+        // Before the wait for room: what it says of its output is refused at once, and a run that it follows is cleared away.
+        var (output, outputProblem) = await DeclareJobAsync(request, continueOf, cwd);
+        if (outputProblem is not null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, outputProblem, new { reason = "bad-output" }, cancellationToken);
+            return;
+        }
+
         var admission = await AdmitThroughFleetAsync(client, request, sessionManagerId, command, args, extraEnv, cancellationToken);
         if (admission.Refused)
         {
@@ -773,13 +781,15 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         }
         inline?.Begin(processId);
         var bound = false;
+        var unsure = false;
 
         try
         {
+            var folder = output is null ? null : Jobs!.Open(processId, ActivityClassifier.ProgramName(command) ?? "", cwd, output, admission.WrapToken).Folder;
             // Every terminal is a tmux pane of its own window (PaneRegistry, FakeTmuxEnvironment).
             var pane = _panes.Allocate();
             var managed = await sm.SpawnProcessAsync(admission.Command, admission.Args, cols, rows,
-                OnProcessExited, cancellationToken, usePty, cwd, extraEnv,
+                OnProcessExited, cancellationToken, usePty, cwd, InJobFolder(extraEnv, folder),
                 tmuxPane: usePty ? PaneRegistry.PaneId(pane) : null, jobControl: jobControl, processId: processId,
                 cell: CellPixelSize.FromRequest(request));
             bound = true;
@@ -905,12 +915,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, notFound.Message,
                 new { command = notFound.Command, reason = notFound.Reason }, cancellationToken);
         }
-        catch (PtyHost.PtyHostSpawnUnsureException unsure)
+        catch (PtyHost.PtyHostSpawnUnsureException untold)
         {
-            RpcErrorScrub.LogFault("process.spawn", unsure);
-            start?.Unsure(unsure.Message);
+            unsure = true;
+            RpcErrorScrub.LogFault("process.spawn", untold);
+            start?.Unsure(untold.Message);
             inline?.Keep();
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, unsure.Message,
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, untold.Message,
                 new { reason = PtyHost.PtyHostSpawnUnsureException.Reason }, cancellationToken);
         }
         catch (Exception ex)
@@ -925,6 +936,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         {
             // A slot taken for a program that never started is given back.
             if (!bound) admission.Abandon();
+            // One that may run keeps its folder: the next server finds it, or not.
+            if (!bound && !unsure && output is not null) Jobs!.NotStarted(processId);
         }
     }
 
@@ -2742,7 +2755,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 ? exiting.Pump.TryScreenTail(OperationStore.MaxTailLines, OperationStore.MaxTailChars)
                 : null;
             _operations?.Complete(processId, code, tail, endedWithParent, neverRan: exiting is { NeverRan: true },
-                stopped: exiting is { Stopped: true }, unknownExit: code is null ? exiting?.UnknownExitCause : null);
+                stopped: exiting is { Stopped: true }, unknownExit: code is null ? exiting?.UnknownExitCause : null,
+                lostWithHost: exiting?.Connection is PtyHost.HostPtyConnection { HostLost: true });
             if (checking)
             {
                 var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled

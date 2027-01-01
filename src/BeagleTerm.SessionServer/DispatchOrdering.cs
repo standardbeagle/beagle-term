@@ -335,7 +335,7 @@ internal static class DispatchOrdering
         // An agent's answer to an over-use incident: one field set under the check's own lock. The queue
         // controls (start-now, prio) are one tman call on another machine each: no stream of ours to order.
         Add(Unordered, "fleet.overuseReply", "fleet.startNow", "fleet.prio");
-        Add(Unordered, "operation.get", "operation.list", "operation.wait", "operation.cancel", "operation.subscribe",
+        Add(Unordered, "operation.get", "operation.list", "operation.wait", "operation.cancel", "operation.subscribe", "operation.repaired",
             // Stateless label on a process: must not queue behind that process's own input chain.
             "process.reportActivity", "process.listActivity", "process.preview", "process.settleOutcome",
             // A window's facts about what terminals wait on: a store with its own lock, no stream.
