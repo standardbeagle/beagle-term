@@ -77,7 +77,7 @@ Because cards, items, and the dock itself each have a `⋯` menu, they're easy t
 
 ## When work ends and when it needs you
 
-Finished console commands stay on the desktop with `✓` or their exit code and their output (aside from the **Background** limit above). Finished `/x` terminals also keep their output, show an exit code such as `exit 1`, and offer **Rerun**, **Fullscreen**, and **✕**. Reloading the window drops finished terminal blocks, while console commands return from command history with only their first rows.
+Finished console commands stay on the desktop with `✓` or their exit code and their output (aside from the **Background** limit above). Finished `/x` terminals also keep their output and show an exit code such as `exit 1`. Those still in the console offer **Rerun**, **Fullscreen**, and **✕**; one in its own pane (for example, after it was docked) has no **Rerun** button. Reloading the window drops finished terminal blocks, while console commands return from command history with only their first rows.
 
 - **Succeeded items** leave the dock and move to the dock's own `⋯` menu (for example, `beagle-demo: report (done)`, where `beagle-demo` is the project's name). Open an entry to read its output. That menu also holds **Clear finished (1)**, **Stop all N background jobs** (when two or more are running), and **Hide background work**.
 - **Failed items** stay in the dock marked `failed` until you've seen them: either you open their output, or they sit in front of you for 8 seconds while you're at the window. While you're away, they wait in the dock. Once you've seen them, they move to the dock's own `⋯` menu marked `(failed)` (for example, `beagle-demo: unit-tests (failed)`), keeping their full output.
