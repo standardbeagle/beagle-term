@@ -450,7 +450,8 @@ internal sealed partial class BranchLedger(BacklogMain main, BranchDrops drops, 
     /// <summary>Its worktree, the branch and its copy on the remote, in this order; what is left, in words, when one of them stayed.</summary>
     /// <param name="ct">Ends only what waits for the remote.</param>
     /// <param name="whyFolderStays">Asked of the worktree once more when it is set aside.</param>
-    private async Task<string?> RemoveAsync(string project, string folder, string repository, BranchFacts facts, CancellationToken ct, Func<string, Task<string?>>? whyFolderStays = null)
+    /// <param name="copyStays">Told when the remote keeps its copy for good.</param>
+    private async Task<string?> RemoveAsync(string project, string folder, string repository, BranchFacts facts, CancellationToken ct, Func<string, Task<string?>>? whyFolderStays = null, Action? copyStays = null)
     {
         // Asked now: the copy took a while to make, and somebody can have come since.
         if (WorkersOf(project, facts).InUse) return "somebody has its folder open";
@@ -466,9 +467,10 @@ internal sealed partial class BranchLedger(BacklogMain main, BranchDrops drops, 
         if (facts.Local && await removal.IsCheckedOutAsync(facts.Worktree).ConfigureAwait(false)) return "it is checked out in another folder";
         var left = await removal.RemoveAsync(Lifetimes?.Store, ct).ConfigureAwait(false);
         if (left is { Step: RemovalStep.Pushed }) NotAnswered(repository, facts.Remote);
+        if (left is { Step: RemovalStep.Copy }) copyStays?.Invoke();
         return left?.Step switch
         {
-            null => null,
+            null or RemovalStep.Copy => null,
             RemovalStep.Worktree => "its worktree could not be removed",
             RemovalStep.Branch => "the branch moved on, or is checked out, and was kept",
             RemovalStep.Files => "some files of its worktree could not be deleted",

@@ -110,7 +110,7 @@ internal sealed partial class BranchLedger
     }
 
     /// <summary>It was made so long after that was put down that it is another one of the same name.</summary>
-    private static bool IsAnother(DateTime made, DateTimeOffset? putDown) => putDown is { } at && made > at.UtcDateTime + LifetimeKeeper.Making;
+    internal static bool IsAnother(DateTime made, DateTimeOffset? putDown) => putDown is { } at && made > at.UtcDateTime + LifetimeKeeper.Making;
 
     /// <summary>Somebody put down whose it is, and it is not for the clean-up.</summary>
     private bool IsOnRecord(string repository, BranchFacts facts)
@@ -125,12 +125,14 @@ internal sealed partial class BranchLedger
     private static async Task<string> StashesAsync(string folder, CancellationToken ct) =>
         (await RepositoryGit.ReadAsync(folder, ["stash", "list", "--format=%gs"], ct).ConfigureAwait(false)).Stdout;
 
-    /// <summary>When a branch was made here and whether anything was committed on it, by git's own record of it (the reflog). Null: it does not go back that far.</summary>
-    internal static async Task<(DateTime At, bool HoldsWork)?> BeginningAsync(string folder, string branch, CancellationToken ct)
+    /// <summary>When a branch was made here, from what, and whether anything was committed on it, by git's own record of it (the reflog). Null: it does not go back that far.</summary>
+    internal static async Task<(DateTime At, bool HoldsWork, string From)?> BeginningAsync(string folder, string branch, CancellationToken ct)
     {
         if (await HistoryAsync(folder, "refs/heads/" + branch, ct).ConfigureAwait(false) is not { } lines) return null;
         if (lines is not [.., var first] || !first.What.StartsWith("branch: Created", StringComparison.Ordinal)) return null;
-        return (first.At, lines.Any(l => l.What.StartsWith("commit", StringComparison.Ordinal) || l.What.StartsWith("cherry-pick", StringComparison.Ordinal)));
+        const string From = "branch: Created from ";
+        return (first.At, lines.Any(l => l.What.StartsWith("commit", StringComparison.Ordinal) || l.What.StartsWith("cherry-pick", StringComparison.Ordinal)),
+            first.What.StartsWith(From, StringComparison.Ordinal) ? first.What[From.Length..] : "");
     }
 
     /// <summary>When a worktree was made, by git's record of what was checked out in it. Null: not known.</summary>
@@ -176,9 +178,10 @@ internal sealed partial class BranchLedger
             ServerLog.Log($"branches: that {name} goes could not be put on record ({ex.GetType().Name}); nothing was removed");
             return "that it goes could not be put on record";
         }
-        if (await RemoveAsync(project, folder, repository, facts, ct, async at => (await Merged.WhyFolderStaysAsync(at, CancellationToken.None).ConfigureAwait(false))?.Why).ConfigureAwait(false) is not { } left)
+        var copyStays = false;
+        if (await RemoveAsync(project, folder, repository, facts, ct, async at => (await Merged.WhyFolderStaysAsync(at, CancellationToken.None).ConfigureAwait(false))?.Why, () => copyStays = true).ConfigureAwait(false) is not { } left)
         {
-            drops.Gone(record);
+            drops.Gone(copyStays ? record with { Pushed = null } : record);
             ServerLog.Log($"branches: {name} at {facts.Tip[..12]} is merged and gone{(facts.Worktree is { } was ? ", with " + was : "")}");
             return null;
         }
@@ -197,9 +200,10 @@ internal sealed partial class BranchLedger
     private async Task<int> FinishAsync(string folder, string repository, CancellationToken ct)
     {
         var done = 0;
-        foreach (var record in drops.Merged().Concat(drops.List()).Where(d => d.GoneAt is null && d.Repository == repository).ToList())
+        foreach (var begun in drops.Merged().Concat(drops.List()).Where(d => d.GoneAt is null && d.Repository == repository).ToList())
         {
             ct.ThrowIfCancellationRequested();
+            var record = begun;
             if (await new WorktreeRemoval(repository) { Path = record.Worktree }.SettleAsync().ConfigureAwait(false) is { } left)
             {
                 ServerLog.Log($"branches: {record.Branch} is not gone yet: {left.Step} {left.Printed}");
@@ -225,7 +229,8 @@ internal sealed partial class BranchLedger
                 if (await new WorktreeRemoval(repository) { Path = record.Worktree, Tip = record.Tip, Pushed = copy }.RemoveAsync(Lifetimes?.Store, ct).ConfigureAwait(false) is { } rest)
                 {
                     if (rest.Step == RemovalStep.Pushed) NotAnswered(repository, copy?.Remote);
-                    continue;
+                    if (rest.Step != RemovalStep.Copy) continue;
+                    record = record with { Pushed = null };
                 }
                 done++;
             }
@@ -260,6 +265,10 @@ internal sealed partial class BranchLedger
             var end = LifetimeEnd.Outlives("somebody had it brought back");
             try { Lifetimes?.Store.Write(Thing.Branch(repository, record.Branch), LifetimeOwner.User, end); }
             catch (IOException) { return UndoOutcome.Failed; }
+            // And what was still waited for is not any more: with the branch there again, a later run could not tell that from a removal cut off.
+            if (record.GoneAt is null)
+                try { drops.Write(record = record with { GoneAt = Now }); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return UndoOutcome.Failed; }
             if (tip is null)
             {
                 if (record.Bundle is not null) await GitHereAsync(["bundle", "unbundle", drops.BundleFor(record.Id)]).ConfigureAwait(false);
@@ -289,6 +298,7 @@ internal sealed partial class BranchLedger
     {
         if ((await RepositoryGit.RunUnattendedAsync(folder, ["push", "--quiet", "--no-verify", $"--force-with-lease={reference}:", remote, $"{commit}:{reference}"], ct).ConfigureAwait(false)).ExitCode == 0) return true;
         var there = await RepositoryGit.RunUnattendedAsync(folder, ["ls-remote", remote, reference], ct).ConfigureAwait(false);
-        return there is { ExitCode: 0, TimedOut: false } && there.Stdout.StartsWith(commit, StringComparison.Ordinal);
+        // Another one that somebody pushed there is the one that counts.
+        return there is { ExitCode: 0, TimedOut: false } && there.Stdout.Trim().Length > 0;
     }
 }

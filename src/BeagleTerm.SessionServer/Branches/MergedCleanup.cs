@@ -184,7 +184,7 @@ internal sealed class MergedCleanup : IDisposable
     /// <summary>A file git was told not to look at for changes (assume-unchanged, skip-worktree): its status says nothing of it. A sparse checkout has none of those here.</summary>
     private static async Task<string?> OverlookedAsync(string folder, CancellationToken ct)
     {
-        var all = await RepositoryGit.ReadAsync(folder, ["ls-files", "-v", "-z"], ct).ConfigureAwait(false);
+        var all = await RepositoryGit.ReadAsync(folder, ["ls-files", "-v", "-z"], ct, RepositoryGit.RunTimeout, most: 64 << 20).ConfigureAwait(false);
         if (all is not { ExitCode: 0, TimedOut: false, Truncated: false }) return "git does not say which of its files it overlooks";
         return all.Stdout.Split('\0').FirstOrDefault(l => l.Length > 2 && (char.IsAsciiLetterLower(l[0]) || l[0] == 'S') && File.Exists(Path.Combine(folder, l[2..]))) is { } file
             ? $"git was told to overlook changes of {file[2..]}" : null;

@@ -291,8 +291,47 @@ public sealed class MergedCleanupTests : IDisposable
         Assert.False(Directory.Exists(tree) || await IsHere("bl/one"));
         Assert.True(await IsThere("bl/one"));
         Assert.NotNull(_drops.Merged().Single().GoneAt);
+        Assert.Null(_drops.Merged().Single().Pushed);
         Assert.Equal(0, await Tidy());
         Assert.Contains("did not go", Finding().Why);
+    }
+
+    [Fact]
+    public async Task Bringing_back_what_still_waits_for_its_remote_can_be_cut_off_and_asked_again()
+    {
+        var tree = await Merged();
+        Directory.Move(Remote, Under("away"));
+        await Tidy();
+        var id = _drops.Merged().Single().Id;
+        // Git can't make a worktree: the branch is back by then.
+        var entries = Path.Combine(Repository, "worktrees");
+        if (Directory.Exists(entries)) Directory.Delete(entries, recursive: true);
+        await File.WriteAllTextAsync(entries, "");
+        Assert.Equal(BranchLedger.UndoOutcome.Failed, await _ledger.UndoAsync(id, CancellationToken.None));
+        Assert.True(await IsHere("bl/one"));
+        File.Delete(entries);
+        Directory.Move(Under("away"), Remote);
+        _time.Advance(BranchLedger.AwayFor);
+        Assert.Equal(0, await Tidy());
+        Assert.Equal(BranchLedger.UndoOutcome.Done, await _ledger.UndoAsync(id, CancellationToken.None));
+        Assert.True(Directory.Exists(tree) && await IsThere("bl/one"));
+    }
+
+    [Fact]
+    public async Task What_is_made_in_a_folder_after_its_item_ended_or_taken_from_somebody_is_not_the_items()
+    {
+        var tree = await Merged();
+        await Git(Checkout, "push", "-q", "origin", "main:refs/heads/theirs", "main:refs/heads/theirs-too");
+        var began = DateTime.UtcNow.AddMinutes(-1);
+        await Git(tree, "fetch", "-q", "origin");
+        await Git(tree, "checkout", "-q", "theirs");
+        await Git(tree, "checkout", "-q", "-b", "other-name", "origin/theirs-too");
+        await Git(tree, "checkout", "-q", "-b", "from-main", "origin/main");
+        await Git(tree, "checkout", "-q", "-b", "own");
+        await Task.Delay(TimeSpan.FromSeconds(3));
+        var ended = DateTime.UtcNow.AddSeconds(-1.5);
+        await Git(tree, "checkout", "-q", "-b", "after");
+        Assert.Equal(["from-main", "own"], (await BranchReader.MadeInAsync(tree, began, ended, null, b => b == "bl/one", CancellationToken.None))!.Order());
     }
 
     [Fact]

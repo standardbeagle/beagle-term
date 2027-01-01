@@ -24,7 +24,7 @@ The projects it looks at are those the backlog follows, every five minutes and w
 | The branch | Goes when it is merged and |
 |---|---|
 | was made for a backlog item or a thread, or has the name of an item here | that is over. A reopened item keeps everything. |
-| was made by an item's agent, under a name of its own | the item is over, and git's record of the item's folder says that the branch was made there. One the agent only worked on is not the item's. |
+| was made by an item's agent, under a name of its own | the item is over, and git's record of the item's folder says that the branch was made there. One the agent only worked on, or took from the remote, is not the item's, and neither is one made there after the item ended. |
 | was asked for by an agent in a terminal (the window's git functions, `bctl agent-here new`) | something was committed on it, or that terminal has ended |
 | was asked for by a person, or was there before anything was put down | never: whoever asked removes it |
 | is nobody's that is known | never. It is *unproven*. |
@@ -81,6 +81,8 @@ An agent can look (`merged_cleanup_list`). Bringing one back and the setting are
 
 - Commits that only git's own history of a branch still has, such as those an amend replaced, are not kept.
 - A worktree on no branch stays.
+- A branch an item's agent made under a name of its own is known to be the item's only when it was made in the item's folder. One made with
+  `git worktree add -b`, or by an item that ran in the project's own checkout, is *unproven* and stays, unless it was asked for with `bctl agent-here new`.
 - When a branch is renamed after it was pushed, the copy under its old name stays, unless that is an item's name.
 - A project the backlog doesn't follow is not looked at.
 - "Remove worktree" in the window is its own way, and asks.

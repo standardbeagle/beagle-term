@@ -4,7 +4,8 @@ using BeagleTerm.Utilities;
 namespace BeagleTerm.SessionServer.Branches;
 
 /// <summary>What a removal goes through, in this order. It ends at the first that stays, but the files go in any case once git has forgotten the worktree. <c>Pushed</c>: the remote did not answer. <c>Files</c>: git has forgotten the worktree, and some of its files are still to be deleted.</summary>
-internal enum RemovalStep { Worktree, Branch, Pushed, Files }
+/// <para><c>Copy</c>: all that could go is gone, and the remote keeps its copy: somebody pushed to it, or it is protected.</para>
+internal enum RemovalStep { Worktree, Branch, Pushed, Files, Copy }
 
 /// <summary>What stayed, and what git printed about it.</summary>
 internal sealed record RemovalLeft(RemovalStep Step, string Printed = "");
@@ -62,10 +63,10 @@ internal sealed record WorktreeRemoval(string Repository)
             // The next branch of that name is another one.
             records?.Forget(Thing.Branch(Repository, Branch));
         }
-        var answered = Pushed is null || await RemoveAsync(Pushed, ct).ConfigureAwait(false);
+        bool? copyGone = Pushed is null ? true : await RemoveAsync(Pushed, ct).ConfigureAwait(false);
         // Last, since it can take long and nothing waits for it; nor does it wait for the remote.
         var deleted = Path is null || TempFolder.Delete(Path + Aside);
-        return !answered ? new(RemovalStep.Pushed) : deleted ? null : new(RemovalStep.Files);
+        return copyGone is null ? new(RemovalStep.Pushed) : !deleted ? new(RemovalStep.Files) : copyGone is false ? new(RemovalStep.Copy) : null;
     }
 
     /// <summary>Whether the branch is checked out in a folder other than this one; also when git does not say.</summary>
@@ -139,25 +140,25 @@ internal sealed record WorktreeRemoval(string Repository)
         return null;
     }
 
-    /// <summary>False: the remote did not answer, and can be asked again. What it answers with is the end of it, also that it keeps the copy.</summary>
-    private async Task<bool> RemoveAsync(PushedCopy copy, CancellationToken ct)
+    /// <summary>False: the remote keeps it, and asked again it would say the same. Null: it did not answer.</summary>
+    private async Task<bool?> RemoveAsync(PushedCopy copy, CancellationToken ct)
     {
         // It was the worktree that has just gone: asked there, git would seem to know of no copy.
         if (!Directory.Exists(copy.Folder)) copy = copy with { Folder = Repository };
         if (await copy.SeenAsync(ct).ConfigureAwait(false) is not { } seen) return true;
         // Something else was pushed there since: that is work of its own, and stays listed.
-        if (seen != Tip && (Tip is null || !await RepositoryGit.HoldsAsync(copy.Folder, Tip, seen, ct).ConfigureAwait(false))) return true;
+        if (seen != Tip && (Tip is null || !await RepositoryGit.HoldsAsync(copy.Folder, Tip, seen, ct).ConfigureAwait(false))) return false;
         var there = "refs/heads/" + copy.Name;
         var pushed = await RepositoryGit.RunUnattendedAsync(copy.Folder, ["push", "--quiet", "--no-verify", $"--force-with-lease={there}:{seen}", copy.Remote, ":" + there], ct).ConfigureAwait(false);
         if (pushed.ExitCode == 0) return true;
+        if (pushed.TimedOut) return null;
         // GitHub removes a merged branch by itself, and only main is fetched here: then what we remember of it is all there is.
         var asked = await RepositoryGit.RunUnattendedAsync(copy.Folder, ["ls-remote", "--exit-code", copy.Remote, there], ct).ConfigureAwait(false);
         if (asked is { ExitCode: 2, TimedOut: false })
-            return (await RepositoryGit.RunAsync(copy.Folder, ["update-ref", "-d", $"refs/remotes/{copy.Remote}/{copy.Name}", seen], ct).ConfigureAwait(false)).ExitCode == 0;
-        if (asked is not { ExitCode: 0, TimedOut: false }) return false;
-        // Somebody pushed to it since, or the remote protects it: asked again, it would say the same.
+            return (await RepositoryGit.RunAsync(copy.Folder, ["update-ref", "-d", $"refs/remotes/{copy.Remote}/{copy.Name}", seen], ct).ConfigureAwait(false)).ExitCode == 0 ? true : null;
+        if (asked is not { ExitCode: 0, TimedOut: false }) return null;
         ServerLog.Log($"branches: the copy of {copy.Name} on {copy.Remote} stays: {(asked.Stdout.StartsWith(seen, StringComparison.Ordinal) ? "the remote does not let it go" : "somebody pushed to it")}");
-        return true;
+        return false;
     }
 
     // Named, not found: where only named bare repositories are allowed (safe.bareRepository), git does not take the folder for one.

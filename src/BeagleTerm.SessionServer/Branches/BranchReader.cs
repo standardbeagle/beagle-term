@@ -77,15 +77,16 @@ internal sealed class BranchReader(BacklogMain main, TimeProvider? time = null)
 
     /// <summary>
     /// The branches that were made in a folder since then, by git's own record of it: the folder moved to one in the second it was made, or it is
-    /// one of these, or of the folder's own, under another name. One that was there before and was only visited is none. Null: git did not say.
+    /// one of these, or of the folder's own, under another name. One that was there before and was only visited is none, nor is somebody's branch that was taken from
+    /// the remote, nor what happened after <paramref name="until"/>: who works in the folder then is not the item's agent. Null: git did not say.
     /// </summary>
-    public static async Task<IReadOnlySet<string>?> MadeInAsync(string folder, DateTime since, Func<string, bool> isOwn, CancellationToken ct)
+    public static async Task<IReadOnlySet<string>?> MadeInAsync(string folder, DateTime since, DateTime until, string? baseBranch, Func<string, bool> isOwn, CancellationToken ct)
     {
         const string Moved = "checkout: moving from ", Renamed = "Branch: renamed refs/heads/", To = " to ", ToBranch = " to refs/heads/";
         if (await BranchLedger.HistoryAsync(folder, "HEAD", ct).ConfigureAwait(false) is not { } history) return null;
         var visited = new Dictionary<string, HashSet<DateTime>>(StringComparer.Ordinal);
         var made = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (at, what) in history.Reverse().Where(h => h.At >= since.AddSeconds(-1)))
+        foreach (var (at, what) in history.Reverse().Where(h => h.At >= since.AddSeconds(-1) && h.At <= until))
         {
             if (what.StartsWith(Moved, StringComparison.Ordinal) && what.LastIndexOf(To, StringComparison.Ordinal) is > 0 and var to)
             {
@@ -100,8 +101,29 @@ internal sealed class BranchReader(BacklogMain main, TimeProvider? time = null)
             }
         }
         foreach (var (branch, when) in visited.Where(v => !made.Contains(v.Key)))
-            if (await BranchLedger.BeginningAsync(folder, branch, ct).ConfigureAwait(false) is { } began && when.Any(w => (w - began.At).Duration() <= TimeSpan.FromSeconds(1))) made.Add(branch);
+            if (await BranchLedger.BeginningAsync(folder, branch, ct).ConfigureAwait(false) is { } began && when.Any(w => (w - began.At).Duration() <= TimeSpan.FromSeconds(1))
+                && !await IsSomebodysAsync(folder, began.From, baseBranch, b => isOwn(b) || made.Contains(b), ct).ConfigureAwait(false)) made.Add(branch);
         return made;
+    }
+
+    /// <summary>Whether a branch was begun from what was fetched or from another's branch on a remote, not from main there or the base.</summary>
+    private static async Task<bool> IsSomebodysAsync(string folder, string from, string? baseBranch, Func<string, bool> isOwn, CancellationToken ct)
+    {
+        const string Remotes = "refs/remotes/";
+        if (from.EndsWith("FETCH_HEAD", StringComparison.Ordinal)) return true;
+        var full = from.StartsWith(Remotes, StringComparison.Ordinal);
+        var name = full ? from[Remotes.Length..] : from;
+        if (name.IndexOf('/') is not (> 0 and var slash)) return false;
+        // "a/b" can be a branch here as well: git wrote down what was typed.
+        if (!full && await RepositoryGit.CommitAsync(folder, Remotes + name, ct).ConfigureAwait(false) is var (tip, told))
+        {
+            if (!told) return true;
+            if (tip is null) return false;
+        }
+        var there = name[(slash + 1)..];
+        if (there is "main" or "master" or "HEAD" || there == baseBranch || isOwn(there)) return false;
+        var head = await RepositoryGit.ReadAsync(folder, ["symbolic-ref", "--quiet", $"{Remotes}{name[..slash]}/HEAD"], ct).ConfigureAwait(false);
+        return head.ExitCode != 0 || head.Stdout.Trim() != Remotes + name;
     }
 
     /// <summary>What was committed in a folder before it moved on, by git's own record of what stood there (the reflog).</summary>

@@ -152,7 +152,7 @@ internal sealed partial class BacklogService
             .Select(i => Owns(i)).ToList();
         bool Decides(BranchFacts f) => f.Commits == 0 && open.Any(own => IsOneOf(own, f));
         var now = await ledger.LookAsync(project, ct, asked, Decides).ConfigureAwait(false);
-        await NoteOwnBranchesAsync(ledger, project, now, ct).ConfigureAwait(false);
+        foreach (var item in _store.List().Where(i => i.Project == project)) await NoteOwnBranchesAsync(item, ct).ConfigureAwait(false);
         var claim = ClaimsOn(project);
         if (ledger.HasToTidy(now, claim) && await ledger.TidyAsync(project, claim, ct).ConfigureAwait(false) > 0)
             now = await ledger.LookAsync(project, ct, now: false, Decides).ConfigureAwait(false);
@@ -243,33 +243,40 @@ internal sealed partial class BacklogService
     internal static bool IsOurs(string branch) => branch.StartsWith("bl/", StringComparison.Ordinal) || GitBacklogWorktrees.IsThreadBranch(branch);
 
     /// <summary>The ended items whose folder was asked for the branches made in it, and when each ended.</summary>
-    private readonly Dictionary<string, DateTime?> _askedWhatItMade = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _askedWhatItMade = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Puts down that the branches an ended item's agent made in its folder are the item's, and end when they are merged: on the item, and on
-    /// record (<see cref="LifetimeStore"/>). Git's own record of that folder has them, and it goes with the folder. One the agent only worked on
-    /// is not among them. Asked once for each end. Within <see cref="_follows"/>.
+    /// record (<see cref="LifetimeStore"/>). Git's own record of that folder has them, and it goes with the folder, so this comes before any
+    /// clean-up of it. One the agent only worked on is not among them. Asked once for each end. False: git or the disk gave no answer.
     /// </summary>
-    private async Task NoteOwnBranchesAsync(BranchLedger ledger, string project, ProjectBranches now, CancellationToken ct)
+    private async Task<bool> NoteOwnBranchesAsync(BacklogItem item, CancellationToken ct)
     {
-        foreach (var item in _store.List().Where(i => i.Project == project && !i.IsBranchSettler
-            && i is { State: BacklogStates.Finished or BacklogStates.Failed, StartedAt: not null, Worktree: { } tree } && Directory.Exists(tree.Path)).ToList())
+        if (Branches is null || item is not { IsBranchSettler: false, State: BacklogStates.Finished or BacklogStates.Failed, StartedAt: { } started, EndedAt: { } ended, Worktree: { Path: var folder } tree }
+            || _askedWhatItMade.TryGetValue(item.Id, out var asked) && asked == ended || RepositoryGit.PlaceOf(folder) is null) return true;
+        if (await BranchReader.MadeInAsync(folder, started, ended, tree.BaseBranch, b => BacklogBranchName.IsFor(b, item.Id) || b == tree.Branch, ct).ConfigureAwait(false) is not { } names
+            || await RepositoryGit.CommonAsync(folder, ct).ConfigureAwait(false) is not { } repository) return false;
+        var made = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var name in names.Where(n => MayBeOwn(item, n)))
         {
-            if (_askedWhatItMade.TryGetValue(item.Id, out var ended) && ended == item.EndedAt) continue;
-            var folder = item.Worktree!.Path;
-            if (await BranchReader.MadeInAsync(folder, item.StartedAt!.Value, b => BacklogBranchName.IsFor(b, item.Id) || b == item.Worktree.Branch, ct).ConfigureAwait(false) is not { } names
-                || await RepositoryGit.CommonAsync(folder, ct).ConfigureAwait(false) is not { } repository) continue;
-            var made = now.Branches.Select(b => b.Facts).Where(f => f is { Local: true, Detached: false } && names.Contains(f.Name) && MayBeOwn(item, f.Name)).ToDictionary(f => f.Name, f => f.Tip, StringComparer.Ordinal);
+            var (tip, told) = await RepositoryGit.CommitAsync(folder, "refs/heads/" + name, ct).ConfigureAwait(false);
+            if (!told) return false;
+            if (tip is null) continue;
+            made[name] = tip;
             try
             {
-                foreach (var branch in made.Keys.Select(b => Thing.Branch(repository, b)))
-                    if (ledger.Lifetimes?.Store is { } records && records.Get(branch) is null) records.Write(branch, LifetimeOwner.Item(item.Id), LifetimeEnd.Merged);
+                if (Branches.Lifetimes?.Store is not { } records) continue;
+                var (branch, known) = (Thing.Branch(repository, name), records.Get(Thing.Branch(repository, name)));
+                // That of an earlier branch of this name says nothing of this one.
+                if (known is null || known.End.Kind != EndKind.Outlives && await BranchLedger.BeginningAsync(folder, name, ct).ConfigureAwait(false) is { } began && BranchLedger.IsAnother(began.At, known.Made))
+                    records.Write(branch, LifetimeOwner.Item(item.Id), LifetimeEnd.Merged);
             }
-            catch (IOException) { continue; } // the next look asks again
-            _askedWhatItMade[item.Id] = item.EndedAt;
-            if (made.Count > 0)
-                Touch(item.Id, i => i.EndedAt == item.EndedAt ? i with { BranchTips = new Dictionary<string, string>(made.Concat(i.BranchTips ?? new Dictionary<string, string>()).DistinctBy(t => t.Key), StringComparer.Ordinal) } : i);
+            catch (IOException) { return false; }
         }
+        _askedWhatItMade[item.Id] = ended;
+        if (made.Count > 0)
+            Touch(item.Id, i => i.EndedAt == ended ? i with { BranchTips = new Dictionary<string, string>(made.Concat(i.BranchTips ?? new Dictionary<string, string>()).DistinctBy(t => t.Key), StringComparer.Ordinal) } : i);
+        return true;
     }
 
     /// <summary>
