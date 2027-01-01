@@ -1,0 +1,9 @@
+{
+  "name": "shop",
+  "version": "1.4.0",
+  "scripts": {
+    "build": "./build.sh",
+    "dev": "node server.js",
+    "test": "node test/cart.test.js"
+  }
+}
