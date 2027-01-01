@@ -8,7 +8,8 @@ internal enum OwnerState { Unknown, Runs, Ended }
 /// <summary>
 /// Reads the file with which a temporary folder says whose it is: JSON with <c>pid</c>, <c>startTicks</c> (when that process began, in
 /// .NET's UTC ticks) and <c>machine</c>, or lines <c>pid=</c> and <c>start=</c> (in the kernel's clock ticks). A process number alone
-/// proves only that its owner has ended: another process may have it now.
+/// proves only that its owner has ended: another process may have it now. A time of day proves less: when the clock was set since, the
+/// same process began at another one.
 /// </summary>
 internal static class FolderOwner
 {
@@ -37,7 +38,7 @@ internal static class FolderOwner
         if (process(pid) is not { } birth) return OwnerState.Ended;
         if (!o.TryGetProperty("startTicks", out var s) || s.ValueKind != JsonValueKind.Number || !s.TryGetInt64(out var start) || birth.UtcTicks is not { } now) return OwnerState.Runs;
         // Some systems report the start rounded to the second.
-        return Math.Abs(now - start) <= 2 * TimeSpan.TicksPerSecond ? OwnerState.Runs : OwnerState.Ended;
+        return Math.Abs(now - start) <= 2 * TimeSpan.TicksPerSecond ? OwnerState.Runs : OwnerState.Unknown;
     }
 
     private static OwnerState OfLines(string text, Func<int, ProcessBirth?> process)

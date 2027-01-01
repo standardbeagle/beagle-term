@@ -52,6 +52,10 @@ public sealed class CleanupSettingsTests
         Skip.IfNot(OperatingSystem.IsLinux(), "paths of Linux");
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         Assert.Throws<FormatException>(() => Of(("folder", home)));
+        // The one of a setting nobody wrote, TMPDIR's, is asked the same before anything in it is looked at.
+        Assert.False(CleanupSettings.IsTemporary(home));
+        Assert.False(CleanupSettings.IsTemporary("/"));
+        Assert.True(CleanupSettings.IsTemporary(home + "/scratch"));
         Assert.Equal(home + "/scratch", Of(("folder", home + "/scratch only=run-*")).Folders[^1].Path);
     }
 

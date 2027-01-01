@@ -112,8 +112,10 @@ public sealed class TemporaryFoldersTests : IDisposable
         Owner(3, 1, "another-machine");
         _rig.Processes[2] = new ProcessBirth(5, start + TimeSpan.TicksPerSecond);
         _rig.Processes[3] = new ProcessBirth(5, start + TimeSpan.TicksPerHour); // another process has the number now
-        Assert.Equal(new[] { paths[0], paths[2] }.Order(), (await _rig.PassAsync()).Select(r => r.Path).Order());
+        Assert.Equal([paths[0]], (await _rig.PassAsync()).Select(r => r.Path));
         After(TimeSpan.FromHours(30));
+        // Whether the third one's process is another, or the clock was set, can't be told: it goes by its age.
+        await GoesAsync(paths[2]);
         await StaysAsync(paths[1]);
     }
 
@@ -158,6 +160,69 @@ public sealed class TemporaryFoldersTests : IDisposable
         var done = Assert.Single(await _rig.PassAsync());
         Assert.Equal((CleanupKind.Cache, CleanupState.Freed), (done.Kind, done.State));
         Assert.Equal([open], Directory.GetFiles(cache, "*", SearchOption.AllDirectories));
+    }
+
+    [SkippableFact]
+    public async Task AFolderNamedByALink_IsHeldAgainstWhatIsOpenByItsRealPath()
+    {
+        var path = _rig.Leave("old/file");
+        _rig.Settings = _rig.Settings with { Folders = [new(_rig.LinkTo(_rig.Temporary, "elsewhere/linked"))] };
+        _rig.Opened.Add(Path.Combine(path, "file"));
+        await StaysAsync(path);
+    }
+
+    [SkippableFact]
+    public async Task ALink_Goes_AndWhatItLeadsToStays()
+    {
+        var target = Path.Combine(_rig.Data, "target");
+        Directory.CreateDirectory(target);
+        File.WriteAllText(Path.Combine(target, "file"), "x");
+        var link = Path.Combine(_rig.Temporary, "latest");
+        Directory.CreateSymbolicLink(link, target);
+        await GoesAsync(link);
+        Assert.True(File.Exists(Path.Combine(target, "file")));
+    }
+
+    [SkippableFact]
+    public async Task WhatTheSystemPutsThere_Stays()
+    {
+        foreach (var name in new[] { "systemd-private-1-x.service-2/tmp/f", ".X99-lock", ".X11-unix/X99" }) await StaysAsync(_rig.Leave(name));
+    }
+
+    [SkippableFact]
+    public async Task AKeptPathWithASpaceInIt_Stays()
+    {
+        var path = _rig.Leave("my notes/file");
+        _rig.Settings = CleanupSettings.Set(_rig.Settings, "keep", $"{path} they matter");
+        await StaysAsync(path);
+    }
+
+    /// <summary>What goes by its age alone is the sign of a maker that does not clean up: it is told, and counted apart.</summary>
+    [SkippableFact]
+    public async Task WhatNobodyOwns_IsToldAndCountedApart()
+    {
+        _rig.Leave("nobody/file");
+        var owned = _rig.Leave("owned/file");
+        File.WriteAllText(Path.Combine(owned, "owner"), "pid=7\nstart=100\n");
+        var done = await _rig.PassAsync();
+        Assert.Equal(["nobody"], done.Where(r => r.ByAge).Select(r => Path.GetFileName(r.Path)));
+        var hour = Assert.Single(_rig.Duty.Hours);
+        Assert.Equal((done.Single(r => r.ByAge).Bytes, done.Sum(r => r.Bytes)), (hour.ByAge, hour.Bytes));
+        var flag = Assert.Single(_rig.Flags);
+        Assert.Equal(_rig.Temporary, flag.Path);
+        Assert.StartsWith("1 things in it go by their age alone, such as nobody", flag.Why, StringComparison.Ordinal);
+    }
+
+    /// <summary>Claude Code can be told to make its folder in another: that one's sessions are judged one by one too.</summary>
+    [SkippableFact]
+    public async Task ClaudesFolderInAnother_IsNotOneThing()
+    {
+        var (used, old) = (CleanupRig.NewThread(), CleanupRig.NewThread());
+        string Of(string id) => Path.Combine(_rig.Temporary, "scratch", $"claude-{FileFacts.Me}", "-work-app", id);
+        foreach (var id in new[] { used, old }) _rig.Leave($"scratch/claude-{FileFacts.Me}/-work-app/{id}/1.output");
+        _rig.Chat(used);
+        await StaysAsync(Of(used));
+        Assert.False(Path.Exists(Of(old)));
     }
 
     private string ClaudeFolder(string rest) => Path.Combine(_rig.Temporary, $"claude-{FileFacts.Me}", rest);

@@ -77,6 +77,12 @@ internal sealed class OpenThreads(Func<IReadOnlyList<RecordsPlace>> places, Func
     /// <summary>The config folders of Claude Code on this host.</summary>
     public IReadOnlyList<string> ConfigFolders => configFolders();
 
+    /// <summary>
+    /// The folders that hold their transcripts, each once and by its real path: the folders of several accounts may lead to one place,
+    /// and a transcript must not be judged, kept or put back by one of its names alone.
+    /// </summary>
+    public IReadOnlyList<string> ProjectRoots => [.. ConfigFolders.Select(ClaudeSessionDirectory.ProjectsRootIn).Where(Directory.Exists).Select(RepoPaths.RealPath).Distinct(StringComparer.Ordinal)];
+
     /// <summary>The Claude processes, with the thread each one's session file says it has now.</summary>
     public static IReadOnlyList<ClaudeProcess> Named(IReadOnlyList<ClaudeProcess> processes, IReadOnlyList<(int Pid, string Id)> sessions) =>
         [.. processes.Select(p => sessions.Where(s => s.Pid == p.Pid).Select(s => s.Id).ToList() is { Count: > 0 } ids ? p with { Ids = [.. p.Ids, .. ids], Named = true } : p)];

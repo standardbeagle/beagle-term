@@ -34,6 +34,8 @@ internal sealed class TranscriptCleanup(OpenThreads threads, CleanupLog log, str
     /// <summary>What reading a transcript told, for as long as it stays the same.</summary>
     private sealed record Seen(FileFacts At, long Gain, IReadOnlySet<string> CameFrom);
 
+    /// <summary>As the last look at all of them found them: following the links again for each transcript would cost more than the rest of it.</summary>
+    private IReadOnlyList<string>? _roots;
     private readonly Dictionary<string, Seen> _seen = new(StringComparer.Ordinal);
 
     /// <summary>The bytes free on the disk of a path; null when it does not say.</summary>
@@ -48,7 +50,7 @@ internal sealed class TranscriptCleanup(OpenThreads threads, CleanupLog log, str
     public (IReadOnlyList<CleanupItem> Items, int Unread) Judge(CleanupSurroundings around, TimeSpan limit)
     {
         if (!around.Settings.Transcripts) return ([], 0);
-        var roots = threads.ConfigFolders.Select(Capabilities.ClaudeSessionDirectory.ProjectsRootIn).Where(Directory.Exists).ToList();
+        var roots = _roots = threads.ProjectRoots;
         if (around.ThreadsUnknown is { } unknown) return ([.. roots.Select(r => new CleanupItem(CleanupKind.Transcript, r, CleanupVerdict.Unproven, unknown))], 0);
         var (items, unread, began) = (new List<CleanupItem>(), 0, Stopwatch.GetTimestamp());
         var found = new HashSet<string>(StringComparer.Ordinal);
@@ -103,7 +105,7 @@ internal sealed class TranscriptCleanup(OpenThreads threads, CleanupLog log, str
     }
 
     /// <summary>Who uses the thread, without those it goes on from; null when nobody does.</summary>
-    private static string? WhyInUse(string path, CleanupSurroundings around)
+    private string? WhyInUse(string path, CleanupSurroundings around)
     {
         if (around.Threads is not { } use) return around.ThreadsUnknown;
         if (use.HasId(IdsOf(path))) return "its thread runs or has a panel";
@@ -112,9 +114,11 @@ internal sealed class TranscriptCleanup(OpenThreads threads, CleanupLog log, str
     }
 
     /// <summary>The thread of a transcript, and the one whose helper it is.</summary>
-    private static string[] IdsOf(string path) => [.. TranscriptTrim.Uuid().Matches(path[ProjectsPart(path)..]).Select(m => m.Value)];
-    private static string ProjectOf(string path) => path[ProjectsPart(path)..].Split('/')[0];
-    private static int ProjectsPart(string path) => path.LastIndexOf("/projects/", StringComparison.Ordinal) + "/projects/".Length;
+    private string[] IdsOf(string path) => [.. TranscriptTrim.Uuid().Matches(InProjects(path)).Select(m => m.Value)];
+    private string ProjectOf(string path) => InProjects(path).Split('/')[0];
+    /// <summary>The path in the folder of the projects, whatever that folder is called. Of a folder that is gone by now, by its usual name.</summary>
+    private string InProjects(string path) => (_roots ??= threads.ProjectRoots).FirstOrDefault(r => path.StartsWith(r + "/", StringComparison.Ordinal)) is { } root
+        ? path[(root.Length + 1)..] : path[(path.LastIndexOf("/projects/", StringComparison.Ordinal) is var at and >= 0 ? at + "/projects/".Length : 0)..];
 
     private Seen Look(string path, FileFacts facts)
     {
@@ -133,7 +137,7 @@ internal sealed class TranscriptCleanup(OpenThreads threads, CleanupLog log, str
         {
             if (!known.Add(id)) continue;
             if (use.HasId([id]) || known.Count > MostAncestors) return true;
-            foreach (var file in threads.ConfigFolders.Select(f => Capabilities.ClaudeSessionDirectory.Find(Capabilities.ClaudeSessionDirectory.ProjectsRootIn(f), id)?.FullName).OfType<string>())
+            foreach (var file in (_roots ??= threads.ProjectRoots).Select(r => Capabilities.ClaudeSessionDirectory.Find(r, id)?.FullName).OfType<string>())
                 if (FileFacts.Of(file) is { } facts)
                     foreach (var next in (_seen.TryGetValue(file, out var seen) && seen.At.SameAs(facts) ? seen : Look(file, facts)).CameFrom) open.Enqueue(next);
         }
@@ -184,9 +188,10 @@ internal sealed class TranscriptCleanup(OpenThreads threads, CleanupLog log, str
 
     private async Task TakeBackAsync(CleanupRecord record, string why, CancellationToken ct)
     {
-        await log.WriteAsync(record.To(CleanupState.TakenBack, time.GetUtcNow()) with { Problem = why }, ct).ConfigureAwait(false);
+        // The files first: a record that is over is not looked at again.
         FileExchange.Forget(record.Path, record.Id);
         File.Delete(OriginalOf(record.Id));
+        await log.WriteAsync(record.To(CleanupState.TakenBack, time.GetUtcNow()) with { Problem = why }, ct).ConfigureAwait(false);
     }
 
     private void NeedRoom(string path, long size)
@@ -286,9 +291,10 @@ internal sealed class TranscriptCleanup(OpenThreads threads, CleanupLog log, str
         if (done) File.Delete(OriginalOf(id));
     }
 
-    /// <summary>Removes what no record knows among the originals. Only after the records were read.</summary>
+    /// <summary>Removes what no record knows among the originals, and the second name of one that was put back. Only after the records were read.</summary>
     public void DropOrphans()
     {
+        foreach (var back in log.All.Where(r => r.State == CleanupState.PutBack)) FileExchange.Forget(back.Path, back.Id);
         if (!Directory.Exists(originals)) return;
         var known = log.All.Where(r => r.Open).Select(r => OriginalOf(r.Id)).ToHashSet(StringComparer.Ordinal);
         foreach (var file in Directory.EnumerateFiles(originals, "*.gz").Where(f => !known.Contains(f)).ToList()) File.Delete(file);

@@ -18,6 +18,7 @@ internal sealed class DiskCleanup : IDisposable
     internal const int DefaultLimit = 20, MostLimit = 500;
     /// <summary>How long a list shows the last look, rather than going through the disk again.</summary>
     internal static readonly TimeSpan LookHolds = TimeSpan.FromMinutes(15);
+    internal static readonly TimeSpan FailedRests = TimeSpan.FromHours(6);
     /// <summary>For one look at each of the two kinds, and for what one pass does after it.</summary>
     private static readonly TimeSpan LookWithin = TimeSpan.FromSeconds(15), ActWithin = TimeSpan.FromSeconds(60);
 
@@ -29,6 +30,8 @@ internal sealed class DiskCleanup : IDisposable
     private readonly CleanupLog _log;
     private readonly TemporaryFolders _folders;
     private readonly HashSet<string> _reported = new(StringComparer.Ordinal), _flagged = new(StringComparer.Ordinal);
+    /// <summary>What did not work, and when: it is left alone for a while, or it would fill the record at each pass.</summary>
+    private readonly Dictionary<string, DateTimeOffset> _failed = new(StringComparer.Ordinal);
     private volatile int _limit;
     private volatile CleanupLook? _last;
 
@@ -116,6 +119,9 @@ internal sealed class DiskCleanup : IDisposable
         var look = Look(around);
         foreach (var item in look.Items.Where(i => i.Verdict == CleanupVerdict.Unproven)) Flag(item.Path, item.Why);
         var due = look.Items.Where(i => i.Verdict == CleanupVerdict.Due).OrderByDescending(i => i.Bytes).ToList();
+        foreach (var of in due.Where(i => i.ByAge).GroupBy(i => Path.GetDirectoryName(i.Path)!))
+            Flag(of.Key, $"{of.Count()} things in it go by their age alone, such as {Path.GetFileName(of.First().Path)}: what makes them says neither whose they are nor when they end, and does not remove them");
+        foreach (var rested in _failed.Where(f => around.Now - f.Value >= FailedRests).ToList()) _failed.Remove(rested.Key);
         if (!Acts())
         {
             if (Mode == HostDutyMode.Report) await ReportAsync(due, ct).ConfigureAwait(false);
@@ -123,7 +129,7 @@ internal sealed class DiskCleanup : IDisposable
         }
         var began = Stopwatch.GetTimestamp();
         // One that was begun and did not work is settled by the next pass, and not begun a second time.
-        foreach (var item in due.Where(d => !Records.Any(r => r.State == CleanupState.Planned && r.Path == d.Path)).Take(Limit))
+        foreach (var item in due.Where(d => !Records.Any(r => r.State == CleanupState.Planned && r.Path == d.Path) && !_failed.ContainsKey(d.Path)).Take(Limit))
         {
             if (!Acts() || Stopwatch.GetElapsedTime(began) > ActWithin) break;
             if (await TakeAsync(item, ct).ConfigureAwait(false) is { } record) done.Add(record);
@@ -154,7 +160,7 @@ internal sealed class DiskCleanup : IDisposable
     private async Task<CleanupRecord?> RemoveAsync(CleanupItem item, string id, CancellationToken ct)
     {
         var now = _time.GetUtcNow();
-        var record = new CleanupRecord(id, item.Kind, item.Path, CleanupState.Planned, now, now, item.Why, item.Bytes);
+        var record = new CleanupRecord(id, item.Kind, item.Path, CleanupState.Planned, now, now, item.Why, item.Bytes) { ByAge = item.ByAge };
         await _log.WriteAsync(record, ct).ConfigureAwait(false);
         var around = Surroundings();
         var again = _folders.JudgeAgain(item.Path, around);
@@ -184,12 +190,11 @@ internal sealed class DiskCleanup : IDisposable
                 await Transcripts.SettleAsync(record, around, ct).ConfigureAwait(false);
                 return;
             }
-            var trash = TemporaryFolders.TrashOf(record.Path, record.Id);
-            // Whoever moved it aside had found that it may go.
-            var begun = FileFacts.Of(trash) is not null;
-            if (begun) TemporaryFolders.Remove(trash);
-            var done = begun || (record.Kind == CleanupKind.Folder && FileFacts.Of(record.Path) is null);
-            await _log.WriteAsync(record.To(done ? CleanupState.Freed : CleanupState.TakenBack, _time.GetUtcNow()), ct, freed: done ? record.Bytes : 0).ConfigureAwait(false);
+            // Whoever moved it aside had found that it may go, and may have ended before it looked who has it open.
+            var begun = FileFacts.Of(TemporaryFolders.TrashOf(record.Path, record.Id)) is not null;
+            var why = begun ? _folders.Settle(record.Path, record.Id) : null;
+            var done = begun ? why is null : record.Kind == CleanupKind.Folder && FileFacts.Of(record.Path) is null;
+            await _log.WriteAsync(record.To(done ? CleanupState.Freed : CleanupState.TakenBack, _time.GetUtcNow()) with { Problem = why }, ct, freed: done ? record.Bytes : 0).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { await FailedAsync(record.Id, record.Path, ex, ct).ConfigureAwait(false); }
     }
@@ -199,6 +204,7 @@ internal sealed class DiskCleanup : IDisposable
     {
         Log($"{path} could not be cleaned up: {ex.GetType().Name}: {ex.Message}");
         Flag(path, $"it could not be cleaned up ({ex.GetType().Name})");
+        _failed[path] = _time.GetUtcNow();
         if (_log.Problem is null && Records.FirstOrDefault(r => r.Id == id) is { Open: true } record)
             await _log.WriteAsync(record with { Problem = $"it did not work ({ex.GetType().Name}); the next pass tries again" }, ct).ConfigureAwait(false);
     }
@@ -227,7 +233,16 @@ internal sealed class DiskCleanup : IDisposable
     {
         _log.Read();
         if (_log.Problem is { } problem) throw new CleanupRefusedException("failed", problem);
-        var record = Records.LastOrDefault(r => r.State == CleanupState.Trimmed && (r.Id == what || r.Path == what || Path.GetFileNameWithoutExtension(r.Path) == what))
+        var real = what.StartsWith('/') ? Capabilities.RepoPaths.RealPath(what) : what;
+        CleanupRecord? Named(params CleanupState[] states) => Records.LastOrDefault(r => r.Kind == CleanupKind.Transcript && states.Contains(r.State)
+            && (r.Id == what || r.Path == real || Path.GetFileNameWithoutExtension(r.Path) == what));
+        // The pass that trimmed it leaves the end of that to the next one, and there may be none: the mode is off.
+        if (Named(CleanupState.Trimmed, CleanupState.Planned) is { State: CleanupState.Planned } begun)
+        {
+            await SettleAsync(begun, Surroundings(), ct).ConfigureAwait(false);
+            if (Records.FirstOrDefault(r => r.Id == begun.Id) is { State: CleanupState.Planned }) throw new CleanupRefusedException("in-use", "it is being trimmed right now; try again in a minute");
+        }
+        var record = Named(CleanupState.Trimmed)
             ?? throw new CleanupRefusedException("not-found", "no original of that name is kept: only a trimmed transcript can be put back, for as long as its original is kept");
         try
         {

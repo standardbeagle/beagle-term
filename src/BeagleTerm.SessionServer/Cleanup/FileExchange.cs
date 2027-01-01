@@ -38,11 +38,8 @@ internal static class FileExchange
     {
         var old = OldName(path, id);
         if (FileFacts.Of(old) is not { } kept) return false;
-        if (FileFacts.Of(path) is not { } now)
-        {
-            File.Move(old, path);
-            return false;
-        }
+        // An exchange never leaves the name free: somebody removed the transcript since. It stays removed, and its original is kept.
+        if (FileFacts.Of(path) is not { } now) return true;
         if ((now.Inode, now.Device) == (kept.Inode, kept.Device) || bytes is null) return false;
         Carry(old, path, bytes, wholeLines: false);
         return true;

@@ -50,6 +50,8 @@ internal sealed record CleanupRecord(string Id, CleanupKind Kind, string Path, C
     public ExchangedBytes? Trim { get; init; }
     public ExchangedBytes? Back { get; init; }
     public KeptOriginal? Original { get; init; }
+    /// <summary>As <see cref="CleanupItem.ByAge"/>.</summary>
+    public bool ByAge { get; init; }
 
     /// <summary>The one place that says what may follow what.</summary>
     public CleanupRecord To(CleanupState next, DateTimeOffset at) => (State, next) switch
@@ -66,7 +68,8 @@ internal sealed record CleanupRecord(string Id, CleanupKind Kind, string Path, C
 
 /// <summary>What was freed in one hour; less than nothing when an original was put back.</summary>
 /// <param name="At">When the hour began, in milliseconds.</param>
-internal sealed record FreedHour(long At, long Bytes);
+/// <param name="ByAge">How much of it was of things that went by their age alone (<see cref="CleanupItem.ByAge"/>).</param>
+internal sealed record FreedHour(long At, long Bytes, long ByAge = 0);
 
 /// <summary>
 /// What was cleaned up, on disk before it is done (<c>cleanups.json</c>), so the next pass or the next server can finish it and a
@@ -143,7 +146,8 @@ internal sealed class CleanupLog
         {
             var hour = record.ChangedAt.ToUnixTimeMilliseconds() / 3_600_000 * 3_600_000;
             var oldest = (record.ChangedAt - HoursKept).ToUnixTimeMilliseconds();
-            hours = [.. was.Hours.Where(h => h.At != hour && h.At > oldest), new FreedHour(hour, freed + (was.Hours.FirstOrDefault(h => h.At == hour)?.Bytes ?? 0))];
+            var so = was.Hours.FirstOrDefault(h => h.At == hour) ?? new FreedHour(hour, 0);
+            hours = [.. was.Hours.Where(h => h.At != hour && h.At > oldest), new FreedHour(hour, so.Bytes + freed, so.ByAge + (record.ByAge ? freed : 0))];
         }
         var next = new Saved(records, hours, was.Total + freed);
         if (_path is not null)

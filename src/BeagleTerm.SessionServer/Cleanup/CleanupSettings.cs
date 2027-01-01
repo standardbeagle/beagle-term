@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO.Enumeration;
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.Settings;
 
 namespace BeagleTerm.SessionServer.Cleanup;
@@ -9,7 +10,12 @@ internal sealed record CleanupFolder(string Path, string? Only = null);
 
 /// <summary>What is never touched, and why.</summary>
 /// <param name="What">A Claude thread's id, or a path, which may hold <c>*</c> and <c>?</c> and covers what is under it.</param>
-internal sealed record CleanupKeep(string What, string Why);
+internal sealed record CleanupKeep(string What, string Why)
+{
+    /// <summary>Whether the line may mean this path: the path and the reason are told apart by a space, and a path can hold one.</summary>
+    public bool MayName(string path) => path.Length > What.Length && $"{What} {Why}" is var line && line.StartsWith(path, StringComparison.Ordinal)
+        && (line.Length == path.Length || line[path.Length] is ' ' or '/');
+}
 
 /// <summary>
 /// What is cleaned up on this host and after how long, from <c>cleanup.kdl</c> in the data folder (docs/features/disk-cleanup.md). A
@@ -55,12 +61,30 @@ internal sealed record CleanupSettings
     internal static SettingsFile<CleanupSettings> In(string directory, Action<string> log) =>
         new(Path.Combine(directory, FileName), () => new CleanupSettings(), Set, log, s => s with { Broken = true });
 
+    /// <summary>
+    /// With the folders and what is kept by their real paths, since that is how the system names what a process has open. A keep counts by
+    /// the name it was given too.
+    /// </summary>
+    public CleanupSettings OnRealPaths() => this with
+    {
+        Folders = [.. Folders.Select(f => f with { Path = RepoPaths.RealPath(f.Path) }).Distinct()],
+        Keep = [.. Keep.SelectMany(k => k.What.StartsWith('/') ? [k, k with { What = Real(k.What) }] : new[] { k }).Distinct()],
+    };
+
+    private static string Real(string path)
+    {
+        var wild = path.IndexOfAny(['*', '?']);
+        if (wild < 0) return RepoPaths.RealPath(path);
+        var sure = path.LastIndexOf('/', wild);
+        return sure <= 0 ? path : RepoPaths.RealPath(path[..sure]) + path[sure..];
+    }
+
     /// <summary>Why a path stays by the keep list; null when it does not.</summary>
     public string? KeepsPath(string path)
     {
         foreach (var keep in Keep.Where(k => k.What.StartsWith('/')))
             for (var at = path; at is { Length: > 1 }; at = Path.GetDirectoryName(at))
-                if (FileSystemName.MatchesSimpleExpression(keep.What, at, ignoreCase: false)) return $"the keep list: {keep.Why}";
+                if (FileSystemName.MatchesSimpleExpression(keep.What, at, ignoreCase: false) || keep.MayName(at)) return $"the keep list: {keep.Why}";
         return null;
     }
 
@@ -69,7 +93,7 @@ internal sealed record CleanupSettings
     {
         var wild = k.What.IndexOfAny(['*', '?']);
         var sure = wild < 0 ? k.What : k.What[..wild];
-        return sure.StartsWith(path + "/", StringComparison.Ordinal) || (wild >= 0 && (path + "/").StartsWith(sure, StringComparison.Ordinal) && k.What[wild..].Contains('/', StringComparison.Ordinal));
+        return sure.StartsWith(path + "/", StringComparison.Ordinal) || $"{k.What} {k.Why}".StartsWith(path + "/", StringComparison.Ordinal) || (wild >= 0 && (path + "/").StartsWith(sure, StringComparison.Ordinal) && k.What[wild..].Contains('/', StringComparison.Ordinal));
     });
 
     internal static CleanupSettings Set(CleanupSettings settings, string name, string? value)
@@ -86,7 +110,7 @@ internal sealed record CleanupSettings
                 _ => throw new FormatException("folder takes a whole path, not a home folder or the top of the disk, and only=<pattern> for some of the names in it"),
             },
             "keep" when words.Length >= 2 && (words[0].StartsWith('/') || TranscriptTrim.Uuid().Match(words[0]).Value == words[0]) =>
-                settings with { Keep = [.. settings.Keep, new(words[0].TrimEnd('/'), string.Join(' ', words[1..]))] },
+                settings with { Keep = [.. settings.Keep, new(words[0].TrimEnd('/'), value![(value!.IndexOf(words[0], StringComparison.Ordinal) + words[0].Length)..].Trim())] },
             "keep" => throw new FormatException("keep takes a whole path or the id of a Claude thread, and why it stays"),
             "cache" => words.Length == 1 ? settings with { Caches = [.. settings.Caches, words[0]] } : throw new FormatException("cache takes one name"),
             "owner-file" => words.Length == 1 && !words[0].Contains('/', StringComparison.Ordinal) ? settings with { OwnerFiles = [.. settings.OwnerFiles, words[0]] } : throw new FormatException("owner-file takes one file name"),
@@ -107,10 +131,15 @@ internal sealed record CleanupSettings
 
         static bool IsPath(string path)
         {
-            if (!path.StartsWith('/') || Path.GetFullPath(path) != path) return false;
-            var whole = Path.TrimEndingDirectorySeparator(path);
-            // A home folder, or what it is in, is no temporary folder.
-            return (whole == "/tmp" || whole.LastIndexOf('/') > 0) && !(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + "/").StartsWith(whole + "/", StringComparison.Ordinal);
+            return path.StartsWith('/') && Path.GetFullPath(path) == path && IsTemporary(path);
         }
+    }
+
+    /// <summary>A home folder, or what it is in, is no temporary folder, and neither is one at the top of the disk but <c>/tmp</c>.</summary>
+    public static bool IsTemporary(string path)
+    {
+        var (whole, home) = (Path.TrimEndingDirectorySeparator(path), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        return (whole == "/tmp" || whole.LastIndexOf('/') > 0)
+            && !(home + "/").StartsWith(whole + "/", StringComparison.Ordinal) && !(RepoPaths.RealPath(home) + "/").StartsWith(whole + "/", StringComparison.Ordinal);
     }
 }

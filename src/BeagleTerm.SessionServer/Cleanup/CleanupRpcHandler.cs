@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.HostDuties;
 using BeagleTerm.Terminal;
 
@@ -45,7 +46,7 @@ internal sealed class CleanupRpcHandler : RpcHandlerBase
         var look = await WithinAsync(looking, ct).ConfigureAwait(false) ? await looking.ConfigureAwait(false) : null;
         var (items, settings) = (look?.Items ?? [], _duty.Settings);
         // For one path: what is made of it, or of what is in it or around it.
-        if (request.GetStringParam("path") is { Length: > 0 and <= MaxName } path)
+        if (request.GetStringParam("path") is { Length: > 0 and <= MaxName } named && RepoPaths.RealPath(named) is var path)
             items = [.. items.Where(i => i.Path == path || i.Path.StartsWith(path + "/", StringComparison.Ordinal) || path.StartsWith(i.Path + "/", StringComparison.Ordinal))];
         await client.ReplyAsync(request, new
         {
@@ -59,9 +60,10 @@ internal sealed class CleanupRpcHandler : RpcHandlerBase
             unread = look?.Unread ?? 0,
             originalHours = settings.OriginalKept.TotalHours,
             counts = items.GroupBy(i => i.Verdict).ToDictionary(g => Wire(g.Key), g => g.Count()),
+            dueByAge = items.Count(i => i.Verdict == CleanupVerdict.Due && i.ByAge),
             dueBytes = items.Where(i => i.Verdict == CleanupVerdict.Due).Sum(i => i.Bytes),
             items = items.OrderBy(i => Order(i.Verdict)).ThenByDescending(i => i.Bytes).Take(MaxItems)
-                .Select(i => new { kind = Wire(i.Kind), path = i.Path, verdict = Wire(i.Verdict), why = i.Why, bytes = i.Bytes }),
+                .Select(i => new { kind = Wire(i.Kind), path = i.Path, verdict = Wire(i.Verdict), why = i.Why, bytes = i.Bytes, byAge = i.ByAge }),
             records = _duty.Records.TakeLast(MaxRecords).Select(Wire),
             freed = _duty.Total,
             hours = _duty.Hours,

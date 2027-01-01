@@ -39,9 +39,19 @@ internal sealed class CleanupRig : ICleanupHost, IDisposable
     public string Temporary => _dir.File("tmp");
     public string Data => _dir.File("data");
     public string Config => _dir.File("claude");
+    /// <summary>The config folders of more accounts.</summary>
+    public List<string> OtherConfigs { get; } = [];
+    /// <summary>A link to a folder, in the test's own one.</summary>
+    public string LinkTo(string folder, string name)
+    {
+        var link = _dir.File(name);
+        Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+        Directory.CreateSymbolicLink(link, folder);
+        return link;
+    }
     public string Originals => _dir.File("originals");
 
-    public DiskCleanup Server(string? mode = "auto") => new(this, () => Settings, new OpenThreads(() => [new(Data, Path.Combine(Data, "transcripts"))], () => [Config]),
+    public DiskCleanup Server(string? mode = "auto") => new(this, () => Settings, new OpenThreads(() => [new(Data, Path.Combine(Data, "transcripts"))], () => [Config, .. OtherConfigs]),
         new CleanupPlaces(_dir.File("disk-cleanup.json"), _dir.File("cleanups.json"), Originals), new LifetimeKeeper(Lifetimes, Time), Time, mode, () => Settled, _ => Free)
     { Unproven = (path, why) => Flags.Add((path, why)) };
 

@@ -19,6 +19,8 @@ internal sealed class TemporaryFolders(ICleanupHost host, LifetimeKeeper? lifeti
     internal static readonly TimeSpan StartSlack = TimeSpan.FromMinutes(5);
     /// <summary>A thing with more files than this is not gone through, and stays.</summary>
     internal const int MaxFiles = 1_200_000;
+    /// <summary>What the system or a program's convention puts at the top of a temporary folder, in use without being open.</summary>
+    private static readonly string[] Others = ["systemd-private-*", "snap-private-tmp", ".X*-lock", ".*-unix"];
     private const string Trash = ".beagle-cleanup-";
 
     /// <summary>How far each transcript was read, and the scratch folders it named.</summary>
@@ -39,6 +41,11 @@ internal sealed class TemporaryFolders(ICleanupHost host, LifetimeKeeper? lifeti
         var things = new List<(string Path, ThingIn Kind, TimeSpan Age)>();
         foreach (var folder in around.Settings.Folders)
         {
+            if (!CleanupSettings.IsTemporary(folder.Path))
+            {
+                items.Add(new(CleanupKind.Folder, folder.Path, CleanupVerdict.Unproven, "it is a home folder or at the top of the disk, and no temporary folder"));
+                continue;
+            }
             if (FileFacts.Of(folder.Path) is not { IsFolder: true }) continue;
             var (age, old) = (Age(folder.Path, around.Settings, around.Settings.FolderIdle), Age(folder.Path, around.Settings, around.Settings.CacheIdle));
             things.AddRange(Things(folder, around.Settings).Select(t => (t.Path, t.Kind, t.Kind == ThingIn.Cache ? old : age)));
@@ -62,7 +69,7 @@ internal sealed class TemporaryFolders(ICleanupHost host, LifetimeKeeper? lifeti
     /// <summary>The same judgement again, right before it is removed.</summary>
     public CleanupItem? JudgeAgain(string path, CleanupSurroundings around)
     {
-        foreach (var folder in around.Settings.Folders.Where(f => path.StartsWith(f.Path + "/", StringComparison.Ordinal)))
+        foreach (var folder in around.Settings.Folders.Where(f => CleanupSettings.IsTemporary(f.Path) && path.StartsWith(f.Path + "/", StringComparison.Ordinal)))
             foreach (var (thing, kind) in Things(folder, around.Settings))
                 if (thing == path) return Judge(path, kind, Age(folder.Path, around.Settings, kind == ThingIn.Cache ? around.Settings.CacheIdle : around.Settings.FolderIdle), Claude(around));
         return null;
@@ -77,9 +84,10 @@ internal sealed class TemporaryFolders(ICleanupHost host, LifetimeKeeper? lifeti
         {
             var name = Path.GetFileName(path);
             if (folder.Only is { } only && !FileSystemName.MatchesSimpleExpression(only, name, ignoreCase: false)) continue;
-            if (name == $"claude-{FileFacts.Me}" && FileFacts.Of(path) is { IsFolder: true } root && root.Uid == FileFacts.Me)
+            // Claude Code's folder, or one it was told to make its folder in.
+            if (((string[])[path, Path.Combine(path, ClaudeName)]).FirstOrDefault(p => Path.GetFileName(p) == ClaudeName && FileFacts.Of(p) is { IsFolder: true } root && root.Uid == FileFacts.Me) is { } claude)
             {
-                foreach (var inside in Entries(path))
+                foreach (var inside in Entries(claude))
                     // The folder of a project ("-home-me-work"), or of the sessions by their start.
                     if ((Path.GetFileName(inside) is "s" or ['-', ..]) && FileFacts.Of(inside) is { IsFolder: true } && Entries(inside) is { Count: > 0 } sessions)
                         foreach (var session in sessions) yield return (session, ThingIn.ClaudeFolder);
@@ -88,6 +96,8 @@ internal sealed class TemporaryFolders(ICleanupHost host, LifetimeKeeper? lifeti
             else yield return (path, settings.Caches.Any(c => FileSystemName.MatchesSimpleExpression(c, name, ignoreCase: false)) ? ThingIn.Cache : ThingIn.Folder);
         }
     }
+
+    private static string ClaudeName => $"claude-{FileFacts.Me}";
 
     private static List<string> Entries(string folder)
     {
@@ -103,25 +113,30 @@ internal sealed class TemporaryFolders(ICleanupHost host, LifetimeKeeper? lifeti
         FileFacts top;
         try
         {
-            if (FileFacts.Of(path) is not { } facts || facts.Uid != FileFacts.Me) return null;
+            if (FileFacts.Of(path) is not { } facts) return IsGarbled(path) ? Says(CleanupVerdict.Unproven, "its name can't be read") : null;
+            if (facts.Uid != FileFacts.Me) return null;
             top = facts;
         }
         catch (IOException) { return Says(CleanupVerdict.Unproven, "it can't be looked at"); }
         if (settings.KeepsPath(path) is { } keep) return Says(CleanupVerdict.Stays, keep);
+        if (Others.Any(o => FileSystemName.MatchesSimpleExpression(o, Path.GetFileName(path), ignoreCase: false))) return Says(CleanupVerdict.Stays, "the system or a display keeps it there");
         if (settings.KeepsInside(path)) return Says(CleanupVerdict.Stays, "something in it is on the keep list");
         if (kind == ThingIn.Cache) return JudgeCache(path, idle, around.Host);
         if (around.Host.Open.Holds(path)) return Says(CleanupVerdict.Stays, "a process has it open");
 
-        var (after, whose) = (idle, "nobody wrote to it");
+        if (around.Scratch.Any(s => s == path || s.StartsWith(path + "/", StringComparison.Ordinal) || path.StartsWith(s + "/", StringComparison.Ordinal)))
+            return Says(CleanupVerdict.Stays, "a Claude session uses it");
+
+        var (after, whose, byAge) = (idle, "nothing says whose it is", true);
         if (top.IsFolder)
         {
             if (Recorded(path, around.Records) is var (verdict, why) && verdict is not null) return Says(verdict.Value, why);
-            else if (why.Length > 0) (after, whose) = (TimeSpan.Zero, why);
+            else if (why.Length > 0) (after, whose, byAge) = (TimeSpan.Zero, why, false);
             else
                 switch (FolderOwner.Of(path, settings.OwnerFiles, host.Process))
                 {
                     case OwnerState.Runs: return Says(CleanupVerdict.Stays, "the process it belongs to runs");
-                    case OwnerState.Ended: (after, whose) = (OwnerGone, "the process it belongs to has ended"); break;
+                    case OwnerState.Ended: (after, whose, byAge) = (OwnerGone, "the process it belongs to has ended", false); break;
                 }
         }
         if (kind == ThingIn.ClaudeFolder && ClaudesOwn(path, top, around) is { } claude) return claude;
@@ -133,7 +148,7 @@ internal sealed class TemporaryFolders(ICleanupHost host, LifetimeKeeper? lifeti
             return Says(CleanupVerdict.Stays, "a Claude session that runs does not say which folder is its own");
         if (found.Inodes.Any(around.Host.Open.IsLocked)) return Says(CleanupVerdict.Stays, "a process has a file in it locked");
         var hours = Math.Floor((now - found.Newest).TotalHours);
-        return new CleanupItem(as_, path, CleanupVerdict.Due, $"{whose}, and nothing in it changed for {(hours < 1 ? "some minutes" : hours == 1 ? "an hour" : $"{hours} hours")}", found.Bytes);
+        return new CleanupItem(as_, path, CleanupVerdict.Due, $"{whose}, and nothing in it changed for {(hours < 1 ? "some minutes" : hours == 1 ? "an hour" : $"{hours} hours")}", found.Bytes, byAge && kind == ThingIn.Folder);
 
         CleanupItem Says(CleanupVerdict verdict, string why) => new(as_, path, verdict, why);
     }
@@ -157,8 +172,7 @@ internal sealed class TemporaryFolders(ICleanupHost host, LifetimeKeeper? lifeti
         var host = around.Host;
         if (host.Threads is not { } use) return new(CleanupKind.Folder, path, CleanupVerdict.Unproven, host.ThreadsUnknown!);
         var parts = path.Split('/');
-        var mine = around.Scratch.Any(s => s == path || s.StartsWith(path + "/", StringComparison.Ordinal) || path.StartsWith(s + "/", StringComparison.Ordinal))
-            || use.HasId(TranscriptTrim.Uuid().Matches(parts[^1]).Select(m => m.Value))
+        var mine = use.HasId(TranscriptTrim.Uuid().Matches(parts[^1]).Select(m => m.Value))
             || (parts[^2] == "s" && host.Claudes.Any(c => c.StartedAt is { } at && (top.ChangedAt - at).Duration() <= StartSlack));
         return mine ? new(CleanupKind.Folder, path, CleanupVerdict.Stays, "a Claude session uses it") : null;
     }
@@ -167,11 +181,12 @@ internal sealed class TemporaryFolders(ICleanupHost host, LifetimeKeeper? lifeti
     private Around Claude(CleanupSurroundings around)
     {
         var (folders, read) = (new HashSet<string>(StringComparer.Ordinal), new HashSet<string>(StringComparer.Ordinal));
+        var roots = threads.ProjectRoots;
         DateTimeOffset? unplaced = null;
         foreach (var claude in around.Claudes)
         {
             var placed = claude.Named;
-            foreach (var file in claude.Ids.SelectMany(id => threads.ConfigFolders.Select(f => Capabilities.ClaudeSessionDirectory.Find(Capabilities.ClaudeSessionDirectory.ProjectsRootIn(f), id))))
+            foreach (var file in claude.Ids.SelectMany(id => roots.Select(r => Capabilities.ClaudeSessionDirectory.Find(r, id))))
             {
                 if (file is null || !read.Add(file.FullName)) continue;
                 try { folders.UnionWith(ScratchIn(file.FullName)); }
@@ -198,7 +213,7 @@ internal sealed class TemporaryFolders(ICleanupHost host, LifetimeKeeper? lifeti
             for (var at = text.IndexOf("\"scratchpadDirectory\"", StringComparison.Ordinal); at >= 0; at = text.IndexOf("\"scratchpadDirectory\"", at + 1, StringComparison.Ordinal))
                 if (text.IndexOf("\"/", at + 21, StringComparison.Ordinal) is var open and >= 0 && open - at < 30 && text.IndexOf('"', open + 1) is var close and > 0)
                     // The folder of the session, which the scratch folder is in.
-                    if (Path.GetDirectoryName(text[(open + 1)..close].TrimEnd('/')) is { Length: > 1 } session) folders.Add(session);
+                    if (Path.GetDirectoryName(text[(open + 1)..close].TrimEnd('/')) is { Length: > 1 } session) folders.Add(Capabilities.RepoPaths.RealPath(session));
         }
         _scratch[transcript] = (from, folders);
         return folders;
@@ -239,7 +254,7 @@ internal sealed class TemporaryFolders(ICleanupHost host, LifetimeKeeper? lifeti
         var (bytes, newest, inodes, problem) = (0L, DateTimeOffset.MinValue, new List<ulong>(), (string?)null);
         try
         {
-            foreach (var (_, facts) in Walk(path, () => problem = "a folder in it can't be read"))
+            foreach (var (_, facts) in Walk(path, () => problem = "something in it can't be read"))
             {
                 if (facts.Uid != FileFacts.Me) problem ??= "files of another user are in it";
                 // One with a second name stays on the disk.
@@ -260,7 +275,11 @@ internal sealed class TemporaryFolders(ICleanupHost host, LifetimeKeeper? lifeti
         var open = new Stack<string>([path]);
         while (open.TryPop(out var at))
         {
-            if (FileFacts.Of(at) is not { } facts) continue;
+            if (FileFacts.Of(at) is not { } facts)
+            {
+                if (IsGarbled(at)) unreadable();
+                continue;
+            }
             yield return (at, facts);
             if (!facts.IsFolder) continue;
             string[] inside;
@@ -275,6 +294,9 @@ internal sealed class TemporaryFolders(ICleanupHost host, LifetimeKeeper? lifeti
         }
     }
 
+    /// <summary>A name that is no UTF-8 reaches .NET with marks in the place of its letters, and no file is found by it.</summary>
+    private static bool IsGarbled(string path) => path.Contains('\uFFFD', StringComparison.Ordinal);
+
     /// <summary>The name under which a thing waits to be removed: whoever looks for it finds it whole or not at all.</summary>
     public static string TrashOf(string path, string id) => Path.Combine(Path.GetDirectoryName(path)!, Trash + id);
 
@@ -283,16 +305,25 @@ internal sealed class TemporaryFolders(ICleanupHost host, LifetimeKeeper? lifeti
     public string? MoveAside(string path, string id)
     {
         var trash = TrashOf(path, id);
-        Move(path, trash);
+        FileFacts.Rename(path, trash);
         if (!host.Open().Holds(trash)) return null;
-        Move(trash, path);
+        FileFacts.Rename(trash, path);
         return "a process opened it meanwhile";
+    }
 
-        static void Move(string from, string to)
+    /// <summary>What a server that ended had moved aside: a process that has it open gets its name back, or else it goes.</summary>
+    /// <returns>Null when it is gone, or why it is there.</returns>
+    /// <exception cref="IOException">It can't get its name back, or something of it is left: it stays aside for the next time.</exception>
+    public string? Settle(string path, string id)
+    {
+        var trash = TrashOf(path, id);
+        if (host.Open().Holds(trash))
         {
-            if (FileFacts.Of(from) is { IsFolder: true }) Directory.Move(from, to);
-            else File.Move(from, to);
+            FileFacts.Rename(trash, path);
+            return "a process opened it meanwhile";
         }
+        Remove(trash);
+        return null;
     }
 
     /// <summary>Removes what was moved aside; safe to repeat.</summary>

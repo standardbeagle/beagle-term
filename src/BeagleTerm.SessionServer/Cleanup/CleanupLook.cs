@@ -14,7 +14,8 @@ internal enum CleanupVerdict
 
 /// <summary>What a pass makes of one thing, as the RPC, <c>bctl</c> and the Fleet panel show it.</summary>
 /// <param name="Bytes">What it would free; 0 where that was not worth finding out.</param>
-internal sealed record CleanupItem(CleanupKind Kind, string Path, CleanupVerdict Verdict, string Why, long Bytes = 0);
+/// <param name="ByAge">It goes by its age alone, since nothing says whose it is. Whoever made it should have said so, or removed it.</param>
+internal sealed record CleanupItem(CleanupKind Kind, string Path, CleanupVerdict Verdict, string Why, long Bytes = 0, bool ByAge = false);
 
 /// <param name="Unread">How many things were not looked at for want of time: the next look goes on with them.</param>
 internal sealed record CleanupLook(DateTimeOffset At, string? Problem, IReadOnlyList<CleanupItem> Items, int Unread);
@@ -27,6 +28,7 @@ internal sealed record CleanupSurroundings(DateTimeOffset Now, CleanupSettings S
     /// <exception cref="IOException">The process table can't be read.</exception>
     public static CleanupSurroundings Of(ICleanupHost host, OpenThreads threads, CleanupSettings settings, DateTimeOffset now)
     {
+        settings = settings.OnRealPaths();
         // What runs is looked at last: a thread that was opened while the records were read is seen by its process.
         try
         {

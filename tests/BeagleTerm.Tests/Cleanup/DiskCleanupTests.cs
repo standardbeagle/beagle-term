@@ -232,6 +232,85 @@ public sealed class DiskCleanupTests : IDisposable
         Assert.Equal(CleanupVerdict.Stays, (await _rig.VerdictAsync(path))!.Verdict);
     }
 
+    /// <summary>The accounts of one user may share their projects by links: each transcript is one, by its real path.</summary>
+    [SkippableFact]
+    public async Task ATranscriptThatSeveralAccountsShare_IsOne()
+    {
+        var path = _rig.Transcript(_thread);
+        var before = File.ReadAllText(path);
+        foreach (var account in new[] { "one", "two" })
+            _rig.OtherConfigs.Add(Path.GetDirectoryName(_rig.LinkTo(Path.Combine(_rig.Config, "projects"), $"{account}/projects"))!);
+        var byLink = Path.Combine(_rig.OtherConfigs[0], "projects", "-work-app", _thread + ".jsonl");
+        Assert.Equal(path, Assert.Single((await _rig.Duty.LookAsync(true, CancellationToken.None)).Items).Path);
+        _rig.Settings = _rig.Settings with { Keep = [new(byLink, "mine")] };
+        Assert.Equal(CleanupVerdict.Stays, (await _rig.VerdictAsync(path))!.Verdict);
+        _rig.Settings = _rig.Settings with { Keep = [] };
+        _rig.Opened.Add(path);
+        Assert.Equal(CleanupVerdict.Stays, (await _rig.VerdictAsync(path))!.Verdict);
+        _rig.Opened.Clear();
+        await _rig.PassAsync(2);
+        Assert.Single(_rig.Duty.Records);
+        await _rig.Duty.UndoAsync(byLink, CancellationToken.None);
+        await _rig.PassAsync(4);
+        Assert.Equal((CleanupState.PutBack, before), (Last.State, File.ReadAllText(path)));
+    }
+
+    /// <summary>The folder of the projects may be called anything: whose thread a transcript is must not hang on its name.</summary>
+    [SkippableFact]
+    public async Task ATranscriptBehindALinkOfAnotherName_StillHasItsThread()
+    {
+        var real = Path.Combine(_rig.Data, "claude-threads");
+        Directory.CreateDirectory(Path.Combine(real, "-work-app"));
+        Directory.CreateDirectory(_rig.Config);
+        Directory.CreateSymbolicLink(Path.Combine(_rig.Config, "projects"), real);
+        _rig.Transcript(_thread);
+        _rig.Chat(_thread);
+        Assert.Equal(CleanupVerdict.Stays, (await _rig.VerdictAsync(Path.Combine(real, "-work-app", _thread + ".jsonl")))!.Verdict);
+    }
+
+    [SkippableFact]
+    public async Task Undo_RightAfterTheTrim_NeedsNoOtherPass()
+    {
+        var path = _rig.Transcript(_thread);
+        var before = File.ReadAllText(path);
+        await _rig.Duty.PassAsync(CancellationToken.None);
+        Assert.Equal("in-use", (await Assert.ThrowsAsync<CleanupRefusedException>(() => _rig.Duty.UndoAsync(_thread, CancellationToken.None))).Reason);
+        _rig.Time.Advance(TimeSpan.FromMinutes(1));
+        await _rig.Duty.UndoAsync(_thread, CancellationToken.None);
+        Assert.Equal(before, File.ReadAllText(path));
+    }
+
+    [SkippableFact]
+    public async Task ATranscriptRemovedAfterTheTrim_DoesNotComeBackByItself()
+    {
+        var path = _rig.Transcript(_thread);
+        await _rig.PassAsync();
+        File.Delete(path);
+        await _rig.PassAsync();
+        Assert.False(File.Exists(path));
+        Assert.Empty(Beside(path));
+        Assert.Equal(CleanupState.Trimmed, Last.State);
+    }
+
+    [SkippableFact]
+    public async Task AFolderMovedAside_ThatAProcessHasOpen_GetsItsNameBack()
+    {
+        var folder = _rig.Leave("old/file");
+        var record = await CutOffAsync(folder);
+        var trash = TemporaryFolders.TrashOf(folder, record.Id);
+        Directory.Move(folder, trash);
+        _rig.Opened.Add(Path.Combine(trash, "file"));
+        _rig.Restart();
+        // Something else has the name by now: it stays aside, and whole.
+        _rig.Leave("old/new");
+        await _rig.PassAsync();
+        Assert.True(File.Exists(Path.Combine(trash, "file")));
+        Directory.Delete(folder, recursive: true);
+        await _rig.PassAsync();
+        Assert.True(File.Exists(Path.Combine(folder, "file")));
+        Assert.Equal(0, _rig.Duty.Total);
+    }
+
     [SkippableFact]
     public async Task Undo_OfATranscriptThatIsGone_BringsItBack()
     {

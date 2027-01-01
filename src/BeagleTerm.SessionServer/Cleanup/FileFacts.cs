@@ -39,6 +39,15 @@ internal readonly record struct FileFacts(ulong Inode, ulong Device, uint Uid, u
         if (link(path, second) != 0) throw Failed("linked");
     }
 
+    /// <summary>Gives a file, a folder or a link another name, and never takes the name of something that is there.</summary>
+    /// <exception cref="IOException"/>
+    public static void Rename(string from, string to)
+    {
+        if (renameat2(-100, from, -100, to, 1 /* RENAME_NOREPLACE */) == 0) return;
+        // A file system that can't promise it says EINVAL.
+        if (Marshal.GetLastPInvokeError() != 22 || Of(to) is not null || rename(from, to) != 0) throw Failed("renamed");
+    }
+
     /// <summary>Returns once the names in a folder are on the disk.</summary>
     /// <exception cref="IOException"/>
     public static void SyncFolder(string folder)
@@ -55,6 +64,10 @@ internal readonly record struct FileFacts(ulong Inode, ulong Device, uint Uid, u
     private static extern int statx(int dirfd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, uint mask, [Out] byte[] buf);
     [DllImport("libc", SetLastError = true)]
     private static extern int link([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [MarshalAs(UnmanagedType.LPUTF8Str)] string second);
+    [DllImport("libc", SetLastError = true)]
+    private static extern int renameat2(int fromDir, [MarshalAs(UnmanagedType.LPUTF8Str)] string from, int toDir, [MarshalAs(UnmanagedType.LPUTF8Str)] string to, uint flags);
+    [DllImport("libc", SetLastError = true)]
+    private static extern int rename([MarshalAs(UnmanagedType.LPUTF8Str)] string from, [MarshalAs(UnmanagedType.LPUTF8Str)] string to);
     [DllImport("libc", SetLastError = true)]
     private static extern int open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
     [DllImport("libc", SetLastError = true)]
