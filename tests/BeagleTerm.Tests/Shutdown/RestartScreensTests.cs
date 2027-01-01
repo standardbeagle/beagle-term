@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Text;
+using System.Text.RegularExpressions;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.SessionServer.Secrets;
@@ -498,7 +500,7 @@ public sealed class RestartScreensTests : IDisposable
         Assert.True(screens.Begin());
         screens.Save("p-1", shown, 1);
 
-        var kept = System.Text.RegularExpressions.Regex.Replace(Server().Load("p-1")!, "\u001b\\[[0-9;]*m|\r\n", "");
+        var kept = Regex.Replace(Server().Load("p-1")!, "\u001b\\[[0-9;]*m|\r\n", "");
         Assert.Equal("key=\u2039secret:API_KEY\u203a end", kept);
     }
 
@@ -509,6 +511,30 @@ public sealed class RestartScreensTests : IDisposable
     [InlineData("password=\u2039secret:API_KEY\u203aanother-value-1", true)]
     public void TheMarkOfAValueTakenOut_IsNoCredential_AndHidesNone(string line, bool holds) =>
         Assert.Equal(holds, SavedLines.HoldsCredential(line));
+
+    /// <summary>A limit in real time answers for a thread that only waited its turn. The patterns need none: a line made to cost the most is still read to its end.</summary>
+    [Fact]
+    public void ThePatternsForSavedLines_HaveNoTimeLimit_AndReadAHostileLineQuickly()
+    {
+        const int length = 100_000;
+        static string Of(string unit) => string.Concat(Enumerable.Repeat(unit, length / unit.Length));
+        string[] noAnswer = [Of("pin "), Of("one-time "), Of("security code "), Of("pin ") + ":" + Of(" "), Of("password") + ":"];
+        string[] noPrompt = ["(" + Of("a"), "PS C:" + Of("a"), "C:\\" + Of("a "), Of("a.-"), "a@" + Of("a."), "a@b:~/" + Of("a "), "[a@b " + Of("a "), "bash-5" + Of(".2")];
+
+        NeverMatches(SavedLines.AnsweredPrompt(), noAnswer);
+        NeverMatches(LastCommand.Prompt(), noPrompt);
+
+        static void NeverMatches(Regex pattern, string[] lines)
+        {
+            Assert.Equal(Regex.InfiniteMatchTimeout, pattern.MatchTimeout);
+            foreach (var line in lines)
+            {
+                var clock = Stopwatch.StartNew();
+                Assert.False(pattern.IsMatch(line), line[..40]);
+                PerfBudget.Check($"saved line: {line[..20]}", clock.Elapsed, TimeSpan.FromMilliseconds(100));
+            }
+        }
+    }
 
     [Fact]
     public void WithoutRoomForTheRecord_FilesNothingLeadsTo_AreStillDeleted()
