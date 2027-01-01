@@ -23,9 +23,9 @@
     onFocusWork: (opts?: { restore?: boolean; executionId?: string }) => void;
     onGoto: (states: GotoState[]) => void;
     /** An item of the ⋯ menu that the window draws; `close` puts the menu away. */
-    fleetItem: Snippet<[close: () => void]>;
+    moreItems: Snippet<[close: () => void]>;
   }
-  let { panels, onNewSession, onFocusWork, onGoto, fleetItem }: Props = $props();
+  let { panels, onNewSession, onFocusWork, onGoto, moreItems }: Props = $props();
 
   /** The status bar's ⋯ menu: what the bar carried before it was pared down to state and the main entries. */
   let showMoreMenu = $state(false);
@@ -114,7 +114,7 @@
             title="Projects: your work by repository, with each project's live gauges">
             Projects <small>rail</small>
           </button>
-          {@render fleetItem(closeMenu)}
+          {@render moreItems(closeMenu)}
           <button type="button" role="menuitemcheckbox" aria-checked={panels.isOpen('files')} class="filetree-btn" data-testid="status-menu-filetree"
             onclick={() => { closeMenu(); panels.toggle('files'); }}>
             {panels.isOpen('files') ? 'Hide' : 'Show'} file tree <small>FS</small>

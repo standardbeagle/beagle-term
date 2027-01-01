@@ -737,7 +737,7 @@
   <TransfersTray />
   <IsolatedRegion name="status bar">
   <WindowStatusBar {panels} onNewSession={pickConnection} onFocusWork={focusWork} onGoto={openGoto}>
-    {#snippet fleetItem(close)}
+    {#snippet moreItems(close)}
       <button
         type="button"
         role="menuitem"

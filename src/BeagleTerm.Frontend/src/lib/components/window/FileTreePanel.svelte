@@ -105,14 +105,11 @@
     font-size: 12px;
   }
 
-  /* A window too narrow for the panel beside the work: it lies over the work's edge, as the opened rail does
-     (DesktopSidebar .overlaid), and the work keeps its width, so its terminals are not resized. Beside it, a 450 px
-     panel left a 960 px window under 250 px of work, and pushed half of itself out of a 683 px one. Its × puts it away. */
   @media (max-width: 1400px) {
     /* Beside the work, but in the panels' order: with a wide rail and the dock out, one of them reaches over it. */
     .filetree-panel.among-panels { z-index: calc(35 + var(--layer)); }
   }
-  /* The file tree likewise, on the other edge, from the width where the rail, the tree and the dock leave the work
+  /* It lies over the work's edge, as the panels on the other edge do (App.svelte), from the width where the rail, the tree and the dock leave the work
      under about 200 px: beside it, half a 1920 px screen had a 76 px console. */
   @media (max-width: 1100px) {
     .filetree-panel {

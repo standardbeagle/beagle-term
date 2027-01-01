@@ -6,7 +6,7 @@
    *
    * Owns the rail's keys for this tree (the `rail` context): one roving tab stop, arrows, expand
    * and collapse, open-and-go / open-and-stay, and Rule 1 — a destructive key acts on the focused
-   * row's own type or does nothing, never on "the active desktop". the window's capture listener (window-keys.ts)
+   * row's own type or does nothing, never on "the active desktop". The window's capture listener (window-keys.ts)
    * yields to this handler (`routeRailKey`). Expansion and the focused row live in `railStore`, not
    * the DOM, so they survive a collapse of the rail and a lens switch (no-dom-state).
    *
