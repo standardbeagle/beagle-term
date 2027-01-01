@@ -75,6 +75,6 @@
   }
 
   .stat.warn {
-    color: var(--accent-yellow, #d7a700);
+    color: var(--tx-warn);
   }
 </style>

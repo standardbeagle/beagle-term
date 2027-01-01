@@ -214,6 +214,25 @@ describe('AcpChat permission prompt', () => {
     manager.mockRestore();
   });
 
+  it.each([
+    ['a permission', { options: [{ optionId: 'allow', name: 'Allow' }] }, '.acp-option-btn'],
+    ['a question', { kind: 'elicitation', options: [], elicitation: { mode: 'form', message: 'Go on?', requestedSchema: { type: 'object', properties: {} } } }, '[data-testid="acp-question-submit"]']
+  ])('gives the keyboard back to the message box after %s is answered', async (_what, extra, answer) => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:permissionRequest', { sessionId: 'acp-1', request: JSON.stringify({ requestId: 'back-1', toolCall: { title: 'Run rm' }, ...extra }) });
+    await settle();
+    const button = el.querySelector<HTMLButtonElement>(answer)!;
+    button.focus();
+    button.click();
+    await settle();
+    expect(el.querySelector('.acp-permission')).toBeNull();
+    // The turn goes on, and this agent has no queue: the box is closed, and the chat holds the keyboard for it.
+    expect(document.activeElement).toBe(el.querySelector('.ai-chat'));
+    deliver('acp:idle', { sessionId: 'acp-1' });
+    await settle();
+    expect(document.activeElement).toBe(el.querySelector('.input-area textarea'));
+  });
+
   it("shows the agent's question as a form and sends the answer on the permission path", async () => {
     const { el, session } = await liveChat('acp-1');
     deliver('acp:permissionRequest', {

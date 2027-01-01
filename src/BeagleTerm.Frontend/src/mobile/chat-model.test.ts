@@ -3,6 +3,7 @@ import {
   applyEvent,
   applyTerminal,
   chatActivity,
+  chatsToAnswer,
   chatTitle,
   createChat,
   enqueue,
@@ -274,6 +275,26 @@ describe('chat-model: the list', () => {
     expect(groups[0].chats.map((c) => c.chatId)).toEqual(['b', 'a']);
     expect(chatTitle(list[0])).toBe('Codex · web');
     expect(chatTitle(list[2])).toBe('opencode');
+  });
+});
+
+describe('an agent that waits on a card', () => {
+  it('rings in the list, and the dock counts only what is answered in the chat: the Inbox counts the card', () => {
+    const count = (...chats: object[]) => chatsToAnswer(parseChatList({ chats: chats.map((c, i) => ({ chatId: `c${i}`, ...c })) }, null));
+    expect(summaryActivity(parseChatList({ chats: [{ chatId: 'c', waiting: 1, waitsOnCard: true }] }, null)[0])).toBe('needs-input');
+    expect(count({ waiting: 1, waitsOnCard: true })).toBe(0);
+    expect(count({ waiting: 1 })).toBe(1);
+    expect(count({ waiting: 2, waitsOnCard: true }, { waiting: 1, exited: true })).toBe(1);
+  });
+
+  it('needs the user while it waits, whether the phone was there when it began or not', () => {
+    const chat = createChat('c1', 'codex', 0);
+    applyEvent(chat, attached(true, { waitingOn: 'Push it?' }));
+    expect(chatActivity(chat, true, 0)).toBe('needs-input');
+    applyEvent(chat, ev('acp.waitingOn', { waitingOn: null }));
+    expect(chatActivity(chat, true, 0)).toBe('working');
+    applyEvent(chat, ev('acp.waitingOn', { waitingOn: 'Push it?' }));
+    expect([chat.waitingOn, chatActivity(chat, true, 0)]).toEqual(['Push it?', 'needs-input']);
   });
 });
 

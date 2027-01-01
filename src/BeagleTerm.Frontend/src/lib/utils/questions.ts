@@ -82,6 +82,8 @@ function askersOf(e: InboxEntry): string[] {
   if (e.item.kind !== 'thread') return [];
   const node: RailNode = e.item.node;
   if (node.kind === 'task') return node.workerActivityId ? [node.workerActivityId] : [];
+  // A chat is its card’s only while it waits on that alone: a permission it asks for is a question of its own.
+  if (node.kind === 'agent') return node.cardAskerId ? [node.cardAskerId] : [];
   return ['activityId' in node ? node.activityId : null, 'ownerProcessId' in node ? node.ownerProcessId : null].filter((id): id is string => !!id);
 }
 

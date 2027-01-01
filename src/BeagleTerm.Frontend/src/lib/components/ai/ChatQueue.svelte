@@ -176,7 +176,7 @@
     flex-shrink: 0;
   }
   .queue-head { display: flex; align-items: center; gap: 8px; color: var(--text-muted); }
-  .queue-paused { color: var(--intent-warning); }
+  .queue-paused { color: var(--tx-warn); }
   .queue-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; max-height: 9rem; overflow-y: auto; }
   .queue-items.threads { max-height: 16rem; }
   .threads .chip { flex-wrap: wrap; }
@@ -214,5 +214,5 @@
     cursor: pointer;
   }
   .q-btn:hover { filter: brightness(1.15); }
-  .queue-error { color: var(--intent-error); }
+  .queue-error { color: var(--tx-error); }
 </style>

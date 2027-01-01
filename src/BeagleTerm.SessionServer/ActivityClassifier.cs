@@ -404,6 +404,22 @@ internal static partial class ActivityClassifier
     [GeneratedRegex(@"\bDiscard and exit[ \t]*\n(?:[ \t]*[↑↓] ?\d+ more lines?[ \t]*\n)?\s*enter to confirm\b[^\n]{0,80}(?>\s*)\z", Exact | RegexOptions.IgnoreCase)]
     private static partial Regex SetupReviewEnd { get; }
 
+    [GeneratedRegex(@"\besc[ \t]{1,3}interrupt\b", Exact)]
+    private static partial Regex EscInterrupt { get; }
+
+    // Its dialogs over a turn: the sign, then the title ("Permission required"), and a footer of their own.
+    [GeneratedRegex(@"△[ \t]{1,3}([^ \t\n][^\n]{0,79})", Exact)]
+    private static partial Regex OpencodeDialog { get; }
+
+    [GeneratedRegex(@"\benter[ \t]{1,3}confirm\b", Exact)]
+    private static partial Regex OpencodeDialogFooter { get; }
+
+    [GeneratedRegex(@"(?m)^[ \t]*┃[ \t]*([^ \t┃\n?][^\n?]{1,239}\?)[ \t┃]*$", Exact)]
+    private static partial Regex OpencodeQuestion { get; }
+
+    [GeneratedRegex(@"\benter[ \t]{1,3}(?:submit|toggle|confirm)\b[^\n]{0,40}\besc[ \t]{1,3}dismiss\b", Exact)]
+    private static partial Regex OpencodeQuestionFooter { get; }
+
     /// <summary>How an agent CLI's screen is read (<see cref="AgentCatalog.Agent.Screen"/>).</summary>
     /// <param name="Rules">The prompts it asks the user with.</param>
     /// <param name="Busy">
@@ -424,6 +440,12 @@ internal static partial class ActivityClassifier
         /// the one thing a "finished" notice can say that the program's name cannot.
         /// </summary>
         public Regex? Reply { get; init; }
+
+        /// <summary>
+        /// The rules know every question it asks, so a screen without one is the agent at its prompt and may be typed into.
+        /// False: they know some, and another of its dialogs still reads as idle.
+        /// </summary>
+        public bool KnowsEveryQuestion { get; init; } = true;
     }
 
     /// <summary>
@@ -527,6 +549,23 @@ internal static partial class ActivityClassifier
     /// <summary>"Allow execution of: 'x'?" / "Apply this change?" with Allow once/always; busy: "⠏ Thinking… (esc to cancel, 12s)".</summary>
     internal static readonly ScreenReading GeminiScreen = new([new(GeminiQuestion, GeminiChoice)], EscToCancelClock);
 
+    /// <summary>
+    /// opencode 1.x, which reports nothing (1.19.6): "△ Permission required" over "Allow once … enter confirm"; its question tool's
+    /// "tea or coffee?" over "↑↓ select  enter submit  esc dismiss"; busy: "⬝⬝■■ esc interrupt".
+    /// </summary>
+    internal static readonly ScreenReading OpencodeScreen = new(
+        [
+            new(OpencodeDialog, OpencodeDialogFooter),
+            // A question need not end in a question mark. The footer is there only while one is open.
+            new(OpencodeQuestionFooter, OpencodeQuestionFooter, Says: "a question"),
+            new(OpencodeQuestion, OpencodeQuestionFooter, Reach: 40),
+        ],
+        EscInterrupt)
+    {
+        // Its permission and its question. Not its pickers, its sign-in or its update notice: an Enter typed there would choose.
+        KnowsEveryQuestion = false,
+    };
+
     /// <summary>The <see cref="Verdict.Source"/> of a verdict the program stated itself over OSC 7501 (or an alias).</summary>
     internal const string OwnWordOsc = "osc";
 
@@ -545,10 +584,11 @@ internal static partial class ActivityClassifier
         AgentCatalog.Find(name) is not null;
 
     /// <summary>
-    /// Whether this agent CLI has prompt rules here, so its screen can tell idle from needs-input. A
-    /// ruleless agent's idle is only "quiet for a while": a question on its screen reads the same.
+    /// Whether the prompt rules for this agent CLI can tell its idle from its needs-input, so that it may be typed into. The
+    /// idle of an agent without rules, or with rules for some of its questions (<see cref="ScreenReading.KnowsEveryQuestion"/>),
+    /// is only "quiet for a while": a question on its screen reads the same.
     /// </summary>
-    internal static bool HasPromptRules(string? name) => AgentCatalog.Find(name)?.Screen is not null;
+    internal static bool HasPromptRules(string? name) => AgentCatalog.Find(name)?.Screen is { KnowsEveryQuestion: true };
 
     /// <summary>The agents with prompt rules, for tests and diagnostics.</summary>
     internal static IEnumerable<string> KnownPrograms => AgentCatalog.All.Where(a => a.Screen is not null).Select(a => a.Program);

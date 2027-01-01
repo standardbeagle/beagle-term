@@ -18,7 +18,12 @@ internal static class AgentProcessDetector
 {
     /// <param name="CpuTicks">User plus system CPU time so far, its reaped children's included, in clock ticks; -1 where it is
     /// not read (Windows).</param>
-    internal sealed record ProcInfo(int Pid, int ParentPid, string Name, IReadOnlyList<string> Args, long CpuTicks = -1);
+    /// <param name="Host">The executable it really runs, for a process whose name other programs have too
+    /// (<see cref="AgentCatalog.Agent.SharesName"/>); null where that is not read or not known.</param>
+    internal sealed record ProcInfo(int Pid, int ParentPid, string Name, IReadOnlyList<string> Args, long CpuTicks = -1, string? Host = null);
+
+    /// <summary>What the agents with a shared name run on: a program of that name which is its own executable, or a Python script, is another one.</summary>
+    private static readonly HashSet<string> NodeHosts = new(StringComparer.OrdinalIgnoreCase) { "node", "bun", "deno" };
 
     private static readonly HashSet<string> Interpreters = new(StringComparer.OrdinalIgnoreCase)
         { "node", "bun", "deno", "python", "python3", "npx", "dotnet" };
@@ -99,17 +104,34 @@ internal static class AgentProcessDetector
     internal static string? Match(ProcInfo p)
     {
         var name = Normalise(p.Name);
-        if (ActivityClassifier.IsAgentProgram(name)) return name;
-        if (Interpreters.Contains(name))
+        if (AgentCatalog.Find(name) is { } agent && (!agent.SharesName || p.Host is not null && NodeHosts.Contains(Normalise(p.Host)))) return agent.Program;
+        // Cursor's launcher starts a node of its own under the name it was called by, which may be just "agent".
+        if (name == "agent") return p.Args.Take(4).Any(a => a.Replace('\\', '/').Contains("/cursor-agent/", StringComparison.Ordinal)) ? "cursor-agent" : null;
+        if (!Interpreters.Contains(name)) return null;
+        foreach (var arg in p.Args.Take(4))
         {
-            foreach (var arg in p.Args.Take(4))
-            {
-                if (arg.StartsWith('-')) continue;
-                var script = Normalise(arg);
-                if (ActivityClassifier.IsAgentProgram(script)) return script;
-            }
+            if (arg.StartsWith('-')) continue;
+            // `node …/bin/pi` is the agent's own link; `node pi.js` is anybody's script.
+            if (AgentCatalog.Find(Normalise(arg)) is { } script
+                && (!script.SharesName || NodeHosts.Contains(name) && arg.Contains('/') && !Path.HasExtension(arg))) return script.Program;
+            if (OfPackagePath(arg) is { } packaged) return packaged.Program;
         }
         return null;
+    }
+
+    /// <summary>The agent whose installed package holds this script: <c>…/node_modules/@scope/name/dist/cli.js</c>.</summary>
+    private static AgentCatalog.Agent? OfPackagePath(string script)
+    {
+        var parts = script.Replace('\\', '/').Split('/');
+        var at = Array.LastIndexOf(parts, "node_modules");
+        return at < 0 ? null : AgentCatalog.OfPackage(parts[(at + 1)..Math.Min(parts.Length, at + 3)]);
+    }
+
+    /// <summary>The program a process runs, by the kernel's link; null when it may not be read or the process has gone.</summary>
+    private static string? HostOf(string root, int pid)
+    {
+        try { return File.ResolveLinkTarget(Path.Combine(root, pid.ToString(System.Globalization.CultureInfo.InvariantCulture), "exe"), returnFinalTarget: false)?.FullName; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
     private static string Normalise(string path) =>
@@ -224,12 +246,13 @@ internal static class AgentProcessDetector
     /// </summary>
     internal sealed class ProcTableReader(string root, Func<long>? clockMs = null)
     {
-        private sealed class Cached(long start, byte[] comm, string name, string[] args, long readAtMs)
+        private sealed class Cached(long start, byte[] comm, string name, string[] args, string? host, long readAtMs)
         {
             public readonly long Start = start;
             public readonly byte[] Comm = comm;
             public readonly string Name = name;
             public readonly string[] Args = args;
+            public readonly string? Host = host;
             public readonly long ReadAtMs = readAtMs;
             public long SeenIn;
         }
@@ -273,12 +296,13 @@ internal static class AgentProcessDetector
                             }
                             catch (IOException) { }
                             // comm is cut to 15 chars; argv[0] is the full name when the process has one.
-                            cached = new Cached(st.Start, comm.ToArray(), args.Length > 0 ? args[0] : commText,
-                                args.Length > 1 ? args[1..] : [], nowMs);
+                            var name = args.Length > 0 ? args[0] : commText;
+                            cached = new Cached(st.Start, comm.ToArray(), name, args.Length > 1 ? args[1..] : [],
+                                AgentCatalog.Find(Normalise(name)) is { SharesName: true } ? HostOf(root, pid) : null, nowMs);
                             _cmdlines[pid] = cached;
                         }
                         cached.SeenIn = walk;
-                        list.Add(new ProcInfo(pid, st.ParentPid, cached.Name, cached.Args, st.Cpu));
+                        list.Add(new ProcInfo(pid, st.ParentPid, cached.Name, cached.Args, st.Cpu, cached.Host));
                     }
                     catch (IOException) { }
                     catch (UnauthorizedAccessException) { }

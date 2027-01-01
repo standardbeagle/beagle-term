@@ -317,11 +317,11 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
 
   /**
    * The restart offer: the one resume path's answer for this chat's record (Resume), or a fresh CLI
-   * with the chat's own flags in its own directory (Start over).
+   * with the chat's flags as they are now in its own directory (Start over).
    */
   function restartOffer(): Pick<NonNullable<typeof recoveredNotice>, 'onRestart' | 'restartLabel'> {
     if (!chat.onRestart) return {};
-    const fresh = (): AiChatInit => ({ args: chat.args, ...(claudeCwd ? { cwd: claudeCwd } : {}) });
+    const fresh = (): AiChatInit => ({ args: parts.controls.argsNow(), ...(claudeCwd ? { cwd: claudeCwd } : {}) });
     return {
       onRestart: () => {
         if (restarted) return;

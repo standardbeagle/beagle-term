@@ -505,13 +505,14 @@
   /** Chats whose restart waits for their session: a second press meanwhile is the same restart. */
   const restarts = new Set<string>();
 
-  async function restart(kind: 'claude' | 'acp', slot: AgentChatSlot, init: AiChatInit, how?: { quiet?: boolean; sessionManagerId?: string }) {
+  async function restart(kind: 'claude' | 'acp', slot: AgentChatSlot, init: AiChatInit, how?: { quiet?: boolean; sessionManagerId?: string; from?: Element | null }) {
     if (restarts.has(slot.id)) return;
+    const from = how?.from ?? document.activeElement;
     restarts.add(slot.id);
     try {
       const sessionManagerId = how?.sessionManagerId
         ?? await sessionToRestartOn({ init: slot.session.init, ownerProcessId: slot.ownerProcessId });
-      await overlay.restartChat(kind, slot.id, { ...init, sessionManagerId }, how);
+      await overlay.restartChat(kind, slot.id, { ...init, sessionManagerId }, { ...how, from });
     } finally {
       restarts.delete(slot.id);
     }
@@ -1030,6 +1031,7 @@
           <ChatPaneSlot controls={controlsFor(slot)}>
           <AcpChat
             session={slot.session}
+            folder={chatCwd(slot)}
             command={slot.session.init?.command as string | undefined}
             initialPrompt={slot.session.init?.initialPrompt}
             sessionManagerId={slot.session.init?.sessionManagerId as string | undefined}
