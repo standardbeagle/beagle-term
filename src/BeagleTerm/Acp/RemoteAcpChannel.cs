@@ -58,6 +58,7 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.queue"] = "acp:queue",
             // The running or settled turn's work fold, reduced by the daemon (design §4.6).
             ["acp.turnFold"] = "acp:turnFold",
+            ["acp.callResult"] = "acp:callResult",
             // Where the agent works changed (a turn's end, a git state that moved): §6.3.
             ["acp.placeChanged"] = "acp:placeChanged",
             // Another client named this bridge in a takeover and the host handed it the chat.

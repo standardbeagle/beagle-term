@@ -60,6 +60,8 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         _turns = new AcpTurnTracker(service);
         Action<string, ChatTurnFoldSnapshot> onTurnFold = OnTurnFold;
         _tracker.Track(() => _turns.Changed += onTurnFold, () => _turns.Changed -= onTurnFold);
+        Action<string, ChatCallResult> onCallResult = (sid, result) => Emit("acp:callResult", result.ToWire(sid), sid);
+        _tracker.Track(() => _turns.CallReported += onCallResult, () => _turns.CallReported -= onCallResult);
 
         // Through the tracker, not bare `+=`: AcpService outlives this channel (the handler
         // rebuilds channels on reconnect), so an unpaired subscription would double-forward
@@ -311,7 +313,7 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         // handler refuses the same way, so both channels fail alike.
         if (!_service.RespondPermission(sessionId, requestId, optionId, cancelled, answer))
             throw new AcpUserFacingException(PermissionNotWaitingError);
-        _turns.NoteUserAnswered(sessionId);
+        _turns.NoteSettled(sessionId, requestId, cancelled ? null : optionId);
         return Task.CompletedTask;
     }
 
@@ -394,10 +396,7 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         => Emit("acp:permissionAutoApproved", approval.Wire(sessionId), sessionId);
 
     private void OnPermissionSettled(string sessionId, string requestId)
-    {
-        _turns.NoteUserAnswered(sessionId);
-        Emit("acp:permissionResolved", new { sessionId, requestId, cancelled = true }, sessionId);
-    }
+        => Emit("acp:permissionResolved", new { sessionId, requestId, cancelled = true }, sessionId);
 
     // Carries the correlation id when the agent dies BEFORE created: the chat has no session id
     // yet and would otherwise drop the one event telling it the agent is gone.
