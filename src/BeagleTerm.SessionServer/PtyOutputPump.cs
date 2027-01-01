@@ -1011,7 +1011,10 @@ internal sealed class PtyOutputPump
     /// the next chunk. One that came after the lock was released let a reader see the first screen of a program that had, by this
     /// value, written nothing yet, for as long as this thread was not scheduled.
     /// </summary>
-    private void StampOutputLocked() => Interlocked.Exchange(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
+    private void StampOutputLocked() => Interlocked.Exchange(ref _lastOutputTicks, OutputClock.GetUtcNow().UtcDateTime.Ticks);
+
+    /// <summary>What <see cref="LastOutputAt"/> is stamped by.</summary>
+    internal TimeProvider OutputClock { get; set; } = TimeProvider.System;
 
     /// <summary>Receives each chunk exactly as the ring stored it. Called under <see cref="_lock"/>; must not block.</summary>
     internal delegate void StoredChunkSink(ReadOnlySpan<byte> bytes);

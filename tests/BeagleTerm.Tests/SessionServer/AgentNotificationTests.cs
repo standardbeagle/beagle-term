@@ -119,6 +119,8 @@ public class AgentNotificationTests
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddMinutes(-1));
         using var term = new FedTerminal("gemini", clock);
         await term.FeedAsync(Bell);
+        Assert.NotNull(Notification(term));
+        clock.Advance(TimeSpan.FromMinutes(1));
         await term.FeedAsync("Reading files\r\n");
         Assert.NotEqual(ActivityClassifier.NeedsInput, State(term));
         Assert.Null(Notification(term));

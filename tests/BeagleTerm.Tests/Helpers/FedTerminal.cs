@@ -19,7 +19,8 @@ internal sealed class FedTerminal : IDisposable
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
         };
         // Nothing runs under a fake (pid 1 would "find" the developer's own agents).
-        Process = new ManagedProcess(model, _pty, onExited: null) { ProcessTable = () => [], StatusClock = clock ?? TimeProvider.System };
+        clock ??= TimeProvider.System;
+        Process = new ManagedProcess(model, _pty, onExited: null) { ProcessTable = () => [], StatusClock = clock, OutputClock = clock };
         Process.AttachAndStartReading(null);
     }
 

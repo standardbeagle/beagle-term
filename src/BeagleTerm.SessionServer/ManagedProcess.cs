@@ -726,6 +726,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal TimeProvider StatusClock { get; set; } = TimeProvider.System;
 
     /// <summary>
+    /// For a test whose <see cref="StatusClock"/> stands still: the same clock for the program's output. Whether it printed after
+    /// a report compares the two (<see cref="PrintedPastLocked"/>), and on a slow machine the real clock runs ahead.
+    /// </summary>
+    internal TimeProvider OutputClock { init => _pump.OutputClock = value; }
+
+    /// <summary>
     /// The agent CLI this pane runs, by the same rule the classifier uses (<see cref="EffectiveProgram"/>):
     /// its spawn command when that is an agent, else the agent last found under its shell; null for
     /// anything else. Published with the activity (<c>process.activity {agent}</c>) so a window can say

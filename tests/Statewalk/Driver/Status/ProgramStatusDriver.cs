@@ -11,8 +11,8 @@ namespace BeagleTerm.Statewalk;
 /// models/program-status.kdl against one terminal of a ProcessRpcHandler: a bash (pid 1 on a
 /// <see cref="FeedPty"/>) whose process table, as the daemon reads it, has claude under it, with a token minted
 /// for it, held by a window connection. The terminal, the handler and the activity tick all read one test clock
-/// (<see cref="ManagedProcess.StatusClock"/>, <see cref="ProcessRpcHandler.ActivityClock"/>), started at the real
-/// time so the output the terminal prints (stamped by the real clock) is never in the clock's future.
+/// (<see cref="ManagedProcess.StatusClock"/>, <see cref="ProcessRpcHandler.ActivityClock"/>), which also stamps what
+/// the terminal prints (<see cref="ManagedProcess.OutputClock"/>).
 ///
 /// Bindings (docs/features/program-status.md):
 ///   reportWorking / Blocked / Done / clear   the terminal prints OSC 7501 for id t1 or t2 (app claude-code)
@@ -64,7 +64,7 @@ sealed class ProgramStatusDriver : IScenarioDriver
         {
             Id = id, SessionManagerId = "sm-statewalk", Kind = ProcessKind.Pty, Command = "bash", Name = "bash",
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
-        }, _pty, onExited: null, hasScreen: true) { ProcessTable = () => _table, StatusClock = _time };
+        }, _pty, onExited: null, hasScreen: true) { ProcessTable = () => _table, StatusClock = _time, OutputClock = _time };
         _term.AttachAndStartReading(_window.Client);
         _processes.SeedProcessForTest(_term);
         _processes.SeedOwnerForTest(id, _window.Client.Id);
