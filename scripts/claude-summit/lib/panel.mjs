@@ -77,6 +77,8 @@ export function panelDriver(ev, {url, agent}) {
     },
     async approve() { const yes = permission.locator(its.approve); await d.click(yes, (await yes.innerText()).replace(/^\d\s*/, '').trim()); },
     async deny(label) { await d.click(permission.locator(its.deny).first(), label); },
+    /** Whether the card is one that takes a reason: a plan's always does. */
+    async takesReason() { return await permission.getByTestId('permission-explain').count() > 0; },
     /** Says no with a text, in the card itself. */
     async denyWithReason(text) {
       await d.click(permission.getByTestId('permission-explain'), 'the button that opens the field for a reason');

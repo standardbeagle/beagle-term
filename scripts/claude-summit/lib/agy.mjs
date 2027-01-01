@@ -22,27 +22,11 @@ export const agy = {
   panel: {
     open: (cwd, rest) => `/acp --cwd ${cwd} agy${rest ? ' ' + rest : ''}`,
     layer: '.acp-layer',
-    permission: '.acp-permission:not(:has(.acp-question))',
-    approve: '.acp-option-btn >> nth=0', deny: '.acp-option-btn:text-matches("reject|deny|^no", "i")',
+    /** A plan has the card that `/claude` has. */
+    permission: '.acp-permission:not(:has(.acp-question)), [data-testid="acp-plan"] .permission-overlay',
+    approve: '.acp-option-btn:not(.deny), .approve-btn >> nth=0', deny: '.acp-option-btn:text-matches("reject|deny|^no", "i")',
     question: '.acp-permission:has(.acp-question)',
     prepareHome() {},
-    /** A plan is a file and a message; no card asks for it. */
-    plan: {
-      asked: false, approveBySaying: 'I approve the plan. Build it.',
-      /** The way a user finds it: the file's name in the last message is a link. */
-      async look({ui, ev}, shot) {
-        const link = ui.chat.locator('.message.assistant').getByText('implementation_plan.md').last();
-        if (!await link.isVisible()) return ev.note('the message names no plan to open');
-        await ui.click(link, 'the name of the plan in the message'); await ui.sleep(2500);
-        const close = ui.page.locator('[data-panel-close]:text-is("Close")').filter({visible: true}).first();
-        const opened = await close.isVisible();
-        await ev.shot(shot);
-        if (!opened) return ev.note('nothing opened');
-        const viewer = ui.page.locator('.viewer-overlay').filter({visible: true}).first();
-        if (await viewer.count()) ev.note(`what opened:\n\n\`\`\`text\n${(await viewer.innerText()).slice(0, 3000)}\n\`\`\``);
-        await ui.click(close, 'Close'); await ui.sleep(700);
-      },
-    },
     async planMode(chat) { await chat.getByTestId('acp-setting-mode').locator('select').selectOption('plan'); return 'Mode'; },
   },
 
