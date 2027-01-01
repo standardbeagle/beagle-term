@@ -48,6 +48,8 @@ internal sealed class BrowserProxy : IDisposable
     {
         "X-Frame-Options", "Content-Security-Policy", "Content-Security-Policy-Report-Only",
         "Content-Length", "Content-Encoding",
+        // Nothing of a site is kept under its port, which another site can have in a later run: see RelayResponseAsync.
+        "Cache-Control", "Expires", "Pragma", "ETag", "Last-Modified",
     };
 
     private static readonly Regex HeadOpen = new(@"<head(\s[^>]*)?>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -248,6 +250,7 @@ internal sealed class BrowserProxy : IDisposable
         HttpListenerResponse res, CancellationToken ct)
     {
         res.StatusCode = (int)inbound.StatusCode;
+        res.Headers["Cache-Control"] = "no-store";
 
         foreach (var h in inbound.Headers.Concat(inbound.Content.Headers))
         {
