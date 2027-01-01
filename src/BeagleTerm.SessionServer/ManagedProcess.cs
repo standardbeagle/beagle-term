@@ -1086,7 +1086,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             {
                 // A newer list landed first: it stands, and this account spoke for another one.
                 if (fired < _backgroundFired) _stopAccount = null;
-                else closed = ApplyBackgroundLocked(ActivityClassifier.FromReportedTasks(tasks), tasks, agent, fired);
+                else
+                {
+                    var work = ActivityClassifier.FromReportedTasks(tasks);
+                    closed = ApplyBackgroundLocked(work, tasks, agent, fired);
+                    // Only here: a list alone, or a subagent's, is not the agent's account of its turn.
+                    if (fired is { } at && source == StopHookSource && ActivityClassifier.RunningSubagents(tasks, work) is { } running)
+                        _work.SubagentsAccounted(running, at);
+                }
                 if (fired <= _subagentSawWorkAt) _stopAccount = null; // the same moment: in doubt, there is work
                 CountStatementLocked(now);
             }
@@ -1273,6 +1280,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     _work.SubagentStarted(hook.AgentId, hook.AgentType, hook.At);
                     break;
                 case "SubagentStop":
+                case "StopFailure" when !main: // an API error ended it: Claude Code sends this instead
                     _work.SubagentEnded(hook.AgentId, hook.At);
                     break;
                 case "Stop" or "StopFailure" or "Interrupt" or "UserPromptSubmit":
@@ -4353,6 +4361,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 SessionEndedAt = _sessionEndedAt,
                 Announced = _work.AnnouncedForHandover() is { Count: > 0 } announced ? announced.ToList() : null,
                 EndedSubagents = _work.EndedSubagentsForHandover() is { Count: > 0 } over ? over.Select(e => new LiveUpgrade.HandedEnd(e.Id, e.At)).ToList() : null,
+                SubagentAccount = _work.AccountForHandover is { } account ? new LiveUpgrade.HandedSubagentAccount(account.At, [.. account.Running]) : null,
                 Screen = _lastClassified is { } read ? new LiveUpgrade.HandedReading(read.State, read.Evidence) : null,
                 Steps = _steps is { } steps ? new LiveUpgrade.HandedSteps(steps.Done, steps.Total) : null,
                 RunningTasks = _runningTaskIds?.ToList(),
@@ -4386,7 +4395,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     Draft.AnswerSeq - Math.Max(0, lc.AnswersSinceMark ?? lc.InputSinceMark));
             if (_lifecycle is { State: ActivityClassifier.NeedsInput }) _lastAsk = _lifecycle;
             _work.Restore(state.Tools?.Select(t => (t.Id, t.What, t.Since)), state.Subagents?.Select(t => (t.Id, t.What, t.Since)),
-                state.LastHookAt, state.TurnEndedAt, state.Announced, state.EndedSubagents?.Select(e => (e.Id, e.At)));
+                state.LastHookAt, state.TurnEndedAt, state.Announced, state.EndedSubagents?.Select(e => (e.Id, e.At)),
+                state.SubagentAccount is { } account ? (account.At, account.Running ?? []) : null);
             if (state.SessionEndedAt is { } ended) _sessionEndedAt = ended;
             (_agentWorked, _askedForStatus) = (state.Worked, state.AskedForStatus);
             if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) (_reported, _movedAt) = ((r.State, Clip(r.Evidence), r.At), r.MovedAt);

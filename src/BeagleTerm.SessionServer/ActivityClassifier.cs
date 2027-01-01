@@ -222,6 +222,24 @@ internal static partial class ActivityClassifier
         return work.Any ? work : null;
     }
 
+    /// <summary>
+    /// The ids of the subagents that run, when the agent's list (<paramref name="work"/> is its count) accounts for all of them; null
+    /// when it may leave one out: it was cut short, one it lists has no usable id, or work runs that can have subagents of its
+    /// own, which Claude Code does not list (a workflow's).
+    /// </summary>
+    internal static IReadOnlyCollection<string>? RunningSubagents(IReadOnlyCollection<ReportedTask> tasks, BackgroundWork? work)
+    {
+        if (tasks.Count > MaxReportedTasks || work is not null && work.Other > work.Apart) return null;
+        var running = new List<string>();
+        foreach (var t in tasks)
+        {
+            if (!IsSubagentTask(t.Type) || IsEndedStatus(t.Status)) continue;
+            if (string.IsNullOrEmpty(t.Id)) return null;
+            running.Add(t.Id);
+        }
+        return running;
+    }
+
     private const int MaxJobNameChars = 80;
 
     /// <summary>What an agent called a job of its, on one short line. It may be a command line, so what has the shape of a credential is masked.</summary>
