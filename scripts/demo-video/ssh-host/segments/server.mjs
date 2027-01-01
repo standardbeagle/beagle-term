@@ -1,12 +1,17 @@
-// A plain ssh prompt; then the same server in the command bar, with tables, the file tree and git; a build started there goes on
-// while the window is dead. The take stops if the build is another process afterwards or did not run on the server.
-import {ACTIVE, clickOn, installCursor, moveIn, openApp, runCommand, say, sel, spotlight, statusMenu, typeSlow, waitForPty, waitReady, waitScreen} from '../../lib/beagle.mjs';
+// A plain ssh prompt; then the same server in the command bar, with tables, git and the file tree, where a picture goes up
+// and is looked at, and a page is edited and brought home; a build started there goes on while the window is dead. The take
+// stops if a file did not get there or back, if the build is another process afterwards, or if it did not run on the server.
+import fs from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {ACTIVE, clickOn, installCursor, moveIn, openApp, runCommand, say, sel, selectText, spotlight, statusMenu, typeSlow, waitForPty, waitReady, waitScreen} from '../../lib/beagle.mjs';
 import {lastStep, waitStepAbove} from '../../lib/build-steps.mjs';
+import {dropFiles} from '../../lib/drop.mjs';
 import {installCard, onHost, targetIs, useDemoKey} from '../../lib/remote.mjs';
-import {killWindow, windowBack} from '../../lib/stack.mjs';
+import {killWindow, stackSh, windowBack} from '../../lib/stack.mjs';
 import {note, slate} from '../../lib/slate.mjs';
 
 const HOST = 'build-server';
+const PICTURE = fileURLToPath(new URL('../new-mug.png', import.meta.url));
 
 export default async (d, {slate: words, labels}) => {
   const {page} = d;
@@ -65,12 +70,61 @@ export default async (d, {slate: words, labels}) => {
   await statusMenu(page, 'filetree');
   await page.getByTestId('filetree-row').filter({hasText: 'server.js'}).first().waitFor({timeout: 20_000});
   d.mark('tree');
-  const n5 = say(d, 'n5', {wait: false});
+  const row = (name) => page.getByTestId('filetree-row').filter({hasText: name}).first();
+  const fromMenu = async (name, item) => {
+    await clickOn(page, row(name), {button: 'right'});
+    await clickOn(page, page.getByTestId(`filetree-${item}`).first());
+  };
+
+  const f1 = say(d, 'f1', {wait: false});
+  await clickOn(page, row('public'));
+  await row('index.html').waitFor({timeout: 20_000});
+  await dropFiles(page, row('public'), [PICTURE], {label: 'new-mug.png', icon: '\u{1F5BC}'});
+  await row('new-mug.png').waitFor({timeout: 30_000});
+  if (Number(await onHost(HOST, 'stat -c %s ~/shop/public/new-mug.png')) !== fs.statSync(PICTURE).size) throw new Error('the picture on the server is not the one dropped');
+  d.mark('uploaded');
+  await f1;
+
+  const f2 = say(d, 'f2', {wait: false});
+  await fromMenu('new-mug.png', 'view');
+  const viewer = page.getByTestId('media-viewer').filter({visible: true}).first();
+  await viewer.locator('.meta', {hasText: '1200 × 900'}).waitFor({timeout: 20_000});
+  d.mark('viewed');
+  await f2;
+  await clickOn(page, viewer.getByRole('button', {name: 'Close'}));
+
+  const f3 = say(d, 'f3', {wait: false});
+  await fromMenu('index.html', 'edit');
+  const editor = page.locator('.cm-content').filter({visible: true}).first();
+  const banner = editor.locator('.cm-line', {hasText: 'Winter sale'});
+  await banner.waitFor({timeout: 20_000});
+  await selectText(page, banner, '20%');
+  await typeSlow(page, '30%', {delay: 160});
+  await clickOn(page, page.locator('.save-btn').filter({visible: true}).first());
+  for (let i = 0; !(await onHost(HOST, 'cat ~/shop/public/index.html')).includes('Winter sale: 30% off mugs'); i++) {
+    if (i > 20) throw new Error('the page on the server was not changed');
+    await d.sleep(300);
+  }
+  d.mark('edited');
+  await f3;
+  await clickOn(page, page.locator('.close-btn').filter({visible: true}).first());
+
+  const f4 = say(d, 'f4', {wait: false});
+  await fromMenu('index.html', 'download-file');
+  const copy = page.getByTestId('transfers-tray-item').filter({hasText: 'index.html'}).first();
+  await copy.waitFor({timeout: 20_000});
+  await spotlight(page, copy, {ms: 2200});
+  if (!(await stackSh('cat ~/Downloads/index.html')).includes('30% off mugs')) throw new Error('no changed page in Downloads');
+  d.mark('downloaded');
+  await f4;
+
+  const f5 = say(d, 'f5', {wait: false});
   await runCommand(page, 'git status');
   // The git panel is a tab in front of the console's own.
-  await page.locator(`${ACTIVE}[data-testid="pane-panel-view"]`).filter({hasText: 'sale-banner'}).waitFor({timeout: 20_000});
+  const git = page.locator(`${ACTIVE}[data-testid="pane-panel-view"]`).filter({hasText: 'sale-banner'});
+  await git.getByText('new-mug.png').first().waitFor({timeout: 20_000});
   d.mark('git');
-  await n5;
+  await f5;
 
   const n6 = say(d, 'n6', {wait: false});
   await clickOn(page, page.locator(`${ACTIVE}[data-testid="pane-tab"][data-tab-kind="cli"]`).first());

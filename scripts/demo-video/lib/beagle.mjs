@@ -483,6 +483,28 @@ export async function statusMenu(page, item, opts = {}) {
   await moreMenuItem(page, `status-menu-${item}`, opts);
 }
 
+/** Mark `text` inside `line` with the pointer, as a person does: press before it, drag over it, let go. */
+export async function selectText(page, line, text) {
+  const box = await line.evaluate((el, text) => {
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+      const at = node.data.indexOf(text);
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + text.length);
+      const r = range.getBoundingClientRect();
+      return {left: r.left, right: r.right, y: r.top + r.height / 2};
+    }
+    return null;
+  }, text);
+  if (!box) throw new Error(`no "${text}" in the line`);
+  await glide(page, box.left + 1, box.y);
+  await page.mouse.down();
+  await glide(page, box.right - 1, box.y, {steps: 14});
+  await page.mouse.up();
+}
+
 /** Pick an item of the status bar's ⋯ menu by its full testid. */
 export async function moreMenuItem(page, testId, opts = {}) {
   const menu = await openMoreMenu(page, opts);
