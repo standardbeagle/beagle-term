@@ -47,6 +47,36 @@ public class ConsolePromptHostTests : IClassFixture<SharedPowerShellHostFixture>
         return (output, errors);
     }
 
+    /// <summary>PowerShell says what -WhatIf would do to the host alone, on no stream: it was lost, and the line read as "no output".</summary>
+    [Fact]
+    public async Task WhatIf_SaysWhatItWouldDo()
+    {
+        var (output, errors) = await Run("New-Item -Path whatif-probe-1, whatif-probe-2 -ItemType Directory -WhatIf", null);
+
+        Assert.Empty(errors);
+        Assert.Single(output, o => o.Contains("whatif-probe-1"));
+        Assert.Single(output, o => o.Contains("whatif-probe-2"));
+    }
+
+    /// <summary>Write-Host reaches the information stream AND the host: shown once.</summary>
+    [Theory]
+    [InlineData("Write-Host 'said once'")]
+    [InlineData("Write-Host 'said once' -ForegroundColor Red")]
+    [InlineData("Write-Host 'said once' -NoNewline")]
+    [InlineData("Write-Information 'said once' -InformationAction Continue")]
+    public async Task TextOnTheInformationStream_IsShownOnce(string command)
+    {
+        var (output, _) = await Run(command, null);
+        Assert.Single(output, "said once");
+    }
+
+    [Fact]
+    public async Task HostText_AfterTheSameWriteHost_IsShownToo()
+    {
+        var (output, _) = await Run("Write-Host 'twice'; $Host.UI.WriteLine('twice')", null);
+        Assert.Equal(2, output.Count(o => o == "twice"));
+    }
+
     [Fact]
     public async Task ReadHost_WithPrompt_IsAnsweredAndReturned()
     {
