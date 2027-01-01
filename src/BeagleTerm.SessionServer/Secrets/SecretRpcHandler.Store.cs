@@ -48,9 +48,9 @@ internal sealed partial class SecretRpcHandler
     private sealed record StoreItem(string Name, string Value, IReadOnlyList<string>? Aliases, string? Description, string? Delivery,
         IReadOnlyList<string>? Scopes);
 
-    /// <summary>One request that waits for the user: a store (this file), a delivery change (<c>.Delivery.cs</c>) or a backup hook (<c>.Backup.cs</c>).</summary>
+    /// <summary>One request that waits for the user: a store (this file), a delivery change (<c>.Delivery.cs</c>), a backup folder or command, or a restore (<c>.Backup.cs</c>).</summary>
     /// <param name="taken">What <c>secret.takeStore</c> hands the window the user approved in.</param>
-    /// <param name="doneKey">The answer's field that says it was done: <c>stored</c> or <c>changed</c>.</param>
+    /// <param name="doneKey">The answer's field that says it was done: <c>stored</c>, <c>changed</c> or <c>restored</c>.</param>
     /// <param name="oneVault">The windows all look in this computer's vault, so what one says without its user holds for all.</param>
     private sealed class PendingStore(object taken, string doneKey, string callerId, bool oneVault)
     {
@@ -121,10 +121,10 @@ internal sealed partial class SecretRpcHandler
 
     private void RegisterStore()
     {
-        Register("secret.store", RpcWork.Plumbing, HandleStore);
-        Register("secret.takeStore", RpcWork.Plumbing, HandleTakeStore);
-        Register("secret.answerStore", RpcWork.Plumbing, HandleAnswerStore);
-        Register("secret.setDelivery", RpcWork.Plumbing, HandleSetDelivery);
+        Register("secret.store", HandleStore);
+        Register("secret.takeStore", HandleTakeStore);
+        Register("secret.answerStore", HandleAnswerStore);
+        Register("secret.setDelivery", HandleSetDelivery);
     }
 
     private async Task HandleStore(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -174,20 +174,13 @@ internal sealed partial class SecretRpcHandler
     }
 
     /// <summary>
-    /// Where there is no vault, and for a terminal, these ask the user in the window, and the answer is this connection's.
-    /// Otherwise they are changes to the vault.
+    /// Where there is no vault, and for a terminal, a <see cref="SecretCallerRule.TerminalAsksUser"/> method asks the user in the
+    /// window, and the answer is this connection's. Otherwise it is a change to the vault.
     /// </summary>
-    internal override LiveUpgrade.HandoverRule? HandoverRuleOf(JsonRpcRequest request)
-    {
-        var asks = request.Method switch
-        {
-            "secret.restore" => _vault is null,
-            "secret.store" or "secret.setDelivery" or "secret.backup.hook.set" =>
-                _vault is null || request.GetStringParam(ProcessTokens.Param) is { Length: > 0 },
-            _ => false,
-        };
-        return asks ? LiveUpgrade.HandoverRule.AskAgain : null;
-    }
+    internal override LiveUpgrade.HandoverRule? HandoverRuleOf(JsonRpcRequest request) =>
+        SecretCallerRules.All.TryGetValue(request.Method, out var rule) && rule is SecretCallerRule.TerminalAsksUser
+        && (_vault is null || request.GetStringParam(ProcessTokens.Param) is { Length: > 0 })
+            ? LiveUpgrade.HandoverRule.AskAgain : null;
 
     private Task AskWindowToStoreAsync(ServerClient client, JsonRpcRequest request, IReadOnlyList<StoreItem> items,
         bool replace, CancellationToken ct) =>
@@ -330,22 +323,24 @@ internal sealed partial class SecretRpcHandler
         }
     }
 
-    /// <summary>The window the user approved in takes the values — once, and only that window, never a terminal.</summary>
+    private static Task NoSuchRequestAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);
+
+    /// <summary>The window the user approved in takes the values — once, and only that window.</summary>
     private async Task HandleTakeStore(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (await RefusedTerminalAsync(client, request, ct)) return;
         var id = request.GetStringParam("storeId");
-        if (id is null || !client.IsLocalWindow || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id
+        if (id is null || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id
             || !pending.TryClaim(client.Id))
         {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);
+            await NoSuchRequestAsync(client, request, ct);
             return;
         }
         await client.ReplyAsync(request, pending.Taken, ct);
     }
 
     /// <summary>
-    /// What became of a request: <c>{stored, replaced}</c> or <c>{changed, unchanged}</c> from the window
+    /// What became of a request: <c>{stored, replaced}</c>, <c>{changed, unchanged}</c> or <c>{restored, ...}</c> from the window
     /// that took it, or <c>{reason}</c>. Before one took it, a user's refusal in any window ends it, and closes it to the others in the
     /// same step; what a window says without its user (not-found / unchanged / exists / failed) ends it only when all of them did.
     /// Once taken, only the taker answers.
@@ -353,10 +348,10 @@ internal sealed partial class SecretRpcHandler
     private async Task HandleAnswerStore(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         var id = request.GetStringParam("storeId");
-        if (id is null || !client.IsLocalWindow || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id
+        if (id is null || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id
             || (Volatile.Read(ref pending.TakenBy) is { } taker && taker != client.Id))
         {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);
+            await NoSuchRequestAsync(client, request, ct);
             return;
         }
         var done = request.GetParam(pending.DoneKey) is { ValueKind: JsonValueKind.Array };
@@ -380,7 +375,7 @@ internal sealed partial class SecretRpcHandler
         // too late, and the caller must not be told that nothing was stored.
         if ((!pending.TryClaim(client.Id) && pending.TakenBy != client.Id) || !pending.Answer.TrySetResult(answer))
         {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);
+            await NoSuchRequestAsync(client, request, ct);
             return;
         }
         await client.ReplyAsync(request, new { ok = true }, ct);

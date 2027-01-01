@@ -87,6 +87,9 @@ bctl secret restore ~/OneDrive/Backups/beagleterm-secrets-default-PC-20261211-09
 # without a terminal, pass --keep newer|local|backup
 ```
 
+From a BeagleTerm terminal the command then waits until you press **Restore** in the BeagleTerm window,
+which shows each secret it would add or replace.
+
 On a WSL or SSH host, `bctl secret restore` decrypts the backup on that host. It then asks the
 BeagleTerm window to approve storing the secrets, exactly as `secret set` does. Those secrets are
 allowed on this computer and that host, and you can widen that in Settings. Only do this on a host you

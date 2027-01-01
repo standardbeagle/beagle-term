@@ -7,7 +7,15 @@ namespace BeagleTerm.SessionServer.Capabilities.ClaudeAccounts;
 
 /// <summary>A Claude Code config folder on this host. The default one is reached with <c>CLAUDE_CONFIG_DIR</c> unset: Claude
 /// Code then keeps its state file beside <c>~/.claude</c>, not in it.</summary>
-internal sealed record ClaudeFolder(string Dir, string Name, bool IsDefault);
+/// <param name="Dir">Where it really is: two names for a folder are one folder.</param>
+internal sealed record ClaudeFolder(string Dir, string Name, bool IsDefault)
+{
+    /// <summary>
+    /// What Claude Code is told, where a chat runs on the folder under another name (through a link): it may keep the
+    /// sign-in under the name it was given, and the chat looks there.
+    /// </summary>
+    public string? NamedAs { get; init; }
+}
 
 /// <summary>Who a folder is signed in as. <paramref name="Read"/> false: Claude Code could not say, which is not "signed out".</summary>
 internal sealed record ClaudeWho(string? Email, bool Read)
@@ -63,7 +71,7 @@ internal sealed class ClaudeCli(Func<string, string?>? find = null) : IClaudeCli
         var psi = HostTool.StartInfo(file, args);
         foreach (var name in NotTheFolders) psi.Environment.Remove(name);
         if (folder.IsDefault) psi.Environment.Remove("CLAUDE_CONFIG_DIR");
-        else psi.Environment["CLAUDE_CONFIG_DIR"] = folder.Dir;
+        else psi.Environment["CLAUDE_CONFIG_DIR"] = folder.NamedAs ?? folder.Dir;
         return psi;
     }
 

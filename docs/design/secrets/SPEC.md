@@ -89,28 +89,40 @@ of its authentication: a program running as the user that shows no process token
 from the window's backend. That is no wider than the vault key file (or the DPAPI scope) already is;
 it is stated so nobody mistakes the vault for protection against the user's own processes.
 
-**Who is answered with a value.** Inside that boundary one rule (`CallerIdentity.IsTerminal`) covers the
-methods that reply with one: a request that carries a process token, or comes on a connection that has
+**Who may call what.** `SecretCallerRules` lists every `secret.*` method with its caller rule, and a
+method without a row can't be registered. Inside that boundary a terminal is told apart by one rule
+(`CallerIdentity.IsTerminal`): a request that carries a process token, or comes on a connection that has
 shown a live one, is a terminal's.
+
+Who is answered with a value:
 
 - `secret.leasesFor`, `secret.credential`, `secret.recovery.create` (the recovery key): anyone but a
   terminal, which is refused with `not-you`.
-- `secret.takeStore`: the user's local window, and no terminal.
+- `secret.takeStore`, and `secret.answerStore`, which reports what became of it: the user's local
+  window, and no terminal.
 - `secret.resolve`: any caller, terminals included. `bctl secret run` asks it, and it gives what the
   host holds.
 
 **Who changes the vault.** The same rule, on the computer that has the vault:
 
 - `secret.put`, `secret.update`, `secret.delete`: anyone but a terminal, which is refused with `not-you`.
-- `secret.store`, `secret.setDelivery`, `secret.backup.hook.set`: done at once for the window, and for a
+- `secret.store`, `secret.setDelivery`, `secret.backup.hook.set`, `secret.backup.configure`,
+  `secret.restore`: done at once for the window, and for a
   program that shows no token. For a terminal they are a question to the user in a local window, over the
   exchange a host without a vault uses (`secret.storeRequested`, `secret.deliveryRequested`,
-  `secret.hookRequested`; model `secret-terminal-request`). The dialog names the terminal and shows each
+  `secret.hookRequested`, `secret.folderRequested`, `secret.restoreRequested`; model
+  `secret-terminal-request`). The dialog names the terminal and shows each
   secret as it would be stored (places, aliases, delivery, description; what the request leaves out stays
-  as it is in a secret it replaces), or the whole command. With no window the caller hears `no-window`. What the vault
+  as it is in a secret it replaces), the whole command, or the backup folder with the one set now. For a
+  restore it shows each secret that would be added or replaced, which ones it replaces, and whether the
+  backup's recovery key becomes this computer's; the window restores exactly that, and a restore that
+  would change nothing is answered without a question. With no window the caller hears `no-window`. What the vault
   would refuse is refused before anybody is asked, and one window's answer ends the request, because all
   windows of this computer have the same vault.
 - `secret.backup.hook.clear`, `.test` and `.log`: any caller.
+
+**Who lends.** `secret.lease` and `secret.revoke`, on every host: anyone but a terminal, which is refused
+with `not-you`. The window's `SecretBroker` is the one that lends.
 
 `secret.status` tells a caller with `asksUser` that its change will wait for the user.
 
@@ -312,6 +324,8 @@ offered in the empty state):
    just typed, so backups from here keep working with the key the user already keeps. When it
    already has a different one, that one is kept and the reply says so.
 
+**From a terminal of this computer**, the user approves the restore in the window (§4.1).
+
 **From another host.** `bctl secret restore <file>` on a WSL/SSH host decrypts there.
 That daemon has no vault, so the secrets go through the `secret.store` question exactly as
 `secret set` does. The user approves in the window, and scopes are narrowed to this computer and
@@ -426,8 +440,8 @@ forgotten by the same message that renews the rest; the broker re-sends to every
 after each vault change and every 4h. The local daemon leases its own `local` secrets to itself.
 
 The remote daemon keeps it in `SecretLeaseCache` — memory only, pinned (no swap where the OS
-allows it), zeroed on expiry. Leases expire (default 12h, per-secret setting) and are renewed while
-the bridge is up; a remote daemon whose bridge has been gone longer than the lease forgets
+allows it), given to nothing after expiry (§7.1 on masking). Leases expire (default 12h, per-secret
+setting) and are renewed while the bridge is up; a remote daemon whose bridge has been gone longer than the lease forgets
 everything. A remote restart forgets everything — the transcript rule ("what a restart keeps is the
 record, never the process") becomes "nothing" for secrets, on purpose.
 
@@ -550,7 +564,8 @@ secrets" testable in one place — extend them rather than writing a second walk
 - **Rotate:** the user pastes the new value; the vault replaces it; every live lease is re-sent.
   New processes get the new value; running ones keep the old one, and the UI lists where it is
   still running ("3 processes on buildhost3 started before the rotation").
-- **Revoke on a host:** `secret.revoke` → the cache is wiped; `on-request` fetches fail from then on;
+- **Revoke on a host:** `secret.revoke` → the daemon holds it no longer and only masks it (§7.1);
+  `on-request` fetches fail from then on;
   running processes keep what they have (§2), and the UI says so with the same list.
 - **Delete:** revoke everywhere, then the vault entry is removed.
 
@@ -600,11 +615,16 @@ is exactly what it is.
 
 Every daemon that holds a value (the local one, and a remote one with a lease) runs its PTY and
 pipe output through a redactor **before** the ring, the screen and the transcript see it: a
-multi-pattern matcher (Aho–Corasick over the leased values, plus their base64 and URL-encoded
-forms) that replaces a match with `‹secret:OPENAI_API_KEY›`. It must handle a value split across
-two output chunks (keep a tail of `maxLen-1` bytes between chunks) and must not cut an escape
+multi-pattern matcher (over the leased values and their URL-encoded form) that replaces a match with
+`‹secret:OPENAI_API_KEY›`. It must handle a value split across two output chunks (keep a tail of `maxLen-1` bytes between chunks) and must not cut an escape
 sequence in half. Values shorter than 8 characters are not redacted (false positives on short
 strings would mangle output) and the UI warns that they will not be.
+
+A value stays in the matcher after it was replaced, revoked or ran out, as long as the daemon lives: a
+program started with it has it still. It is in memory for that only; nothing is given it any more. A
+daemon that started later never had it.
+
+The HTTP client also masks, in a response, the Basic sign-in it made from a value.
 
 Redaction is defence in depth, not a guarantee — a program can transform a value before printing
 it. The spec does not claim more than that.
