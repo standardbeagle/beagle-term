@@ -170,6 +170,10 @@ set themselves is left alone. An `/acp` chat gets none of this: [the chat offers
 the terminal's `PATH`. It finds the real program further along, adds the arguments and becomes it. Without the
 terminal's token, with `BEAGLE_AGENT_PLUGIN=off` or without `bctl` beside it, it adds nothing.
 
+An agent has a terminal of its own when its line starts just that program, the first line typed in a new window included. Inside a
+longer line in the command bar (`cd shop && codex`) it runs in the shell session, which has no token to give, and gets no tools, Claude
+Code neither. In a terminal that runs a shell, every line gets them.
+
 **The card.** An agent that reads the tools only from its own settings is asked about once, when it first runs in a terminal of
 the host (`Addons/AgentSetupOffer.cs`). The card names the file and shows the text that goes into it. *Yes* writes it, and is
 taken only from the window on the user's computer: a phone may answer *Not now* or *Never*, and a terminal nothing. After

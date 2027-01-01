@@ -109,7 +109,7 @@
   import { parseTaskCommand, type TaskCommand } from '$lib/utils/task-command';
   import { taskStore, type Task } from '$lib/stores/tasks.svelte';
 import type { Execution } from '$lib/types';
-  import type { EnhanceKey, ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
+  import type { EnhanceKey, ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { queueStopControl } from '$lib/utils/execution-stop';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
@@ -125,6 +125,7 @@ import type { Execution } from '$lib/types';
   import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
   import { placeNotReady, promptPlace, type PromptPlace } from '$lib/stores/prompt-place';
+  import { openInlineTerminal, ptyRouteFor } from '$lib/stores/pty-route';
   import { addToActiveConsole } from '$lib/stores/console-add';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { consoleDispatch } from '$lib/stores/console-dispatch.svelte';
@@ -561,38 +562,7 @@ import type { Execution } from '$lib/types';
     // that awaited anything must pass the target it captured before the await.
     target: ExecutionTarget | null = desktopStore.captureExecutionTarget(),
   ): string | null {
-    if (!target) return null;
-    const ctx = promptPlace(target);
-    return desktopStore.createPtyExecutionOn(target, command, {
-      ...params,
-      psSessionId: params.psSessionId ?? ctx.sessionId,
-      sessionManagerId: ctx.sessionManagerId
-    });
-  }
-
-  /**
-   * How a command the backend routed to a PTY (`sm:exec:routed`) is opened: as an inline terminal
-   * on the tab it was typed into. The routing itself is the backend's (single-source-of-truth
-   * rule), decided inside the `sm:exec` request — it used to be a separate `pty:resolveCommand`
-   * round trip awaited before every submit, which cost a PowerShell command a trip that decided
-   * nothing.
-   */
-  function ptyRouteFor(command: string, target: ExecutionTarget): PtyRouteHandler {
-    return (resolvedCommand, argv) => {
-      // The route can be decided behind a running command (up to 30s). Everything below acts on
-      // the tab the command was typed into — never on whichever is in front now. If that tab
-      // closed in the meantime the command is dropped, visibly (createPtyExecutionOn reports it),
-      // rather than run somewhere else.
-      //
-      // Spawn what the command RESOLVES to. An alias or wrapper function only exists inside the
-      // PowerShell runspace; a PTY execs the binary directly with no shell to expand it, so
-      // spawning the typed token would fail with "could not start terminal process". The label
-      // keeps the user's own text — they typed `cdsp`, not the expansion. `argv` is the host's
-      // expansion of it (`~`, `$VAR`, globs too); the line's own words only for a daemon too old
-      // to send one, or a line that needs a shell.
-      const [executable, ...args] = argv && argv.length > 0 ? argv : parseCommandLine(resolvedCommand ?? command);
-      return createInlinePtyExecution(command, { command: executable, args }, target);
-    };
+    return target ? openInlineTerminal(command, params, target) : null;
   }
 
   /**
