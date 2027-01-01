@@ -337,6 +337,7 @@ click made by the page's script opens nothing (`page-links.ts`). On the phone a 
 
 ## Lifetime
 
+- A chat (`/acp`, `/claude`) has no pane with tabs: its panels are cards above its transcript, with its pinned notes.
 - The owner is a terminal or an `/acp` chat ([its identity](acp-mcp-servers.md#the-chats-identity)). A chat ends when it is
   closed or its agent exits. A surface that arrives as its owner ends is refused (`owner-gone`) and not left up.
 - When the owner exits, its unpinned surfaces are removed (`surface.removed {reason:"owner-exited"}`).

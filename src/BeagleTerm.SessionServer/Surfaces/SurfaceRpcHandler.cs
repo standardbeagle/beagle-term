@@ -527,7 +527,11 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
         CallerIdentity.Refusal? refused;
         if (AgentChatCallers.Of(caller.ProcessId) is { } chat)
         {
-            if (string.IsNullOrEmpty(who) || who == chat.Id) return SurfaceOwner.Of(chat, WaitOnChat);
+            if (string.IsNullOrEmpty(who) || who == chat.Id)
+            {
+                Store.RunsAgain(chat.Id);
+                return SurfaceOwner.Of(chat, WaitOnChat);
+            }
             refused = CallerIdentity.NotYou;
         }
         else
@@ -555,7 +559,8 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
     /// </summary>
     private bool EndedMeanwhile(SurfaceOwner owner)
     {
-        if (OwnerOf(owner.Id) is not null) return false;
+        // A terminal handed to another daemon is not here either, and has not ended: its token still stands.
+        if (OwnerOf(owner.Id) is not null || ProcessTokens.IsIssued(owner.Id)) return false;
         Delivery.FileAnswers(owner.Id);
         Store.OwnerGone(owner.Id);
         return true;

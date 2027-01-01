@@ -142,6 +142,21 @@ public sealed partial class AcpCardWaitTests
         Assert.Equal("open", (await ThePostAsync()).GetProperty("state").GetString());
     }
 
+    /// <summary>A chat resumed under its id is the same owner, also when it left a note pinned.</summary>
+    [Fact]
+    public async Task AChatThatRunsAgain_PostsAgain()
+    {
+        Result(await _agent.RequestAsync("surface.post", new { callerToken = _token, id = "note", kind = "markdown", placement = "pinned", data = new { markdown = "Kept" } }));
+        _chats.SimulateAgentExitedForTest(_session);
+        var again = AgentChatCallers.Begin(_session, "Antigravity chat", "antigravity", null);
+        try
+        {
+            Result(await _agent.RequestAsync("surface.post", PlanOf(again)));
+            Assert.Equal(2, (await SurfacesAsync()).Length);
+        }
+        finally { AgentChatCallers.End(_session); }
+    }
+
     /// <summary>The model's <c>putLate</c>: the chat ends after its token was read and before its surface is stored.</summary>
     [Fact]
     public async Task ASurfaceThatArrivesAsItsChatEnds_IsNotLeftUp()

@@ -421,6 +421,19 @@ internal sealed partial class SurfaceStore
         lock (_lock) return _owners.TryGetValue(ownerProcessId, out var o) && o.Gone;
     }
 
+    /// <summary>A chat that had ended runs again under its id: it posts again, and what it left pinned stays, closed.</summary>
+    internal void RunsAgain(string ownerId)
+    {
+        lock (_lock)
+        {
+            if (!_owners.TryGetValue(ownerId, out var ended) || !ended.Gone) return;
+            // Another owner, not this one revived: a wait of before must still find its own gone.
+            var owner = new Owner();
+            foreach (var (id, r) in ended.Surfaces) owner.Surfaces[id] = r;
+            _owners[ownerId] = owner;
+        }
+    }
+
     /// <summary>Removes ended records past <see cref="EndedTtl"/> and beyond <see cref="MaxEnded"/>, oldest first.</summary>
     private void PruneEndedLocked(List<SurfaceRecord> expired)
     {
