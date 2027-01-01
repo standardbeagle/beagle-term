@@ -137,10 +137,11 @@ internal static partial class HookedItems
             new HookedActions(Switch: true, Remove: a.Source == UiActionRules.SourceInstalled));
     }
 
-    /// <param name="sessionOnly">Claude Code: BeagleTerm gives it the plugin in every session, with nothing to set up.</param>
+    /// <param name="off">Switched off here: an agent that is given the tools per start gets none.</param>
     /// <param name="switchedOff">Off by the host's environment (<c>BEAGLE_AGENT_PLUGIN=off</c>): said, not switchable here.</param>
-    public static HookedItem Agent(AgentIntegration a, bool sessionOnly, bool off, bool switchedOff)
+    public static HookedItem Agent(AgentIntegration a, bool off, bool switchedOff)
     {
+        var sessionOnly = a.PerStart;
         var on = sessionOnly ? !off && !switchedOff : a.SetUp;
         return new HookedItem(AgentPrefix + a.Agent, HookedKinds.Agent, a.Title,
             sessionOnly
@@ -148,7 +149,8 @@ internal static partial class HookedItems
                 : "BeagleTerm's skills and tools, registered in its own settings",
             [InAgents], null, on, on ? "set-up" : "disabled", a.Problem is not null,
             a.Problem ?? (sessionOnly && switchedOff ? "BEAGLE_AGENT_PLUGIN=off is set on this host"
-                : sessionOnly && off && a.SetUp ? "Also installed in Claude Code's own settings: /plugin there turns that copy off" : null), null, null, null, null, null,
+                : sessionOnly && off && a.SetUp
+                    ? a.Agent == AddonRpcHandler.ClaudeAgent ? "Also installed in Claude Code's own settings: /plugin there turns that copy off" : "Still in its own settings: switch it on and off again to take it out" : null), null, null, null, null, null,
             "BeagleTerm", [], new HookedActions(Switch: a.Problem is null && !(sessionOnly && switchedOff)));
     }
 

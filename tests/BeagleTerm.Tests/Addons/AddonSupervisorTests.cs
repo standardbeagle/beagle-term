@@ -688,6 +688,7 @@ public sealed class AddonSupervisorTests : IDisposable
         StatusCommands = sources?.StatusCommands ?? (() => []),
         OperationOf = sources?.OperationOf ?? (_ => null),
         Agents = sources?.Agents,
+        AgentAnswered = sources?.AgentAnswered ?? ((_, _) => { }),
     });
 
     [Theory]
@@ -1020,7 +1021,7 @@ public sealed class AddonSupervisorTests : IDisposable
             StatusCommands = () => [(new StatusCommandSpec("cmd-1", "Disk", "df -h", 30, 10), false), (new StatusCommandSpec("cmd-2", "", "date", null, 10), true)],
             OperationOf = id => id == "op1" ? ("/opt/feed", ["--status"]) : null,
             Agents = new AgentIntegrations("bctl", _time, (_, _, _) => Task.FromResult((0,
-                """[{"agent":"claude","title":"Claude Code","installed":true,"setUp":false},{"agent":"codex","title":"Codex","installed":true,"setUp":true},{"agent":"gemini","title":"Gemini CLI","installed":false,"setUp":false}]""", ""))),
+                """[{"agent":"claude","title":"Claude Code","installed":true,"setUp":false,"perStart":true},{"agent":"codex","title":"Codex","installed":true,"setUp":true},{"agent":"gemini","title":"Gemini CLI","installed":false,"setUp":false}]""", ""))),
         });
         var items = (await CallAsync(handler, NewWindow(), "addon.hooked", new { })).GetProperty("result").GetProperty("items")
             .EnumerateArray().ToDictionary(i => i.GetProperty("id").GetString()!);
@@ -1043,6 +1044,46 @@ public sealed class AddonSupervisorTests : IDisposable
         await next.ReconcileAsync();
         Assert.Equal(["agent:claude"], told!);
         Assert.Single((await next.ListAsync()).Addons);
+    }
+
+    [Theory]
+    // given per start: only the host's switch, unless its own settings name BeagleTerm too, and then one step takes both out
+    [InlineData(true, false, false, "", "agent:codex", "codex False")]
+    [InlineData(true, true, false, "agents remove --agent codex", "agent:codex", "codex False")]
+    [InlineData(true, false, true, "", "", "")]
+    // only its own settings
+    [InlineData(false, true, false, "agents remove --agent codex", "", "codex False")]
+    [InlineData(false, false, true, "agents setup --agent codex", "", "codex True")]
+    public async Task An_agents_switch_is_one_step_however_it_has_the_tools(bool perStart, bool setUp, bool on, string ran, string off, string answered)
+    {
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+        List<string> runs = [], told = [];
+        var agent = new AgentIntegration("codex", "Codex", true, setUp, "/home/u/.codex/config.toml", null, perStart);
+        var handler = NewHandler(s, () => false, [], new HookedSources
+        {
+            AgentAnswered = (name, yes) => told.Add($"{name} {yes}"),
+            Agents = new AgentIntegrations("bctl", _time, (_, args, _) =>
+            {
+                if (args[1] != "status") runs.Add(string.Join(' ', args));
+                return Task.FromResult((0, JsonSerializer.Serialize(new[] { agent }, JsonSerializerOptions.Web), ""));
+            }),
+        });
+        Assert.Null(Reason(await CallAsync(handler, NewWindow(), "addon.switch", new { id = "agent:codex", on })));
+        Assert.Equal((ran, off, answered), (string.Join(',', runs), string.Join(',', s.Off), string.Join(',', told)));
+    }
+
+    [Fact]
+    public async Task An_agent_that_cannot_be_read_is_not_said_to_be_switched()
+    {
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+        var handler = NewHandler(s, () => false, [], new HookedSources
+        {
+            Agents = new AgentIntegrations("bctl", _time, (_, _, _) => Task.FromResult((1, "", "no such file"))),
+        });
+        Assert.Equal("failed", Reason(await CallAsync(handler, NewWindow(), "addon.switch", new { id = "agent:gemini", on = false })));
+        Assert.Empty(s.Off);
     }
 
     [Fact]
