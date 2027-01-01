@@ -21,14 +21,14 @@ export async function slate(page, title, sub = '', live = null) {
 }
 
 /**
- * A line of text over the window's top edge, to hold a number beside a live one: with `live` (a selector whose text
+ * A line of text over the window, by default at its top edge, to hold a number beside a live one: with `live` (a selector whose text
  * counts "[ n/total]") it goes on with "· now n", read from the screen. Resolves to a function that takes it away.
  */
-export async function note(page, text, {live} = {}) {
-  await page.evaluate(({text, live}) => {
+export async function note(page, text, {live, left = '50%', top = '64px'} = {}) {
+  await page.evaluate(({text, live, left, top}) => {
     const n = document.createElement('div');
     n.id = '__demo_note';
-    Object.assign(n.style, {position: 'fixed', top: '64px', left: '50%', transform: 'translateX(-50%)', zIndex: 2147483645,
+    Object.assign(n.style, {position: 'fixed', top, left, transform: 'translateX(-50%)', zIndex: 2147483645,
       padding: '10px 22px', borderRadius: '8px', background: '#ffcc33', color: '#14161c', pointerEvents: 'none', whiteSpace: 'nowrap',
       font: "700 26px Inter,'Noto Sans',system-ui,sans-serif", fontVariantNumeric: 'tabular-nums', boxShadow: '0 6px 24px rgba(0,0,0,.5)'});
     const write = () => {
@@ -38,6 +38,6 @@ export async function note(page, text, {live} = {}) {
     };
     document.body.appendChild(n);
     write();
-  }, {text, live});
+  }, {text, live, left, top});
   return () => page.evaluate(() => document.getElementById('__demo_note')?.remove());
 }

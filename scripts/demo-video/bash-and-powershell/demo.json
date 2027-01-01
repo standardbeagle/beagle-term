@@ -1,0 +1,55 @@
+{
+  "name": "bash-and-powershell",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "lines",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/lines.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "Pipe ls and grep straight into PowerShell"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "Which of these logs are big? In a pipe, size is text, so I'd cut and parse that column. Instead, I'll drop PowerShell into a bash line."
+      },
+      {
+        "id": "n2",
+        "text": "In BeagleTerm, a desktop terminal, I start in bash as usual, piping ls into grep log. That leaves seven logs."
+      },
+      {
+        "id": "n3",
+        "text": "I only want what's over a megabyte, so next on the same line comes PowerShell's filter, Where-Object. Three are left."
+      },
+      {
+        "id": "n4",
+        "text": "The strip under the command shows it: seven in, three out. Because BeagleTerm's ls and grep pass on files, not text, each size is already a number."
+      },
+      {
+        "id": "n5",
+        "text": "To sort them biggest first, I add one more step on the same line with PowerShell's Sort-Object. It's debug.log, twelve megabytes."
+      },
+      {
+        "id": "n6",
+        "text": "Bash found them; PowerShell compared and sorted them, all in one line. <#0.2#> I didn't have to cut a column.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}

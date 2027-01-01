@@ -447,7 +447,10 @@ export async function waitAnyPty(page, re, timeout = 30_000) {
 export function say(d, id, {wait = true, fallbackMs = 2500} = {}) {
   let hold;
   try { hold = d.say(id, {wait: false}); } catch { hold = d.sleep(fallbackMs); }
-  return wait ? hold : Promise.resolve(hold).then(() => {});
+  if (wait) return hold;
+  const line = Promise.resolve(hold).then(() => {});
+  line.catch(() => {});       // a take that fails closes the page under a playing line: its own error is the one to report
+  return line;
 }
 
 /**
@@ -607,7 +610,7 @@ export async function keycap(page, text, {ms = 1800} = {}) {
       padding: '10px 22px', borderRadius: '10px', background: 'rgba(20,24,32,.92)', color: '#fff',
       font: '600 26px system-ui, sans-serif', border: '1px solid rgba(255,255,255,.35)',
       boxShadow: '0 6px 24px rgba(0,0,0,.5)', zIndex: 2147483646, pointerEvents: 'none'});
-    document.body.appendChild(k);
+    document.documentElement.appendChild(k);   // as the ring: moveIn scales the body, and would push it out of the picture
     setTimeout(() => k.remove(), ms);
   }, {text, ms});
 }
