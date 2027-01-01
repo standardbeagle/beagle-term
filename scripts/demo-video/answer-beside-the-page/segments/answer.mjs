@@ -28,7 +28,7 @@ export default async (d) => {
   const box = await input.boundingBox();
   const typedOut = await moveIn(page, {x: box.x, y: box.y + box.height}, {scale: 1.6, ms: 5000, ease: 'linear'});   // to the words as they are typed
   await input.focus();
-  await v.until('n1', 'I ask my coding assistant', 0);
+  await v.until('n1', 'Add a button', 300);
   await typeSlow(page, 'Add a button to book a table', {delay: 60});
   await d.mark('typed');
   await n1;
@@ -46,23 +46,38 @@ export default async (d) => {
   const sizes = {chat: (await chat.boundingBox())?.width ?? 0, page: (await panel.boundingBox())?.width ?? 0, card: (await column.boundingBox())?.width ?? 0};
   if (Math.min(...Object.values(sizes)) < 260) throw new Error(`the chat, the page and the card cannot all be read: ${JSON.stringify(sizes)}`);
   await d.mark('card');
-  await spotlight(page, column.getByText('Where should the booking button go?').first(), {ms: 2600, pad: 1});
+  await d.sleep(700);                                                            // chat, page and card once, whole
+  const q = await column.boundingBox();
+  const cardOut = await moveIn(page, {x: q.x + q.width, y: q.y}, {scale: 1.7, ms: 1100});      // then the question, large enough to read
+  await v.until('n3', 'At the top', 600);
+  await spotlight(page, option('top'), {ms: 2400, pad: 2});
+  await d.sleep(500);
+  await d.mark('choices');
   await n3;
+  await cardOut();
   const n4 = v.say('n4');
-  await spotlight(page, cafe.getByText('Opening hours'), {ms: 3000});
+  await v.until('n4', 'Sunday closes earlier', 700);
+  await spotlight(page, cafe.locator('tr', {hasText: 'Sunday'}), {ms: 4000});
   await d.sleep(500);
   await d.mark('look');
   await n4;
   const n5 = v.say('n5');
   await v.until('n5', 'I pick');
-  await clickOn(page, option('hours'));                                          // not the recommended one: the page in view says why
+  const pick = await option('hours').boundingBox();
+  await clickOn(page, option('hours'), {position: {x: pick.width - 7, y: pick.height - 6}});   // not the recommended one; at its corner, so that it can be read
   await d.sleep(600);
   await d.mark('chosen');
   await v.until('n5', 'press Answer');
   await clickOn(page, column.getByTestId('post-send'));
+  const sent = column.getByText(/\(delivered\)/).first();
+  await sent.waitFor({state: 'visible', timeout: 10_000});
+  await glide(page, q.x + q.width * 0.5, q.y + q.height * 0.7);                  // off the buttons, on nothing
+  await v.until('n5', 'the answer was delivered', 700);
+  await spotlight(page, sent, {ms: 2600, pad: 3});
+  await d.sleep(500);
+  await d.mark('delivered');
   await cafe.locator('main .book').waitFor({state: 'visible', timeout: 40_000});
   await chat.getByText('under the opening hours now').waitFor({timeout: 20_000});
-  await d.mark('result');
   await n5;
   if (await column.isVisible()) await clickOn(page, page.getByTestId('notice-column-close'));       // the card has done its part
   await d.sleep(900);
