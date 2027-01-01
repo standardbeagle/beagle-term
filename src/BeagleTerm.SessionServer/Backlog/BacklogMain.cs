@@ -124,18 +124,20 @@ internal sealed class BacklogMain
         if (await RepositoryGit.ForkAsync(folder, tip, main, ct).ConfigureAwait(false) is not { } fork) return null;
         var changed = (await OpenAsync(folder, tip, main, of, ct).ConfigureAwait(false))?.Paths;
         if (changed is null || open is null) return new WorkDone(tip, Everything, Uncommitted: true, OffMain: fork != tip);
-        return new WorkDone(tip, [.. changed.Concat(open).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)], open.Count > 0, OffMain: fork != tip);
+        var held = (await NeverOnMainAsync(folder, fork, main, open, ct).ConfigureAwait(false) ?? open).Select(f => f.Path);
+        // An open merge that holds no file is uncommitted work all the same.
+        return new WorkDone(tip, [.. changed.Concat(held).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)], open.Count > 0, OffMain: fork != tip);
     }
 
     /// <summary>The commit a folder stands on and the files there that are not committed, new ones too, as they are now. No files: they could not be read, or are too many.</summary>
-    private static async Task<(string? Head, IReadOnlyList<string>? Files)> UncommittedAsync(string folder, CancellationToken ct)
+    private static async Task<(string? Head, IReadOnlyList<FileVersion>? Files)> UncommittedAsync(string folder, CancellationToken ct)
     {
         // Files a submodule does not know are its own matter, as for git diff.
         var r = await RepositoryGit.ReadAsync(folder, ["-c", "diff.ignoreSubmodules=untracked", "status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all"], ct).ConfigureAwait(false);
         if (r is not { ExitCode: 0, TimedOut: false, Truncated: false }) return (null, null);
         const string Oid = "# branch.oid ";
         string? head = null;
-        List<string> files = [];
+        Dictionary<string, FileVersion> files = new(StringComparer.Ordinal);
         foreach (var line in r.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
         {
             if (line.StartsWith(Oid, StringComparison.Ordinal)) head = line[Oid.Length..];
@@ -143,10 +145,21 @@ internal sealed class BacklogMain
             // The path is the last of a fixed number of fields, and may hold blanks itself.
             var fields = line[0] switch { '?' => 2, '1' => 9, 'u' => 11, _ => 0 };
             if (fields == 0 || line.Split(' ', fields) is not { } parts || parts.Length != fields) return (null, null);
-            files.Add(parts[^1]);
+            // One that was only taken out of the index is named twice, last as the new file that it is in the folder.
+            files[parts[^1]] = new(parts[^1], line[0] switch { '?' => FileVersion.InFolder, '1' => VersionOf(parts), _ => FileVersion.Untold });
         }
         // Before the first commit there is none.
-        return head is null or "(initial)" ? (null, null) : (head, files.Count > RepositoryGit.MaxPaths ? null : files);
+        return head is null or "(initial)" ? (null, null) : (head, files.Count > RepositoryGit.MaxPaths ? null : [.. files.Values]);
+
+        // "1 XY submodule mode-in-HEAD mode-in-index mode-in-folder content-in-HEAD content-in-index path"; Y is a dot where the folder has what the index has.
+        static string VersionOf(string[] parts) => parts switch
+        {
+            [_, _, not "N...", ..] => FileVersion.Untold,
+            [_, _, _, _, _, "000000", _, var content, _] => "000000 " + new string('0', content.Length),
+            [_, [_, '.'], _, _, var mode, _, _, var content, _] => mode + " " + content,
+            [_, _, _, _, _, "100644" or "100755", ..] => FileVersion.InFolder,
+            _ => FileVersion.Untold,
+        };
     }
 
     /// <summary>
@@ -206,18 +219,28 @@ internal sealed class BacklogMain
     {
         if (await RepositoryGit.ForkAsync(folder, tip, main, ct).ConfigureAwait(false) is not { } fork) return null;
         if (fork == tip) return new([], [], false);
-        if (await RepositoryGit.VersionsAsync(folder, fork, tip, ct).ConfigureAwait(false) is not { } changed) return null;
-        if (fork != main && changed.Count > 0)
-        {
-            if (await RepositoryGit.VersionsSinceAsync(folder, fork, main, [.. changed.Select(c => c.Path)], ct).ConfigureAwait(false) is not { } had) return null;
-            changed = [.. changed.Where(c => !had.Contains(c))];
-        }
+        if (await RepositoryGit.VersionsAsync(folder, fork, tip, ct).ConfigureAwait(false) is not { } left) return null;
+        if (await NeverOnMainAsync(folder, fork, main, left, ct).ConfigureAwait(false) is not { } changed) return null;
         if (changed.Count == 0) return new([], [], true);
         // Work that took over main and other branches leaves main at several commits, and git names one of them: what came from the others is none of its own.
         var merged = await MergedHeadsAsync(folder, tip, of, ct).ConfigureAwait(false);
         if (await RepositoryGit.ChangedByCommitsAsync(folder, tip, [main, .. merged], [.. changed.Select(c => c.Path)], ct).ConfigureAwait(false) is not { } own) return null;
         var paths = changed.Select(c => c.Path).ToLookup(own.Contains);
         return new([.. paths[true]], [.. paths[false]], true);
+    }
+
+    /// <summary>
+    /// The one rule for what is open, of files that were committed and of those that were not: main has never had them as they are, since
+    /// <paramref name="fork"/>. What a merge, a cherry-pick or a checkout brought from main is main's own. Null when it cannot be told.
+    /// </summary>
+    private static async Task<IReadOnlyList<FileVersion>?> NeverOnMainAsync(string folder, string fork, string main, IReadOnlyList<FileVersion> files, CancellationToken ct)
+    {
+        if (fork == main || files.Count == 0) return files;
+        if (await RepositoryGit.VersionsSinceAsync(folder, fork, main, [.. files.Select(f => f.Path)], ct).ConfigureAwait(false) is not { } had) return null;
+        // Only a file that main changed can be as main had it, so no other is read.
+        var there = had.Select(v => v.Path).ToHashSet(StringComparer.Ordinal);
+        var read = await RepositoryGit.InFolderAsync(folder, [.. files.Where(f => f.Version == FileVersion.InFolder && there.Contains(f.Path)).Select(f => f.Path)], ct).ConfigureAwait(false);
+        return [.. files.Where(f => !had.Contains(read.GetValueOrDefault(f.Path, f)))];
     }
 
     /// <summary>

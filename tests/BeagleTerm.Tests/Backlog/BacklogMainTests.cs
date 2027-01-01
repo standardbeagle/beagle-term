@@ -1232,6 +1232,139 @@ public sealed class BacklogMainTests : IDisposable
         Assert.Equal(["src/three/c.cs"], (await _main.WorkAsync(wt.Path, CancellationToken.None))!.Paths);
     }
 
+    // ---- files nobody committed ---------------------------------------------------------------------------------------
+
+    /// <summary>An item's folder with one document of its own, and a main that went on in five other files and in that document.</summary>
+    private async Task<string> DocumentBesideAMainThatWentOn()
+    {
+        var first = await NewRepos();
+        var wt = (await new GitBacklogWorktrees().CreateAsync(Checkout, "bl_one", CancellationToken.None, at: first))!;
+        await Save(wt.Path, "docs/plan.md", "the item's");
+        for (var i = 0; i < 4; i++) await Save(Other, $"src/two/{i}.cs", "2");
+        await Save(Other, "src/one/a.cs", "main's");
+        await Save(Other, "docs/plan.md", "main's");
+        await Git(Other, "push", "-q", "origin", "main");
+        await Git(Checkout, "fetch", "-q");
+        return wt.Path;
+    }
+
+    private static async Task MergeStops(string folder, string commit)
+    {
+        var r = await ProcessRunner.RunCappedAsync("git", ["-C", folder, "-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "--no-edit", commit], CancellationToken.None,
+            new ProcessRunner.Options { Timeout = TimeSpan.FromSeconds(60), NullStandardInput = true });
+        Assert.Equal(1, r.ExitCode);
+        Assert.NotEmpty(await Git(folder, "ls-files", "--unmerged"));
+    }
+
+    private async Task<WorkDone> Work(string folder) => (await _main.WorkAsync(folder, CancellationToken.None))!;
+
+    [Fact]
+    public async Task An_open_merge_of_main_holds_only_the_file_in_conflict_and_is_still_uncommitted_work()
+    {
+        var folder = await DocumentBesideAMainThatWentOn();
+        await MergeStops(folder, "origin/main");
+        var work = await Work(folder);
+        Assert.Equal(["docs/plan.md"], work.Paths);
+        Assert.True(work.Uncommitted);
+
+        // Edited by hand: in the folder alone, then in the index too; and a new file.
+        var edited = Path.Combine(folder, "src/two/1.cs");
+        await File.WriteAllTextAsync(edited, "adapted");
+        await File.WriteAllTextAsync(Path.Combine(folder, "src/two/new.cs"), "1");
+        Assert.Equal(["docs/plan.md", "src/two/1.cs", "src/two/new.cs"], (await Work(folder)).Paths);
+        await Git(folder, "add", "src/two/1.cs");
+        Assert.Equal(["docs/plan.md", "src/two/1.cs", "src/two/new.cs"], (await Work(folder)).Paths);
+
+        // What is in the folder counts, not what is in the index.
+        await File.WriteAllTextAsync(edited, "2");
+        Assert.Equal(["docs/plan.md", "src/two/new.cs"], (await Work(folder)).Paths);
+    }
+
+    [Fact]
+    public async Task An_open_merge_with_nothing_of_the_agents_own_in_it_holds_nothing_and_is_uncommitted_work()
+    {
+        var first = await NewRepos();
+        var wt = (await new GitBacklogWorktrees().CreateAsync(Checkout, "bl_one", CancellationToken.None, at: first))!;
+        await Save(Other, "src/two/b.cs", "2");
+        File.Delete(Path.Combine(Other, "src/one/a.cs"));
+        await Git(Other, "commit", "-q", "-a", "-m", "removed");
+        await Git(Other, "push", "-q", "origin", "main");
+        await Git(Checkout, "fetch", "-q");
+        await Git(wt.Path, "merge", "-q", "--no-ff", "--no-commit", "origin/main");
+
+        var work = await Work(wt.Path);
+        Assert.Empty(work.Paths);
+        Assert.True(work.Uncommitted);
+        // Main removed it, and somebody wrote it again.
+        Directory.CreateDirectory(Path.Combine(wt.Path, "src/one"));
+        await File.WriteAllTextAsync(Path.Combine(wt.Path, "src/one/a.cs"), "again");
+        Assert.Equal(["src/one/a.cs"], (await Work(wt.Path)).Paths);
+    }
+
+    [Fact]
+    public async Task An_open_merge_of_a_branch_that_is_not_on_main_holds_its_files()
+    {
+        var folder = await DocumentBesideAMainThatWentOn();
+        await Git(Other, "checkout", "-q", "-b", "topic", "HEAD~1");
+        await Save(Other, "src/four/d.cs", "4");
+        await Git(Other, "push", "-q", "origin", "topic");
+        await Git(Checkout, "fetch", "-q");
+        await Git(folder, "merge", "-q", "--no-commit", "origin/topic");
+        // The topic stands on a main before its document: only what main never had is open.
+        Assert.Equal(["docs/plan.md", "src/four/d.cs"], (await Work(folder)).Paths);
+    }
+
+    [Theory]
+    [InlineData(true)] // in the index as well
+    [InlineData(false)]
+    public async Task A_file_taken_from_main_holds_nothing_on_a_branch_without_commits(bool staged)
+    {
+        var first = await NewRepos();
+        var wt = (await new GitBacklogWorktrees().CreateAsync(Checkout, "bl_one", CancellationToken.None, at: first))!;
+        await Save(Other, "src/one/a.cs", "2");
+        await Save(Other, "src/two/ü b.cs", "2");
+        // Main has gone on since: an older version of its own is still its own.
+        var then = await Git(Other, "rev-parse", "HEAD");
+        await Save(Other, "src/one/a.cs", "3");
+        await Git(Other, "push", "-q", "origin", "main");
+        await Git(Checkout, "fetch", "-q");
+        await Git(wt.Path, "restore", "--source", then, "--worktree", staged ? "--staged" : "--no-staged", "--", "src");
+        await File.WriteAllTextAsync(Path.Combine(wt.Path, "-own.txt"), "x");
+
+        var work = await Work(wt.Path);
+        Assert.Equal(["-own.txt"], work.Paths);
+        Assert.True(work.Uncommitted);
+        Assert.False(work.OffMain);
+    }
+
+    [Fact]
+    public async Task A_link_or_another_mode_in_place_of_mains_file_counts()
+    {
+        if (OperatingSystem.IsWindows()) return; // neither is in its file system for git
+        var folder = await DocumentBesideAMainThatWentOn();
+        await Git(folder, "restore", "--source", "origin/main", "--worktree", "--", "src/two");
+        Assert.Equal(["docs/plan.md"], (await Work(folder)).Paths);
+        File.SetUnixFileMode(Path.Combine(folder, "src/two/0.cs"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        File.Delete(Path.Combine(folder, "src/two/1.cs"));
+        File.CreateSymbolicLink(Path.Combine(folder, "src/two/1.cs"), "2.cs");
+        Assert.Equal(["docs/plan.md", "src/two/0.cs", "src/two/1.cs"], (await Work(folder)).Paths);
+    }
+
+    [Fact]
+    public async Task Only_files_nobody_committed_cost_git_more_than_the_status_and_only_those_main_changed_are_read()
+    {
+        var folder = await DocumentBesideAMainThatWentOn();
+        await Work(folder);
+        Assert.DoesNotContain("hash-object", await AskedDuring(() => Work(folder)));
+        var clean = (await AskedDuring(() => Work(folder))).Count;
+        await File.WriteAllTextAsync(Path.Combine(folder, "own.txt"), "x");
+        await Work(folder);
+        // What main had of it is known by now, and that is nothing.
+        Assert.Equal(clean, (await AskedDuring(() => Work(folder))).Count);
+        await File.WriteAllTextAsync(Path.Combine(folder, "src/one/a.cs"), "x");
+        Assert.Single(await AskedDuring(() => Work(folder)), "hash-object");
+    }
+
     // ---- what a look costs, and what it may keep ----------------------------------------------------------------------
 
     /// <summary>The git commands started in this test's folders while <paramref name="what"/> runs, by name.</summary>
