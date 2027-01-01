@@ -27,6 +27,7 @@ public sealed class HostDutyMessageHandlerTests
         var resolver = new SessionManagerBridgeResolver(new StubManager(_local), new StubResolver(new StubManager(_remote)), registry);
         new ContainerMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_local), resolver).Register((t, h) => _routes[t] = h);
         new CleanupMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_local), resolver).Register((t, h) => _routes[t] = h);
+        new CommandPolicyMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_local), resolver) { Window = WindowDeclaration.Local }.Register((t, h) => _routes[t] = h);
     }
 
     private async Task<(string Type, JsonElement Payload)> SendAsync(string type, string json)
@@ -55,6 +56,17 @@ public sealed class HostDutyMessageHandlerTests
         var (_, payload) = await SendAsync("container:setting", $$"""{"hostKey":"{{_remoteKey}}","mode":"auto","limit":3,"name":"db"}""");
         Assert.Equal("auto", payload.GetProperty("result").GetProperty("mode").GetString());
         Assert.Equal("""{"mode":"auto","limit":3}""", Assert.Single(_remote.Requests).Params);
+        Assert.Empty(_local.Requests);
+    }
+
+    [Fact]
+    public async Task ACommandPolicyChange_SaysThatItIsTheUsersWindow_AndItsListDoesNot()
+    {
+        _remote.On("commandPolicy.set", """{"on":true}""");
+        await SendAsync("commandPolicy:set", $$"""{"hostKey":"{{_remoteKey}}","on":true,"own":["terraform destroy"],"window":false}""");
+        using var sent = JsonDocument.Parse(Assert.Single(_remote.Requests).Params!);
+        Assert.Equal(["on", "own", "window"], sent.RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.True(sent.RootElement.GetProperty("window").GetBoolean());
         Assert.Empty(_local.Requests);
     }
 

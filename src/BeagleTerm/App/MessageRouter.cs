@@ -429,6 +429,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             // The containers each connected host's session server stops when nobody uses them, and starts again (container.*).
             new ContainerMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             new CleanupMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
+            // Which of Claude's commands each connected host's session server lets run unasked (commandPolicy.*).
+            new CommandPolicyMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window },
             // The project view: every connected host's own project summary (project.summary), merged by the page.
             new ProjectSummaryMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window },
             // The planning pages: projects, work, machines, accounts and the line of work of every connected host.
