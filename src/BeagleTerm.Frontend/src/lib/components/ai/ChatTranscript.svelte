@@ -321,7 +321,7 @@
         <Thought thought={item.thought} {session} />
       </div>
     {:else}
-      <ChatProse message={item.message} assistantLabel={provider.assistantLabel} {onInsertCommand} />
+      <ChatProse message={item.message} assistantLabel={provider.assistantLabel} {hostId} {onInsertCommand} />
     {/if}
     {#if entryOf(item)?.interrupted}
       <div class="interrupted-mark" class:own={entryOf(item)?.role === 'user'} data-testid="chat-interrupted">Interrupted</div>

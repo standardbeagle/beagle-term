@@ -24,7 +24,7 @@ const UNDECODABLE = new Set(['psd', 'heic', 'tif', 'tiff']);
 export const MAX_THUMBNAIL_IMAGE_BYTES = 20 * 1024 * 1024;
 
 /** What kind of thumbnail an entry can show, if any. */
-export function thumbnailKind(entry: FileEntry): ThumbnailKind | null {
+export function thumbnailKind(entry: ThumbnailFile): ThumbnailKind | null {
   if (entry.isDir || !entry.fullPath) return null;
   if (entry.category === 'image') {
     if (UNDECODABLE.has(entry.ext)) return null;
@@ -33,6 +33,15 @@ export function thumbnailKind(entry: FileEntry): ThumbnailKind | null {
   }
   if (entry.category === 'media' && VIDEO_EXTENSIONS.has(entry.ext)) return 'video';
   return null;
+}
+
+/** What a thumbnail needs to know of a file. */
+export type ThumbnailFile = Pick<FileEntry, 'fullPath' | 'isDir' | 'category' | 'ext' | 'sizeBytes'>;
+
+/** The picture a file attached to a chat message is, by its name; null for any other file. */
+export function attachedPicture(path: string, name: string): ThumbnailFile | null {
+  const ext = /\.(png|jpe?g|gif|webp|bmp)$/i.exec(name)?.[1].toLowerCase();
+  return ext ? { fullPath: path, isDir: false, category: 'image', ext, sizeBytes: null } : null;
 }
 
 const bases = new Map<string, Promise<string | null>>();
@@ -66,7 +75,7 @@ function baseFor(samplePath: string, sessionManagerId: string | null | undefined
 }
 
 /** The thumbnail URL for `entry`, or null when it has none. */
-export async function thumbnailUrl(entry: FileEntry, sessionManagerId: string | null | undefined): Promise<string | null> {
+export async function thumbnailUrl(entry: ThumbnailFile, sessionManagerId: string | null | undefined): Promise<string | null> {
   if (!thumbnailKind(entry)) return null;
   const base = await baseFor(entry.fullPath, sessionManagerId);
   return base ? assetFileUrl(entry.fullPath, sessionManagerId, base) : null;

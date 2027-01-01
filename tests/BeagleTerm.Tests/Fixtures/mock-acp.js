@@ -386,6 +386,7 @@ function handle(msg) {
         protocolVersion: 1,
         agentCapabilities: {
           loadSession: true, mcpCapabilities: mcpCaps(),
+          ...(process.argv.includes('--images') ? { promptCapabilities: { image: true } } : {}),
           ...(listFile ? { sessionCapabilities: { list: {} } } : {}),
         },
         ...(authRequired ? { authMethods: AUTH_METHODS } : {}),
@@ -460,6 +461,33 @@ function handle(msg) {
       const sessionId = params && params.sessionId;
       const text = promptText(params);
       const trimmed = text.trim();
+      const images = ((params && params.prompt) || []).filter((b) => b && b.type === 'image');
+      // Codex's answer where the chosen model takes no pictures.
+      if (images.length && process.argv.includes('--blind-model')) {
+        send({ jsonrpc: '2.0', id, error: { code: -32600, message: 'the model takes no images' } });
+        break;
+      }
+      // What came with the message: `<type>:<bytes>` a picture.
+      if (text.startsWith('/pictures')) {
+        const body = 'PICTURES ' + (images.map((b) => b.mimeType + ':' + Buffer.from(b.data, 'base64').length).join(',') || 'none');
+        notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: body } } });
+        reply(id, { stopReason: 'end_turn' });
+        break;
+      }
+      // Asks to read (or with /editfile to change) the file named on the first line.
+      const wantsFile = /^\/(read|edit)file ([^\n]+)/.exec(text);
+      if (wantsFile) {
+        request('session/request_permission', {
+          sessionId,
+          options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+          toolCall: { toolCallId: 'tc-file', kind: wantsFile[1], status: 'pending', title: 'A file', rawInput: { path: wantsFile[2] } },
+        }).then((answer) => {
+          const o = answer.outcome === 'ok' && answer.result ? answer.result.outcome : null;
+          notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: 'ANSWER ' + (o ? o.outcome + ':' + (o.optionId || '') : answer.outcome) } } });
+          reply(id, { stopReason: 'end_turn' });
+        });
+        break;
+      }
       if (process.argv.includes('--hold-turns')) break;
       if (lead) { ledTurn = { id, sessionId, text }; ledSession = sessionId; appendHistory(sessionId, text, null); lead('prompt', { text }); break; }
       if (trimmed === '/mcp' || trimmed === '/mcp-tools' || trimmed.startsWith('/mcp-notice') || trimmed.startsWith('/mcp-call ')) {

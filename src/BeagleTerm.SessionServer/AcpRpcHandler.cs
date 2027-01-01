@@ -286,6 +286,9 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         RegisterWatch();
     }
 
+    /// <summary>The daemon's store of attached files, for the pictures in a prompt and the reads that need no question.</summary>
+    internal Func<string, bool, CancellationToken, Task<AcpAttachedFile?>>? FindAttached { set => _acp.FindAttached = value; }
+
     /// <summary>
     /// The agent each project last started on this host (D10). Null keeps nothing (a test handler that does not wire
     /// it); the daemon gives it <c>acp-agents.db</c> beside <c>projects.db</c>.

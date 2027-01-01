@@ -43,6 +43,12 @@ public sealed class AcpService : IAsyncDisposable
     /// </summary>
     public IAcpTerminalHost? Terminals { get; set; }
 
+    /// <summary>
+    /// Looks up a path in this host's store of attached files, with the picture's bytes when the second argument is true: null for
+    /// a file that is not in the store. Null as a whole (the GUI's in-process fallback): a message's files are only named in its text.
+    /// </summary>
+    public Func<string, bool, CancellationToken, Task<AcpAttachedFile?>>? FindAttached { get; set; }
+
     /// <summary>The clock grants are aged by (<see cref="AcpTerminalGrants"/>); a test may fix it.</summary>
     internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
     private int _disposed;
@@ -480,6 +486,7 @@ public sealed class AcpService : IAsyncDisposable
                 && loadEl.ValueKind == JsonValueKind.True;
             session.CanLoadSession = canLoad;
             session.CanListSessions = AcpConversations.CanList(initRes);
+            session.TakesPictures = AcpAttachments.TakesPictures(initRes);
             var resuming = canLoad && !string.IsNullOrEmpty(resumeAgentSessionId);
             var asked = resuming ? resumeAgentSessionId : null;
 
@@ -684,18 +691,66 @@ public sealed class AcpService : IAsyncDisposable
         return RunTurnAsync(s, content);
     }
 
+    /// <summary>Notes the files the user attached to this message, and gives back the pictures among them for an agent that takes some.</summary>
+    private async Task<IReadOnlyList<object>> PicturesOfAsync(AcpSession s, string content)
+    {
+        var blocks = new List<object>();
+        if (FindAttached is not { } find) return blocks;
+        var room = AcpAttachments.MaxPromptBytes;
+        foreach (var path in AcpAttachments.PathsIn(content))
+        {
+            try
+            {
+                if (await find(path, s.TakesPictures, CancellationToken.None).ConfigureAwait(false) is not { } file) continue;
+                s.Attached[path] = 0;
+                if (file.Picture is not { } picture || picture.Bytes.Length > room) continue;
+                room -= picture.Bytes.Length;
+                blocks.Add(new { type = "image", mimeType = picture.MimeType, data = Convert.ToBase64String(picture.Bytes) });
+            }
+            catch (Exception ex)
+            {
+                // The message still names the file.
+                _logger?.Invoke($"[ACP] {s.Id}: an attached file could not be read: {ex.GetType().Name}");
+            }
+        }
+        return blocks;
+    }
+
+    /// <summary>
+    /// A plain read of nothing but files the user attached to this chat. Each is looked up again now: what was put in its place
+    /// since then is not what the user gave.
+    /// </summary>
+    private async Task<bool> ReadsOnlyAttachedAsync(AcpSession s, ReviewRequest request)
+    {
+        if (request.Action != ReviewAction.Read || request.Unreadable is not null || request.Paths.Count == 0 || FindAttached is not { } find) return false;
+        foreach (var named in request.Paths)
+        {
+            var path = named.StartsWith("file://", StringComparison.Ordinal) && Uri.TryCreate(named, UriKind.Absolute, out var uri) ? uri.LocalPath : named;
+            if (!s.Attached.ContainsKey(path) || await find(path, false, CancellationToken.None).ConfigureAwait(false) is null) return false;
+        }
+        return true;
+    }
+
     private async Task RunTurnAsync(AcpSession s, string content)
     {
         Exception? failure = null;
         string? stopReason = null;
         try
         {
+            var pictures = await PicturesOfAsync(s, content).ConfigureAwait(false);
             // session/prompt resolves when the turn ends.
-            var result = await s.Connection.RequestAsync("session/prompt", new
+            Task<JsonElement> Prompt(IEnumerable<object> more) => s.Connection.RequestAsync("session/prompt", new
             {
                 sessionId = s.AcpSessionId,
-                prompt = new[] { new { type = "text", text = content } }
-            }).ConfigureAwait(false);
+                prompt = new object[] { new { type = "text", text = content } }.Concat(more).ToArray()
+            });
+            JsonElement result;
+            try { result = await Prompt(pictures).ConfigureAwait(false); }
+            catch (AcpRpcErrorException ex) when (pictures.Count > 0 && ex.Code is -32600 or -32602)
+            {
+                // The agent takes pictures and its model does not (Codex): a refused request began nothing, and the text names the files.
+                result = await Prompt([]).ConfigureAwait(false);
+            }
             if (result.ValueKind == JsonValueKind.Object
                 && result.TryGetProperty("stopReason", out var reason) && reason.ValueKind == JsonValueKind.String)
                 stopReason = reason.GetString();
@@ -913,6 +968,8 @@ public sealed class AcpService : IAsyncDisposable
     {
         if (level != AcpPermissionLevel.Review && AcpPermissionPolicy.AutoAnswer(level, prm, s.Cwd, s.Agent) is { } byLevel) return (byLevel, null);
         var request = AcpReviewAdapter.From(prm, s.Cwd);
+        if (prm is { } read && await ReadsOnlyAttachedAsync(s, request).ConfigureAwait(false) && AcpPermissionPolicy.AllowOnceOption(read) is { } given)
+            return (given, ReviewVerdict.Allowed("you attached this file"));
         // Below Review nothing is judged: only what the user said of exactly this request in this project counts.
         var verdict = level == AcpPermissionLevel.Review
             ? await ReviewAsync(s, request).ConfigureAwait(false) : ActionReviewer.Standing(request, FactsOf(s));
@@ -1737,6 +1794,10 @@ public sealed class AcpService : IAsyncDisposable
         public bool CanLoadSession { get; set; }
         /// <summary>The agent advertised <c>sessionCapabilities.list</c>.</summary>
         public bool CanListSessions { get; set; }
+        /// <summary>The agent advertised <c>promptCapabilities.image</c>.</summary>
+        public bool TakesPictures { get; set; }
+        /// <summary>Files the user attached to a message of this chat: reading one needs no other yes.</summary>
+        public ConcurrentDictionary<string, byte> Attached { get; } = new(StringComparer.Ordinal);
         /// <summary>See <see cref="ContextRestoredOf"/>.</summary>
         public bool? ContextRestored { get; set; }
         /// <summary>1 while a session/prompt is outstanding. See <see cref="StartTurn"/>.</summary>
