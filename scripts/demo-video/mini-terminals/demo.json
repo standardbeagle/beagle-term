@@ -1,0 +1,63 @@
+{
+  "name": "mini-terminals",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "dock",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/dock.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "Keep live terminals running in the dock"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "I start a dev server, and now my terminal's stuck. When I type ls, nothing happens, and my test watcher needs a terminal too."
+      },
+      {
+        "id": "n2",
+        "text": "BeagleTerm, a desktop terminal, has a dock for that. I press Control Shift D, and the server's a small live terminal on the right, still running."
+      },
+      {
+        "id": "n3",
+        "text": "The test watcher goes into the dock the same way. It reruns on every save, and its one test passes."
+      },
+      {
+        "id": "n4",
+        "text": "Now the command bar's free. I curl the server for orders, and there's the request in its small terminal."
+      },
+      {
+        "id": "n5",
+        "text": "Then I mess up total.mjs with a plus where a times belongs. We've all done it. The watcher notices, and the test fails."
+      },
+      {
+        "id": "n6",
+        "text": "The small terminal shows the failure. To read why, I click it: at full size, it says expected ten, got seven."
+      },
+      {
+        "id": "n7",
+        "text": "Control Shift D tucks it back into the dock. I swap the plus for a times sign, <#0.2#> and the test passes again."
+      },
+      {
+        "id": "n8",
+        "text": "Both programs are still running, <#0.2#> and the command bar's free for whatever comes next.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
