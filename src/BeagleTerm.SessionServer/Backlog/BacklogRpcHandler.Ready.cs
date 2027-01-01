@@ -16,6 +16,7 @@ internal sealed partial class BacklogRpcHandler
         var why = Service.NotReadyBecause(i);
         var planning = Service.IsPlanning(i.Id);
         var changed = Service.ChangedSince(i);
+        var common = why is { Why: NotReady.Overlaps, ItemId: { } other } ? Service.CommonFiles(i, other) : null;
         return new
         {
             revision = i.PlanRevision,
@@ -29,7 +30,9 @@ internal sealed partial class BacklogRpcHandler
             asks = Service.AsksUser(i),
             problem = i.PlanProblem,
             startAsked = i.StartAskedAt is not null,
-            why = why is { Why: { } code } ? new { code, itemId = why.ItemId, about = why.About, text = NotReadyText(why, i) } : null,
+            why = why is { Why: { } code } ? new { code, itemId = why.ItemId, about = why.About, text = NotReadyText(why, i),
+                // Which files both change, and whether the plan or the branch of each brings them.
+                files = common?.Take(MaxWirePaths).Select(f => new { path = f.Path, by = f.By, otherBy = f.OtherBy }).ToArray(), filesTotal = common?.Count } : null,
             plan = i.Plan is { } p ? new
             {
                 summary = p.Summary,
