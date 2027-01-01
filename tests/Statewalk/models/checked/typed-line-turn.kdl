@@ -1,16 +1,20 @@
 // A line the session server types into an agent's terminal and confirms (TerminalInputWriter): a message from another agent, a
 // mailbox ping, a note of the server. One such line is under way at a time, so the next one waits its turn, for seconds. The line
-// ahead of it sets the agent to work, or the user begins a line of their own.
+// ahead of it sets the agent to work, the user begins a line of their own, or the agent opens a dialog: a permission prompt, a
+// question, "This session belongs to another account".
 //
 // Safety: a line goes in only at an empty prompt. It never joins the user's unsent line (`user-line-stays-theirs`), and never
-// goes into a turn or a question its rules exclude (`no-line-into-a-turn`): the terminal is judged when the line's turn has
-// come, and what is typed follows that.
+// goes into a turn its rules exclude (`no-line-into-a-turn`): the terminal is judged when the line's turn has come, and what is
+// typed follows that. Nor does it ever go into a dialog (`no-line-into-a-dialog`), whose preselected choice its Enter would take:
+// it lies in the mailbox until the dialog is gone, and is typed then.
 // The unprotected variant judges before the wait only, as before: statewalk check finds look,
 // begins, typeBeside for the first, and look, ahead, typeIntoTurn for the second.
+// The blind-to-dialogs variant takes a dialog for a prompt, as when-ready messages did: asks, typeIntoDialog.
 //
 // Not covered: the moment between that look and the write, and a user's line left alone for the whole draft wait, which a
 // message is typed after on purpose.
-// Checked only: MessageRpcTests.TypedTurn holds the terminal's turn while the terminal changes.
+// Checked only: MessageRpcTests.TypedTurn holds the terminal's turn while the terminal changes, and
+// MessageRpcTests.InputBox draws the dialogs.
 model "typed-line-turn"
 fixture "one-agent-one-line-ahead"
 
@@ -23,6 +27,8 @@ machine "Terminal" {
     state "UserLine" terminal=#true observe="the prompt holds a line the user has not sent"
     state "Joined" terminal=#true observe="the user's line has another line in it"
     state "Disturbed" terminal=#true observe="a line went into a turn"
+    state "Dialog" terminal=#true observe="a dialog stands where the prompt was, one choice preselected"
+    state "Answered" terminal=#true observe="a line's Enter took the preselected choice"
     instance "terminal"
 
     action "ahead" environment=#true description="the line ahead is submitted" {
@@ -37,11 +43,21 @@ machine "Terminal" {
         move from="UserLine" to="Working"
         roles "user"
     }
+    action "asks" environment=#true description="the agent opens a dialog" {
+        move from="Prompt" to="Dialog"
+        move from="Working" to="Dialog"
+        roles "daemon"
+    }
+    action "answers" description="the user answers the dialog, and the prompt is back" {
+        move from="Dialog" to="Prompt"
+        roles "user"
+    }
 }
 
 machine "Line" {
     state "New" initial=#true terminal=#true observe="nobody has asked for the line yet"
     state "Waiting" terminal=#true observe="it may go in, and waits its turn"
+    state "Mailbox" terminal=#true observe="it lies in the mailbox until the prompt is back, and its sender is told what is in the way"
     state "Typed" terminal=#true observe="it is in the terminal"
     state "Refused" terminal=#true observe="it was not typed, and its sender is told"
     instance "line"
@@ -57,6 +73,17 @@ machine "Line" {
         requires "terminal is Prompt"
         effect instance="terminal" from="Prompt" to="Working"
     }
+    action "hold" description="a dialog is in its way" {
+        move from="New" to="Mailbox"
+        move from="Waiting" to="Mailbox"
+        roles "daemon"
+        requires "terminal is Dialog"
+    }
+    action "boxIsBack" description="the prompt is back, and the line waits its turn" {
+        move from="Mailbox" to="Waiting"
+        roles "daemon"
+        requires "terminal is Prompt"
+    }
     action "refuse" description="its turn has come, and the agent is in a turn" {
         move from="Waiting" to="Refused"
         roles "daemon"
@@ -66,6 +93,7 @@ machine "Line" {
 
 invariant "user-line-stays-theirs" "count(Terminal, Joined) == 0"
 invariant "no-line-into-a-turn" "count(Terminal, Disturbed) == 0"
+invariant "no-line-into-a-dialog" "count(Terminal, Answered) == 0"
 
 variant "unprotected" expect="no-line-into-a-turn user-line-stays-theirs" description="the terminal is judged before the line waits its turn, never after" {
     remove "Line.refuse"
@@ -81,6 +109,19 @@ variant "unprotected" expect="no-line-into-a-turn user-line-stays-theirs" descri
             roles "daemon"
             requires "terminal is Working"
             effect instance="terminal" from="Working" to="Disturbed"
+        }
+    }
+}
+
+variant "blind-to-dialogs" expect="no-line-into-a-dialog" description="a dialog is taken for a prompt, and the line is typed into it" {
+    remove "Line.hold"
+    add "Line" {
+        action "typeIntoDialog" description="typed into the dialog: its Enter takes the preselected choice" {
+            move from="New" to="Typed"
+            move from="Waiting" to="Typed"
+            roles "daemon"
+            requires "terminal is Dialog"
+            effect instance="terminal" from="Dialog" to="Answered"
         }
     }
 }

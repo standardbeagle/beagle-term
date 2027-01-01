@@ -1634,7 +1634,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         }
     }
 
-    private static void EnsureHandleRemainsContained(string cwd, SafeFileHandle handle)
+    internal static void EnsureHandleRemainsContained(string cwd, SafeFileHandle handle)
     {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cwd));
         var openedPath = Path.TrimEndingDirectorySeparator(GetFinalPath(handle));

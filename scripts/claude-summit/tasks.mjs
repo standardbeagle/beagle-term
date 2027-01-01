@@ -196,7 +196,7 @@ export const tasks = {
   6: {
     async panel(c) {
       const {ui, ev, cwd, agent} = c;
-      const id = agent.sessions.hold(c, YESTERDAY);
+      const id = await agent.sessions.hold(c, YESTERDAY);
       ev.note(`yesterday's session is ${agent.sessions.told}`);
       await ui.open(cwd); await ev.shot('opened');
       await ui.box.click(); await ui.page.keyboard.type('/res'); ev.did('typed', 'typed /res in the message box', 4);

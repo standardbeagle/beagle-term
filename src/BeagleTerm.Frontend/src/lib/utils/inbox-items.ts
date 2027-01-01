@@ -24,6 +24,7 @@ import { hostTitleOf } from './host-name';
 import { inboxCardModel, terminalDescriptor, type InboxCardModel, type TerminalRecord } from './terminal-descriptor';
 import { hostWorthShowing } from './card-identity';
 import type { PlanAttentionItem } from './project-plan';
+import type { AccountAsk } from './account-ask';
 import { waitsForAnswerTo } from './ask-text';
 
 // --- The model (§2.4) ---------------------------------------------------------------------------
@@ -131,6 +132,8 @@ export interface InboxEntry {
    * phone card is built from the same descriptor. Absent for anything that is not a terminal the daemon describes.
    */
   card?: InboxCardModel;
+  /** The account question of one or more terminals, which the card answers in all of them. */
+  account?: AccountAsk;
   /** The tooltip of the place: the desktop a card's terminal is on, when its line does not print it. */
   whereTitle?: string;
 }

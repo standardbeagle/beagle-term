@@ -1136,6 +1136,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             flowing = managed.FlowingAt(verdict, ActivityClock.GetUtcNow().UtcDateTime) ? true : (bool?)null,
             // Is it stuck, and on what (ActivityWhy): the one line every surface shows, with the time it is measured from.
             why = why?.Wire(now),
+            // The question that the session belongs to another account, with its choices, as process.activity says it.
+            prompt = AccountPromptOf(managed, verdict),
             // What answering it costs: where its prompt cache stands and how much context it re-reads (PromptCacheStatus).
             promptCache = PromptCacheOf?.Invoke(m.Id)?.Wire(),
             // Whether its wait still asks for attention (WaitAttention): what the user cleared or ignored.
@@ -2778,17 +2780,16 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
     }
 
     /// <summary>
-    /// The outcome of a terminal's exit (<see cref="RunOutcome"/>): lost with its PTY host is the machinery's fault;
-    /// so is a program that never started; a placeholder code (a terminal adopted in a live upgrade) is not known;
-    /// otherwise its exit code decides.
+    /// The outcome of a terminal's exit (<see cref="Jobs.JobEnd"/>). A placeholder code (a terminal adopted in a live
+    /// upgrade) is not a code.
     /// </summary>
     internal static RunOutcome ExitOutcome(int exitCode, bool exitCodeKnown, bool lostWithHost, string? command, bool neverRan = false, bool stopped = false,
         string? unknownExit = null) =>
-        lostWithHost ? new(RunOutcome.InfraFailed, "lost")
-        : neverRan ? new(RunOutcome.InfraFailed, ProgramNeverRan.Cause)
-        : !exitCodeKnown ? new(RunOutcome.Unknown, unknownExit ?? RunOutcome.ExitUnknown)
-        : stopped ? RunOutcome.FromStoppedExit(exitCode, command)
-        : RunOutcome.FromExit(exitCode, command);
+        new Jobs.JobEnd(command)
+        {
+            ExitCode = exitCodeKnown ? exitCode : null, LostWithHost = lostWithHost, NeverRan = neverRan, Stopped = stopped,
+            UnknownExit = unknownExit,
+        }.Outcome;
 
     internal void OnProcessExited(string sessionManagerId, string processId, int exitCode)
     {

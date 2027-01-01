@@ -260,7 +260,7 @@
   {#if detail?.id === c.id}{@render details(c)}{/if}
 {/snippet}
 
-<ConversationList bind:this={list} bind:items bind:error={listError} bind:dialog testid="claude-resume-list" {query}
+<ConversationList bind:this={list} bind:items bind:error={listError} bind:dialog finds="title, folder or branch" testid="claude-resume-list" {query}
   read={(what, signal) => listConversations(from, what, signal)} none="This project has no earlier conversations on this computer."
   busy={!!opening} {says} onPick={(c) => { void open(c.id); }} {onClose} onEscape={escaped} {above} {facts} {actions} {under} />
 

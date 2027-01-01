@@ -715,6 +715,7 @@ export function createAiChatSession(
     reading(point, show) {
       const outer = _point;
       _point = point;
+      if (point.past && point.at) _stats.readingAt(point.at.getTime());
       try { show(); } finally { _point = outer; }
     },
     get olderBefore() { return _olderBefore; },

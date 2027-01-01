@@ -53,6 +53,10 @@
    * opens and stays. The card's button is its own Tab stop inside the item.
    */
   import { askText } from '$lib/utils/ask-text';
+  import { answerAll } from '$lib/utils/account-ask';
+  import PromptChoices from '../project/PromptChoices.svelte';
+  import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
+  import { planAccess } from '$lib/stores/plan-access.svelte';
   import { isHeldElsewhere } from '$lib/utils/questions';
   import { onMount, tick } from 'svelte';
   import { openNode } from '$lib/utils/rail-open';
@@ -609,6 +613,14 @@
                 {/if}
               </span>
             </div>
+            {#if entry.account}
+              {@const ask = entry.account}
+              <div class="choices" data-testid="inbox-account-choices">
+                {#if ask.terminals.length > 1}<p>Your choice goes to all {ask.terminals.length} sessions.</p>{/if}
+                <PromptChoices prompt={ask.prompt} agent="claude" mayNot={planAccess.mayNotAnswer}
+                  onAnswer={(_, choice) => answerAll(ask, choice, projectSummaryStore.answer)} />
+              </div>
+            {/if}
             {#if entry.status || entry.act || entry.ignore}
               <div class="foot">
                 {#if entry.status}<span class="status">{entry.status}{left !== null ? ` · ${left}s` : ''}</span>{/if}
@@ -851,6 +863,15 @@
     font-size: 0.8em;
     opacity: 0.7;
   }
+  .choices {
+    padding: 0 10px 10px;
+    color: var(--text-muted);
+  }
+
+  .choices > p {
+    margin: 0;
+  }
+
   .not-listed {
     margin: 4px 10px;
     font-size: var(--fs-meta);

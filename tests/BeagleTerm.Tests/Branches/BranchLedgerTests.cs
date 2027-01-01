@@ -444,7 +444,7 @@ public sealed class BranchLedgerTests : IDisposable
         await Git(Checkout, "checkout", "-q", "--detach", "origin/topic");
         await Git(Checkout, "commit", "-q", "--allow-empty", "-m", "theirs");
         await Git(Checkout, "push", "-q", "origin", "HEAD:refs/heads/topic");
-        Assert.Contains((await _ledger.LookAsync(Project, CancellationToken.None)).NotOnMain, b => b.Facts.Name == "origin/topic");
+        Assert.Contains((await _ledger.LookAsync(Project, CancellationToken.None)).NotOnMain, b => BranchLedger.NameThere(b.Facts) == "topic");
     }
 
     [Fact]

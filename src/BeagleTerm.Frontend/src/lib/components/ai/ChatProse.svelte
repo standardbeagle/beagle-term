@@ -9,15 +9,19 @@
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
   import { splitBrief } from '$lib/utils/project-brief';
   import ProjectBriefLine from '../ProjectBrief.svelte';
+  import FileThumb from '../file-listing/FileThumb.svelte';
+  import { attachedPicture } from '../file-listing/file-thumbnails';
   import type { ProseMessage } from '$lib/stores/ai-chat.svelte';
 
   interface Props {
     message: ProseMessage;
     assistantLabel: string;
+    /** The session on the agent's host, where the attached files are. */
+    hostId?: string;
     onInsertCommand?: (command: string) => void;
   }
 
-  let { message, assistantLabel, onInsertCommand }: Props = $props();
+  let { message, assistantLabel, hostId, onInsertCommand }: Props = $props();
 
   const told = $derived(message.role === 'user' ? splitBrief(message.content) : null);
   const text = $derived(told?.before ?? message.content);
@@ -62,7 +66,7 @@
         <span class="markdown-pending" {@attach linkedText(message.content)}></span>
       {/if}
     {:else}
-      {files?.before ?? text}{#if files}<ul class="files" aria-label="Attached files">{#each files.files as file (file.path)}<li title={file.path}>{file.name} <span>{file.size}</span></li>{/each}</ul>{/if}{#if told}<ProjectBriefLine brief={told.brief} />{/if}
+      {files?.before ?? text}{#if files}<ul class="files" aria-label="Attached files">{#each files.files as file (file.path)}{@const picture = attachedPicture(file.path, file.name, file.size)}<li class:picture={!!picture} title={picture ? file.name : file.path}>{#if picture}<FileThumb entry={picture} sessionManagerId={hostId} variant="message" />{/if}{file.name} <span>{file.size}</span></li>{/each}</ul>{/if}{#if told}<ProjectBriefLine brief={told.brief} />{/if}
     {/if}
     {#if message.isStreaming}
       <span class="cursor">&#9610;</span>
@@ -145,6 +149,14 @@
     border: 1px solid currentColor;
     border-radius: 4px;
     font-size: 0.85em;
+  }
+
+  .message-content .files li.picture {
+    display: flex;
+    flex-direction: column;
+    max-width: 100%;
+    padding: 4px;
+    overflow-wrap: anywhere;
   }
 
   .message-header {

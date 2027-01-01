@@ -57,6 +57,10 @@ or with `bctl cleanup setting`; `BEAGLE_DISK_CLEANUP` fixes the mode.
 What goes once its work is merged ([merged-cleanup](../features/merged-cleanup.md)) has no file to write: its mode, its limit and the names of files that keep a folder are
 in `merged-cleanup.json`, changed in the Fleet panel or with `bctl branches setting`; `BEAGLE_MERGED_CLEANUP` fixes the mode.
 
+`command-policy.kdl` (which of Claude's Bash commands run without asking, [command-approval](../features/command-approval.md)): `approve "on"`, and a
+`block` for each of the user's own entries, there as often as needed. Both count from the next command. A name it does not know is a mistake, since
+it may be a misspelt `block`. Settings > General writes it, `bctl` does not: an agent must not widen what it may do.
+
 ## What stays a variable, read once
 
 | Variables | Why |

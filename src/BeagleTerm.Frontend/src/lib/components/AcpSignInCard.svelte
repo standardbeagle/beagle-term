@@ -24,8 +24,10 @@
   }
 
   const title = $derived(signIn.reason === 'session-refused'
-    ? `${signIn.agentName} could not start a session and says it needs you to sign in`
-    : `${signIn.agentName} is signed out`);
+    ? `${signIn.agentName} could not start a session and did not say why. It may need you to sign in`
+    : signIn.reason === 'no-models'
+      ? `${signIn.agentName} has no model to work with. Its sign-in has probably expired`
+      : `${signIn.agentName} is signed out`);
 </script>
 
 <div class="acp-signin" role="alert" data-testid="acp-signin-card">
