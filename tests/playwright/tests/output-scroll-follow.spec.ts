@@ -113,17 +113,16 @@ test.describe('a terminal shown again with fewer rows', () => {
     await textarea(page).press('Enter');
   }
 
-  const fontSize = (page: Page, size: number) => page.evaluate(async (terminalSize) => {
-    (await import('/src/lib/theme/typography.svelte.ts' as string)).typographyStore.update({ terminalSize });
-  }, size);
+  const WINDOW = { width: 1280, height: 720 };
 
   // The program runs on the second desktop, so the first is where the user is meanwhile and "Next desktop" leads back.
   test.beforeEach(async ({ localPage: page }) => {
     test.setTimeout(120_000);
+    await page.setViewportSize(WINDOW);
     await addDesktop(page);
   });
   test.afterEach(async ({ localPage: page }) => {
-    await fontSize(page, 14);
+    await page.setViewportSize(WINDOW);
     await resetAppState(page);
   });
 
@@ -159,12 +158,16 @@ test.describe('a terminal shown again with fewer rows', () => {
   }
 
   for (const scrolled of [false, true]) {
-    test(`after a larger font was chosen on another desktop, it ${scrolled ? 'stays where the user scrolled it' : 'follows its output'}`, async ({ localPage: page }) => {
-      const token = `font${Date.now()}`;
+    test(`full screen in a window made lower meanwhile, it ${scrolled ? 'stays where the user scrolled it' : 'follows its output'}`, async ({ localPage: page }) => {
+      const token = `lower${Date.now()}`;
       await startPrinting(page, token);
       const terminal = page.locator('.desktop-content:not(.hidden) .inline-pty:not(.exited)', { hasText: token });
       await expect(terminal).toBeVisible({ timeout: 30_000 });
-      await grownTo(page, token, 40);
+      // Full screen, its rows follow the window's height; inline it keeps the height it started with.
+      const size = page.locator('.desktop-content:not(.hidden) .execution-block', { has: terminal }).locator('[data-action="fullscreen"]').first();
+      await size.click();
+      await expect(size).toHaveText(/Standard/, { timeout: 5_000 });
+      await grownTo(page, token, 60);
       if (scrolled) {
         await terminal.hover();
         await page.mouse.wheel(0, -300);
@@ -173,7 +176,7 @@ test.describe('a terminal shown again with fewer rows', () => {
       const before = (await view(page, token))!;
       await tabs(page).nth(0).click();
       await expect(tabs(page).nth(0)).toHaveClass(/active/);
-      await fontSize(page, 20);
+      await page.setViewportSize({ ...WINDOW, height: 560 });
       await grownTo(page, token, before.base + 10);
 
       await tabs(page).nth(1).click();
