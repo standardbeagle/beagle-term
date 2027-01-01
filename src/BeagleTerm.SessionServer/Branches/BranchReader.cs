@@ -75,6 +75,84 @@ internal sealed class BranchReader(BacklogMain main, TimeProvider? time = null)
         return (await RepositoryGit.CommitAsync(folder, "HEAD", ct).ConfigureAwait(false)).Sha is { } commit ? commit[..12] : null;
     }
 
+    /// <summary>
+    /// The branches that were made in a folder since then, by git's own record of it: the folder moved to one in the second it was made, or it is
+    /// one of these, or of the folder's own, under another name. One that was there before and was only visited is none, nor is somebody's branch that was taken from
+    /// the remote, nor what happened after <paramref name="until"/>: who works in the folder then is not the item's agent. Null: git did not say.
+    /// </summary>
+    public static async Task<IReadOnlySet<string>?> MadeInAsync(string folder, DateTime since, DateTime until, string? baseBranch, Func<string, bool> isOwn, CancellationToken ct)
+    {
+        const string Moved = "checkout: moving from ", Renamed = "Branch: renamed refs/heads/", To = " to ", ToBranch = " to refs/heads/";
+        if (await BranchLedger.HistoryAsync(folder, "HEAD", ct).ConfigureAwait(false) is not { } history) return null;
+        var visited = new Dictionary<string, HashSet<DateTime>>(StringComparer.Ordinal);
+        var made = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (at, what) in history.Reverse().Where(h => h.At >= since.AddSeconds(-1) && h.At <= until))
+        {
+            if (what.StartsWith(Moved, StringComparison.Ordinal) && what.LastIndexOf(To, StringComparison.Ordinal) is > 0 and var to)
+            {
+                if (!visited.TryGetValue(what[(to + To.Length)..], out var when)) visited[what[(to + To.Length)..]] = when = [];
+                when.Add(at);
+            }
+            else if (what.StartsWith(Renamed, StringComparison.Ordinal) && what.IndexOf(ToBranch, StringComparison.Ordinal) is > 0 and var now)
+            {
+                var (before, after) = (what[Renamed.Length..now], what[(now + ToBranch.Length)..]);
+                if (isOwn(before) || made.Contains(before)) made.Add(after);
+                else if (visited.TryGetValue(before, out var when)) visited[after] = when;
+            }
+        }
+        foreach (var (branch, when) in visited.Where(v => !made.Contains(v.Key)))
+            if (await BranchLedger.BeginningAsync(folder, branch, ct).ConfigureAwait(false) is { } began && when.Any(w => (w - began.At).Duration() <= TimeSpan.FromSeconds(1))
+                && !await IsSomebodysAsync(folder, branch, began.From, since, baseBranch, b => isOwn(b) || made.Contains(b), ct).ConfigureAwait(false)) made.Add(branch);
+        return made;
+    }
+
+    /// <summary>
+    /// Whether a branch is one that others work on or start from: it was on a remote before its agent pushed it, or was begun from what was
+    /// fetched or from another's branch there. Of main there, or the base, only a branch with a name of its own is begun anew.
+    /// </summary>
+    private static async Task<bool> IsSomebodysAsync(string folder, string branch, string from, DateTime since, string? baseBranch, Func<string, bool> isOwn, CancellationToken ct)
+    {
+        const string Remotes = "refs/remotes/";
+        if (branch is "main" or "master" || branch == baseBranch || from.EndsWith("FETCH_HEAD", StringComparison.Ordinal)) return true;
+        var copies = await RepositoryGit.ReadAsync(folder, ["for-each-ref", "--format=%(refname)", $"{Remotes}*/{branch}"], ct).ConfigureAwait(false);
+        if (copies is not { ExitCode: 0, TimedOut: false, Truncated: false }) return true;
+        foreach (var copy in copies.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            if (await BranchLedger.HistoryAsync(folder, copy, ct).ConfigureAwait(false) is not [.., { What: "update by push", At: var pushed }] || pushed < since.AddSeconds(-1)
+                || !await BeganWithItsFirstEntryAsync(folder, copy, ct).ConfigureAwait(false)) return true;
+        var full = from.StartsWith(Remotes, StringComparison.Ordinal);
+        var name = full ? from[Remotes.Length..] : from;
+        if (name.IndexOf('/') is not (> 0 and var slash)) return false;
+        // "a/b" can be a branch here as well: git wrote down what was typed.
+        if (!full && await RepositoryGit.CommitAsync(folder, Remotes + name, ct).ConfigureAwait(false) is var (tip, told))
+        {
+            if (!told) return true;
+            if (tip is null) return false;
+        }
+        var there = name[(slash + 1)..];
+        if (there == branch) return true;
+        if (there is "main" or "master" or "HEAD" || there == baseBranch || isOwn(there)) return false;
+        var head = await RepositoryGit.ReadAsync(folder, ["symbolic-ref", "--quiet", $"{Remotes}{name[..slash]}/HEAD"], ct).ConfigureAwait(false);
+        return head.ExitCode != 0 || head.Stdout.Trim() != Remotes + name;
+    }
+
+    /// <summary>
+    /// Whether a name did not exist before the first line of git's record of it. A clone writes none for the branches it brings, so a push to
+    /// one of those is the first line too, and only the commit it stood at before tells. That is in the file alone; without one: no.
+    /// </summary>
+    private static async Task<bool> BeganWithItsFirstEntryAsync(string folder, string name, CancellationToken ct)
+    {
+        var where = await RepositoryGit.ReadAsync(folder, ["rev-parse", "--git-path", "logs/" + name], ct).ConfigureAwait(false);
+        if (where is not { ExitCode: 0, TimedOut: false, Truncated: false } || where.Stdout.TrimEnd('\r', '\n') is not { Length: > 0 } path) return false;
+        try
+        {
+            var before = new byte[40];
+            await using var file = new FileStream(Path.Combine(folder, path), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            await file.ReadExactlyAsync(before, ct).ConfigureAwait(false);
+            return before.All(b => b == (byte)'0');
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     /// <summary>What was committed in a folder before it moved on, by git's own record of what stood there (the reflog).</summary>
     /// <param name="Left">The last commit before each move, and the branch it was made on, or the commit when it was on none; null: not known.</param>
     /// <param name="Any">False: git keeps no such record here.</param>

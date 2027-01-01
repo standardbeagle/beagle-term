@@ -199,6 +199,17 @@ public sealed class LifetimeTests : IDisposable
     }
 
     [Fact]
+    public async Task WhatAnAgentAsksFor_EndsWhenItIsMerged_AndWhatAPersonAsksForStays()
+    {
+        var ops = new GitWorktreeOps(new GitService()) { Lifetimes = _keeper, RunsAgent = id => id == "agent" };
+        foreach (var (branch, owner, end) in new[] { ("a", LifetimeOwner.Terminal("agent"), EndKind.Merged), ("b", LifetimeOwner.Terminal("shell"), EndKind.Outlives), ("c", LifetimeOwner.User, EndKind.Outlives) })
+        {
+            Assert.True(Success(await ops.AddAsync(_repo.Path, _repo.Beside(branch), branch, null, owner, CancellationToken.None)));
+            Assert.Equal((owner, end), (_store.Get(Thing.Worktree(_repo.Beside(branch)))!.Owner, _store.Get(Branch(branch))!.End.Kind));
+        }
+    }
+
+    [Fact]
     public async Task ABranchOutsideARepository_IsRefusedAsBefore()
     {
         var ops = new GitWorktreeOps(new GitService()) { Lifetimes = _keeper };

@@ -1342,7 +1342,8 @@ internal sealed partial class BacklogService : IDisposable
                 {
                     // What was merged into a branch that is gone from the remote is nowhere else for sure.
                     var gone = wt.BaseBranch is { } its && Main is { } main && Directory.Exists(wt.Path) && (await main.ReadAsync(wt.Path, null, CancellationToken.None, its).ConfigureAwait(false)).NoBranch;
-                    state = gone ? $"kept: the repository has no branch {wt.BaseBranch}"
+                    state = !await NoteOwnBranchesAsync(_store.Get(item.Id) ?? item, CancellationToken.None).ConfigureAwait(false) ? GitBacklogWorktrees.BranchUnread
+                        : gone ? $"kept: the repository has no branch {wt.BaseBranch}"
                         : BaseBranchesIn(item.Project).All.Contains(wt.Branch) ? $"kept: other work starts from {wt.Branch}" : await worktrees.CleanupAsync(wt, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch (Exception ex) { state = $"kept: cleanup failed ({ex.GetType().Name})"; }

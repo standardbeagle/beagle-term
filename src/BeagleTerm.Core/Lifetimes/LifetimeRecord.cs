@@ -88,6 +88,8 @@ public sealed record LifetimeEnd(EndKind Kind, DateTimeOffset? At = null, string
     public static readonly LifetimeEnd Merged = new(EndKind.Merged);
     public static readonly LifetimeEnd WithOwner = new(EndKind.WithOwner);
     public static LifetimeEnd AtTime(DateTimeOffset at) => new(EndKind.AtTime, at);
+    /// <summary>Asked for by name. What an agent makes for its work ends with that; what a person asks for stays until they remove it.</summary>
+    public static LifetimeEnd AsAskedBy(bool agent) => agent ? Merged : Outlives("whoever asked for it removes it");
     public static LifetimeEnd Outlives(string why) => new(EndKind.Outlives, Why: why);
 }
 
