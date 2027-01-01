@@ -52,6 +52,22 @@ const shown = (seen: Partial<InboxLists>, hosts: PlanHost<AskedAttention>[], ove
 };
 const keys = (entries: readonly InboxEntry[]) => entries.map((e) => e.key);
 
+describe('terminals at the same account question', () => {
+  it('have one card with the choices, and no row of their own anywhere', () => {
+    const prompt = { id: 'q', question: 'This session belongs to another account', detail: [], choices: [{ index: 0, label: 'Exit Claude Code', note: null, title: null, effect: null }] };
+    const asks = ['t1', 't2'].map((id) => wait({ kind: 'waiting', title: prompt.question, owner: by(id) }));
+    const { lists: now, total } = shown({ needs: [terminal('t1', 'needs'), terminal('t2', 'needs'), terminal('t3', 'needs')] },
+      [at('local', [...asks, wait({ kind: 'waiting', owner: by('t3') })])], { accountPrompt: (id) => (id === 't3' ? undefined : prompt) });
+    expect(total).toBe(2);
+    expect(now.needs).toHaveLength(2);
+    const card = now.needs.find((e) => e.account)!;
+    expect(card.title).toBe(prompt.question);
+    expect(card.phrases).toEqual(['needs you', '2 sessions', 'agent t1, agent t2']);
+    expect(card.clear).toMatchObject({ act: 'clear-local' });
+    expect([now.review, now.working, now.noStatus]).toEqual([[], [], []]);
+  });
+});
+
 describe('what the Inbox lists under Needs you', () => {
   it('counts a chat that waits on its card once, as the card, and a permission it asks for as one of its own', () => {
     const chat = (cardAskerId?: string) => row('thread:agent:c1', 'needs', { kind: 'thread', node: { kind: 'agent', provider: 'acp', slotId: 'c1', ownerProcessId: null, facts: { chatBlockedOnUser: true }, ...(cardAskerId ? { cardAskerId } : {}) } as never });

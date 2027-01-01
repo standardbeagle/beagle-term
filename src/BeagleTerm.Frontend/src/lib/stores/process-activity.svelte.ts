@@ -20,6 +20,8 @@ import type { PlaceDelivery } from '$lib/types/session-models';
 import type { Quiet } from '$lib/utils/activity-state';
 import { terminalPlaces, type TerminalPlace } from './terminal-places.svelte';
 import { activityFlow } from './activity-flow.svelte';
+import { readPrompt } from '$lib/utils/prompt-answer';
+import type { ProjectPrompt } from '$lib/types/project-summary';
 import { readWhy, sameWhy, type ActivityWhy } from '$lib/utils/activity-why';
 import { readAttention, sameAttention, shownState, shownWhy, type AskAttention } from '$lib/utils/ask-attention';
 
@@ -74,6 +76,8 @@ export interface ProcessActivity {
   why?: ActivityWhy;
   /** What the user did about its asks; `state` and `why` above already follow it (`ask-attention.ts`). */
   attention?: AskAttention;
+  /** The account question it stands at, with its choices (`account-ask.ts`): the daemon sends no other question here. */
+  prompt?: ProjectPrompt;
   /** The program's own one-line status (`OSC 1337;BeagleStatus=`, or `process.reportActivity {status}`). */
   status?: string;
   /** 0-100 when the program reports determinate progress. */
@@ -182,6 +186,7 @@ interface ActivityPayload {
   quiet?: { since?: unknown; why?: unknown } | null;
   why?: unknown;
   attention?: unknown;
+  prompt?: unknown;
   status?: string | null;
   progress?: number | null;
   progressState?: string | null;
@@ -291,7 +296,7 @@ export interface StatusCell {
 export type TelemetryCell = Omit<ProcessActivity, 'state' | 'stateSince'>;
 
 function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
-  return a.lastOutputAt === b.lastOutputAt && sameWhy(a.why, b.why) && sameAttention(a.attention, b.attention) && a.quiet?.since === b.quiet?.since && a.quiet?.why === b.quiet?.why
+  return a.lastOutputAt === b.lastOutputAt && sameWhy(a.why, b.why) && sameAttention(a.attention, b.attention) && a.prompt?.id === b.prompt?.id && a.quiet?.since === b.quiet?.since && a.quiet?.why === b.quiet?.why
     && a.evidence === b.evidence && a.phase === b.phase && a.status === b.status
     && a.progress === b.progress && a.progressState === b.progressState && a.title === b.title
     && a.agent === b.agent && a.turnStartedAt === b.turnStartedAt && a.project?.key === b.project?.key
@@ -470,6 +475,7 @@ export function createProcessActivityStore() {
       forget(id);
       return;
     }
+    const prompt = readPrompt(payload.prompt);
     const why = shownWhy(readWhy(payload.why), attention);
     const state = known ? shownState(payload.state as DaemonActivity, attention) : 'unknown';
     // A daemon that lost the time sends null: what it said before of the same state stands.
@@ -486,6 +492,7 @@ export function createProcessActivityStore() {
       ...(known && payload.state === 'working' ? { quiet: quietOfPayload(payload.quiet) } : {}),
       ...(why ? { why } : {}),
       ...(attention ? { attention } : {}),
+      ...(prompt ? { prompt } : {}),
       status: payload.status ?? undefined,
       progress: typeof payload.progress === 'number' ? payload.progress : undefined,
       progressState: payload.progressState ?? undefined,
