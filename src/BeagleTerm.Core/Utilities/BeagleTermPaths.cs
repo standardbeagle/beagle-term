@@ -161,6 +161,9 @@ public static class BeagleTermPaths
 
     public const string LifetimesFolderName = "lifetimes";
 
+    /// <summary>The jobs of this instance here, each with what is kept of its output (docs/features/job-endings.md).</summary>
+    public const string JobsFolderName = "jobs";
+
     /// <summary>
     /// Whether this instance's daemon stops containers nobody uses, and how many in one pass (<c>container.setting</c>). Which
     /// containers it may stop is in <c>containers.kdl</c> beside it, which the user writes.
