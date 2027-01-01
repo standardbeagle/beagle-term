@@ -25,7 +25,8 @@
   import { surfaces } from '$lib/stores/surfaces.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { surfaceHostKey } from '$lib/utils/post-open';
-  import { goLabel, goToTerminal, isChatCaller, leadsToChat, offersTerminal, terminalOf } from '$lib/utils/post-owner';
+  import { isChatCaller } from '$lib/utils/chat-caller';
+  import { goLabel, goToTerminal, leadsToChat, offersTerminal, terminalOf } from '$lib/utils/post-owner';
   import SurfaceCard from '$lib/components/surfaces/SurfaceCard.svelte';
   import { railClock } from '$lib/stores/rail.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';

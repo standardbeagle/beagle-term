@@ -9,6 +9,7 @@ import { planView } from '$lib/stores/plan-view.svelte';
 import { railSources } from '$lib/stores/rail-sources';
 import { windowOverlayManager } from '$lib/stores/overlay-manager.svelte';
 import { canShowTerminal, pressShowTerminal, showTerminal } from '$lib/stores/show-terminal';
+import { acpCallerId } from './chat-caller';
 import { flashTerminal } from './flash-terminal';
 import { openNode } from './rail-open';
 
@@ -21,18 +22,12 @@ export function terminalOf(p: Pick<Post, 'from' | 'terminal'>): LedTo | undefine
   return p.from.processId ? { processId: p.from.processId, name: null } : undefined;
 }
 
-/** What an `/acp` agent posts as: this and its chat's session id (`AgentChatCallers.Prefix`). */
-const ACP_CALLER = 'acp-';
-
-/** An `/acp` chat's id, which names no terminal, wherever the chat is. */
-export const isChatCaller = (processId: string): boolean => processId.startsWith(ACP_CALLER);
-
 /** The chat with this id on a desktop of this window: an `/acp` chat by what its agent posts as, a `/claude` one by its process. */
 function chatShown(processId: string) {
   for (const [desktopId, slots] of railSources.allSlots()) {
     if (!desktopStore.desktops.some((d) => d.id === desktopId)) continue;
     const slot = slots.find(({ kind, session: { sessionId } }) =>
-      !!sessionId && (kind === 'acp' ? ACP_CALLER + sessionId : sessionId) === processId);
+      !!sessionId && (kind === 'acp' ? acpCallerId(sessionId) : sessionId) === processId);
     if (slot) return { desktopId, slot };
   }
   return undefined;
