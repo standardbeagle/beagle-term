@@ -135,7 +135,7 @@ internal sealed partial class BacklogService
         i.PlanAskedAt is not null && PlanWriter is not null, i.Landing == BacklogLanding.GivenUp,
         // Not one that is over without work that could still land, such as one whose start failed, though its agent may be running.
         Needs: i.Overview?.Needs.Where(n => _store.Get(n) is { } needed && (needed.IsWaiting || needed.HoldsFiles && !needed.MayBeRunning)).ToList(),
-        NoHost: i.UnassignedHost);
+        NoHost: i.UnassignedHost, Released: i.ReleasedFiles?.Select(r => r.Path).ToList());
 
     /// <summary>
     /// No agent looks at its plan again for now: by the limit, because the last try did not reach one, or because planning is off or the AI account
@@ -814,10 +814,11 @@ internal sealed partial class BacklogService
     /// What an item changed that is not on main, each time anew: from the worktree it was given, or the last commit seen there once that is gone, and from the
     /// branches its agent was seen on. Never throws: what cannot be read stays as it was known.
     /// </summary>
+    /// <returns>What was read; null: it could not be told.</returns>
     /// <param name="shared">What this look has read of the branches; it counts only for an agent at work whose commit is the one known. Null: nothing yet.</param>
-    private async Task LookAtWorkAsync(string id, GitRefs? shared, CancellationToken ct)
+    private async Task<WorkDone?> LookAtWorkAsync(string id, GitRefs? shared, CancellationToken ct)
     {
-        if (!PlansFirst || Main is not { } main || _store.Get(id) is not { Plan: not null, Worktree: { } wt } before) return;
+        if (!PlansFirst || Main is not { } main || _store.Get(id) is not { Plan: not null, Worktree: { } wt } before) return null;
         var folder = wt.Path;
         if (!Directory.Exists(folder))
         {
@@ -829,7 +830,7 @@ internal sealed partial class BacklogService
                 Touch(id, i => i is { IsActive: false, Landing: BacklogLanding.Waiting } && (ownBranch ? i.LandingSaid : BacklogClosingWord.On(i)) is { } word && i.Worktree?.Path == wt.Path ? i with { Landing = word } : i);
                 Settle();
             }
-            if (_store.Get(id) is not { Tip: not null } still || !(still.HoldsFiles || still.IsActive || IsLeftOnRecord(still)) || FolderOf(still) is not { } checkout) return;
+            if (_store.Get(id) is not { Tip: not null } still || !(still.HoldsFiles || still.IsActive || IsLeftOnRecord(still)) || FolderOf(still) is not { } checkout) return null;
             (before, folder) = (still, checkout);
         }
         // Its turn was over before the folder is read: what is found there is all that turn did.
@@ -858,7 +859,7 @@ internal sealed partial class BacklogService
                         other = await LastAsync(last, b => b == branch).ConfigureAwait(false);
                     }
                     if (other is null) continue;
-                    if (other.Tip is not { } tip) return;
+                    if (other.Tip is not { } tip) return null;
                     (tips ??= new(StringComparer.Ordinal))[branch] = tip;
                     if (tip == work.Tip) continue;
                     work = work with { OffMain = work.OffMain || other.OffMain, Paths = [.. work.Paths.Concat(other.Paths).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)] };
@@ -873,10 +874,10 @@ internal sealed partial class BacklogService
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             ServerLog.Log($"backlog: what {id} changed could not be read ({ex.GetType().Name}: {ex.Message})");
-            return;
+            return null;
         }
-        if (IsFrozen) return;
-        if (work is null) return;
+        if (IsFrozen) return null;
+        if (work is null) return null;
         bool SameTips(IReadOnlyDictionary<string, string>? was) =>
             (was?.Count ?? 0) == (tips?.Count ?? 0) && (tips ?? []).All(t => was!.GetValueOrDefault(t.Key) == t.Value);
         Touch(id, i =>
@@ -909,6 +910,7 @@ internal sealed partial class BacklogService
                 ? i with { Landing = BacklogLanding.Landed } : i;
         });
         Settle();
+        return work;
     }
 
     /// <summary>Records something that is so already, whether or not it can be saved now. The item as it is after it; null when it is gone.</summary>

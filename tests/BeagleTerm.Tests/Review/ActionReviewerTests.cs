@@ -1,3 +1,4 @@
+using BeagleTerm.Acp;
 using BeagleTerm.Review;
 using Xunit;
 
@@ -673,6 +674,18 @@ public class ActionReviewerTests(ReviewProject project) : IClassFixture<ReviewPr
         foreach (var other in new[] { "git push --force", "git push origin", "git push; ls", "Git push" })
             Assert.False((await project.RunAsync(other, rule: Rule)).Allow, other);
         Assert.False((await project.RunAsync("git push", cwd: Path.Combine(project.Root, "src"), rule: Rule)).Allow);
+    }
+
+    [Fact]
+    public void AStandingAnswerForATool_IsForItsArgumentsToo()
+    {
+        var facts = new ReviewFacts { ChatCwd = project.Root, Shell = ReviewProject.Host };
+        ReviewVerdict Ask(string input) => ActionReviewer.Standing(AcpReviewAdapter.From(
+            System.Text.Json.JsonDocument.Parse("{\"toolCall\":{\"kind\":\"other\",\"name\":\"db\"" + input + "}}").RootElement, project.Root), facts);
+        var read = Ask(""","rawInput":{"q":"select 1"}""");
+        Assert.Contains("select 1", read.Subject);
+        Assert.NotEqual(read.Fingerprint, Ask(""","rawInput":{"q":"drop table a"}""").Fingerprint);
+        Assert.Null(Ask("").Fingerprint);
     }
 
     [Fact]

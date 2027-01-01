@@ -5,14 +5,13 @@
 -->
 <script lang="ts">
   import { untrack, type Snippet } from 'svelte';
-  import type { FileEntry } from './file-entry';
-  import { forgetThumbnailBase, thumbnailKind, thumbnailUrl } from './file-thumbnails';
+  import { forgetThumbnailBase, thumbnailKind, thumbnailUrl, type ThumbnailFile } from './file-thumbnails';
 
   interface Props {
-    entry: FileEntry;
+    entry: ThumbnailFile;
     sessionManagerId?: string | null;
-    /** card: the peek card's banner; tile / grid: a listing cell. */
-    variant?: 'card' | 'tile' | 'grid';
+    /** card: the peek card's banner; tile / grid: a listing cell; message: a file attached to a chat message. */
+    variant?: 'card' | 'tile' | 'grid' | 'message';
     fallback?: Snippet;
   }
 
@@ -104,6 +103,7 @@
   .fl-thumb-fallback { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
   .fl-thumb-card { width: 100%; height: 160px; margin-bottom: 6px; }
   .fl-thumb-tile { width: 100%; height: 100%; }
+  .fl-thumb-message { width: 160px; max-width: 100%; height: 100px; }
   .fl-thumb-grid { width: 1.4em; height: 1.4em; border-radius: 2px; background-size: 6px 6px; }
   .fl-thumb-grid img, .fl-thumb-grid video { object-fit: cover; }
   .fl-thumb-play {

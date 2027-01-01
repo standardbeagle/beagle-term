@@ -137,6 +137,9 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             else _surface.SendUnjournaled(sid, "acp.turnFold", payload);
         };
         _tracker.Track(() => _turns.Changed += onTurnFold, () => _turns.Changed -= onTurnFold);
+        // What a call brought, once and in the record: the fold names the call, this is what stands under it.
+        Action<string, ChatCallResult> onCallResult = (sid, result) => _surface.SendGated(sid, "acp.callResult", result.ToWire(sid));
+        _tracker.Track(() => _turns.CallReported += onCallResult, () => _turns.CallReported -= onCallResult);
         _queue = new ChatQueueService(new AcpChatQueueAgent(_acp, id => _journal.TryGet(id, out var chat) ? chat.Saved : Task.CompletedTask),
             transcripts is null ? null : new ChatQueueStore(transcripts), PublishQueue, log: msg => ServerLog.Log(msg));
         // As with the transcripts: a queue file that cannot be read costs that queue, never the daemon.
@@ -181,10 +184,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             _surface.SendGated(sid, "acp.permissionAutoApproved", approval.Wire(sid));
         // Its call is over without the user's answer. Told like an answer given elsewhere: every window puts the question away.
         Action<string, string> onPermissionSettled = (sid, requestId) =>
-        {
-            _turns.NoteUserAnswered(sid);
             _surface.SendGated(sid, "acp.permissionResolved", new { sessionId = sid, requestId, cancelled = true });
-        };
         // The agent is gone, but the SESSION is not forgotten here: a client that was
         // disconnected at this moment must still learn of the exit when it reattaches, so the
         // entry lingers until the exited TTL or an explicit close; its transcript until the close.
@@ -282,8 +282,12 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         TrackReplies();
         RegisterTerminals();
         RegisterPlace();
+        RegisterConversations();
         RegisterWatch();
     }
+
+    /// <summary>The daemon's store of attached files, for the pictures in a prompt and the reads that need no question.</summary>
+    internal Func<string, bool, CancellationToken, Task<AcpAttachedFile?>>? FindAttached { set => _acp.FindAttached = value; }
 
     /// <summary>
     /// The agent each project last started on this host (D10). Null keeps nothing (a test handler that does not wire
@@ -759,6 +763,15 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             return;
         }
 
+        // Chosen from a list that can be old: two agents never write one conversation.
+        var chosen = request.GetParam("notIfOpen") is { ValueKind: JsonValueKind.True } && !string.IsNullOrEmpty(resumeId) ? resumeId : null;
+        if (chosen is not null && !ReserveConversation(chosen))
+        {
+            _creating.TryRemove(sessionId, out _);
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "This conversation is open in another chat by now.", ct);
+            return;
+        }
+
         AgentSessionEntry? registration = null;
         AgentSessionEntry? previous = null;
         var committed = false;
@@ -940,6 +953,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         {
             EndLatestRestart(sessionId, [adoptFrom, conversation]);
             restart?.Gate.Release();
+            if (chosen is not null) _openingConversations.TryRemove(chosen, out _);
             _creating.TryRemove(sessionId, out _);
         }
     }
@@ -1160,16 +1174,16 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         if (await RefuseIfForeignAsync(client, request, sessionId, ct))
             return;
 
-        var answered = _acp.RespondPermission(sessionId, requestId, optionId, cancelled, answer, taken: () =>
+        var answered = _acp.RespondPermission(sessionId, requestId, optionId, cancelled, answer, taken: ask =>
         {
-            _turns.NoteUserAnswered(sessionId);
+            _turns.NoteSettled(sessionId, requestId, cancelled ? null : optionId);
             // Answered here: every other window showing the question puts it away (the desktop's card when the phone
             // answered, and the other way round).
             _surface.SendGated(sessionId, "acp.permissionResolved", new
             {
                 sessionId, requestId, optionId, cancelled, answered = answer is not null,
                 // In the record behind the question: the agent does not repeat what it was told.
-                answer = answer is null ? null : new { action = answer.Action, content = Secrets.SecretRedactor.Redact(answer.Content) },
+                answer = answer is null ? null : new { action = answer.Action, content = Secrets.SecretRedactor.Redact(ask is null ? null : AcpQuestions.WithoutSecrets(ask.ChatPayload, answer.Content)) },
             });
         });
         if (request.IsNotification) return;
@@ -1353,6 +1367,10 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
                 agentSessionId = v.Summary.AgentSessionId,
                 // The resume record, when the chat has one: Resume runs it, its absence is Start over.
                 resume,
+                // An age, not a time: the window's clock is another computer's.
+                ageMs = Math.Max(0, (long)(DateTime.UtcNow - v.Summary.Created).TotalMilliseconds),
+                // By the clock that the times on the record are by.
+                now = DateTime.UtcNow,
                 busy = _acp.IsTurnInFlight(sessionId),
                 // The agent's terminals as they stand now (running or exited, not yet released): the
                 // replayed acp.terminal history says how each got here, this says where it is.

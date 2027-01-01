@@ -25,6 +25,12 @@
 //                               session/new refused" case.
 //   `authenticate` is refused while signed out (-32000).
 //
+//   --list-sessions <file>      announce sessionCapabilities.list and answer session/list from the file, read at each request:
+//                               a JSON array of pages, each an array of sessions; the cursor is the next page's number.
+//                               A file that is not there any more answers -32000, as an agent whose sign-in lapsed does.
+//
+//   --no-models                 a session has no model, as agy's with a sign-in Google refuses; its prompts fail.
+//
 //   --lead=<port>               a test makes every move of a turn itself (tests/playwright/fixtures/agent-lead.js), and no
 //                               probe is read.
 //   --hold-turns                no prompt is ever answered: every turn stays open until the agent is stopped.
@@ -44,6 +50,7 @@ function argValue(flag) {
 }
 const authRequired = process.argv.includes('--auth-required');
 const signedInFile = argValue('--signed-in-file');
+const listFile = argValue('--list-sessions');
 const authErrorCode = Number(argValue('--auth-error-code') ?? -32000);
 function signedOut() {
   if (!authRequired) return false;
@@ -82,6 +89,7 @@ let mockMode = codexModes ? 'agent' : 'default';
 // said it renders booleans, codex-acp's "fast mode" toggle — an agent must not send a boolean
 // option to a client that did not advertise session.configOptions.boolean.
 function mockConfigOptions() {
+  if (process.argv.includes('--no-models')) return [];
   const options = [
     {
       id: 'model',
@@ -376,7 +384,11 @@ function handle(msg) {
       clientCaps = (params && params.clientCapabilities) || null;
       reply(id, {
         protocolVersion: 1,
-        agentCapabilities: { loadSession: true, mcpCapabilities: mcpCaps() },
+        agentCapabilities: {
+          loadSession: true, mcpCapabilities: mcpCaps(),
+          ...(process.argv.includes('--images') ? { promptCapabilities: { image: true } } : {}),
+          ...(listFile ? { sessionCapabilities: { list: {} } } : {}),
+        },
         ...(authRequired ? { authMethods: AUTH_METHODS } : {}),
       });
       break;
@@ -384,6 +396,14 @@ function handle(msg) {
       if (signedOut()) { refuseAuth(id); break; }
       reply(id, {});
       break;
+    case 'session/list': {
+      if (!listFile) { send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } }); break; }
+      if (!fs.existsSync(listFile)) { send({ jsonrpc: '2.0', id, error: { code: -32000, message: 'Authentication required' } }); break; }
+      const pages = JSON.parse(fs.readFileSync(listFile, 'utf8'));
+      const at = Number((params && params.cursor) || 0);
+      reply(id, { sessions: pages[at] || [], ...(at + 1 < pages.length ? { nextCursor: String(at + 1) } : {}) });
+      break;
+    }
     case 'session/load': {
       if (signedOut()) { refuseAuth(id); break; }
       // Unknown to this mock's store: refuse, the way an agent that aged the session out would.
@@ -441,6 +461,35 @@ function handle(msg) {
       const sessionId = params && params.sessionId;
       const text = promptText(params);
       const trimmed = text.trim();
+      const images = ((params && params.prompt) || []).filter((b) => b && b.type === 'image');
+      // Codex's answer where the chosen model takes no pictures.
+      if (images.length && process.argv.includes('--blind-model')) {
+        send({ jsonrpc: '2.0', id, error: { code: -32600, message: 'the model takes no images' } });
+        break;
+      }
+      // What came with the message: `<type>:<bytes>` a picture.
+      if (text.startsWith('/pictures')) {
+        const body = 'PICTURES ' + (images.map((b) => b.mimeType + ':' + Buffer.from(b.data, 'base64').length).join(',') || 'none');
+        notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: body } } });
+        reply(id, { stopReason: 'end_turn' });
+        break;
+      }
+      // Asks to read (or with /editfile to change) the file named on the first line.
+      const wantsFile = /^\/(read|edit)file ([^\n]+)/.exec(text);
+      // `/askfor <json>` asks with these fields of the tool call instead.
+      const asksFor = /^\/askfor ([^\n]+)/.exec(text);
+      if (wantsFile || asksFor) {
+        request('session/request_permission', {
+          sessionId,
+          options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+          toolCall: { toolCallId: 'tc-file', status: 'pending', ...(wantsFile ? { kind: wantsFile[1], rawInput: { path: wantsFile[2] } } : {}), title: 'A file', ...(asksFor ? JSON.parse(asksFor[1]) : {}) },
+        }).then((answer) => {
+          const o = answer.outcome === 'ok' && answer.result ? answer.result.outcome : null;
+          notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: 'ANSWER ' + (o ? o.outcome + ':' + (o.optionId || '') : answer.outcome) } } });
+          reply(id, { stopReason: 'end_turn' });
+        });
+        break;
+      }
       if (process.argv.includes('--hold-turns')) break;
       if (lead) { ledTurn = { id, sessionId, text }; ledSession = sessionId; appendHistory(sessionId, text, null); lead('prompt', { text }); break; }
       if (trimmed === '/mcp' || trimmed === '/mcp-tools' || trimmed.startsWith('/mcp-notice') || trimmed.startsWith('/mcp-call ')) {
@@ -503,7 +552,7 @@ function handle(msg) {
         });
         notify('session/update', {
           sessionId,
-          update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-mock-1', status: 'completed' },
+          update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-mock-1', status: 'completed', rawOutput: 'entry-a entry-b' },
         });
         reply(id, { stopReason: 'end_turn' });
         break;

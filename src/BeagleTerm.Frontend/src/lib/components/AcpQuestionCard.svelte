@@ -72,6 +72,11 @@
   function openUrl() {
     if (elicitation.url) void openLink(elicitation.url, {}, 'system');
   }
+
+  /** agy names the field for one's own words "Other" after every question: only its description tells them apart. */
+  function nameOf(field: { title: string; description?: string | null }): string {
+    return field.description && field.description !== field.title ? `${field.title}. ${field.description}` : field.title;
+  }
 </script>
 
 <form class="acp-question" data-testid="acp-question" onsubmit={submit} aria-label={label}>
@@ -135,13 +140,13 @@
             value={values[field.key] ?? ''}
             oninput={(e) => { const raw = (e.currentTarget as HTMLInputElement).value; values[field.key] = raw === '' ? undefined : Number(raw); }} />
         {:else if field.secret}
-          <input class="acp-q-input" type="password" aria-label={field.title} autocomplete="off" value={values[field.key] ?? ''}
+          <input class="acp-q-input" type="password" aria-label={nameOf(field)} autocomplete="off" value={values[field.key] ?? ''}
             oninput={(e) => (values[field.key] = (e.currentTarget as HTMLInputElement).value)} />
         {:else if field.multiline}
-          <textarea class="acp-q-input" rows="2" aria-label={field.title} value={String(values[field.key] ?? '')} onkeydown={handleTextKey}
+          <textarea class="acp-q-input" rows="2" aria-label={nameOf(field)} value={String(values[field.key] ?? '')} onkeydown={handleTextKey}
             oninput={(e) => (values[field.key] = (e.currentTarget as HTMLTextAreaElement).value)}></textarea>
         {:else}
-          <input class="acp-q-input" type="text" aria-label={field.title} value={values[field.key] ?? ''}
+          <input class="acp-q-input" type="text" aria-label={nameOf(field)} value={values[field.key] ?? ''}
             oninput={(e) => (values[field.key] = (e.currentTarget as HTMLInputElement).value)} />
         {/if}
         {#if 'ownWordsKey' in field && field.ownWordsKey}
@@ -196,7 +201,11 @@
     background: var(--bg-tertiary); color: var(--text-primary); border: 1px solid var(--border-color);
     border-radius: 4px; padding: 4px 6px; font: inherit; font-size: 0.85em;
   }
-  .acp-question-actions { display: flex; flex-wrap: wrap; gap: var(--spacing-sm); }
+  /* A form taller than its place scrolls under its buttons: how to answer is never out of sight. */
+  .acp-question-actions {
+    position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: var(--spacing-sm); padding-top: var(--spacing-sm);
+    background: var(--question-surface, var(--surface-raised));
+  }
   .acp-q-btn {
     padding: 6px 14px; border: none; border-radius: 4px; font-size: 0.85em; font-weight: 500; cursor: pointer;
     background-color: var(--bg-tertiary); color: var(--fg-secondary);

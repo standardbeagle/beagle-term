@@ -1,0 +1,51 @@
+{
+  "name": "pictures-in-the-terminal",
+  "poster": 16,
+  "segments": [
+    {
+      "id": "pictures",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/pictures.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "Pictures in the terminal"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "Which of these six pages is broken? ls screenshots gives me file names, not pictures. <#0.2#> In BeagleTerm, a desktop terminal, I click tiles, and built-in previews show every screenshot."
+      },
+      {
+        "id": "n2",
+        "text": "There's the broken one, checkout.png. <#0.2#> I hover for a closer look, and a card shows it larger: the green Pay now button sits right across the Total row."
+      },
+      {
+        "id": "n3",
+        "text": "I click to open it large in BeagleTerm's viewer. <#0.2#> Up close, the amount's completely hidden, so a customer can't see what they're about to pay. Escape takes me back."
+      },
+      {
+        "id": "n4",
+        "text": "Is checkout slow, too? <#0.2#> I'll run gnuplot load.gp to draw sample load times as a chart right in the terminal. Gnuplot's a free plotting program you install yourself."
+      },
+      {
+        "id": "n5",
+        "text": "Five pages load in under half a second, but checkout takes 2.4 seconds, so it's broken and slow. <#0.2#> I saw both without leaving the terminal.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}

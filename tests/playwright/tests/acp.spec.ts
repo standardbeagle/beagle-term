@@ -214,7 +214,7 @@ test.describe('/acp command', () => {
     await acpChatInput(page).fill('/permission');
     await acpChatInput(page).press('Enter');
 
-    const allow = page.locator('.acp-layer .acp-option-btn', { hasText: 'Allow' });
+    const allow = page.locator('.acp-layer .acp-option-btn', { hasText: /^\s*Allow/ });
     await expect(allow, 'the permission prompt never reached the chat').toBeVisible({ timeout: 30_000 });
     await allow.click();
 
@@ -233,7 +233,7 @@ test.describe('/acp command', () => {
 
     await acpChatInput(page).fill('/permission');
     await acpChatInput(page).press('Enter');
-    const allow = page.locator('.acp-layer .acp-option-btn', { hasText: 'Allow' });
+    const allow = page.locator('.acp-layer .acp-option-btn', { hasText: /^\s*Allow/ });
     await expect(allow, 'the permission prompt never reached the chat').toBeVisible({ timeout: 30_000 });
 
     const stop = acpChat(page).getByTestId('chat-stop');
@@ -260,7 +260,7 @@ test.describe('/acp command', () => {
     await openAcp(page);
     await acpChatInput(page).fill('/permission');
     await acpChatInput(page).press('Enter');
-    await expect(page.locator('.acp-layer .acp-option-btn', { hasText: 'Allow' })).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('.acp-layer .acp-option-btn', { hasText: /^\s*Allow/ })).toBeVisible({ timeout: 30_000 });
     const recorded = countAttachments(await waitForLayoutPersisted(page), 'acp');
 
     // Taken off again below: this page is shared, and a handler the × never fired would answer the

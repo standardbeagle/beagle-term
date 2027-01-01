@@ -37,6 +37,37 @@ describe('AgentStats clocks', () => {
     expect(stats.workingMs()).toBe(60_000);
   });
 
+  it('counts what it reads of the record by the times on record, and goes on from there', () => {
+    let now = 1_000_000;
+    const s = new AgentStats(() => now);
+    const read = () => {
+      s.readingAt(5_000); s.observe(true, false);
+      s.readingAt(15_000); s.observe(true, true);
+      s.readingAt(35_000); s.observe(true, false);
+      s.readingAt(40_000); s.observe(false, false);
+    };
+    read();
+    s.recordRead(50_000, false);
+    expect([s.workingMs(), s.blockedMs(), s.startedAt]).toEqual([15_000, 20_000, 950_000]);
+
+    // A turn in front of the user adds to it.
+    s.observe(true, false); now += 7_000; s.observe(false, false);
+    expect(s.workingMs()).toBe(22_000);
+
+    // A reconnect reads the record again: nothing counts twice.
+    s.recordAgain(); read();
+    s.recordRead(60_000, false);
+    expect([s.workingMs(), s.blockedMs(), s.turns]).toEqual([15_000, 20_000, 1]);
+  });
+
+  it('ends a turn that broke off on record with the last thing read, not now', () => {
+    const s = new AgentStats(() => 9_000_000);
+    s.readingAt(5_000); s.observe(true, false);
+    s.readingAt(8_000);
+    s.recordRead(undefined, false);
+    expect(s.workingMs()).toBe(3_000);
+  });
+
   it('dedupes a tool call re-sent as the record streams, and settles running on idle', () => {
     const { stats } = clocked();
     stats.observe(true, false);

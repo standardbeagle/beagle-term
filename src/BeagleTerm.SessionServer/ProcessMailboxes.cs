@@ -133,6 +133,11 @@ internal sealed class ProcessMailboxes
         public bool Shown;
         /// <summary>Nobody has it: neither a reader nor the running turn.</summary>
         public bool Free => OfferedTo is null && !Shown;
+        /// <summary>
+        /// The daemon types this message itself as soon as a dialog is out of the way (<see cref="EnqueueToBeTyped"/>), so no ping
+        /// tells of it. Kept in memory only: the next daemon types nothing, and pings.
+        /// </summary>
+        public bool ToBeTyped;
     }
 
     private sealed class Box
@@ -278,12 +283,60 @@ internal sealed class ProcessMailboxes
     /// <param name="taken">Where it came from, when another host sent it: saved in the same commit as the message.</param>
     public EnqueueResult Enqueue(Message message, MailboxStore.Taken? taken = null)
     {
-        var result = EnqueueCore(message, taken);
+        var result = EnqueueCore(message, taken, toBeTyped: false);
         if (result == EnqueueResult.Ok) Changed?.Invoke();
         return result;
     }
 
-    private EnqueueResult EnqueueCore(Message message, MailboxStore.Taken? taken)
+    // ---- a typed message with a dialog in its way ------------------------------------------------
+
+    /// <summary>
+    /// Puts a message in its mailbox that the daemon will type once the agent's input box is back. Until then it can be read like
+    /// any other. Ends with <see cref="Typed"/> or <see cref="LeaveToReader"/>.
+    /// </summary>
+    internal EnqueueResult EnqueueToBeTyped(Message message)
+    {
+        var result = EnqueueCore(message, null, toBeTyped: true);
+        if (result == EnqueueResult.Ok) Changed?.Invoke();
+        return result;
+    }
+
+    /// <summary>Its line goes in now: no reader is handed it meanwhile (the agent's own hook reads its mail as the line is submitted). False when it was read before.</summary>
+    internal bool TakeToType(string messageId, string process)
+    {
+        lock (_lock)
+        {
+            if (_frozen) return false; // the successor gives it
+            // Taken for a try that did not write (a dialog or a turn came first): still this line's.
+            if (ToBeTypedLocked(messageId, process) is not { } item || !(item.Free || item.OfferedTo == TypingReader)) return false;
+            (item.OfferedTo, item.WillAck) = (TypingReader, false);
+            return true;
+        }
+    }
+
+    /// <summary>It was typed: not mail any more.</summary>
+    internal void Typed(string messageId, string process) =>
+        Withdraw(i => i.ToBeTyped && i.Message.Id == messageId && i.Message.ToProcessId == process, () => { }, "typed");
+
+    /// <summary>It will not be typed: mail like any other from now on, and the agent is owed a ping for it.</summary>
+    internal void LeaveToReader(string messageId, string process)
+    {
+        lock (_lock)
+        {
+            if (ToBeTypedLocked(messageId, process) is not { } item) return;
+            item.ToBeTyped = false;
+            if (item.OfferedTo == TypingReader) item.OfferedTo = null;
+            if (item.Message.Ping && _boxes.Values.FirstOrDefault(b => b.Items.Contains(item)) is { } box) box.PingArmed = true;
+        }
+    }
+
+    private const string TypingReader = "typed";
+
+    private Item? ToBeTypedLocked(string messageId, string process) =>
+        _boxes.Values.SelectMany(b => b.Items).Concat(_held.Values.SelectMany(h => h))
+            .FirstOrDefault(i => i.ToBeTyped && i.Message.Id == messageId && i.Message.ToProcessId == process);
+
+    private EnqueueResult EnqueueCore(Message message, MailboxStore.Taken? taken, bool toBeTyped)
     {
         lock (_lock)
         {
@@ -303,10 +356,10 @@ internal sealed class ProcessMailboxes
                 seq = saved.Seq;
             }
             if (box is null) _boxes[message.To] = box = new Box();
-            box.Items.Add(new Item(message, seq));
+            box.Items.Add(new Item(message, seq) { ToBeTyped = toBeTyped });
             _totalChars += message.Text.Length;
             NoteLocked(message, Queued, null);
-            if (message.Ping) box.PingArmed = true;
+            if (message.Ping && !toBeTyped) box.PingArmed = true;
             Wake(box);
             return EnqueueResult.Ok;
         }
@@ -653,12 +706,12 @@ internal sealed class ProcessMailboxes
     /// <summary>What this message says was told another way: it is not mail any more.</summary>
     internal void Withdraw(string messageId) => Withdraw(i => i.Message.Id == messageId, () => { });
 
-    private void Withdraw(Predicate<Item> Named, Action also)
+    private void Withdraw(Predicate<Item> Named, Action also, string via = "wait")
     {
         var gone = 0;
         lock (_lock)
         {
-            foreach (var box in _boxes.Values) gone += RemoveLocked(box, Named, Read, "wait");
+            foreach (var box in _boxes.Values) gone += RemoveLocked(box, Named, Read, via);
             foreach (var (process, items) in _held.ToArray())
             {
                 var taken = items.FindAll(Named);
@@ -666,7 +719,7 @@ internal sealed class ProcessMailboxes
                 items.RemoveAll(taken.Contains);
                 if (items.Count == 0) _held.Remove(process);
                 foreach (var i in taken) _totalChars += i.Message.Text.Length; // held text is not counted; settling takes it off
-                SettleLocked(taken, Read, "wait");
+                SettleLocked(taken, Read, via);
                 gone += taken.Count;
             }
             also();
@@ -991,7 +1044,7 @@ internal sealed class ProcessMailboxes
             {
                 if (_receipts.TryGetValue(message.Id, out var by)) by.Remove(from);
                 item.Message = message;
-                (item.Pinged, item.Shown) = (false, false);
+                (item.Pinged, item.Shown, item.ToBeTyped) = (false, false, false); // the line was for the process that ended
             }
             var given = now.Where(n => !twice.Contains(n.Now.Id)).Select(n => n.Item).ToList();
             GiveLocked(address, given, currentAddress);
@@ -1126,7 +1179,7 @@ internal sealed class ProcessMailboxes
             if (_boxes.TryGetValue(address, out var box)) box.PingArmed = true;
     }
 
-    private static bool DueLocked(Box box) => box.PingArmed && box.Items.Exists(i => i.Message.Ping && i.Free);
+    private static bool DueLocked(Box box) => box.PingArmed && box.Items.Exists(i => i.Message.Ping && i.Free && !i.ToBeTyped);
 
     // ---- receipts (msg.status) --------------------------------------------------------------------
 

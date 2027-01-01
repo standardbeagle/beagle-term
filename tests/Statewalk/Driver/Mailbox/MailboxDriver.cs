@@ -81,6 +81,9 @@ sealed class MailboxDriver : IScenarioDriver
     /// <summary>The fixture's last step: the mate's agent is working, titled with what it is doing.</summary>
     public async Task<Reply?> StartAsync()
     {
+        // Claude Code's input box is on its screen all the time; without one nothing is typed into it. The title is read after it.
+        const string rule = "────────────────────────────────────────";
+        _matePty.Feed($"{rule}\r\n❯\u00a0\r\n{rule}\r\n  ? for shortcuts");
         if (await TitleAsync(FirstTitle) is { } fault) return fault;
         return await LifecycleAsync(ActivityClassifier.Working, "hook:UserPromptSubmit");
     }

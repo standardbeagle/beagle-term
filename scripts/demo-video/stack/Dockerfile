@@ -15,8 +15,14 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      git htop vim less man-db python3 python3-pil tmux procps psmisc ca-certificates bash-completion \
+      git htop vim less man-db python3 python3-pil python3-pytest gnuplot-nox fonts-dejavu-core tmux procps psmisc ca-certificates bash-completion \
  && rm -rf /var/lib/apt/lists/*
+
+# The base image has PowerShell as a .NET tool, which keeps its modules (Compress-Archive's too) in a folder of its own.
+# BeagleTerm looks where the PowerShell package puts them, as on a computer it is installed on.
+RUN set -e; \
+    modules="$(find /usr/share/powershell -type d -name Microsoft.PowerShell.Archive | head -1)"; test -n "$modules"; \
+    mkdir -p /opt/microsoft/powershell/7; ln -s "$(dirname "$modules")" /opt/microsoft/powershell/7/Modules
 
 # The demo user owns what it writes to the mounted checkout under the host's own uid.
 ARG UID=1000

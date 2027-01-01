@@ -1,0 +1,63 @@
+{
+  "name": "your-own-look",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "deploys",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/deploys.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "Your own look for your own objects"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "I run a report of ten deploys, and one of them failed. Can you spot it? <#0.6#> A line of CSS will make it stand out without touching the script."
+      },
+      {
+        "id": "n2",
+        "text": "BeagleTerm is a desktop terminal: PowerShell gives real objects, not printed text, with types and properties CSS can reach, so I click \"Styled.\" It's still plain with no rule yet."
+      },
+      {
+        "id": "n3",
+        "text": "In Object styles, I target Deploy, the type name my script gives its rows. Any row whose Status column is failed turns red and bold. The editor says \"No problems.\""
+      },
+      {
+        "id": "n4",
+        "text": "The payments row turned red and bold in the result that was already there. <#0.2#> The script hasn't even run again."
+      },
+      {
+        "id": "n5",
+        "text": "Slow deploys matter too, so I add two more rules. An \"ok\" status turns green. Any row over 60 seconds gets a yellow time."
+      },
+      {
+        "id": "n6",
+        "text": "I don't want to switch views every time, so I add Deploy under \"View per type.\" Now its results open styled without a click."
+      },
+      {
+        "id": "n7",
+        "text": "I clear the screen and run the report again. <#0.2#> It opens styled with green ok's and payments in red. Reports, at 96 seconds, has a yellow time."
+      },
+      {
+        "id": "n8",
+        "text": "Those rules live in BeagleTerm's settings, and I never changed the script. <#0.2#> Now you can spot the failure right away.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}

@@ -9,18 +9,23 @@ import { resumeWanted } from '$lib/utils/claude-command';
 
 export type ConversationState = 'closed' | 'open' | 'terminal' | 'resting' | 'starting';
 
-export interface ClaudeConversation {
+/** What the list of earlier conversations shows of each, whichever agent had it (ConversationList). */
+export interface ListedConversation {
   id: string;
   title: string;
-  /** ISO 8601 UTC. */
-  lastActivity: string;
+  /** ISO 8601 UTC. Null where the agent does not say. */
+  lastActivity?: string | null;
   cwd: string;
   folderExists: boolean;
+  /** The conversation this one was started from: a thread, or a copy. */
+  parentId?: string | null;
+}
+
+export interface ClaudeConversation extends ListedConversation {
+  lastActivity: string;
   branch?: string | null;
   state: ConversationState;
   processId?: string | null;
-  /** The conversation this one was started from: a thread, or a copy. */
-  parentId?: string | null;
   /** Bytes of its file, with what the tools answered. Absent from an older host. */
   size?: number;
   /** The title is a name the user gave it. */
@@ -130,23 +135,23 @@ export function flagsToPassOn(args: readonly string[], now: { model?: string | n
   return out;
 }
 
-export interface ConversationRow { conversation: ClaudeConversation; depth: number }
+export interface ConversationRow<T> { conversation: T; depth: number }
 
 /**
  * The list as shown: newest first, with a conversation started from another one under it. A family stands where its newest
  * member does. One whose parent is not in the list (yet) stands by itself.
  */
-export function nestConversations(items: readonly ClaudeConversation[]): ConversationRow[] {
+export function nestConversations<T extends ListedConversation>(items: readonly T[]): ConversationRow<T>[] {
   const byId = new Map(items.map((c) => [c.id, c]));
-  const children = new Map<string, ClaudeConversation[]>();
+  const children = new Map<string, T[]>();
   for (const c of items) {
     if (!c.parentId || !byId.has(c.parentId)) continue;
     const list = children.get(c.parentId);
     if (list) list.push(c); else children.set(c.parentId, [c]);
   }
-  const rows: ConversationRow[] = [];
+  const rows: ConversationRow<T>[] = [];
   const shown = new Set<string>();
-  const show = (c: ClaudeConversation, depth: number) => {
+  const show = (c: T, depth: number) => {
     if (shown.has(c.id)) return;
     shown.add(c.id);
     rows.push({ conversation: c, depth });

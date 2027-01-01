@@ -24,6 +24,20 @@ internal static class AcpReviewAdapter
         "pattern", "query", "glob", "include", "casesensitive", "isregex", "output_mode", "instruction", "complexity", "allowmultiple",
     };
 
+    /// <summary>What may stand beside the path in <see cref="IsPlainRead"/>: where in the file, and words for people.</summary>
+    private static readonly HashSet<string> BesideAPath = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "offset", "limit", "line", "startline", "endline", "start_line", "end_line",
+        "description", "toolsummary", "toolaction", "summary", "explanation", "reason", "title", "call_id", "turn_id", "id",
+    };
+
+    /// <summary>The input names a file to read and nothing else that could widen it, such as a pattern or a second target.</summary>
+    public static bool IsPlainRead(JsonElement prm) =>
+        prm.TryGetProperty("toolCall", out var call) && call.ValueKind == JsonValueKind.Object
+        && call.TryGetProperty("rawInput", out var raw) && raw.ValueKind == JsonValueKind.Object
+        && raw.EnumerateObject().Any(f => PathKeys.Contains(f.Name) && f.Value.ValueKind == JsonValueKind.String)
+        && raw.EnumerateObject().All(f => f.Value.ValueKind == JsonValueKind.Null || PathKeys.Contains(f.Name) || BesideAPath.Contains(f.Name));
+
     public static ReviewRequest From(JsonElement? prm, string cwd)
     {
         static ReviewRequest Odd(string cwd, string why) => new() { Action = ReviewAction.Unknown, Cwd = cwd, Unreadable = why };
@@ -83,7 +97,12 @@ internal static class AcpReviewAdapter
             "read" => ReviewAction.Read, "search" => ReviewAction.Search, "edit" => ReviewAction.Edit, "delete" => ReviewAction.Delete,
             "move" => ReviewAction.Move, "fetch" => ReviewAction.Fetch, _ => ReviewAction.Tool,
         };
-        if (action == ReviewAction.Tool) return new ReviewRequest { Action = action, Cwd = cwd, ToolName = Str(call, "name") is { Length: > 0 } n ? Clean(n) : null };
+        if (action == ReviewAction.Tool)
+            return new ReviewRequest
+            {
+                Action = action, Cwd = cwd, ToolName = Str(call, "name") is { Length: > 0 } n ? Clean(n) : null,
+                ToolInput = call.TryGetProperty("rawInput", out var input) && input.ValueKind == JsonValueKind.Object ? input.GetRawText() : null,
+            };
         if (action == ReviewAction.Search && paths.Count == 0 && dir is null) paths.Add(".");
         if (action == ReviewAction.Search && dir is not null) paths.Add(dir);
         if (unknown is not null && action is not ReviewAction.Fetch) return Odd(cwd, $"it has a setting BeagleTerm doesn't know ({Clean(unknown)})");

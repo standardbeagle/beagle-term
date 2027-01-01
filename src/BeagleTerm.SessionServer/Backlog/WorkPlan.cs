@@ -99,10 +99,14 @@ internal static class WorkArea
         return a.Length == 0 || (b.StartsWith(a, StringComparison.OrdinalIgnoreCase) && (b.Length == a.Length || b[a.Length] == '/'));
     }
 
+    /// <summary><paramref name="path"/> is <paramref name="area"/>, or in that folder.</summary>
+    public static bool Covers(string area, string path) => area.Length <= path.Length && Meets(area, path);
+
     /// <summary>What is in both: of every two that meet, the narrower. A folder that both name is one path, or, where paths in it are common too, those.</summary>
-    public static IReadOnlyList<string> Common(IEnumerable<string> paths, IReadOnlyCollection<string> others)
+    /// <param name="counts">Which of them count; null: all.</param>
+    public static IReadOnlyList<string> Common(IEnumerable<string> paths, IReadOnlyCollection<string> others, Func<string, bool>? counts = null)
     {
-        var common = paths.SelectMany(p => others.Where(o => Meets(p, o)).Select(o => o.Length > p.Length ? o : p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var common = paths.SelectMany(p => others.Where(o => Meets(p, o)).Select(o => o.Length > p.Length ? o : p)).Distinct(StringComparer.OrdinalIgnoreCase).Where(p => counts?.Invoke(p) != false).ToList();
         return [.. common.Where(p => !common.Exists(inside => inside.Length > p.Length && Meets(p, inside)))];
     }
 }

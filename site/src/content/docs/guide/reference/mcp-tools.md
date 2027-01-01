@@ -103,6 +103,7 @@ Inspect, read, type into, or clean up interactive terminals on the session serve
 | `leftover_reap` | | End every `clear` leftover process immediately, leaving `detached` and `unproven` processes alone. |
 | `container_list` | read-only | List running containers by state (`used`, `idle`, `due`, `stays`, or `unproven`) and containers the session server stopped. |
 | `container_start` | | Start a container or compose project this session server stopped for inactivity and wait for its health check; only server-stopped entries can be named. |
+| `cleanup_list` | read-only | Show what this host's session server would clean up of old Claude transcripts and temporary folders (`due`, `early`, `stays`, or `unproven`), why, and what it already freed. Pass `path` for one file or folder. |
 | `terminal_split` | | Split a terminal beside the foreground one (or close it) in the open window, or pass `template` and `task` to start an agent template via the session server. |
 
 ## Operations, templates, and secrets
@@ -291,6 +292,7 @@ Queue follow-up coding-agent sessions (`claude` for Claude Code, or `agy` for Go
 | `backlog_remove` | destructive | Remove an item from the backlog without stopping a running agent. |
 | `backlog_reorder` | | Move a queued item above another or to the top or bottom of its priority; preview timing with `backlog_plan` first. |
 | `backlog_set_plan` | | Give an `entered` item its plan; it becomes `ready` once it fits `main` and overlaps at most three files with active items. |
+| `backlog_release_files` | | Release planned files your running item will not change, so items waiting for them can start; refused while a file has changes that are not on `main`. |
 | `backlog_plan` | read-only | Estimate start and end ranges for queued and running items from past runs, or preview a reorder without changing anything. |
 | `backlog_plan_now` | | Write an `entered` item's plan ahead of others regardless of limits; the user's call, not for your own item. |
 | `backlog_start` | | Start a `ready` item ahead of others as soon as there's room (refused if not ready); the user's call. |

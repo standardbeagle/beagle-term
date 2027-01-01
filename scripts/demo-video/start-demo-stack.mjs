@@ -80,6 +80,7 @@ if (process.argv.includes('--prepare')) {
   fs.copyFileSync(path.join(binDir, 'bctl'), path.join(shim, 'tmux'));
   fs.chmodSync(path.join(shim, 'tmux'), 0o755);
   // bctl itself too, as in the published payload: without it beside the daemon, a chat is offered no BeagleTerm tools.
+  // The `tbl` command of a PowerShell terminal runs the bctl beside the session server.
   fs.copyFileSync(path.join(binDir, 'bctl'), path.join(path.dirname(serverDll), 'bctl'));
   fs.chmodSync(path.join(path.dirname(serverDll), 'bctl'), 0o755);
   if (containerWanted()) ensureImage();

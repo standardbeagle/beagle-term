@@ -32,6 +32,19 @@ describe('parseAcpCommand', () => {
     expect(parseAcpCommand('/acp --cwd')).toEqual({ kind: 'bare', cwdError: '--cwd needs a directory' });
   });
 
+  it('reads --resume before the agent, beside --cwd in either order', () => {
+    expect(parseAcpCommand('/acp --resume')).toEqual({ kind: 'bare', resume: true });
+    expect(parseAcpCommand('/acp --resume agy')).toEqual({ kind: 'named', command: 'agy', args: [], label: 'ACP: agy', resume: true });
+    expect(parseAcpCommand('/acp --resume --cwd ../web agy')).toMatchObject({ command: 'agy', cwd: '../web', resume: true });
+    expect(parseAcpCommand('/acp --cwd ../web --resume agy')).toMatchObject({ command: 'agy', cwd: '../web', resume: true });
+  });
+
+  it('leaves the agent its own --resume', () => {
+    expect(parseAcpCommand('/acp my-agent --resume x')).toEqual({
+      kind: 'named', command: 'my-agent --resume x', args: ['--resume', 'x'], label: 'ACP: my-agent'
+    });
+  });
+
   it('is not /acp for other lines', () => {
     expect(parseAcpCommand('/acpx')).toBeNull();
     expect(parseAcpCommand('/claude')).toBeNull();

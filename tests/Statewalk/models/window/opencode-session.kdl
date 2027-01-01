@@ -1,8 +1,8 @@
 // The start of an opencode chat (`/acp opencode`) and its settings: a new conversation, or an old one taken up again with
 // `session/load`, until the chat is ready, which it is as soon as the conversation is in: nothing works in it yet; then a change of the model. opencode 1.19.6 answers `session/new` and
 // `session/load` with its settings (model, effort, mode), and a change with all of them again. A load it refuses (an unknown
-// conversation is an internal error) is followed by a `session/new`, and the chat has to say that nothing was taken up. Any refusal
-// of `session/new` is shown as a missing sign-in, whatever the reason was: opencode always names a way to sign in.
+// conversation is an internal error) is followed by a `session/new`, and the chat has to say that nothing was taken up. opencode always
+// names a way to sign in, so that says nothing about a refused `session/new`: `-32000` is a missing sign-in, and any other reason is shown.
 //
 // Safety: the picker shows what opencode applied, never what was only asked for (`picker-is-applied`), and a chat that lost its
 // old conversation says so (`loss-is-said`). Each has a variant without it:
@@ -56,7 +56,12 @@ machine "Chat" {
         effect instance="talk" from="Wanted" to="LossSaid"
         effect instance="picker" from="None" to="One"
     }
-    action "startRefused" environment=#true description="opencode refuses session/new" {
+    action "startFails" environment=#true description="opencode refuses session/new for a reason of its own, such as a wrong key" {
+        move from="Starting" to="Failed"
+        move from="Loading" to="Failed"
+        roles "daemon"
+    }
+    action "startRefused" environment=#true description="opencode refuses session/new: -32000 Authentication required" {
         move from="Starting" to="SignedOut"
         move from="Loading" to="SignedOut"
         roles "daemon"

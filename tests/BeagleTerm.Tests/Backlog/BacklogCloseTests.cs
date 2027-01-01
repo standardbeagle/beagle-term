@@ -713,6 +713,7 @@ public sealed class BacklogCloseTests : IDisposable
         using var s = await NewService();
         var item = await Closed(s);
         Assert.True(BacklogService.CanReopen(item));
+        s.Store.Put(item with { ReleasedFiles = [new("work.txt", _time.GetUtcNow().UtcDateTime)] });
         (BacklogItem Item, string Cwd)? started = null;
         s.Start = (i, _, cwd, _) =>
         {
@@ -728,6 +729,8 @@ public sealed class BacklogCloseTests : IDisposable
         Assert.Equal((BacklogStates.Running, null, null, "claude:" + Session, "active"), (now!.State, now.Close, now.EndedAt, now.Conversation, now.WorktreeState));
         Assert.Equal((item.RanIn!, true), (started!.Value.Cwd, started.Value.Item.Reopened));
         Assert.NotEqual(item.ProcessId, now.ProcessId);
+        // It may change any file of its plan again.
+        Assert.Null(now.ReleasedFiles);
         // What it brought to main is there.
         Assert.True(File.Exists(Path.Combine(item.RanIn!, "work.txt")));
         Assert.Equal(BacklogService.Outcome.Refused, (await s.ReopenAsync(item.Id, CancellationToken.None)).Outcome);
