@@ -10,18 +10,14 @@ internal sealed class GitProxy
 {
     /// <summary>
     /// The bridge's own deadline is on SILENCE and the daemon heartbeats a long request, so a
-    /// <c>git fetch</c> to an unreachable remote never ends. This is a hard per-operation
+    /// git that hangs never ends. This is a hard per-operation
     /// deadline on the GUI side, independent of the heartbeat. Operations that write commits one
     /// after another have none: the session server lets them finish (<c>GitServiceBase.TimeoutFor</c>),
     /// and "timed out" here would be said of a rebase that is still running. Nor has the removal of a worktree, which
-    /// waits for its worker to end and deletes a folder of any size.
+    /// waits for its worker to end and deletes a folder of any size. A fetch, push or pull goes on for as long as it gets on,
+    /// which only the session server can tell.
     /// </summary>
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan NetworkTimeout = TimeSpan.FromSeconds(120);
-    private static readonly HashSet<string> NetworkMethods = new(StringComparer.Ordinal)
-    {
-        GitCapabilityMethods.Fetch, GitCapabilityMethods.Push, GitCapabilityMethods.Pull,
-    };
 
     private static readonly HashSet<string> UnlimitedMethods = new(StringComparer.Ordinal)
     {
@@ -32,6 +28,7 @@ internal sealed class GitProxy
         GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack,
         // The session server has its limit; giving up first would leave the user without the answer.
         GitCapabilityMethods.HistoryPush,
+        GitCapabilityMethods.Fetch, GitCapabilityMethods.Push, GitCapabilityMethods.Pull,
         GitCapabilityMethods.WorktreeRemove,
     };
 
@@ -47,16 +44,8 @@ internal sealed class GitProxy
     }
 
     /// <summary>The deadline for a request, or null for none.</summary>
-    internal TimeSpan? TimeoutFor(string method, JsonElement payload = default)
-    {
-        if (UnlimitedMethods.Contains(method) || (method == GitCapabilityMethods.Pull && AsksForRebase(payload)))
-            return null;
-        return _requestTimeout ?? (NetworkMethods.Contains(method) ? NetworkTimeout : DefaultTimeout);
-    }
-
-    private static bool AsksForRebase(JsonElement payload)
-        => payload.ValueKind == JsonValueKind.Object
-           && payload.TryGetProperty("rebase", out var rebase) && rebase.ValueKind == JsonValueKind.True;
+    internal TimeSpan? TimeoutFor(string method)
+        => UnlimitedMethods.Contains(method) ? null : _requestTimeout ?? DefaultTimeout;
 
     /// <summary>The window that asks, named on the requests that only the user may make.</summary>
     public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
@@ -83,7 +72,7 @@ internal sealed class GitProxy
         // On these, "remote" says where the window is; on push, pull and fetch it is git's remote.
         if (GitCapabilityMethods.IsTheUsers(method)) Window.Into(parameters);
 
-        var timeout = TimeoutFor(method, payload);
+        var timeout = TimeoutFor(method);
         using var timeoutCts = new CancellationTokenSource(timeout ?? Timeout.InfiniteTimeSpan);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken, timeoutCts.Token);

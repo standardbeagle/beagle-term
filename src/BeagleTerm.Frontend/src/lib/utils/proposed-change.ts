@@ -70,6 +70,13 @@ export async function proposedChange(request: Request, read: (path: string) => P
 function editChange(now: string | null, input: Input): ProposedChange {
   const edits = Array.isArray(input.edits) ? input.edits.filter(isRecord) : [input];
   if (edits.length === 0) return refused('Claude sent no edit.');
+  const done = applyEdits(now, edits);
+  return 'why' in done ? refused(done.why) : changeBetween(now, done.text, now === null ? 'New file' : '');
+}
+
+/** The text after Claude's `edits` of it, each an input of its Edit tool; or why one cannot be made. Null: no file. */
+export function applyEdits(now: string | null, edits: Input[]): { text: string } | { why: string } {
+  const refused = (why: string) => ({ why });
   let next = now;
   for (const [i, edit] of edits.entries()) {
     const which = edits.length > 1 ? `Edit ${i + 1} of ${edits.length}` : 'This edit';
@@ -91,7 +98,7 @@ function editChange(now: string | null, input: Input): ProposedChange {
     const wholeLines = !to && !from.endsWith('\n') && next.includes(`${from}\n`);
     next = wholeLines ? next.split(`${from}\n`).join('') : parts.join(to);
   }
-  return changeBetween(now, next ?? '', now === null ? 'New file' : '');
+  return { text: next ?? '' };
 }
 
 function cellChange(now: string | null, input: Input): ProposedChange {

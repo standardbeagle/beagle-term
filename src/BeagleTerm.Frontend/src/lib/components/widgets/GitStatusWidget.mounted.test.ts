@@ -97,7 +97,7 @@ describe('GitStatusWidget commit', () => {
     const fetchBtn = [...host.querySelectorAll('.action-btn')].find((b) => b.textContent?.includes('Fetch')) as HTMLButtonElement;
     fetchBtn.click();
     await settle();
-    expect(call).toHaveBeenCalledWith('git:fetch', { prune: true });
+    expect(call).toHaveBeenCalledWith('git:fetch', { prune: true }, { signal: expect.any(AbortSignal) });
     expect(call.mock.calls.some(([m]) => m === 'git:statusRefresh')).toBe(true);
     expect(fetchBtn.disabled).toBe(false);
     expect(button.textContent?.trim()).toBe('...');
@@ -109,6 +109,101 @@ describe('GitStatusWidget commit', () => {
     await settle();
     expect(button.textContent?.trim()).toBe('Commit');
     expect(input.disabled).toBe(false);
+  });
+});
+
+describe('GitStatusWidget fetch, pull and push', () => {
+  type Answer = { ok: true; value: { success: boolean } } | { ok: false; error: { message: string; code: string } };
+  const fine: Answer = { ok: true, value: { success: true } };
+
+  /** A client whose transfers wait for `answer`, and end as aborted when their own signal says so. */
+  function waiting() {
+    const open: Array<{ method: string; answer: (a: Answer) => void }> = [];
+    const call = vi.fn((method: string, _params?: unknown, options?: { signal?: AbortSignal }) => {
+      if (!['git:fetch', 'git:pull', 'git:push'].includes(method)) return silent();
+      return new Promise<Answer>((answer) => {
+        open.push({ method, answer });
+        options?.signal?.addEventListener('abort', () => answer({ ok: false, error: { message: 'aborted', code: 'aborted' } }));
+      });
+    });
+    const asked = () => call.mock.calls.map(([m]) => m).filter((m) => m !== 'git:statusRefresh' && m !== 'git:mergeState');
+    return { client: { call, abortAll: () => {} }, open, asked };
+  }
+  const button = (text: string) => [...host!.querySelectorAll('.action-btn')].find((b) => b.textContent?.includes(text)) as HTMLButtonElement | undefined;
+  const toast = () => host!.querySelector('.feedback-toast')?.textContent ?? '';
+
+  it('a pull fetches first, and only that part can be cancelled', async () => {
+    const { client, open, asked } = waiting();
+    mountStatus({ data: psStatus(), client });
+    await settle();
+    button('Pull')!.click();
+    await settle();
+    expect(button('Pull')!.textContent).toMatch(/\ds$/m);
+    expect(['Fetch', 'Pull', 'Push'].map((b) => button(b)!.disabled)).toEqual([true, true, true]);
+    expect(asked()).toEqual(['git:fetch']);
+    expect(button('Cancel')).toBeTruthy();
+
+    open[0].answer(fine);
+    await waitFor(() => asked().length === 2, 'the pull');
+    await settle();
+    expect(asked()).toEqual(['git:fetch', 'git:pull']);
+    expect(button('Cancel')).toBeUndefined();
+
+    open[1].answer(fine);
+    await waitFor(() => toast().includes('Pulled successfully'), 'the end');
+    expect(button('Pull')!.disabled).toBe(false);
+  });
+
+  it('a cancelled pull merges nothing', async () => {
+    const { client, asked } = waiting();
+    mountStatus({ data: psStatus(), client });
+    await settle();
+    button('Pull')!.click();
+    await settle();
+    button('Cancel')!.click();
+    await waitFor(() => toast().includes('Pull cancelled'), 'the end');
+    expect(asked()).toEqual(['git:fetch']);
+    expect(button('Cancel')).toBeUndefined();
+  });
+
+  it('a cancelled push says that the remote may have it', async () => {
+    const { client } = waiting();
+    mountStatus({ data: psStatus(), client });
+    await settle();
+    button('Push')!.click();
+    await settle();
+    button('Cancel')!.click();
+    await waitFor(() => toast().includes('The remote may already have it'), 'the end');
+  });
+
+  it('a fetch goes on while the panel is not on screen, and can be cancelled afterwards', async () => {
+    const { client, asked } = waiting();
+    mountStatus({ data: psStatus(), client });
+    await settle();
+    button('Fetch')!.click();
+    await settle();
+    await unmount(mounted!);
+    host!.remove();
+
+    mountStatus({ data: psStatus(), client });
+    await settle();
+    expect(button('Fetch')!.disabled).toBe(true);
+    button('Cancel')!.click();
+    await waitFor(() => toast().includes('Fetch cancelled'), 'the end');
+    expect(asked()).toEqual(['git:fetch']);
+  });
+
+  it('a push waits for the commit that is on its way', async () => {
+    const call = vi.fn((method: string) => method === 'git:commit' ? new Promise(() => {}) : silent());
+    mountStatus({ data: psStatus(), client: { call, abortAll: () => {} } });
+    await settle();
+    const input = host!.querySelector('.commit-input') as HTMLTextAreaElement;
+    input.value = 'message';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await settle();
+    expect(button('Push')!.disabled).toBe(true);
   });
 });
 
