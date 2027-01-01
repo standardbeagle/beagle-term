@@ -16,7 +16,8 @@
  * they are held until the page has said that it let go of the focus (`letGo`): nothing it dropped can come after that. A key that cannot be
  * given back (an arrow, one with Ctrl, one that came too late) is lost, and the page's place says so (`SurfaceFrame.svelte`).
  */
-import { centerFocus, typedData, type CenterFocus } from '$lib/stores/center-focus.svelte';
+import { centerFocus, type CenterFocus } from '$lib/stores/center-focus.svelte';
+import { typedData } from '$lib/stores/center-typing';
 import { isTypingTarget } from '$lib/utils/center-focus';
 
 /** How long after the key or the press the focus may arrive in the page: it is another process, and may be slow. */
