@@ -66,7 +66,15 @@ internal sealed class SettingsFile<T> where T : class, IEquatable<T>
     }
 
     /// <summary>Writes one setting into the file, which keeps everything else in it, and takes it at once. Null, or why not.</summary>
-    public string? Write(string name, string value)
+    public string? Write(string name, string value) => Write(text => With(text, name, value));
+
+    /// <summary>
+    /// Writes every line of these names anew, so that the file says <paramref name="wanted"/>, and takes it at once. What else is in the
+    /// file stays. Null, or why not.
+    /// </summary>
+    public string? Write(T wanted, params (string Name, string[] Values)[] lines) => Write(text => With(text, wanted, lines));
+
+    private string? Write(Func<string, string> change)
     {
         lock (_gate)
         {
@@ -75,7 +83,7 @@ internal sealed class SettingsFile<T> where T : class, IEquatable<T>
             // Not over a mistake in it: what else the user meant there is not known.
             if (before.Problem is { } broken) return broken;
             string next;
-            try { next = With(text.Value ?? "", name, value); }
+            try { next = change(text.Value ?? ""); }
             catch (FormatException ex) { return ex.Message; }
             // Through a link: the user may keep the file elsewhere.
             var tmp = "";
@@ -152,6 +160,17 @@ internal sealed class SettingsFile<T> where T : class, IEquatable<T>
             reader.SkipBlock();
         }
         return reader.IsAtEnd() ? settings : throw new FormatException("every line is a setting such as  name \"value\"");
+    }
+
+    private string With(string text, T wanted, (string Name, string[] Values)[] lines)
+    {
+        foreach (var (name, _) in lines)
+            text = Regex.Replace(text, $"^[ \\t]*{Regex.Escape(name)}[ \\t]+\"(?:[^\"\\\\\r\n]|\\\\[^\r\n])*\"[ \\t]*(?:\r?\n|\\z)", "", RegexOptions.Multiline, TimeSpan.FromSeconds(1));
+        if (text.Length > 0 && !text.EndsWith('\n')) text += "\n";
+        foreach (var (name, values) in lines)
+            foreach (var value in values) text += $"{name} \"{ProcessUtils.EscapeKdl(value)}\"\n";
+        // Not when such a line is written in a way this does not see, or within a comment or a block.
+        return Parse(text).Equals(wanted) ? text : throw new FormatException($"{Path.GetFileName(_path)} is written in a way that only you can change: edit the file itself");
     }
 
     /// <summary>The text with one setting in it, in its place or as a last line. The last line of a name is the one that counts.</summary>

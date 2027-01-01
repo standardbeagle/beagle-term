@@ -71,6 +71,8 @@ public class WindowAuthorityInvariantTests
         [Ss + "CallerIdentity.cs::if (client.IsWindow) _ = client.WriteLineAsync(line, CancellationToken.None);"] =
             (Needs.Any, "TellWindows: a notice without contents that there is something new to look at, for any of the user's windows"),
         // ---- local window only ------------------------------------------------------------------
+        [Ss + "CommandPolicy/CommandPolicyRpcHandler.cs::if (!client.TryDeclareWindow(request) || !client.IsLocalWindow)"] =
+            (Needs.Local, "commandPolicy.set: what Claude may run unasked is widened at the computer, never by an agent or from a phone"),
         [Ss + "Secrets/SecretRpcHandler.Backup.cs::var windows = _clients?.Values.Where(c => c.IsLocalWindow).ToArray() ?? [];"] =
             (Needs.Local, "who is told that the vault changed (without a name): the windows on this computer lend its secrets to the other hosts"),
         [Ss + "Secrets/SecretRpcHandler.Store.cs::var windows = _clients?.Values.Where(c => c.Id != client.Id && c.IsLocalWindow).ToArray() ?? [];"] =
