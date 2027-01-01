@@ -1,7 +1,6 @@
 <script lang="ts">
   /** The open goals as a list to type into, the last one a new goal. Arrow keys go through it, Escape puts it away. */
   import { onMount } from 'svelte';
-  import { minuteClock } from '$lib/stores/activity-clock.svelte';
   import { dayText, goalsMatching, type PlanGoal } from '$lib/utils/plan-goals';
   import GoalForm from './GoalForm.svelte';
 
@@ -10,11 +9,12 @@
     /** The goal it is under now. */
     current: string | null;
     busy: boolean;
+    now: number;
     onPut: (goalId: string) => void;
     onNew: (title: string, dueOn: string | null) => void;
     onCancel: () => void;
   }
-  let { goals, current, busy, onPut, onNew, onCancel }: Props = $props();
+  let { goals, current, busy, now, onPut, onNew, onCancel }: Props = $props();
 
   let typed = $state('');
   let making = $state(false);
@@ -54,12 +54,12 @@
 <!-- svelte-ignore a11y_no_static_element_interactions (keys for the whole list) -->
 <div class="choice" data-testid="goal-choice" bind:this={root} {onkeydown}>
   {#if making}
-    <GoalForm asks="both" title={typed.trim()} save="Set the goal" {busy} onSave={onNew} onCancel={() => { making = false; }} />
+    <GoalForm asks="both" title={typed.trim()} save="Set the goal" {busy} {now} onSave={onNew} onCancel={() => { making = false; }} />
   {:else}
     <label><span>Find a goal</span><input type="text" autocomplete="off" bind:this={field} bind:value={typed} data-testid="goal-find" /></label>
     <ul aria-label="Goals">
       {#each found as g (g.goal.id)}
-        {@const day = dayText(g.goal.dueOn, minuteClock.now)}
+        {@const day = dayText(g.goal.dueOn, now)}
         <li><button type="button" class="plan-row" aria-current={g.goal.id === current} aria-disabled={busy} data-testid="goal-option" onclick={() => put(g.goal.id)}>{g.goal.title}{#if day}<small>{day}</small>{/if}</button></li>
       {:else}
         <li class="none">{typed.trim() ? 'No open goal has that name.' : 'No goal is open.'}</li>
