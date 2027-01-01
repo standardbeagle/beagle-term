@@ -66,7 +66,8 @@ form-urlencoded or multipart text fields), auth (bearer, basic or API key), opti
 and the body as collapsible JSON or raw text, with Copy body. `-k` is a warning on both sides.
 
 Copy as curl is formatted by the daemon (`CurlFormatter`) and round-trips through the importer. It
-redacts `Authorization`, `Cookie` and API-key values unless *include credentials* is ticked.
+redacts credentials (the same rule as [below](#typed-credentials-are-not-persisted)) unless *include
+credentials* is ticked.
 
 The panel's binding persists the request **definition** only. A reload restores it and never
 re-sends it: the refill is a local `http:restore` that never reaches the wire.
@@ -85,11 +86,16 @@ When a panel is recorded with its desktop (`desktop.recordAttachment`, in the da
 `DesktopRpcHandler` and the GUI's `LayoutHandler` alike) and when a collection is saved
 (`HttpClientStore.SaveCollection`), `HttpCredentials.ForPersistence` blanks:
 
-- the `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `Api-Key` and
-  `X-Auth-Token` headers, and the header an API-key auth names;
+- every value whose name says that it is a credential (it holds `token`, `key`, `secret`, `password`,
+  `signature`, `auth` and the like): a header, a query parameter in the table or in the URL, a form
+  field, a pair of a URL-encoded body, a property of a JSON body and what is inside it;
+- the `Cookie` and `Set-Cookie` headers, and the header an API-key auth names;
 - the basic-auth password, the bearer token and the API key value (and typed values left in an
   auth type that is not selected);
 - a password in the URL's userinfo (`https://user:pw@host`).
+
+Free text in a body, the path of a URL and a value under a name that says nothing are kept: a saved
+request must still be the request. Use `{{secret:NAME}}` for a secret that stands there.
 
 A blanked field gets `redacted: true` and its name goes into `redactedFields`; a restored panel
 marks the fields and says which to re-enter. A value made only of `{{secret:NAME}}` /
@@ -100,10 +106,11 @@ leave; only what is written down is blanked.
 
 ## History, collections, environments
 
-History is the host's, in memory, 200 entries at most. Its list shows a URL without the password in its
-userinfo. One entry comes with its request; typed credentials are in it only when asked for
-(`includeCredentials`, what opening from history uses). A terminal gets the same entry with them
-redacted: the caller rule of `secret.credential`.
+History is the host's, in memory, 200 entries at most. Its list shows a URL without the credentials in
+it. One entry comes with its request; typed credentials are in it only when asked for
+(`includeCredentials`, what opening from history uses). A terminal (the caller rule of
+`secret.credential`) gets names only, in the list and in an entry: every header, query, field and body
+value is withheld, and references are kept.
 
 Collections and environments are files on
 the session's host: `collections.json` and `environments.json` under `<data dir>/http-client/`
@@ -113,7 +120,8 @@ environments of 500 variables. A file that cannot be read is reported, and the n
 aside as `<name>.bad-<stamp>`.
 
 Environments substitute `{{var}}`. `{{secret:NAME}}` names a BeagleTerm secret; the host resolves
-it at send time, and its value is never written to a file, sent to the frontend or logged.
+it at send time, and its value is never written to a file, sent to the frontend or logged. A response
+that sends the value back is masked, also where it stands in the base64 of a Basic sign-in.
 
 ## RPCs
 
