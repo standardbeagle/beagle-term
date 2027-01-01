@@ -236,8 +236,11 @@ describe('HttpRequestWidget', () => {
     render({ data: { request: { url: '{{base}}/a' } }, client });
     await until(() => !!host!.querySelector('[data-testid="http-environment"]'), 'environments');
     const notice = () => host!.querySelector('[data-testid="http-environment-secrets"]')?.textContent ?? '';
+    // `bind:value` reads the choice through `:checked`, which happy-dom knows for inputs only.
+    const select = q<HTMLSelectElement>('http-environment');
+    const find = select.querySelector.bind(select);
+    select.querySelector = ((s: string) => (s === ':checked' ? select.options[select.selectedIndex] ?? null : find(s))) as typeof select.querySelector;
     const pick = (name: string) => {
-      const select = q<HTMLSelectElement>('http-environment');
       select.value = name;
       select.dispatchEvent(new Event('change', { bubbles: true }));
     };
