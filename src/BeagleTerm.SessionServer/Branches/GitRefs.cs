@@ -1,15 +1,20 @@
+using System.Collections.Concurrent;
+
 namespace BeagleTerm.SessionServer.Branches;
 
 /// <summary>
-/// The references of repositories as one look sees them: read once for each repository, however many of its worktrees and branches are asked about.
-/// They move at any time, so each look makes its own, and so does whoever decides that work has landed. Not for several threads at once.
+/// The references of repositories as one look sees them: all of a look's questions are answered from the <see cref="RefsReading"/> that held
+/// when it first asked about a repository, however many of its worktrees and branches it asks about. They move at any time, so each look makes
+/// its own, and so does whoever decides that work has landed: that costs no git while nothing moved.
 /// </summary>
 internal sealed class GitRefs
 {
     private const string Heads = "refs/heads/", Origin = "refs/remotes/origin/";
 
-    private readonly Dictionary<string, IReadOnlyDictionary<string, string>> _tips = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> _defaults = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, RefsReading> _readings = new(StringComparer.Ordinal);
+
+    /// <summary>What is known of the references of a folder's repository.</summary>
+    public RefsReading Of(string folder) => RepositoryGit.PlaceOf(folder) is { } repository ? _readings.GetOrAdd(repository, RefsReading.Now) : new();
 
     /// <summary>
     /// The branch work ends up on: <c>origin</c>'s own default, else its main or master; without a remote the local one, else what is checked out.
@@ -18,10 +23,11 @@ internal sealed class GitRefs
     /// </summary>
     public async Task<(string? Reference, bool Remote, string? Sha)> MainAsync(string folder, CancellationToken ct, string? baseBranch = null)
     {
-        if (baseBranch is null && await DefaultAsync(folder, ct).ConfigureAwait(false) is var (named, told))
+        if (baseBranch is null)
         {
-            if (!told) return default;
-            if (named is not null) return (named, true, (await TipAsync(folder, named, ct).ConfigureAwait(false)).Sha);
+            if (await Of(folder).DefaultAsync(folder, ct).ConfigureAwait(false) is not { } named) return default;
+            // A default that is not there all the same is told by its missing commit.
+            if (named.Length > 0) return (named, true, (await TipAsync(folder, named, ct).ConfigureAwait(false)).Sha);
         }
         string[] candidates = baseBranch is null ? [Origin + "main", Origin + "master", Heads + "main", Heads + "master", "HEAD"] : [Origin + baseBranch, Heads + baseBranch];
         foreach (var candidate in candidates)
@@ -39,27 +45,6 @@ internal sealed class GitRefs
     {
         // Each worktree has its own.
         if (reference == "HEAD") return await RepositoryGit.CommitAsync(folder, reference, ct).ConfigureAwait(false);
-        var repository = RepositoryGit.PlaceOf(folder);
-        if (repository is null || !_tips.TryGetValue(repository, out var tips))
-        {
-            var r = await RepositoryGit.ReadAsync(folder, ["for-each-ref", "--format=%(refname)%00%(objectname)", Heads, Origin], ct).ConfigureAwait(false);
-            if (r is not { ExitCode: 0, TimedOut: false, Truncated: false }) return (null, false);
-            tips = r.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r').Split('\0')).Where(p => p.Length == 2)
-                .ToDictionary(p => p[0], p => p[1], StringComparer.Ordinal);
-            if (repository is not null) _tips[repository] = tips;
-        }
-        return (tips.GetValueOrDefault(reference), true);
-    }
-
-    /// <summary>What <c>origin</c> calls its default; a branch that is not there all the same is told by its missing commit.</summary>
-    private async Task<(string? Reference, bool Told)> DefaultAsync(string folder, CancellationToken ct)
-    {
-        var repository = RepositoryGit.PlaceOf(folder);
-        if (repository is not null && _defaults.TryGetValue(repository, out var known)) return (known, true);
-        var named = await RepositoryGit.ReadAsync(folder, ["symbolic-ref", "--quiet", Origin + "HEAD"], ct).ConfigureAwait(false);
-        if (named.TimedOut) return (null, false);
-        if (named.ExitCode != 0 || named.Stdout.Trim() is not { } target || !target.StartsWith(Origin, StringComparison.Ordinal)) return (null, true);
-        if (repository is not null) _defaults[repository] = target;
-        return (target, true);
+        return await Of(folder).RefsAsync(folder, ct).ConfigureAwait(false) is { } refs ? (refs.GetValueOrDefault(reference)?.Tip, true) : (null, false);
     }
 }
