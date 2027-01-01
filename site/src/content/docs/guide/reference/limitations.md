@@ -36,7 +36,7 @@ On Windows, BeagleTerm installs per user without administrator rights. If .NET 1
 
 ## Persistence
 
-Closing the window leaves your programs running in the session server. A **live upgrade** replaces a session server while keeping its terminals running. It works on Linux and on the local Windows session server on your own PC, though the current release's Windows in-app update doesn't use it.
+Closing the window leaves your programs running in the session server. A **live upgrade** hands running terminals to the new session server on Linux and Windows, not macOS yet. On Windows, this is the local session server on your own PC. The in-app Windows update in v1.2.0-beta.3 doesn't use it and stops the local session server.
 
 - **Scripts that shouldn't run twice:** let them finish before you stop a session server or restart after a downloaded Windows update, because the current release can start them again from the beginning.
 

@@ -107,6 +107,15 @@ describe('keybindings — context separation', () => {
   });
 });
 
+describe('keybindings — the command line', () => {
+  it('Ctrl+Shift+Enter opens a new pane, apart from Ctrl+Enter, and the help lists it', () => {
+    expect(keybindingsStore.matchCommandAction(kev({ key: 'Enter', ctrl: true, shift: true }))).toBe('command:new-pane');
+    expect(keybindingsStore.matchCommandAction(kev({ key: 'Enter', ctrl: true }))).toBe('command:alternate');
+    expect(keybindingsStore.matchCommandAction(kev({ key: 'Enter', shift: true }))).toBeNull();
+    expect(keybindingsStore.getCommandBindings().some((b) => b.keys === 'Ctrl+Shift+Enter' && b.action === 'command:new-pane')).toBe(true);
+  });
+});
+
 describe('keybindings — getKeysForAction', () => {
   it('returns the display combo for a known global action', () => {
     expect(keybindingsStore.getKeysForAction('command:focus')).toBe('Ctrl+/');
