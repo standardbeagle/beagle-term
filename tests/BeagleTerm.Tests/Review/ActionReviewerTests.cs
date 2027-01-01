@@ -482,7 +482,7 @@ public class ActionReviewerTests(ReviewProject project) : IClassFixture<ReviewPr
     [InlineData("cat away/file.txt")]
     [InlineData("ls away")]
     [InlineData("cat away/../../x")]                                     // the shell follows the link before the ..
-    [InlineData("cat away/../proj/notes.txt")]                           // goes out through the link and comes back in: inside
+    [InlineData("cat away/../proj/notes.txt")]                           // inside for the shell, another file for a program that goes by spelling
     [InlineData("cat dangling")]
     [InlineData("cat loop")]
     [InlineData("cat plain.txt")]                                        // a harmless name for .env
@@ -493,7 +493,6 @@ public class ActionReviewerTests(ReviewProject project) : IClassFixture<ReviewPr
     {
         Skip.IfNot(project.Links, "cannot make symbolic links here");
         var v = await project.RunAsync(line);
-        if (line.Contains("proj/notes", StringComparison.Ordinal)) { Assert.True(v.Allow, v.Reason); return; }
         Assert.False(v.Allow, $"{line}: ALLOWED because {v.Reason}");
     }
 
