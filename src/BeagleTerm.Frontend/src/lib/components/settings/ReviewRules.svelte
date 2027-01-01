@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The user's standing answers for "BeagleTerm reviews" — "always allow", "always ask" — on every host this window is
+   * The user's standing answers to what agents ask leave for — "always allow", "always ask" — on every host this window is
    * connected to, each removable. They are kept on the host whose agents they are about; this only lists them.
    */
   import { onMount } from 'svelte';
@@ -48,8 +48,8 @@
 </script>
 
 <SettingRow
-  label="Remembered review answers"
-  description="What you told BeagleTerm reviews to always allow, or always ask about. Each covers exactly one request in one project. Reviews only see what an agent asks permission for. Agents do some things without asking, like reading project files."
+  label="What agents may always do"
+  description="What you told BeagleTerm to always allow, or to always ask about when it reviews. Each covers exactly one request in one project. BeagleTerm only sees what an agent asks permission for. Agents do some things without asking, like reading project files."
   stacked
 >
   {#snippet control()}

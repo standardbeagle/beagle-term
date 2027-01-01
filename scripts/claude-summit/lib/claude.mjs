@@ -57,8 +57,6 @@ export const claude = {
       fs.symlinkSync('/home/demo/.claude/projects', path.join(home, '.claude/projects'));
     },
     /** Chooses plan mode; the name of the list it is in. */
-    /** The plan comes as a card that asks for it. */
-    plan: {asked: true},
     async planMode(chat) { await chat.locator('label.claude-config', {hasText: 'Permissions'}).locator('select').selectOption('plan'); return 'Permissions'; },
   },
 
