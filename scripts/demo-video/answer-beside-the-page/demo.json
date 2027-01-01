@@ -1,0 +1,65 @@
+{
+  "name": "answer-beside-the-page",
+  "poster": 22.4,
+  "segments": [
+    {
+      "id": "hook",
+      "type": "coldopen",
+      "from": "answer",
+      "at": "mark:look",
+      "dur": 2.4
+    },
+    {
+      "id": "answer",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/answer.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "Answer a question right beside the page"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "Usually, a question's in one window and the page is in another. <#0.2#> In BeagleTerm, a desktop terminal, they'll share one. I ask my coding assistant, \"Add a button to book a table.\""
+      },
+      {
+        "id": "n2",
+        "text": "By itself, the assistant opens the page it's working on beside the chat: Harbor Café, with its opening hours. The assistant's part is scripted for this film; what BeagleTerm shows is real.",
+        "minimax": {
+          "emotion": "calm"
+        }
+      },
+      {
+        "id": "n3",
+        "text": "A card opens by itself on the right, so chat, page, and question share one window. It asks, \"Where should the booking button go?\" \"At the top\" is recommended over \"Under the opening hours.\""
+      },
+      {
+        "id": "n4",
+        "text": "A layout question's easy when you can see the page. <#0.2#> Looking at Harbor Café, I won't take the recommendation: people come to this page for the opening hours."
+      },
+      {
+        "id": "n5",
+        "text": "To keep the hours first, I pick \"Under the opening hours\" and press Answer. The assistant edits the page, and it reloads right beside the chat."
+      },
+      {
+        "id": "n6",
+        "text": "There's the yellow \"Book a table\" button right under the opening hours, and the chat says it's done. <#0.2#> I never switched windows: the question sat beside the page I needed to see.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}
