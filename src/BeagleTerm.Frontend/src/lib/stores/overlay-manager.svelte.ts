@@ -87,6 +87,8 @@ export interface PtyRequestEvent {
   attachProcessId?: string;
   /** An `/acp` chat that goes on with one of its agent's earlier conversations (the agent's own id). */
   resumeAgentSessionId?: string;
+  /** With it: chosen from a list, which can be old, so the host refuses it when a chat has it open by now. */
+  fromList?: boolean;
   /** An `/acp` chat that runs already: attached to, not started. */
   attachSessionId?: string;
   /** `/claude`, with `attachProcessId`: no process to attach to, its kept conversation is read back instead. */
@@ -765,6 +767,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
           ...(event.openedByCaller ? { openedByCaller: true } : {}),
           ...(event.resume ? { resume: true } : {}),
           ...(event.resumeAgentSessionId ? { resumeAgentSessionId: event.resumeAgentSessionId } : {}),
+          ...(event.fromList ? { fromList: true } : {}),
           ...(event.attachSessionId ? { attachSessionId: event.attachSessionId } : {})
         }, { ownerProcessId });
       }

@@ -1284,7 +1284,7 @@ describe('AcpChat resumed conversation', () => {
   it('asks the host not to open a conversation chosen from the list twice', async () => {
     const session = openSession();
     session.open({ resumeAgentSessionId: 'agent-conv-1', fromList: true });
-    mountChat(session);
+    mountChat(session, { resumeAgentSessionId: 'agent-conv-1' });
     await settle();
     expect(sent('acp:create')[0]).toMatchObject({ resumeAgentSessionId: 'agent-conv-1', notIfOpen: true });
   });

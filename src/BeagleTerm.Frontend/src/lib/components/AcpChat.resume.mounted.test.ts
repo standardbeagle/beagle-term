@@ -139,7 +139,7 @@ describe('an /acp chat and its agent\'s earlier conversations', () => {
     await settle();
     await answer({ items: [row('a', { cwd: '/home/dev/web' })] });
     await press(el, 'a');
-    expect(props.onRestart).toHaveBeenCalledWith({ command: 'agy', cwd: '/home/dev/web', resumeAgentSessionId: 'a' });
+    expect(props.onRestart).toHaveBeenCalledWith({ command: 'agy', cwd: '/home/dev/web', resumeAgentSessionId: 'a', fromList: true, replacesUnused: true });
     expect(props.onOpenBeside).not.toHaveBeenCalled();
     expect(list(el)).toBeNull();
   });
@@ -152,7 +152,7 @@ describe('an /acp chat and its agent\'s earlier conversations', () => {
     await answer({ items: [row('a')] });
     await press(el, 'a');
     expect(props.onRestart).not.toHaveBeenCalled();
-    expect(props.onOpenBeside).toHaveBeenCalledWith({ command: 'agy', cwd: '/home/dev/app', resumeAgentSessionId: 'a' });
+    expect(props.onOpenBeside).toHaveBeenCalledWith({ command: 'agy', cwd: '/home/dev/app', resumeAgentSessionId: 'a', fromList: true });
   });
 
   it('goes to the chat that has it open, and starts nothing', async () => {
