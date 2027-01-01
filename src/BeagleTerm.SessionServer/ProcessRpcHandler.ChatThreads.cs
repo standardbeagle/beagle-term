@@ -29,7 +29,7 @@ internal sealed partial class ProcessRpcHandler
         }
         // The message is the chat's: only who may send into the chat may take it out.
         if (_processIndex.TryGetValue(chatId, out var chat)
-            && await OwnershipGuard.RefuseIfForeignAsync(client, request, chat.GuardedBy, ct, SubjectOf(chat)))
+            && await OwnershipGuard.RefuseIfForeignAsync(client, request, chat, ct))
             return;
         if (await _chatQueue.ClaimThreadAsync(chatId, itemId) is not { } place)
         {
@@ -175,7 +175,7 @@ internal sealed partial class ProcessRpcHandler
             return;
         }
         // The answer comes from this conversation and costs a model call: the holding window's to ask, as its queue is.
-        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.GuardedBy, ct, SubjectOf(managed))) return;
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, managed, ct)) return;
         try
         {
             await client.ReplyAsync(request, new { title = await _chatQueue.DraftTitleAsync(processId, text, ct) }, ct);
