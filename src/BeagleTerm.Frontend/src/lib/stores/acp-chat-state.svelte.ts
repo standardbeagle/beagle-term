@@ -11,6 +11,8 @@
  */
 import { createOpenAsks } from './open-asks.svelte';
 import type { AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
+import { createAcpCallResults } from './acp-call-results.svelte';
+import { createAcpPlan } from './acp-plan.svelte';
 import { createAcpActivity } from './acp-activity.svelte';
 import { createChatQueueState } from './chat-queue-state.svelte';
 import { createAcpTerminals } from './acp-terminals.svelte';
@@ -55,6 +57,8 @@ export interface AcpPermissionOption { optionId: string; name?: string; kind?: s
 export interface AcpFileChange { path: string; before: string | null; after: string; }
 export interface AcpPermissionPrompt {
   requestId: string;
+  /** The call it is about, as the turn's fold names it. */
+  callId?: string;
   title: string;
   options: AcpPermissionOption[];
   /** The changes to files the agent sent with its question; empty when it wants to change one and did not say how. */
@@ -68,8 +72,11 @@ export interface AcpPermissionPrompt {
   failure?: string;
   /** What the user had filled in then, so that it is still there (this page's memory only). */
   draft?: Record<string, unknown>;
-  /** At "BeagleTerm reviews": why this is asked, and whether a standing answer can be made from it. */
-  review?: { reason: string; risky: boolean; canRemember: boolean; subject: string | null };
+  /**
+   * What BeagleTerm read in the request: whether a standing answer can be made from it, and for what exactly (`subject`).
+   * `reason`: at "BeagleTerm reviews", why this is asked.
+   */
+  review?: { reason: string | null; risky: boolean; canRemember: boolean; subject: string | null };
 }
 
 export function createAcpChatState() {
@@ -87,6 +94,10 @@ export function createAcpChatState() {
     activity: createAcpActivity(),
     /** The agent's terminals (ACP client terminals), by id, as the daemon reports them. */
     terminals: createAcpTerminals(),
+    /** What its calls printed and changed, by the call's id. */
+    results: createAcpCallResults(),
+    /** The plan it waits for a word on. */
+    plan: createAcpPlan(),
     /**
      * The prompt on screen, or null. Set, a new one waits behind what was asked before it (open-asks.svelte.ts), and one
      * that is open is changed; null drops every one there is, and settleAsk only the one that was answered.
@@ -94,6 +105,8 @@ export function createAcpChatState() {
     get pendingPermission(): AcpPermissionPrompt | null { return asks.shown; },
     set pendingPermission(v: AcpPermissionPrompt | null) { if (v) asks.add(v); else asks.clear(); },
     settleAsk: asks.settle,
+    /** How many wait for an answer, the one on screen counted. */
+    get openAsks(): number { return asks.ids.length; },
     /**
      * The chat's permission level as the host last reported it (`acp:created`, `acp:attached`, `acp:permissionLevel`);
      * null until bound, or for a host that reports none.
@@ -127,6 +140,8 @@ export function createAcpChatState() {
     set signedOut(v) { signedOut = v; },
     /** The prompts answered, until the turn moves on. Plain: handlers only. */
     answeredPermissions: [] as AcpPermissionPrompt[],
+    /** The questions asked and not answered yet, by request: what an answer in the record is an answer to. Plain: handlers only. */
+    questions: new Map<string, AcpElicitation>(),
     /** The permission requests seen in a replay and not settled in it, the oldest first. Plain: handlers only. */
     replayedPermissions: [] as Omit<AcpPermissionPrompt, 'failure'>[]
   };

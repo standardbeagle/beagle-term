@@ -726,6 +726,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         try
         {
             await channel.SetConfigOptionAsync(sessionId, optionId, value);
+            _sender.Reply("acp:setConfigOption", RequestIds.From(payload), new Dictionary<string, object?> { ["sessionId"] = sessionId });
         }
         catch (Exception ex)
         {

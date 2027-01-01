@@ -92,7 +92,7 @@ test.describe('/acp client terminals', () => {
       await acpChatInput(page).press('Enter');
 
       // The agent asks before it runs anything: the terminal goes through the permission flow.
-      const allow = page.locator('.acp-layer .acp-option-btn', { hasText: 'Allow' });
+      const allow = page.locator('.acp-layer .acp-option-btn', { hasText: /^\s*Allow/ });
       await expect(allow, 'no permission was asked before the command ran').toBeVisible({ timeout: 30_000 });
       await expect(terminalBlock(page), 'a terminal appeared before the user allowed it').toHaveCount(0);
       await shot(page, 'acp-terminal-permission');

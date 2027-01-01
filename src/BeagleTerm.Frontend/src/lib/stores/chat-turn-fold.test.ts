@@ -58,9 +58,9 @@ describe('parseTurnFold', () => {
 describe('fold line words', () => {
   it('names only what happened, with command failures beside the commands', () => {
     expect(foldCountsText(fold().counts)).toBe('Edited 2 files · ran 3 commands (1 failed)');
-    expect(foldCountsText({ tools: 13, edits: 4, commands: 3, commandsFailed: 0, reads: 12, searches: 0, fetches: 0, other: 0, failed: 0 }))
+    expect(foldCountsText({ tools: 13, edits: 4, commands: 3, commandsFailed: 0, reads: 12, searches: 0, fetches: 0, other: 0, failed: 0, denied: 0, subagents: 0 }))
       .toBe('Edited 4 files · ran 3 commands · read 12 files');
-    expect(foldCountsText({ tools: 1, edits: 0, commands: 0, commandsFailed: 0, reads: 1, searches: 0, fetches: 0, other: 0, failed: 1 }))
+    expect(foldCountsText({ tools: 1, edits: 0, commands: 0, commandsFailed: 0, reads: 1, searches: 0, fetches: 0, other: 0, failed: 1, denied: 0, subagents: 0 }))
       .toBe('Read 1 file · 1 failed');
   });
 

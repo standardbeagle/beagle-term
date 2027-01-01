@@ -83,7 +83,12 @@ internal static class AcpReviewAdapter
             "read" => ReviewAction.Read, "search" => ReviewAction.Search, "edit" => ReviewAction.Edit, "delete" => ReviewAction.Delete,
             "move" => ReviewAction.Move, "fetch" => ReviewAction.Fetch, _ => ReviewAction.Tool,
         };
-        if (action == ReviewAction.Tool) return new ReviewRequest { Action = action, Cwd = cwd, ToolName = Str(call, "name") is { Length: > 0 } n ? Clean(n) : null };
+        if (action == ReviewAction.Tool)
+            return new ReviewRequest
+            {
+                Action = action, Cwd = cwd, ToolName = Str(call, "name") is { Length: > 0 } n ? Clean(n) : null,
+                ToolInput = call.TryGetProperty("rawInput", out var input) && input.ValueKind == JsonValueKind.Object ? input.GetRawText() : null,
+            };
         if (action == ReviewAction.Search && paths.Count == 0 && dir is null) paths.Add(".");
         if (action == ReviewAction.Search && dir is not null) paths.Add(dir);
         if (unknown is not null && action is not ReviewAction.Fetch) return Odd(cwd, $"it has a setting BeagleTerm doesn't know ({Clean(unknown)})");
