@@ -277,7 +277,7 @@ export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDep
         unreachable = true;
       }
       // else: the spawn is still out. The block is marked stopping, and the process is killed the
-      // moment it is bound (desktop.svelte.ts recordInlinePtySession); the escalation still runs,
+      // moment it is bound (inline-pty-record.ts recordInlinePtySession); the escalation still runs,
       // so a spawn that never answers ends at Dismiss as before.
     } else {
       const sessionManagerId = execution.sessionManagerId ?? processSessionManagerId(processId);

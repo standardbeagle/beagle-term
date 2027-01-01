@@ -1,6 +1,9 @@
 package main
 
-import "os"
+import (
+	"errors"
+	"os"
+)
 
 // The branches of a project whose work is not merged, as `bctl branches` (branches.go).
 
@@ -56,6 +59,22 @@ func branchesMCPTools() []mcpTool {
 			}, "branch", "reason"),
 			Annotations: destructive,
 			handler:     run("drop", "branch", "reason"),
+		},
+		{
+			Name: "merged_cleanup_list",
+			Description: "The merged branches this host's session server knows of, whether each goes by itself and why not, and what it removed: worktree, branch and the copy on the remote. " +
+				"Returns {mode, limit, counts, items:[{repository, branch, tip, worktree, verdict: due|stays|unproven, why}], records:[{id, branch, tip, worktree, at, state: going|gone|broughtBack, notPushedBack}]}. Changes nothing.",
+			InputSchema: schema(map[string]map[string]any{}),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return s.withClient(a, func(c *Client) (string, error) {
+					r, err := c.Call("mergedCleanup.list", map[string]any{})
+					if err != nil {
+						return "", errors.New(mergedCleanupRefusalText(err))
+					}
+					return string(r), nil
+				})
+			},
 		},
 	}
 }
