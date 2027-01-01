@@ -7,8 +7,8 @@
     "node": ">=22.23.4"
   },
   "scripts": {
-    "dev": "astro dev",
-    "build": "astro build",
+    "dev": "node scripts/fetch-films.mjs && astro dev",
+    "build": "node scripts/fetch-films.mjs && astro build",
     "preview": "astro preview",
     "check": "astro check",
     "check:old-urls": "node scripts/check-old-urls.mjs",
