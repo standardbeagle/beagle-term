@@ -62,6 +62,7 @@
   import { errandsSaid } from '$lib/utils/errand-words';
   import { openUrlOnPhone } from './open-link';
   import ChatView from './components/ChatView.svelte';
+  import { chatsToAnswer } from './chat-model';
   import { createMobileChats, type MobileChats } from './chats.svelte';
   import { startInputMode, inputMode } from '$lib/stores/input-mode.svelte';
   import { planView, type PlanPage } from '$lib/stores/plan-view.svelte';
@@ -348,8 +349,7 @@
     // Opening the computer's pages goes with Full terminal.
     void phonePage.refresh();
   };
-  /** Chats that wait on the user, for the dock's count. */
-  const chatsWaiting = $derived(chats ? chats.chats.filter((c) => !c.exited && c.waiting > 0).length : 0);
+  const chatsWaiting = $derived(chats ? chatsToAnswer(chats.chats) : 0);
   /** A chat's project, for the open chat's title. */
   const chatWhere = (chatId: string): string | null => {
     const c = chats?.chats.find((x) => x.chatId === chatId);

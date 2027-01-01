@@ -73,13 +73,13 @@
     border: 1px solid var(--border); border-radius: 6px; outline: none; overflow: hidden; }
   header { display: flex; align-items: center; gap: 0.75rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); }
   .titles { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-  .branch { font-size: 0.85em; opacity: 0.85; }
+  .branch { font-size: 0.85em; color: var(--text-muted); }
   .close { background: transparent; border: none; color: inherit; cursor: pointer; font-size: 1.25rem; line-height: 1; }
   .body { margin: 0; padding: 0.5rem 0.75rem; overflow: auto; font-size: calc(13 * var(--px)); white-space: pre-wrap; word-break: break-all; }
-  .diff-add { color: var(--accent-green); background-color: color-mix(in srgb, var(--accent-green) 10%, transparent); }
-  .diff-del { color: var(--accent-red); background-color: color-mix(in srgb, var(--accent-red) 10%, transparent); }
+  .diff-add { color: var(--tx-done); background-color: color-mix(in srgb, var(--accent-green) 10%, transparent); }
+  .diff-del { color: var(--tx-error); background-color: color-mix(in srgb, var(--accent-red) 10%, transparent); }
   .diff-ctx { color: var(--fg-muted); }
   .error, .muted { margin: 0.5rem 0.75rem; }
-  .muted { opacity: 0.75; }
-  .error { color: var(--accent-red); }
+  .muted { color: var(--text-muted); }
+  .error { color: var(--tx-error); }
 </style>

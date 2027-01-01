@@ -45,6 +45,8 @@ interface TranscriptEntry {
 /** What somebody said: the user, the agent, or this app about the chat. */
 export interface ProseMessage extends TranscriptEntry {
   role: 'user' | 'assistant' | 'system';
+  /** The app's word that a turn failed: it stands out. */
+  failed?: true;
   /**
    * The daemon's name for the text segment this prose is (`segKey` on `acp:delta`). The turn's fold
    * says by it whether the passage is short narration folded with the work.
@@ -511,8 +513,8 @@ export function chatStatusText(session: Pick<AiChatSession, 'status' | 'blockedO
 }
 
 /** Says something in the transcript that neither the user nor the agent wrote. */
-export function systemNote(session: Pick<AiChatSession, 'messages'> & Partial<Pick<AiChatSession, 'point'>>, content: string): void {
-  session.messages = [...session.messages, { ...(session.point ?? HERE).mark(), role: 'system', content }];
+export function systemNote(session: Pick<AiChatSession, 'messages'> & Partial<Pick<AiChatSession, 'point'>>, content: string, failed = false): void {
+  session.messages = [...session.messages, { ...(session.point ?? HERE).mark(), role: 'system', content, ...(failed ? { failed: true as const } : {}) }];
 }
 
 /**

@@ -441,11 +441,11 @@ public class ActivityClassifierTests
     [Fact]
     public void AnAgentWithNoBusyMarker_IsIdleOnlyAfterALongQuiet()
     {
-        // opencode draws nothing the table reads as busy: silence is all there is to go on.
+        // Aider draws nothing the table reads as busy: silence is all there is to go on.
         const string screen = "> \n  ? for shortcuts";
 
-        Assert.Equal(ActivityClassifier.Working, Decide("opencode", screen, TimeSpan.FromSeconds(2)).State);
-        Assert.Equal(ActivityClassifier.Idle, Decide("opencode", screen, ActivityClassifier.QuietBeforeIdle).State);
+        Assert.Equal(ActivityClassifier.Working, Decide("aider", screen, TimeSpan.FromSeconds(2)).State);
+        Assert.Equal(ActivityClassifier.Idle, Decide("aider", screen, ActivityClassifier.QuietBeforeIdle).State);
     }
 
     // ---- a program that draws a busy marker: its absence ends the turn ---------------------------

@@ -608,9 +608,10 @@ async function expectInputTakesCommands(page: Page, command: string, timeoutMs =
 /**
  * Helper to run a command and wait for completion.
  * Fills the textarea, presses Enter, waits for a new execution to appear, waits for the daemon
- * to have STARTED it, then waits for the session to read idle again (command finished).
+ * to have STARTED it, then waits for the session to read idle again (command finished), for
+ * `finishMs` at most.
  */
-export async function runCommand(page: Page, command: string): Promise<void> {
+export async function runCommand(page: Page, command: string, finishMs = 30_000): Promise<void> {
   const ta = textarea(page);
   const pending = page.locator(`${active}.execution-block[data-execution-id^="pending-"]`);
   const shownIds = () => page.locator(`${active}.execution-block`)
@@ -643,7 +644,7 @@ export async function runCommand(page: Page, command: string): Promise<void> {
   // (allowing command queueing), so we check the placeholder instead.
   // "Enter command" means the session is idle; "Running" means still executing.
   await expect(ta).toHaveAttribute("placeholder", /Enter command/, {
-    timeout: 30_000,
+    timeout: finishMs,
   });
 }
 

@@ -14,6 +14,7 @@ import { themeStore } from '$lib/theme/theme.svelte';
 import { parseOsc52Request } from './osc52';
 import { applyOsc52 } from './clipboard-policy';
 import { keepScrollbarVisible } from './xterm-scrollbar';
+import { resizeWhileHidden } from './xterm-hidden-resize';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { clipboardPrompt } from '$lib/stores/clipboard-prompt.svelte';
 import { osc133ExitCode, osc133Kind, pickPromptLine } from './shell-marks';
@@ -397,6 +398,8 @@ export function createPtyInstance(
   const unregisterBottom = registerXtermBottom(container, () => terminal.scrollToBottom());
   // The scrollbar is shown whenever there is history to scroll, not only after a hover (xterm-scrollbar.ts).
   keepScrollbarVisible(terminal);
+  // Fitted while off screen, it goes on following its output (xterm-hidden-resize.ts).
+  const hiddenResize = resizeWhileHidden(terminal);
   // WebGL needs the opened terminal (gpu-renderer.ts: why, and when it is given back).
   const { WebglAddon } = xterm;
   const renderer = attachGpuRenderer(terminal, gpu && WebglAddon ? () => new WebglAddon() : undefined);
@@ -502,6 +505,7 @@ export function createPtyInstance(
     },
     hasImages: () => ((imageAddon as { storageUsage?: number } | null)?.storageUsage ?? 0) > 0,
     dispose: () => {
+      hiddenResize.dispose();
       blink.dispose();
       blinkData.dispose();
       terminal.textarea?.removeEventListener('focus', onBlinkFocus);

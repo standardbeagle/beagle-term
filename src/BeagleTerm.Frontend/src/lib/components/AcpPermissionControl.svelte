@@ -91,7 +91,7 @@
   }
 
   .acp-level-label {
-    opacity: 0.7;
+    color: var(--text-muted);
   }
 
   .acp-level select {
@@ -117,7 +117,7 @@
     font-size: 0.7rem;
     font-weight: 700;
     letter-spacing: 0.02em;
-    color: var(--bg-primary);
+    color: black;
     background: var(--intent-warning);
   }
 
@@ -159,7 +159,7 @@
   .acp-level-confirm button.danger {
     background: var(--intent-warning);
     border-color: var(--intent-warning);
-    color: var(--bg-primary);
+    color: black;
     font-weight: 600;
   }
 </style>

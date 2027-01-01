@@ -16,6 +16,7 @@
   import type { Snippet } from 'svelte';
   import AgentCarousel from './surfaces/AgentCarousel.svelte';
   import PostMarker from './posts/PostMarker.svelte';
+  import ChatAnnouncer from './ai/ChatAnnouncer.svelte';
   import ChatComposer from './ai/ChatComposer.svelte';
   import ChatTranscript from './ai/ChatTranscript.svelte';
   import { createChatStop } from '$lib/stores/chat-stop.svelte';
@@ -43,6 +44,8 @@
     agent: string;
     assistantLabel: string;
     emptyStateText: string;
+    /** Only a saved conversation: nothing is ever written here, so no draft is kept. */
+    readOnly?: boolean;
   }
 
   interface Props {
@@ -123,6 +126,10 @@
     emptyExtra?: Snippet;
     /** A command the provider answers itself, wherever the chat stands: true, and it goes no further. */
     onLocalCommand?: (content: string) => boolean;
+    /** The agent's folder on its host, as far as the window knows it: whose files `@` offers. */
+    folder?: string | null;
+    /** What the agent asks the user, in words, where the session itself does not hold it. */
+    asks?: string | null;
     /** The agent would refuse a message now: its status is a warning. */
     refuses?: boolean;
     /** Extra overlays (permission/question dialogs). */
@@ -171,7 +178,7 @@
     onQueueMessage, onNewThread, queuedCount = 0,
     desktopId,
     onClose, onEnd, onBackground, onInsertCommand,
-    headerExtra, headerRightExtra, messagesExtra, belowMessages, foldRowDetail, emptyExtra, onLocalCommand, refuses = false, overlays,
+    headerExtra, headerRightExtra, messagesExtra, belowMessages, foldRowDetail, emptyExtra, onLocalCommand, asks = null, refuses = false, folder = null, overlays,
     slashCommands = [], reattachFailure = null, recoveredNotice = null
   }: Props = $props();
 
@@ -384,11 +391,13 @@
   onfocusin={() => (userInChat = true)}
   onfocusout={(e) => { if (!(e.relatedTarget instanceof Node && rootRef?.contains(e.relatedTarget))) userInChat = false; }}
   data-asking={highlightsQuestion(panelState, userInChat) ? '' : undefined}>
-  <StateRing state={panelState} still seen={!highlightsQuestion(panelState, userInChat)} />
+  <StateRing state={panelState} still announce={false} seen={!highlightsQuestion(panelState, userInChat)} />
+  <ChatAnnouncer {session} state={panelState} agent={provider.assistantLabel} {asks} {refuses} />
   <div class="chat-header">
     <div class="header-left">
       <AgentIcon agent={provider.agent} />
       <span class="title">{provider.title}</span>
+      <span class="status" data-testid="chat-status" class:connected={session.isConnected} class:refuses={refuses || session.status === SIGNED_OUT} title={chatStatusText(session)}>{chatStatusText(session)}</span>
       {#if surfaceOwner}<PostMarker owners={[surfaceOwner]} inTitle />{/if}
       {#if queuedCount > 0}
         <span class="queued-count" data-testid="chat-queued-count"
@@ -411,9 +420,26 @@
       {#if headerExtra}
         {@render headerExtra()}
       {/if}
-      <span class="status" class:connected={session.isConnected} class:refuses={refuses || session.status === SIGNED_OUT} title={chatStatusText(session)}>{chatStatusText(session)}</span>
     </div>
-    <div class="header-right">
+    <div class="header-keep">
+      {#if session.isProcessing}
+        <button
+          type="button"
+          class="abort-btn"
+          data-testid="chat-stop"
+          onclick={turnStop.stop}
+          title={turnStop.stopping ? 'Waiting for the agent to stop — click again to stop waiting now' : 'Stop response (Escape)'}
+        >{turnStop.stopping ? 'Stopping…' : 'Stop'}</button>
+      {/if}
+      <!-- Always present and never waits on the host: the overlay goes at once, and the close
+           itself is confirmed in the background (agent-close), with a toast when it is not. -->
+      <button type="button" class="close-btn" data-testid="chat-close" data-panel-close onclick={() => onClose?.()}
+        title={pane ? 'Close: the agent keeps running, on the dock' : 'Close (Escape)'}
+        aria-label={pane ? 'Close the chat (the agent keeps running)' : 'Close the chat'}>
+        ✕
+      </button>
+    </div>
+    <div class="header-right" data-testid="chat-tools">
       {#if headerRightExtra}
         {@render headerRightExtra()}
       {/if}
@@ -431,15 +457,6 @@
           onclick={() => composer?.compact()}
           title="Have the agent summarize the conversation so far to free context (its own /compact)"
         >Compact</button>
-      {/if}
-      {#if session.isProcessing}
-        <button
-          type="button"
-          class="abort-btn"
-          data-testid="chat-stop"
-          onclick={turnStop.stop}
-          title={turnStop.stopping ? 'Waiting for the agent to stop — click again to stop waiting now' : 'Stop response (Escape)'}
-        >{turnStop.stopping ? 'Stopping…' : 'Stop'}</button>
       {/if}
       {#if pane}
         <button
@@ -469,13 +486,6 @@
           Background
         </button>
       {/if}
-      <!-- Always present and never waits on the host: the overlay goes at once, and the close
-           itself is confirmed in the background (agent-close), with a toast when it is not. -->
-      <button type="button" class="close-btn" data-testid="chat-close" data-panel-close onclick={() => onClose?.()}
-        title={pane ? 'Close: the agent keeps running, on the dock' : 'Close (Escape)'}
-        aria-label={pane ? 'Close the chat (the agent keeps running)' : 'Close the chat'}>
-        ✕
-      </button>
     </div>
   </div>
   <AgentStatsStrip stats={session.stats} />
@@ -523,7 +533,7 @@
   <ChatComposer bind:this={composer} {session} title={provider.title} chatRoot={rootRef}
     onStop={turnStop.stop} onUserHere={noteSeen} {canCompact} promptCacheId={promptCacheId ?? surfaceOwner}
     {onSendMessage} {onAbortRequest} {onQueueMessage} {onNewThread}
-    {onClose} {onEnd} {onBackground} {onLocalCommand} {slashCommands} />
+    {onClose} {onEnd} {onBackground} {onLocalCommand} {slashCommands} {sessionManagerId} {folder} readOnly={provider.readOnly ?? false} />
 
   {#if intake.dropping}
     <div class="drop-files" data-testid="chat-drop">Drop to attach to your message</div>
@@ -552,22 +562,36 @@
     position: relative;
   }
 
+  /* Two rows: what this chat is and does, then its tools. The tools never take the room of the status. */
   .chat-header {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 4px var(--spacing-sm);
     padding: var(--spacing-sm) var(--spacing-md);
     background: linear-gradient(90deg, var(--bg-tertiary) 0%, color-mix(in srgb, var(--provider-accent) 15%, var(--bg-tertiary)) 100%);
     border-bottom: 1px solid var(--provider-accent);
     flex-shrink: 0;
   }
 
+  /* What does not fit whole goes to the next line; only what is longer than a line is cut. */
   .header-left {
+    display: flex;
+    flex: 1 1 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px var(--spacing-sm);
+    min-width: 0;
+  }
+
+  .header-left > :global(*) {
+    max-width: 100%;
+  }
+
+  .header-keep {
     display: flex;
     align-items: center;
     gap: var(--spacing-sm);
-    /* The place chip shrinks (ellipsis) before the header's controls do. */
-    min-width: 0;
   }
 
   .title {
@@ -582,36 +606,32 @@
     padding: 2px 8px;
     border-radius: 10px;
     background: var(--bg-secondary);
-    /* What the chat does now is read before where it works: the folder gives way first. */
-    flex-shrink: 0;
-    max-width: 60%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .status.connected {
-    color: var(--accent-green);
+    color: var(--tx-done);
     background: color-mix(in srgb, var(--accent-green) 15%, var(--bg-secondary));
   }
 
   .status.refuses {
-    color: var(--intent-warning);
+    color: var(--tx-warn);
     background: color-mix(in srgb, var(--intent-warning) 15%, var(--bg-secondary));
   }
 
   .header-right {
     display: flex;
+    flex: 1 0 100%;
     align-items: center;
-    /* Two rows before the controls run over the status. */
     flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 4px var(--spacing-sm);
+    gap: 4px 6px;
   }
 
   .abort-btn {
     padding: 4px 12px;
-    background-color: var(--intent-error);
+    background-color: color-mix(in srgb, var(--intent-error) 80%, black);
     border: none;
     border-radius: 4px;
     color: white;
@@ -622,31 +642,12 @@
   }
 
   .abort-btn:hover {
-    background-color: color-mix(in srgb, var(--intent-error) 85%, white);
+    background-color: color-mix(in srgb, var(--intent-error) 70%, black);
   }
 
-  .background-btn {
-    padding: 4px 12px;
-    background-color: var(--intent-warning);
-    border: none;
-    border-radius: 4px;
-    color: var(--bg-primary);
-    font-size: 0.8em;
-    font-weight: 500;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-
-  .background-btn:hover {
-    background-color: color-mix(in srgb, var(--intent-warning) 85%, white);
-  }
-
-  .background-btn:active {
-    transform: scale(0.98);
-  }
-
+  .background-btn,
   .pane-mode-btn {
-    padding: 4px 10px;
+    padding: 4px 8px;
     background: var(--bg-tertiary);
     border: 1px solid var(--border-color);
     border-radius: 4px;
@@ -655,6 +656,7 @@
     cursor: pointer;
   }
 
+  .background-btn:hover,
   .pane-mode-btn:hover {
     color: var(--fg-primary);
   }
@@ -763,6 +765,7 @@
 
   /* Where the agent runs, in words, beside its place chip: muted, and the first to give up room. */
   .chat-where {
+    flex: 1 1 14rem;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;

@@ -28,6 +28,7 @@ scripts/demo-video/
   assets/                logo for the brand overlay
   close-the-window/      film: reopen the app, and the build is further along (persistence page)
   more-than-one-prompt/  film: more than one prompt in one window (README, landing page, guide)
+  needs-you/             film: two coding agents that report nothing, and their tabs say who waits (played back, no account)
   latest/                what's new: dock columns, rail lenses, status bar, project chips, exited tiles
   <name>/                one directory per video: demo.json + segments/*.mjs
   powershell/            PowerShell / Windows feature videos (a separate body of work)

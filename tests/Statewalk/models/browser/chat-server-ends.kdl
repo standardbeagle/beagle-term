@@ -4,6 +4,7 @@
 // resume, and offers to start over at once, without a reload and with what was typed still there: one new agent, and an empty
 // conversation.
 // Closed in any of these states, a chat stays away.
+// What was typed and not sent when its agent ended is there until it is sent, also after a reload and in the chat started over.
 //
 // The chat is the real panel in a browser over a real session server, once /claude and once /acp (the driver's adapters). In each state
 // the driver also holds the page to this: every message once, in order, and one running agent where the chat has one, none otherwise.

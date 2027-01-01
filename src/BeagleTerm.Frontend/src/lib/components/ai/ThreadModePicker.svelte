@@ -47,7 +47,7 @@
   }
 
   .thread-mode-label {
-    opacity: 0.7;
+    color: var(--text-muted);
   }
 
   .thread-mode select {

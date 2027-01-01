@@ -86,6 +86,7 @@ public sealed class HostWorkRoutingTests : IDisposable
         { "git:branch:create", """ "cwd":"C:\\app","name":"x" """ },
         { "db:connect", """ "provider":"sqlite","connectionString":"Data Source=C:\\app\\a.db" """ },
         { "files:list", """ "path":"C:\\app" """ },
+        { "files:complete", """ "cwd":"C:\\app","query":"web" """ },
         { "files:read", """ "path":"C:\\app\\web.config" """ },
         { "files:write", """ "path":"C:\\app\\web.config","content":"x","expectedVersion":"v1" """ },
         { "files:locate", """ "path":"." """ },

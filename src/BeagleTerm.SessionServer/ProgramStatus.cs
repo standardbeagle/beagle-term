@@ -21,7 +21,8 @@ namespace BeagleTerm.SessionServer;
 /// <param name="UpdatedAt">When the report that made it arrived (UTC).</param>
 /// <param name="Source">
 /// Which sequence made it: <c>osc7501</c>, or an alias — <c>beagle-state</c> (<c>OSC 1337;BeagleState=</c>),
-/// <c>beagle-status</c> (<c>OSC 1337;BeagleStatus=</c>), <c>osc9-4</c> (ConEmu progress).
+/// <c>beagle-status</c> (<c>OSC 1337;BeagleStatus=</c>), <c>osc9-4</c> (ConEmu progress) — or, for an agent that reports
+/// nothing, its <c>notification</c> (OSC 9, 777, 99) or its <c>bell</c> (<see cref="ProgramStatusSet.ApplyNotification"/>).
 /// </param>
 internal sealed record ProgramStatusRecord(
     string? Id, string State, string? Kind, int? Progress, string? App, string? Title, string? Msg,
@@ -73,6 +74,14 @@ internal static class ProgramStatusProtocol
     public const string SourceBeagleState = "beagle-state";
     public const string SourceBeagleStatus = "beagle-status";
     public const string SourceOsc94 = "osc9-4";
+    public const string SourceNotification = "notification";
+    public const string SourceBell = "bell";
+
+    /// <summary>
+    /// Whether a record from <paramref name="source"/> holds only until a key that can answer it or the program's next
+    /// output: such a sequence says that something is asked, and nothing says when that is over.
+    /// </summary>
+    internal static bool EndsWhenAnswered(string source) => source is SourceBeagleState or SourceNotification or SourceBell;
 
     /// <summary>Whole sequence, OSC through ST.</summary>
     public const int MaxSequenceBytes = 4096;
@@ -368,6 +377,30 @@ internal sealed class ProgramStatusSet
         return msg is not null && ApplyCore(new(ProgramStatusProtocol.Idle, Msg: msg), now, ProgramStatusProtocol.SourceBeagleStatus);
     }
 
+    /// <summary>
+    /// The id of the record an agent's notification or bell makes: one of its own, so that a progress sequence, which speaks
+    /// for the root record, neither ends it nor is lost under it.
+    /// </summary>
+    internal const string NotificationId = "notification";
+
+    /// <summary>
+    /// An agent CLI that does not report its state has notified the user or rung the bell: it needs them. Never "done", also
+    /// when its words say so: the text is its own, in any language, and a finished turn is the user's move as well. The caller
+    /// asks only for an agent that has not reported (<see cref="ClearNotification"/>).
+    /// </summary>
+    /// <param name="source"><see cref="ProgramStatusProtocol.SourceNotification"/> or <see cref="ProgramStatusProtocol.SourceBell"/>.</param>
+    public bool ApplyNotification(string source, string agent, string title, string body, DateTime now)
+    {
+        // A bell beside a notification has no words of its own: it keeps the notification's.
+        if (source == ProgramStatusProtocol.SourceBell && _records.TryGetValue(NotificationId, out var standing))
+            (source, title, body) = (standing.Record.Source, standing.Record.Title ?? "", standing.Record.Msg ?? "");
+        return ApplyCore(new(ProgramStatusProtocol.Blocked, NotificationId, App: agent, Title: title.Length == 0 ? null : title,
+            Msg: body.Length == 0 ? null : body), now, source);
+    }
+
+    /// <summary>The agent reports its state itself: what was read from its notification or bell goes. True when there was one.</summary>
+    public bool ClearNotification() => RemoveWhere(r => r.Source is ProgramStatusProtocol.SourceNotification or ProgramStatusProtocol.SourceBell);
+
     /// <summary>Whether a <c>clear</c> of <paramref name="cleared"/> takes the record <paramref name="id"/>.</summary>
     internal static bool IsUnder(string id, string? cleared) =>
         cleared is null || id == cleared || cleared.Length > 0 && id.StartsWith(cleared + "/", StringComparison.Ordinal);
@@ -541,6 +574,8 @@ internal sealed class ProgramStatusSet
 /// <item>a question the daemon itself is holding open on the terminal (<c>BeginUserWait</c>) — needs-input;</item>
 /// <item>the program's own word — the newest of its program-status records (below) and an RPC report
 ///   (<c>process.reportActivity</c>, fresh until it prints after it or someone presses a key that can answer it);</item>
+/// <item>the notification or bell of an agent that reports nothing (<see cref="ProgramStatusSet.ApplyNotification"/>) — needs-input
+///   until a key that can answer it, its next output or its first report;</item>
 /// <item>the screen classifier.</item>
 /// </list>
 /// Among the records: any <c>blocked</c> record (root or child — a worker waiting on the user is the user's
@@ -716,6 +751,14 @@ internal static class AgentStatusApps
     /// (<see cref="ProgramStatusSet.CloseEndedTasks"/>), or null for an agent whose hook reports no tasks.
     /// </summary>
     public static IReadOnlySet<string>? For(string? agent) => agent is null ? null : ClosedByHook.GetValueOrDefault(agent);
+
+    /// <summary>
+    /// Whether a record of <paramref name="app"/> (null: it names none) is what <paramref name="agent"/> says of itself. An agent
+    /// that has just started may report before it is found (null): then any agent's record is its word.
+    /// </summary>
+    public static bool IsWordOf(string? agent, string? app) =>
+        AgentCatalog.Find(agent) is not { } running ? IsAgents(app)
+        : app is null || running.StatusAppUnknown || running.StatusApps.Contains(app, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Whether <paramref name="app"/> is an agent CLI's own, not a program's that it ran.</summary>
     public static bool IsAgents(string? app) => app is not null && Agents.Contains(app);

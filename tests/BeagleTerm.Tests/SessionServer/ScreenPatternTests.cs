@@ -34,8 +34,11 @@ public class ScreenPatternTests
         "Do you want to proceed?", "Would you like to proceed?", "Allow execution of: 'x'?", "│ ❯ 1. Yes", " 1. Yes, and more", "› Yes, proceed (y)", "● Allow once",
         "│ ☐ Which one do you want? │", "Which one?", "Enter to select · ↑/↓ to navigate · Esc to cancel", "↑/↓ to navigate · Esc to cancel",
         "❯ Looks good — save it\n  Discard and exit", "Discard and exit\n ↑ 7 more lines\n enter to confirm · esc to cancel\n",
+        "Discard and exit\nenter to confirm · esc to cancel",
         "Proceed? [Y/n] ", "password for me: ", "Enter the verification code (6 digits): ", "Press any key to continue . . .",
         "Password: ●●●●", "ANTHROPIC_API_KEY", "Your PIN", "Welcome to Claude Code", "1.2k tokens used", "see ~/code/app", "in /usr/key/x",
+        "⬝⬝■■ esc interrupt", "△ Permission required", "Allow once  Allow always  Reject  enter confirm", "┃ tea or coffee?",
+        "↑↓ select  enter submit  esc dismiss",
     ];
 
     /// <summary>What the screens below are made of: every word and mark a pattern looks for, and what may stand between them.</summary>
@@ -48,7 +51,11 @@ public class ScreenPatternTests
         "Enter to select", "Enter to confirm", "Looks good — save it\n", "Discard and exit\n", "to navigate", "Esc to cancel", "general-purpose", " (+3)",
         "[Y/n]", "(yes/no/[fingerprint])", "y/n", "password", " for me", "Passphrase", "verification code", "token", "Press any key", " to continue", " . . .",
         "api-key", "Claude Code", "7k tokens", " ~/", "C:\\", "/", "*", "•",
+        "┃", "△ ", "esc interrupt", "enter confirm", "enter submit", "esc dismiss",
     ];
+
+    /// <summary>Enough that each of <see cref="Rows"/> comes up: a row added there makes the others rarer.</summary>
+    private const int Screens = 12_000;
 
     private static IReadOnlyList<(string Name, Regex Pattern)> Patterns { get; } =
         [.. typeof(ActivityClassifier).GetProperties(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)
@@ -112,7 +119,7 @@ public class ScreenPatternTests
         var reference = new Regex(WithoutBound(name), pattern.Options | RegexOptions.NonBacktracking);
         var random = new Random(20261225);
         var found = new int[pattern.GetGroupNumbers().Length];
-        for (var i = 0; i < 6000; i++)
+        for (var i = 0; i < Screens; i++)
         {
             var screen = new StringBuilder();
             if (i % 2 == 0) AppendRow(screen, random);
@@ -123,7 +130,7 @@ public class ScreenPatternTests
             foreach (Match m in pattern.Matches(text))
                 for (var g = 0; g < found.Length; g++) if (m.Groups[g].Success) found[g]++;
         }
-        Assert.All(found, (n, g) => Assert.True(n >= 10, $"{name}: group {g} matched {n} times in 6000 screens"));
+        Assert.All(found, (n, g) => Assert.True(n >= 10, $"{name}: group {g} matched {n} times in {Screens} screens"));
 
         static void AppendRow(StringBuilder screen, Random random)
         {

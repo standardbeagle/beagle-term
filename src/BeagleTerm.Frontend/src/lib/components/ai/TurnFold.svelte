@@ -162,7 +162,7 @@
   .fold-line:hover { background: var(--bg-tertiary); }
   .fold-line[aria-expanded='true'] { border-left-color: var(--accent); }
   .running .fold-line { border-left-color: var(--accent); }
-  .failed .fold-line { border-left-color: var(--intent-error); color: var(--intent-error); }
+  .failed .fold-line { border-left-color: var(--intent-error); color: var(--tx-error); }
 
   .caret { width: 0.8em; flex-shrink: 0; }
   .fold-text { flex-shrink: 0; font-variant-numeric: tabular-nums; }
@@ -172,7 +172,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    opacity: 0.85;
+    color: var(--text-muted);
   }
 
   .edit-share {
@@ -212,7 +212,7 @@
     border-left: 2px solid var(--border-color);
   }
   .fold-row.child { margin-left: 1rem; }
-  .fold-row.status-failed { border-left-color: var(--intent-error); color: var(--intent-error); }
+  .fold-row.status-failed { border-left-color: var(--intent-error); color: var(--tx-error); }
   .fold-row.status-in_progress,
   .fold-row.status-pending { border-left-color: var(--accent); }
   .fold-row.status-interrupted { border-left-color: var(--intent-warning); }
@@ -222,5 +222,5 @@
   .row-toggle { padding: 0; border: none; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .row-toggle:hover { text-decoration: underline; }
   .row-detail { grid-column: 1 / -1; min-width: 0; }
-  .row-time { font-variant-numeric: tabular-nums; opacity: 0.7; white-space: nowrap; }
+  .row-time { font-variant-numeric: tabular-nums; color: var(--text-muted); white-space: nowrap; }
 </style>
