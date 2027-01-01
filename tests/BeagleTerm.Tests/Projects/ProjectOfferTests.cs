@@ -1,4 +1,5 @@
 using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.Projects;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
@@ -523,6 +524,88 @@ public sealed class ProjectOfferTests : IDisposable
         After(TimeSpan.FromDays(400), reg);
         Assert.False(reg.IsOffered(old));
         Assert.NotNull(reg.Get(old));
+    }
+
+    /// <summary>Recorded before links were followed: the project goes on under its real folder's key, with its pin and what is filed.</summary>
+    [SkippableFact]
+    public void A_project_recorded_through_a_link_is_offered_once_and_keeps_its_pin_and_what_is_filed()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a symbolic link needs a privilege there");
+        var db = Path.Combine(_temp.Path, "data", "projects.db");
+        HashSet<string> filed = [];
+        List<string> running = [];
+        OfferReason[] reasons = [new("backlog", Keys: () => filed, Move: m => { if (filed.Remove(m.From)) filed.Add(m.To); }), new("terminals", Folders: () => running)];
+        var reg = NewRegistry(db, reasons);
+        var real = ProjectRegistry.NormalizeFolder(RepoPaths.RealPath(Folder(_home, "disk/app")))!;
+        var link = Path.Combine(_home, "app");
+        Directory.CreateSymbolicLink(link, real);
+        var old = Open(reg, link);
+        reg.SetPinned(old, true);
+        filed.Add(old);
+        After(TimeSpan.FromDays(1), reg);
+        Assert.True(reg.IsOffered(old)); // nothing has opened it since: it stays as it is
+
+        reg = NewRegistry(db, reasons);
+        var now = Open(reg, real);
+        Assert.NotEqual(old, now);
+        After(ProjectOffer.MoveAfter, reg);
+
+        Assert.Equal([now], reg.ListOffered().Select(e => e.Key));
+        Assert.Equal((false, true), (reg.Get(old)!.Pinned, reg.Get(now)!.Pinned));
+        Assert.Equal([now], filed);
+    }
+
+    /// <summary>With an origin the key stays, so the checkout itself takes its real name.</summary>
+    [SkippableFact]
+    public void A_checkout_recorded_through_a_link_is_one_checkout_with_its_real_name()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a symbolic link needs a privilege there");
+        var reg = NewRegistry();
+        var real = ProjectRegistry.NormalizeFolder(RepoPaths.RealPath(Folder(_home, "disk/app")))!;
+        var link = Path.Combine(_home, "app");
+        Directory.CreateSymbolicLink(link, real);
+        var key = OpenCloned(reg, link);
+        reg.Review();
+
+        Assert.Equal(key, OpenCloned(reg, real));
+        Assert.Equal([real], reg.Get(key)!.Checkouts.Select(c => c.Root));
+    }
+
+    /// <summary>A shell says the folder it is in as it was typed; what runs there holds the project all the same.</summary>
+    [SkippableFact]
+    public void A_terminal_in_a_folder_named_through_a_link_holds_the_project_there()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a symbolic link needs a privilege there");
+        List<string> running = [];
+        var reg = NewRegistry(reasons: new OfferReason("terminals", Folders: () => running));
+        var real = ProjectRegistry.NormalizeFolder(RepoPaths.RealPath(Folder(_tmp, "clone")))!;
+        var link = Path.Combine(_home, "clone");
+        Directory.CreateSymbolicLink(link, real);
+        var key = Open(reg, real);
+        running.Add(link);
+
+        After(ProjectOffer.TemporaryKeep * 2, reg);
+        Assert.Equal([key], reg.ListOffered().Select(e => e.Key));
+        running.Clear();
+        After(ProjectOffer.TemporaryKeep, reg);
+        Assert.Empty(reg.List());
+    }
+
+    /// <summary>A repository is recorded by where it really is, and the temp directory may be named through a link (a CI runner's).</summary>
+    [SkippableFact]
+    public void A_temp_or_home_directory_named_through_a_link_is_known_by_its_real_name_too()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a symbolic link needs a privilege there");
+        var link = Path.Combine(_temp.Path, "link");
+        Directory.CreateSymbolicLink(link, _temp.Path);
+        var places = new FolderPlaces([Path.Combine(link, "tmp")], Path.Combine(link, "home"));
+
+        foreach (var at in new[] { link, RepoPaths.RealPath(_temp.Path) })
+        {
+            Assert.Equal(FolderPlace.Temporary, places.ByPath(Path.Combine(at, "tmp", "clone")));
+            Assert.Equal(FolderPlace.AgentWork, places.ByPath(Path.Combine(at, "home", ".cache", "x")));
+            Assert.Equal(FolderPlace.Real, places.ByPath(Path.Combine(at, "home", "work")));
+        }
     }
 
     [Fact]

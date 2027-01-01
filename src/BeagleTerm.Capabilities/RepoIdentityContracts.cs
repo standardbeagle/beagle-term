@@ -26,7 +26,7 @@ public static class RepoIdentityStates
 /// </para>
 /// </summary>
 /// <param name="State"><c>repo</c>, <c>none</c> or <c>error</c> (<see cref="RepoIdentityStates"/>).</param>
-/// <param name="Root">The working tree's root: the directory holding <c>.git</c>. Null unless <c>repo</c>.</param>
+/// <param name="Root">The working tree's root: the directory holding <c>.git</c>, every link on the way followed. Null unless <c>repo</c>.</param>
 /// <param name="MainRoot">
 /// The main working tree's root: the same as <paramref name="Root"/> for an ordinary checkout, the
 /// repository the worktree was added from for a linked worktree (the common git directory itself

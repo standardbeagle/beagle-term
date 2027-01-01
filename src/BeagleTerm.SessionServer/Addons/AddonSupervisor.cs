@@ -208,6 +208,9 @@ internal sealed partial class AddonSupervisor : IDisposable
     /// <summary>Exits seen and not yet decided on (tests wait for one before their next pass).</summary>
     internal int PendingExitsForTests => _exits.Count;
 
+    /// <summary>The exit of this one process was seen and not yet decided on; the count says nothing of whose it is.</summary>
+    internal bool IsExitPendingForTests(string processId) => _exits.Any(e => e.ProcessId == processId);
+
     /// <summary>Starts the loop: a pass now, then on every exit, request and file change, and when a wait is due.</summary>
     public void Start() => _loop ??= Task.Run(LoopAsync);
 

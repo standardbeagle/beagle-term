@@ -17,6 +17,8 @@ internal sealed class FakeAddonHost(FakeTimeProvider time) : IAddonHost
     public readonly HashSet<string> Installed = ["ai-usage", "watcher"];
     private readonly Dictionary<string, (string Tag, DateTime StartedAt)> _live = [];
     private readonly Dictionary<string, TaskCompletionSource<AddonExit>> _exits = [];
+    /// <summary>Exits whose word is held back, by process: null until the process ended.</summary>
+    private readonly Dictionary<string, AddonExit?> _heldExits = [];
     private int _next;
 
     public bool Defer;
@@ -70,9 +72,31 @@ internal sealed class FakeAddonHost(FakeTimeProvider time) : IAddonHost
     public void Exit(string processId, int? code, string? tail)
     {
         lock (_live) _live.Remove(processId);
+        var exit = new AddonExit(code, tail);
         TaskCompletionSource<AddonExit>? tcs;
-        lock (_exits) _exits.TryGetValue(processId, out tcs);
-        tcs?.TrySetResult(new AddonExit(code, tail));
+        lock (_exits)
+        {
+            if (_heldExits.TryGetValue(processId, out var held))
+            {
+                _heldExits[processId] = held ?? exit;
+                return;
+            }
+            _exits.TryGetValue(processId, out tcs);
+        }
+        tcs?.TrySetResult(exit);
+    }
+
+    /// <summary>The process may end, and nobody hears of it until <see cref="ReleaseExit"/>.</summary>
+    public void HoldExit(string processId)
+    {
+        lock (_exits) _heldExits.Add(processId, null);
+    }
+
+    /// <summary>The word of an end held back arrives now, or with the end when that is still to come.</summary>
+    public void ReleaseExit(string processId)
+    {
+        lock (_exits)
+            if (_heldExits.Remove(processId, out var exit) && exit is not null) _exits[processId].TrySetResult(exit);
     }
 
     /// <summary>A second tag on a process.</summary>
