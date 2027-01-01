@@ -179,6 +179,12 @@ public static class BeagleTermPaths
     /// </summary>
     public static string DiskCleanupSettingsPath => Path.Combine(DataDirectory, "disk-cleanup.json");
 
+    /// <summary>
+    /// Whether worktrees and branches go once their work is merged, how many in one run, and which ignored files keep a folder
+    /// (<c>mergedCleanup.setting</c>, docs/features/merged-cleanup.md).
+    /// </summary>
+    public static string MergedCleanupSettingsPath => Path.Combine(DataDirectory, "merged-cleanup.json");
+
     /// <summary>What was cleaned up, written before it is done.</summary>
     public static string DiskCleanupRecordsPath => Path.Combine(DataDirectory, "cleanups.json");
 

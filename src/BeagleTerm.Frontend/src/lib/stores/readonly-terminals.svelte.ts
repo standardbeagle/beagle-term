@@ -78,7 +78,7 @@ function createReadonlyTerminals() {
      */
     refuseKey,
     /**
-     * The terminal's input gate (InlinePtyTerminal's onData): true when the data must go nowhere because
+     * The terminal's input gate (inline-pty/typing.svelte.ts, listen): true when the data must go nowhere because
      * the terminal is read-only. `userTyped` — a key from a focused terminal, not xterm answering a query
      * in the feed — raises the hint.
      */
