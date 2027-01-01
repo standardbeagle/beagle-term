@@ -127,22 +127,10 @@ export class ObjectRowActions {
         break;
       case 'edit':
       case 'view': {
-        // Opens the overlay directly, owned by the process whose session listed the file — the
-        // same state `/edit` and `/view` use.
         if (!resolved) break;
         const onView = action.actionType === 'view' ? this.#onView() : undefined;
-        if (onView) {
-          onView(resolved);
-          break;
-        }
-        const overlay = this.#overlayManager.activeOverlay;
-        const target = this.producingProcess();
-        if (!target) return this.#refuse(action, SESSION_GONE);
-        if (!overlay) return;
-        const fromViewer = this.#inViewer();
-        const ownerProcessId = target.shell?.processId ?? target.processId;
-        if (action.actionType === 'edit') this.#overlayManager.openEditor(overlay, resolved, { ownerProcessId, fromViewer });
-        else this.#overlayManager.openViewer(overlay, resolved, { ownerProcessId, fromViewer });
+        if (onView) onView(resolved);
+        else this.openFile(action.actionType, resolved);
         break;
       }
       case 'database':
@@ -156,6 +144,20 @@ export class ObjectRowActions {
         this.requestDownload(obj);
         break;
     }
+  }
+
+  /**
+   * Opens a file in the viewer or the editor overlay, owned by the process whose session has it — the same state
+   * `/view` and `/edit` use.
+   */
+  openFile(how: 'view' | 'edit', path: string): void {
+    const overlay = this.#overlayManager.activeOverlay;
+    const target = this.producingProcess();
+    if (!target) return desktopStore.addSystemError(how === 'edit' ? '(Edit)' : '(View)', SESSION_GONE);
+    if (!overlay) return;
+    const owner = { ownerProcessId: target.shell?.processId ?? target.processId, fromViewer: this.#inViewer() };
+    if (how === 'edit') this.#overlayManager.openEditor(overlay, path, owner);
+    else this.#overlayManager.openViewer(overlay, path, owner);
   }
 
   requestDownload(obj: ObjectData): void {

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Entered and Ready to run (docs/design/backlog/READY.md): an item starts only with a plan that fits the code as it is
@@ -27,6 +28,12 @@ const backlogReadyUsage = `
                                     says changesNothing: true in place of touches. commit is the full id of the commit you read;
                                     paths are relative to the repository. --revision: the one that
                                     show printed (0, the default, is an item without a plan)
+  bctl backlog release-files ID PATH…
+                                    A started item will not change these files of its plan (any more):
+                                    items that wait for them are judged again at once. Its own agent says
+                                    so, or the user in the window. Refused, with nothing released, while
+                                    one has changes that are not on main. Changed again later, a file is
+                                    held again. Paths are relative to the repository
   bctl backlog start ID        Start a ready item before the others, as soon as there is room.
                                     "Start now" in the window starts it over the limit of agents too
   bctl backlog hold ID         Put a ready item back to entered; release ID lets it go on
@@ -93,7 +100,13 @@ type backlogPlanning struct {
 		WrittenBy  string  `json:"writtenBy"`
 		BaseBranch *string `json:"baseBranch"`
 	} `json:"plan"`
-	Used *backlogPlanUse `json:"used"`
+	// Released are the files of the plan that the item let go of after its start; At is in milliseconds.
+	Released []struct {
+		Path string `json:"path"`
+		At   int64  `json:"at"`
+	} `json:"released"`
+	ReleasedTotal int             `json:"releasedTotal"`
+	Used          *backlogPlanUse `json:"used"`
 }
 
 // backlogCommonFile is a file two items change, and what says so of each: "plan", "branch" or "both".
@@ -218,6 +231,18 @@ func printBacklogItem(out io.Writer, it backlogItem) {
 			fmt.Fprintln(out, "Changes: nothing in the repository")
 		}
 		list("Changes", pl.Touches)
+		released := make([]string, 0, len(p.Released)+1)
+		for _, f := range p.Released {
+			path := f.Path
+			if path == "" {
+				path = "the whole repository"
+			}
+			released = append(released, fmt.Sprintf("%s (%s)", path, clockText(time.UnixMilli(f.At), time.Now())))
+		}
+		if more := p.ReleasedTotal - len(p.Released); more > 0 {
+			released = append(released, fmt.Sprintf("and %d more", more))
+		}
+		list("Released, and held only while it changes them", released)
 		list("Relies on", pl.ReliesOn)
 		list("After", pl.DependsOn)
 		if t := deref(pl.TestedBy); t != "" {
@@ -370,6 +395,16 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 			return code, true
 		}
 		return r.item(raw, "plan stored"), true
+
+	case "release-files":
+		if len(flags) < 2 || slices.ContainsFunc(flags, func(f string) bool { return strings.HasPrefix(f, "-") }) {
+			return r.fail("usage: bctl backlog release-files ID PATH…"), true
+		}
+		raw, code := r.call("backlog.releaseFiles", map[string]any{"id": flags[0], "paths": flags[1:]})
+		if code != 0 {
+			return code, true
+		}
+		return r.item(raw, "files released"), true
 
 	case "start":
 		one, ok := id(flags)
@@ -620,6 +655,26 @@ func backlogReadyMCPTools() []mcpTool {
 					return "", errors.New("plan must be an object")
 				}
 				return backlogCall(s, a, "backlog.setPlan", map[string]any{"id": one, "revision": int(numArg(a, "revision", 0)), "plan": plan})
+			},
+		},
+		{
+			Name: "backlog_release_files",
+			Description: "Say that your own started item will not change these files of its plan (any more), so that items waiting for them can start. " +
+				"Refused, with nothing released, while one has changes that are not on main. A file it changes later after all is held again.",
+			InputSchema: schema(map[string]map[string]any{
+				"id":    id,
+				"paths": list("Files the plan names, or files in a folder it names, relative to the repository. At most 100."),
+			}, "id", "paths"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				one, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				paths := strListArg(a, "paths")
+				if len(paths) == 0 {
+					return "", errors.New("paths must name at least one file")
+				}
+				return backlogCall(s, a, "backlog.releaseFiles", map[string]any{"id": one, "paths": paths})
 			},
 		},
 		{

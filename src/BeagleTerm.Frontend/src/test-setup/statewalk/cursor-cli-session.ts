@@ -10,6 +10,8 @@ import type { Scenario, ScenarioHost } from './scenarios';
 const OLD_CONVERSATION = '6f0c1d5e-0000-4000-8000-000000000001';
 const MODES = [{ value: 'agent', name: 'Agent' }, { value: 'plan', name: 'Plan' }, { value: 'ask', name: 'Ask' }];
 
+const TRUST = 'Failed to start ACP agent: ACP error: Workspace Trust Required';
+
 export const fixture = 'cursor-cli-starting';
 
 export function start(host: ScenarioHost): Scenario {
@@ -30,11 +32,11 @@ export function start(host: ScenarioHost): Scenario {
     });
   }
 
-  function signedOut(reason: string) {
+  function signedOut() {
     // A kept session: the chat is bound first, and is told then.
     chat.created({ contextRestored: false });
     chat.deliver('acp:signedOut', {
-      reason, agentId: 'cursor', agentName: 'Cursor', loginCommand: 'agent login',
+      reason: 'auth-required', agentId: 'cursor', agentName: 'Cursor', loginCommand: 'agent login',
       methods: [{ id: 'cursor_login', name: 'Cursor Login' }], message: 'Run `agent login`, then Retry.'
     });
   }
@@ -45,11 +47,17 @@ export function start(host: ScenarioHost): Scenario {
     host.link.deliver({ type: 'acp:exited', payload: { sessionId: chat.sessionId, correlationId: asked.payload.correlationId } });
   }
 
+  /** The daemon gives up the create with the agent's own reason. */
+  function refused(error: string) {
+    const asked = chat.sent.find((m) => m.type === 'acp:create')!;
+    host.link.deliver({ type: 'acp:error', payload: { sessionId: chat.sessionId, correlationId: asked.payload.correlationId, error } });
+  }
+
   const has = (text: string) => session.messages.some((m) => m.content.includes(text));
 
   function shown(): string {
     if (kept.signedOut) return session.isProcessing ? 'Working' : 'NeedsUser';
-    if (session.status === 'Exited') return 'Ended';
+    if (session.status === 'Exited' || (daemon === 'Distrusted' && !session.isConnected && has(TRUST))) return 'Ended';
     if (!session.isConnected) return 'Starting';
     return session.isProcessing ? 'Working' : 'Ready';
   }
@@ -88,8 +96,8 @@ export function start(host: ScenarioHost): Scenario {
           chat.created({ contextRestored: false });
           settings();
           return true;
-        case 'refusedSignIn': daemon = 'SignedOut'; signedOut('auth-required'); return true;
-        case 'refusedTrust': daemon = 'Distrusted'; signedOut('session-refused'); return true;
+        case 'refusedSignIn': daemon = 'SignedOut'; signedOut(); return true;
+        case 'refusedTrust': daemon = 'Distrusted'; refused(TRUST); return true;
         case 'diesStarted':
         case 'diesSettingUp': dies(); return true;
         case 'lists':

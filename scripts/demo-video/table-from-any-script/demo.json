@@ -1,0 +1,55 @@
+{
+  "name": "table-from-any-script",
+  "poster": 30,
+  "segments": [
+    {
+      "id": "table",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/table.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "title": "A table from any script"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "In BeagleTerm, a desktop terminal, I'll click rows to choose what a command deletes: only the big logs. These 18 files total 82 megabytes, and ./old-logs.ps1 lists their sizes."
+      },
+      {
+        "id": "n2",
+        "text": "I pipe it through tbl -PassThru into Remove-Item, and tbl comes with BeagleTerm. A table opens beside the prompt, and the command waits for me."
+      },
+      {
+        "id": "n3",
+        "text": "Which of these are the biggest? I click MB until the largest files jump to the top: debug.log and import-old.log, at about 46 and 30 megabytes."
+      },
+      {
+        "id": "n4",
+        "text": "I tick those two rows, and the counter says \"2 of 18 ticked.\" Remove-Item is still waiting on me, so the other 16 logs haven't been touched."
+      },
+      {
+        "id": "n5",
+        "text": "Clicking \"Use ticked rows\" unblocks the waiting command and sends just those two objects on to Remove-Item to delete them."
+      },
+      {
+        "id": "n6",
+        "text": "I close the table and rerun ./old-logs.ps1: those two are gone, leaving 16, and du -sh logs drops to 6 megabytes. <#0.2#> I didn't change the script.",
+        "minimax": {
+          "emotion": "happy"
+        }
+      }
+    ]
+  }
+}

@@ -25,7 +25,7 @@ namespace BeagleTerm.SessionServer;
 /// <item><b>Its turn is over.</b> <c>idle</c>, or <c>working</c> only because of a background job it left running
 /// (<see cref="TerminalInputWriter.AtPrompt"/>): it sits at its prompt either way, and the job may run for hours.
 /// Never in the middle of a turn; never <c>needs-input</c>, where the Enter would answer whatever the prompt has
-/// highlighted.</item>
+/// highlighted; never while its input box is not on the screen (<see cref="ManagedProcess.InTheWayOfALine"/>).</item>
 /// <item><b>Never over the user's line.</b> It waits for the user's unfinished line like a typed send
 /// (<see cref="UserDraft"/>), but where a typed send goes in once the draft window passes, a ping does
 /// not: any unsent text left in the terminal skips this ping, and the end of the next turn tries again.</item>
@@ -103,6 +103,7 @@ internal sealed class MailboxPing
         if (!_mailboxes.PingDue(peer.Address)) return Task.FromResult(Outcome.NothingOwed);
         if (Refusal(peer.Process) is { } refused)
         {
+            if (refused.Reason == InputOutcome.NoInputBox) LookAgain(peer);
             if (refused.Reason == InputOutcome.NoPromptRules)
                 ServerLog.Log($"msg.ping: {peer.Address} ping skipped: no prompt rules for {refused.Detail}");
             return Task.FromResult(OutcomeOf(refused));
@@ -123,10 +124,13 @@ internal sealed class MailboxPing
     internal (string State, string Note)? OutlookFor(ManagedProcess process, bool ping)
     {
         var refused = Refusal(process);
-        if (refused is { Reason: not (InputOutcome.Busy or InputOutcome.NoPromptRules) }) return null;
+        if (refused is { Reason: not (InputOutcome.Busy or InputOutcome.NoPromptRules or InputOutcome.NoInputBox) }) return null;
+        if (refused is { Reason: InputOutcome.NoInputBox, State: not ActivityClassifier.NeedsInput })
+            return (refused.State ?? ActivityClassifier.Unknown, "its input box is not on its screen: " +
+                (ping && Enabled ? "it is told of the message when the box is back" : "it is not told of the message"));
         if (refused is { State: ActivityClassifier.NeedsInput })
             return (ActivityClassifier.NeedsInput, "it is waiting for the user's answer, which this does not disturb: " +
-                (ping && Enabled && refused.Reason == InputOutcome.Busy
+                (ping && Enabled && refused.Reason != InputOutcome.NoPromptRules
                     ? "it is told of the message when it is back at its prompt" : "it is not told of the message"));
         if (refused is { Reason: InputOutcome.Busy } or { State: not ActivityClassifier.Idle }) return null;
         return (ActivityClassifier.Idle, "it is idle: " +
@@ -136,6 +140,9 @@ internal sealed class MailboxPing
             : process.Draft.Length > 0 ? "the user has an unsent line there, so it is told once that line is sent or cleared, or after its next turn"
             : "BeagleTerm now types a line that it has mail, which starts a turn"));
     }
+
+    /// <summary>A dialog was in the way. Its going may be no change of the agent's state, so the next tick looks as if it were one.</summary>
+    private void LookAgain(MessageRpcHandler.Peer peer) => _lastState.AddOrUpdate(peer.Process, new StrongBox<string>(""));
 
     /// <summary>Test seam: the ping under way for a process, or a finished task.</summary>
     internal Task WhenSettled(string processId) =>
@@ -173,6 +180,7 @@ internal sealed class MailboxPing
         if (!written.Written)
         {
             if (unread is { Count: > 0 }) _mailboxes.Rearm(peer.Address); // taken, but the write failed
+            if (written.Reason == InputOutcome.NoInputBox) LookAgain(peer);
             if (written.Reason == InputOutcome.DraftPresent)
                 ServerLog.Log($"msg.ping: {peer.Address} skipped: the user has an unsent line");
             return OutcomeOf(written);
@@ -206,7 +214,7 @@ internal sealed class MailboxPing
     {
         InputOutcome.NoTerminal or InputOutcome.NotAnAgent => Outcome.NotAnAgent,
         InputOutcome.NoPromptRules => Outcome.NoPromptRules,
-        InputOutcome.Busy => Outcome.NotIdle,
+        InputOutcome.Busy or InputOutcome.NoInputBox => Outcome.NotIdle,
         InputOutcome.DraftPresent => Outcome.DraftOpen,
         InputOutcome.NothingToWrite => Outcome.NothingOwed,
         _ => Outcome.Exited,

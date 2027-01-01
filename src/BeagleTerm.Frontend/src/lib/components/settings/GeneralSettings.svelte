@@ -12,6 +12,7 @@
   import Segmented from './kit/Segmented.svelte';
   import Switch from './kit/Switch.svelte';
   import PromptCacheSetting from './PromptCacheSetting.svelte';
+  import CommandApprovalSetting from './CommandApprovalSetting.svelte';
   import SignInStartSetting from './SignInStartSetting.svelte';
 
   interface Props {
@@ -174,6 +175,8 @@
     {/snippet}
   </SettingRow>
 </SettingGroup>
+
+<CommandApprovalSetting />
 
 <PromptCacheSetting />
 

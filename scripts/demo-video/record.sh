@@ -71,10 +71,7 @@ out="$run_dir/out"
 src="$out/$name.webm"
 [ -f "$src" ] || { echo "[record] no $src after assembly" >&2; exit 1; }
 mkdir -p "$deliver"
-cp "$src" "$deliver/$name.webm"
-# The same film for browsers that do not play the WebM; faststart puts the index first, so it starts before it is loaded.
-ffmpeg -y -v error -i "$src" -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -c:a aac -b:a 160k \
-  -movflags +faststart "$deliver/$name.mp4"
+"$here/lib/deliver-video.sh" "$src" "$deliver/$name"
 for vtt in "$out/$name.webm.vtt" "$out/$name.vtt"; do [ -f "$vtt" ] && cp "$vtt" "$deliver/$name.vtt" && break; done
 [ -f "$out/$name.timing.txt" ] && cp "$out/$name.timing.txt" "$deliver/"
 at="${POSTER_AT:-$(node -e "console.log(require(process.argv[1]).poster ?? 6)" "$demo/demo.json")}"

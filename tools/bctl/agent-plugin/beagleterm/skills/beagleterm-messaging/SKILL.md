@@ -93,6 +93,11 @@ short name (`buildhost3`); the target is a pane, processId or name there:
   is pressed again (up to 3 more times). The result says `enterPresses` and `submitted` (absent when
   there was no input box to read, e.g. a shell). `submitted: false` (reason `not-submitted`) is still
   `delivered`: the text IS in the box. Do not resend it; ask the user to press Enter.
+- **Nothing is typed into a dialog.** While an agent shows a dialog, a permission prompt or a question, or
+  its input box cannot be read, an Enter would take the preselected choice. So the message goes to its
+  mailbox instead and is typed once the input box is back. This holds with `--interrupt` too. The answer
+  is `queued` and names what stands in the way (`inTheWay`, `note`). Do not resend it. If the agent reads
+  it from the mailbox first, it is not typed as well; if the box is not back in time, it stays there.
 - **Typed waits for the user's draft.** If the user is halfway through typing in that terminal,
   the send is held (even with `--interrupt`) until they press Enter or clear the line, or until a
   minute has passed since their last key. Then it goes in after their unsent text. `msg send`
@@ -125,8 +130,11 @@ next idle or waiting on input and the user has no unsent line there:
   and submitted you get a note in your own mailbox from `beagleterm` saying what happened: typed but
   not submitted (do not resend it), or not typed because `timed-out`, `exited` (the target ended
   first), `draft-present` (the user's unsent line was there the whole time), `held`, `user-held`,
-  `user-declined`, `user-no-answer`, `user-no-window`, `user-not-asked`, `no-terminal`.
-- It lives in the session server's memory, unlike a mailbox message: a restart of the server drops it.
+  `user-declined`, `user-no-answer`, `user-no-window`, `user-not-asked`, `no-terminal`, `no-input-box` (a
+  dialog was there the whole time: the message stays in the mailbox). `read` means it was read from the
+  mailbox before it could be typed, and brings no note.
+- It lives in the session server's memory, unlike a mailbox message: a restart of the server drops it. One
+  that a dialog holds up is a mailbox message meanwhile, and survives.
 
 ## The idle ping: "[beagleterm] N unread messages"
 

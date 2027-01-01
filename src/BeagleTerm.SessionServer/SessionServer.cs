@@ -121,7 +121,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _projectTalkHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _processHandler.Conversations, _startHandler, _firstTaskHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _lifetimeHandler, _containerHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler, _promptCacheHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _lifetimeHandler, _containerHandler, _cleanupHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler, _promptCacheHandler, _commandPolicyHandler,
     ];
 
     /// <summary>
@@ -287,6 +287,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly TelemetryRpcHandler _telemetryHandler = new();
     private readonly FormatsRpcHandler _formatsHandler;
     private PromptCache.PromptCacheRpcHandler _promptCacheHandler = null!;
+    private Settings.SettingsFile<CommandPolicy.CommandPolicySettings>? _commandPolicySettings;
+    private CommandPolicy.CommandPolicyRpcHandler _commandPolicyHandler = null!;
     private readonly BuildStatus.BuildStatusRpcHandler _buildStatusHandler = new();
     /// <summary><c>guard.check</c>: the hub step guard's answer for a step a terminal's shim caught (HubGuard/HubStepGuard).</summary>
     private readonly HubGuard.HubStepGuardRpcHandler _hubStepGuardHandler = new();
@@ -301,6 +303,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Settings.SettingsFile<Containers.ContainerSettings>? _containerSettings;
     private Containers.ContainerIdleStop? _containerStop;
     private Containers.ContainerRpcHandler _containerHandler = null!;
+    private Settings.SettingsFile<Cleanup.CleanupSettings>? _cleanupSettings;
+    private Cleanup.DiskCleanup? _diskCleanup;
+    private Cleanup.CleanupRpcHandler _cleanupHandler = null!;
     private Addons.AddonSupervisor? _addons;
     private Addons.AddonSupervisor? _services;
     private Addons.AddonRpcHandler _addonHandler = null!;
@@ -877,6 +882,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _webDeviceHandler = new WebDeviceRpcHandler(_clients);
         _capabilities = Capabilities.CapabilityComposition.Create(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, _unsavedChoices);
         _formatsHandler = new FormatsRpcHandler(new ViewerFormatsBook(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "viewer-formats.json")));
+        _acpHandler.FindAttached = _capabilities.Paste.FindAttachedAsync;
         // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
@@ -1035,6 +1041,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _webDeviceHandler = new WebDeviceRpcHandler(_clients);
         _capabilities = Capabilities.CapabilityComposition.Create(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, _unsavedChoices);
         _formatsHandler = new FormatsRpcHandler(new ViewerFormatsBook(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "viewer-formats.json")));
+        _acpHandler.FindAttached = _capabilities.Paste.FindAttachedAsync;
         // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
@@ -1264,12 +1271,15 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireClaudeAccounts();
         _serverSettings = Settings.ServerSettings.Use(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, m => ServerLog.Log(m, "settings"));
         WirePromptCache();
+        _commandPolicySettings = CommandPolicy.CommandPolicySettings.In(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, m => ServerLog.Log(m, "settings"));
+        _commandPolicyHandler = new CommandPolicy.CommandPolicyRpcHandler(_commandPolicySettings);
         WireLifetimes(); // before every maker and every clean-up: each is given the records
         WireBacklog();
         WireUiActions();
         WireFleet();
         WireLeftovers();
         WireContainers();
+        WireCleanup();
         WireAddons();
         WireServices();
         WireHistoryTests();
@@ -1403,6 +1413,29 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>Starts the passes that stop idle containers (<see cref="Containers.ContainerIdleStop"/>). Called by Program for the real daemon only.</summary>
     internal void StartContainerIdleStop() => _containerStop?.Start();
+
+    /// <summary>
+    /// Trimming old transcripts and removing old temporary folders (docs/features/disk-cleanup.md). Only the default instance's server
+    /// does it: the folders are the host's, and two would take the same things. A test daemon has none.
+    /// </summary>
+    private void WireCleanup()
+    {
+        if (_isolatedStateRoot is null && BeagleTermPaths.IsDefaultInstance && Cleanup.LinuxCleanupHost.Create() is { } host)
+        {
+            var settings = _cleanupSettings = Cleanup.CleanupSettings.In(BeagleTermPaths.DataDirectory, m => ServerLog.Log(m, "settings"));
+            _diskCleanup = new Cleanup.DiskCleanup(host, () => settings.Now, Cleanup.OpenThreads.OfThisHost(),
+                new Cleanup.CleanupPlaces(BeagleTermPaths.DiskCleanupSettingsPath, BeagleTermPaths.DiskCleanupRecordsPath, BeagleTermPaths.DiskCleanupOriginalsDirectory),
+                _lifetimes, envMode: Environment.GetEnvironmentVariable(Cleanup.DiskCleanup.EnvVar), settled: () => !HandedOver)
+            {
+                SettingsProblem = () => settings.Problem,
+                Unproven = (path, why) => _processHandler.Allocations?.NoteUnprovenLeftover(path, why),
+            };
+        }
+        _cleanupHandler = new Cleanup.CleanupRpcHandler(_diskCleanup);
+    }
+
+    /// <summary>Starts the passes that clean up the disk (<see cref="Cleanup.DiskCleanup"/>). Called by Program for the real daemon only.</summary>
+    internal void StartDiskCleanup() => _diskCleanup?.Start();
 
     /// <summary>
     /// Add-ons (docs/features/addons.md): the programs this host's <c>addons.kdl</c> says start with the server. A test
@@ -1890,7 +1923,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Branches = ledger,
             Told = told,
             FollowedProjects = () => [.. FollowedProjects().Select(p => (p.Key, p.Name))],
-            AskAgent = async (pid, text, ct) => (await _messageHandler.SendFromDaemonAsync(pid, "BeagleTerm backlog", text, typed: true, ct)).Delivered,
+            AskAgent = async (pid, text, ct) => (await _messageHandler.SendFromDaemonAsync(pid, "BeagleTerm backlog", text, typed: true, ct)).Taken,
         };
         backlog = service;
         service.BranchesSeen = (seen, name) => _hostNotices.BranchesLeft(seen.Project, name, [.. seen.Leftovers.Select(b => b.Facts.Name)], Branches.BranchFacts.Lacking(seen.Leftovers.Select(b => b.Facts)), told.News(seen));
@@ -2074,6 +2107,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _serverSettings?.Look();
         _backlogSettings?.Look();
         _containerSettings?.Look();
+        _cleanupSettings?.Look();
+        _commandPolicySettings?.Look();
     }
 
     /// <summary>What the sweep timer does.</summary>
@@ -3499,6 +3534,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _autoContinueRegistration?.Dispose();
         _leftovers?.Dispose();
         _containerStop?.Dispose();
+        _diskCleanup?.Dispose();
         // Before anything below ends a terminal: an add-on the teardown ends is not a crash to restart.
         _addons?.Dispose();
         _services?.Dispose();

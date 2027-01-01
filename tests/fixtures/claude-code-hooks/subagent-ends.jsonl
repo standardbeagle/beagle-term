@@ -1,0 +1,59 @@
+{"case":"ends normally","ms":0,"hook_event_name":"UserPromptSubmit"}
+{"case":"ends normally","ms":87,"hook_event_name":"SubagentStart","agent_id":"ab63873e123716fb0","agent_type":"general-purpose"}
+{"case":"ends normally","ms":139,"hook_event_name":"Stop","background_tasks":[{"id":"ab63873e123716fb0","type":"subagent","status":"running","description":"probe normal","agent_type":"general-purpose"}],"session_crons":[]}
+{"case":"ends normally","ms":4122,"hook_event_name":"SubagentStop","agent_id":"ab63873e123716fb0","agent_type":"general-purpose","background_tasks":[{"id":"ab63873e123716fb0","type":"subagent","status":"running","description":"probe normal","agent_type":"general-purpose"}],"session_crons":[]}
+{"case":"ends normally","ms":4160,"hook_event_name":"UserPromptSubmit"}
+{"case":"ends normally","ms":4179,"hook_event_name":"Stop","background_tasks":[],"session_crons":[]}
+{"case":"ends with an API error","ms":0,"hook_event_name":"UserPromptSubmit"}
+{"case":"ends with an API error","ms":36,"hook_event_name":"SubagentStart","agent_id":"ae7b1adfa59c10766","agent_type":"general-purpose"}
+{"case":"ends with an API error","ms":86,"hook_event_name":"Stop","background_tasks":[{"id":"ae7b1adfa59c10766","type":"subagent","status":"running","description":"probe error","agent_type":"general-purpose"}],"session_crons":[]}
+{"case":"ends with an API error","ms":16174,"hook_event_name":"StopFailure","agent_id":"ae7b1adfa59c10766","agent_type":"general-purpose","error":"unknown"}
+{"case":"ends with an API error","ms":16185,"hook_event_name":"UserPromptSubmit"}
+{"case":"ends with an API error","ms":16210,"hook_event_name":"Stop","background_tasks":[],"session_crons":[]}
+{"case":"ends with an API error after a tool call","ms":0,"hook_event_name":"UserPromptSubmit"}
+{"case":"ends with an API error after a tool call","ms":109,"hook_event_name":"SubagentStart","agent_id":"a189fcfc8356059b7","agent_type":"general-purpose"}
+{"case":"ends with an API error after a tool call","ms":153,"hook_event_name":"Stop","background_tasks":[{"id":"a189fcfc8356059b7","type":"subagent","status":"running","description":"probe late","agent_type":"general-purpose"}],"session_crons":[]}
+{"case":"ends with an API error after a tool call","ms":2886,"hook_event_name":"StopFailure","agent_id":"a189fcfc8356059b7","agent_type":"general-purpose","error":"server_error"}
+{"case":"ends with an API error after a tool call","ms":2894,"hook_event_name":"UserPromptSubmit"}
+{"case":"ends with an API error after a tool call","ms":2950,"hook_event_name":"Stop","background_tasks":[],"session_crons":[]}
+{"case":"is stopped with TaskStop","ms":0,"hook_event_name":"UserPromptSubmit"}
+{"case":"is stopped with TaskStop","ms":116,"hook_event_name":"SubagentStart","agent_id":"abda2419340dd6446","agent_type":"general-purpose"}
+{"case":"is stopped with TaskStop","ms":2190,"hook_event_name":"Stop","background_tasks":[],"session_crons":[]}
+{"case":"is stopped with TaskStop","ms":2198,"hook_event_name":"UserPromptSubmit"}
+{"case":"is stopped with TaskStop","ms":2255,"hook_event_name":"Stop","background_tasks":[],"session_crons":[]}
+{"case":"one of two ends with an API error","ms":0,"hook_event_name":"UserPromptSubmit"}
+{"case":"one of two ends with an API error","ms":111,"hook_event_name":"SubagentStart","agent_id":"ae1aef223aabd8000","agent_type":"general-purpose"}
+{"case":"one of two ends with an API error","ms":111,"hook_event_name":"SubagentStart","agent_id":"ac340084e0e2e2db3","agent_type":"general-purpose"}
+{"case":"one of two ends with an API error","ms":166,"hook_event_name":"Stop","background_tasks":[{"id":"ac340084e0e2e2db3","type":"subagent","status":"running","description":"probe error","agent_type":"general-purpose"},{"id":"ae1aef223aabd8000","type":"subagent","status":"running","description":"probe long","agent_type":"general-purpose"}],"session_crons":[]}
+{"case":"one of two ends with an API error","ms":16256,"hook_event_name":"StopFailure","agent_id":"ac340084e0e2e2db3","agent_type":"general-purpose","error":"unknown"}
+{"case":"one of two ends with an API error","ms":16270,"hook_event_name":"UserPromptSubmit"}
+{"case":"one of two ends with an API error","ms":16327,"hook_event_name":"Stop","background_tasks":[{"id":"ae1aef223aabd8000","type":"subagent","status":"running","description":"probe long","agent_type":"general-purpose"}],"session_crons":[]}
+{"case":"one of two ends with an API error","ms":40155,"hook_event_name":"SubagentStop","agent_id":"ae1aef223aabd8000","agent_type":"general-purpose","background_tasks":[{"id":"ae1aef223aabd8000","type":"subagent","status":"running","description":"probe long","agent_type":"general-purpose"}],"session_crons":[]}
+{"case":"one of two ends with an API error","ms":40187,"hook_event_name":"UserPromptSubmit"}
+{"case":"one of two ends with an API error","ms":40208,"hook_event_name":"Stop","background_tasks":[],"session_crons":[]}
+{"case":"starts one of its own","ms":0,"hook_event_name":"UserPromptSubmit"}
+{"case":"starts one of its own","ms":96,"hook_event_name":"SubagentStart","agent_id":"af238cf5536250bc7","agent_type":"general-purpose"}
+{"case":"starts one of its own","ms":148,"hook_event_name":"SubagentStart","agent_id":"adce5eb818eaa063a","agent_type":"general-purpose"}
+{"case":"starts one of its own","ms":173,"hook_event_name":"Stop","background_tasks":[{"id":"af238cf5536250bc7","type":"subagent","status":"running","description":"probe parent","agent_type":"general-purpose"},{"id":"adce5eb818eaa063a","type":"subagent","status":"running","description":"probe long","agent_type":"general-purpose"}],"session_crons":[]}
+{"case":"starts one of its own","ms":196,"hook_event_name":"SubagentStop","agent_id":"af238cf5536250bc7","agent_type":"general-purpose","background_tasks":[{"id":"af238cf5536250bc7","type":"subagent","status":"running","description":"probe parent","agent_type":"general-purpose"},{"id":"adce5eb818eaa063a","type":"subagent","status":"running","description":"probe long","agent_type":"general-purpose"}],"session_crons":[]}
+{"case":"starts one of its own","ms":284,"hook_event_name":"UserPromptSubmit"}
+{"case":"starts one of its own","ms":301,"hook_event_name":"Stop","background_tasks":[{"id":"adce5eb818eaa063a","type":"subagent","status":"running","description":"probe long","agent_type":"general-purpose"}],"session_crons":[]}
+{"case":"starts one of its own","ms":40217,"hook_event_name":"SubagentStop","agent_id":"adce5eb818eaa063a","agent_type":"general-purpose","background_tasks":[{"id":"adce5eb818eaa063a","type":"subagent","status":"running","description":"probe long","agent_type":"general-purpose"}],"session_crons":[]}
+{"case":"starts one of its own","ms":40226,"hook_event_name":"UserPromptSubmit"}
+{"case":"starts one of its own","ms":40241,"hook_event_name":"Stop","background_tasks":[],"session_crons":[]}
+{"case":"is sent on after it ended","ms":0,"hook_event_name":"UserPromptSubmit"}
+{"case":"is sent on after it ended","ms":88,"hook_event_name":"SubagentStart","agent_id":"af69cd9ed1bd09cc3","agent_type":"general-purpose"}
+{"case":"is sent on after it ended","ms":133,"hook_event_name":"Stop","background_tasks":[{"id":"af69cd9ed1bd09cc3","type":"subagent","status":"running","description":"probe normal","agent_type":"general-purpose"}],"session_crons":[]}
+{"case":"is sent on after it ended","ms":4159,"hook_event_name":"SubagentStop","agent_id":"af69cd9ed1bd09cc3","agent_type":"general-purpose","background_tasks":[{"id":"af69cd9ed1bd09cc3","type":"subagent","status":"running","description":"probe normal","agent_type":"general-purpose"}],"session_crons":[]}
+{"case":"is sent on after it ended","ms":4198,"hook_event_name":"UserPromptSubmit"}
+{"case":"is sent on after it ended","ms":4230,"hook_event_name":"SubagentStart","agent_id":"af69cd9ed1bd09cc3","agent_type":"general-purpose"}
+{"case":"is sent on after it ended","ms":4278,"hook_event_name":"Stop","background_tasks":[{"id":"af69cd9ed1bd09cc3","type":"subagent","status":"running","description":"probe normal","agent_type":"general-purpose"}],"session_crons":[]}
+{"case":"is sent on after it ended","ms":8242,"hook_event_name":"SubagentStop","agent_id":"af69cd9ed1bd09cc3","agent_type":"general-purpose","background_tasks":[{"id":"af69cd9ed1bd09cc3","type":"subagent","status":"running","description":"probe normal","agent_type":"general-purpose"}],"session_crons":[]}
+{"case":"is sent on after it ended","ms":8254,"hook_event_name":"UserPromptSubmit"}
+{"case":"is sent on after it ended","ms":8267,"hook_event_name":"Stop","background_tasks":[],"session_crons":[]}
+{"case":"belongs to a workflow","ms":0,"hook_event_name":"UserPromptSubmit"}
+{"case":"belongs to a workflow","ms":119,"hook_event_name":"SubagentStart","agent_id":"a496aefc1fbcfbebe","agent_type":"workflow-subagent"}
+{"case":"belongs to a workflow","ms":123,"hook_event_name":"Stop","background_tasks":[{"id":"w11hx7nm7","type":"workflow","status":"running","description":"probe","name":"probe"}],"session_crons":[]}
+{"case":"belongs to a workflow","ms":8152,"hook_event_name":"SubagentStop","agent_id":"a496aefc1fbcfbebe","agent_type":"workflow-subagent","background_tasks":[{"id":"w11hx7nm7","type":"workflow","status":"running","description":"probe","name":"probe"}],"session_crons":[]}
+{"case":"belongs to a workflow","ms":8186,"hook_event_name":"UserPromptSubmit"}
+{"case":"belongs to a workflow","ms":8199,"hook_event_name":"Stop","background_tasks":[],"session_crons":[]}

@@ -701,9 +701,151 @@ public class BackgroundReportTests
         Assert.Equal(2, rig.Handler.BacklogFactsOf(rig.Id)!.Subtasks);
         await HookAsync(rig, "Stop", ActivityClassifier.Idle, new
         {
-            tasks = new[] { new { id = "a-1", type = "subagent", status = "completed" } }, wakeups = 0, said = "Done.",
+            tasks = new[] { new { id = "a-1", type = "subagent", status = "completed" }, Subagent("a-2") }, wakeups = 0, said = "Done.",
         });
         Assert.Equal(1, rig.Handler.BacklogFactsOf(rig.Id)!.Subtasks);
+    }
+
+    private static object Subagent(string? id, string type = "subagent", string status = "running") =>
+        id is null ? new { type, status } : new { id, type, status };
+
+    private static object Lists(params object[] tasks) => new { tasks, wakeups = 0, said = "Merged." };
+
+    /// <summary>One that was stopped sends no hook at all: the agent's next Stop just lists it no more, and its slot is free.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASubagentTheNextStopNoLongerLists_HasEnded_HoweverLateItsStartLands(bool startFirst)
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        Task Start() => HookAsync(rig, "SubagentStart", null, agentId: "a1", ago: TimeSpan.FromSeconds(20));
+        if (startFirst)
+        {
+            await Start();
+            Assert.Equal(1, rig.Handler.BacklogFactsOf(rig.Id)!.Subtasks);
+        }
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, Lists(), ago: TimeSpan.FromSeconds(5));
+        if (!startFirst) await Start();
+        var facts = rig.Handler.BacklogFactsOf(rig.Id)!;
+        Assert.Equal((0, false), (facts.Subtasks, facts.Helpers));
+        Assert.Equal(BacklogSlotKind.Done, BacklogSlotRule.Decide(facts).Kind); // `bctl backlog done` counts
+    }
+
+    /// <summary>What is no full account of the agent's subagents, from before the Stop or after it, ends none of them.</summary>
+    [Theory]
+    [InlineData("no list")]
+    [InlineData("no time")]
+    [InlineData("older")]
+    [InlineData("cut short")]
+    [InlineData("no id")]
+    [InlineData("workflow")]
+    [InlineData("teammate")]
+    [InlineData("a subagent's")]
+    [InlineData("listed")]
+    public async Task ASubagent_StaysThroughAListThatDoesNotAccountForIt(string list)
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "SubagentStart", null, agentId: "a1", ago: TimeSpan.FromSeconds(20));
+        Task StopAsync(object? background, int ago = 5) => HookAsync(rig, "Stop", ActivityClassifier.Idle, background, ago: TimeSpan.FromSeconds(ago));
+        switch (list)
+        {
+            case "no list": await StopAsync(null); break;
+            case "no time":
+                rig.Proc.ReportTurnEnd(ActivityClassifier.Idle, ManagedProcess.StopHookSource, null, DateTime.UtcNow, null, [], "claude", 0, false);
+                break;
+            case "older": await StopAsync(Lists(), ago: 30); break;
+            // As bctl sends it: 256 tasks, then the statuses past them.
+            case "cut short": await StopAsync(Lists([.. Enumerable.Repeat(Subagent(null, "shell", "completed"), ActivityClassifier.MaxReportedTasks + 1)])); break;
+            case "no id": await StopAsync(Lists(Subagent(null))); break;
+            case "workflow" or "teammate": await StopAsync(Lists(Subagent("w1", list))); break;
+            case "a subagent's": await HookAsync(rig, "SubagentStop", null, new { tasks = Array.Empty<object>() }, ago: TimeSpan.FromSeconds(5), agentId: "a2"); break;
+            case "listed": await StopAsync(Lists(Subagent("a1"))); break;
+        }
+        Assert.Equal(1, rig.Proc.RestAccount.Subagents);
+    }
+
+    /// <summary>It began, or was sent on under its id, after the Stop: whichever lands first, it runs.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASubagentSentOnAfterTheStop_Runs(bool stopLandsLast)
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "SubagentStart", null, agentId: "a1", ago: TimeSpan.FromSeconds(20));
+        Task Stop() => HookAsync(rig, "Stop", ActivityClassifier.Idle, Lists(), ago: TimeSpan.FromSeconds(10));
+        if (!stopLandsLast) await Stop();
+        await HookAsync(rig, "SubagentStart", null, agentId: "a1", ago: TimeSpan.FromSeconds(5));
+        if (stopLandsLast) await Stop();
+        Assert.Equal(1, rig.Proc.RestAccount.Subagents);
+    }
+
+    /// <summary>A start and a Stop of the same millisecond: in doubt it runs.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASubagentThatBeganInTheMomentOfTheStop_Runs(bool stopLandsLast)
+    {
+        var rig = Make();
+        var now = DateTime.UtcNow;
+        void Stop() => rig.Proc.ReportTurnEnd(ActivityClassifier.Idle, ManagedProcess.StopHookSource, null, now, now, [], "claude", 0, false);
+        if (!stopLandsLast) Stop();
+        rig.Proc.ReportHook(new AgentHook("SubagentStart", null, null, "a1", "general-purpose", now));
+        if (stopLandsLast) Stop();
+        Assert.Equal(1, rig.Proc.RestAccount.Subagents);
+    }
+
+    private sealed record RecordedHook(string Case, int Ms, string Event, string? AgentId, string? AgentType, JsonElement? Tasks);
+
+    private static readonly RecordedHook[] Recorded = [.. File.ReadLines(RecordedHooks()).Select(l => JsonDocument.Parse(l).RootElement).Select(h => new RecordedHook(
+        h.GetProperty("case").GetString()!, h.GetProperty("ms").GetInt32(), h.GetProperty("hook_event_name").GetString()!,
+        h.TryGetProperty("agent_id", out var id) ? id.GetString() : null, h.TryGetProperty("agent_type", out var type) ? type.GetString() : null,
+        h.TryGetProperty("background_tasks", out var tasks) ? tasks : null))];
+
+    private static string RecordedHooks()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var path = Path.Combine(dir.FullName, "tests", "fixtures", "claude-code-hooks", "subagent-ends.jsonl");
+            if (File.Exists(path)) return path;
+        }
+        throw new FileNotFoundException("tests/fixtures/claude-code-hooks/subagent-ends.jsonl");
+    }
+
+    public static TheoryData<string> RecordedCases() => new(Recorded.Select(h => h.Case).Distinct());
+
+    /// <summary>
+    /// What Claude Code 2.1.358 really sent, recorded with a stand-in for its API (the ids are its own): a subagent that ends with
+    /// an API error sends StopFailure and no SubagentStop, and one stopped with TaskStop sends nothing. Whatever its end, none runs after
+    /// the agent's last Stop; and until then each that a Stop lists does.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(RecordedCases))]
+    public async Task ARecordedSubagent_HasEndedByTheAgentsLastStop(string name)
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        var hooks = Recorded.Where(h => h.Case == name).ToList();
+        var began = DateTimeOffset.UtcNow.AddMinutes(-2).ToUnixTimeMilliseconds();
+        foreach (var h in hooks)
+        {
+            var args = new Dictionary<string, object>
+            {
+                ["processId"] = rig.Id, ["callerToken"] = ProcessTokens.Issue(rig.Id), ["hook"] = ClaudeHookScope.Agent, ["event"] = h.Event, ["at"] = began + h.Ms,
+            };
+            var state = h.Event switch { "UserPromptSubmit" => ActivityClassifier.Working, "Stop" or "StopFailure" => ActivityClassifier.Idle, _ => null };
+            // As bctl does: the turn of a hook with an agent_id is the daemon's to judge.
+            if (state is not null) (args[h.AgentId is null ? "state" : "agentState"], args[h.AgentId is null ? "lifecycle" : "agentLifecycle"]) = (state, "hook:" + h.Event);
+            if (h.AgentId is not null) (args["agentId"], args["agentType"]) = (h.AgentId, h.AgentType!);
+            if (h.Tasks is { } tasks) args["background"] = new { tasks, wakeups = 0, said = "Merged." };
+            Assert.True((await CallAsync(rig, args)).TryGetProperty("result", out _));
+            if (h.Event == "StopFailure") Assert.Equal(hooks.Count(x => x.Event == "SubagentStart") - 1, rig.Proc.RestAccount.Subagents);
+            if (h is { Event: "Stop", Tasks: { } listed } && listed.EnumerateArray().Count(t => t.GetProperty("type").GetString() == "subagent") is > 0 and var running)
+                Assert.Equal(running, rig.Proc.RestAccount.Subagents);
+        }
+        Assert.Equal(BacklogSlotKind.Done, BacklogSlotRule.Decide(rig.Handler.BacklogFactsOf(rig.Id)).Kind);
     }
 
     [Fact]

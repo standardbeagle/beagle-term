@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using BeagleTerm.SessionServer.Jobs;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
@@ -50,19 +51,19 @@ internal sealed class OperationStore
     /// <summary>
     /// The outcome (<see cref="RunOutcome"/>) of an operation in <paramref name="state"/>: null while it runs; a cancel
     /// is its owner's; a record evicted while the process may still run is not known, nor is how one a stopped server cut
-    /// off would have ended; otherwise its exit decides.
+    /// off would have ended; otherwise how it ended decides (<see cref="JobEnd"/>).
     /// </summary>
     internal static RunOutcome? OutcomeOf(string state, int? exitCode, string? command, bool neverRan = false,
         bool stopped = false, string? unknownExit = null, Cut? cut = null) => state switch
     {
         States.Running or States.Pending => null,
-        States.Cancelled => new(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner),
-        States.Lost => new(RunOutcome.Unknown, "record-evicted"),
-        States.CutOff => new(RunOutcome.Unknown, cut?.Why is Shutdown.OperationRelaunch.StartUnsure or Shutdown.OperationRelaunch.NotReached ? "cut-off-restart-unsure" : "cut-off-not-run-again"),
-        _ when neverRan => new(RunOutcome.InfraFailed, ProgramNeverRan.Cause),
-        _ when exitCode is null => new(RunOutcome.Unknown, unknownExit ?? RunOutcome.ExitUnknown),
-        _ when stopped => RunOutcome.FromStoppedExit(exitCode, command),
-        _ => RunOutcome.FromExit(exitCode, command),
+        States.Cancelled => new JobEnd(command) { Cancelled = true }.Outcome,
+        States.Lost => new JobEnd(command) { Unseen = "record-evicted" }.Outcome,
+        States.CutOff => new JobEnd(command)
+        {
+            Unseen = cut?.Why is Shutdown.OperationRelaunch.StartUnsure or Shutdown.OperationRelaunch.NotReached ? "cut-off-restart-unsure" : "cut-off-not-run-again",
+        }.Outcome,
+        _ => new JobEnd(command) { ExitCode = exitCode, NeverRan = neverRan, Stopped = stopped, UnknownExit = unknownExit }.Outcome,
     };
 
     /// <summary>The most characters of end-of-output kept per operation.</summary>

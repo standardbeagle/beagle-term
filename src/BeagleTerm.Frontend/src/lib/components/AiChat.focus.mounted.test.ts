@@ -20,6 +20,8 @@ vi.mock('$lib/stores/messages', () => ({
 
 import { mount, unmount, tick } from 'svelte';
 import AiChat from './AiChat.svelte';
+import { centerFocus } from '$lib/stores/center-focus.svelte';
+import { desktopStore } from '$lib/stores/desktop.svelte';
 import { createAiChatSession, type AiChatSession } from '$lib/stores/ai-chat.svelte';
 
 let host: HTMLElement | null = null;
@@ -94,6 +96,25 @@ describe('the keyboard of a chat', () => {
     session.isConnected = true;
     await tick();
     expect(document.activeElement).toBe(document.body);
+  });
+
+  it('goes to what is in front once a reloaded chat is up, and only on the desktop in front', async () => {
+    vi.spyOn(desktopStore, 'activeDesktopId', 'get').mockReturnValue('front');
+    const offered = vi.spyOn(centerFocus, 'offer').mockReturnValue(null);
+    for (const desktopId of ['front', 'behind']) {
+      const session = createAiChatSession();
+      session.open({});
+      mountChat(session, { desktopId });
+      await tick();
+      expect(offered).toHaveBeenCalledTimes(desktopId === 'front' ? 0 : 1);
+      session.isConnected = true;
+      await tick();
+      await unmount(mounted!);
+      mounted = null;
+      host!.remove();
+    }
+    expect(offered.mock.calls).toEqual([['front']]);
+    offered.mockRestore();
   });
 
   it('is in the message box again after a turn that closed it', async () => {

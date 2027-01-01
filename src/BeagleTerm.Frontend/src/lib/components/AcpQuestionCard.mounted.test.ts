@@ -75,6 +75,17 @@ describe('AcpQuestionCard', () => {
     expect(target.querySelector('[data-testid="acp-question-problem"]')?.textContent).toMatch(/pick/);
   });
 
+  it('names each field for your own words after its question', () => {
+    const own = (question: string) => ({ type: 'string', title: 'Other', description: `Optional free-form answer to: ${question}` });
+    const { target } = render({
+      mode: 'form', message: 'The agent has 2 questions.',
+      requestedSchema: { type: 'object', properties: { a: own('Which storage?'), b: own('Which currency?') } }
+    });
+    expect([...target.querySelectorAll('textarea')].map((t) => t.getAttribute('aria-label'))).toEqual([
+      'Other. Optional free-form answer to: Which storage?', 'Other. Optional free-form answer to: Which currency?'
+    ]);
+  });
+
   it('leaves Enter in a text field to the field', () => {
     const { target, onAnswer } = render(agyQuestion);
     target.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));

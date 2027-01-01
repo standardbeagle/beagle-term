@@ -340,6 +340,8 @@ internal sealed record HandedActivity
     public List<string>? Announced { get; init; }
     /// <summary>The subagents said to have ended, with when: a start of one that lands late starts nothing.</summary>
     public List<HandedEnd>? EndedSubagents { get; init; }
+    /// <summary>The agent's last full account of its subagents: a start from before it counts only for one it listed.</summary>
+    public HandedSubagentAccount? SubagentAccount { get; init; }
     /// <summary>
     /// What the screen was last read as. A prompt or an idle footer holds through its own repaints only against the reading
     /// before it: without that an idle agent that had just drawn read "working" after the upgrade, which began a turn and
@@ -367,7 +369,7 @@ internal sealed record HandedActivity
     [JsonIgnore]
     internal bool IsEmpty => Lifecycle is null && Reported is null && NeedsAtPrompt is null && !HasReportedBackground && HeldFor is null
         && UserWaits is null && LapsedWait is null && LastOutputAt is null && Tools is null && Subagents is null
-        && LastHookAt is null && SessionEndedAt is null && Announced is null && EndedSubagents is null && SubagentSawWorkAt is null && Screen is null && Steps is null
+        && LastHookAt is null && SessionEndedAt is null && Announced is null && EndedSubagents is null && SubagentAccount is null && SubagentSawWorkAt is null && Screen is null && Steps is null
         && RunningTasks is null && Draft is null && !Suspended && Unread is null && Arrow is null && Answer is null && !Worked && !AskedForStatus;
 }
 
@@ -426,6 +428,9 @@ internal sealed record HandedAttention(bool Waiting, bool Noted, DateTime? LastN
 
 /// <summary>A subagent that ended, and when the hook that said so fired.</summary>
 internal sealed record HandedEnd(string Id, DateTime At);
+
+/// <summary>When the agent's Stop fired, and the ids of the subagents it listed as running.</summary>
+internal sealed record HandedSubagentAccount(DateTime At, List<string>? Running);
 
 /// <summary>One tool call or subagent the agent's hooks said is running: its id, what it is, and since when.</summary>
 internal sealed record HandedWork(string Id, string What, DateTime Since);

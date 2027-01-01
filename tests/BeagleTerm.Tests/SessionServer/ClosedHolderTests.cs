@@ -111,6 +111,20 @@ public sealed class ClosedHolderTests : IAsyncLifetime
         Result(await AskBeforeItIsNoticedAsync(() => _next.RequestAsync("process.attach", new { processId, cols = 80, rows = 24 })));
     }
 
+    /// <summary><c>bctl op start</c> and at once <c>bctl op cancel</c>: two connections, and the first has just gone.</summary>
+    [Theory]
+    [InlineData("operation.cancel")]
+    [InlineData("process.kill")]
+    public async Task ACommand_IsStopped(string method)
+    {
+        var processId = Result(await _first.RequestAsync("process.spawn", new
+        {
+            sessionManagerId = _manager, command = OperatingSystem.IsWindows() ? "cmd.exe" : "cat", cols = 80, rows = 24, launch = "operation"
+        })).GetProperty("processId").GetString()!;
+
+        Result(await AskBeforeItIsNoticedAsync(() => _next.RequestAsync(method, new { processId, operationId = "op-" + processId })));
+    }
+
     [Fact]
     public async Task ATerminalThatHasEnded_ShowsItsLastScreen()
     {

@@ -32,7 +32,7 @@ machine "Session" {
     state "SettingUp" terminal=#true observe="Cursor was asked for a new conversation: session/new"
     state "Idle" terminal=#true observe="Cursor has a conversation, and the user can write"
     state "SignedOut" terminal=#true observe="Cursor has no sign-in, and the chat says what to run"
-    state "Distrusted" terminal=#true observe="Cursor does not trust the folder, and the chat asks for a sign-in all the same"
+    state "Distrusted" terminal=#true observe="Cursor does not trust the folder, and the chat says so in Cursor's words"
     state "Gone" terminal=#true observe="Cursor ended before it had a conversation, and the chat says so"
     instance "session"
 
@@ -64,7 +64,7 @@ machine "Session" {
     action "refusedTrust" environment=#true description="-32600 Workspace Trust Required" {
         move from="SettingUp" to="Distrusted"
         roles "daemon"
-        effect instance="chat" from="Starting" to="NeedsUser"
+        effect instance="chat" from="Starting" to="Ended"
     }
     action "diesStarted" environment=#true description="the program ends: a wrong option, a broken configuration" {
         move from="Started" to="Gone"

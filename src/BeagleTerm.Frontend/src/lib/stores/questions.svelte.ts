@@ -78,6 +78,7 @@ function createQuestions() {
   const seen = $derived((lastSeen = look(lastSeen, ids, asks)));
   const list = $derived(needsYouFrom({
     hosts: ownOrRead(attention.hosts, needsYou.read), stopped, seen, posts: everyPost(), held, hostOf: hostOfTerminal, holds: (id) => processActivity.holds(id),
+    accountPrompt: (id) => processActivity.telemetryCell(id)?.prompt,
     isHidden: (key) => clearedAsks.has(key)
   }));
   const items = $derived(list.waits.map((w) => w.question));

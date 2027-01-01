@@ -1,7 +1,33 @@
 // Google's agy and the /acp panel, as the drivers need to know them (see claude.mjs).
 import fs from 'node:fs';
 import path from 'node:path';
+import {spawn} from 'node:child_process';
 import {startServer} from './mock-api.mjs';
+
+/** One turn with the agent over ACP, as another program would hold it. Its id is not needed: the list is what is looked at. */
+export async function holdOverAcp(program, args, cwd, env, prompt) {
+  const child = spawn(program, args, {cwd, env, stdio: ['pipe', 'pipe', 'ignore']});
+  const answers = new Map();
+  let text = '', id = 0;
+  child.stdout.on('data', (d) => {
+    text += d;
+    for (let end; (end = text.indexOf('\n')) >= 0; text = text.slice(end + 1)) {
+      const said = JSON.parse(text.slice(0, end));
+      if (!said.method) answers.get(said.id)?.(said);
+    }
+  });
+  const ask = (method, params) => new Promise((resolve, reject) => {
+    const n = ++id, late = setTimeout(() => reject(new Error(`the agent did not answer ${method}`)), 120_000);
+    answers.set(n, (said) => { clearTimeout(late); if (said.error) reject(new Error(`${method}: ${said.error.message}`)); else resolve(said.result); });
+    child.stdin.write(`${JSON.stringify({jsonrpc: '2.0', id: n, method, params})}\n`);
+  });
+  try {
+    await ask('initialize', {protocolVersion: 1, clientCapabilities: {}});
+    const {sessionId} = await ask('session/new', {cwd, mcpServers: []});
+    await ask('session/prompt', {sessionId, prompt: [{type: 'text', text: prompt}]});
+  } finally { child.stdin.end(); child.kill(); }
+  return null;
+}
 
 /** Its state in a home folder: past the first start, with nothing agreed to and no setting changed but the colours. */
 export function configure(home) {
@@ -22,27 +48,11 @@ export const agy = {
   panel: {
     open: (cwd, rest) => `/acp --cwd ${cwd} agy${rest ? ' ' + rest : ''}`,
     layer: '.acp-layer',
-    permission: '.acp-permission:not(:has(.acp-question))',
-    approve: '.acp-option-btn >> nth=0', deny: '.acp-option-btn:text-matches("reject|deny|^no", "i")',
+    /** A plan has the card that `/claude` has. */
+    permission: '.acp-permission:not(:has(.acp-question)), .permission-overlay:has([data-testid="acp-plan"])',
+    approve: '.acp-option-btn:not(.deny), .approve-btn >> nth=0', deny: '.acp-option-btn:text-matches("reject|deny|^no", "i")',
     question: '.acp-permission:has(.acp-question)',
     prepareHome() {},
-    /** A plan is a file and a message; no card asks for it. */
-    plan: {
-      asked: false, approveBySaying: 'I approve the plan. Build it.',
-      /** The way a user finds it: the file's name in the last message is a link. */
-      async look({ui, ev}, shot) {
-        const link = ui.chat.locator('.message.assistant').getByText('implementation_plan.md').last();
-        if (!await link.isVisible()) return ev.note('the message names no plan to open');
-        await ui.click(link, 'the name of the plan in the message'); await ui.sleep(2500);
-        const close = ui.page.locator('[data-panel-close]:text-is("Close")').filter({visible: true}).first();
-        const opened = await close.isVisible();
-        await ev.shot(shot);
-        if (!opened) return ev.note('nothing opened');
-        const viewer = ui.page.locator('.viewer-overlay').filter({visible: true}).first();
-        if (await viewer.count()) ev.note(`what opened:\n\n\`\`\`text\n${(await viewer.innerText()).slice(0, 3000)}\n\`\`\``);
-        await ui.click(close, 'Close'); await ui.sleep(700);
-      },
-    },
     async planMode(chat) { await chat.getByTestId('acp-setting-mode').locator('select').selectOption('plan'); return 'Mode'; },
   },
 
@@ -87,8 +97,8 @@ export const agy = {
 
   sessions: {
     told: 'a real one, held minutes before; agy keeps its times in a database of its own, so it is not dated back',
-    /** Only the first question for the panel: the second needs an approval, which agy can't ask for without a screen. */
-    hold({run}, prompts) { run(['-p', prompts[0]]); return null; },
+    /** Only the first question for the panel: the second needs an approval. Not with `agy -p`: its own list leaves those out. */
+    hold: ({wrapper, cwd, env}, prompts) => holdOverAcp(wrapper, ['acp'], cwd, env, prompts[0]),
     backdateAll() {},
   },
 

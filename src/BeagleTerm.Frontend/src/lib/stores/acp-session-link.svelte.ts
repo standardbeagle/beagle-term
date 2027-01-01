@@ -43,6 +43,8 @@ export interface AcpChatContext {
   readonly openedByCaller?: boolean;
   readonly onRestart?: (init: AiChatInit) => void;
   readonly onContinueInClaude?: (init: AiChatInit) => void;
+  /** Opens another chat with this init, beside this one. */
+  readonly onOpenBeside?: (init: AiChatInit) => void;
 }
 
 /**
@@ -84,6 +86,9 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
     kept.pendingPermission = null;
     kept.answeredPermissions = [];
     kept.replayedPermissions = [];
+    kept.questions.clear();
+    kept.results.clear();
+    kept.plan.clear();
     session.isProcessing = false;
     session.messages = [];
     session.olderBefore = null;
@@ -130,18 +135,43 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
    * The signed-out card's Retry (D9): re-creates the session — a fresh agent process that reads the
    * login the user just made — through the overlay's restart, the same close-and-reopen a recovered
    * chat's Restart uses. The signed-out session is retired only once the new one exists. The prompt the
-   * chat was opened with goes again: a signed-out agent never received it.
+   * chat was opened with goes again, unless there is a conversation to go on with: a signed-out agent never received it.
    */
   const retrySignIn = $derived(chat.onRestart ? () => {
+    const conversation = kept.signedOut?.conversation;
     lifecycle.requestRestart();
     chat.onRestart?.({
       ...(chat.command ? { command: chat.command } : {}),
       ...(chat.cwd ? { cwd: chat.cwd } : {}),
-      ...(chat.initialPrompt ? { initialPrompt: chat.initialPrompt } : {}),
+      // The conversation holds the prompt already.
+      ...(conversation ? { resumeAgentSessionId: conversation }
+        : chat.initialPrompt ? { initialPrompt: chat.initialPrompt } : {}),
       ...chosenSettings(),
       ...carriedPermission()
     });
   } : undefined);
+
+  /** Started here and told nothing: another chat in its place loses nothing. */
+  function unused(): boolean {
+    return !chat.attachSessionId && !chat.resumeAgentSessionId && !chat.initialPrompt && !session.isProcessing && !session.agentExit
+      && !session.messages.some((m) => m.role !== 'system') && kept.queue.items.length === 0
+      && !session.inputValue.trim() && session.attachments.items.length === 0;
+  }
+
+  /**
+   * Goes on with one of the agent's earlier conversations: in this chat's place while nothing was said here, else beside it.
+   * No permission level goes along: the host knows the one the conversation had.
+   */
+  function openConversation(id: string, cwd: string): void {
+    const command = chat.command || attachedCommand;
+    const init = {
+      ...(command ? { command } : {}), cwd, resumeAgentSessionId: id, ...(chat.openedByCaller ? { openedByCaller: true } : {})
+    };
+    if (unused() && chat.onRestart) {
+      lifecycle.requestRestart();
+      chat.onRestart({ ...init, fromList: true, replacesUnused: true });
+    } else chat.onOpenBeside?.({ ...init, fromList: true });
+  }
 
   /** Resumed by itself once: a recovered chat a server replace cut off mid-turn (the daemon's verdict, auto-resume.ts). */
   let autoResumed = false;
@@ -222,6 +252,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
    * under the session's correlation id, which a retry renews, so the abandoned attempt's late
    * `acp:created` cannot bind the chat.
    */
+  let askedForChosen = false;
   const lifecycle = createAgentChatLifecycle({
     label: 'the agent',
     what: '/acp agent chat',
@@ -233,9 +264,12 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       // A restart of a recovered chat takes over that chat's prompt queue (the daemon moves it).
       const adoptQueueOf = typeof session.init?.restartOf === 'string' && session.init.restartOf
         ? session.init.restartOf : undefined;
+      // Only the first try: a Retry may find the conversation with the agent of the try before, which the host takes back.
+      const fromList = session.init?.fromList === true && !askedForChosen;
+      askedForChosen = true;
       send('acp:create', {
         command: chat.command, initialPrompt: chat.initialPrompt, cwd: chat.cwd, correlationId: session.correlationId, sessionManagerId: chat.sessionManagerId,
-        resumeAgentSessionId: chat.resumeAgentSessionId, ...(adoptQueueOf ? { adoptQueueOf } : {}),
+        resumeAgentSessionId: chat.resumeAgentSessionId, ...(fromList ? { notIfOpen: true } : {}), ...(adoptQueueOf ? { adoptQueueOf } : {}),
         ...(chat.resumeAgentSessionId ? autoContinueFields() : {}),
         ...acpPermissionFields(chat.permission, chat.openedByCaller),
         ...chosenSettings(),
@@ -309,8 +343,9 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       // to a retried attach whose first answer arrived after all — binding again would re-record
       // the attachment and re-run the initial prompt. The recovered transcript this chat replaced
       // is closed in the same step this chat's own record is written below, so a reload never
-      // restores both — unless the agent refused to resume it, when it is the only copy and stays.
-      if (!lifecycle.bind(payload.correlationId, payload.sessionId, contextRestored(payload) === false)) {
+      // restores both — unless the agent refused to resume it, when it is the only copy and stays. A chat nobody
+      // had said anything in is no copy of anything: it always goes, and its agent with it.
+      if (!lifecycle.bind(payload.correlationId, payload.sessionId, contextRestored(payload) === false && sess.init?.replacesUnused !== true)) {
         // Another window of this app attached to the same chat (or an attach of this one was answered twice). The record is
         // replayed over the one bridge they share, so this window is rebuilt from it too, up to its `acp:attached`. Taken for
         // news, the replay doubled every message, and its closing statement took down the question on screen here.
@@ -433,6 +468,8 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       turnFold?: unknown;
       terminals?: unknown;
       before?: unknown;
+      ageMs?: unknown;
+      now?: unknown;
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
@@ -441,6 +478,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       pageOpened(sess, { chat: 'acp', id: payload.sessionId, sessionManagerId: chat.sessionManagerId }, payload);
       if (cut !== null) sess.olderBefore = cut;
       if (payload.command) attachedCommand = payload.command;
+      sess.stats.recordRead(payload.ageMs, payload.busy === true, typeof payload.now === 'string' ? Date.parse(payload.now) : undefined);
       // The level now, after the replay (whose acp:permissionLevel lines are history).
       // An ended chat has no level now; the last one replayed is what a Start over carries.
       kept.permission = parseAcpPermission(payload.permission)
@@ -460,6 +498,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       const live = kept.replayedPermissions.filter((p) => payload.pendingPermissionIds?.includes(p.requestId));
       kept.replayedPermissions = [];
       flushSync(() => {
+        kept.plan.release();
         if (payload.recovered || payload.exited) {
           // The transcript above was read back from a previous daemon's store, the agent having died
           // with that daemon, or the agent ended on this one. Read-only from here: say so once, where the input would be, and
@@ -594,7 +633,8 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
     } else if (sess.pendingStart?.kind === 'answered') {
       // This chat's create was answered while it was unmounted: the agent is running and already
       // recorded on the desktop (recordUnmountedBinding). Bind it now — never create again.
-      const { resumeRefused } = sess.pendingStart;
+      const { resumeRefused, ...answer } = sess.pendingStart;
+      if (sess.init?.replacesUnused === true) sess.pendingStart = answer;
       const sessionId = lifecycle.takeAnswered();
       if (sessionId) {
         bindCreated(sessionId);
@@ -641,6 +681,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
 
   return {
     setup,
+    openConversation,
     /** What the host says this session runs, for a chat brought back without its command. */
     get attachedCommand() { return attachedCommand; },
     get reattachFailure() { return reattachFailure; },

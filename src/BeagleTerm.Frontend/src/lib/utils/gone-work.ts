@@ -62,6 +62,7 @@ function wasRunning(program: NonNullable<GoneWork['program']>): string {
 export function notTypedText(code: string | undefined, line: string): string {
   switch (code) {
     case 'draft-present': return 'Not typed: there is unsent text in this terminal. Send or clear it first.';
+    case 'no-input-box':
     case 'question': return 'Not typed: this terminal is asking something. Answer it first.';
     case 'not-at-prompt': return `Not typed: BeagleTerm can't tell that this terminal is ready for a command. You can type it yourself: ${line}`;
     case 'process-exited': return 'Not typed: this terminal has ended.';

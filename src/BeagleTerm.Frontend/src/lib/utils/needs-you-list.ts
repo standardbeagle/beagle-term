@@ -13,6 +13,8 @@
  */
 import { asksForPlan, needsUser, type Post } from '$lib/stores/post-model';
 import type { Attention, PlanHost } from '$lib/types/project-plan';
+import type { ProjectPrompt } from '$lib/types/project-summary';
+import { accountAsk, accountKey, type AccountAsk, type AccountTerminal } from './account-ask';
 import { hostLabelOf } from './host-name';
 import { attentionFrom, from, type PlanAttentionItem, type PlanOverview, type PlanProject } from './project-plan';
 import { isHeldElsewhere as isHeldEntry, type QuestionItem } from './questions';
@@ -85,6 +87,8 @@ export interface NeedsYouSources {
   hostOf: (processId: string) => string | null;
   /** The question the window itself asks on this terminal's behalf (a secret's consent), by its id: no daemon knows. */
   holds: (processId: string) => string | null;
+  /** The account question a terminal stands at (`account-ask.ts`); undefined where it stands at none. */
+  accountPrompt?: (processId: string) => ProjectPrompt | undefined;
   /** Whether the user put this wait away in this window, by its `waitKey`. */
   isHidden?: (key: string) => boolean;
 }
@@ -93,6 +97,8 @@ export interface NeedsYouSources {
 export interface Wait {
   item: PlanAttentionItem;
   question: QuestionItem;
+  /** The account question, with every terminal that stands at it: this wait is all of theirs, as waiting since the first. */
+  account?: AccountAsk;
 }
 
 export interface NeedsYouList {
@@ -107,7 +113,9 @@ export interface NeedsYouList {
  * Names ONE ask for being put away here: another question, or the same one asked anew, has another key and shows. What only the
  * window sees may have no time of its own; its `since` is then the clock, which would show it again at once.
  */
-export function waitKey({ item: i, question: q }: Wait): string {
+export function waitKey({ item: i, question: q, account }: Wait): string {
+  // Of these terminals: one that comes to the question later was not put away.
+  if (account) return `wait:${JSON.stringify(account.terminals.map((t) => [t.hostKey, t.processId, t.prompt.id]))}`;
   const timeless = (q.kind === 'thread' || q.kind === 'request') && i.heldKey !== undefined && q.entry.since === undefined;
   return `wait:${JSON.stringify([i.hostKey, i.noticeId, i.surfaceId, i.itemId, i.number, i.owner?.processId ?? null, i.heldKey ?? null, i.title, timeless ? null : i.since])}`;
 }
@@ -187,6 +195,32 @@ function asQuestion(i: PlanAttentionItem, post: Post | undefined): QuestionItem 
     : { ...base, kind: 'listed', key: `listed:${i.hostKey}:${i.noticeId ?? i.surfaceId ?? i.itemId ?? i.owner?.processId ?? i.since}`, item: i };
 }
 
+/** One wait for all terminals that stand at the same account question, in the place of the one that has waited longest. `waits` is in order. */
+function withAccountAsks(waits: readonly Wait[], src: NeedsYouSources): Wait[] {
+  if (!src.accountPrompt) return [...waits];
+  const groups = new Map<string, { at: Wait; terminals: AccountTerminal[] }>();
+  const out: Wait[] = [];
+  for (const w of waits) {
+    const { item: i, question: q } = w;
+    const id = i.noticeId === null && i.surfaceId === null && i.itemId === null && !asksItself(q, src.holds) ? i.owner?.processId ?? null : null;
+    const prompt = id === null ? undefined : src.accountPrompt(id);
+    if (!prompt) {
+      out.push(w);
+      continue;
+    }
+    const terminal = { processId: id!, hostKey: i.hostKey, name: i.owner!.name, prompt };
+    const group = groups.get(accountKey(prompt));
+    if (group) group.terminals.push(terminal);
+    else {
+      const at = { item: { ...i, title: prompt.question }, question: { ...q, title: prompt.question } };
+      groups.set(accountKey(prompt), { at, terminals: [terminal] });
+      out.push(at);
+    }
+  }
+  for (const { at, terminals } of groups.values()) at.account = accountAsk(terminals);
+  return out;
+}
+
 export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
   const answered = src.hosts.filter((h): h is PlanHost<AskedAttention> & { result: AskedAttention } => h.result !== null);
   const askOf = new Map(answered.map((h) => [h.hostKey, h.result.ask]));
@@ -238,8 +272,9 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
 
   waits.sort((a, b) => a.question.since - b.question.since || (a.question.key < b.question.key ? -1 : a.question.key > b.question.key ? 1 : 0));
   const isHidden = (w: Wait) => src.isHidden?.(waitKey(w)) ?? false;
-  const hidden = waits.filter(isHidden);
-  const shown = hidden.length === 0 ? waits : waits.filter((w) => !isHidden(w));
+  const all = withAccountAsks(waits, src);
+  const hidden = all.filter(isHidden);
+  const shown = hidden.length === 0 ? all : all.filter((w) => !isHidden(w));
   return { waits: shown, total: shown.length + notListed, hidden };
 }
 

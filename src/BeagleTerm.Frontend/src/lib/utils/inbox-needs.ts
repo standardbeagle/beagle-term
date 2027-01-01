@@ -12,6 +12,7 @@
  * Without a list (nobody keeps one) everything is as the window sees it.
  */
 import { asksUser, errandWaits } from '$lib/stores/post-model';
+import type { AccountAsk } from './account-ask';
 import { hostLabelOf } from './host-name';
 import { eligibleOf, type InboxAct, type InboxEntry, type InboxLists } from './inbox-items';
 import { waitKey, type NeedsYouList, type Wait } from './needs-you-list';
@@ -96,6 +97,18 @@ const heldBeside = (row: InboxEntry): InboxEntry => ({ ...row, section: 'review'
 const clearable = (row: InboxEntry, wait: Wait): InboxEntry =>
   (row.clear || row.dismiss ? row : { ...row, clear: { act: 'clear-local', askKey: waitKey(wait) } });
 
+/** The card of every terminal that stands at one account question. What can be done about a single terminal is not on it. */
+function accountRow(account: AccountAsk, wait: Wait, row: InboxEntry): InboxEntry {
+  const key = `account:${account.key}`;
+  const names = account.terminals.map((t) => t.name);
+  return {
+    key, item: { kind: 'listed', key, wait: wait.item }, section: 'needs', orb: 'needs', title: account.prompt.question,
+    phrases: names.length === 1 ? ['needs you', names[0]] : ['needs you', `${names.length} sessions`, names.join(', ')],
+    where: names.length === 1 ? row.where : [], since: wait.question.since, act: null, open: names.length === 1 ? row.open : null,
+    clear: { act: 'clear-local', askKey: waitKey(wait) }, account
+  };
+}
+
 export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNeeds {
   if (!list) {
     const counted = eligibleOf(seen);
@@ -107,7 +120,7 @@ export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNe
   const used = new Set<string>();
   const waiting = new Set<string>();
   /** Terminals with any row of their wait here: also one that stands as its card's. */
-  const listed = new Set([...list.waits, ...list.hidden].flatMap(({ item }) => (item.owner ? [item.owner.processId] : [])));
+  const listed = new Set([...list.waits, ...list.hidden].flatMap(({ item, account }) => account?.terminals.map((t) => t.processId) ?? (item.owner ? [item.owner.processId] : [])));
   /** The rows that the window's own questions keep: a terminal's prompt beside its consent is a second one. */
   const taken = new Set(list.waits.flatMap(({ question: q }) => (q.kind === 'request' || q.kind === 'thread' ? [q.entry.key] : [])));
 
@@ -142,7 +155,10 @@ export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNe
   };
   const needs: InboxEntry[] = [];
   for (const wait of list.waits) {
-    const row = clearable(rowOf(wait), wait);
+    const own = rowOf(wait);
+    used.add(own.key);
+    for (const t of wait.account?.terminals ?? []) waiting.add(t.processId);
+    const row = wait.account ? accountRow(wait.account, wait, own) : clearable(own, wait);
     used.add(row.key);
     needs.push(row);
   }

@@ -1140,6 +1140,13 @@ describe('multiple agent chats of one kind per desktop', () => {
     expect(overlay.chatsOf('acp').map((s) => s.session.init?.command)).toEqual([agent]);
   });
 
+  it('an earlier conversation opened beside a chat keeps that it was chosen from a list', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.handlePtyRequest(overlay, { type: 'acp', command: 'agy', args: [], cwd: '/w', resumeAgentSessionId: 'conv-1', fromList: true }, { focus: false });
+    expect(overlay.chatsOf('acp')[0].session.init).toMatchObject({ command: 'agy', cwd: '/w', resumeAgentSessionId: 'conv-1', fromList: true });
+  });
+
   // A recovered chat that ran Claude through an ACP adapter continues in a /claude chat beside it, under the same
   // owner, resuming the conversation with the command line the daemon built. The read-only ACP chat stays.
   it('Continue in /claude opens a /claude chat that resumes the recorded conversation', () => {

@@ -278,7 +278,7 @@ function readQuestion(raw: unknown): ChatQuestion | null {
   return {
     requestId,
     ...(reason ? { reason } : {}),
-    title: str(review?.subject) ?? str(toolCall?.title) ?? (elicitation ? elicitation.message : 'The agent asks for permission'),
+    title: (reason ? str(review?.subject) : null) ?? str(toolCall?.title) ?? (elicitation ? elicitation.message : 'The agent asks for permission'),
     options,
     ...(elicitation ? { elicitation } : {})
   };
