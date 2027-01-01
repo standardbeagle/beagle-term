@@ -555,6 +555,22 @@ public sealed class ProjectOfferTests : IDisposable
         Assert.Equal([now], filed);
     }
 
+    /// <summary>With an origin the key stays, so the checkout itself takes its real name.</summary>
+    [SkippableFact]
+    public void A_checkout_recorded_through_a_link_is_one_checkout_with_its_real_name()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a symbolic link needs a privilege there");
+        var reg = NewRegistry();
+        var real = ProjectRegistry.NormalizeFolder(RepoPaths.RealPath(Folder(_home, "disk/app")))!;
+        var link = Path.Combine(_home, "app");
+        Directory.CreateSymbolicLink(link, real);
+        var key = OpenCloned(reg, link);
+        reg.Review();
+
+        Assert.Equal(key, OpenCloned(reg, real));
+        Assert.Equal([real], reg.Get(key)!.Checkouts.Select(c => c.Root));
+    }
+
     /// <summary>A shell says the folder it is in as it was typed; what runs there holds the project all the same.</summary>
     [SkippableFact]
     public void A_terminal_in_a_folder_named_through_a_link_holds_the_project_there()

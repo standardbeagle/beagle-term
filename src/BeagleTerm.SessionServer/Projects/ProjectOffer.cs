@@ -144,11 +144,14 @@ internal sealed class ProjectOffer(FolderPlaces places, Func<string, DateTime?>?
     {
         placeOf ??= Places.ByPath;
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        // Asked once for each folder: a look at the disk may learn another answer meanwhile, and both halves below must use the same.
+        var real = new Dictionary<string, string>(StringComparer.Ordinal);
+        string RealOf(string folder) => real.TryGetValue(folder, out var known) ? known : real[folder] = Places.RealOf(folder);
         // For each working tree, or main one of a linked worktree: when each repository entry used it last.
         var used = new Dictionary<string, Dictionary<string, DateTime>>(comparer);
         foreach (var e in entries.Where(e => e.Kind == ProjectRegistry.KindGit))
         foreach (var c in e.Checkouts)
-        foreach (var tree in new[] { c.Root, c.MainRoot }.OfType<string>().Select(Places.RealOf))
+        foreach (var tree in new[] { c.Root, c.MainRoot }.OfType<string>().Select(RealOf))
         {
             if (!used.TryGetValue(tree, out var by)) used[tree] = by = new(StringComparer.Ordinal);
             if (!by.TryGetValue(e.Key, out var at) || at < c.LastActive) by[e.Key] = c.LastActive;
@@ -162,9 +165,9 @@ internal sealed class ProjectOffer(FolderPlaces places, Func<string, DateTime?>?
         {
             var folder = e.Key.StartsWith("folder:", StringComparison.Ordinal) ? e.Key["folder:".Length..]
                 : e.Key.StartsWith("repo:", StringComparison.Ordinal) ? e.Key["repo:".Length..] : null;
-            string?[] now = folder is not null ? [LaterUser(Places.RealOf(folder), e.Key, e.LastActive)]
+            string?[] now = folder is not null ? [LaterUser(RealOf(folder), e.Key, e.LastActive)]
                 : [.. TreesOf(e).Distinct(comparer).Where(t => placeOf(t) is FolderPlace.Real or FolderPlace.Unknown && Places.ByPath(t) == FolderPlace.Real)
-                    .Select(Places.RealOf).Distinct(comparer).Select(t => LaterUser(t, e.Key, used[t][e.Key])).Distinct(StringComparer.Ordinal)];
+                    .Select(RealOf).Distinct(comparer).Select(t => LaterUser(t, e.Key, used[t][e.Key])).Distinct(StringComparer.Ordinal)];
             if (now is [{ } successor]) successors[e.Key] = successor;
         }
         // A key that changed twice leads to the last one.
