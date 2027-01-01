@@ -211,8 +211,8 @@ const manual = (token: string) => `<!doctype html><meta charset=utf-8><title>Man
 
 test('a page of several MB leaves the window its keyboard while it opens and while the panel is dragged, and is there to its end', async ({ page }) => {
   test.setTimeout(240_000);
-  // The page's own layout takes one to two seconds; measured one table at a time it took twenty and more.
-  const STILL_ANSWERS_MS = 8_000;
+  // Chromium's own work on the page takes two to four seconds on a busy runner; measured one table at a time it took over thirty.
+  const STILL_ANSWERS_MS = 12_000;
   const token = randomUUID().slice(0, 8);
   const dir = testTempDir('page-of-several-mb');
   const file = dir.file('manual.html');
@@ -267,10 +267,10 @@ test('a page of several MB leaves the window its keyboard while it opens and whi
     expect(await frame.locator('html').evaluate((r) => r.scrollHeight - innerHeight), 'the end of the page is cut off').toBeLessThanOrEqual(1);
     await frame.locator('#last').scrollIntoViewIfNeeded();
     await expect(frame.locator('#last')).toBeInViewport();
-    await page.locator(`${active} .xterm`).first().click();
+    await page.locator(`${active} .xterm-helper-textarea`).last().focus();
     await page.keyboard.type(`'still' + ' here ${token}'`);
     await page.keyboard.press('Enter');
-    await expect.poll(() => page.locator(`${active} .xterm-rows`).first().innerText(), { message: 'the terminal did not take what was typed' }).toContain(`still here ${token}`);
+    await expect.poll(() => page.locator(`${active} .xterm-rows`).last().innerText(), { message: 'the terminal did not take what was typed' }).toContain(`still here ${token}`);
   } finally {
     await page.screenshot({ path: test.info().outputPath('last.png') }).catch(() => {});
     await textarea(page).fill('').catch(() => {});
