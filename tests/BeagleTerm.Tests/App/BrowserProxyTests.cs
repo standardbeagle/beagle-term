@@ -222,6 +222,28 @@ public sealed class BrowserProxyTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task BridgeScript_ObeysTheWindowItIsServedFor()
+    {
+        async Task<string> Bridge() => await (await Get(BrowserProxy.BridgePath)).Content.ReadAsStringAsync();
+
+        Assert.Contains("var windowOrigin = null;", await Bridge());
+        _proxy.WindowOrigin = "beagle://app";
+        Assert.Contains("var windowOrigin = \"beagle://app\";", await Bridge());
+        _proxy.WindowOrigin = "\"; alert(1); \"";
+        Assert.DoesNotContain("alert(1); \"\"", await Bridge());
+        Assert.DoesNotContain("__BEAGLE_WINDOW_ORIGIN__", await Bridge());
+    }
+
+    [Fact]
+    public async Task ServiceWorkerScript_IsRefused()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, _proxy.BaseUrl + "/");
+        request.Headers.Add("Service-Worker", "script");
+        using var res = await _http.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+    }
+
+    [Fact]
     public async Task Cookie_LosesDomainAndSecure_ButKeepsTheRest()
     {
         using var res = await Get("/");

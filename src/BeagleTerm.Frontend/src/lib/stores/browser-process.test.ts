@@ -69,6 +69,9 @@ const shell = { id: 'ps', name: 'PowerShell', type: 'powershell', command: 'pwsh
 const d1 = () => desktopStore.desktops.find((d) => d.id === 'd1')!;
 const d2 = () => desktopStore.desktops.find((d) => d.id === 'd2')!;
 
+// The window names itself when it asks for a proxy.
+vi.stubGlobal('location', { origin: 'beagle://app' });
+
 beforeEach(() => {
   handlers.clear();
   mockSend.mockClear();
