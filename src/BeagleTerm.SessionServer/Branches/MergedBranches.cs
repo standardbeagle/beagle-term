@@ -59,6 +59,14 @@ internal sealed class MergedBranches(string? path, TimeProvider? time = null)
         }
     }
 
+    /// <summary>When the newest merge known of a repository was made; null: none is known.</summary>
+    public DateTime? LastIn(string repository)
+    {
+        // Git writes "/" on Windows too.
+        repository = Path.GetFullPath(repository);
+        lock (_lock) return (_merged ??= Read()).Where(m => Path.GetFullPath(m.Repository) == repository).Max(m => (DateTime?)m.At);
+    }
+
     public bool IsEmpty { get { lock (_lock) return (_merged ??= Read()).Count == 0; } }
 
     /// <summary>The commits that were merged of the branches <paramref name="of"/> names; null: of work on no known branch, where only the very commit that was merged counts.</summary>

@@ -104,6 +104,28 @@ public sealed class WebPagesApiTests : IAsyncLifetime
         Assert.Equal(0, now.GetProperty("pages").GetArrayLength());
     }
 
+    /// <summary>The phone offers a page again whose first request was lost, before the host read the ticket or after.</summary>
+    [Fact]
+    public async Task APage_IsLoaded_OnlyOnceItsCookieCameBack()
+    {
+        await ServePagesAsync();
+        var cookie = SignIn();
+        async Task<bool> Loaded() => Assert.Single((await SendAsync(HttpMethod.Get, "/api/pages", cookie)).Body.GetProperty("pages").EnumerateArray()).GetProperty("loaded").GetBoolean();
+        string TicketOf(JsonElement opened) => opened.GetProperty("link").GetString()!.Split('/')[^1];
+
+        var (_, first) = await OpenAsync(cookie, new { port = 5173, path = "/" });
+        Assert.False(await Loaded());
+        Assert.NotNull(_auth.Pages!.Redeem("https://" + Pages, TicketOf(first)));
+        Assert.False(await Loaded());
+
+        // Opened again: a new ticket at the same address, and the lost one is good for nothing.
+        var (status, again) = await OpenAsync(cookie, new { port = 5173, path = "/" });
+        Assert.Equal(200, status);
+        Assert.Null(_auth.Pages.Redeem("https://" + Pages, TicketOf(first)));
+        _auth.Pages.Shows(_auth.Pages.Redeem("https://" + Pages, TicketOf(again))!.Value.Page);
+        Assert.True(await Loaded());
+    }
+
     [Fact]
     public async Task APageInTheWay_IsNamed_AndOpenedOverWithItsId()
     {

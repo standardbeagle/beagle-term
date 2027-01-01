@@ -83,8 +83,13 @@ internal sealed partial class BacklogService
 
     /// <summary>"Plan now", and "Plan again" for a ready item: its plan is written next, whatever limits there are.</summary>
     /// <param name="byUser">Asked in a window. Nobody else takes away a question the user has not answered, or lets go on what they held back.</param>
-    public (Outcome Outcome, BacklogItem? Item) AskForPlan(string id, bool byUser = true) => Ask(id, item => item, item =>
-        item.UnassignedHost ? Outcome.NoHost : byUser ? null : item.Plan is { Questions.Count: > 0 } ? Outcome.AsksUser : item.HeldByUser ? Outcome.UsersHold : null);
+    public (Outcome Outcome, BacklogItem? Item) AskForPlan(string id, bool byUser = true)
+    {
+        // Before it is looked at, which asking does at once.
+        if (byUser && _store.Get(id) is { } asked) FetchAnew(asked);
+        return Ask(id, item => item, item =>
+            item.UnassignedHost ? Outcome.NoHost : byUser ? null : item.Plan is { Questions.Count: > 0 } ? Outcome.AsksUser : item.HeldByUser ? Outcome.UsersHold : null);
+    }
 
     /// <summary>
     /// The user was to be told how its planning ended, and it has: a plan was written and weighed, or none could be. Not of one that is

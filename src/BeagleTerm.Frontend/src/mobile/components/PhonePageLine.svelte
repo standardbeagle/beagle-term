@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** Which computers' localhost pages this phone has open (`phone-page.svelte.ts`), and Close for each. Shown for as long as they are open. */
+  /** Which computers' localhost pages this phone has open (`phone-page.svelte.ts`), Close for each, and another try for one that did not load. Shown for as long as they are open. */
   import { phonePage, type PhonePage } from '../phone-page.svelte';
 
   let { pages = phonePage }: { pages?: PhonePage } = $props();
@@ -10,7 +10,9 @@
     <span class="text" role="status">
       <span data-testid="phone-page-name">localhost:{page.port} on {page.computer}</span>
       {#if pages.problem?.id === page.id}<span class="more" data-testid="phone-page-problem">{pages.problem.text}</span>{/if}
-      {#if pages.link?.id === page.id}
+      {#if pages.lost.includes(page.id)}
+        <span class="more">It did not load. <button type="button" class="again" onclick={() => void pages.openAgain(page.id)} data-testid="phone-page-again">Open it again</button></span>
+      {:else if pages.link?.id === page.id}
         <span class="more">No new tab? <a href={pages.link.url} target="_blank" rel="noopener noreferrer" data-testid="phone-page-link">Open the page</a></span>
       {/if}
     </span>
@@ -61,5 +63,9 @@
     color: var(--accent);
     font: inherit;
     font-weight: 600;
+  }
+
+  .again {
+    padding: 0 8px;
   }
 </style>

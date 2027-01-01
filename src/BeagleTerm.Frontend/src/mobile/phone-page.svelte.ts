@@ -4,6 +4,9 @@
  * Several pages can be open, as many as the host has addresses, and it closes one by itself when it is not used, so what is shown
  * here is asked for again whenever the app is looked at. A page that would take another server's address is not opened until the user
  * was told which one that is: a tab of it would be the same site as this page.
+ *
+ * A phone changes its network all the time, and the tab's first request can be lost with it. That tab cannot help itself: its link
+ * works once, and nothing of ours is in it. So a page that has not loaded after a moment is offered again here, with a new link.
  */
 import { ensureDeviceSession, type SessionState } from '$lib/web/device-auth';
 import type { ComputerLink } from './computer-link';
@@ -13,15 +16,19 @@ const ANSWER_MS = 15_000;
 const LOOK_AGAIN_MS = 60_000;
 /** The link works for 60 s; it is offered a little shorter. */
 export const LINK_FOR_MS = 50_000;
+/** A page that has not loaded this long after it was opened is offered again. Its server may be slow: only reaching the host counts. */
+export const LOAD_MS = 5_000;
 
 export interface PhonePageInfo {
   id: string;
   computer: string;
   port: number;
+  /** Whether the browser has the page. */
+  loaded?: boolean;
 }
 
 /** The page whose address the asked one would take; `id` says so in the next `open`. */
-export type PageInTheWay = PhonePageInfo;
+export type PageInTheWay = Omit<PhonePageInfo, 'loaded'>;
 
 export interface PhonePageEnv {
   fetch(path: string, init: RequestInit): Promise<Response>;
@@ -53,6 +60,10 @@ export function createPhonePage(env: PhonePageEnv = browserEnv) {
   let link = $state<{ id: string; url: string } | null>(null);
   /** Why a page did not close. */
   let problem = $state<{ id: string; text: string } | null>(null);
+  /** The pages that did not load. */
+  let lost = $state<string[]>([]);
+  /** What each page was opened from, to open it again. Of this visit of the app only. */
+  const sent = new Map<string, { from: ComputerLink; over?: string; at: number }>();
   let watching = false;
   let linkTimer: ReturnType<typeof setTimeout> | undefined;
   /** Counts what changes the page here: an answer to a question asked before the last change is old. */
@@ -74,11 +85,14 @@ export function createPhonePage(env: PhonePageEnv = browserEnv) {
     open = next;
     if (link && !next.some((p) => p.id === link?.id)) link = null;
     if (problem && !next.some((p) => p.id === problem?.id)) problem = null;
+    lost = lost.filter((id) => next.some((p) => p.id === id));
+    for (const id of sent.keys()) if (!next.some((p) => p.id === id)) sent.delete(id);
   }
 
   async function refresh(): Promise<void> {
     if (!watching) return;
     const asked = changes;
+    const at = Date.now();
     try {
       const answer = await ask('');
       if (!answer.ok) return;
@@ -86,8 +100,43 @@ export function createPhonePage(env: PhonePageEnv = browserEnv) {
       if (!watching || asked !== changes) return;
       available = now.available;
       show(now.pages);
+      lost = now.pages.filter((p) => p.loaded === false && at - (sent.get(p.id)?.at ?? at) >= LOAD_MS).map((p) => p.id);
     } catch {
       // Out of reach: what was known stays, and it is asked again.
+    }
+  }
+
+  /** Opens the page of a link in a new tab. Null when the browser has it, else the page in its way, or why not. */
+  async function openLink(from: ComputerLink, over?: string): Promise<string | PageInTheWay | null> {
+    const url = new URL(from.url);
+    const port = Number(url.port) || 80;
+    changes++;
+    try {
+      const answer = await ask('/open', { sessionManagerId: from.sessionManagerId, port, path: url.pathname + url.search, over });
+      const said = (await answer.json().catch(() => null)) as { id?: string; link?: string; computer?: string; error?: string; over?: PageInTheWay } | null;
+      if (said?.error === 'closes' && said.over) return said.over;
+      if (!answer.ok || !said?.id || !said.link) {
+        // A page that was open before may have closed for it.
+        void refresh();
+        return WHY[said?.error ?? ''] ?? 'The computer did not open the page. Try again.';
+      }
+      // The browser keeps the part after # through the redirect to the page.
+      const once = said.link + url.hash;
+      const id = said.id;
+      // The one before it, of the same server or in its way, is closed; the host's own list follows.
+      show([...open.filter((p) => p.id !== over && !(p.port === port && p.computer === said.computer)), { id, computer: said.computer ?? 'the computer', port }]);
+      sent.set(id, { from, over, at: Date.now() });
+      link = { id, url: once };
+      clearTimeout(linkTimer);
+      linkTimer = setTimeout(() => (link = null), LINK_FOR_MS);
+      env.openTab(once);
+      void refresh();
+      setTimeout(() => void refresh(), LOAD_MS);
+      return null;
+    } catch {
+      // It may be open all the same: the host knows.
+      void refresh();
+      return 'The computer did not answer. Try again.';
     }
   }
 
@@ -96,6 +145,7 @@ export function createPhonePage(env: PhonePageEnv = browserEnv) {
     get open() { return open; },
     get link() { return link; },
     get problem() { return problem; },
+    get lost() { return lost; },
     refresh,
 
     /** From now on what is shown is kept up to date; the result ends that. */
@@ -114,36 +164,14 @@ export function createPhonePage(env: PhonePageEnv = browserEnv) {
       };
     },
 
-    /** Opens the page of a link in a new tab. Null when the browser has it, else the page in its way, or why not. */
-    async openLink(from: ComputerLink, over?: string): Promise<string | PageInTheWay | null> {
-      const url = new URL(from.url);
-      const port = Number(url.port) || 80;
-      changes++;
-      try {
-        const answer = await ask('/open', { sessionManagerId: from.sessionManagerId, port, path: url.pathname + url.search, over });
-        const said = (await answer.json().catch(() => null)) as { id?: string; link?: string; computer?: string; error?: string; over?: PageInTheWay } | null;
-        if (said?.error === 'closes' && said.over) return said.over;
-        if (!answer.ok || !said?.id || !said.link) {
-          // A page that was open before may have closed for it.
-          void refresh();
-          return WHY[said?.error ?? ''] ?? 'The computer did not open the page. Try again.';
-        }
-        // The browser keeps the part after # through the redirect to the page.
-        const once = said.link + url.hash;
-        const id = said.id;
-        // The one before it, of the same server or in its way, is closed; the host's own list follows.
-        show([...open.filter((p) => p.id !== over && !(p.port === port && p.computer === said.computer)), { id, computer: said.computer ?? 'the computer', port }]);
-        link = { id, url: once };
-        clearTimeout(linkTimer);
-        linkTimer = setTimeout(() => (link = null), LINK_FOR_MS);
-        env.openTab(once);
-        void refresh();
-        return null;
-      } catch {
-        // It may be open all the same: the host knows.
-        void refresh();
-        return 'The computer did not answer. Try again.';
-      }
+    openLink,
+
+    /** Opens a page that did not load once more, with a new link at the same address. The one before it closes. */
+    async openAgain(id: string): Promise<void> {
+      const before = sent.get(id);
+      if (!before) return;
+      const why = await openLink(before.from, before.over);
+      if (why && open.some((p) => p.id === id)) problem = { id, text: typeof why === 'string' ? why : 'Not opened: open it from its link in the terminal.' };
     },
 
     async close(id: string): Promise<void> {
