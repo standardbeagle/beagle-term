@@ -36,6 +36,7 @@ vi.mock('$lib/stores/notifications.svelte', () => ({
 
 import AcpChat from './AcpChat.svelte';
 import { createAiChatSession, type AiChatSession } from '$lib/stores/ai-chat.svelte';
+import { acpChatStateOf } from '$lib/stores/acp-chat-state.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -209,6 +210,77 @@ describe('AcpChat permission level', () => {
     expect(el.querySelector('.acp-permission')).toBeNull();
   });
 
+  const twoOptions = [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Deny', kind: 'reject_once' }];
+  const permission = (requestId: string, more: object = {}) => deliver('acp:permissionRequest', {
+    sessionId: 'acp-1', request: JSON.stringify({ requestId, toolCall: { toolCallId: `c-${requestId}`, title: `Run ${requestId}` }, options: twoOptions, ...more })
+  });
+  const byId = (el: HTMLElement, id: string) => el.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+  it('counts what waits, and goes on waiting for the user while one is open', async () => {
+    const { el, session } = await liveChat('acp-1');
+    permission('one');
+    await settle();
+    expect(byId(el, 'acp-asks-count')).toBeNull();
+    permission('two');
+    await settle();
+    expect(byId(el, 'acp-asks-count')!.textContent).toContain('1 of 2');
+    deliver('acp:permissionResolved', { sessionId: 'acp-1', requestId: 'one', optionId: 'yes' });
+    await settle();
+    expect(el.querySelector('.acp-permission')!.textContent).toContain('Run two');
+    expect(byId(el, 'acp-asks-count')).toBeNull();
+    expect([session.providerNeedsInput, session.status]).toEqual([true, 'Permission requested...']);
+  });
+
+  it('makes a yes and a no look different, and sends a reason for a no as a message behind it', async () => {
+    const { el, session } = await liveChat('acp-1');
+    session.isProcessing = true;
+    acpChatStateOf(session).queueSupported = true;
+    permission('one');
+    await settle();
+    const button = (name: string) => [...el.querySelectorAll<HTMLButtonElement>('.acp-option-btn')].find((b) => b.textContent!.trim() === name)!;
+    expect([button('Allow').classList.contains('deny'), button('Deny').classList.contains('deny')]).toEqual([false, true]);
+
+    byId(el, 'acp-deny-explain')!.click();
+    await settle();
+    const send = byId(el, 'acp-deny-with-reason') as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    const box = byId(el, 'acp-deny-reason-text') as HTMLTextAreaElement;
+    box.value = 'use the test database';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    send.click();
+    await settle();
+    expect(sent('acp:permissionResponse')).toMatchObject([{ requestId: 'one', optionId: 'no' }]);
+    expect(sent('acp:queue')).toMatchObject([{ op: 'add', text: 'I denied “Run one”: use the test database' }]);
+  });
+
+  it('offers a standing answer where everything is asked, with what it covers on the card', async () => {
+    const { el } = await liveChat('acp-1');
+    permission('one', { review: { reason: null, risky: false, canRemember: true, subject: 'npm test' } });
+    await settle();
+    expect(byId(el, 'acp-review-reason')).toBeNull();
+    expect(el.querySelector('.acp-permission-title')!.textContent).toBe('Run one');
+    expect(byId(el, 'acp-permission-scope')!.textContent).toMatch(/in this project only, and only for exactly\s+npm test/);
+    expect(byId(el, 'acp-review-always')).not.toBeNull();
+  });
+
+  it('says which subagent asks, by name where there is only one it can be', async () => {
+    const { el } = await liveChat('acp-1');
+    const fold = (...names: string[]) => deliver('acp:turnFold', { sessionId: 'acp-1', fold: {
+      ordinal: 1, state: 'running', hasFold: true, anchorSegment: 0, segments: [], counts: {},
+      rows: [...names.map((name) => ({ id: name, kind: 'other', title: 'invoke', status: 'completed', subagent: { name, task: `Task of ${name}`, type: null, state: null } })),
+        { id: 'c-one', kind: 'execute', title: 'Run one', status: 'pending', awaitingUser: true, bySubagent: true }]
+    } });
+    permission('one');
+    fold('Tester');
+    await settle();
+    expect(byId(el, 'acp-permission-asked-by')!.textContent).toContain('Tester: Task of Tester');
+    fold('Tester', 'Reader');
+    await settle();
+    expect(byId(el, 'acp-permission-asked-by')!.textContent).toContain('one of Tester, Reader (the agent does not say which)');
+    expect(el.textContent).toContain('started, its end is not reported');
+  });
+
   it('carries the level to the chat a sign-in Retry starts, never the typed flag’s', async () => {
     const onRestart = vi.fn();
     const { el } = await liveChat('acp-1', { command: 'agy --dangerously-skip-permissions', onRestart });
@@ -303,5 +375,90 @@ describe('AcpChat permission level', () => {
     deliver('acp:configOptions', { sessionId: 'acp-1', options: [], skipsQuestions: null });
     await settle();
     expect(el.querySelector('[data-testid="acp-mode-warning"]')).toBeNull();
+  });
+});
+
+describe('What an /acp agent did, in the chat', () => {
+  const byId = (el: HTMLElement, id: string) => el.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  const button = (el: HTMLElement, name: RegExp) => [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => name.test(b.textContent!.trim()))!;
+  const ended = (rows: object[]) => deliver('acp:turnFold', { sessionId: 'acp-1', fold: {
+    ordinal: 1, state: 'completed', hasFold: true, anchorSegment: 0, segments: [], counts: { tools: rows.length }, rows
+  } });
+
+  it('opens a row on what its command printed and how it ended, and on the lines its edit changed', async () => {
+    const { el } = await liveChat('acp-1');
+    ended([
+      { id: 'run', kind: 'execute', title: 'make', status: 'failed', exitCode: 3, folded: false, ms: 2000 },
+      { id: 'edit', kind: 'edit', title: 'a.txt', status: 'completed', folded: false, ms: 1000 },
+      { id: 'plain', kind: 'execute', title: 'ls', status: 'completed', folded: false, ms: 1000 },
+      { id: 'no', kind: 'execute', title: 'rm x', status: 'denied', folded: false, ms: 1000 }
+    ]);
+    deliver('acp:callResult', { sessionId: 'acp-1', id: 'run', output: 'before\r\nwrong\u202e\n', omitted: 12 });
+    deliver('acp:callResult', { sessionId: 'acp-1', id: 'edit', changes: [{ path: '/w/a.txt', before: 'old\n', after: 'new\n', cut: false }] });
+    await settle();
+    const rows = [...el.querySelectorAll<HTMLElement>('[data-testid="turn-fold-row"]')];
+    expect(rows[0].textContent).toContain('exit 3 after 2s');
+    expect(rows[3].textContent).toContain('denied by you, not run');
+    // An agent that sends neither keeps its plain row.
+    expect(rows[2].querySelector('button')).toBeNull();
+    rows[0].querySelector('button')!.click();
+    rows[1].querySelector('button')!.click();
+    await settle();
+    expect(rows[0].querySelector('pre')!.textContent).toBe('before\nwrong⟨U+202E⟩');
+    expect(rows[0].textContent).toContain('12 characters left out');
+    expect([...rows[1].querySelectorAll('.row')].map((r) => r.textContent!.trim())).toEqual(['−old', '+new']);
+  });
+
+  it('asks about a plan once the turn is over, and answers with a message in the mode that carries it out', async () => {
+    const { el, session } = await liveChat('acp-1');
+    session.isProcessing = true;
+    deliver('acp:configOptions', { sessionId: 'acp-1', options: [{ id: 'mode', name: 'Mode', type: 'select', currentValue: 'plan',
+      options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }] }] });
+    deliver('acp:callResult', { sessionId: 'acp-1', id: 'p', plan: { text: '# Paint it blue', cut: false } });
+    await settle();
+    expect(byId(el, 'acp-plan')).toBeNull();
+    deliver('acp:idle', { sessionId: 'acp-1' });
+    await settle();
+    expect(byId(el, 'acp-plan')!.textContent).toContain('Paint it blue');
+    expect(session.providerNeedsInput).toBe(true);
+
+    button(el, /Change the plan/).click();
+    await settle();
+    const box = byId(el, 'permission-reason') as HTMLTextAreaElement;
+    box.value = 'Green';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    button(el, /Ask for this change/).click();
+    await settle();
+    expect(sent('acp:input').at(-1)!.content).toMatch(/Change the plan[^]*Green/);
+    expect(sent('acp:setConfigOption')).toEqual([]);
+    expect(byId(el, 'acp-plan')).toBeNull();
+
+    deliver('acp:callResult', { sessionId: 'acp-1', id: 'p2', plan: { text: '# Paint it green', cut: false } });
+    deliver('acp:idle', { sessionId: 'acp-1' });
+    await settle();
+    expect(byId(el, 'plan-change')).not.toBeNull();
+    button(el, /Approve$/).click();
+    await settle();
+    const order = mockSend.mock.calls.map((c) => c[0]).filter((t) => t === 'acp:setConfigOption' || t === 'acp:input');
+    expect(order).toEqual(['acp:input', 'acp:setConfigOption', 'acp:input']);
+    expect(sent('acp:setConfigOption')[0]).toMatchObject({ optionId: 'mode', value: 'default' });
+    expect(session.messages.at(-1)).toMatchObject({ role: 'user', content: 'I approve the plan. Carry it out.' });
+  });
+
+  it('keeps a question with the answer that was chosen, and never shows a secret one', async () => {
+    const { el, session } = await liveChat('acp-1');
+    deliver('acp:permissionRequest', { sessionId: 'acp-1', request: JSON.stringify({ requestId: 'q', kind: 'elicitation', elicitation: {
+      mode: 'form', message: 'Two things', requestedSchema: { type: 'object', properties: {
+        colour: { type: 'string', title: 'Which colour?', oneOf: [{ const: 'b', title: 'Blue' }] },
+        key: { type: 'string', title: 'The key?', format: 'password' }
+      } }
+    } }) });
+    await settle();
+    deliver('acp:permissionResolved', { sessionId: 'acp-1', requestId: 'q', answer: { action: 'accept', content: { colour: 'b', key: 'hush' } } });
+    await settle();
+    const answers = byId(el, 'answers')!;
+    expect([...answers.querySelectorAll('dt, dd')].map((d) => d.textContent)).toEqual(['Which colour?', 'Blue', 'The key?', 'Given, not shown']);
+    expect(JSON.stringify(session.messages)).not.toContain('hush');
   });
 });

@@ -84,6 +84,9 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
     kept.pendingPermission = null;
     kept.answeredPermissions = [];
     kept.replayedPermissions = [];
+    kept.questions.clear();
+    kept.results.clear();
+    kept.plan.clear();
     session.isProcessing = false;
     session.messages = [];
     session.olderBefore = null;

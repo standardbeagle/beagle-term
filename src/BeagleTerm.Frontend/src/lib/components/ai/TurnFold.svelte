@@ -11,7 +11,7 @@
    */
   import {
     KIND_ICON, editShare, foldCountsText, foldElapsedMs, foldEntries, formatTurnDuration, keepLiveRowsStanding,
-    standingRows, type ChatTurnFold, type ChatTurnFoldRow, type FoldRowDetail
+    standingRows, subagentName, subagentState, type ChatTurnFold, type ChatTurnFoldRow, type FoldRowDetail
   } from '$lib/stores/chat-turn-fold';
   import { linkedText } from '$lib/utils/agent-path-links';
   import type { ProseMessage } from '$lib/stores/ai-chat.svelte';
@@ -60,11 +60,14 @@
   /** A row's detail is open while its outcome is uncertain, and closed after, until the user says otherwise. */
   let detailOpen = $state<Record<string, boolean>>({});
   function isDetailOpen(row: ChatTurnFoldRow): boolean {
-    return detailOpen[row.id] ?? ((running && row.status === 'in_progress') || !!rowDetail?.live(row));
+    return detailOpen[row.id] ?? ((running && row.status === 'in_progress') || !!rowDetail?.live(row) || !!rowDetail?.stands?.(row));
   }
 
   function rowTime(row: ChatTurnFoldRow): string {
-    if (row.status === 'failed') return 'failed after ' + formatTurnDuration(row.ms);
+    if (row.status === 'denied') return 'denied by you, not run';
+    // The launch is over at once: what counts is how the subagent does.
+    if (row.subagent && row.status !== 'failed' && !row.awaitingUser) return subagentState(row.subagent);
+    if (row.status === 'failed') return (row.exitCode ? `exit ${row.exitCode} after ` : 'failed after ') + formatTurnDuration(row.ms);
     if (row.status === 'interrupted') return 'interrupted after ' + formatTurnDuration(row.ms);
     if (row.awaitingUser) return 'waiting for you';
     if ((row.status === 'in_progress' || row.status === 'pending') && running) return 'running';
@@ -72,15 +75,19 @@
   }
 </script>
 
+{#snippet titleOf(row: ChatTurnFoldRow)}
+  {#if row.bySubagent}<span class="by">subagent ›</span>{' '}{/if}{#if row.subagent}<strong>{subagentName(row.subagent)}</strong>{#if row.subagent.task}: {row.subagent.task}{/if}{:else}{row.title}{/if}
+{/snippet}
+
 {#snippet rowView(row: ChatTurnFoldRow)}
-  <div class={'fold-row status-' + row.status} class:awaiting={row.awaitingUser} class:child={!!row.parent}
+  <div class={'fold-row status-' + row.status} class:awaiting={row.awaitingUser} class:child={!!row.parent || row.bySubagent}
        data-testid="turn-fold-row">
-    <span class="row-kind" title={row.kind} aria-hidden="true">{KIND_ICON[row.kind] ?? KIND_ICON.other}</span>
+    <span class="row-kind" title={row.kind} aria-hidden="true">{row.subagent ? '🤖' : KIND_ICON[row.kind] ?? KIND_ICON.other}</span>
     {#if rowDetail?.has(row)}
-      <button type="button" class="row-title row-toggle" title={row.path ?? row.title}
-        aria-expanded={isDetailOpen(row)} onclick={() => (detailOpen[row.id] = !isDetailOpen(row))}>{row.title}</button>
+      <button type="button" class="row-title row-toggle" title={row.subagent?.task ?? row.path ?? row.title}
+        aria-expanded={isDetailOpen(row)} onclick={() => (detailOpen[row.id] = !isDetailOpen(row))}>{@render titleOf(row)}</button>
     {:else}
-      <span class="row-title" title={row.path ?? row.title}>{row.title}</span>
+      <span class="row-title" title={row.subagent?.task ?? row.path ?? row.title}>{@render titleOf(row)}</span>
     {/if}
     <span class="row-time">{rowTime(row)}</span>
     {#if rowDetail?.has(row) && isDetailOpen(row)}
@@ -213,6 +220,9 @@
   }
   .fold-row.child { margin-left: 1rem; }
   .fold-row.status-failed { border-left-color: var(--intent-error); color: var(--tx-error); }
+  .fold-row.status-denied { border-left-color: var(--intent-warning); color: var(--text-muted); }
+  .fold-row.status-denied .row-title { text-decoration: line-through; }
+  .by { color: var(--text-muted); }
   .fold-row.status-in_progress,
   .fold-row.status-pending { border-left-color: var(--accent); }
   .fold-row.status-interrupted { border-left-color: var(--intent-warning); }

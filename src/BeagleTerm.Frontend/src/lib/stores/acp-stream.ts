@@ -14,6 +14,8 @@ import { gapNote, pointOfNotification, withPlace } from './chat-record';
 import { applyQueueNotification } from './chat-queue-state.svelte';
 import { endTurn, interruptTurn } from './chat-turns';
 import { parseTurnFold } from './chat-turn-fold';
+import { readCallResult } from './acp-call-results.svelte';
+import { questionEntry, readElicitation } from '$lib/utils/acp-elicitation';
 import { readSignIn } from '$lib/utils/acp-sign-in';
 import { recordAcpUsage, recordAcpTurnUsage } from '$lib/utils/acp-usage';
 import { userChunkText, withUserChunk } from '$lib/utils/acp-user-chunk';
@@ -136,6 +138,7 @@ export function listenToAcpStream(sess: AiChatSession, host: Pick<AgentChatLifec
     const sent = lifecycle.replaying ? null : announced;
     if (sent) {
       sess.beginTurn();
+      kept.plan.answered(sent.text);
       sess.messages = [...sess.messages, { ...sess.point.mark(), id: sent.id, role: 'user', content: sent.text }];
       sess.isProcessing = true;
       sess.updateStatus('Thinking...', sess.lastResponse);
@@ -154,6 +157,34 @@ export function listenToAcpStream(sess: AiChatSession, host: Pick<AgentChatLifec
     // The turn's last snapshot, sent before its idle: the answer it cut off says so too.
     if (fold.state === 'stopped') sess.messages = interruptTurn(sess.messages, sess.point.at);
     // Mutated from a WS handler: paint now (rule flush-sync — mutate first, then an empty flushSync).
+    flushSync();
+  });
+
+  // What a call printed or changed, once it is over: shown under its row.
+  const unsubCallResult = lifecycle.on<{ sessionId: string }>('acp:callResult', (payload) => {
+    if (payload.sessionId !== sess.sessionId) return;
+    const read = readCallResult(payload);
+    if (!read) return;
+    kept.results.add(read.id, read.result);
+    if (read.result.plan && !sess.turnAbandoned) kept.plan.handedOver(read.id, read.result.plan);
+    flushSync();
+  });
+
+  // A question with its answer stays in the chat. Both are in the record, one behind the other.
+  const unsubAsked = lifecycle.on<{ sessionId: string; request?: unknown }>('acp:permissionRequest', (payload) => {
+    if (payload.sessionId !== sess.sessionId || typeof payload.request !== 'string') return;
+    try {
+      const request = JSON.parse(payload.request) as { requestId?: unknown; kind?: unknown; elicitation?: unknown };
+      const question = readElicitation(request);
+      if (question && typeof request.requestId === 'string') kept.questions.set(request.requestId, question);
+    } catch { /* said in the chat by who shows the request (acp-prompts) */ }
+  });
+  const unsubAnswered = lifecycle.on<{ sessionId: string; requestId?: string; cancelled?: boolean; answer?: { action?: unknown; content?: unknown } | null }>('acp:permissionResolved', (payload) => {
+    if (payload.sessionId !== sess.sessionId || !payload.requestId) return;
+    const question = kept.questions.get(payload.requestId);
+    kept.questions.delete(payload.requestId);
+    if (!question) return;
+    sess.messages = [...endStreaming(sess.messages), { ...sess.point.mark(), ...questionEntry(payload.requestId, question, payload.answer ?? null) }];
     flushSync();
   });
 
@@ -208,6 +239,7 @@ export function listenToAcpStream(sess: AiChatSession, host: Pick<AgentChatLifec
         activity.noteActivity();
         // flushSync: transcript mutated from a WS handler — paint now.
         flushSync(() => {
+          kept.plan.answered(text);
           sess.messages = withUserChunk(sess.messages, text, continuesUserMessage, sess.point);
         });
         return;
@@ -265,6 +297,7 @@ export function listenToAcpStream(sess: AiChatSession, host: Pick<AgentChatLifec
   }>('acp:prompted', (payload) => {
     const id = payload.promptId || payload.queuedId;
     if (payload.sessionId !== sess.sessionId || typeof payload.content !== 'string') return;
+    kept.plan.answered(payload.content);
     if (!id || sess.messages.some((m) => m.id === id)) {
       const placed = withPlace(sess.messages, payload.content, sess.point);
       if (placed !== sess.messages) flushSync(() => { sess.messages = placed; });
@@ -310,6 +343,9 @@ export function listenToAcpStream(sess: AiChatSession, host: Pick<AgentChatLifec
   });
 
   return () => {
+    unsubCallResult();
+    unsubAsked();
+    unsubAnswered();
     unsubGap();
     unsubDelta();
     unsubReasoning();
@@ -339,7 +375,7 @@ export function onRecord(sess: AiChatSession, host: Pick<AgentChatLifecycle, 'on
 export function autoApprovedNote(payload: { title?: string | null; optionName?: string | null; level?: string; reason?: string | null; subject?: string | null }): string {
   const level = parseAcpPermission(payload.level);
   const what = payload.title?.trim() || 'a tool call';
-  return level === 'review' && payload.reason
+  return payload.reason
     ? `Allowed by BeagleTerm: ${payload.reason} — ${payload.subject?.trim() || what}`
     : `Approved automatically (${level ? ACP_PERMISSION_WORDS[level].label : 'permission level'}): ${what}` + (payload.optionName ? ` — “${payload.optionName}”` : '');
 }

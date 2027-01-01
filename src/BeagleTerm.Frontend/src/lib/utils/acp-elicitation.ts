@@ -10,6 +10,8 @@
  * is a free-text field, so a question is always answerable.
  */
 
+import type { ToolCallEntry } from '$lib/stores/ai-chat.svelte';
+
 export interface ElicitationChoice { value: string; label: string; description?: string }
 
 /**
@@ -175,4 +177,30 @@ export function readElicitation(req: { kind?: unknown; elicitation?: unknown }):
     url: str(e.url),
     site: str(e.site)
   };
+}
+
+/** A question and what was said to it, as the chat keeps it: the entry `/claude` has for the same. */
+export function questionEntry(requestId: string, asked: AcpElicitation, answer: { action?: unknown; content?: unknown } | null): Omit<ToolCallEntry, 'timestamp'> {
+  const fields = fieldsOf(asked);
+  const accepted = answer?.action === 'accept';
+  const content = isObj(answer?.content) ? answer.content : {};
+  const answers = !accepted ? [] : fields.length === 0 ? [{ question: asked.message, answer: 'Done' }]
+    : fields.flatMap((f) => { const said = inWords(f, content); return said ? [{ question: f.title, answer: said }] : []; });
+  return {
+    id: `asked:${requestId}`, role: 'tool', name: 'AskUserQuestion', state: accepted ? 'done' : 'denied', content: '',
+    input: { questions: fields.length ? fields.map((f) => ({ question: f.title })) : [{ question: asked.message }] },
+    ...(accepted ? { answers: answers.length ? answers : [{ question: asked.message, answer: 'No answer given' }] } : {}),
+    size: asked.message.length + answers.reduce((n, a) => n + a.question.length + a.answer.length, 0)
+  };
+}
+
+/** The answer a field was given, by the names its choices have on the card. */
+function inWords(field: ElicitationField, content: Obj): string {
+  const value = content[field.key];
+  const own = ownWords(field, content);
+  if (field.kind === 'text' && field.secret) return value ? 'Given, not shown' : '';
+  if (field.kind === 'boolean') return value === true ? 'Yes' : value === false ? 'No' : '';
+  const label = (v: unknown) => ('choices' in field ? field.choices.find((c) => c.value === String(v))?.label : undefined) ?? String(v);
+  const chosen = value === undefined || value === null ? [] : (Array.isArray(value) ? value : [value]).map(label);
+  return [...chosen, ...(own ? [own] : [])].join(', ');
 }

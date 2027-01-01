@@ -6,6 +6,7 @@
   import AcpPermissionControl from './AcpPermissionControl.svelte';
   import AcpActivity from './AcpActivity.svelte';
   import AcpSignInCard from './AcpSignInCard.svelte';
+  import CallResult from '$lib/components/ai/CallResult.svelte';
   import AiChat from '$lib/components/AiChat.svelte';
   import { putBackUnsent } from '$lib/utils/put-back-unsent';
   import type { AiChatProviderConfig } from '$lib/components/AiChat.svelte';
@@ -192,6 +193,7 @@
   }
 
   function handleSendMessage(sess: AiChatSession, content: string) {
+    kept.plan.answered(content);
     send('acp:input', { sessionId: sess.sessionId, content });
   }
 
@@ -208,9 +210,29 @@
     const ok = await queueOp({ op: interrupt ? 'interrupt' : 'add', text: content });
     if (!ok) putBackUnsent(sess, content);
   }
+
+  /** A message a card sends for the user. While a turn runs it waits in the queue, like one that is typed then. */
+  function tell(message: string) {
+    if (!session.isProcessing) {
+      session.beginTurn();
+      session.messages = [...session.messages, { ...session.point.mark(), role: 'user', content: message }];
+      session.isProcessing = true;
+      session.updateStatus('Thinking...', session.lastResponse);
+      handleSendMessage(session, message);
+    } else if (kept.queueSupported) void handleQueueMessage(session, message, false);
+    else putBackUnsent(session, message);
+  }
+
+  function showOlder(lines: string[]): AiChatSession {
+    const page = showOlderAcp(lines);
+    kept.results.addOlder(acpChatStateOf(page).results);
+    return page;
+  }
 </script>
 
-{#snippet foldRowTerminals(row: ChatTurnFoldRow)}
+{#snippet foldRowView(row: ChatTurnFoldRow)}
+  {@const result = kept.results.get(row.id)}
+  {#if result}<CallResult {result} />{/if}
   {#each terminalsOf(row) as terminal (terminal.terminalId)}
     <AcpTerminalBlock {terminal} chatSessionId={session.sessionId} {sessionManagerId} />
   {/each}
@@ -218,9 +240,11 @@
 
 <AiChat
   foldRowDetail={{
-    has: (row) => terminalsOf(row).length > 0,
+    has: (row) => terminalsOf(row).length > 0 || kept.results.get(row.id) !== undefined,
     live: (row) => terminalsOf(row).some((t) => t.state === 'running'),
-    view: foldRowTerminals
+    // The card that asks about it shows it too.
+    stands: (row) => row.kind === 'plan' && !(prompts.planWaits && kept.plan.open?.callId === row.id),
+    view: foldRowView
   }}
   slashCommands={activity.commands}
   reattachFailure={link.reattachFailure}
@@ -230,9 +254,9 @@
   {desktopId}
   provider={providerConfig}
   onSetup={link.setup}
-  asks={asksInWords(kept.pendingPermission)}
+  asks={asksInWords(kept.pendingPermission) ?? (prompts.planWaits ? 'asks for your approval of its plan' : null)}
   folder={chatPlaces.get(session.sessionId)?.cwd ?? session.agentCwd ?? folder}
-  onLoadOlder={() => addOlderPage(session, { chat: 'acp', id: session.sessionId ?? '', sessionManagerId }, showOlderAcp)}
+  onLoadOlder={() => addOlderPage(session, { chat: 'acp', id: session.sessionId ?? '', sessionManagerId }, showOlder)}
   onSendMessage={handleSendMessage}
   {sessionManagerId}
   onQueueMessage={kept.queueSupported ? handleQueueMessage : undefined}
@@ -309,7 +333,8 @@
     {#if kept.signedOut}
       <AcpSignInCard signIn={kept.signedOut} onRetry={link.retrySignIn} />
     {/if}
-    <AcpAsks asked={kept.pendingPermission} {prompts} agentId={`acp-${session.sessionId}`} />
+    <AcpAsks {kept} {prompts} agentId={`acp-${session.sessionId}`} agentName={agentWord || 'The agent'} folds={session.turnFolds}
+      onTell={tell} onSetOption={setConfigOption} />
   {/snippet}
 </AiChat>
 
