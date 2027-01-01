@@ -50,7 +50,7 @@ export default async (d) => {
   const q = await column.boundingBox();
   const cardOut = await moveIn(page, {x: q.x + q.width, y: q.y}, {scale: 1.7, ms: 1100});      // then the question, large enough to read
   await v.until('n3', 'At the top', 600);
-  await spotlight(page, option('top'), {ms: 2400, pad: 2});
+  await spotlight(page, option('top'), {ms: 2400, pad: 20});
   await d.sleep(500);
   await d.mark('choices');
   await n3;
