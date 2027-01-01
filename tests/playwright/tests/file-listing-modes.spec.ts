@@ -1,8 +1,11 @@
 // e2e: windows: local shell or ConPTY terminal
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, runCommand, textarea } from '../fixtures';
+import { e2eTmpdir } from '../fixtures/temp';
 
 /**
  * The file listing (`Get-ChildItem` rendered by FileListing): its five render modes, and the
@@ -41,8 +44,8 @@ function mediaListCommand(): string {
   ].join('; ');
 }
 
-async function openListing(page: Page, command = listCommand()): Promise<Locator> {
-  await runCommand(page, command);
+async function openListing(page: Page, command = listCommand(), finishMs?: number): Promise<Locator> {
+  await runCommand(page, command, finishMs);
   const listing = page.locator(`${ACTIVE} .exec-slot:not(.parked) [data-testid="file-listing"]`).last();
   await expect(listing).toBeVisible({ timeout: 15_000 });
   return listing;
@@ -258,12 +261,12 @@ test('a full-screen terminal hides the command bar instead of leaving it disable
 
 test('a big listing keeps only the rows near the screen; Home, End and scrolling reach every row', async ({ localPage: page }) => {
   const n = 3000;
-  const listing = await openListing(page, [
-    `$d = Join-Path ([IO.Path]::GetTempPath()) ("flbig_" + "${randomUUID().slice(0, 8)}")`,
-    'New-Item -ItemType Directory -Path $d -Force | Out-Null',
-    `foreach ($i in 1..${n}) { [IO.File]::WriteAllText((Join-Path $d ('f{0:D5}.txt' -f $i)), '') }`,
-    'Get-ChildItem $d -File',
-  ].join('; '));
+  // The daemon reads every member of every file: 8 ms a row on a busy Windows machine, so 25 s for these. The files are
+  // made here, not by the command, whose time is then the listing's alone.
+  test.setTimeout(150_000);
+  const dir = mkdtempSync(join(e2eTmpdir(), 'flbig-'));
+  for (let i = 1; i <= n; i++) writeFileSync(join(dir, `f${String(i).padStart(5, '0')}.txt`), '');
+  const listing = await openListing(page, `Get-ChildItem -LiteralPath '${dir}' -File`, 90_000);
   await setMode(listing, 'long');
   await expect(listing.getByTestId('file-listing-summary')).toContainText(`${n}`, { timeout: 60_000 });
 
