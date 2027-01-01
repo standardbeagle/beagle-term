@@ -28,7 +28,7 @@ internal static class OperationRelaunch
     private static readonly HashSet<string> KeptParams = new(StringComparer.Ordinal)
     {
         "command", "args", "template", "task", "title", "cwd", "env", "secrets", "tags", "once", "rerun", "longLived", "jobControl",
-        "launch", "kind", "usePty", "cols", "rows", "endWithParent",
+        "launch", "kind", "usePty", "cols", "rows", "endWithParent", "keep", "remove",
     };
 
     /// <summary>
@@ -170,9 +170,9 @@ internal static class OperationRelaunch
         return [.. waiting.Where(id => !recorded.ContainsKey(id) && !runs(id))];
     }
 
-    /// <summary>An awaited operation whose record is gone without anything having come of it (the user dismissed it, or the ledger was full).</summary>
-    internal static void SayForgotten(OperationStore operations, string processId, DateTimeOffset at) =>
-        operations.CutOff(processId, null, null, new OperationStore.Cut(ShutdownPlanner.ActionStop, NotRunAgain, at, CutOffNote(ShutdownPlanner.ActionStop, NotRunAgain)));
+    /// <summary>An operation that no record is left of without anything having come of it: the user dismissed it, the ledger was full, or its server crashed.</summary>
+    internal static void SayForgotten(OperationStore operations, string processId, DateTimeOffset at, string? command = null, string? cwd = null) =>
+        operations.CutOff(processId, command, cwd, new OperationStore.Cut(ShutdownPlanner.ActionStop, NotRunAgain, at, CutOffNote(ShutdownPlanner.ActionStop, NotRunAgain)));
 
     private static void CutOff(OperationStore operations, LedgerDecision d, string why, bool quietly = false)
     {

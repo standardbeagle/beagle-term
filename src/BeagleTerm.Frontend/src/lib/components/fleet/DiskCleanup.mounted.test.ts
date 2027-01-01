@@ -183,14 +183,14 @@ describe("The space freed, in Fleet's statistics", () => {
 
   it('sums the connected hosts over the days shown', async () => {
     await stats([
-      { hostKey: 'local', label: 'this computer', result: reading({ hours: [{ at: now - 72 * HOUR, bytes: 1e12, byAge: 1e12 }, { at: now - HOUR, bytes: 2 * 1048576, byAge: 1048576 }, { at: now, bytes: -1048576, byAge: 0 }] }) },
+      { hostKey: 'local', label: 'this computer', result: reading({ hours: [{ at: now - 72 * HOUR, bytes: 1e12, byAge: 1e12 }, { at: now - HOUR, bytes: 2 * 1048576, byAge: 1048576, countByAge: 3 }, { at: now, bytes: -1048576, byAge: 0 }] }) },
       { hostKey: 'wsl:box', label: 'box', result: reading({ hours: [{ at: now - 2 * HOUR, bytes: 3 * 1048576, byAge: 0 }] }) },
       { hostKey: 'wsl:old', label: 'old', error: 'too old' },
       { hostKey: 'ssh:mac', label: 'mac', result: { supported: false } }
     ]);
     const freed = q('[data-testid="fleet-stats-freed"]');
     expect(freed.textContent?.replace(/\s+/g, ' ').trim()).toBe('Old transcripts and temporary folders: 4.0 MB freed in these days on 2 connected hosts.'
-      + ' 1.0 MB of it by age alone: whatever made those things neither removed them nor said whose they are.');
+      + ' 1.0 MB of it by age alone (3 things, each without a handler for its end): whatever made those things neither removed them nor said whose they are.');
     expect(freed.title).toBe('this computer: 1.0 MB\nbox: 3.0 MB');
   });
 

@@ -1,0 +1,107 @@
+{
+  "name": "ssh-host",
+  "poster": 40,
+  "remotePayloads": true,
+  "setup": {
+    "upstream": "../lib/ssh-host.mjs"
+  },
+  "segments": [
+    {
+      "id": "server",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/server.mjs",
+      "keep": [
+        [
+          "mark:go-0.1",
+          "mark:installing"
+        ],
+        [
+          "mark:connected",
+          "mark:sorted"
+        ],
+        [
+          "mark:tree-1.2",
+          "mark:opening+0.3"
+        ],
+        [
+          "mark:reopened-0.5",
+          "mark:end"
+        ]
+      ],
+      "args": {
+        "slate": {
+          "title": "The window is gone",
+          "sub": ""
+        },
+        "labels": {
+          "slate_live": "build-server still running at step",
+          "window": "The window closed at step"
+        }
+      }
+    },
+    {
+      "id": "card-outro",
+      "title": "Your SSH server, beyond a bare prompt"
+    }
+  ],
+  "narration": {
+    "segments": [
+      {
+        "id": "n1",
+        "text": "Here's a plain SSH session on build-server: a bare prompt where ls prints names. <#0.2#> In a minute I'll close BeagleTerm in the middle of a build, and the build keeps going."
+      },
+      {
+        "id": "n2",
+        "text": "BeagleTerm is a desktop terminal. To bring that server into my command bar in this same window, I type /workspace demo@build-server."
+      },
+      {
+        "id": "n3",
+        "text": "BeagleTerm asks: Install helper and connect, or Use plain SSH. The helper, a session server in ~/.beagle-term without root, keeps my work running there when my window's gone. I install it."
+      },
+      {
+        "id": "n4",
+        "text": "Now the button on the command bar says demo@build-server. Running ls in the shop folder gives me a table, and one click sorts it by size."
+      },
+      {
+        "id": "f1",
+        "text": "The file tree on the left lists build-server's shop folder. I drag new-mug.png from my computer onto the public folder, and it uploads there."
+      },
+      {
+        "id": "f2",
+        "text": "I right-click new-mug.png and choose View. The green mug opens in BeagleTerm, straight from build-server, without fetching it first."
+      },
+      {
+        "id": "f3",
+        "text": "Next, I close it, right-click index.html, and choose Edit. I change 20% to 30% and press Save; the editor writes directly to build-server."
+      },
+      {
+        "id": "f4",
+        "text": "I right-click index.html and choose Download file. The copy lands on my own computer, under Downloads, in a folder named for the server."
+      },
+      {
+        "id": "f5",
+        "text": "Back at the prompt, I type git status. The git panel opens on branch sale-banner, with index.html changed and new-mug.png listed as new."
+      },
+      {
+        "id": "n6",
+        "text": "What I set up on build-server is still here: I type alias logs, and its own .bashrc answers. My own dotfiles and SSH keys stay at home, though."
+      },
+      {
+        "id": "n7",
+        "text": "I kick off npm run build in the shop folder there, and the step count starts climbing."
+      },
+      {
+        "id": "n8",
+        "text": "I end BeagleTerm's process; the window's gone. That build's fine: it belongs to the helper on build-server, not my window. <#0.2#> The number on screen is read from the server itself."
+      },
+      {
+        "id": "n9",
+        "text": "I reopen BeagleTerm, and <#0.2#> there's the same build on build-server, at a higher number than when the window went away.",
+        "emotion": "happy"
+      }
+    ]
+  }
+}

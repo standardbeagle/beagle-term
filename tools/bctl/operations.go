@@ -37,14 +37,14 @@ type operation struct {
 }
 
 func init() {
-	declareTargets("op", map[string]int{"get": 1, "wait": 1, "cancel": 1}, "--report-to")
+	declareTargets("op", map[string]int{"get": 1, "wait": 1, "cancel": 1, "repaired": 1}, "--report-to")
 }
 
-// cmdOp implements `bctl op list|get|wait|cancel`. These talk to the session-server daemon, not the
+// cmdOp implements `bctl op list|get|wait|cancel|repaired`. These talk to the session-server daemon, not the
 // GUI, so they work with the window closed and for work another client started.
 func cmdOp(args []string) {
 	if len(args) == 0 {
-		fatal("op requires a subcommand\nUsage: bctl op start|list|get|wait|cancel [<operation-id>] [--timeout <seconds>] [--force <clientId>]")
+		fatal("op requires a subcommand\nUsage: bctl op start|list|get|wait|cancel|repaired [<operation-id>] [--timeout <seconds>] [--force <clientId>]")
 	}
 	sub, rest := args[0], args[1:]
 	host, rest := takeHostFlag(rest)
@@ -63,13 +63,16 @@ func cmdOp(args []string) {
 
 	switch sub {
 	case "list":
-		result, err := client.Call("operation.list", map[string]any{"runningOnly": hasFlag(rest, "--running")})
+		result, err := client.Call("operation.list", map[string]any{"runningOnly": hasFlag(rest, "--running"), "unrepaired": hasFlag(rest, "--unrepaired")})
 		if err != nil {
 			fatal(err.Error())
 		}
+		if hasFlag(rest, "--unrepaired") && !listsUnrepaired(result) {
+			fatal("this session server is too old to tell which operations wait for a repair; bctl op list shows them all")
+		}
 		outputJSON(json.RawMessage(result), pretty)
 
-	case "get", "wait", "cancel":
+	case "get", "wait", "cancel", "repaired":
 		if len(remaining) == 0 {
 			fatal(fmt.Sprintf("op %s requires an operation id", sub))
 		}
@@ -200,13 +203,21 @@ func parseOpFlags(args []string) (timeoutSec float64, force string, remaining []
 				return 0, "", nil, fmt.Errorf("invalid %s", args[i])
 			}
 			timeoutSec = v
-		case args[i] == "--running":
+		case args[i] == "--running" || args[i] == "--unrepaired":
 			// handled by the caller via hasFlag
 		default:
 			remaining = append(remaining, args[i])
 		}
 	}
 	return timeoutSec, force, remaining, nil
+}
+
+// listsUnrepaired reports whether the server answered what was asked: an older one ignores it and lists every operation.
+func listsUnrepaired(result json.RawMessage) bool {
+	var said struct {
+		Unrepaired bool `json:"unrepaired"`
+	}
+	return json.Unmarshal(result, &said) == nil && said.Unrepaired
 }
 
 func hasFlag(args []string, flag string) bool {

@@ -67,7 +67,9 @@ ask() {  # ask <question> <tool line>: Claude's permission menu, answered in the
   printf '%s│%s\n%s│%s Do you want to proceed?\n' "$orange" "$off" "$orange" "$off"
   printf '%s│%s %s❯ 1. Yes%s\n%s│%s   2. No, and tell me what to do differently\n' "$orange" "$off" "$bold" "$off" "$orange" "$off"
   printf '%s╰──────────────────────────────────────────────╯%s\n' "$orange" "$off"
-  local a; IFS= read -r -n1 a; printf '\n'
+  local a; IFS= read -r -n1 a
+  printf '\r\e[7A\e[J'   # the question leaves the screen once it is answered, as Claude Code's does
+  say "$2"
   h post-tool-use
 }
 

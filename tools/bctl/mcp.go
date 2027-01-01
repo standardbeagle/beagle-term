@@ -677,6 +677,11 @@ func terminalMCPTools() []mcpTool {
 						"Resolved by the host's session server; you never see the value. secret_list says which are held. Never ask the user for a key."},
 				"tags": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
 					"description": "Labels for events_watch's tag: selector, e.g. [\"team:refactor\"]."},
+				"keep": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+					"description": "Files to keep with its result however it ends, unless it is cancelled, e.g. [\"out/report.html\", \"*.png\"]: paths below cwd or its own temporary folder (TMPDIR), * and ? in the last part only. " +
+						"What it leaves in that folder otherwise is removed when it ends; when it fails, its logs, test reports and crash files are kept too. At most 10 MB."},
+				"remove": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+					"description": "What it writes outside its own temporary folder and nobody needs after it, removed when it ends. Below cwd or the temporary folder, and not there before it starts."},
 				"report_to": str("Parent terminal (process id, %N pane, or \"self\") mailed when the command needs input (proven parent) or exits."),
 				"end_with_parent": flag("End the command when its parent terminal (report_to, else yours) exits, is killed or is swept. " +
 					"Default: it outlives you. Refused when the daemon cannot prove the parent or it is already gone."),
@@ -706,7 +711,8 @@ func terminalMCPTools() []mcpTool {
 					opID, procID, err := startSpawn(c, spawnSpec{cwd: cwd, command: command, template: template,
 						task: strArg(a, "task"), title: strArg(a, "name"), env: byAgent(reportEnv(strArg(a, "report_to")), true),
 						endWithParent: boolArg(a, "end_with_parent"), longLived: boolArg(a, "long_lived"),
-						rerun: boolArg(a, "rerun"), tags: strListArg(a, "tags"), secrets: strListArg(a, "secrets")})
+						rerun: boolArg(a, "rerun"), tags: strListArg(a, "tags"), secrets: strListArg(a, "secrets"),
+						keep: strListArg(a, "keep"), remove: strListArg(a, "remove")})
 					if err != nil {
 						return "", templateErrorOrNil(err)
 					}
@@ -764,7 +770,7 @@ func terminalMCPTools() []mcpTool {
 		},
 		{
 			Name:        "operation_get",
-			Description: "Read an operation started by run_command: state, exit code, output tail. " + cutOffHelp,
+			Description: "Read an operation started by run_command: state, exit code, output tail, and under job how it ended and the files kept of it. " + cutOffHelp,
 			InputSchema: schema(map[string]map[string]any{"id": str("operationId from run_command")}, "id"),
 			Annotations: readOnly,
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
@@ -795,6 +801,15 @@ func terminalMCPTools() []mcpTool {
 					extra["force"] = f
 				}
 				return opCall(s, a, "operation.cancel", extra)
+			},
+		},
+		{
+			Name:        "operation_repaired",
+			Description: "Say that what made an operation fail is repaired, or that nobody needs its output any more: the files kept of it are removed. Until then they stay.",
+			InputSchema: schema(map[string]map[string]any{"id": str("operationId from run_command")}, "id"),
+			Annotations: destructive,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return opCall(s, a, "operation.repaired", nil)
 			},
 		},
 	}
