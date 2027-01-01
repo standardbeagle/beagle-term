@@ -783,7 +783,7 @@
   .command-header:where(:not(.tile-row)) { position: relative; }
 
   /* In a narrow pane the buttons go to a line of their own instead of squeezing the command to nothing: when `.what`
-     has less room beside them than it asks for (whatWidth). */
+     has less room beside them than it asks for (whatWidth, WhatRan.svelte). */
   .command-header:not(.tile-row) {
     flex-wrap: wrap;
     row-gap: 2px;
@@ -874,5 +874,4 @@
     flex-direction: column;
     min-height: 0;
   }
-
 </style>
