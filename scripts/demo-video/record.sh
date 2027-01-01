@@ -71,7 +71,14 @@ out="$run_dir/out"
 src="$out/$name.webm"
 [ -f "$src" ] || { echo "[record] no $src after assembly" >&2; exit 1; }
 mkdir -p "$deliver"
-cp "$src" "$deliver/$name.webm"
+# ffmpeg 8 keeps the screenshots' full colour range, ffmpeg 6 does not. Every film leaves here in the
+# limited range that video uses, whichever runner made it.
+if [ "$(ffprobe -v error -select_streams v:0 -show_entries stream=color_range -of csv=p=0 "$src")" = tv ]; then
+  cp "$src" "$deliver/$name.webm"
+else
+  ffmpeg -y -v error -i "$src" -vf scale=in_range=pc:out_range=tv,format=yuv420p -color_range tv \
+    -c:v libvpx-vp9 -crf 24 -b:v 0 -deadline good -cpu-used 3 -row-mt 1 -c:a copy "$deliver/$name.webm"
+fi
 for vtt in "$out/$name.webm.vtt" "$out/$name.vtt"; do [ -f "$vtt" ] && cp "$vtt" "$deliver/$name.vtt" && break; done
 [ -f "$out/$name.timing.txt" ] && cp "$out/$name.timing.txt" "$deliver/"
 at="${POSTER_AT:-$(node -e "console.log(require(process.argv[1]).poster ?? 6)" "$demo/demo.json")}"
