@@ -67,6 +67,8 @@ Once an environment exists, an environment list appears on the URL line. You can
 bctl http --env dev "{{base}}/api/items"
 ```
 
+Keep passwords and tokens out of this file. Store each one in [Secrets](../../features/secrets/) and set the variable to `{{secret:NAME}}`. When you pick an environment, the panel names the variables to move.
+
 ## Secrets
 
 When a request contains `{{secret:NAME}}`, BeagleTerm puts the stored secret's value in when the request is sent. The panel and its history keep the `{{…}}` text.
