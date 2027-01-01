@@ -161,6 +161,41 @@ public class FileTreeNativeCapacityTests
         }
     }
 
+    /// <summary>A window asks for all its open folders at once: more than there are slots is a short wait, not a refusal.</summary>
+    [Fact]
+    public async Task MoreRequestsThanSlots_AreAllAnswered()
+    {
+        using var nativeSlots = new SemaphoreSlim(1, 1);
+        using var handler = new FileTreeRpcHandler(nativeSlots, TestTimeouts.Hang) { SlotWait = TestTimeouts.Hang };
+        using var release = new ManualResetEventSlim();
+
+        var asked = Enumerable.Range(0, 3).Select(i => handler.RunNativeAsync(CancellationToken.None, _ =>
+        {
+            release.Wait();
+            return i;
+        })).ToArray();
+        release.Set();
+
+        var answers = await Task.WhenAll(asked).WaitAsync(TestTimeouts.Hang);
+        Assert.Equal([0, 1, 2], answers);
+    }
+
+    [Fact]
+    public async Task ARequestThatGetsNoSlot_IsRefusedAfterItsWait_AndOneWhoseClientLeavesIsNot()
+    {
+        using var nativeSlots = new SemaphoreSlim(0, 1);
+        using var handler = new FileTreeRpcHandler(nativeSlots, TestTimeouts.Hang) { SlotWait = TimeSpan.FromMilliseconds(20) };
+        using var patient = new FileTreeRpcHandler(nativeSlots, TestTimeouts.Hang) { SlotWait = TestTimeouts.Hang };
+        using var left = new CancellationTokenSource();
+
+        var fault = await Assert.ThrowsAnyAsync<Exception>(() => handler.RunNativeAsync(CancellationToken.None, _ => 1).WaitAsync(TestTimeouts.Hang));
+        Assert.Contains("capacity", fault.Message);
+
+        var waiting = patient.RunNativeAsync(left.Token, _ => 1);
+        left.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(TestTimeouts.Hang));
+    }
+
     /// <summary>The pool lives on the handler instance, never static: two default-constructed
     /// handlers (two in-process daemons, or a daemon and its test twin) must not share it.</summary>
     [Fact]

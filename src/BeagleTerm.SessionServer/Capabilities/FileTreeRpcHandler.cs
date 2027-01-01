@@ -56,6 +56,11 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
     /// </summary>
     internal static readonly TimeSpan ListStatTimeout = TimeSpan.FromSeconds(30);
     internal const int MaxNativeOperations = 8;
+    /// <summary>
+    /// How long a request waits for one of the <see cref="MaxNativeOperations"/> slots before it is refused. A window asks for
+    /// every open folder of its trees at once, and was refused some of them although each takes milliseconds.
+    /// </summary>
+    internal TimeSpan SlotWait { get; init; } = TimeSpan.FromSeconds(5);
     private readonly SemaphoreSlim _nativeSlots;
     private readonly TimeSpan _listStatTimeout;
     // Slots released by the deadline while their syscall is still wedged. A dead mount never
@@ -220,7 +225,7 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
         Func<CancellationToken, T> compute)
     {
         connectionToken.ThrowIfCancellationRequested();
-        if (!_nativeSlots.Wait(0))
+        if (!await _nativeSlots.WaitAsync(SlotWait, connectionToken).ConfigureAwait(false))
             throw new RpcFault(JsonRpcProtocol.InternalError, "Filesystem operation capacity reached");
 
         var slotReleased = 0;
