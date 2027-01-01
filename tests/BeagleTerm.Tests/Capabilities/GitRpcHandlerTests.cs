@@ -268,7 +268,7 @@ public sealed class GitRpcHandlerTests
             new GitPushRequest("/repo", "origin", "feature/foo.Bar", true));
 
         Assert.True(result.GetProperty("success").GetBoolean());
-        Assert.Equal(["push", "-u", "--", "origin", "feature/foo.Bar"], observed);
+        Assert.Equal(["push", "--progress", "-u", "--", "origin", "feature/foo.Bar"], observed);
     }
 
     [Fact]

@@ -148,7 +148,7 @@ public sealed class GitBranchService : GitServiceBase
         CancellationToken ct = default)
     {
         ValidateRemote(remote);
-        var args = new List<string> { "push" };
+        var args = new List<string> { "push", Progress };
         if (setUpstream)
             args.Add("-u");
         if (!string.IsNullOrEmpty(remote) || !string.IsNullOrEmpty(branch)) args.Add("--");
@@ -174,7 +174,7 @@ public sealed class GitBranchService : GitServiceBase
         if (rebase)
         {
             // What the rebase moves onto is known only once it has been fetched.
-            var fetch = new List<string> { "fetch" };
+            var fetch = new List<string> { "fetch", Progress };
             if (!string.IsNullOrEmpty(remote) || !string.IsNullOrEmpty(branch)) fetch.Add("--");
             if (!string.IsNullOrEmpty(remote)) fetch.Add(remote);
             if (!string.IsNullOrEmpty(branch)) fetch.Add(branch);
@@ -183,9 +183,7 @@ public sealed class GitBranchService : GitServiceBase
             if (await new GitOverwriteGuard(RunGitAsync).CheckRebaseAsync(dir, "FETCH_HEAD", ct).ConfigureAwait(false) is { } refused)
                 return refused;
         }
-        var args = new List<string> { "pull" };
-        if (rebase)
-            args.Add("--rebase");
+        var args = new List<string> { "pull", rebase ? "--rebase" : Progress };
         if (!string.IsNullOrEmpty(remote) || !string.IsNullOrEmpty(branch)) args.Add("--");
         if (!string.IsNullOrEmpty(remote))
             args.Add(remote);
@@ -205,7 +203,7 @@ public sealed class GitBranchService : GitServiceBase
         CancellationToken ct = default)
     {
         ValidateRemote(remote);
-        var args = new List<string> { "fetch" };
+        var args = new List<string> { "fetch", Progress };
         if (prune)
             args.Add("--prune");
         if (!string.IsNullOrEmpty(remote)) args.Add("--");

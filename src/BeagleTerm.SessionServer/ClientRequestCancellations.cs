@@ -20,7 +20,8 @@ namespace BeagleTerm.SessionServer;
 /// </para>
 /// <para>
 /// Only methods that are safe to abandon midway are cancellable
-/// (<see cref="DispatchOrdering.IsCancellable"/>): reads with no side effect. The handler token of
+/// (<see cref="DispatchOrdering.IsCancellable"/>): reads with no side effect, and the few that leave
+/// something whole wherever they are stopped. The handler token of
 /// every other request remains the server lifetime, so a client can never cancel a mutation
 /// halfway. Ids are the client's own and the map is per client, so one client cannot cancel
 /// another's request.

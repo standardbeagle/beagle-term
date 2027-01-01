@@ -98,13 +98,13 @@ public sealed class GitOutputBoundsTests
     }
 
     [Fact]
-    public async Task InvokeAsync_NetworkRequestFailsAtTheDeadline()
+    public async Task InvokeAsync_ARequestFailsAtTheDeadline()
     {
         using var request = JsonDocument.Parse("{}");
         var proxy = new GitProxy(new NeverRespondingBridge(),
             TimeSpan.FromMilliseconds(100));
 
-        var result = await proxy.InvokeAsync(GitCapabilityMethods.Fetch, request.RootElement, "/repo");
+        var result = await proxy.InvokeAsync(GitCapabilityMethods.Status, request.RootElement, "/repo");
 
         Assert.Null(result.Payload);
         Assert.Contains("timed out", result.Error, StringComparison.OrdinalIgnoreCase);
@@ -121,19 +121,15 @@ public sealed class GitOutputBoundsTests
     [InlineData(GitCapabilityMethods.HistoryGoBack)]
     [InlineData(GitCapabilityMethods.HistoryPush)]
     [InlineData(GitCapabilityMethods.WorktreeRemove)]
+    [InlineData(GitCapabilityMethods.Fetch)]
+    [InlineData(GitCapabilityMethods.Pull)]
+    [InlineData(GitCapabilityMethods.Push)]
     public void AnOperationThatMayTakeLong_HasNoDeadline(string method)
         => Assert.Null(new GitProxy(new NeverRespondingBridge()).TimeoutFor(method));
 
     [Fact]
-    public void Pull_HasADeadline_UnlessItRebases()
-    {
-        var proxy = new GitProxy(new NeverRespondingBridge());
-        using var plain = JsonDocument.Parse("{\"rebase\":false}");
-        using var rebase = JsonDocument.Parse("{\"rebase\":true}");
-        Assert.NotNull(proxy.TimeoutFor(GitCapabilityMethods.Pull, plain.RootElement));
-        Assert.NotNull(proxy.TimeoutFor(GitCapabilityMethods.Status));
-        Assert.Null(proxy.TimeoutFor(GitCapabilityMethods.Pull, rebase.RootElement));
-    }
+    public void ARead_HasADeadline()
+        => Assert.NotNull(new GitProxy(new NeverRespondingBridge()).TimeoutFor(GitCapabilityMethods.Status));
 
     [Theory]
     [InlineData("rebase", "main")]
