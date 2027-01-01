@@ -24,7 +24,7 @@ export default async (d, {slate: words, labels}) => {
 
   d.mark('go');
   const n1 = say(d, 'n1', {wait: false});
-  const moveOut = await moveIn(page, {x: screen.x, y: screen.y + 40}, {scale: 1.9, ms: 2600});
+  const moveOut = await moveIn(page, {x: screen.x, y: screen.y + 40}, {scale: 1.9, ms: 3400});
   await typeSlow(page, 'cd shop && ls');
   await page.keyboard.press('Enter');
   await waitScreen(page, /package\.json/);
@@ -60,20 +60,20 @@ export default async (d, {slate: words, labels}) => {
   await clickOn(page, heading);
   await table.locator('.fl-sort.sorted', {hasText: 'size'}).waitFor({timeout: 5000});
   d.mark('table');
-  await d.sleep(3000);
+  await n4;
+  d.mark('sorted');      // the film skips from here to just before the tree is there
   await statusMenu(page, 'filetree');
   await page.getByTestId('filetree-row').filter({hasText: 'server.js'}).first().waitFor({timeout: 20_000});
   d.mark('tree');
-  await n4;
   const n5 = say(d, 'n5', {wait: false});
   await runCommand(page, 'git status');
   // The git panel is a tab in front of the console's own.
   await page.locator(`${ACTIVE}[data-testid="pane-panel-view"]`).filter({hasText: 'sale-banner'}).waitFor({timeout: 20_000});
   d.mark('git');
   await n5;
-  await clickOn(page, page.locator(`${ACTIVE}[data-testid="pane-tab"][data-tab-kind="cli"]`).first());
 
   const n6 = say(d, 'n6', {wait: false});
+  await clickOn(page, page.locator(`${ACTIVE}[data-testid="pane-tab"][data-tab-kind="cli"]`).first());
   await runCommand(page, 'alias logs');
   d.mark('own');
   await n6;

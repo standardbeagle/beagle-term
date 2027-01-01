@@ -16,6 +16,10 @@
       "keep": [
         [
           "mark:go-0.1",
+          "mark:waits"
+        ],
+        [
+          "mark:silent-1",
           "mark:waiting"
         ],
         [

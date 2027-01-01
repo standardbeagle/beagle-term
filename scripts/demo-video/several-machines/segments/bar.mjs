@@ -29,10 +29,11 @@ export default async (d) => {
   const n1 = say(d, 'n1', {wait: false});
   const moveOut = await moveIn(page, {x: bar.x, y: bar.y + bar.height}, {scale: 1.9, ms: 2400});
   await runCommand(page, 'npm test', {focus: false});
+  await d.sleep(600);
+  await moveOut(900);   // the result comes at the top, away from the command bar
   await lastSays(page, /2 passed/);
   d.mark('passes');
   await n1;
-  await moveOut();
 
   const n2 = say(d, 'n2', {wait: false});
   await spotlight(page, target(page), {ms: 2600});

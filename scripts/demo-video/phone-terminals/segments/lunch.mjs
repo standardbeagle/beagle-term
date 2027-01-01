@@ -1,6 +1,6 @@
 // The desk's window and the phone's client side by side, both live: a build and a scripted coding assistant, watched and answered from
 // the phone. The take stops if the two show different builds or if the assistant's question is not answered by the phone's tap.
-import {allPtyText, frontConsole, openTile, runCommand, say} from '../../lib/beagle.mjs';
+import {allPtyText, frontConsole, moveIn, openTile, runCommand, say} from '../../lib/beagle.mjs';
 import {openDesk} from '../../lib/desk.mjs';
 import {note} from '../../lib/slate.mjs';
 import {DESK_ID, openPhone, phoneScreen, tap} from '../../lib/phone.mjs';
@@ -41,8 +41,11 @@ export default async (d, {labels}) => {
   await cards.filter({hasText: /build/}).first().waitFor({timeout: 30_000});
   await desk.locator('.xterm').filter({visible: true}).first().waitFor({timeout: 60_000});
 
+  const at = await page.locator(`#${DESK_ID}`).boundingBox();
   d.mark('go');
+  const moveOut = await moveIn(page, {x: at.x + at.width, y: at.y + at.height / 3}, {scale: 1.35, ms: 3400});   // to the two terminals
   await say(d, 'n1');
+  await moveOut();
   await phoneScreen(page, true);
   const drawn = await note(page, labels.phone_note);
   d.mark('phone-on');
@@ -66,8 +69,8 @@ export default async (d, {labels}) => {
   d.mark('asks');
   await d.sleep(1800);
   await tap(page, yes);
-  const anyway = phone.getByRole('button', {name: 'Type anyway'});
-  if (await anyway.waitFor({timeout: 1500}).then(() => true, () => false)) await tap(page, anyway);
+  // No "Type anyway" here: this stack's phone page shares the window's connection, so nothing is held by the desk.
+  await phone.getByTestId('terminal-status').filter({hasText: 'Sent.'}).waitFor({timeout: 10_000});
   d.mark('answered');
   await n4;
   const n5 = say(d, 'n5', {wait: false});

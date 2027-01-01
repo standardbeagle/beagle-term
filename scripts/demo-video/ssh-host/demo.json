@@ -20,6 +20,14 @@
         ],
         [
           "mark:connected",
+          "mark:sorted"
+        ],
+        [
+          "mark:tree-1.2",
+          "mark:opening+0.3"
+        ],
+        [
+          "mark:reopened-0.5",
           "mark:end"
         ]
       ],

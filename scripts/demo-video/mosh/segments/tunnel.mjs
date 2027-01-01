@@ -29,7 +29,7 @@ export default async (d, {labels}) => {
 
   d.mark('go');
   const n1 = say(d, 'n1', {wait: false});
-  const moveOut = await moveIn(page, {x: box.x, y: box.y + 40}, {scale: 1.8, ms: 2400});
+  const moveOut = await moveIn(page, {x: box.x, y: box.y + 40}, {scale: 1.8, ms: 3400});
   await typeSlow(page, 'npm run build');
   await page.keyboard.press('Enter');
   await waitScreen(page, /\[ *5\/225\]/);
@@ -45,6 +45,7 @@ export default async (d, {labels}) => {
   const off = await note(page, labels.network_cut);
   d.mark('cut');
   await n3;
+  d.mark('waits');   // the film skips the rest of the silence, but for its last second
   await off();
   const strip = page.getByTestId('pty-remote-link');
   await strip.filter({hasText: 'was last heard from at'}).waitFor({timeout: 30_000});

@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {clickOn, installCursor, openApp, runCommand, say, sel, spotlight, statusMenu, waitReady} from '../../lib/beagle.mjs';
+import {clickOn, installCursor, moveIn, openApp, runCommand, say, sel, spotlight, statusMenu, waitReady} from '../../lib/beagle.mjs';
 import {dropFiles} from '../../lib/drop.mjs';
 import {connectHost, onHost, useDemoKey} from '../../lib/remote.mjs';
 import {stackSh} from '../../lib/stack.mjs';
@@ -29,8 +29,11 @@ export default async (d) => {
     await runCommand(page, 'Clear-Host', {delay: 0, jitter: 0, wait: false});
     await waitReady(page);
 
+    const bar = await page.locator(sel.textarea).boundingBox();
     d.mark('go');
+    const moveOut = await moveIn(page, {x: bar.x, y: bar.y + bar.height}, {scale: 1.8, ms: 3400});   // to the server's name on the command bar
     await say(d, 'n1');
+    await moveOut();
     const n2 = say(d, 'n2', {wait: false});
     await runCommand(page, 'ls');
     const listing = page.locator(sel.block).getByTestId('file-listing').first();
