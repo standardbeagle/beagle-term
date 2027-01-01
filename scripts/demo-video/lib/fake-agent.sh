@@ -214,7 +214,8 @@ EOF2
     sub "$off${green}Plan: ${verdict:-no answer}${off}"
     case ${verdict,,} in *approve*) ;; *) turn_end "Nothing released."; prompt_loop ;; esac
     wrote release/0.3.0.md
-    check_run vitest 3 41
+    busy "Thinking"; cued checks
+    check_run vitest 2 41
     turn_end "0.3.0 is ready for $place."
     ;;
   measure)

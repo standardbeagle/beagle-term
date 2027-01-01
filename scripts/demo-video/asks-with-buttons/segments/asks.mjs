@@ -2,6 +2,7 @@
 // plan to approve. The assistant is lib/fake-agent.sh (role `release`); its calls to BeagleTerm are real `bctl` calls.
 // The take stops if a card does not open by itself, or if the terminal does not show the answer that was clicked.
 import {installCursor, glide, openApp, runCommand, waitForPty, clickOn, focusPty, typeSlow, moveIn, spotlight, spotlightRows, waitAnyPty, sel, voice} from '../../lib/beagle.mjs';
+import {cue} from '../../lib/stack.mjs';
 
 export default async (d) => {
   const {page} = d;
@@ -95,13 +96,16 @@ export default async (d) => {
   const planOut = await onCard(1.5);
   await d.sleep(1200);
   await d.mark('plan');
-  await v.until('n7', 'I click Approve', 1700);
+  await n7;
+  const n7b = v.say('n7b');
+  await v.until('n7b', 'I click Approve', 1700);
   await planOut();
   await press(/^Approve$/);
   await waitAnyPty(page, /Plan: /);
   await d.mark('approved');
-  await n7;
+  await n7b;
   const n8 = v.say('n8');
+  await cue('checks');
   await waitAnyPty(page, /0\.3\.0 is ready for US East/, 60_000);
   const last = await page.locator(sel.activePty).last().boundingBox();
   const endOut = await moveIn(page, {x: last.x, y: last.y + last.height}, {scale: 1.4, ms: 1600});

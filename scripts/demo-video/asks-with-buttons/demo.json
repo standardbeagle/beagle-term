@@ -59,7 +59,11 @@
       },
       {
         "id": "n7",
-        "text": "The last card's the plan: US East at 10%, a 30-minute error-rate check, 50%, then everyone, retries behind a flag. That's all three choices, so I click Approve to let Claude get 0.3.0 ready."
+        "text": "The last card's the plan: US East at 10%, a 30-minute error-rate check, 50%, then everyone, retries behind a flag."
+      },
+      {
+        "id": "n7b",
+        "text": "That's all three choices, so I click Approve to let Claude get 0.3.0 ready."
       },
       {
         "id": "n8",
