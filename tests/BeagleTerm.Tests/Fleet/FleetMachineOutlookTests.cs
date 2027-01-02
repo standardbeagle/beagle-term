@@ -101,12 +101,14 @@ public sealed class FleetMachineOutlookTests
     }
 
     [Theory]
-    [InlineData("stale")]
-    [InlineData("unreachable")]
-    public void AMachineThatDoesNotAnswer_KeepsItsLastKnownRuns_WithoutTimesOrRoom(string state)
+    [InlineData("stale", "Does not answer now")]
+    [InlineData("unreachable", "Off")]
+    [InlineData("asleep", "Off")]
+    public void AMachineThatDoesNotAnswer_SaysSoInPlainWords_AndKeepsItsLastKnownRuns_WithoutTimesOrRoom(string state, string text)
     {
         var machine = Assert.Single(FleetMachineOutlook.From(Snapshot((Spec("big"), Poll(state))), NoWindows, Now)!.Machines);
-        Assert.Equal((OutlookMachineStates.Away, "did not answer", At(-60)), (machine.State, machine.Text, machine.AsOf));
+        Assert.Equal((OutlookMachineStates.Away, text, At(-60)), (machine.State, machine.Text, machine.AsOf));
+        Assert.Equal((Spec("big").Host, Spec("big").Os), (machine.Host, machine.Os));
         Assert.Null(machine.FreeCores);
         Assert.Equal(3, machine.RunsTotal);
         Assert.All(machine.Runs, r => Assert.Equal(((long?)null, (long?)null), (r.ExpectedStartAt, r.ExpectedEndAt)));

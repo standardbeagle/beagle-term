@@ -230,6 +230,15 @@ public sealed class AccountOutlookRpcHandlerTests
         Assert.Equal(("ok", null, null), (account.State, account.EmptyFrom, account.EmptyLimit));
     }
 
+    [Theory]
+    [InlineData("agy:carol@example.com", "agy", "carol@example.com", "carol")]
+    [InlineData("opencode-go:workspace", "opencode-go", "workspace", "workspace")]
+    public async Task ANameThatTheIdIsMadeFrom_IsAName(string id, string provider, string label, string shown)
+    {
+        Says(Row(id, provider, label, Window("week", 5, null)));
+        Assert.Equal(shown, Assert.Single((await Ask()).Accounts).Name);
+    }
+
     [Fact]
     public async Task ALabelThatIsTheAccountsNumber_IsNoName_AndAKnownNameStays()
     {

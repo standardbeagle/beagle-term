@@ -46,6 +46,8 @@ public sealed record MachineOutlookResponse(
 /// <param name="Text">Why it is not <c>ok</c>, what holds it back, or what is left out of it.</param>
 /// <param name="AsOf">When it was last read; absent when it never was.</param>
 /// <param name="RunsTotal">All of its runs; <paramref name="Runs"/> holds at most 200.</param>
+/// <param name="Host">The computer it is a side of: a Linux and the Windows beside it have the same. Absent where nobody knows.</param>
+/// <param name="Os"><c>linux</c> or <c>windows</c>: which side of it.</param>
 public sealed record OutlookMachine(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("state")] string State,
@@ -57,7 +59,9 @@ public sealed record OutlookMachine(
     [property: JsonPropertyName("freeMemMb")] long? FreeMemMb,
     [property: JsonPropertyName("runs")] IReadOnlyList<OutlookRun> Runs,
     [property: JsonPropertyName("runsTotal")] int RunsTotal,
-    [property: JsonPropertyName("maintenance")] IReadOnlyList<OutlookMaintenance> Maintenance);
+    [property: JsonPropertyName("maintenance")] IReadOnlyList<OutlookMaintenance> Maintenance,
+    [property: JsonPropertyName("host")] string? Host = null,
+    [property: JsonPropertyName("os")] string? Os = null);
 
 /// <summary>
 /// One run on a machine. The expected times are estimates, never a promise; absent means there is no basis for one.
