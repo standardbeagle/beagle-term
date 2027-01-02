@@ -128,6 +128,54 @@ describe('several hosts, one window', () => {
     expect(names(on('a', ['mira', null]), on('b', ['mira', null]))).toHaveLength(2);
   });
 
+  describe('one account on several hosts', () => {
+    const on = (hostKey: string, ...list: Array<ReturnType<typeof account>>) =>
+      host({ at: NOW, daemonInstanceId: hostKey, available: true, text: null, accounts: list }, { hostKey, label: hostKey });
+    const week = (refillsAt: number) => [{ name: 'week', leftPct: 60, refillsAt, oneModel: false }];
+    const seen = (...hosts: Array<ReturnType<typeof on>>) => mergeAccounts(hosts).map((a) => [a.name, a.onHosts.map((h) => h.hostLabel).join('+')]);
+
+    it('is one row by its identity, whatever the refills and names say', () => {
+      const at = (id: string, refill: number, name = 'mira') => account(id, 'claude', name, { identity: 'x', limits: week(refill) });
+      expect(seen(on('a', at('1', NOW + DAY)), on('b', at('2', NOW + 2 * DAY)), on('c', at('3', NOW + 3 * DAY, 'no name'))))
+        .toEqual([['mira', 'a+b+c']]);
+      // No limits and no address: a balance.
+      const balance = (id: string) => account(id, 'opencode', 'credit', { identity: 'k', state: 'unknown', asOf: null, leftPct: null, refillsAt: null });
+      expect(seen(on('a', balance('1')), on('b', balance('2')))).toEqual([['credit', 'a+b']]);
+    });
+
+    it('is two rows where the identities differ, even with one name, address and refill', () => {
+      const of = (id: string, identity: string) => account(id, 'codex', 'mira', { identity, whose: 'acme', limits: week(NOW + DAY) });
+      expect(seen(on('a', of('1', 'x')), on('b', of('2', 'y')))).toHaveLength(2);
+    });
+
+    it('takes in a daemon that does not say the identity, in any order', () => {
+      const of = (id: string, identity: string | null) => account(id, 'claude', 'mira', { identity, limits: week(NOW + DAY) });
+      const hosts = [on('old', of('1', null)), on('b', of('2', 'x')), on('c', of('3', 'x'))];
+      expect(seen(...hosts)).toEqual([['mira', 'old+b+c']]);
+      expect(seen(...hosts.reverse())).toEqual([['mira', 'c+b+old']]);
+    });
+
+    it('joins what one host lists as a number and as an address, once another host knows both', () => {
+      const unread = { state: 'unknown', asOf: null, leftPct: null, refillsAt: null } as const;
+      const gone = (id: string) => account(id, 'claude', 'no name', { identity: 'x', state: 'old', asOf: NOW - 9 * DAY });
+      const declared = (id: string) => account(id, 'claude', 'mira', { whose: 'acme', ...unread });
+      const known = account('k', 'claude', 'mira', { identity: 'x', whose: 'acme', limits: week(NOW + DAY) });
+      const a = on('a', declared('1'), gone('2')), b = on('b', gone('3'), declared('4')), c = on('c', known);
+      expect(seen(a, b, c)).toEqual([['mira', 'a+b+c']]);
+      expect(mergeAccounts([c, b, a])).toMatchObject([{ id: 'k', whose: 'acme', leftPct: 60 }]);
+      // Nobody knows both: nothing shows that they are one.
+      expect(seen(a)).toHaveLength(2);
+    });
+
+    it('does not take a limit nobody has begun to use for another account', () => {
+      const idle = (id: string, asOf: number, whose: string | null) =>
+        account(id, 'agy', 'mira', { whose, asOf, limits: week(asOf + 5 * HOUR) });
+      expect(seen(on('a', idle('1', NOW - 20 * MIN, 'acme')), on('b', idle('2', NOW, 'acme')))).toEqual([['mira', 'a+b']]);
+      // It proves nothing either.
+      expect(seen(on('a', idle('1', NOW - 20 * MIN, null)), on('b', idle('2', NOW, null)))).toHaveLength(2);
+    });
+  });
+
   it('keeps each host\'s line of work, and says which hosts are silent', () => {
     expect(backlogLines(scenes.normal().backlog).map((l) => l.hostLabel)).toEqual(['This PC', 'cellar']);
     expect(silentHosts(scenes.hostAway().overview)).toMatchObject([{ hostLabel: 'cellar', text: 'The host did not answer in time', older: false }]);

@@ -478,8 +478,9 @@ the backlog is on none). When the window cannot, `whyNotShown` says why beside t
 
 **Next days** (`lib/components/plan/NextDays.svelte`, sidebar, Projects) is BeagleTerm's own backlog across projects
 and hosts, with the machines' runs and the AI accounts beside it. A project's page has the same lists for that project.
-An account that two hosts are signed in to is one row, by its newest reading (`mergeAccounts`): the same limit refills at the
-same moment, or the name and whose address it is (`whose`) are the same. A name alone joins nothing. Once a limit has filled up again, the
+An account that two hosts are signed in to is one row, by its newest reading (`mergeAccounts`): the same `identity`, or,
+where one of them has none, the same limit refills at the same moment, or the name and whose address it is (`whose`) are the same.
+Different identities are never joined, and a name alone joins nothing. A row is called by the name of a host that knows it. Once a limit has filled up again, the
 page says so instead of the old figure. A machine and its Windows side are one row too (`computerRooms`).
 `WorkLists` draws both: what runs, what is ready to run in the order it starts, and what is entered with the reason it is
 not ready, in the daemon's words ([READY.md](../design/backlog/READY.md)). A row offers what applies now: Start now,
@@ -630,6 +631,9 @@ left, of every provider the host can read. `bctl accounts` and the `account_outl
 - **Names, not addresses.** Every client may ask, agents too, so the answer has the name before the @ of the sign-in and an id
   that says nothing and lasts as long as the daemon. Two accounts of one provider with the same name also get the first part of
   their address' domain, to tell them apart; `whose` has that part of every account, for a window that reads several hosts. The full address and the provider's number of the account stay in the daemon.
+- **One account on several computers** has the same `identity` in each daemon's answer: a hash of the provider's random number of the
+  account, or of the fingerprint of an opencode key. It is left out where only an address, a name or a sign-in's token tells the
+  account (agy, an account that is only named in the settings): those can be guessed or do not last.
 - **No account is dropped.** One that cannot be read now is `old`, with its last figures and their time (`asOf`). One of which
   nothing was ever read is `unknown` for as long as ai-usage lists it. An account paid from a balance has no limits, so it is `unknown` too.
 - **The providers are asked rarely.** A read happens only when somebody asks, at most every 5 minutes, and everyone who asks

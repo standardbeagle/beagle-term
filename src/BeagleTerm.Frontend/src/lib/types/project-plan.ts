@@ -375,6 +375,8 @@ export interface Account {
   name: string;
   /** Whose address it signs in with; null: it has none, or its daemon does not say. */
   whose: string | null;
+  /** The same on every host for the same account; null: nothing lasting tells it, or its daemon does not say. */
+  identity: string | null;
   state: Word<'ok' | 'old' | 'unknown'>;
   asOf: number | null;
   leftPct: number | null;
