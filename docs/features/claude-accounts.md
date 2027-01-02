@@ -62,13 +62,13 @@ every account has every conversation. Where the mount did not come up, the empty
 So on Linux, before BeagleTerm starts or resumes `claude` on an account of `~/.claude-accounts`, it compares the two folders by device and inode. When they
 are not the same, claude is not started, and the message says how to bring the folder back: `sudo systemctl start '<unit>'`, with the
 unit named in the `NOT-MOUNTED.txt` of the folder beneath, or dev-setup's `deploy-claude-accounts.sh`. This counts for terminals, chats, agents of the
-backlog and the short calls BeagleTerm makes itself. A line that resumes claude in a restarted shell waits until the folder is back.
+backlog and the short calls BeagleTerm makes itself. An item of the backlog says why and is tried again every five minutes. A line that resumes claude in a restarted shell waits until the folder is back.
 
 An account whose `projects` is a folder of its own, or that has none, is refused too, also on a machine without dev-setup. To share, make it a link:
 `ln -s ~/.claude/projects ~/.claude-accounts/<name>/projects`. To keep an account's conversations apart, put its config folder
 somewhere else: folders outside `~/.claude-accounts` are not checked. Signing in is not checked either.
 
-It does not see a `claude` you type into a shell yourself, or one that an ACP agent of `/acp` starts.
+It does not see a `claude` you type into a shell yourself, one in the command line of a shell (`bash -c "claude"`), or one that an ACP agent of `/acp` starts.
 
 ## From a chat that is signed out
 

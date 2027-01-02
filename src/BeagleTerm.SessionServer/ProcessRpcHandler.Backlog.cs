@@ -317,6 +317,9 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>Whether a backlog item could be started now: a live session manager to start it in.</summary>
     internal bool CanStartBacklogItem => AnyLocalManager is not null || SpawnBacklogOverride is not null;
 
+    /// <summary>How long until an item is tried again whose account's conversations were not there.</summary>
+    private static readonly TimeSpan AccountRetry = TimeSpan.FromMinutes(5);
+
     /// <summary>Starts <paramref name="item"/>'s terminal in <paramref name="cwd"/>, which the backlog decided (its checkout or worktree).</summary>
     internal async Task<BacklogStartResult> StartBacklogItemAsync(BacklogItem item, string title, string cwd, CancellationToken ct)
     {
@@ -371,9 +374,14 @@ internal sealed partial class ProcessRpcHandler
         {
             return BacklogStartResult.Failed($"agent-blocked: {ex.Message}", final: true);
         }
-        catch (ExecutableNotFoundException ex) when (ex is WorkingFolderMissingException or ClaudeAccountNotMountedException)
+        catch (WorkingFolderMissingException ex)
         {
             return BacklogStartResult.Failed($"{ex.Reason}: {ex.Message}", final: true);
+        }
+        catch (ClaudeAccountNotMountedException ex)
+        {
+            // Nothing is wrong with the item, and others may have another account: no try is spent, and it goes once the folder is back.
+            return new BacklogStartResult(null, $"{ex.Reason}: {ex.Message}", RetryIn: AccountRetry);
         }
         catch (ExecutableNotFoundException)
         {

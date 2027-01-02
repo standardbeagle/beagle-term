@@ -20,13 +20,13 @@ internal readonly record struct FileFacts(ulong Inode, ulong Device, uint Uid, u
     public bool SameAs(FileFacts other) => (Inode, Device, Size, ModifiedNs) == (other.Inode, other.Device, other.Size, other.ModifiedNs);
 
     /// <summary>Null when there is none of that name.</summary>
-    /// <param name="follow">Looks at what a link leads to instead.</param>
+    /// <param name="follow">Looks at what a link leads to instead, without asking the server of a network file system, which may never answer.</param>
     /// <exception cref="IOException">It can't be looked at.</exception>
     public static FileFacts? Of(string path, bool follow = false)
     {
         const uint wanted = 0x7FF; // STATX_BASIC_STATS
         var buf = new byte[256];
-        if (statx(-100 /* AT_FDCWD */, path, follow ? 0 : 0x100 /* AT_SYMLINK_NOFOLLOW */, wanted, buf) != 0)
+        if (statx(-100 /* AT_FDCWD */, path, follow ? 0x4000 /* AT_STATX_DONT_SYNC */ : 0x100 /* AT_SYMLINK_NOFOLLOW */, wanted, buf) != 0)
             return Marshal.GetLastPInvokeError() is 2 or 20 /* ENOENT, ENOTDIR */ ? null : throw Failed("looked at");
         var (modified, changed) = (Time(buf, 112), Time(buf, 96));
         return new FileFacts(BitConverter.ToUInt64(buf, 32), BitConverter.ToUInt64(buf, 136), BitConverter.ToUInt32(buf, 20), BitConverter.ToUInt32(buf, 16),

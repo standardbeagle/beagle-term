@@ -1975,8 +1975,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
             // The session's cwd unless the spawner named one (a task in its own worktree). Validated by
             // the caller; this is a location, not a containment boundary, like every file.* path.
             var cwd = cwdOverride ?? Cwd;
-            var agentName = Secrets.AgentStart.Agent(command, args);
-            var agent = agentName is not null;
+            var agent = Secrets.AgentStart.Agent(command, args) is not null;
             var env = BuildProcessEnvironment(cols, rows, autoSecrets: usePty, agent: agent, terminal: usePty);
             // Lets an agent's own hook say "I am waiting for you" without guessing which process it is
             // (bctl activity report). Set after the session's overlay so a user variable cannot shadow it.
@@ -1992,7 +1991,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
             // `env NAME=value prog` becomes prog with those variables, on every host (Windows has
             // no env executable). Before the process id, which a user assignment must not shadow.
             var (program, programArgs) = SpawnCommandResolver.ApplyEnvPrefix(command, args, env);
-            if (agentName == "claude") ClaudeAccountMount.ThrowIfMissing(command, env, cwd);
+            ClaudeAccountMount.ThrowIfMissing(program, programArgs, env, cwd);
             env[ProcessIdEnvVar] = processId;
             // Where anything started from this terminal came from: BEAGLE_ORIGIN, and the same as a tman label
             // (docs/features/provenance.md). Replaces an inherited TMAN_LABELS, which describes someone else.

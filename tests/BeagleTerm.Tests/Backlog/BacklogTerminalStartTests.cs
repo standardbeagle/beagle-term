@@ -159,11 +159,12 @@ public sealed class BacklogTerminalStartTests : IDisposable
     }
 
     [Fact]
-    public async Task An_account_without_its_conversations_is_said_and_not_taken_for_a_missing_claude()
+    public async Task An_account_without_its_conversations_is_said_and_the_item_is_tried_again_later()
     {
         _processes.SpawnBacklogOverride = (_, _, _, _, _) => throw new BeagleTerm.SessionServer.Capabilities.ClaudeAccounts.ClaudeAccountNotMountedException("claude", "how to mount it");
         var result = await _processes.StartBacklogItemAsync(_item, "a: t", _dir.Path, CancellationToken.None);
-        Assert.Equal((true, "account-not-mounted: how to mount it"), (result.Final, result.Reason));
+        Assert.Equal((false, "account-not-mounted: how to mount it"), (result.Final, result.Reason));
+        Assert.NotNull(result.RetryIn);
     }
 
     [Fact]

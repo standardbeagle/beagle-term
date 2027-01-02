@@ -39,11 +39,22 @@ internal static partial class ClaudeAccountMount
                 : "Bring it back with dev-setup's deploy-claude-accounts.sh.");
     }
 
+    /// <summary>
+    /// Refuses a start of claude on such an account, also behind <c>tman run … --</c> and <c>env NAME=value</c>. Not what begins no conversation,
+    /// such as signing in, and not a shell's command line: there claude may only be named in a text.
+    /// </summary>
     /// <exception cref="ClaudeAccountNotMountedException"/>
-    public static void ThrowIfMissing(string command, IReadOnlyDictionary<string, string> environment, string? cwd)
+    public static void ThrowIfMissing(string program, IReadOnlyList<string>? args, IReadOnlyDictionary<string, string> environment, string? cwd)
     {
-        if (WhyNot(environment, cwd) is { } why) throw new ClaudeAccountNotMountedException(command, why);
+        string[] words = [program, .. args ?? []];
+        if (ClaudeResumeArgv.ProgramName(program) == "tman" && Array.IndexOf(words, "--") is var end and > 0 && end + 1 < words.Length) words = words[(end + 1)..];
+        var its = new Dictionary<string, string>(environment);
+        var (started, startedArgs) = SpawnCommandResolver.ApplyEnvPrefix(words[0], words[1..], its);
+        if (AgentProcessDetector.Match(new(0, 0, started, startedArgs ?? [])) != "claude" || startedArgs is [var first, ..] && BeginsNothing.Contains(first)) return;
+        if (WhyNot(its, cwd) is { } why) throw new ClaudeAccountNotMountedException(started, why);
     }
+
+    private static readonly HashSet<string> BeginsNothing = ["auth", "setup-token", "--version", "-v", "--help", "-h"];
 
     private static bool IsIn(string folder, string path) => path.StartsWith(folder + "/", StringComparison.Ordinal);
 

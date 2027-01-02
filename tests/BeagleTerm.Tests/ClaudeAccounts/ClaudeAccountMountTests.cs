@@ -124,6 +124,13 @@ public sealed class ClaudeAccountMountTests : IDisposable
         Assert.False(await StartsAsync("/stubbed/claude", resume, On(_account)));
         // Typed in front of the command.
         Assert.False(await StartsAsync("env", ["HOME=" + _home, $"{ClaudeConversationAccount.Variable}={_account}", "/stubbed/claude"], null));
+        // Queued by the fleet.
+        string[] typed = ["env", $"{ClaudeConversationAccount.Variable}={_account}", "/stubbed/claude"];
+        Assert.False(await StartsAsync("/stubbed/tman", ["run", "--label", "x=y", "--", .. typed], new() { ["HOME"] = _home }));
+        // It begins no conversation, or not on this account, or only names claude.
+        Assert.True(await StartsAsync("/stubbed/claude", ["auth", "login"], On(_account)));
+        Assert.True(await StartsAsync("env", ["-u", ClaudeConversationAccount.Variable, "/stubbed/claude"], On(_account)));
+        Assert.True(await StartsAsync("/stubbed/bash", ["-lc", "git commit -m 'fix (claude accounts)'"], On(_account)));
         // A shell is how the person mends it.
         Assert.True(await StartsAsync("/stubbed/bash", [], On(_account)));
 
