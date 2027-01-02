@@ -9,7 +9,7 @@
 //   2. copy by script works in the window after a key, and on Linux a program's own copy long after the last one
 //   3. only the window's own page reads the clipboard by script: a framed page of another origin gets nothing on a click,
 //      and has its own copy and Ctrl+V
-//   4. the window closes in order, and no web process outlives it
+//   4. the window closes in order while a terminal prints, and no web process outlives it or crashes
 //
 // On Linux it must not reach a desktop: it refuses to start unless it has the X display of xvfb-run and no Wayland one.
 import fs from 'node:fs';
@@ -250,6 +250,24 @@ async function pastes(what, selector) {
   await empty();
 }
 
+/** What a program in the terminal wrote to this file of the run's directory; null while there is none. */
+const inFile = (name) => { try { return fs.readFileSync(path.join(app.dir, name), 'utf8').trim(); } catch { return null; } };
+const written = async (name, ok, ms) => {
+  for (const end = Date.now() + ms; !ok(inFile(name)) && Date.now() < end;) await sleep(100);
+  return inFile(name);
+};
+// The terminal's shell, in the run's own home, says when it reads. It works in the run's directory: a path on its screen is a
+// link, and a click in the terminal would open it. `prints` prints once it is told to, until its terminal is gone.
+if (!windows) fs.writeFileSync(path.join(app.dir, 'home', '.bashrc'), `cd '${app.dir}'
+PS1='$ '
+PROMPT_COMMAND='echo reads > shell'
+prints() {
+  while [ -d home ] && [ ! -e print ]; do sleep 0.2; done
+  local n=0
+  while seq $n $((n + 200)); do n=$((n + 200)); echo $n >> printed; sleep 0.02; done
+}
+`);
+
 try {
   await page('return true', 120_000); // the first start of a web view can take long
   const ready = await until(`const bar = document.querySelector(${JSON.stringify(BAR)});
@@ -285,42 +303,44 @@ try {
   if (!windows) {
     // ---- a terminal: what its program got -------------------------------------------------------------------------------
     await enter(BAR);
-    await user.type('bash --norc --noprofile');
+    await user.type('bash');
     await user.key('Return');
     await until(`return !!document.querySelector(${JSON.stringify(TERMINAL)})`, 40_000);
-    await sleep(2500);
+    await written('shell', (said) => said !== null, 40_000);
+    await sleep(1000);
     for (const [how, act] of [
       ['by key', async () => { await putAway(); await enter(TERMINAL); await user.key('ctrl+v'); }],
       ['by middle click', async () => { await press(TERMINAL, 2); }],
       ['from the menu', async () => { await putAway(); await enter(TERMINAL); await press(TERMINAL, 3); await sleep(700); await user.key('p'); }]
     ]) {
-      const file = path.join(app.dir, `got ${how}`);
+      const file = `got-${how.replaceAll(' ', '-')}`;
       await enter(TERMINAL);
-      await user.type(`cat > '${file}'`);
+      await user.type(`cat > ${file}`);
       await user.key('Return');
-      await sleep(400);
+      await written(file, (said) => said !== null, 15_000);
       await copy(`a terminal ${how}`);
       await act();
       await sleep(800);
       await enter(TERMINAL);
       await user.key('Return');
       await user.key('ctrl+d');
-      await sleep(600);
-      const got = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : 'no file';
+      const got = await written(file, Boolean, 15_000) ?? 'no file';
       check(`a terminal: paste ${how}`, got === `a terminal ${how}`, got);
       await putAway();
     }
     await enter(TERMINAL);
-    await user.type(`sleep 8; printf '\\033]52;c;%s\\a' ${Buffer.from('copied much later').toString('base64')}`);
+    await user.type(`sleep 8; printf '\\033]52;c;%s\\a' ${Buffer.from('copied much later').toString('base64')}; echo yes > copied`);
     await user.key('Return');
-    await sleep(10_000);
+    await written('copied', Boolean, 40_000);
+    await sleep(2000);
     await enter(BAR);
     await user.key('ctrl+v');
     check('a program copies long after the last key', await holds(BAR, 'copied much later'), await page(value(BAR)));
     await user.key('ctrl+a');
     await user.key('Delete');
+    // For the end: it prints when it is told to.
     await enter(TERMINAL);
-    await user.type('exit');
+    await user.type('prints');
     await user.key('Return');
     await sleep(1500);
 
@@ -331,6 +351,14 @@ try {
     const chat = await until(`const box = document.querySelector(${JSON.stringify(CHAT)}); return !!box && !box.disabled`, 40_000);
     check('a chat opens', chat, await page(`return document.querySelector('.desktop-content:not(.hidden)').innerText.slice(-300)`));
     if (chat) { await sleep(1500); await pastes('a chat', CHAT); }
+
+    // ---- the window closes while a program prints: its page is still painting ----------------------------------------------
+    fs.writeFileSync(path.join(app.dir, 'print'), '');
+    await sleep(3000);
+    const before = inFile('printed')?.length ?? 0;
+    await sleep(500);
+    const after = inFile('printed')?.length ?? 0;
+    check('a terminal prints as the window closes', after > before, `${before} then ${after}`);
   }
   check('the app is still running', app.ended === null, app.ended);
 } catch (err) {
