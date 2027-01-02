@@ -29,6 +29,8 @@ internal sealed partial class BacklogRpcHandler
             // Its question waits for the user, in the post that names the item.
             asks = Service.AsksUser(i),
             problem = i.PlanProblem,
+            // Part of `why` too; on its own for a client that shows something else of the item, such as its question.
+            waitsBehind = WaitsBehindText(Service.PutBackWaitOf(i)),
             startAsked = i.StartAskedAt is not null,
             why = why is { Why: { } code } ? new { code, itemId = why.ItemId, about = why.About, text = NotReadyText(why, i),
                 // Which files both change, and whether the plan or the branch of each brings them.
@@ -84,7 +86,20 @@ internal sealed partial class BacklogRpcHandler
 
     private static string ReleaseCommand(string id) => $"bctl backlog release-files {id} PATH…";
 
-    private string NotReadyText(ReadyVerdict why, BacklogItem i) => why.Why == NotReady.Held ? BacklogService.HeldText(i) : WhyText(why, i);
+    private string NotReadyText(ReadyVerdict why, BacklogItem i)
+    {
+        var text = why.Why == NotReady.Held ? BacklogService.HeldText(i) : WhyText(why, i);
+        return WaitsBehindText(Service.PutBackWaitOf(i)) is { } behind ? $"{text}. {behind}" : text;
+    }
+
+    /// <summary>How many wait behind a put-back item, and which put-back one it waits behind itself; null when neither. Whatever else is said of the item, this is said too.</summary>
+    private string? WaitsBehindText(BacklogService.PutBackWait wait)
+    {
+        var count = wait.Behind switch { 0 => null, 1 => "1 item waits behind it", var n => $"{n} items wait behind it" };
+        if (wait.Before is not [var nearest, .. var others]) return count;
+        var more = others.Count switch { 0 => "", 1 => " and 1 other item", var n => $" and {n} other items" };
+        return (count is null ? "" : count + ". ") + $"You put back “{Service.Store.Get(nearest)?.Title ?? "another item"}”{more}, which it waits behind, so its turn may never come";
+    }
 
     private static object UseWire(PlanUse u) => new
     {

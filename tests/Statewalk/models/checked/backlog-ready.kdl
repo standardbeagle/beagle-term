@@ -27,6 +27,10 @@
 // The user may put a ready item back at any moment, or have its plan written again: it is Entered until they let it go on, or the new
 // plan is there. That too may fall between the weighing and the write.
 //
+// Its plan may need the work of a third item on main first ("Needed"). The user may put that one back, and then it may never come: in the same
+// step the item's reason names it ("Reason"), until that one goes on or a new plan does without it. How its plan is asked for again, once for each
+// time, and items further up the chain are backlog-put-back's, which is driven.
+//
 // An agent may change files its plan did not name. The daemon puts those on record ("Listed"), and the item holds them beside its plan's.
 // Each look reads anew what of its work is not on main, and takes the rest off the record: what was merged holds nobody up, though its agent works on,
 // has ended, or its folder and branch are gone: then the last commit seen says what is open. A start may also come to nothing after a look met its folder
@@ -41,7 +45,8 @@
 //
 // Safety: no two ready or working items change many of the same files (`an-area-has-one-holder`), a few hold nothing back (`a-few-files-hold-nothing`), an agent works on the code its plan was checked
 // against (`an-agent-works-on-the-checked-code`), one start opens the terminal (`one-start-opens-it`),
-// an item that was put back does not start (`what-is-held-back-waits`), an open agent's files are free only while none of its work is off main, or by
+// an item that was put back does not start (`what-is-held-back-waits`), one that waits behind a put-back item says so (`no-silent-wait`), one starts only once
+// what it needs is on main (`what-it-needs-is-on-main`), an open agent's files are free only while none of its work is off main, or by
 // its own word (`only-landed-work-is-free`), after a look no file is on record whose change is on main, nor one missing that is not (`the-record-is-the-open-work`), nothing starts beside an agent that has gone on (`nothing-starts-beside-work`), a file is let go of only without an open change (`a-released-file-has-no-open-change`),
 // and one that is changed again is held again (`a-file-changed-again-is-held`).
 // The variants, each without one protection: the write does not ask again (`unprotected`); the copy is of what main is now
@@ -50,7 +55,8 @@
 // read (`freed-late`); one that rests is taken for finished whatever it left off main (`off-main`); a start goes by an older look at the
 // agents (`old-look`); one common file is enough to wait (`any-common-file`); its terminal is closed before it was seen to go on, and what was said before that stands (`word-kept`);
 // files are only ever added to the record (`only-added`); an item that waits for its start again is not read (`waiting-unread`);
-// a file is let go of without a look at what is open in it (`changed-let-go`); what was let go of once stays free (`release-for-good`).
+// a file is let go of without a look at what is open in it (`changed-let-go`); what was let go of once stays free (`release-for-good`);
+// the item it needs is put back and nothing says so (`silent`); it is weighed without a look at what it needs (`needs-unread`).
 model "backlog-ready"
 fixture "two-entered-items"
 
@@ -150,12 +156,12 @@ machine "Item" {
     action "weigh" description="the daemon looks whether it fits and its area is free" {
         move from="Entered" to="Weighed"
         roles "daemon"
-        requires "h is Off and p is Fits and (c is Few or b is Entered or b is Weighed or b is Landed)" bound=#true
+        requires "h is Off and p is Fits and n is OnMain and (c is Few or b is Entered or b is Weighed or b is Landed)" bound=#true
     }
     action "wait-for-files" description="it fits, and the other one holds many of its files" {
         move from="Entered" to="Waits"
         roles "daemon"
-        requires "h is Off and p is Fits and c is Many and not (b is Entered or b is Weighed or b is Landed)" bound=#true
+        requires "h is Off and p is Fits and n is OnMain and c is Many and not (b is Entered or b is Weighed or b is Landed)" bound=#true
     }
     action "weigh-again" description="something has changed: it is weighed anew" {
         move from="Waits" to="Entered"
@@ -395,6 +401,44 @@ machine "Hold" {
     }
 }
 
+machine "Needed" {
+    state "OnMain" initial=#true terminal=#true observe="its plan needs no other item's work, or that is on main"
+    state "Open" terminal=#true observe="its plan needs the work of another item, which is not on main"
+    state "PutBack" terminal=#true observe="its plan needs the work of an item that the user put back"
+    instance "n"
+
+    action "plan-needs-another" environment=#true description="the plan to be written needs another item's work first" {
+        move from="OnMain" to="Open"
+        roles "agent"
+        requires "a is Entered and p is None" bound=#true
+    }
+    action "needed-lands" environment=#true description="that work is on main" {
+        move from="Open" to="OnMain"
+        roles "host"
+    }
+    action "put-back-while-others-depend" description="the user puts that item back: in the same step the reason of the one that needs it names it" {
+        move from="Open" to="PutBack"
+        roles "user"
+        effect instance="y" from="Plain" to="NamesIt"
+    }
+    action "needed-goes-on" description="the user lets that item go on" {
+        move from="PutBack" to="Open"
+        roles "user"
+        effect instance="y" from="NamesIt" to="Plain"
+    }
+    action "planned-without" environment=#true description="an agent wrote the plan once more, without that item" {
+        move from="PutBack" to="OnMain"
+        roles "agent"
+        effect instance="y" from="NamesIt" to="Plain"
+    }
+}
+
+machine "Reason" {
+    state "Plain" initial=#true terminal=#true observe="what is said of the item names no put-back one"
+    state "NamesIt" terminal=#true observe="what is said of the item names the put-back one it waits behind"
+    instance "y"
+}
+
 machine "Other" {
     state "Entered" initial=#true terminal=#true observe="the other item is listed as Entered"
     state "Weighed" observe="the daemon found its area free, and has not written it"
@@ -482,13 +526,26 @@ invariant "a-file-changed-again-is-held" "(c is Again and r is Listed and (a is 
 invariant "nothing-starts-beside-work" "(c is Many and a is Back) => not (b is Working)"
 invariant "what-is-held-back-waits" "h is On => (a is Entered or a is Waits or a is Weighed)"
 
+invariant "no-silent-wait" "n is PutBack => y is NamesIt"
+invariant "what-it-needs-is-on-main" "not (n is OnMain) => a is Entered"
+
+variant "silent" expect="no-silent-wait" description="the item it needs is put back, and its reason stays as it was" {
+    remove "Needed.put-back-while-others-depend" "effect" instance="y" from="Plain"
+    remove "Needed.needed-goes-on" "effect" instance="y" from="NamesIt"
+    remove "Needed.planned-without" "effect" instance="y" from="NamesIt"
+}
+
+variant "needs-unread" expect="what-it-needs-is-on-main" description="it is weighed without a look at what it needs" {
+    change "Item.weigh" "requires" from="h is Off and p is Fits and n is OnMain and (c is Few or b is Entered or b is Weighed or b is Landed)" to="h is Off and p is Fits and (c is Few or b is Entered or b is Weighed or b is Landed)"
+}
+
 variant "unprotected" expect="an-area-has-one-holder" description="the write does not ask again whether the area is free" {
     change "Item.make-ready" "requires" from="h is Off and p is Fits and (c is Few or b is Entered or b is Weighed or b is Landed)" to="h is Off and p is Fits"
     change "Other.make-other-ready" "requires" from="(c is Few or (c is Released or c is Again) and r is Empty) or a is Entered or a is Waits or a is Weighed or a is Landed or a is Open" to="b is Weighed"
 }
 
 variant "any-common-file" expect="a-few-files-hold-nothing" description="one file that both change, or one only reads, keeps an item waiting" {
-    change "Item.wait-for-files" "requires" from="h is Off and p is Fits and c is Many and not (b is Entered or b is Weighed or b is Landed)" to="h is Off and p is Fits and not (b is Entered or b is Weighed or b is Landed)"
+    change "Item.wait-for-files" "requires" from="h is Off and p is Fits and n is OnMain and c is Many and not (b is Entered or b is Weighed or b is Landed)" to="h is Off and p is Fits and n is OnMain and not (b is Entered or b is Weighed or b is Landed)"
 }
 
 variant "any-commit" expect="an-agent-works-on-the-checked-code" description="the agent gets a copy of what main is by then" {

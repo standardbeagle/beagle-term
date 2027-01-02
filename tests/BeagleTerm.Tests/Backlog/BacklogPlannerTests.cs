@@ -476,6 +476,137 @@ public sealed class BacklogPlannerTests : IDisposable
         Assert.Equal((BacklogStates.Ready, 2), (s.Store.Get(id)!.State, s.Store.Get(id)!.PlanRevision));
     }
 
+    /// <summary>x, an item that depends on it, and one that depends on that.</summary>
+    private (string X, string Direct, string Second) AddChain(BacklogService s)
+    {
+        string Planned(string path, params string[] needs)
+        {
+            var id = Add(s, prompt: path);
+            Assert.Null(s.SetPlan(id, Plan(path) with { DependsOn = needs }, 0).Problem);
+            return id;
+        }
+        var x = Planned("x");
+        var direct = Planned("direct", x);
+        return (x, direct, Planned("second", direct));
+    }
+
+    [Fact]
+    public async Task What_depends_on_an_item_that_is_put_back_is_planned_once_more_each_time_and_may_keep_that()
+    {
+        PlanRequest? request = null;
+        string[] needs = [];
+        var writer = new Writer(r => { request = r; return new(Plan("direct") with { DependsOn = needs }); });
+        var store = new BacklogStore(null);
+        var s = NewService(writer, store);
+        var (x, direct, second) = AddChain(s);
+        needs = [x];
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+
+        s.SetHeld(x, true);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        var asked = ClaudePlanWriter.Question(request!);
+        Assert.Contains($"The user put these items back, so their work may never come: {x}.", asked);
+        Assert.Contains($"{x}, put back, ", asked);
+
+        // It keeps the dependency: nobody is asked again, by the next daemon either. What depends on it in turn is not asked at all.
+        Assert.Equal(new ReadyVerdict(NotReady.WaitsFor, x), s.NotReadyBecause(s.Store.Get(direct)!));
+        s.Settle();
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        s = NewService(writer, store);
+        s.Settle();
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([direct], writer.Asked);
+        Assert.Equal([x], s.PutBackWaitOf(s.Store.Get(direct)!).Before);
+        Assert.Equal([x], s.PutBackWaitOf(s.Store.Get(second)!).Before);
+        Assert.Equal(2, s.PutBackWaitOf(s.Store.Get(x)!).Behind);
+
+        s.SetHeld(x, false);
+        Assert.Empty(s.PutBackWaitOf(s.Store.Get(second)!).Before);
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+
+        // Put back another time, and now it does without.
+        _time.Advance(TimeSpan.FromMinutes(1));
+        needs = [];
+        s.SetHeld(x, true);
+        Assert.False(await s.PlanNextAsync(CancellationToken.None)); // a plan is looked at so often and no more
+        _time.Advance(PlanChecks.Default.Apart);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([direct, direct], writer.Asked);
+        Assert.Equal((BacklogStates.Ready, 0), (s.Store.Get(direct)!.State, s.PutBackWaitOf(s.Store.Get(x)!).Behind));
+        Assert.Empty(s.PutBackWaitOf(s.Store.Get(second)!).Before);
+    }
+
+    [Fact]
+    public async Task A_plan_begun_before_the_item_was_put_back_is_written_once_more_and_a_failed_try_is_not()
+    {
+        BacklogService s = null!;
+        string x = "";
+        var tries = 0;
+        var writer = new Writer(_ =>
+        {
+            if (++tries == 1) s.SetHeld(x, true);
+            return tries == 1 ? new(Plan("direct") with { DependsOn = [x] }) : new(null, "The planning agent gave no answer");
+        });
+        s = NewService(writer);
+        (x, var direct, _) = AddChain(s);
+        s.AskForPlan(direct);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        _time.Advance(PlanChecks.Default.Apart);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        _time.Advance(PlanChecks.Default.Apart);
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal((2, "The planning agent gave no answer"), (tries, s.Store.Get(direct)!.PlanProblem));
+        Assert.Equal([x], s.PutBackWaitOf(s.Store.Get(direct)!).Before);
+    }
+
+    [Fact]
+    public async Task A_try_that_reached_no_planner_told_nobody_and_is_made_again()
+    {
+        var tries = 0;
+        var s = NewService(new Writer(_ => ++tries == 1 ? new(null, "no account", Begun: false) : new(Plan("direct"))));
+        var (x, direct, _) = AddChain(s);
+        s.SetHeld(x, true);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.False(await s.PlanNextAsync(CancellationToken.None)); // not at once
+        _time.Advance(BacklogService.PlanRetry);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal((2, BacklogStates.Ready), (tries, s.Store.Get(direct)!.State));
+    }
+
+    [Fact]
+    public async Task Planning_around_a_put_back_item_keeps_to_the_limits_of_planning_nobody_asked_for()
+    {
+        var writer = new Writer(_ => new(Plan("direct")));
+        var s = NewService(writer);
+        var (x, direct, _) = AddChain(s);
+        s.SetHeld(x, true);
+        s.SetPlanSettings(false);
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([x], s.PutBackWaitOf(s.Store.Get(direct)!).Before);
+        s.SetPlanSettings(true);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([direct], writer.Asked);
+    }
+
+    [Fact]
+    public async Task A_question_for_the_user_is_not_taken_away_and_a_move_puts_nothing_back()
+    {
+        var writer = new Writer(_ => throw new InvalidOperationException("nobody is to be asked"));
+        var s = NewService(writer);
+        var (x, direct, _) = AddChain(s);
+        s.SetPlan(direct, Plan("direct") with { DependsOn = [x], Questions = ["which?"] }, 1);
+        s.SetHeld(x, true);
+        Assert.Equal(NotReady.Question, s.NotReadyBecause(s.Store.Get(direct)!)!.Why);
+        Assert.True(s.AsksUser(s.Store.Get(direct)!));
+        Assert.Equal([x], s.PutBackWaitOf(s.Store.Get(direct)!).Before);
+
+        // Held for a move to another host, it is on its way and not put back.
+        s.Store.Put(s.Store.Get(x)! with { Move = new BacklogMove("m", null, false, null, 1, At: Now) });
+        s.SetPlan(direct, Plan("direct") with { DependsOn = [x] }, 2);
+        Assert.Empty(s.PutBackWaitOf(s.Store.Get(direct)!).Before);
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+    }
+
     [Fact]
     public async Task A_plan_the_rule_cannot_use_is_refused_and_the_item_stays_entered()
     {

@@ -296,6 +296,33 @@ public sealed class BacklogReadyRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task What_waits_behind_a_put_back_item_says_so_and_that_one_says_how_many()
+    {
+        async Task<string> AddAsync(string title, params string[] needs)
+        {
+            var id = Item(await CallAsync("backlog.add", new { project = "app", prompt = title })).GetProperty("id").GetString()!;
+            Assert.Null(Reason(await CallAsync("backlog.setPlan", new { id, revision = 0, plan = new { commit = Commit, summary = "s", touches = new[] { title }, dependsOn = needs } })));
+            return id;
+        }
+        string Text(string id) => Planning(id).GetProperty("why").GetProperty("text").GetString()!;
+        var x = await AddAsync("First");
+        var direct = await AddAsync("Second", x);
+        var second = await AddAsync("Third", direct);
+        Assert.Equal("Waits until the work of “First” is on main", Text(direct));
+
+        await CallAsync("backlog.hold", new { id = x, held = true }, window: true);
+        const string behind = "You put back “First”, which it waits behind, so its turn may never come";
+        Assert.Equal("You put it back; it waits until you let it go on. 2 items wait behind it", Text(x));
+        Assert.Equal($"Waits until the work of “First” is on main. {behind}", Text(direct));
+        Assert.Equal($"Waits until the work of “Second” is on main. {behind}", Text(second));
+        Assert.Equal(behind, Planning(second).GetProperty("waitsBehind").GetString());
+
+        await CallAsync("backlog.setPlan", new { id = direct, revision = 1, plan = Plan("Second") });
+        Assert.Equal("You put it back; it waits until you let it go on", Text(x));
+        Assert.Equal("Waits until the work of “Second” is on main", Text(second));
+    }
+
+    [Fact]
     public async Task An_item_that_moves_here_is_added_put_back_and_leaves_only_while_it_is_held()
     {
         var added = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First", held = true }));

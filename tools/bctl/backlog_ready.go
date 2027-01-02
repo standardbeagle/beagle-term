@@ -62,12 +62,14 @@ const backlogMaxPlanBytes = 256 * 1024
 
 // backlogPlanning is an item's plan and why it is not ready.
 type backlogPlanning struct {
-	Revision   int     `json:"revision"`
-	Now        bool    `json:"now"`
-	Asked      bool    `json:"asked"`
-	Problem    *string `json:"problem"`
-	StartAsked bool    `json:"startAsked"`
-	Why        *struct {
+	Revision int     `json:"revision"`
+	Now      bool    `json:"now"`
+	Asked    bool    `json:"asked"`
+	Problem  *string `json:"problem"`
+	// WaitsBehind says which put-back item this one waits behind, and how many wait behind it when it is one; Why says it too.
+	WaitsBehind *string `json:"waitsBehind"`
+	StartAsked  bool    `json:"startAsked"`
+	Why         *struct {
 		Code   string  `json:"code"`
 		ItemID *string `json:"itemId"`
 		Text   string  `json:"text"`
@@ -155,8 +157,13 @@ func (p *backlogPlanning) note() string {
 	switch {
 	case p == nil:
 		return ""
+	case p.Now && deref(p.WaitsBehind) != "":
+		return "being planned. " + *p.WaitsBehind
 	case p.Now:
 		return "being planned"
+	case p.Problem != nil && p.Why != nil && p.Why.Code != "no-plan":
+		// A try that failed says nothing of what the item waits for.
+		return strings.TrimSuffix(*p.Problem, ".") + ". " + p.Why.Text
 	case p.Problem != nil:
 		return *p.Problem
 	case p.Why != nil:

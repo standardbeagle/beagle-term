@@ -44,10 +44,11 @@ internal sealed record ReadyVerdict(string? Why, string? ItemId = null, string? 
 /// <param name="Claims">It is ready but for a look at its plan, which is due: those behind it leave its files to it.</param>
 /// <param name="NoHost">It is not this host's yet (<see cref="BacklogItem.UnassignedHost"/>).</param>
 /// <param name="Released">What of its plan it let go of after its start; what it really changed counts all the same.</param>
+/// <param name="PutBack">It is held because the user put it back (<see cref="BacklogItem.PutBack"/>), not for a move.</param>
 /// <param name="Needs">What the overview says must be on main before this one is planned (<see cref="OverviewNote"/>).</param>
 internal sealed record PlannedItem(string Id, string Repository, WorkPlan? Plan, bool Holds, IReadOnlyList<string> Changed, bool Landed,
     bool ChecksSpent = false, bool Held = false, bool PlanAsked = false, bool GivenUp = false, bool Claims = false,
-    IReadOnlyList<string>? Needs = null, bool NoHost = false, IReadOnlyList<string>? Released = null);
+    IReadOnlyList<string>? Needs = null, bool NoHost = false, IReadOnlyList<string>? Released = null, bool PutBack = false);
 
 /// <summary>
 /// How often an agent looks again at one item's plan because main changed there. Each look costs AI usage, and an item in a
@@ -138,9 +139,13 @@ internal static class BacklogReadiness
     /// </summary>
     private static string? NeededFirst(PlannedItem item, IEnumerable<PlannedItem> items)
     {
-        if (item.Needs is not { Count: > 0 } needs) return null;
-        var byId = items.ToDictionary(i => i.Id, StringComparer.Ordinal);
-        return needs.FirstOrDefault(id => byId.GetValueOrDefault(id) is { Landed: false, GivenUp: false, Held: false } && !WaitsForThis(id));
+        if (item.Needs is not { Count: > 0 }) return null;
+        return NeededBeforePlan(item, items.ToDictionary(i => i.Id, StringComparer.Ordinal)).FirstOrDefault();
+    }
+
+    private static IEnumerable<string> NeededBeforePlan(PlannedItem item, IReadOnlyDictionary<string, PlannedItem> byId)
+    {
+        return (item.Needs ?? []).Where(id => byId.GetValueOrDefault(id) is { Landed: false, GivenUp: false, Held: false } && !WaitsForThis(id));
 
         bool WaitsForThis(string from)
         {
@@ -154,6 +159,26 @@ internal static class BacklogReadiness
             }
             return false;
         }
+    }
+
+    /// <summary>
+    /// The put-back items that an item waits behind, the nearest first: those it needs on main itself, and those that what it needs waits for in
+    /// turn. Each may never come, and then this one does not either.
+    /// </summary>
+    public static List<string> PutBackBefore(PlannedItem item, IReadOnlyDictionary<string, PlannedItem> byId)
+    {
+        var putBack = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal) { item.Id };
+        var open = new Queue<PlannedItem>([item]);
+        while (open.TryDequeue(out var next))
+            foreach (var id in next.Plan?.DependsOn ?? (next.PlanAsked ? [] : NeededBeforePlan(next, byId)))
+            {
+                // One that is ready or at work waits for nothing any more.
+                if (!seen.Add(id) || byId.GetValueOrDefault(id) is not { Landed: false, GivenUp: false, Holds: false } needed) continue;
+                if (needed.PutBack) putBack.Add(id);
+                open.Enqueue(needed);
+            }
+        return putBack;
     }
 
     /// <summary>

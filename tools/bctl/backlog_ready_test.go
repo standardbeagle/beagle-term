@@ -238,3 +238,21 @@ func TestBacklogReadyToolsAreListed(t *testing.T) {
 		}
 	}
 }
+
+func TestBacklogNoteSaysWhatAnItemWaitsBehind(t *testing.T) {
+	behind := "You put back “First”, which it waits behind, so its turn may never come"
+	for _, tc := range []struct{ planning, want string }{
+		{`{"problem":"The planning agent gave no answer","why":{"code":"waits-for","text":"Waits. ` + behind + `"},"waitsBehind":"` + behind + `"}`, "The planning agent gave no answer. Waits. " + behind},
+		{`{"now":true,"why":{"code":"planned-again","text":"x"},"waitsBehind":"` + behind + `"}`, "being planned. " + behind},
+		{`{"now":true}`, "being planned"},
+		{`{"problem":"No answer","why":{"code":"no-plan","text":"No plan yet"}}`, "No answer"},
+	} {
+		var p backlogPlanning
+		if err := json.Unmarshal([]byte(tc.planning), &p); err != nil {
+			t.Fatal(err)
+		}
+		if got := p.note(); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.planning, got, tc.want)
+		}
+	}
+}
