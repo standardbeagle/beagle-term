@@ -4,33 +4,19 @@
 </script>
 
 <script lang="ts">
-  import { startSendRefusals } from '$lib/stores/send-refusals';
   import { loadAddWork, loadSettingsOverlay, loadPlanHost } from '$lib/components/lazy-components';
-  import { onMount, tick, flushSync, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { closeDesktopQuestion } from '$lib/utils/desktop-menu';
-  import { startProcessLook } from '$lib/stores/process-look.svelte';
-  import { startProcessPlaces } from '$lib/stores/process-places.svelte';
-  import { startInputMode } from '$lib/stores/input-mode.svelte';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
-  import { setFocusTrapFallback } from '$lib/utils/focus-trap';
-  import { menuKeys } from '$lib/utils/menu-keys';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { openNode } from '$lib/utils/rail-open';
   import { workFocusOf, type ActivateRef } from '$lib/utils/rail-nodes';
   import { paneTabs } from '$lib/stores/pane-tabs.svelte';
-  import { isTerminalEscapeChord, isTerminalFocused, shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { attentionStore } from '$lib/stores/attention.svelte';
-  import { processActivity } from '$lib/stores/process-activity.svelte';
   // Self-starting: each terminal's unread messages, as its daemon counts them.
   import '$lib/stores/process-messages.svelte';
-  import { createProcessAttention } from '$lib/stores/process-attention';
-  import { turnOutcomes } from '$lib/stores/turn-outcomes.svelte';
-  import { createBrowserOpen, installWindowOpenGuard, reachUrl, type EnsuredPort, type UrlRequestedPayload } from '$lib/stores/browser-open';
-  import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
-  import { request, tryRequest } from '$lib/stores/rpc';
+  import { tryRequest } from '$lib/stores/rpc';
   import OverlayStack from '$lib/components/OverlayStack.svelte';
-  import StatusBar from '$lib/components/StatusBar.svelte';
-  import BuildChip from '$lib/components/BuildChip.svelte';
   import { buildStatusStore } from '$lib/stores/build-status.svelte';
   import TransfersTray from '$lib/components/TransfersTray.svelte';
   import EnvVarsPanel from '$lib/components/EnvVarsPanel.svelte';
@@ -38,16 +24,11 @@
   import NotificationToast from '$lib/components/NotificationToast.svelte';
   import ClaudeAccountCard from '$lib/components/ClaudeAccountCard.svelte';
   import LinkMenu from '$lib/components/LinkMenu.svelte';
-  import { fileTreeReveal } from '$lib/stores/file-tree-reveal.svelte';
-  import { installLinkHandling } from '$lib/stores/link-open.svelte';
   import DockSidebar from '$lib/components/DockSidebar.svelte';
-  import ServicesLine from '$lib/components/ServicesLine.svelte';
   import ProcessDragGhost from '$lib/components/ProcessDragGhost.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
   import { createEndedLeave } from '$lib/stores/ended-leave';
   import { userPresent } from '$lib/stores/user-present.svelte';
-  import { DOCK_VIEWS, DOCK_VIEW_LABEL } from '$lib/utils/dock-columns';
-  import { entrySelection } from '$lib/utils/dock-nav';
   import { leaderStore } from '$lib/stores/leader.svelte';
   import { contributedRun } from '$lib/leader/tree';
   import LeaderMenu from '$lib/components/leader/LeaderMenu.svelte';
@@ -57,12 +38,8 @@
   import { activateSearchHit } from '$lib/utils/search-activate';
   import { xrayEnabled } from '$lib/stores/object-preferences.svelte';
   import { processTitle } from '$lib/stores/process-title';
-  import { panelFolder, panelSession } from '$lib/stores/panel-place';
-  import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
-  import { replaceFlows } from '$lib/stores/replace-flows.svelte';
-  import { taskOrderStore } from '$lib/stores/task-order.svelte';
+  import { panelSession } from '$lib/stores/panel-place';
   import GotoOverlay from '$lib/components/GotoOverlay.svelte';
-  import AgentSummary from '$lib/components/AgentSummary.svelte';
   import type { GotoState } from '$lib/utils/goto-entries';
   import { inboxStore } from '$lib/stores/inbox.svelte';
   import { currentCodeProject } from '$lib/utils/code-project';
@@ -75,35 +52,14 @@
   import IsolatedRegion from '$lib/components/IsolatedRegion.svelte';
   import { recordDiagnostic } from '$lib/utils/client-diagnostics';
   import StoreDebug from '$lib/components/StoreDebug.svelte';
-  import { commandInputTakes } from '$lib/utils/command-help-key';
   import KeybindingsHelp from '$lib/components/KeybindingsHelp.svelte';
-  import CredentialPromptHost from '$lib/components/CredentialPromptHost.svelte';
-  import ConfirmReplaceServerDialog from '$lib/components/ConfirmReplaceServerDialog.svelte';
-  import ShutdownDesktopDialog from '$lib/components/ShutdownDesktopDialog.svelte';
-  import ReplaceServerChoiceDialog from '$lib/components/ReplaceServerChoiceDialog.svelte';
-  import { replaceChoice } from '$lib/stores/replace-choice.svelte';
-  import { claudeAccounts } from '$lib/stores/claude-accounts.svelte';
-  import { localHolder } from '$lib/stores/local-holder.svelte';
-  import { localServer } from '$lib/stores/local-server.svelte';
-  import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
-  import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
-  import ConsentDialog from '$lib/components/ConsentDialog.svelte';
-  import { consentQuestions } from '$lib/stores/consent-questions.svelte';
-  import WebDeviceApprovalDialog from '$lib/components/WebDeviceApprovalDialog.svelte';
-  import {
-    serverReplacePromptStore, REPLACE_ANSWER_AFTER_WARNING, REPLACE_ANSWER_WHEN_IDLE, REPLACE_ANSWER_YES
-  } from '$lib/stores/server-replace-prompt.svelte';
-  import { interruptions } from '$lib/stores/interruptions.svelte';
-  import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
   import CommandFormOverlay from '$lib/components/forms/CommandFormOverlay.svelte';
   import MessagesPopover from '$lib/components/marks/MessagesPopover.svelte';
-  import QuestionsPill from '$lib/components/QuestionsPill.svelte';
   import { questionsStore } from '$lib/stores/questions.svelte';
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import { addWork } from '$lib/stores/add-work.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
-  import { unplacedStore } from '$lib/stores/unplaced.svelte';
   import type { FleetAgent } from '$lib/types/fleet';
   import ReportProblem from '$lib/components/ReportProblem.svelte';
   import ClipboardPrompt from '$lib/components/ClipboardPrompt.svelte';
@@ -118,27 +74,17 @@
   import '$lib/stores/terminal-preferences.svelte';
   import '$lib/stores/object-preferences.svelte';
   import '$lib/stores/assist-preferences.svelte';
-  import { registerAssistSearch } from '$lib/components/assist/assist-search';
-  import { registerAppSearch } from '$lib/utils/app-search';
-  import { registerUiActionSearch } from '$lib/stores/ui-actions-palette';
   import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
   import { questionFromRun } from '$lib/utils/ui-actions';
   import { POWER_ACTIONS, type PowerActionId } from '$lib/utils/power-actions';
   import AppMenu from '$lib/components/AppMenu.svelte';
   import { DOCS_URL, type AppMenuActId } from '$lib/utils/app-menu';
   import { desktopShutdowns } from '$lib/stores/desktop-shutdowns.svelte';
-  import { defaultOpenTarget } from '$lib/stores/browser-preferences.svelte';
-  import { preferences } from '$lib/stores/preferences.svelte';
-  import FileTree from '$lib/components/FileTree.svelte';
   import PortsDrawer from '$lib/components/PortsDrawer.svelte';
   import NoticeFrame from '$lib/components/NoticeFrame.svelte';
   import { portForwardStore } from '$lib/stores/port-forward.svelte';
-  import { transferStore } from '$lib/stores/transfer.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { runTypedLine } from '$lib/stores/pty-route';
-  import { openPageOnHost } from '$lib/stores/console-add';
-  import { environmentStore } from '$lib/stores/environment.svelte';
-  import { ptyStore } from '$lib/stores/pty.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import NewDesktopPrompt from '$lib/components/NewDesktopPrompt.svelte';
@@ -147,52 +93,24 @@
   import { newTerminalPlaceFor, splitOptionsFor } from '$lib/stores/pane-actions';
   import { consoleMoves } from '$lib/stores/console-moves.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
-  import { modelHistoryStore } from '$lib/stores/model-history.svelte';
-  import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { railStore } from '$lib/stores/rail.svelte';
-  import { routeRailKey } from '$lib/utils/rail-keys';
-  import { settingsStore } from '$lib/stores/settings.svelte';
-  import { connectionStore, desktopsOnConnection } from '$lib/stores/connection.svelte';
-  import { hostRecovery } from '$lib/stores/host-recovery.svelte';
-  import { hostNames, PREF_KEY_HOST_NAMES } from '$lib/stores/host-names.svelte';
-  import { hostIdentity, PREF_KEY_HOST_COMPUTERS } from '$lib/stores/host-identity.svelte';
-  import { loadUiPrefs } from '$lib/stores/ui-prefs';
-  import { pluginRegistry } from '$lib/stores/plugins.svelte';
-  import { sessionStore } from '$lib/stores/session.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
-  import { processStore as smProcessStore } from '$lib/stores/process.svelte';
-  import { capabilityRegistry } from '$lib/stores/capabilities.svelte';
-  import { fileTreeStore } from '$lib/stores/filetree.svelte';
+  import { createSidePanels } from '$lib/stores/side-panels.svelte';
+  import { startAutoSession } from '$lib/stores/auto-session.svelte';
+  import { createKeyboardPlaces } from '$lib/stores/keyboard-places';
+  import { startWindow } from '$lib/stores/window-start';
+  import { startWindowKeys } from '$lib/stores/window-keys';
+  import WindowStatusBar from '$lib/components/window/WindowStatusBar.svelte';
+  import FileTreePanel from '$lib/components/window/FileTreePanel.svelte';
+  import DecisionDialogs from '$lib/components/window/DecisionDialogs.svelte';
   import { createOverlayManager } from '$lib/stores/overlay-manager.svelte';
-  import { on, send as sendMessage } from '$lib/stores/messages';
-  import { applyWindowCommand, type WindowCommand } from '$lib/stores/window-commands';
-  import { startWindowCalls } from '$lib/stores/window-call-wiring';
-  import { bindTalkChats } from '$lib/stores/project-talk-open';
-  import { startDesktopSync } from '$lib/stores/desktop-sync';
-  import { hostLinks } from '$lib/stores/host-links.svelte';
-  import { connectionKindFromString, hostKeyOfRouteId } from '$lib/utils/connection';
+  import { send as sendMessage } from '$lib/stores/messages';
+  import { connectionKindFromString } from '$lib/utils/connection';
   import type { ConnectionEntry } from '$lib/utils/connection-autocomplete';
   import { connectedShellHosts, openWindowsShell } from '$lib/stores/windows-shells';
 
   // --- Panel toggles (the right rail's visibility is dockStore's) ---
-  let showEnvVars = $state(false);
-  /** The side panels in the order they were opened: in a narrow window they lie over each other, the last one in front. */
-  type SidePanel = 'files' | 'env' | 'modules' | 'ports';
-  let panelOrder = $state<SidePanel[]>([]);
-  const raisePanel = (p: SidePanel) => { panelOrder = [...untrack(() => panelOrder).filter((x) => x !== p), p]; };
-  const panelLayer = (p: SidePanel) => Math.max(0, panelOrder.indexOf(p));
-  $effect(() => { if (showFileTree) raisePanel('files'); });
-  $effect(() => { if (showEnvVars) raisePanel('env'); });
-  $effect(() => { if (showModules) raisePanel('modules'); });
-  $effect(() => { if (showPorts) raisePanel('ports'); });
-  let showModules = $state(false);
-  let showFileTree = $state(false);
-  let showPorts = $state(false);
-  // "Reveal in file tree" (a terminal link's menu) shows the tree; the tree then opens its way to the file.
-  $effect(() => {
-    // Raised also when it is open already: another panel may lie over it.
-    if (fileTreeReveal.current) { showFileTree = true; raisePanel('files'); }
-  });
+  const panels = createSidePanels();
 
   // The Modules panel is app-level chrome but its contents are one session's: the active
   // desktop's foreground process, the same session the file tree and ports drawer follow.
@@ -268,24 +186,9 @@
   // --- Modal overlays (not per-desktop --- they are transient popups, not persistent overlay state) ---
   let showKeybindingsHelp = $state(false);
   let showChangelog = $state(false);
-  /** The status bar's ⋯ menu: what the bar carried before it was pared down to state and the main entries. */
-  let showMoreMenu = $state(false);
-  let moreButton: HTMLButtonElement | undefined = $state();
-  /** The foreground process's PowerShell, for the ⋯ menu's version line. */
-  const foregroundEnv = $derived(environmentStore.getInfo(desktopStore.activeForegroundProcess?.sessionId));
 
   // The window's own life, owned by the host (AppHost): Exit leaves sessions running in the
   // daemon; Close all stops the local daemon too, so it asks first.
-  /**
-   * The connect-time replace question was answered: a straight yes is expected to restart what it ends; the two safe
-   * replaces attach first and are shown as the replace they started (waiting for idle, or warned and counting down).
-   */
-  function noteConnectTimeReplace(keys: readonly string[], credential: string) {
-    if (credential === REPLACE_ANSWER_YES) interruptions.expectReplacement(keys);
-    else if (credential === REPLACE_ANSWER_WHEN_IDLE) for (const k of keys) connectionStore.noteReplaceChosen(k, 'idle');
-    else if (credential === REPLACE_ANSWER_AFTER_WARNING) for (const k of keys) connectionStore.noteReplaceChosen(k, 'now');
-  }
-
   /** One of the ways of leaving (power-actions.ts). A destructive one has been confirmed by the caller. */
   function runPowerAction(id: PowerActionId) {
     if (id === 'exit') sendMessage('app:exit', {});
@@ -635,10 +538,10 @@
         break;
       case 'desktop:shutdown': if (desktop) void desktopShutdowns.one(desktop); break;
       case 'agent:claude': if (!openTerminalPane('claude')) pickConnection(); break;
-      case 'files:tree': showFileTree = !showFileTree; break;
-      case 'files:ports': showPorts = !showPorts; break;
-      case 'files:env': showEnvVars = !showEnvVars; break;
-      case 'files:modules': showModules = !showModules; break;
+      case 'files:tree': panels.toggle('files'); break;
+      case 'files:ports': panels.toggle('ports'); break;
+      case 'files:env': panels.toggle('env'); break;
+      case 'files:modules': panels.toggle('modules'); break;
       case 'build:open': buildStatusStore.openPanel(); break;
       case 'code:checks': void openCodePanel('checks'); break;
       case 'code:summary': void openCodePanel('codeSummary'); break;
@@ -672,89 +575,9 @@
     activateSearchHit({ to: 'panel', kind, args: null }, project, overlayManager);
   }
 
-  // --- The dock from the keyboard (keybindings.svelte.ts dock:send / dock:focus / `dock`) ---
-  /**
-   * Ctrl+Shift+D, and the leader's Send to dock: the terminal with the keyboard goes to the dock, else the one
-   * in front (dock-chord.ts), and the keyboard goes to whatever is in front now (its input, terminal
-   * or chat) — the docked one just left the screen, and focus must not be left on nothing. Nothing to
-   * dock is said, never answered by moving something else. On finished output it clears instead.
-   */
-  function sendFrontToDock() {
-    const focused = document.activeElement;
-    const block = focused?.closest?.('.execution-block');
-    const blockId = block?.getAttribute('data-execution-id') ?? null;
-    const focusedTerminal = block?.querySelector('.inline-pty:not(.exited)') ? blockId : null;
-    const outcome = desktopStore.sendToDock({
-      cardProcessId: focused?.closest?.<HTMLElement>('.dock-card')?.dataset.processId ?? null,
-      executionId: focusedTerminal ?? terminalRef?.frontTerminal?.() ?? null,
-      blockId: focusedTerminal ? null : blockId
-    });
-    if (outcome.docked || outcome.cleared) centerFocus.request(outcome.desktopId);
-    else notificationStore.showToast(outcome.title, outcome.detail, 'info', { groupKey: 'dock:send' });
-  }
-
-  /**
-   * Ctrl+Shift+F: into the active desktop's dock, on its most recently docked card. Remembers
-   * where the keyboard was so Esc goes back there. An empty dock only says so.
-   */
-  function focusDock() {
-    const desktopId = desktopStore.activeDesktopId;
-    if (!desktopId) return;
-    // Only ids with a card: the dock record is reconciled against the desktop after render.
-    const live = desktopStore.activeDesktop?.processes ?? [];
-    const ids = dockStore.dockedFor(desktopId).filter((id) => live.some((p) => p.id === id));
-    const active = document.activeElement as HTMLElement | null;
-    const fromInside = !!active?.closest?.('.dock-sidebar');
-    if (!dockStore.requestFocus(desktopId, entrySelection(ids, dockStore.lastDockedFor(desktopId)))) {
-      notificationStore.showToast('Nothing docked', 'Ctrl+Shift+D sends the process in front to the dock.', 'info',
-        { demand: 'Ambient', groupKey: 'dock:empty' });
-      return;
-    }
-    if (!fromInside) dockStore.rememberReturn(active);
-  }
-
-  /** Esc in the dock: back to where the keyboard was, else this desktop's front. */
-  function leaveDock() {
-    const back = dockStore.takeReturn();
-    if (back?.isConnected) back.focus();
-    if (!back || document.activeElement !== back) centerFocus.request(desktopStore.activeDesktopId);
-  }
-
-  // --- The rail and the work surface (spec v11 §5.1 Rule 3) ---
-  /** Back from the rail to where the user came from, else this desktop's command input. */
-  function leaveRail() {
-    const back = railStore.takeReturn();
-    if (back?.isConnected) back.focus();
-    if (!back || document.activeElement !== back) centerFocus.request(desktopStore.activeDesktopId);
-  }
-
-  /** Ctrl+Shift+B: into the rail, remembering where from; from the rail, back there. */
-  function toggleRailFocus() {
-    if (sidebarRef?.hasRailFocus()) {
-      leaveRail();
-      return;
-    }
-    railStore.rememberReturn(document.activeElement as HTMLElement | null);
-    sidebarRef?.focusRail();
-  }
-
-  /**
-   * Enter on a rail row (or a click on one): the desktop it opened is where the keyboard goes
-   * next. A desktop with no command input yet (the connection picker) still takes focus OUT of
-   * the rail, so the global keys (Ctrl+Up/Down, Ctrl+W) mean what they did before a click.
-   */
-  function focusWork(opts: { restore?: boolean; executionId?: string } = {}) {
-    railStore.rememberReturn(null);
-    planView.close();
-    // The center takes it once the opened desktop's front is mounted (a chat moved into its pane,
-    // a docked terminal's block re-attached) — whatever kind of process is in front. A desktop
-    // row (rather than one of its processes) goes back to where focus last was on it. A terminal
-    // named by its block gets it itself, not the newest one beside it.
-    centerFocus.request(desktopStore.activeDesktopId, { restore: opts.restore === true, executionId: opts.executionId });
-    void tick().then(() => {
-      if (sidebarRef?.hasRailFocus()) (document.activeElement as HTMLElement | null)?.blur();
-    });
-  }
+  const { sendFrontToDock, focusDock, leaveDock, leaveRail, toggleRailFocus, focusWork } = createKeyboardPlaces({
+    terminal: () => terminalRef, rail: () => sidebarRef
+  });
 
   // --- Process foreground switching ---
   function handleProcessForeground(processId: string) {
@@ -771,93 +594,7 @@
     centerFocus.request(desktopId);
   }
 
-  // --- Initialization ---
-  const autoSessionUri = typeof window !== 'undefined'
-    ? new URLSearchParams(window.location.search).get('auto-session')
-    : null;
-  let autoSessionDone = false;
-  if (autoSessionUri !== null) {
-    $effect(() => {
-      if (autoSessionDone) return;
-      const did = desktopStore.activeDesktopId;
-      if (did) {
-        autoSessionDone = true;
-        if (!autoSessionUri) {
-          // One console per desktop (docs/features/cli.md): a desktop that has its console uses it instead of growing
-          // a second shell beside it. Only a desktop with no console gets one.
-          // With `?auto-session` the layout is not restored (no reconnects), so the console is connected here.
-          const cli = cliOf(desktopStore.desktops.find((d) => d.id === did));
-          if (!cli) {
-            desktopStore.createPowerShellProcess(did);
-          } else {
-            // The front stays where the page left it (a reload keeps the tab the user had in front); the console is
-            // only connected, so it is ready whenever it is in front.
-            // One that cannot be connected says why and offers a retry, as after any restore.
-            if (!cli.sessionManagerId) void desktopStore.rebindProcess(cli.id);
-          }
-        } else {
-          // Derive the kind from the URI's own scheme through the shared helper, rather than
-          // re-deciding it here. This used to map wsl:// to wsl and EVERYTHING else to ssh, so
-          // `workspace://` and `docker://` both arrived labelled ssh — and `docker://` has
-          // no session server (SmConnectHandler refuses it), so it can never produce a session at all.
-          const scheme = /^([a-z]+):\/\//i.exec(autoSessionUri)?.[1]?.toLowerCase() ?? 'local';
-
-          // An UNRECOGNISED scheme is refused, not quietly turned into a local shell.
-          // connectionKindFromString maps anything it does not know to 'local', which is right
-          // for its other callers (they pass a kind from a known list) and wrong for a URI
-          // scheme: `ftp://host` would open a shell on THIS machine while naming a remote one.
-          // That is the same silent degradation the ssh:// scheme is on record for, and the
-          // failure it produces is the worst kind — commands run somewhere the user did not ask
-          // for, with the address they typed still on screen.
-          const KNOWN_SCHEMES = ['local', 'wsl', 'ssh', 'workspace', 'mosh', 'docker'];
-          if (!KNOWN_SCHEMES.includes(scheme)) {
-            notificationStore.showToast(
-              'Could not open session',
-              `${autoSessionUri}: unsupported connection scheme '${scheme}://'`,
-              'error',
-              { demand: 'Decide' }
-            );
-            return;
-          }
-
-          const kind = connectionKindFromString(scheme);
-
-          // The host's own desktop, in front from the first frame as a "Connecting..." stub, so nothing typed
-          // meanwhile runs on the session the restored layout had in front.
-          if (kind !== 'local') {
-            openPageOnHost(did, kind, autoSessionUri);
-            return;
-          }
-
-          // Mint the process id up front so it can be the session key, exactly as the local
-          // path does: this tab owns its own runspace and reattaches to it across a reload.
-          // Connecting without a key joined whatever session already existed on that host.
-          const pid = crypto.randomUUID();
-          sessionManagerStore.createSessionManager(kind, autoSessionUri, undefined, pid).then((result) => {
-            // The desktop was closed while the connect was out: createPowerShellProcess would
-            // return without adding anything, leaving the new session running for nobody.
-            if (!desktopStore.desktops.some((d) => d.id === did)) {
-              sessionManagerStore.disconnect(result.sessionManagerId);
-              return;
-            }
-            desktopStore.createPowerShellProcess(did, result.sessionManagerId, pid);
-          }).catch((err: unknown) => {
-            // Never silent. The backend answers a bad target immediately and precisely —
-            // `docker://` returns "No bridge manager available for docker connections" in 9ms
-            // — and swallowing it left the user back at the picker with no idea why nothing
-            // happened, which is indistinguishable from the app ignoring them.
-            const message = err instanceof Error ? err.message : String(err);
-            notificationStore.showToast(
-              'Could not open session',
-              `${autoSessionUri}: ${message}`,
-              'error',
-              { demand: 'Decide' }
-            );
-          });
-        }
-      }
-    });
-  }
+  const autoSession = startAutoSession();
 
   // What a console started and moved away is followed here, not in the console: its own desktop may be closed by then.
   $effect(() => consoleMoves.followTerminals(desktopStore.desktops, desktopStore.locateDaemonProcessPane));
@@ -874,318 +611,15 @@
   });
 
   onMount(() => {
-    registerAssistSearch();
-    registerAppSearch({ openSettings: () => settingsDialog.open(), power: powerFromPalette });
-    registerUiActionSearch();
-    void import('$lib/components/proof/proof-notices').then((m) => m.registerProofNotices()).catch(() => {});
-    // A dialog that closes with nowhere to give focus back to hands it to the work (§3.6).
-    setFocusTrapFallback(() => centerFocus.request(desktopStore.activeDesktopId));
-    // The focus owner's window listeners: what had focus on each desktop, and keys typed while a
-    // focus is still on its way (docs/features/focus.md).
-    const uninstallFocusOwner = centerFocus.install(window);
-    // Per-host recovery state, before anything that recovers against a host subscribes.
-    const stopHostRecovery = hostRecovery.init({ lookupManager: (id) => sessionManagerStore.getSessionManager(id) });
-    // The user's names for their hosts: loaded before anything is named, saved on each rename.
-    const hostNamesLoad = new AbortController();
-    const stopHostNames = hostNames.init({
-      load: (apply) => {
-        void loadUiPrefs([PREF_KEY_HOST_NAMES], (_k, value) => apply(value),
-          { signal: hostNamesLoad.signal, label: 'host-names' });
-      },
-      save: (value) => sendMessage('ui:pref:set', { key: PREF_KEY_HOST_NAMES, value })
+    const stop = startWindow({ restore: !autoSession.asked, power: powerFromPalette, overlayManager });
+    // After it: the focus owner's key listener comes before this one.
+    const stopKeys = startWindowKeys({
+      runLeaderAction, handleKeybindingAction,
+      openHelp: () => { showKeybindingsHelp = true; },
+      terminal: () => terminalRef,
+      activeOverlay: () => overlayManager.activeOverlay
     });
-    // The computers the backend named for each connection key, so a host the page is not
-    // connected to (a pin, a notice) is still printed by its name.
-    const stopHostIdentity = hostIdentity.init({
-      load: (apply) => {
-        void loadUiPrefs([PREF_KEY_HOST_COMPUTERS], (_k, value) => apply(value),
-          { signal: hostNamesLoad.signal, label: 'host-computers' });
-      },
-      save: (value) => sendMessage('ui:pref:set', { key: PREF_KEY_HOST_COMPUTERS, value })
-    });
-    const stopLeader = leaderStore.initialize();
-    desktopStore.initialize({ restore: autoSessionUri === null });
-    environmentStore.initialize();
-    // The toast's and the drawer's "Go to source" — resolved where the source is now.
-    notificationStore.setSourceFocus({
-      resolve: (n) => desktopStore.resolveNotificationTarget(n),
-      // "Go to source" is the user asking to be shown it: the keyboard goes with them. It used to
-      // stay on the toast, which then closed, leaving focus on the body.
-      focus: (target) => {
-        planView.close();
-        desktopStore.focusNotificationTarget(target);
-        centerFocus.request(target.desktopId);
-      }
-    });
-    notificationStore.initialize();
-    modelHistoryStore.initialize();
-    dockStore.initialize();
-    taskOrderStore.initialize();
-    connectionStore.initialize();
-    const stopSendRefusals = startSendRefusals();
-    sessionStore.initialize();
-    sessionManagerStore.initialize();
-    capabilityRegistry.initialize();
-    fileTreeStore.initialize();
-    smProcessStore.initialize();
-    portForwardStore.initialize();
-    settingsStore.initialize();
-    // Settings contributed by commands and widgets (`contributePreference`): read what is stored.
-    preferences.ensureLoaded();
-    pluginRegistry.initialize();
-    // Every transfer's progress, its row and panel entries, its Cancel and its link-drop ending live
-    // here. Nothing initialized it, so a download showed nothing while it ran and `run()` reported
-    // a finished one as untracked.
-    transferStore.initialize();
-    // A terminal waiting for an agent slot (fleet allocation) shows the wait and a Cancel on its block.
-    const stopSlotWaits = slotWaitStore.initialize();
-    // Drain → Replace → Continue: a host whose server is replaced once idle holds new terminals; their blocks, the
-    // Inbox and the host row show the phase. Read whole on load, so a reload mid-flow loses nothing.
-    const stopReplaceFlows = replaceFlows.initialize();
-    // This computer's session socket held by a daemon the window will not use (elevated / another session): say so.
-    const stopLocalHolder = localHolder.initialize();
-    // A Claude account running out: the card that offers the next one.
-    const stopClaudeAccounts = claudeAccounts.initialize();
-    const stopLocalServer = localServer.initialize();
-    // A host's session server upgraded live with nothing cut off: a status on its badge, never a message.
-    const stopLiveUpgrades = liveUpgradeStore.initialize();
-    // Terminals raise attention like the agent chats do: `claude` typed at the command bar asks
-    // and finishes on its tab too, whether it is a tile, a docked card or a block's terminal.
-    const terminalAttention = createProcessAttention({
-      locate: (id) => desktopStore.locateDaemonProcess(id),
-      request: attentionStore.request,
-      clear: attentionStore.clear,
-      subscribe: processActivity.subscribe,
-      ignored: (id) => processActivity.attentionOf(id)?.ignored === true,
-      outcomes: turnOutcomes
-    });
-    terminalAttention.start();
-    // What each connected host has for this window, with a tab on it or not.
-    hostLinks.start();
-    // What the user is looking at goes to each host as a fact; the daemon decides what a look reads (InboxRule).
-    const stopProcessLook = startProcessLook();
-    // Where each terminal was last seen working goes on its layout row, so it keeps its project while its host is down.
-    const stopProcessPlaces = startProcessPlaces();
-    // Touch or pointer by the last input (input-mode.svelte.ts): the tile headers' hit areas follow it.
-    const stopInputMode = startInputMode();
-    // Reading an ended turn settles it where it is kept, the daemon, so it does not return on the next reload.
-    turnOutcomes.setSettler((o) => {
-      // `at` names the outcome read: a turn that ended since is not settled with it.
-      void tryRequest('process:settle-outcome', { processId: o.daemonProcessId, sessionManagerId: o.sessionManagerId, at: o.at });
-    });
-    // A program on a host opened a web page (bctl as $BROWSER): forward its localhost port when
-    // the host needs it, then open it in the user's browser or a browser panel — the request's own
-    // target if it names one, else the user's "Open web pages in" setting (decided in browser-open.ts).
-    // A page, a card or a notice names its host; a port is forwarded by a session on it.
-    const ensureBrowserPort = (sessionManagerId: string, remotePort: number) => {
-      const host = hostKeyOfRouteId(sessionManagerId);
-      return request<EnsuredPort>('forward:ensure',
-        { sessionManagerId: (host && hostLinks.managerOn(host)) ?? sessionManagerId, remotePort }, { timeoutMs: 30_000 });
-    };
-    const browserOpen = createBrowserOpen({
-      subscribe: (handler) => on('process:urlRequested', (p) => handler(p as UrlRequestedPayload)),
-      ensurePort: ensureBrowserPort,
-      openExternal: async (url) => { await request('browser:openExternal', { url }); },
-      // Which panel and beside whom is the daemon's decision; with none (an in-app link), the desktop given.
-      openPanel: async (url, where) => {
-        if (where.reusePanelId || where.besideProcessId) await browserPanelStore.show(url, where);
-        else await browserPanelStore.open(where.desktopId, url);
-      },
-      defaultTarget: defaultOpenTarget,
-      desktopFor: (processId) =>
-        (processId ? desktopStore.locateDaemonProcess(processId)?.desktopId : undefined)
-          ?? desktopStore.activeDesktopId ?? undefined,
-      sessionManagerOf: (sourceId) => desktopStore.sessionManagerOfSource(sourceId),
-      notify: (title, body, severity) => notificationStore.showToast(title, body, severity)
-    });
-    browserOpen.start();
-    // A terminal's `bctl open --panel` / `browser open|navigate` (window.call, its caller proven by
-    // token): the panel goes on that terminal's desktop and loads the port this machine can reach,
-    // forwarded exactly as a $BROWSER open is (reachUrl).
-    const unwireBrowserPlacement = browserPanelStore.setCallerPlacement({
-      paneOf: (processId) => desktopStore.locateDaemonProcessPane(processId),
-      reach: (url, processId) => reachUrl(url, desktopStore.sessionManagerOfSource(processId), ensureBrowserPort)
-    });
-    // Every HTML link in the window: click, modifiers, middle click, right click, Menu key.
-    const uninstallLinks = installLinkHandling(document);
-    // And every window.open: a library's own link handling is routed the same way.
-    const uninstallOpenGuard = installWindowOpenGuard(window);
-
-    function globalKeyDown(event: KeyboardEvent) {
-      // The leader first, before the terminal check: it is the one chord read inside a focused
-      // terminal, and the keys after it are the app's. Idle, every other key passes.
-      const leader = leaderStore.handle(event);
-      // The leader twice: this keydown goes on to the focused program, which receives the chord.
-      // Nothing else acts on it.
-      if (leader.kind === 'literal') return;
-      if (leader.kind !== 'pass') {
-        event.preventDefault();
-        event.stopPropagation();
-        if (leader.kind === 'run') runLeaderAction(leader.id);
-        return;
-      }
-      if (leaderStore.takeMovedNotice(event)) {
-        notificationStore.showToast("The app's prefix is now Ctrl+'",
-          'Ctrl+B now goes to the program. Settings can restore it.', 'info');
-      }
-      // A focused terminal owns the keyboard. This listener is in the CAPTURE phase, so without
-      // this check it consumed keys before xterm could see them at all — Ctrl+W, Ctrl+B, Ctrl+T,
-      // Ctrl+/ and Ctrl+1..9 are bound here and every one of them means something to a terminal.
-      // TERMINAL_ESCAPE_CHORD is the deliberate exception so focus is never a keyboard trap.
-      if (shouldYieldToTerminal(event)) return;
-      // In a typed command line F1 brings back that command's help and Ctrl+Shift+F opens its form (CommandInput),
-      // not the keyboard help and the dock.
-      if (commandInputTakes(event)) return;
-      // The eject: from inside a terminal the chord releases the keyboard to this desktop's command
-      // input. Only from there does it mean its binding (previous desktop) — so the way out of a
-      // terminal never also throws the user onto another desktop.
-      if (isTerminalEscapeChord(event) && isTerminalFocused() && terminalRef) {
-        event.preventDefault();
-        event.stopPropagation();
-        (document.activeElement as HTMLElement | null)?.blur?.();
-        terminalRef.goToCommandInput?.();
-        return;
-      }
-
-      const action = keybindingsStore.processKeyEvent(event);
-      // The rail's keys first while focus is on a rail row (§5.1): Ctrl+W on a child row must
-      // never reach "close the active desktop". In the rail's rename field Ctrl+W does nothing and
-      // Ctrl+arrows keep moving by word.
-      const route = routeRailKey(
-        event.target as Element | null,
-        event,
-        keybindingsStore.matchRailAction(event),
-        action
-      );
-      if (route === 'rail' || route === 'native') return;
-      if (route === 'swallow') {
-        event.preventDefault();
-        return;
-      }
-      if (action !== null) {
-        event.preventDefault();
-        event.stopPropagation();
-        leaderStore.record(action);
-        handleKeybindingAction(action);
-      }
-    }
-    // Window focus drives the attention indicators: an agent that stops for input while the user
-    // is in another application has to reach them outside the window, and coming back has to put
-    // the signal down again. The active desktop is passed at call time rather than read by the
-    // store so the store keeps no view of the desktop list.
-    function handleWindowFocus() {
-      attentionStore.noteWindowFocus(true, desktopStore.activeDesktopId);
-      // Back from another application with focus nowhere: the center takes it.
-      centerFocus.noteWindowFocus(desktopStore.activeDesktopId);
-    }
-    function handleWindowBlur() {
-      attentionStore.noteWindowFocus(false, null);
-      leaderStore.reset();
-    }
-    window.addEventListener('focus', handleWindowFocus);
-    window.addEventListener('blur', handleWindowBlur);
-
-    window.addEventListener('keydown', globalKeyDown, { capture: true });
-    const openHelp = () => { showKeybindingsHelp = true; };
-    window.addEventListener('beagle:open-help', openHelp);
-
-    function handleFocusIn(event: FocusEvent) {
-      const o = overlayManager.activeOverlay;
-      const overlayActive =
-        o?.editingFilePath != null ||
-        o?.viewerFilePath != null ||
-        o?.database != null ||
-        // A pane showing a chat (main or split): a click on the chat's background must not hand
-        // the keyboard to the terminal's input.
-        o?.anyChatShown ||
-        planView.isOpen;
-      if (overlayActive) return;
-      const target = event.target as HTMLElement | null;
-      if (target === document.body || target === document.documentElement) {
-        centerFocus.request(desktopStore.activeDesktopId);
-      }
-    }
-    document.addEventListener('focusin', handleFocusIn);
-
-    const unsubs = [
-      // These handlers run from the WebSocket, outside any Svelte event: each $state write is
-      // followed by a bare flushSync() so it paints now rather than on the next unrelated event
-      // (flush-sync rule — mutate first, then flush, so the write also happens under vitest).
-      on<WindowCommand>('window:command', (payload) => {
-        const why = applyWindowCommand(payload, {
-          desktops: () => desktopStore.desktops,
-          activeDesktopId: () => desktopStore.activeDesktopId,
-          renameProcess: desktopStore.renameProcess,
-          splitWith: desktopStore.splitWith,
-          closeSplit: desktopStore.closeSplit,
-          openReport: () => reportDialog.show(),
-          openFeedback: (text) => feedbackDialog.show(text)
-        });
-        if (why) console.warn('[window:command]', why);
-        flushSync();
-      }),
-      // Credential and replace-the-server questions (auth-prompts.svelte.ts).
-      ...authPromptStore.subscribe(),
-      // What other clients (a CLI on any host, another window) did to the desktops (desktop-sync.ts).
-      startDesktopSync(),
-      // What a CLI or agent on any host asks of the window's editor, viewer, panels, chats and
-      // dock (`window:call`, window-call-wiring.ts).
-      startWindowCalls(overlayManager),
-      // The chats "Plan work" opens for a project.
-      bindTalkChats(overlayManager),
-      // Usage statistics: the backend's answer, and the first-run card while it says "ask".
-      telemetryStore.start(),
-      // Terminals on no desktop: the Inbox lists the ones waiting on you, dock open or not.
-      unplacedStore.start()
-    ];
-
-    // Jobs are listed per manager as each connects (background-jobs.svelte.ts); the `job:list` replies
-    // reach the handler above.
-    authPromptStore.resync();
-
-    return () => {
-      window.removeEventListener('keydown', globalKeyDown, { capture: true });
-      stopLeader();
-      window.removeEventListener('beagle:open-help', openHelp);
-      window.removeEventListener('focus', handleWindowFocus);
-      window.removeEventListener('blur', handleWindowBlur);
-      document.removeEventListener('focusin', handleFocusIn);
-      uninstallFocusOwner();
-      terminalAttention.stop();
-      hostLinks.stop();
-      browserOpen.stop();
-      unwireBrowserPlacement();
-      uninstallLinks();
-      uninstallOpenGuard();
-      unsubs.forEach((u) => u());
-      ptyStore.cleanup();
-      desktopStore.cleanup();
-      stopHostRecovery();
-      stopSendRefusals();
-      hostNamesLoad.abort();
-      stopHostNames();
-      stopHostIdentity();
-      stopSlotWaits();
-      stopReplaceFlows();
-      stopLocalHolder();
-      stopClaudeAccounts();
-      stopLocalServer();
-      stopLiveUpgrades();
-      stopProcessLook();
-      stopProcessPlaces();
-      stopInputMode();
-      sessionStore.cleanup();
-      sessionManagerStore.cleanup();
-      smProcessStore.cleanup();
-      capabilityRegistry.cleanup();
-      fileTreeStore.cleanup();
-      settingsStore.cleanup();
-      pluginRegistry.cleanup();
-      dockStore.cleanup();
-      taskOrderStore.cleanup();
-      notificationStore.destroy();
-      transferStore.destroy();
-    };
+    return () => { stopKeys(); stop(); };
   });
 </script>
 
@@ -1220,7 +654,7 @@
       <div class="desktops-row" class:covered={planView.isOpen} inert={planView.isOpen}>
       <!-- The desktops and the window's one panel for questions and pages: beside them, a sheet over them when the
            room is narrow, or popped out over the window. -->
-      <NoticeFrame onFocusWork={focusWork} taken={(showFileTree ? 280 : 0) + (showPorts ? 300 : 0)}>
+      <NoticeFrame onFocusWork={focusWork} taken={(panels.isOpen('files') ? 280 : 0) + (panels.isOpen('ports') ? 300 : 0)}>
       {#each desktopStore.desktops as desktop (desktop.id)}
         {@const overlay = overlayManager.getOrCreateOverlay(desktop.id)}
         {@const isActive = desktop.id === desktopStore.activeDesktopId}
@@ -1228,36 +662,10 @@
           ? desktop.processes.find((p) => p.id === desktop.foregroundProcessId)
           : undefined) ?? desktop.processes[0]}
         {@const ftSmId = panelSession(fgProc)}
-        <!-- No fallback to another session's folder: until this one's arrives, the placeholder shows. -->
-        {@const ftWaits = !!fgProc && fgProc.type === 'powershell'}
-        {@const ftRoot = panelFolder(fgProc)}
         <div class="desktop-content" class:hidden={!isActive} data-desktop-id={desktop.id}>
-          {#if showFileTree}
-            <div class="filetree-panel" class:among-panels={showPorts || showEnvVars || showModules} style:--layer={panelLayer('files')}>
-              <!-- Over every state of the tree, waiting and unavailable ones too. -->
-              <button data-panel-close type="button" class="filetree-close" data-testid="filetree-close"
-                title="Close the file tree" aria-label="Close the file tree" onclick={() => (showFileTree = false)}>×</button>
-              {#if ftSmId && ftRoot}
-                <!-- Keyed remount: FileTree treats (sessionManagerId, rootPath) as its identity;
-                     a foreground switch or cd re-roots the tree via a clean unwatch/rewatch. -->
-                {#key `${ftSmId}\u0000${ftRoot}`}
-                  <FileTree sessionManagerId={ftSmId} rootPath={ftRoot} />
-                {/key}
-              {:else}
-                <!-- Same .filetree/.status shape as the real tree so E2E/openFileTree can wait on
-                     one selector across the session-still-connecting window. -->
-                <div class="filetree">
-                  <div class="status">{ftWaits || !fgProc ? 'Waiting for session…' : 'What is in front has no folder to show. Bring the console or a terminal to the front.'}</div>
-                  <!-- The session exists but its environment (the tree's root) never arrived: ask
-                       for it again rather than wait on a report that may not come. A session that
-                       is still connecting is governed by its tab's own connect deadline. -->
-                  {#if ftWaits && fgProc?.sessionId}
-                    <button type="button" class="filetree-ask-again" data-testid="filetree-ask-again"
-                      onclick={() => environmentStore.refresh(fgProc?.sessionId)}>Ask again</button>
-                  {/if}
-                </div>
-              {/if}
-            </div>
+          {#if panels.isOpen('files')}
+            <FileTreePanel process={fgProc} layer={panels.layer('files')} onClose={() => panels.close('files')}
+              amongPanels={panels.isOpen('ports') || panels.isOpen('env') || panels.isOpen('modules')} />
           {/if}
           <div class="desktop-main">
             <svelte:boundary onerror={(error) => recordDiagnostic('render', '[desktop]', error)}>
@@ -1274,11 +682,11 @@
               {/snippet}
             </svelte:boundary>
           </div>
-          {#if showPorts}
+          {#if panels.isOpen('ports')}
             <!-- Right-edge sibling of .filetree-panel: one drawer per desktop, scoped to that
                  desktop's foreground session, so a port always names a host you are attached to. -->
-            <div class="ports-panel" style:--layer={panelLayer('ports')}>
-              <PortsDrawer sessionManagerId={ftSmId} onClose={() => (showPorts = false)} />
+            <div class="ports-panel" style:--layer={panels.layer('ports')}>
+              <PortsDrawer sessionManagerId={ftSmId} onClose={() => panels.close('ports')} />
             </div>
           {/if}
         </div>
@@ -1313,15 +721,15 @@
       </div>
     </main>
     <ProcessDragGhost />
-    {#if showEnvVars}
-      <div class="env-panel-container" style:--layer={panelLayer('env')}>
-        <EnvVarsPanel onClose={() => (showEnvVars = false)} />
+    {#if panels.isOpen('env')}
+      <div class="env-panel-container" style:--layer={panels.layer('env')}>
+        <EnvVarsPanel onClose={() => panels.close('env')} />
       </div>
     {/if}
-    {#if showModules}
-      <div class="modules-panel-container" style:--layer={panelLayer('modules')}>
+    {#if panels.isOpen('modules')}
+      <div class="modules-panel-container" style:--layer={panels.layer('modules')}>
         <!-- Scoped like the file tree and the ports drawer: the active desktop's foreground session. -->
-        <ModulesPanel sessionManagerId={modulesSessionManagerId} onClose={() => (showModules = false)} />
+        <ModulesPanel sessionManagerId={modulesSessionManagerId} onClose={() => panels.close('modules')} />
       </div>
     {/if}
   </div>
@@ -1331,137 +739,21 @@
   <!-- Every running transfer, whatever started it, with its progress and a Cancel. -->
   <TransfersTray />
   <IsolatedRegion name="status bar">
-  <StatusBar>
-    {#snippet middleSlot()}
-      <!-- A program that waits for Allow or Deny, which the user put off (ConsentDialog's Later). -->
-      {#if consentQuestions.waiting.length > 0 && !consentQuestions.current}
-        <button type="button" class="status-btn port-prompt" data-testid="status-consent-waiting"
-          title="A program waits for you to allow or deny something. Click to answer."
-          onclick={() => consentQuestions.reopen()}>
-          <span class="port-dot" aria-hidden="true"></span>{consentQuestions.waiting.length === 1 ? '1 request waits' : `${consentQuestions.waiting.length} requests wait`} for your answer
-        </button>
-      {/if}
-      <!-- A port waiting to be forwarded is a status item until it is answered (Decision 6). -->
-      {#if portForwardStore.prompts.length > 0}
-        {@const first = portForwardStore.prompts[0]}
-        <button type="button" class="status-btn port-prompt" data-testid="status-port-prompt"
-          title="A program is listening on a port that is not forwarded yet. Click to answer."
-          onclick={() => { showPorts = true; raisePanel('ports'); }}>
-          <span class="port-dot" aria-hidden="true"></span>port {first.remotePort} wants forwarding{portForwardStore.prompts.length > 1 ? ` +${portForwardStore.prompts.length - 1}` : ''}
-        </button>
-      {/if}
-    {/snippet}
-    {#snippet rightSlot()}
-      <!-- `! N need you` (every question, any host: the old top pill's words are in its tooltip) · `N working`. -->
-      <QuestionsPill onFocusWork={focusWork} />
-      <AgentSummary desktops={desktopStore.desktops} activeDesktopId={desktopStore.activeDesktopId} onOpen={openGoto} />
-      <!-- The running build and what is coming: the app's update state, and a deploy pipeline's when one is set up. -->
-      <BuildChip />
-      <!-- The dock's line of services, while there is no dock to hold it. -->
-      {#if !dockStore.drawn}<ServicesLine bar />{/if}
-      <!-- The panels the bar used to carry, one click away. Settings and leaving are on the app menu (≡, rail). -->
-      {#if dockStore.visible && dockStore.hiddenDocked.count > 0}
-        {@const h = dockStore.hiddenDocked}
-        <!-- Docked terminals in a column that is closed: how many, whether one needs you, and the way back. -->
-        <button type="button" class="status-btn dock-hidden-btn" class:needs={h.needsUser > 0} data-testid="status-dock-hidden"
-          data-count={h.count} data-needs={h.needsUser || undefined}
-          title="Docked terminals, background work and tasks you hid in the dock. Click to show them again."
-          onclick={() => { if (desktopStore.activeDesktopId) dockStore.showHidden(desktopStore.activeDesktopId); }}
-        >{h.needsUser > 0 ? `${h.needsUser} in the dock ${h.needsUser === 1 ? 'needs' : 'need'} you` : `${h.count} hidden in the dock`}</button>
-        <span class="status-separator">|</span>
-      {/if}
-      <span
-        class="power-wrap"
-        role="presentation"
-        onfocusout={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) showMoreMenu = false; }}
+  <WindowStatusBar {panels} onNewSession={pickConnection} onFocusWork={focusWork} onGoto={openGoto}>
+    {#snippet moreItems(close)}
+      <button
+        type="button"
+        role="menuitem"
+        class="status-btn fleet-btn"
+        data-testid="status-fleet"
+        onclickcapture={close}
+        onclick={() => railStore.showLens('fleet')}
+        title="Fleet: shared machines, their load, and what agents hold or wait for"
       >
-        <button
-          type="button"
-          class="status-btn more-btn"
-          class:active={showMoreMenu || showFileTree || showModules || showEnvVars}
-          data-testid="status-more"
-          bind:this={moreButton}
-          onclick={() => { showMoreMenu = !showMoreMenu; }}
-          title="More: new session, ports, projects, file tree, dock, modules, environment"
-          aria-label="More"
-          aria-haspopup="menu"
-          aria-expanded={showMoreMenu}
-        >
-          &#x22EF;
-          {#if !dockStore.visible && dockStore.contentCount > 0}
-            <span class="more-dot" data-testid="status-more-dock-dot" title="The hidden dock holds {dockStore.contentCount}"></span>
-          {/if}
-        </button>
-        {#if showMoreMenu}
-          <div class="power-menu more-menu" role="menu" tabindex="-1" aria-label="More" data-testid="status-more-menu"
-            use:menuKeys={{ close: () => { showMoreMenu = false; moreButton?.focus(); } }}>
-            <button type="button" role="menuitem" class="new-session-btn" data-testid="status-menu-new"
-              onclick={() => { showMoreMenu = false; pickConnection(); }}>
-              New session… <small>a terminal on this computer, WSL or SSH</small>
-            </button>
-            <button type="button" role="menuitemcheckbox" aria-checked={showPorts} class="ports-btn" data-testid="status-menu-ports"
-              onclick={() => { showMoreMenu = false; showPorts = !showPorts; }}>
-              Forwarded ports{#if portForwardStore.prompts.length > 0} <span class="ports-badge">{portForwardStore.prompts.length}</span>{/if}
-              <small>this desktop</small>
-            </button>
-            <!-- Fleet and Projects are rail lenses (their one view; DesktopSidebar): the bar's buttons moved here. -->
-            <button type="button" role="menuitem" class="projects-btn" data-testid="status-projects"
-              onclick={() => { showMoreMenu = false; railStore.showLens('projects'); }}
-              title="Projects: your work by repository, with each project's live gauges">
-              Projects <small>rail</small>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              class="status-btn fleet-btn"
-              data-testid="status-fleet"
-              onclickcapture={() => (showMoreMenu = false)}
-              onclick={() => railStore.showLens('fleet')}
-              title="Fleet: shared machines, their load, and what agents hold or wait for"
-            >
-              FLEET
-            </button>
-            <button type="button" role="menuitemcheckbox" aria-checked={showFileTree} class="filetree-btn" data-testid="status-menu-filetree"
-              onclick={() => { showMoreMenu = false; showFileTree = !showFileTree; }}>
-              {showFileTree ? 'Hide' : 'Show'} file tree <small>FS</small>
-            </button>
-            <button type="button" role="menuitemcheckbox" aria-checked={dockStore.visible} class="dock-toggle" data-testid="status-menu-dock"
-              onclick={() => { showMoreMenu = false; dockStore.toggleVisible(); }}>
-              {dockStore.visible ? 'Hide' : 'Show'} the dock <small>docked terminals, tasks, background work · Ctrl+Shift+F</small>
-            </button>
-            {#each DOCK_VIEWS as v (v)}
-              <button type="button" role="menuitemradio" aria-checked={dockStore.view === v} data-testid={`status-menu-dock-view-${v}`}
-                onclick={() => { showMoreMenu = false; dockStore.setView(v); }}>
-                Dock: {DOCK_VIEW_LABEL[v].toLowerCase()} {#if dockStore.view === v}<small>now</small>{/if}
-              </button>
-            {/each}
-            <!-- Jobs and terminals with no tile, among the docked terminals (dock-work.svelte.ts). -->
-            <button type="button" role="menuitemcheckbox" class="dock-background-toggle" data-testid="status-menu-background"
-              aria-checked={dockStore.visible && !dockStore.workHidden}
-              onclick={() => {
-                showMoreMenu = false;
-                if (dockStore.visible && !dockStore.workHidden) dockStore.setWorkHidden(true);
-                else { dockStore.setWorkHidden(false); if (!dockStore.visible) dockStore.open(); }
-              }}>
-              {dockStore.visible && !dockStore.workHidden ? 'Hide' : 'Show'} background work in the dock
-              <small>commands, jobs, terminals with no tile{dockStore.backgroundItems > 0 ? ` · ${dockStore.backgroundItems}` : ''}</small>
-            </button>
-            <button type="button" role="menuitemcheckbox" aria-checked={showModules} class="mod-btn" data-testid="status-menu-modules"
-              onclick={() => { showMoreMenu = false; showModules = !showModules; }}>
-              PowerShell modules <small>MOD</small>
-            </button>
-            <button type="button" role="menuitemcheckbox" aria-checked={showEnvVars} class="env-btn" data-testid="status-menu-env"
-              onclick={() => { showMoreMenu = false; showEnvVars = !showEnvVars; }}>
-              Environment variables <small>ENV</small>
-            </button>
-            <div class="more-info" role="none" data-testid="status-menu-ps-version">
-              PowerShell {foregroundEnv?.powerShellVersion ?? '…'}
-            </div>
-          </div>
-        {/if}
-      </span>
+        FLEET
+      </button>
     {/snippet}
-  </StatusBar>
+  </WindowStatusBar>
   </IsolatedRegion>
   <IsolatedRegion name="claude account"><ClaudeAccountCard /></IsolatedRegion>
   <IsolatedRegion name="notifications"><NotificationToast /></IsolatedRegion>
@@ -1525,46 +817,7 @@
       onClose={() => { showDesktopOverview = false; }}
     />
   {/if}
-  <CredentialPromptHost />
-  <!-- §3.6: put off with Decide later / Esc, it leaves without refusing; never mounted behind
-       the password dialog, whose countdown and card keep running meanwhile. -->
-  {#if serverReplacePromptStore.pending.length > 0 && serverReplacePromptStore.dialogOpen && !authPromptStore.credential}
-    <ConfirmReplaceServerDialog
-      prompts={serverReplacePromptStore.pending}
-      attachedTo={(key) => desktopsOnConnection(desktopStore.desktops, key)}
-      onAnswer={(id, credential) => {
-        // Approved: what this replace ends restarts on its own, without a toast per part of it.
-        const asked = serverReplacePromptStore.pending.find((p) => p.requestId === id);
-        if (asked) noteConnectTimeReplace([asked.connectionKey], credential);
-        serverReplacePromptStore.answerOne(id, credential);
-      }}
-      onAnswerAll={(credential) => {
-        noteConnectTimeReplace(serverReplacePromptStore.pending.map((p) => p.connectionKey), credential);
-        serverReplacePromptStore.answerAll(credential);
-      }}
-      onExpire={(id) => serverReplacePromptStore.dismissOne(id)}
-      onPutOff={() => serverReplacePromptStore.putOff()}
-    />
-  {/if}
-  <!-- Replace / Replace all on hosts kept on an older server: what each would stop, and when (replace-choice). -->
-  {#if replaceChoice.hosts}
-    <ReplaceServerChoiceDialog
-      hosts={replaceChoice.hosts}
-      onChoose={(c) => replaceChoice.choose(c)}
-      onClose={() => replaceChoice.close()}
-    />
-  {/if}
-  <!-- What shutting down one desktop, or a group of closed ones, would end (desktop-shutdowns). -->
-  {#if desktopShutdowns.question}
-    {#key desktopShutdowns.question}
-      <ShutdownDesktopDialog question={desktopShutdowns.question} onAnswer={(yes) => desktopShutdowns.answer(yes)} />
-    {/key}
-  {/if}
-  <!-- Secrets reaching a host only through hosts:* (SPEC §6.2). Subscribes its own store. -->
-  <SecretConsentDialog />
-  <!-- What only the user may allow a program, wherever the program runs. -->
-  <ConsentDialog />
-  <WebDeviceApprovalDialog />
+  <DecisionDialogs />
   <!-- A terminal's unread messages, from any view's mark. -->
   <MessagesPopover />
   <!-- A command as a form (Ctrl+Shift+F, a block's Form action, the help popup, an agent's command surface). -->
@@ -1681,63 +934,6 @@
     position: relative;
   }
 
-  .filetree-panel {
-    width: 280px;
-    flex-shrink: 0;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    border-right: 1px solid var(--border);
-    background: var(--surface-base);
-    position: relative;
-  }
-
-  .filetree-close {
-    position: absolute;
-    top: 3px;
-    right: 4px;
-    z-index: 1;
-    width: 26px;
-    height: 26px;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--text-muted);
-    font-size: calc(var(--font-size) * 1.15);
-    line-height: 1;
-    cursor: pointer;
-  }
-  .filetree-close:hover { background: var(--surface-hover); color: var(--text-primary); }
-  :global([data-input-mode='touch']) .filetree-close { width: 40px; height: 32px; top: 0; }
-  /* The path in the tree's own header ends before the ×. */
-  .filetree-panel :global(.filetree > .header) { padding-right: 34px; }
-  :global([data-input-mode='touch']) .filetree-panel :global(.filetree > .header) { padding-right: 48px; }
-
-  .filetree-ask-again {
-    margin: 0 12px;
-    align-self: flex-start;
-    padding: 2px 10px;
-    background: none;
-    border: 1px solid var(--border);
-    border-radius: 3px;
-    color: var(--text-muted);
-    cursor: pointer;
-    font-size: 0.85em;
-  }
-
-  /* Placeholder shown while the desktop's session/cwd is still resolving; mirrors the
-     .filetree/.status classes FileTree.svelte renders so selectors stay uniform. */
-  .filetree-panel .filetree {
-    height: 100%;
-    overflow: auto;
-  }
-
-  .filetree-panel .filetree .status {
-    padding: 6px 10px;
-    color: var(--text-muted);
-    font-size: 12px;
-  }
-
   .ports-panel {
     width: 300px;
     flex-shrink: 0;
@@ -1746,19 +942,6 @@
     flex-direction: column;
     border-left: 1px solid var(--border);
     background: var(--surface-base);
-  }
-
-  .port-prompt { display: inline-flex; align-items: center; gap: 6px; border: none; color: var(--fg-secondary); font-size: 1em; }
-  .port-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--intent-info); flex: none; }
-
-  .ports-badge {
-    margin-left: 4px;
-    padding: 0 5px;
-    border-radius: 999px;
-    background: var(--accent-blue);
-    color: var(--bg-primary);
-    font-weight: 600;
-    font-size: 0.85em;
   }
 
   .env-panel-container {
@@ -1778,8 +961,6 @@
      panel left a 960 px window under 250 px of work, and pushed half of itself out of a 683 px one. Its × puts it away. */
   @media (max-width: 1400px) {
     .desktop-content { position: relative; }
-    /* Beside the work, but in the panels' order: with a wide rail and the dock out, one of them reaches over it. */
-    .filetree-panel.among-panels { z-index: calc(35 + var(--layer)); }
     .ports-panel, /* on the same edge as the others: beside the work, one of them would cover it whole */
     .env-panel-container,
     .modules-panel-container {
@@ -1792,105 +973,4 @@
       box-shadow: -8px 0 24px var(--scrim-overlay);
     }
   }
-  /* The file tree likewise, on the other edge, from the width where the rail, the tree and the dock leave the work
-     under about 200 px: beside it, half a 1920 px screen had a 76 px console. */
-  @media (max-width: 1100px) {
-    .filetree-panel {
-      position: absolute;
-      top: 0;
-      left: 0;
-      bottom: 0;
-      z-index: calc(35 + var(--layer)); /* four panels: under the opened rail (40) */
-      max-width: max(calc(100% - 48px), min(100%, 300px)); /* a strip of the work beside it, where there is room for one */
-      box-shadow: 0 0 24px var(--scrim-overlay);
-    }
-  }
-
-  .power-wrap { position: relative; display: inline-block; }
-  .power-menu {
-    position: absolute;
-    right: 0;
-    bottom: calc(100% + 6px);
-    /* Over the toasts (9999), which share this corner and can stay for hours: the menu is what the user just opened. */
-    z-index: 10001;
-    min-width: 230px;
-    max-width: calc(100vw - 16px);
-    /* Its 15 rows are taller than a laptop's window at 200 % or a phone on its side: it scrolls, never leaves the top. */
-    max-height: calc(100vh - 56px);
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    background: var(--bg-secondary, #252526);
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-    padding: 4px;
-  }
-  .power-menu button {
-    flex: none;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 1px;
-    padding: 6px 10px;
-    background: transparent;
-    border: none;
-    border-radius: 3px;
-    color: var(--fg-primary, inherit);
-    font-size: 0.9em;
-    cursor: pointer;
-    text-align: left;
-  }
-  .power-menu button:hover,
-  .power-menu button:focus-visible { background: var(--bg-hover, rgba(255, 255, 255, 0.08)); outline: none; }
-  .power-menu small { color: var(--fg-muted); font-size: 0.8em; }
-  .more-btn { position: relative; }
-  .dock-hidden-btn.needs { color: var(--st-needs); font-weight: 600; }
-  .more-dot {
-    position: absolute;
-    top: 1px;
-    right: 1px;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--accent-blue);
-  }
-  .more-info {
-    padding: 6px 10px 4px;
-    border-top: 1px solid var(--border-color);
-    margin-top: 2px;
-    color: var(--fg-muted);
-    font-size: 0.85em;
-  }
-
-  .status-separator {
-    color: var(--border-color);
-    margin: 0 var(--spacing-xs);
-  }
-
-  /* Shared with the components the bar holds (BuildChip). */
-  :global(.status-btn) {
-    padding: 2px 8px;
-    background: transparent;
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    color: var(--fg-muted);
-    font-family: inherit;
-    font-size: 0.8em;
-    font-weight: 500;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-
-  :global(.status-btn:hover) {
-    background-color: var(--bg-hover);
-    color: var(--fg-primary);
-  }
-
-  :global(.status-btn.active) {
-    background-color: var(--bg-tertiary);
-    color: var(--fg-primary);
-    border-color: var(--accent-blue);
-  }
-
 </style>

@@ -26,7 +26,8 @@ import {
  * `forward:detected` through to the right desktop's DOM.
  *
  * Selectors from the real components:
- *   App.svelte        → status ⋯ → status-menu-ports, status-port-prompt, .ports-panel
+ *   WindowStatusBar.svelte → status ⋯ → status-menu-ports, status-port-prompt
+ *   App.svelte        → .ports-panel
  *   PortsDrawer.svelte → [data-testid=ports-panel|ports-empty|ports-elsewhere|forward-prompt|port-row]
  */
 

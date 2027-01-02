@@ -128,7 +128,7 @@ export interface ReachedAddress {
 }
 
 /**
- * How a command from a terminal is placed: wired by the app (App.svelte) to the desktop store and
+ * How a command from a terminal is placed: wired by the app (window-start.ts) to the desktop store and
  * to the same forwarding a `$BROWSER` open uses, so a panel a WSL/SSH terminal opens loads the port
  * this machine can actually reach.
  */

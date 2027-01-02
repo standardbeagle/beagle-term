@@ -1,7 +1,7 @@
 /**
  * The rail's key routing (spec v11 §5.1), kept pure so the three rules are tested without a page.
  *
- * App.svelte's `globalKeyDown` is a window CAPTURE listener, so it sees every key before the
+ * window-keys.ts's `globalKeyDown` is a window CAPTURE listener, so it sees every key before the
  * rail's own handler. It asks {@link routeRailKey} first:
  *
  *   - Rule 1: on a rail row, a key the `rail` map knows is the rail's — the global map is not

@@ -57,7 +57,7 @@ async function search(query: string, signal: AbortSignal): Promise<SearchHit[]> 
 
 let registered = false;
 
-/** Registered once, at startup (App.svelte). */
+/** Registered once, at startup (window-start.ts). */
 export function registerUiActionSearch(): void {
   if (registered) return;
   registered = true;
