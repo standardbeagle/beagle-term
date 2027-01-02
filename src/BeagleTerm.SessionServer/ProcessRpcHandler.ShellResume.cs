@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using BeagleTerm.SessionServer.Capabilities.ClaudeAccounts;
 using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.SessionServer.Shutdown;
 using BeagleTerm.SessionServer.Surfaces;
@@ -175,12 +176,20 @@ internal sealed partial class ProcessRpcHandler
         return managed.DetectedAgent is not null;
     }
 
+    /// <summary>What a shell was started with; a test names another. What its own start-up files set is not in it.</summary>
+    internal Func<int, IReadOnlyDictionary<string, string>> ShellEnvironment { get; set; } = ClaudeTerminalToChat.EnvironmentOf;
+
+    /// <summary>Why the claude of the line must not start in this shell now (<see cref="ClaudeAccountMount"/>); null when it may.</summary>
+    private string? WhyNotMounted(ManagedProcess managed, HeldShellResume held) =>
+        ClaudeResumeArgv.IsClaude(held.Argv[0]) && managed.Model.Pid is { } pid and > 0 ? ClaudeAccountMount.WhyNot(ShellEnvironment(pid), held.Decision.Cwd) : null;
+
     /// <summary>
     /// The one place the line is typed, through the one input writer: its guards read the shell's prompt again right before
     /// the write. Null when the other of the hold and the press is typing it.
     /// </summary>
     private async Task<InputOutcome?> TypeResumeAsync(ManagedProcess managed, HeldShellResume held, InputPolicy policy)
     {
+        if (WhyNotMounted(managed, held) is not null) return InputOutcome.Refused(InputOutcome.Held);
         if (!held.TryClaim()) return null;
         if (managed.IsFrozen) // claimed first, then looked: the handover sees the claim or this sees the freeze
         {
@@ -311,8 +320,9 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>In words, and never anything the terminal shows: its line may be a question, with what was typed at it.</summary>
-    private static string? WhyHeld(ManagedProcess managed, HeldShellResume held, ShellPromptState state, string? refused) =>
-        state == ShellPromptState.Question ? "The shell looks like it is asking something. Answer it in the terminal; the command waits until the shell is at its prompt. If this is its prompt, copy the command there."
+    private string? WhyHeld(ManagedProcess managed, HeldShellResume held, ShellPromptState state, string? refused) =>
+        WhyNotMounted(managed, held) is { } account ? $"{account} The command waits until then."
+        : state == ShellPromptState.Question ? "The shell looks like it is asking something. Answer it in the terminal; the command waits until the shell is at its prompt. If this is its prompt, copy the command there."
         : !held.TypesByItself ? "An agent was started here meanwhile, or the command was already typed once. If you still want it, press Resume now at the shell's prompt."
         : state == ShellPromptState.Busy ? "The shell is still busy with something else. The command is typed once it is at its prompt."
         : managed.Draft.Length > 0 || refused == InputOutcome.DraftPresent

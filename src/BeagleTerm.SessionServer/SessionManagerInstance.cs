@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using BeagleTerm.PtyHost;
+using BeagleTerm.SessionServer.Capabilities.ClaudeAccounts;
 using BeagleTerm.SessionServer.WindowsShells;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -1990,6 +1991,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
             // `env NAME=value prog` becomes prog with those variables, on every host (Windows has
             // no env executable). Before the process id, which a user assignment must not shadow.
             var (program, programArgs) = SpawnCommandResolver.ApplyEnvPrefix(command, args, env);
+            ClaudeAccountMount.ThrowIfMissing(program, programArgs, env, cwd);
             env[ProcessIdEnvVar] = processId;
             // Where anything started from this terminal came from: BEAGLE_ORIGIN, and the same as a tman label
             // (docs/features/provenance.md). Replaces an inherited TMAN_LABELS, which describes someone else.
