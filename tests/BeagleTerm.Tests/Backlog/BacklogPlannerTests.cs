@@ -503,7 +503,6 @@ public sealed class BacklogPlannerTests : IDisposable
         Assert.False(await s.PlanNextAsync(CancellationToken.None));
 
         s.SetHeld(x, true);
-        Assert.Equal(NotReady.PlannedAgain, s.NotReadyBecause(s.Store.Get(direct)!)!.Why);
         Assert.True(await s.PlanNextAsync(CancellationToken.None));
         var asked = ClaudePlanWriter.Question(request!);
         Assert.Contains($"The user put these items back, so their work may never come: {x}.", asked);
@@ -529,6 +528,8 @@ public sealed class BacklogPlannerTests : IDisposable
         _time.Advance(TimeSpan.FromMinutes(1));
         needs = [];
         s.SetHeld(x, true);
+        Assert.False(await s.PlanNextAsync(CancellationToken.None)); // a plan is looked at so often and no more
+        _time.Advance(PlanChecks.Default.Apart);
         Assert.True(await s.PlanNextAsync(CancellationToken.None));
         Assert.Equal([direct, direct], writer.Asked);
         Assert.Equal((BacklogStates.Ready, 0), (s.Store.Get(direct)!.State, s.PutBackWaitOf(s.Store.Get(x)!).Behind));
@@ -550,10 +551,41 @@ public sealed class BacklogPlannerTests : IDisposable
         (x, var direct, _) = AddChain(s);
         s.AskForPlan(direct);
         Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        _time.Advance(PlanChecks.Default.Apart);
         Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        _time.Advance(PlanChecks.Default.Apart);
         Assert.False(await s.PlanNextAsync(CancellationToken.None));
         Assert.Equal((2, "The planning agent gave no answer"), (tries, s.Store.Get(direct)!.PlanProblem));
         Assert.Equal([x], s.PutBackWaitOf(s.Store.Get(direct)!).Before);
+    }
+
+    [Fact]
+    public async Task A_try_that_reached_no_planner_told_nobody_and_is_made_again()
+    {
+        var tries = 0;
+        var s = NewService(new Writer(_ => ++tries == 1 ? new(null, "no account", Begun: false) : new(Plan("direct"))));
+        var (x, direct, _) = AddChain(s);
+        s.SetHeld(x, true);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.False(await s.PlanNextAsync(CancellationToken.None)); // not at once
+        _time.Advance(BacklogService.PlanRetry);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal((2, BacklogStates.Ready), (tries, s.Store.Get(direct)!.State));
+    }
+
+    [Fact]
+    public async Task Planning_around_a_put_back_item_keeps_to_the_limits_of_planning_nobody_asked_for()
+    {
+        var writer = new Writer(_ => new(Plan("direct")));
+        var s = NewService(writer);
+        var (x, direct, _) = AddChain(s);
+        s.SetHeld(x, true);
+        s.SetPlanSettings(false);
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([x], s.PutBackWaitOf(s.Store.Get(direct)!).Before);
+        s.SetPlanSettings(true);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([direct], writer.Asked);
     }
 
     [Fact]

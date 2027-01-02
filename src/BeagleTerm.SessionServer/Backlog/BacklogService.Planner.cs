@@ -285,7 +285,7 @@ internal sealed partial class BacklogService
             bool MayPlan(BacklogItem i) => (!_planAgain.TryGetValue(i.Id, out var at) || at <= Now) && !(_lookedOver.Contains(RepositoryOf(i)) && WantsOverview(i, items));
             var room = items.FirstOrDefault(i => i.State == BacklogStates.Entered && !IsBeingPlanned(i) && (i.IsPlanDue || MayPlan(i))) is { } some && RoomToPlan(some);
             if (PlanTurn.Next(items, i => Weigh(i, facts), i => ChangedSince(i).Count > 0, _store.Pause, PlanSettings, PlanChecks, _accountShort, room, MaxRunning - SlotsHeld(items),
-                    IsBeingPlanned, MayPlan, Now) is not { } next) return false;
+                    IsBeingPlanned, MayPlan, Now, IsPutBackNews) is not { } next) return false;
             lookFirst = WantsOverview(next, items);
             // Counted before it begins: a daemon that dies over it every time must not begin it for ever.
             item = next with { PlanLooks = [.. (next.PlanLooks ?? []).Where(t => Now - t < TimeSpan.FromDays(1)), Now] };
@@ -303,13 +303,14 @@ internal sealed partial class BacklogService
         PlanUse? use = null;
         string? problem = null;
         var (ended, begun) = (false, false);
+        List<PutBack> told = [];
         try
         {
-            (problem, use) = await WritePlanAsync(writer, item, b => begun = b, ct).ConfigureAwait(false);
+            (problem, use) = await WritePlanAsync(writer, item, b => begun = b, t => told = t, ct).ConfigureAwait(false);
             // The spare one can't work here (too old, a folder it can't be held to). Whoever asked for the plan gets it from the usual
             // one, short or not, as without a spare.
             if (!begun && writer != usual && item.PlanAskedAt is not null)
-                (problem, use) = await WritePlanAsync(usual, item, b => begun = b, ct).ConfigureAwait(false);
+                (problem, use) = await WritePlanAsync(usual, item, b => begun = b, t => told = t, ct).ConfigureAwait(false);
             ended = true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -330,6 +331,8 @@ internal sealed partial class BacklogService
                     // Only a try the planner was asked in counts, and one it was let finish.
                     if (!begun || !ended) i = i with { PlanLooks = [.. (i.PlanLooks ?? []).Where(t => t != item.PlanLooks![^1])] };
                     if (!begun && ended) PlanLater(i.Id);
+                    // It was told and gave no plan: the old one stands.
+                    if (begun && ended && problem is not null) i = i with { PutBackTold = told };
                     // Cancelled (a hand-over, the end of the daemon): what the user asked for stays asked for.
                     if (ended)
                         i = i with
@@ -424,7 +427,7 @@ internal sealed partial class BacklogService
     }
 
     /// <summary><c>Problem</c> is null when the plan was stored, or was not needed any more.</summary>
-    private async Task<(string? Problem, PlanUse? Use)> WritePlanAsync(IPlanWriter writer, BacklogItem item, Action<bool> begins, CancellationToken ct)
+    private async Task<(string? Problem, PlanUse? Use)> WritePlanAsync(IPlanWriter writer, BacklogItem item, Action<bool> begins, Action<List<PutBack>> tells, CancellationToken ct)
     {
         // Before a copy is made and the planner asked: without what the task says to read first, a plan would be a guess.
         var named = PlanNamedFiles.Read(item.Prompt, Home, FolderOf(item), item.Files);
@@ -442,12 +445,14 @@ internal sealed partial class BacklogService
             var beside = InRepositoryOf(item, items);
             // One of another repository too, when it was put back: the planner is to know that it may not come.
             beside.AddRange(items.Where(i => i.PutBack is not null && item.Plan?.DependsOn.Contains(i.Id) == true && beside.All(b => b.Id != i.Id)));
+            List<PutBack> told = [.. beside.Select(b => b.PutBack).OfType<PutBack>()];
+            tells(told);
             begins(true);
             var (plan, problem, use, begun) = await writer.WriteAsync(new PlanRequest(asked, beside, shared, named, pictures), folder, main.Head!, ct).ConfigureAwait(false);
             begins(begun);
             used = use;
             if (plan is null) return problem ?? "The plan could not be written";
-            var (outcome, _, wrong) = SetPlan(item.Id, plan with { CheckedCommit = main.Head!, BaseBranch = baseBranch }, item.PlanRevision, [.. beside.Select(b => b.PutBack).OfType<PutBack>()]);
+            var (outcome, _, wrong) = SetPlan(item.Id, plan with { CheckedCommit = main.Head!, BaseBranch = baseBranch }, item.PlanRevision, told);
             return outcome switch
             {
                 Outcome.Refused => "The planning agent's plan can't be used: " + wrong,

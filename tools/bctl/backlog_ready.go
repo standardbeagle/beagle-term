@@ -66,7 +66,7 @@ type backlogPlanning struct {
 	Now      bool    `json:"now"`
 	Asked    bool    `json:"asked"`
 	Problem  *string `json:"problem"`
-	// WaitsBehind names the item the user put back that this one waits behind; Why says it too.
+	// WaitsBehind says which put-back item this one waits behind, and how many wait behind it when it is one; Why says it too.
 	WaitsBehind *string `json:"waitsBehind"`
 	StartAsked  bool    `json:"startAsked"`
 	Why         *struct {

@@ -52,22 +52,23 @@ internal static class PlanTurn
     /// <param name="places">How many more items could start now.</param>
     /// <param name="isPlanning">It is being planned now.</param>
     /// <param name="mayPlan">No, for a while: the last try did not get as far as the planner, or an agent looks over its repository first.</param>
+    /// <param name="isPutBackNews">An item its plan depends on was put back, and no planner was told (<see cref="BacklogService.IsPutBackNews"/>).</param>
     public static BacklogItem? Next(IReadOnlyList<BacklogItem> items, Func<BacklogItem, ReadyVerdict?> why, Func<BacklogItem, bool> isChanged, BacklogPause pause,
         PlanSettings settings, PlanChecks checks, bool accountShort, bool room, int places,
-        Func<BacklogItem, bool> isPlanning, Func<BacklogItem, bool> mayPlan, DateTime now)
+        Func<BacklogItem, bool> isPlanning, Func<BacklogItem, bool> mayPlan, DateTime now, Func<BacklogItem, bool>? isPutBackNews = null)
     {
         var entered = items.Where(i => i.State == BacklogStates.Entered && !isPlanning(i)).ToList();
         if (entered.Where(i => i.IsPlanDue).MinBy(i => i.PlanAskedAt) is { } asked) return asked;
         if (!settings.OnItsOwn || accountShort) return null;
         return BacklogOrder.WithinProject(entered.Where(i => mayPlan(i) && (room || i.Priority == BacklogPriority.Urgent) && !pause.Blocks(i.Project) && checks.NextAt(i.PlanLooks ?? [], now) <= now
                 // An agent can do something about these; the others wait for the user or for another item.
-                && (why(i)?.Why is (NotReady.NoPlan or NotReady.CodeChanged or NotReady.NeedsMissing) || IsUrgentAndChanged(i)
+                && (IsToDoWithout(i) || why(i)?.Why is (NotReady.NoPlan or NotReady.CodeChanged or NotReady.NeedsMissing) || IsUrgentAndChanged(i)
                     // The user has answered, and the try that followed came to nothing.
                     || i.PlanAnswered && why(i)?.Why == NotReady.Question
                     // Its plan never waits for what the overview says it needs first.
                     || i is { Priority: BacklogPriority.Urgent, Plan: null } && why(i)?.Why == NotReady.WaitsFor)))
             // One whose plan is out of date keeps its files from those behind it until it is looked at, in other projects too, so it is not put off.
-            .FirstOrDefault(i => i.Priority == BacklogPriority.Urgent || why(i)?.Why == NotReady.CodeChanged || AheadOf(i) < Math.Max(0, places) + Ahead);
+            .FirstOrDefault(i => i.Priority == BacklogPriority.Urgent || why(i)?.Why == NotReady.CodeChanged || IsToDoWithout(i) || AheadOf(i) < Math.Max(0, places) + Ahead);
 
         // Ready ones count, and those being planned. One that has a plan and waits for another item counts only beside such a one, and while no place
         // is free. A project with nothing that could start always has its next item planned: a free place would else go to other projects for ever.
@@ -77,6 +78,9 @@ internal static class PlanTurn
             var soon = before.Count(i => isPlanning(i) || i.State == BacklogStates.Ready && BacklogOrder.IsEligible(i, pause, now));
             return places > 0 || soon == 0 ? soon : soon + before.Count(i => !isPlanning(i) && i is { State: BacklogStates.Entered, HeldAt: null, Plan.Questions.Count: 0 });
         }
+
+        // It may wait for ever, so it is not put off behind those that only wait their turn. A question for the user stays: their answer has it planned again.
+        bool IsToDoWithout(BacklogItem i) => i is { HeldAt: null, UnassignedHost: false, Plan.Questions.Count: 0 } && isPutBackNews?.Invoke(i) == true;
 
         // Ready items give way to an urgent one only when that is ready but for them, so its plan is looked at first.
         bool IsUrgentAndChanged(BacklogItem i) => i.Priority == BacklogPriority.Urgent && isChanged(i)

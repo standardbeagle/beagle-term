@@ -191,41 +191,24 @@ internal sealed partial class BacklogService
     {
         if (_displaced) return;
         List<BacklogItem> changed;
-        bool asked;
         lock (_gate)
         {
             // In line although plans are wanted, or the other way round: the setting was changed.
             var weighed = ToWeigh(_store.List()).ToArray();
             if (weighed.Length > 0) _store.Put(weighed);
-            var again = PlansFirst ? AskAroundPutBack() : [];
-            asked = again.Count > 0;
-            changed = PlansFirst ? [.. weighed, .. again, .. SettleLocked()] : [.. weighed];
+            changed = PlansFirst ? [.. weighed, .. SettleLocked()] : [.. weighed];
             changed.AddRange(WaitsOtherwise().Where(i => changed.All(c => c.Id != i.Id)));
         }
         foreach (var i in changed) Changed?.Invoke(i);
-        if (asked) LookSoon();
         if (changed.Any(i => i.State == BacklogStates.Ready)) Nudge();
     }
 
     /// <summary>
-    /// Has the plan written again of each item that depends on one the user put back, as that may never come: once for each time it is put back,
-    /// so a plan that keeps the dependency stands. Not while the plan asks the user something: their answer has it written again anyway. Under the lock.
+    /// Its plan depends on an item the user put back, and no planner was told of that time yet: as that one may never come, the plan is to be written
+    /// again. Once for each time, so a plan that keeps the dependency stands.
     /// </summary>
-    private List<BacklogItem> AskAroundPutBack()
-    {
-        var asked = new List<BacklogItem>();
-        if (PlanWriter is null) return asked;
-        foreach (var i in _store.List().Where(i => i is { State: BacklogStates.Entered, HeldAt: null, UnassignedHost: false, Plan: { DependsOn.Count: > 0, Questions.Count: 0 } } && !_planning.Contains(i.Id)))
-        {
-            var putBack = PutBackAmong(i.Plan!.DependsOn);
-            if (putBack.All(p => i.PutBackTold?.Contains(p) == true)) continue;
-            // Asked for already and not begun: whoever writes it is told.
-            var again = i with { PlanAskedAt = i.PlanAskedAt ?? Now, PutBackTold = putBack };
-            if (!_store.Commit(put: [again])) break;
-            asked.Add(again);
-        }
-        return asked;
-    }
+    internal bool IsPutBackNews(BacklogItem i) =>
+        i is { State: BacklogStates.Entered, Plan.DependsOn.Count: > 0 } && PutBackAmong(i.Plan.DependsOn).Exists(p => i.PutBackTold?.Contains(p) != true);
 
     private List<PutBack> PutBackAmong(IEnumerable<string> ids) =>
         [.. ids.Select(_store.Get).Where(i => i is not null && !WorkIsOnMain(i) && i.Landing != BacklogLanding.GivenUp).Select(i => i!.PutBack).OfType<PutBack>()];
@@ -243,7 +226,8 @@ internal sealed partial class BacklogService
         var waits = new Dictionary<string, PutBackWait>(StringComparer.Ordinal);
         var items = _store.List();
         if (!PlansFirst || items.All(i => i.PutBack is null)) return waits;
-        var facts = items.ToDictionary(i => i.Id, AsPlanned, StringComparer.Ordinal);
+        // One that began once, and is over, waits for nothing its plan names.
+        var facts = items.ToDictionary(i => i.Id, i => i.IsWaiting ? AsPlanned(i) : AsPlanned(i) with { Plan = null, Needs = null }, StringComparer.Ordinal);
         foreach (var i in items.Where(i => i.State == BacklogStates.Entered))
         {
             if (BacklogReadiness.PutBackBefore(facts[i.Id], facts) is not { Count: > 0 } before) continue;
@@ -259,7 +243,7 @@ internal sealed partial class BacklogService
     /// <summary>The items that stand otherwise to the put-back ones than the clients were told, though nothing of their own changed. Under the lock.</summary>
     private List<BacklogItem> WaitsOtherwise()
     {
-        var now = PutBackWaits().ToDictionary(w => w.Key, w => $"{string.Join(' ', w.Value.Before)}/{w.Value.Behind}", StringComparer.Ordinal);
+        var now = PutBackWaits().ToDictionary(w => w.Key, w => $"{string.Join(' ', w.Value.Before)}/{w.Value.Behind}/{(w.Value.Before.Count > 0 ? _store.Get(w.Value.Before[0])?.Title : null)}", StringComparer.Ordinal);
         var ids = now.Keys.Union(_putBackSaid.Keys, StringComparer.Ordinal).Where(id => now.GetValueOrDefault(id) != _putBackSaid.GetValueOrDefault(id)).ToList();
         _putBackSaid = now;
         return [.. ids.Select(_store.Get).OfType<BacklogItem>()];

@@ -255,12 +255,14 @@ A client or an agent may also send a plan, and it goes through the same rule. Wh
 
 An item the user put back may never come, and neither may what depends on it. So nothing waits behind one without a word:
 
-- Each item whose plan names it in `dependsOn` has its plan written once more, as with "Plan again" (`BacklogService.AskAroundPutBack`, at every weighing, so
-  items that stood still before are found too). The planner is told that the item may never come: do without it, plan only the part that does not need it, or
-  keep the dependency and give the reason in the summary.
-- That happens once for each time the item is put back. The item keeps which of these its planner was told of (`putBackTold`), so a kept dependency, a try that
-  gave no plan and a restart ask nobody again. A plan begun before the item was put back is written once more. A plan that asks the user something keeps
-  its question; their answer has it written again anyway. Where the host has no planner, nobody is asked.
+- Each item whose plan names it in `dependsOn` has its plan written once more (`BacklogService.IsPutBackNews`, which `PlanTurn` asks). The planner is told
+  that the item may never come: do without it, plan only the part that does not need it, or keep the dependency and give the reason in the summary.
+- Nobody asked for that plan, so it keeps to the limits of planning on its own: the setting, a pause, the AI account, the machine's room and how often one
+  plan is looked at. Until then, and on a host without a planner, the item only says what it waits behind.
+- It happens once for each time the item is put back. The item keeps which of these a planner was told of (`putBackTold`), so a kept dependency, a planner
+  that gave no plan and a restart ask nobody again. A try that did not reach the planner told nobody and is made again, and a plan that this host's planner
+  began before the item was put back is written once more. A plan from a client counts as told of what was put back when it came. A plan that asks
+  the user something keeps its question; their answer has it written again anyway.
 - Whatever keeps an item from being ready, its reason also names the put-back one it waits behind, however far up the chain
   (`BacklogReadiness.PutBackBefore`), and the put-back one says how many wait behind it. Clients that show something else of an item, such as its question, get
   the same sentence as `planning.waitsBehind`.

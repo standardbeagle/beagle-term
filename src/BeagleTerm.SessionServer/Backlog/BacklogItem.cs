@@ -209,7 +209,7 @@ internal sealed record BacklogItem
     /// <summary>The user put it back, and it may never come. Not one that is held for a move to another host, or came by one and was not let go on.</summary>
     [JsonIgnore]
     public PutBack? PutBack => IsWaiting && Move is null && HeldAt is { } at && Arrival?.At != at ? new(Id, at) : null;
-    /// <summary>The put-back items its plan depends on, as far as whoever wrote that plan, or is asked for the next, was told: once for each time.</summary>
+    /// <summary>The put-back items its plan depends on, as far as a planner was told: whoever wrote that plan, or was asked for another one and gave none.</summary>
     public IReadOnlyList<PutBack>? PutBackTold { get; init; }
     /// <summary>It came from another host. While <see cref="HeldAt"/> is that moment, nobody has let it go on or held it since.</summary>
     public BacklogArrival? Arrival { get; init; }

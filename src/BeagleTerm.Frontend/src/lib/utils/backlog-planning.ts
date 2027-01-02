@@ -63,7 +63,7 @@ export interface ItemPlanning {
   asks: boolean;
   /** Why the last try gave none. */
   problem: string | null;
-  /** The item the user put back that this one waits behind, in the daemon's words; `why` says it too. */
+  /** The put-back item this one waits behind, or how many wait behind it when it is one, in the daemon's words; `why` says it too. */
   waitsBehind: string | null;
   /** It starts as soon as there is a place. */
   startAsked: boolean;
