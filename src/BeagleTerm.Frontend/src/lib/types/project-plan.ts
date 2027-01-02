@@ -345,6 +345,9 @@ export interface Machine {
   runs: MachineRun[];
   runsTotal: number;
   maintenance: Array<{ from: number; until: number; what: string | null }>;
+  /** The computer it is a side of: a Linux and the Windows beside it have the same. */
+  host: string | null;
+  os: Word<'linux' | 'windows'> | null;
 }
 
 export interface MachinesResult {
