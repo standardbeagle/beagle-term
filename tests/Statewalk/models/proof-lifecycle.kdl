@@ -62,6 +62,11 @@ machine "Proof" {
         move from="HandedIn" to="Accepted"
         roles "user"
     }
+    action "answerUnseen" environment=#true description="the user accepts or sends back what was on their screen, and something came since: it is refused" {
+        move from="Missing" to="Missing"
+        move from="HandedIn" to="HandedIn"
+        roles "user"
+    }
     action "sendBack" environment=#true description="the user sends it back with a comment" {
         move from="Missing" to="SentBack"
         move from="HandedIn" to="SentBack"

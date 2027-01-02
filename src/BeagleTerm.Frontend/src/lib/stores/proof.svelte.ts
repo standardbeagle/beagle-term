@@ -16,7 +16,7 @@ export const proofStore = {
   },
   start(): () => void {
     const stop = duty.start();
-    if (viewers++ === 0) off = on('proof:changed', () => { void duty.refresh(); });
+    if (viewers++ === 0) off = on('proof:changed', () => { void duty.refreshChanged(); });
     let stopped = false;
     return () => {
       if (stopped) return;
@@ -25,6 +25,6 @@ export const proofStore = {
       if (--viewers === 0) { off?.(); off = undefined; }
     };
   },
-  acts: (hostKey: string, id: string): ProofActs => proofActs(tryRequest, hostKey, id, duty.refresh),
+  acts: (hostKey: string, id: string): ProofActs => proofActs(tryRequest, hostKey, id, duty.refreshChanged),
   resetForTests: duty.resetForTests
 };

@@ -47,10 +47,10 @@ internal sealed class ProofNotices(ProofStore store, PostStore posts)
     /// <summary>Null: there is nothing to tell. A task that had nothing to show, and was not asked for more, is no news either.</summary>
     internal static Post? NoticeOf(ProofRecord r)
     {
-        if (r.Stage is not (ProofStage.Missing or ProofStage.HandedIn) || (r.Pieces.Count == 0 && r.Missing.Count == 0)) return null;
+        if (r.Stage is not (ProofStage.Missing or ProofStage.HandedIn) || (!r.Pieces.Any(Counts) && r.Missing.Count == 0)) return null;
         var missing = r.Stage == ProofStage.Missing;
         var body = new StringBuilder();
-        foreach (var piece in r.Pieces.Where(p => p.GoneAt is null)) body.Append($"- {Capital(ProofKinds.Name(piece.Kind))}: {piece.Shows}\n");
+        foreach (var piece in r.Pieces.Where(p => p.GoneAt is null && Counts(p))) body.Append($"- {Capital(ProofKinds.Name(piece.Kind))}: {piece.Shows}\n");
         foreach (var kind in r.Missing)
             body.Append($"- No {ProofKinds.Name(kind)}: {r.Reasons.FirstOrDefault(w => w.Kind == kind)?.Why ?? "its agent did not say why"}\n");
         var title = $"{(missing ? "Finished, proof missing" : "Finished, with its proof")}: {r.Title}";
@@ -58,6 +58,9 @@ internal sealed class ProofNotices(ProofStore store, PostStore posts)
         return new Post("", r.Project, r.ProjectName, "update", missing ? "warning" : "info", PostRpcHandler.ReservedPrefix + "proof", KeyOf(r.ItemId), title,
             body.ToString().TrimEnd(), null, [], new PostFrom(null, "BeagleTerm", null), default, default, null, null, Demand: "outcome")
         { Work = new PostWork(r.ItemId) };
+
+        // What an earlier agent brought is no news of this one.
+        bool Counts(ProofPiece p) => p.At >= r.BeganAt;
     }
 
     private static string Capital(string text) => char.ToUpperInvariant(text[0]) + text[1..];

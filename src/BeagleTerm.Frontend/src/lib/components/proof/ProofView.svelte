@@ -3,9 +3,9 @@
    * What a finished task shows for itself (docs/features/proof.md): its video, presentation and reports, what is missing and why, and the
    * user's word on it. The same on the task, in the notice and on the phone; `acts` asks the host the way the place it is in does.
    */
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { formatBytes } from '$lib/utils/format-bytes';
-  import { PROOF_ACT, PROOF_NAME, proofWords, type ProofActs } from '$lib/utils/proof';
+  import { isEarlier, PROOF_ACT, PROOF_NAME, proofWords, type ProofActs } from '$lib/utils/proof';
   import type { Proof, ProofPiece } from '$lib/types/proof';
   import type { OpenPageLink } from '$lib/components/surfaces/page-links';
 
@@ -22,12 +22,12 @@
   }
   let { proof, acts, mayAnswer = true, maySendBack = mayAnswer, wholeScreen = false, openLink }: Props = $props();
 
-  const MAX_COMMENT = 4000;
+  const MAX_COMMENT = 3000;
   const words = $derived(proofWords(proof));
   const waits = $derived(proof.stage === 'missing' || proof.stage === 'handedIn');
   const whyNot = (kind: string) => proof.reasons.find((r) => r.kind === kind)?.why;
   /** Said not to apply: not missing, and worth a line. */
-  const skipped = $derived(proof.reasons.filter((r) => !proof.missing.includes(r.kind) && !proof.pieces.some((p) => p.kind === r.kind)));
+  const skipped = $derived(proof.reasons.filter((r) => !proof.missing.includes(r.kind) && !proof.pieces.some((p) => p.kind === r.kind && !isEarlier(proof, p))));
 
   let open = $state.raw<{ piece: ProofPiece; url?: string; text?: string } | null>(null);
   let progress = $state(0);
@@ -41,6 +41,9 @@
     failed = null;
   }
   onDestroy(close);
+  // Another file took its place: what is on screen is not what the user's word would be on.
+  const replaced = $derived(open !== null && !proof.pieces.some((p) => p.file === open?.piece.file && !p.goneAt));
+  $effect(() => { if (replaced) untrack(close); });
 
   async function show(piece: ProofPiece) {
     const again = open?.piece.file === piece.file && !failed;
@@ -62,11 +65,11 @@
   let comment = $state('');
   let said = $state<string | null>(null);
 
-  async function answer(how: () => ReturnType<ProofActs['accept']>) {
+  async function answer(how: (seen: string) => ReturnType<ProofActs['accept']>) {
     if (busy) return;
     busy = true;
     said = null;
-    const { done, say } = await how();
+    const { done, say } = await how(proof.changedAt);
     busy = false;
     said = say;
     // What was written stays when the host did not take it.
@@ -83,7 +86,7 @@
         <li data-kind={piece.kind}>
           <div class="piece">
             <span><b>{PROOF_NAME[piece.kind]}</b> {piece.shows}
-              <small>{formatBytes(piece.bytes)}{piece.commit ? `, made at ${piece.commit.slice(0, 10)}` : ''}{piece.withheld > 0 ? `, ${piece.withheld} private ${piece.withheld === 1 ? 'name' : 'names'} taken out` : ''}</small></span>
+              <small>{formatBytes(piece.bytes)}{piece.commit ? `, made at ${piece.commit.slice(0, 10)}` : ''}{piece.withheld > 0 ? `, ${piece.withheld} private ${piece.withheld === 1 ? 'name' : 'names'} taken out` : ''}{isEarlier(proof, piece) ? ', from an earlier agent' : ''}</small></span>
             {#if piece.goneAt}<small>Deleted by your rule for old videos</small>
             {:else}<button type="button" class="act" data-testid={`proof-open-${piece.kind}`} aria-expanded={open?.piece.kind === piece.kind}
               onclick={() => void show(piece)}>{open?.piece.kind === piece.kind ? 'Close' : PROOF_ACT[piece.kind]}</button>{/if}
@@ -111,7 +114,7 @@
         <label>What should be otherwise
           <textarea rows="3" maxlength={MAX_COMMENT} bind:value={comment} data-testid="proof-comment"></textarea></label>
         <div class="acts">
-          <button type="button" class="act" data-testid="proof-send" disabled={busy || !comment.trim()} onclick={() => answer(() => acts.sendBack(comment.trim()))}>{busy ? 'Sending…' : 'Send back'}</button>
+          <button type="button" class="act" data-testid="proof-send" disabled={busy || !comment.trim()} onclick={() => answer((seen) => acts.sendBack(seen, comment.trim()))}>{busy ? 'Sending…' : 'Send back'}</button>
           <button type="button" class="act" disabled={busy} onclick={() => (commenting = false)}>Cancel</button>
         </div>
       {:else}

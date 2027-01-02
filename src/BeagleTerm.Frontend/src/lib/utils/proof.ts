@@ -15,14 +15,17 @@ export const MOST_SHOWN_BYTES = 200 * 1024 * 1024;
 
 const names = (kinds: ProofKind[]) => new Intl.ListFormat('en', { type: 'conjunction' }).format(kinds.map((k) => PROOF_NAME[k].toLowerCase()));
 
+/** An agent before the last one brought it: it does not count for this one's work. */
+export const isEarlier = (p: Proof, piece: ProofPiece) => p.beganAt !== undefined && Date.parse(piece.at) < Date.parse(p.beganAt);
+
 /** Where it stands, in one line. Null: its agent is at work and brought nothing yet. */
 export function proofWords(p: Proof): string | null {
   switch (p.stage) {
     case 'missing': return `Finished, proof missing: ${names(p.missing)}`;
-    case 'handedIn': return p.pieces.length > 0 ? 'Finished, with its proof' : 'Finished, nothing to show';
+    case 'handedIn': return p.pieces.some((x) => !isEarlier(p, x)) ? 'Finished, with its proof' : 'Finished, nothing to show';
     case 'accepted': return 'You accepted its proof';
     case 'sentBack': return 'You sent its proof back';
-    case 'open': return p.pieces.length > 0 ? 'Its agent is at work; this was handed in so far' : null;
+    case 'open': return p.pieces.some((x) => !isEarlier(p, x)) ? 'Its agent is at work; this was handed in so far' : null;
   }
 }
 
@@ -63,8 +66,9 @@ export async function fetchProof(request: ProofRequest, hostKey: string, id: str
 /** What a view of one task's proof can ask of its host. */
 export interface ProofActs {
   file(piece: ProofPiece, onProgress: (received: number, bytes: number) => void, live: () => boolean): Promise<ProofFile>;
-  accept(): Promise<ProofSaid>;
-  sendBack(comment: string): Promise<ProofSaid>;
+  /** `seen`: the `changedAt` of what is on screen. The host refuses a word on something it changed since. */
+  accept(seen: string): Promise<ProofSaid>;
+  sendBack(seen: string, comment: string): Promise<ProofSaid>;
 }
 /** `done`: the host has the user's word. `say`: what the user has to know, a refusal or that the agent could not be told. */
 export interface ProofSaid { done: boolean; say: string | null }
@@ -80,7 +84,7 @@ export function proofActs(request: ProofRequest, hostKey: string, id: string, af
   }
   return {
     file: (piece, onProgress, live) => fetchProof(request, hostKey, id, piece, onProgress, live),
-    accept: () => act('proof:accept', {}),
-    sendBack: (comment) => act('proof:sendBack', { comment })
+    accept: (seen) => act('proof:accept', { seen }),
+    sendBack: (seen, comment) => act('proof:sendBack', { seen, comment })
   };
 }

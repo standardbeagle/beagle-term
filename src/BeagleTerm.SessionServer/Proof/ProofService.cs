@@ -13,7 +13,7 @@ namespace BeagleTerm.SessionServer.Proof;
 /// </summary>
 internal sealed class ProofService(ProofStore store, SettingsFile<ProofSettings> settings, TimeProvider? time = null)
 {
-    internal const int MaxLineChars = 300, MaxCommentChars = 4000, MaxPartBytes = PageUploads.MaxPartBytes, MaxPerClient = 2;
+    internal const int MaxLineChars = 300, MaxCommentChars = 3000, MaxPartBytes = PageUploads.MaxPartBytes, MaxPerClient = 2;
     internal static readonly TimeSpan IdleLimit = TimeSpan.FromMinutes(10);
 
     /// <summary>Why something was not done, in words for who asked.</summary>
@@ -50,20 +50,22 @@ internal sealed class ProofService(ProofStore store, SettingsFile<ProofSettings>
     {
         if (!ProofStore.IsItem(item.Id) || item.IsBranchSettler) return null;
         var asked = settings.Now.AsksOf(item.Project);
+        ProofRecord record;
         try
         {
             if (asked.Count == 0 && store.Get(item.Id) is null) return null;
-            Change(item.Id, was => ProofRule.Begin(was, new ProofRecord(item.Id, item.Title, item.Project, item.ProjectName, Now) { Asked = asked, ChangedAt = Now }));
+            record = Change(item.Id, was => ProofRule.Begin(was, new ProofRecord(item.Id, item.Title, item.Project, item.ProjectName, Now) { Asked = asked, ChangedAt = Now }))!;
         }
         // The work matters more: without a record nothing is asked.
         catch (Exception ex) when (Unusable(ex)) { ServerLog.Log($"proof: {item.Id} starts without being asked for proof ({ex.GetType().Name})"); return null; }
-        return asked.Count == 0 ? null : AskText(item.Id, asked);
+        return asked.Count == 0 ? null : AskText(item.Id, asked, record.Comment);
     }
 
     /// <summary>The item's agent is finished, and said that its task is solved or ended so.</summary>
-    internal void Finished(string id)
+    /// <param name="ended">When, if that is known: an agent that began after it is another.</param>
+    internal void Finished(string id, DateTime? ended = null)
     {
-        try { if (store.Get(id) is { Stage: ProofStage.Open }) Change(id, r => r is null ? null : ProofRule.Finish(r, Now)); }
+        try { if (store.Get(id) is { Stage: ProofStage.Open }) Change(id, r => r is null || ended < r.BeganAt ? r : ProofRule.Finish(r, Now)); }
         catch (Exception ex) when (Unusable(ex)) { ServerLog.Log($"proof: that {id} is finished could not be saved ({ex.GetType().Name}); the next look tries again"); }
     }
 
@@ -73,7 +75,7 @@ internal sealed class ProofService(ProofStore store, SettingsFile<ProofSettings>
     /// <summary>What a restart missed, and the user's rule for old videos. Cheap: it is asked at every look of the backlog.</summary>
     internal void Look(IEnumerable<BacklogItem> items)
     {
-        foreach (var item in items.Where(i => i.State == BacklogStates.Finished && ProofStore.IsItem(i.Id) && IsFinished(i))) Finished(item.Id);
+        foreach (var item in items.Where(i => i.State == BacklogStates.Finished && ProofStore.IsItem(i.Id) && IsFinished(i))) Finished(item.Id, item.EndedAt);
         if (Now - _lookedAt < TimeSpan.FromHours(1)) return;
         _lookedAt = Now;
         try
@@ -118,7 +120,7 @@ internal sealed class ProofService(ProofStore store, SettingsFile<ProofSettings>
             var others = record.Bytes - (record.Piece(kind) is { GoneAt: null } replaced ? replaced.Bytes : 0);
             if (others + bytes > now.TaskMegabytes * 1024L * 1024)
                 throw new Refusal("too-large", $"With it the task's proof would have {PageUploads.Megabytes(others + bytes)}; this computer keeps {now.TaskMegabytes} MB for one task");
-            MakeRoom(bytes, now);
+            MakeRoom(bytes, now, delete: false);
             var upload = new Upload(client, id, kind, extension, bytes, sha256, shows.Trim(), commit?.ToLowerInvariant(), store.Incoming(), IncrementalHash.CreateHash(HashAlgorithmName.SHA256)) { At = Now };
             var key = "pf-" + Guid.NewGuid().ToString("N");
             _uploads[key] = upload;
@@ -198,6 +200,8 @@ internal sealed class ProofService(ProofStore store, SettingsFile<ProofSettings>
         u.File.Dispose();
         lock (_gate)
         {
+            // Only now that it came whole: one that is broken off has cost no video. It is counted among those on their way.
+            MakeRoom(0, settings.Now, delete: true);
             var file = store.Keep(u.ItemId, u.File.Name, u.Kind, u.Extension);
             return Change(u.ItemId, r => ProofRule.Bring(r ?? throw new Refusal("not-found", "The task's record is gone"),
                 new ProofPiece(u.Kind, file, bytes, Clean(u.Shows).Text, u.Commit, Now, withheld)))!;
@@ -224,13 +228,17 @@ internal sealed class ProofService(ProofStore store, SettingsFile<ProofSettings>
 
     // ---- the user's side ------------------------------------------------------------------------------------------
 
-    internal ProofRecord Accept(string id) => Change(Existing(id).ItemId, r =>
-        ProofRule.Accept(r!, Now) ?? throw new Refusal("not-now", r!.Stage == ProofStage.Accepted ? "It is accepted already" : "Its agent is still at work on it"))!;
+    /// <param name="seen">The <see cref="ProofRecord.ChangedAt"/> of what was on the user's screen: their word is on that.</param>
+    internal ProofRecord Accept(string id, DateTime seen) => Change(Existing(id).ItemId, r =>
+        ProofRule.Accept(Seen(r!, seen), Now) ?? throw new Refusal("not-now", r!.Stage == ProofStage.Accepted ? "It is accepted already" : "Its agent is still at work on it"))!;
 
-    internal ProofRecord SendBack(string id, string comment)
+    private static ProofRecord Seen(ProofRecord r, DateTime seen) =>
+        r.ChangedAt == seen ? r : throw new Refusal("not-now", "It changed since you looked at it. Look at it again");
+
+    internal ProofRecord SendBack(string id, DateTime seen, string comment)
     {
         if (string.IsNullOrWhiteSpace(comment) || comment.Length > MaxCommentChars) throw new Refusal("bad-request", $"Say what should be otherwise, in up to {MaxCommentChars} characters");
-        return Change(Existing(id).ItemId, r => ProofRule.SendBack(r!, comment.Trim(), Now) ?? throw new Refusal("not-now", "Its agent is still at work on it"))!;
+        return Change(Existing(id).ItemId, r => ProofRule.SendBack(Seen(r!, seen), comment.Trim(), Now) ?? throw new Refusal("not-now", "Its agent is still at work on it"))!;
     }
 
     /// <summary>A slice of a file that was handed in, for a viewer.</summary>
@@ -288,24 +296,28 @@ internal sealed class ProofService(ProofStore store, SettingsFile<ProofSettings>
 
     // ---- room -----------------------------------------------------------------------------------------------------
 
-    private void MakeRoom(long bytes, ProofSettings now)
+    /// <summary>Whether there is room for that much more, where the user's rule lets old videos go: none of them goes when that would not be enough.</summary>
+    private void MakeRoom(long bytes, ProofSettings now, bool delete)
     {
         var records = store.List();
         var over = records.Sum(r => r.Bytes) + _uploads.Values.Sum(u => u.Bytes) + bytes - now.HostGigabytes * 1024L * 1024 * 1024;
-        if (over > 0 && now.OldVideos.WhenFull) over -= DropVideos(records, _ => true, over);
-        if (over > 0) throw new Refusal("full", $"The proof on this computer has reached its limit of {now.HostGigabytes} GB. The user sets that limit and what becomes of old videos in Settings, Proof");
+        if (over <= 0) return;
+        if (now.OldVideos.WhenFull && records.Where(HasOldVideo).Sum(r => r.Piece(ProofKinds.Video)!.Bytes) >= over)
+        {
+            if (delete) DropVideos(records, _ => true, over);
+        }
+        else throw new Refusal("full", $"The proof on this computer has reached its limit of {now.HostGigabytes} GB. The user sets that limit and what becomes of old videos in Settings, Proof");
     }
 
     /// <summary>Deletes videos of accepted work, the oldest first, until <paramref name="enough"/> bytes are free. Reports are never deleted.</summary>
-    private long DropVideos(IReadOnlyList<ProofRecord> records, Func<ProofRecord, bool> old, long enough)
+    private void DropVideos(IReadOnlyList<ProofRecord> records, Func<ProofRecord, bool> old, long enough)
     {
         var freed = 0L;
-        foreach (var record in records.Where(r => r.Stage == ProofStage.Accepted && r.Piece(ProofKinds.Video) is { GoneAt: null } && old(r)).Reverse())
+        foreach (var record in records.Where(r => HasOldVideo(r) && old(r)).Reverse())
         {
             if (freed >= enough) break;
-            Change(record.ItemId, r => r is not { Stage: ProofStage.Accepted } || r.Piece(ProofKinds.Video) is not { GoneAt: null } video ? r : Without(r, video));
+            Change(record.ItemId, r => r is null || !HasOldVideo(r) ? r : Without(r, r.Piece(ProofKinds.Video)!));
         }
-        return freed;
 
         ProofRecord Without(ProofRecord r, ProofPiece video)
         {
@@ -314,11 +326,14 @@ internal sealed class ProofService(ProofStore store, SettingsFile<ProofSettings>
         }
     }
 
+    private static bool HasOldVideo(ProofRecord r) => r.Stage == ProofStage.Accepted && r.Piece(ProofKinds.Video) is { GoneAt: null };
+
     private static bool Unusable(Exception ex) => ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException;
 
     // ---- what the agent is told -----------------------------------------------------------------------------------
 
-    internal static string AskText(string id, IReadOnlyList<ProofAsk> asked)
+    /// <param name="comment">Why the user sent back what an earlier agent of the task brought.</param>
+    internal static string AskText(string id, IReadOnlyList<ProofAsk> asked, string? comment = null)
     {
         var text = new StringBuilder("\n\n---\nThis task is finished together with its proof. Hand in each of these before you say how it ended, from this terminal:\n");
         foreach (var ask in asked)
@@ -327,6 +342,7 @@ internal sealed class ProofService(ProofStore store, SettingsFile<ProofSettings>
         text.Append("Show the real product at the finished commit, never a mock-up, recorded on a test machine or in a clean window with made-up data. ");
         text.Append("Keep secrets, names of computers and clients, other terminals and private files out of every picture and text. Never open or record the user's own desktop. ");
         text.Append("Give each figure its source, and say what is not proven. Where there is nothing to see, the report shows the test that failed before and passes now.");
+        if (comment is not null) text.Append($"\nThe user sent back what was handed in for this task before. They said: {comment}");
         return text.ToString();
     }
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.Terminal;
@@ -120,7 +121,7 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
     private object HandleAccept(ServerClient client, JsonRpcRequest request)
     {
         OnlyTheUser(client, request);
-        return new { proof = Wire(Service.Accept(Named(request, "id"))) };
+        return new { proof = Wire(Service.Accept(Named(request, "id"), Seen(request))) };
     }
 
     private async Task HandleSendBackAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -129,7 +130,7 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
         try
         {
             OnlyTheUser(client, request);
-            record = Service.SendBack(Named(request, "id"), Named(request, "comment", ProofService.MaxCommentChars));
+            record = Service.SendBack(Named(request, "id"), Seen(request), Named(request, "comment", ProofService.MaxCommentChars));
         }
         catch (Exception ex) when (ex is ProofService.Refusal or IOException or UnauthorizedAccessException or JsonException) { await RefuseAsync(client, request, ex, ct); return; }
         // On record first; that the agent could not be told does not take it back.
@@ -154,8 +155,13 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
         return id;
     }
 
+    private static DateTime Seen(JsonRpcRequest request) =>
+        DateTimeOffset.TryParse(Named(request, "seen", 40), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) ? at.UtcDateTime
+            : throw new ProofService.Refusal("bad-request", "'seen' is the changedAt of the proof that was looked at");
+
     private static void OnlyTheUser(ServerClient client, JsonRpcRequest request)
     {
-        if (CallerIdentity.IsTerminal(client, request)) throw new ProofService.Refusal("terminal-refused", "Only the user accepts proof or sends it back");
+        client.TryDeclareWindow(request);
+        if (CallerIdentity.IsTerminal(client, request) || !client.IsWindow) throw new ProofService.Refusal("terminal-refused", "Only the user accepts proof or sends it back");
     }
 }

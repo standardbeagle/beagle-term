@@ -14,7 +14,7 @@ namespace BeagleTerm.Statewalk;
 /// has just started is.
 ///
 /// Bindings: bring and explain are proof.begin with proof.part, and proof.skip, from the connection of the item's terminal with its token; accept
-/// and sendBack are proof.accept and proof.sendBack from a connection that shows none; finish and finishToldAgain are
+/// and sendBack are proof.accept and proof.sendBack from a window, with the time of what it listed; answerUnseen is both with an earlier time; finish and finishToldAgain are
 /// <see cref="ProofService.Finished"/>, which the daemon calls where the backlog says that an agent is finished; startAnew is
 /// <see cref="ProofService.Begin"/>, which writes the first prompt. Observed: proof.list, and whether the report in it came after the last start,
 /// the last time it was sent back and the yes. A minute passes before every step.
@@ -34,6 +34,7 @@ sealed class ProofLifecycleDriver : IScenarioDriver
 
     public ProofLifecycleDriver(string directory)
     {
+        _user.Client.TryDeclareWindow();
         _directory = directory;
         Directory.CreateDirectory(directory);
         File.WriteAllText(Path.Combine(directory, ProofSettings.FileName), "video \"never\"\npresentation \"never\"\npress-release \"never\"\n");
@@ -67,10 +68,14 @@ sealed class ProofLifecycleDriver : IScenarioDriver
             case "explain": return await Agent("proof.skip", new() { ["id"] = Id, ["kind"] = ProofKinds.Report, ["why"] = "nothing to say" }) ?? Reply.Done();
             case "accept":
                 _accepted = now;
-                return await Ask(_user, "proof.accept", new() { ["id"] = Id }) ?? Reply.Done();
+                return await Ask(_user, "proof.accept", new() { ["id"] = Id, ["seen"] = Seen() }) ?? Reply.Done();
+            case "answerUnseen":
+                foreach (var word in new[] { "proof.accept", "proof.sendBack" })
+                    if (await Ask(_user, word, new() { ["id"] = Id, ["seen"] = "2026-01-01T00:00:00Z", ["comment"] = "no" }) is null) return Reply.Fault($"{word} was taken for something the user had not seen");
+                return Reply.Done();
             case "sendBack":
                 _sentBack = now;
-                return await Ask(_user, "proof.sendBack", new() { ["id"] = Id, ["comment"] = "Say who it is for" }) ?? Reply.Done();
+                return await Ask(_user, "proof.sendBack", new() { ["id"] = Id, ["seen"] = Seen(), ["comment"] = "Say who it is for" }) ?? Reply.Done();
             case "bring":
                 _brought = now;
                 var page = Encoding.UTF8.GetBytes($"<p>report {++_reports}</p>");
@@ -84,6 +89,8 @@ sealed class ProofLifecycleDriver : IScenarioDriver
                     ?? Reply.Done();
             default: return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
         }
+
+        string Seen() => JsonSerializer.SerializeToElement(handler.Service.Store.Get(Id)!.ChangedAt).GetString()!;
 
         Task<Reply?> Agent(string method, JsonObject args, Action<JsonElement>? take = null)
         {

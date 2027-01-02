@@ -29,6 +29,8 @@ export interface Proof {
   missing: ProofKind[];
   pieces: ProofPiece[];
   reasons: Array<{ kind: ProofKind; why: string; at: string }>;
+  /** When its agent, the last one, was asked for it: what is older was brought by one before. */
+  beganAt?: string;
   changedAt: string;
   finishedAt?: string | null;
   /** What the user said when they sent it back. */
