@@ -4,14 +4,15 @@ Scripted, re-recordable promo videos of BeagleTerm. Each video is a directory wi
 for agnt's scripted demo engine (`site/screenshots/engine` in github.com/standardbeagle/agnt,
 fetched and pinned by `fetch-engine.sh`). The engine renders title cards, records browser segments
 that drive the real UI with Playwright, records terminal segments with VHS, adds narration and
-burned-in captions, puts the Standard Beagle logo on, and writes `out/<name>.webm` + `.vtt`.
+burned-in captions, puts the Standard Beagle logo on, and writes `out/<name>.webm` + `.vtt`. The film is cut by filmcut, agnt's
+own program, which encodes the picture once; ffmpeg makes the MP4 and the poster from it.
 
 ```
 scripts/demo-video/
   fleet.sh               record (or rehearse) on a fleet runner and copy the result back
   record.sh              record + assemble + deliver one video on THIS machine
   house.json             what every video shares: stack, viewport, frame rate, brand, caption band, voice
-  fetch-engine.sh        the pinned agnt engine + Playwright, cached under ~/.cache/bt-demo-engine
+  fetch-engine.sh        the pinned agnt engine + Playwright + filmcut, cached under ~/.cache/bt-demo-engine
   start-demo-stack.mjs   the app under demo: an isolated backend + daemon + Vite (setup.upstream)
   stack/Dockerfile       the box the stack runs in: hostname devbox, user demo
   rehearse.mjs           run segments without recording; a screenshot at every d.mark()
@@ -46,9 +47,14 @@ scripts/demo-video/
 
 ## Requirements (the recording host)
 
-ffmpeg/ffprobe, node, dotnet 10 SDK, pnpm, go, git, docker and `vhs` (terminal segments).
-`fetch-engine.sh` installs Playwright and its Chromium beside the engine. The fleet runners have all of these; the agent hub
-records nothing (it builds nothing), so use `fleet.sh` from there.
+ffmpeg/ffprobe, node, dotnet 10 SDK, pnpm, go, git, docker and `vhs` (terminal segments). For filmcut: cargo (Rust 1.88 or
+newer), a C compiler, and `libvpx-dev`, `libopus-dev` and `libturbojpeg0-dev`.
+`fetch-engine.sh` installs Playwright and its Chromium beside the engine, and `fetch-engine.sh --film`, which `record.sh` uses,
+also builds filmcut there, once per pinned engine. What filmcut lacks is named before anything is built, and the recording
+stops. Rehearsals and the voice need none of it. The fleet runners have all of these (`deploy-build-deps.sh` in dev-setup
+installs the three libraries); the agent hub records nothing (it builds nothing), so use `fleet.sh` from there.
+
+A recording holds its engine until it ends: one that fetches another pin removes the older engines, but not one in use.
 
 Without docker (or with `BEAGLE_DEMO_CONTAINER=0`) the stack runs natively. That works, but the
 backend and daemon then report the recording machine's real name and user to the UI, which a
@@ -105,9 +111,7 @@ are relative to the file they stand in.
 Branding: the house `brand` puts the logo in the `captionBand` of every demo,
 so it sits in the caption strip for the whole video and never over the app. Without a band the
 engine shows it on cards only, which is not enough for a delivered video.
-Say "BeagleTerm" in at least one narration line: the band's wordmark lights up when the name is
-spoken, and with no line saying it the engine's final mux hangs at full CPU instead of finishing
-(`record.sh` refuses such a spec, and bounds every take at `BEAGLE_DEMO_TAKE_TIMEOUT`, 15m).
+The band's wordmark lights up when a narration line says "BeagleTerm".
 
 ## Voice and picture
 
@@ -150,8 +154,8 @@ and its tasks are in [docs/design/film-pipeline-summit/round-1.md](../../docs/de
 Without the setting nothing changes. The delivered files are the same either way, and a missing panel, judge or evidence
 never fails a recording. The judges run where `fleet.sh` runs, because their accounts are there.
 
-The pinned engine makes films with ffmpeg. To record one with filmcut, put an engine and a built filmcut on the runner and
-name both: `AGNT_ENGINE_DIR`, `AGNT_FILMCUT` and, with an older engine, `AGNT_DEMO_RENDERER=filmcut`. `fleet.sh` passes them on.
+To compare, `AGNT_DEMO_RENDERER=ffmpeg` makes the film with ffmpeg. To try another engine or filmcut, name what is on the
+runner with `AGNT_ENGINE_DIR` and `AGNT_FILMCUT`. `fleet.sh` passes all three on.
 
 ## The stack under demo
 
