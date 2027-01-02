@@ -7,6 +7,8 @@ You can add your own commands to BeagleTerm's menus and run them with a click. E
 
 ## Your first action
 
+![Adding Count TODOs and Show TODOs to the src folder menu with bctl, seeing 3 TODO lines, and pressing Allow to install](film:own-command)
+
 Suppose you want to count `TODO` lines in a folder. On Windows, the examples on this page need WSL because they use `sh` and `grep`. An action itself can run a program or script Windows can start, such as `pwsh -File script.ps1`.
 
 Type `/x bash` in the command bar, the input line at the bottom of the window, to open a terminal. Then register the action:
