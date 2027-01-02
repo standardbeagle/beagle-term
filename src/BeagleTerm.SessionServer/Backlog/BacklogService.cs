@@ -1160,7 +1160,7 @@ internal sealed partial class BacklogService : IDisposable
 
     private BacklogItem BackAsNew(BacklogItem item) => item.Unpicked() with
     {
-        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, WentOnAfterWord = false, Silence = null, AskedToSettle = null, Unsolved = false, Close = null, StayOpen = null, Reopened = false, Begin = null, LastMessage = null, Worked = false, ChangedPaths = null, ReleasedFiles = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
+        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, WentOnAfterWord = false, Silence = null, RefusedStep = null, AskedToSettle = null, Unsolved = false, Close = null, StayOpen = null, Reopened = false, Begin = null, LastMessage = null, Worked = false, ChangedPaths = null, ReleasedFiles = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
         StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = InstanceId, Owner = null,
         Checkout = null, RanIn = null, MayBeRunning = false,
         Lease = OwesItsSource(item) ? item.Lease : null,
@@ -1476,7 +1476,7 @@ internal sealed partial class BacklogService : IDisposable
                     _store.Put(said);
                     done.Add(said);
                 }
-                if (!_displaced && _store.Get(id) is { State: BacklogStates.Running } spoken && WithoutOldWord(spoken, was, facts) is { } unsaid) _store.Put(unsaid);
+                if (!_displaced && _store.Get(id) is { State: BacklogStates.Running } spoken && WithTurnsSince(spoken, was, facts) is { } unsaid) _store.Put(unsaid);
                 if (!_displaced && WithoutOldStay(_store.Get(id), was, slot, facts) is { } mayClose) _store.Put(mayClose);
                 if (_asked.TryGetValue(id, out var asked) && BacklogSlotRule.AsksUser(facts) != asked.Since is not null)
                     _asked[id] = asked.Since is { } since ? (asked.Total + (now - since), null) : (asked.Total, now);

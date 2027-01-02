@@ -2,7 +2,7 @@ namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// What an agent's hooks say is running right now: the tool calls of its own turn (<c>PreToolUse</c> to
-/// <c>PostToolUse</c> / <c>PostToolUseFailure</c>, by <c>tool_use_id</c>), the subagents it started (<c>SubagentStart</c>
+/// <c>PostToolUse</c> / <c>PostToolUseFailure</c> / <c>PermissionDenied</c>, by <c>tool_use_id</c>), the subagents it started (<c>SubagentStart</c>
 /// to <c>SubagentStop</c>, by <c>agent_id</c>), and when any hook of its — a subagent's tool call included — was last
 /// heard. It is the evidence that silence on the screen is expected: a Bash call running a twenty-minute test suite
 /// prints nothing through the agent, and a subagent's work happens off screen. <see cref="ActivityQuiet"/> reads it;
@@ -239,7 +239,7 @@ internal sealed record AgentHook(string Event, string? ToolUseId, string? ToolNa
     internal static readonly IReadOnlySet<string> Events = new HashSet<string>(StringComparer.Ordinal)
     {
         "SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
-        "PermissionRequest", "Notification", "SubagentStart", "SubagentStop", "Stop", "StopFailure", "Interrupt",
+        "PermissionDenied", "PermissionRequest", "Notification", "SubagentStart", "SubagentStop", "Stop", "StopFailure", "Interrupt",
     };
 
     /// <summary>A hook-supplied id or name, bounded and printable; null otherwise.</summary>

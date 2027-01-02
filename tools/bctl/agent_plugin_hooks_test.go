@@ -106,7 +106,9 @@ func TestPluginCarriesTheTurnAndActivityHooksOnEveryEventTheyNeed(t *testing.T) 
 		"SessionEnd":         {"bctl activity hook session-end"},
 		"Interrupt":          {"bctl activity hook interrupt"},
 		"StopFailure":        {"bctl activity hook stop-failure"},
-		"PermissionRequest":  {"bctl activity hook permission-request"},
+		// A step that was refused may still be to do (Backlog/BacklogClosingWord.cs).
+		"PermissionDenied":  {"bctl activity hook permission-denied"},
+		"PermissionRequest": {"bctl activity hook permission-request"},
 	}
 	for event, commands := range want {
 		for _, c := range commands {

@@ -18,6 +18,7 @@ namespace BeagleTerm.Statewalk;
 ///
 /// Bindings, each followed by one service tick and, but for those that say otherwise, one look at what may close:
 ///   prompt, stopDone, stopBehind  process.reportActivity, as <c>bctl activity hook</c> sends it with the terminal's own token
+///   refuse                        the same, with Claude Code's PermissionDenied
 ///   commit, leaveFile, openRequest, settled   git in the worktree, a merge into main, and what GitHub answers
 ///   prompt, goesOnItself          before it a line into the terminal where its agent needs the user, or was reopened: the user's, or one the daemon typed
 ///   needsInput                    process.reportActivity without a hook, as <c>bctl activity report</c> sends it, and the hook of the tool that ran it
@@ -202,6 +203,7 @@ sealed class BacklogCloseDriver : IScenarioDriver
             case "stopBehind":
                 refused = await HookAsync("Stop", ActivityClassifier.Idle, Account(new JsonObject { ["id"] = "b1", ["type"] = "shell", ["status"] = "running", ["description"] = "suite" }));
                 break;
+            case "refuse": refused = await HookAsync("PermissionDenied", ActivityClassifier.Working); break;
             case "commit":
                 await File.WriteAllTextAsync(Path.Combine(tree, $"work{++_files}.txt"), "work\n");
                 await GitAsync(tree, "add", "-A");
@@ -364,6 +366,7 @@ sealed class BacklogCloseDriver : IScenarioDriver
                 { Silence: { } silence } when silence.Reminders != _reminders => Reply.Fault($"{silence.Reminders} reminders on record, {_reminders} sent"),
                 _ => Reply.Ok(WordOf(item)),
             },
+            "Refusal" => Reply.Ok(BacklogClosingWord.IsStepLeft(item) ? "Stands" : "None"),
             "Beside" => _backlog.Store.Get(_beside) is { State: BacklogStates.Running } ? Reply.Ok(_branchBeside ? "Branch" : "Nothing") : Reply.Fault("the item beside it ended"),
             "Next" => _backlog.Store.Get(_next)!.State switch
             {

@@ -182,6 +182,7 @@ internal sealed partial class ManagedProcess
                     : null,
                 Reported = _reported is { } r ? new LiveUpgrade.HandedReport(r.State, r.Evidence, r.At, _movedAt) : null,
                 NeedsAtPrompt = _promptHold.Now is null ? null : _promptHold.All,
+                StepRefusedAt = _promptHold.UserPromptAt > _stepRefusedAt ? null : _stepRefusedAt,
                 HasReportedBackground = _hasReportedBackground,
                 ReportedBackground = _reportedBackground,
                 TurnFloor = _turnFloor,
@@ -250,6 +251,7 @@ internal sealed partial class ManagedProcess
             (_agentWorked, _askedForStatus) = (state.Worked, state.AskedForStatus);
             if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) (_reported, _movedAt) = ((r.State, Clip(r.Evidence), r.At), r.MovedAt);
             _promptHold.Restore(state.NeedsAtPrompt);
+            _stepRefusedAt = state.StepRefusedAt;
             _hasReportedBackground = state.HasReportedBackground;
             _reportedBackground = state.ReportedBackground is { Any: true } work ? work : null;
             _turnOverSinceReport = state.TurnOverSinceReport;

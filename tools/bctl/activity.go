@@ -306,6 +306,7 @@ var hookEvents = map[string]string{
 	"pre-tool-use":          "PreToolUse",
 	"post-tool-use":         "PostToolUse",
 	"post-tool-use-failure": "PostToolUseFailure",
+	"permission-denied":     "PermissionDenied",
 	"permission-request":    "PermissionRequest",
 	"notification":          "Notification",
 	"subagent-start":        "SubagentStart",
@@ -372,7 +373,7 @@ func todoSteps(h hookPayload) (done, total int, ok bool) {
 //
 //	SessionStart (startup, resume, clear, compact) -> idle: at its prompt until the next prompt is submitted
 //	UserPromptSubmit, PreToolUse, PostToolUse,
-//	PostToolUseFailure                              -> working (with an agent_id: sent as agentState, the daemon decides)
+//	PostToolUseFailure, PermissionDenied            -> working (with an agent_id: sent as agentState, the daemon decides)
 //	PermissionRequest                               -> needs-input (a permission dialog is up; a subagent's too)
 //	Notification permission_prompt / elicitation    -> needs-input (with Claude's message)
 //	Notification idle_prompt                        -> idle
@@ -386,7 +387,7 @@ func lifecycleState(event string, h hookPayload) (state, evidence string) {
 			return "idle", "resumed"
 		}
 		return "idle", ""
-	case "user-prompt-submit", "pre-tool-use", "post-tool-use", "post-tool-use-failure":
+	case "user-prompt-submit", "pre-tool-use", "post-tool-use", "post-tool-use-failure", "permission-denied":
 		return "working", ""
 	case "permission-request":
 		if t := strings.TrimSpace(h.ToolName); t != "" {
@@ -419,7 +420,8 @@ func lifecycleState(event string, h hookPayload) (state, evidence string) {
 // agentScopedEvents are the hooks whose lifecycle state is the turn of whoever fired them (agentState above).
 var agentScopedEvents = map[string]bool{
 	"user-prompt-submit": true, "pre-tool-use": true, "post-tool-use": true, "post-tool-use-failure": true,
-	"interrupt": true, "stop-failure": true,
+	"permission-denied": true,
+	"interrupt":         true, "stop-failure": true,
 }
 
 // hookFacts are the ids a hook names, relayed as they are: what the daemon reads to know a tool call or a subagent
@@ -491,7 +493,7 @@ func activityHook(args []string, in io.Reader, out, errOut io.Writer, connect fu
 		hookName = hookEvents[args[0]]
 	}
 	if hookName == "" {
-		fmt.Fprintln(errOut, "bctl: usage: bctl activity hook <event> (reads the hook's JSON on stdin); events: session-start, session-end, user-prompt-submit, pre-tool-use, post-tool-use, post-tool-use-failure, permission-request, notification, subagent-start, subagent-stop, stop, stop-failure, interrupt")
+		fmt.Fprintln(errOut, "bctl: usage: bctl activity hook <event> (reads the hook's JSON on stdin); events: session-start, session-end, user-prompt-submit, pre-tool-use, post-tool-use, post-tool-use-failure, permission-denied, permission-request, notification, subagent-start, subagent-stop, stop, stop-failure, interrupt")
 		return 0
 	}
 	event := args[0]

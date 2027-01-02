@@ -414,8 +414,13 @@ What the **agent** of a **backlog item**, or the person, says of how it ended: i
 keeps it as `LandingSaid` and `Unsolved`, and judges it in `BacklogClosingWord`.
 - Avoid: result, exit status, close (that is the terminal's).
 
+**Refused step**
+A tool call of a **backlog item**'s **agent** that its own permission check refused. It may still be to do, so merged work does not stand in for the
+**closing word** until that is given or the person types a prompt. In the code `BacklogRefusedStep`.
+- Avoid: refusal (a **chat**'s message that Claude did not take), failed step, blocked.
+
 **Ended without closing**
-A **backlog item** whose **agent** ended and gave no **closing word**, with no merged work to show either. It was reminded twice if it could be. Its task is
+A **backlog item** whose **agent** ended and gave no **closing word**, with no merged work to show either, or with a **refused step**. It was reminded twice if it could be. Its task is
 neither done nor given back until somebody says how it ended, or reopens it. In the code: `BacklogSilence`, `IsUnclosed`; on the wire `unclosed`.
 - Avoid: abandoned, orphaned, failed.
 

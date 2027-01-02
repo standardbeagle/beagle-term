@@ -20,7 +20,8 @@
 // asks nothing of the kind, but a way out of every closed session would hide a third item that never starts.
 //
 // An agent that ended its turn and never said how it ended is reminded, at most twice, and not while a question, a message, a line of the
-// user's or an open request is there, nor when its commits have got to main, which says it all. Mail and the reminder itself begin a turn too
+// user's or an open request is there, nor when its commits have got to main, which says it all unless a step of its was refused (`refuse`): that may still
+// be to do, so it is reminded like one without commits, and stays open also after the second reminder, until its word or the user's prompt. Mail and the reminder itself begin a turn too
 // (`goesOnItself`): its word outlives that, and so does the count of its reminders. Only what the user types begins anew. After the second one it
 // ended without closing: its session closes like any other, and its task does not count as done.
 //
@@ -49,20 +50,20 @@ machine "Session" {
         move from="Open" to="Closed"
         roles "agent"
         clock by="PT5M"
-        requires "turn is Done and keeps is Nothing and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" bound=#true
+        requires "turn is Done and keeps is Nothing and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" bound=#true
     }
     action "minutesPassSilent" environment=#true description="five minutes pass after the second reminder, and nothing else keeps it open" {
         move from="Open" to="Closed"
         roles "agent"
         clock by="PT5M"
-        requires "turn is Done and work is OnMain and keeps is Nothing and word is Twice" bound=#true
+        requires "turn is Done and work is OnMain and keeps is Nothing and word is Twice and refusal is None" bound=#true
         effect instance="word" from="Twice" to="Unclosed"
     }
     action "minutesPassOpen" environment=#true description="five minutes pass, and something keeps it open" {
         move from="Open" to="Open"
         roles "agent"
         clock by="PT5M"
-        requires "turn is Working or turn is Behind or work is Request or keeps is Question or keeps is Mail or keeps is Typing or keeps is Stay or keeps is Reopened or keeps is NeedsInput or keeps is Unsolved or ((keeps is Window or work is Commit or work is File) and (word is Given or word is Unclosed or work is Merged))" bound=#true
+        requires "turn is Working or turn is Behind or work is Request or keeps is Question or keeps is Mail or keeps is Typing or keeps is Stay or keeps is Reopened or keeps is NeedsInput or keeps is Unsolved or (refusal is Stands and word is Unclosed) or ((keeps is Window or work is Commit or work is File) and (word is Given or word is Unclosed or (work is Merged and refusal is None)))" bound=#true
     }
 }
 
@@ -81,19 +82,20 @@ machine "Word" {
         move from="Unclosed" to="Given"
         roles "agent"
         requires "session is Open and turn is Working and not (keeps is Unsolved)" bound=#true
+        effect instance="refusal" from="Stands" to="None"
     }
     action "minutesPassReminded" environment=#true description="five minutes pass for an agent that ended its turn without a word: it is reminded" {
         move from="None" to="Reminded"
         move from="Reminded" to="Twice"
         roles "agent"
         clock by="PT5M"
-        requires "session is Open and turn is Done and (work is OnMain or work is Commit or work is File) and (keeps is Nothing or keeps is Window)" bound=#true
+        requires "session is Open and turn is Done and (work is OnMain or work is Commit or work is File or (work is Merged and refusal is Stands)) and (keeps is Nothing or keeps is Window)" bound=#true
     }
     action "minutesPassUnclosed" environment=#true description="the same after the second reminder, and something else keeps it open" {
         move from="Twice" to="Unclosed"
         roles "agent"
         clock by="PT5M"
-        requires "session is Open and turn is Done and ((work is OnMain and keeps is Window) or ((work is Commit or work is File) and (keeps is Nothing or keeps is Window)))" bound=#true
+        requires "session is Open and turn is Done and ((work is OnMain and keeps is Window) or ((work is Commit or work is File or refusal is Stands) and not (work is Request) and (keeps is Nothing or keeps is Window)))" bound=#true
     }
 }
 
@@ -126,6 +128,7 @@ machine "Turn" {
         effect instance="keeps" from="Stay" to="Nothing"
         effect instance="keeps" from="NeedsInput" to="Nothing"
         effect instance="keeps" from="Reopened" to="Nothing"
+        effect instance="refusal" from="Stands" to="None"
     }
     action "promptUnsolved" environment=#true description="the same for one whose task was said not to be solved: that stands" {
         move from="Done" to="Working"
@@ -221,6 +224,7 @@ machine "Keeps" {
         move from="Nothing" to="Unsolved"
         roles "agent"
         requires "session is Open" bound=#true
+        effect instance="refusal" from="Stands" to="None"
         effect instance="word" from="None" to="Given"
         effect instance="word" from="Reminded" to="Given"
         effect instance="word" from="Twice" to="Given"
@@ -239,6 +243,18 @@ machine "Keeps" {
         roles "agent"
         clock by="PT1H"
         requires "session is Open and turn is Working" bound=#true
+    }
+}
+
+machine "Refusal" {
+    state "None" initial=#true terminal=#true observe="no step of its agent's was refused, or its closing word or the user's prompt came after that"
+    state "Stands" observe="a step of its agent's was refused, and may still be to do"
+    instance "refusal"
+
+    action "refuse" environment=#true description="PermissionDenied: its permission check refuses a tool call" {
+        move from="None" to="Stands"
+        roles "agent"
+        requires "session is Open and turn is Working and not (word is Given)" bound=#true
     }
 }
 
@@ -279,46 +295,50 @@ invariant "its-word-to-stay-keeps-it-open" "session is Closed => not (keeps is S
 invariant "a-reopened-one-waits-for-the-user" "session is Closed => not (keeps is Reopened)"
 invariant "its-need-of-the-user-keeps-it-open" "session is Closed => not (keeps is NeedsInput)"
 invariant "an-unsolved-task-keeps-it-open" "session is Closed => not (keeps is Unsolved)"
+invariant "a-refused-step-keeps-it-open" "session is Closed => refusal is None"
 invariant "closes-only-with-a-word-or-merged-work-or-as-unclosed" "session is Closed => (word is Given or word is Unclosed or work is Merged)"
 
 variant "closes-a-silent-one-as-done" expect="closes-only-with-a-word-or-merged-work-or-as-unclosed" description="an agent that is finished counts as done, whether or not it said so" {
-    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and keeps is Nothing and (work is Merged or work is OnMain)"
+    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and keeps is Nothing and refusal is None and (work is Merged or work is OnMain)"
 }
 variant "closes-over-a-job" expect="closes-only-after-its-turn" description="a turn that is over counts as finished, whatever still runs behind it" {
-    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="(turn is Done or turn is Behind) and keeps is Nothing and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
+    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="(turn is Done or turn is Behind) and keeps is Nothing and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
 }
 variant "closes-over-a-commit" expect="closes-only-with-its-commits-on-main" description="nobody asks whether its commits are on main" {
-    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and keeps is Nothing and (work is Merged or work is Commit or (work is OnMain and (word is Given or word is Unclosed)))"
+    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and keeps is Nothing and refusal is None and (work is Merged or work is Commit or (work is OnMain and (word is Given or word is Unclosed)))"
 }
 variant "closes-over-a-file" expect="closes-only-with-its-files-committed" description="nobody looks for files that are not committed" {
-    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and keeps is Nothing and (work is Merged or work is File or (work is OnMain and (word is Given or word is Unclosed)))"
+    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and keeps is Nothing and refusal is None and (work is Merged or work is File or (work is OnMain and (word is Given or word is Unclosed)))"
 }
 variant "closes-over-a-request" expect="closes-only-without-an-open-request" description="commits on main are enough, whatever request is open" {
-    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and keeps is Nothing and (work is Merged or work is Request or (work is OnMain and (word is Given or word is Unclosed)))"
+    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and keeps is Nothing and refusal is None and (work is Merged or work is Request or (work is OnMain and (word is Given or word is Unclosed)))"
 }
 variant "closes-over-a-question" expect="an-open-question-keeps-it-open" description="a posted question is not looked for" {
-    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and (keeps is Nothing or keeps is Question) and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
+    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and (keeps is Nothing or keeps is Question) and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
 }
 variant "closes-over-a-message" expect="an-unread-message-keeps-it-open" description="its mailbox is not looked at" {
-    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and (keeps is Nothing or keeps is Mail) and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
+    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and (keeps is Nothing or keeps is Mail) and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
 }
 variant "closes-over-a-line" expect="a-line-being-typed-keeps-it-open" description="what the user is typing is not looked at" {
-    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and (keeps is Nothing or keeps is Typing) and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
+    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and (keeps is Nothing or keeps is Typing) and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
 }
 variant "closes-under-a-window" expect="a-window-on-it-keeps-it-open" description="a terminal in a window is ended all the same" {
-    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and (keeps is Nothing or keeps is Window) and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
+    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and (keeps is Nothing or keeps is Window) and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
 }
 variant "closes-against-its-word" expect="its-word-to-stay-keeps-it-open" description="nobody can ask for more time" {
-    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and (keeps is Nothing or keeps is Stay) and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
+    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and (keeps is Nothing or keeps is Stay) and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
 }
 variant "closes-before-the-user-typed" expect="a-reopened-one-waits-for-the-user" description="a reopened session closes again once its agent has read a message" {
-    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and (keeps is Nothing or keeps is Reopened) and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
+    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and (keeps is Nothing or keeps is Reopened) and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
 }
 variant "closes-while-it-needs-the-user" expect="its-need-of-the-user-keeps-it-open" description="its word that it needs the user is lost at its Stop" {
-    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and (keeps is Nothing or keeps is NeedsInput) and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
+    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and (keeps is Nothing or keeps is NeedsInput) and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
 }
 variant "closes-unsolved" expect="an-unsolved-task-keeps-it-open" description="a task that was not solved closes like one that was" {
-    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and (keeps is Nothing or keeps is Unsolved) and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
+    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and (keeps is Nothing or keeps is Unsolved) and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
+}
+variant "closes-over-a-refused-step" expect="a-refused-step-keeps-it-open" description="merged work speaks for an agent whose last step was refused, as it did on 2 January 2027" {
+    change "Session.minutesPassClosed" "requires" from="turn is Done and keeps is Nothing and refusal is None and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))" to="turn is Done and keeps is Nothing and (work is Merged or (work is OnMain and (word is Given or word is Unclosed)))"
 }
 variant "anothers-branch-holds-the-next" expect="deadlock" description="the branch of the agent beside it counts as this item's work, and what waits for it never starts" {
     change "Next.nextStarts" "requires" from="turn is Done and (work is OnMain or work is Merged) and not (keeps is Question) and not (keeps is Unsolved)" to="turn is Done and (work is OnMain or work is Merged) and not (keeps is Question) and not (keeps is Unsolved) and beside is Nothing"

@@ -147,7 +147,8 @@ internal sealed partial class ProcessRpcHandler
             Unmeasured: !_hostUse.CanTell,
             NeverSaysAsked: stop is { NeverSaysAsked: true },
             OnlyWaitsFor: onlyWaits,
-            UserPromptAt: p.UserPromptAt);
+            UserPromptAt: p.UserPromptAt,
+            StepRefusedAt: p.StepRefusedAt);
     }
 
     /// <summary>What was measured of an agent at rest, for the daemon that takes its terminal over; null when nothing was.</summary>

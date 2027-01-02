@@ -27,12 +27,14 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <param name="OnlyWaitsFor">All that is alive behind it is known to only wait for something that is not its work here, and this names it
 /// (<see cref="BacklogWaitWatch"/>); null: that is not known. In a turn still open it sits in that wait.</param>
 /// <param name="UserPromptAt">When the user last began a turn of its at its prompt, or null.</param>
+/// <param name="StepRefusedAt">When a step of its own was last refused by its permission check, or null.</param>
 /// <param name="NeverSaysAsked">Its account can't say whether it asked something (agy's), as opposed to one that left it out.</param>
 internal sealed record BacklogAgentFacts(string? Activity, bool InBackground = false, bool OwnWord = false,
     bool TurnEnded = false, int? WakeUps = null, bool? Asked = null, int Subtasks = 0, int Children = 0,
     bool OpenQuestion = false, bool AutoContinue = false, DateTime? IdleSince = null,
     bool Behind = false, bool Helpers = false, DateTime? QuietSince = null, string? WaitsFor = null,
-    bool Unmeasured = false, bool NeverSaysAsked = false, string? OnlyWaitsFor = null, DateTime? UserPromptAt = null);
+    bool Unmeasured = false, bool NeverSaysAsked = false, string? OnlyWaitsFor = null, DateTime? UserPromptAt = null,
+    DateTime? StepRefusedAt = null);
 
 /// <summary>What a running item's agent is doing, as far as its slot goes. Stored by name (<see cref="RestingAgent"/>).</summary>
 [JsonConverter(typeof(JsonStringEnumConverter<BacklogSlotKind>))]

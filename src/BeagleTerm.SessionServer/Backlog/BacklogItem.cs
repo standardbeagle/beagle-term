@@ -249,6 +249,8 @@ internal sealed record BacklogItem
     public bool WentOnAfterWord { get; init; }
     /// <summary>How far the daemon has come with its agent's silence about how it ended; null: nothing is missing.</summary>
     public BacklogSilence? Silence { get; init; }
+    /// <summary>The step of its agent's that was last refused; null: none was. Moved by <see cref="BacklogClosingWord"/> alone.</summary>
+    public BacklogRefusedStep? RefusedStep { get; init; }
     /// <summary>Its agent or the user said that it ends without solving its task. Whatever its exit code, that task is not done.</summary>
     public bool Unsolved { get; init; }
     /// <summary>What becomes of its session once its agent is finished; null while that works. Moved by <see cref="BacklogClose.Next"/> alone.</summary>

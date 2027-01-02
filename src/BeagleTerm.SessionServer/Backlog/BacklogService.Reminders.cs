@@ -72,21 +72,22 @@ internal sealed partial class BacklogService
     private static bool BegunByUser(BacklogSlot? was, BacklogAgentFacts? facts) => was is not null && facts?.UserPromptAt >= was.Since;
 
     /// <summary>
-    /// The item without what was said, or missed, before the user gave its agent more to do; null: that stands. That it is not solved stands until
-    /// somebody says the opposite.
+    /// The item without what was said, or missed, before the user gave its agent more to do, and with a step of its that was refused since; null:
+    /// it stands as it is. That it is not solved stands until somebody says the opposite.
     /// </summary>
-    private static BacklogItem? WithoutOldWord(BacklogItem item, BacklogSlot? was, BacklogAgentFacts? facts)
+    private static BacklogItem? WithTurnsSince(BacklogItem item, BacklogSlot? was, BacklogAgentFacts? facts)
     {
         var next = item.Silence is { } silence && facts?.UserPromptAt > silence.At ? item with { Silence = null } : item;
+        next = BacklogClosingWord.WithRefusedStep(next, facts?.StepRefusedAt, facts?.UserPromptAt);
         if (next is { Landing: null, LandingSaid: not null } && BegunByUser(was, facts)) next = BacklogClosingWord.TakeBack(next);
         return ReferenceEquals(next, item) ? null : next;
     }
 
     /// <summary>What to show of an item whose agent ended without closing; null: nothing is missing, or its agent is at work again.</summary>
     internal string? UnclosedText(BacklogItem i) =>
-        i.IsUnclosed ? $"ended without closing: {(i.Silence!.Asks ? "a question of its agent's was open" : "its agent did not say how it ended")}. Say whether it is solved, or reopen it"
+        i.IsUnclosed ? $"ended without closing: {(i.Silence!.Asks ? "a question of its agent's was open" : BacklogClosingWord.MissingText(i))}. Say whether it is solved, or reopen it"
         : i is { State: BacklogStates.Running, Silence.Step: BacklogSilenceStep.Unclosed } && SlotOf(i) is not null
-            ? $"ended without closing: its agent did not answer {BacklogSilence.MostReminders} reminders. Say whether it is solved, or go on with it in its terminal"
+            ? $"ended without closing: {(BacklogClosingWord.IsStepLeft(i) ? "a step of its was refused and may still be to do, and " : "")}its agent did not answer {BacklogSilence.MostReminders} reminders. Say whether it is solved, or go on with it in its terminal"
         : null;
 
     /// <summary>Whether its agent waited for the user when it was last looked at. Under <c>_gate</c>.</summary>
