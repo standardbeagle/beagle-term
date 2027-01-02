@@ -100,7 +100,7 @@ type projectConfigFiles struct {
 			Shows  string   `json:"shows"`
 		} `json:"tiles"`
 	} `json:"layouts"`
-	Reserved    []struct {
+	Reserved []struct {
 		Section string `json:"section"`
 		Name    string `json:"name"`
 		File    string `json:"file"`
