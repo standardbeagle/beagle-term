@@ -131,9 +131,11 @@ test('finished work is looked at, sent back and accepted, in the window and on t
     await held.getByTestId('proof-open-presentation').tap();
     await expect(phone.locator('iframe').contentFrame().getByText('Before', { exact: true })).toBeVisible({ timeout: 30_000 });
     await shot(phone, 'phone-presentation');
-    await held.getByTestId('proof-open-presentation').tap();
+    // A page takes the whole phone; Back leaves it.
+    await phone.getByTestId('page-full').tap({ timeout: 30_000 });
+    await expect(held.getByTestId('proof-open-presentation')).toHaveText('Open');
     expect(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the phone scrolls sideways').toBe(true);
-    await held.getByTestId('proof-accept').tap();
+    await held.getByTestId('proof-accept').tap({ timeout: 30_000 });
     await expect(proof, 'what the phone accepted is accepted in the window').toHaveAttribute('data-stage', 'accepted', { timeout: 30_000 });
     await say(window, 'The presentation came, and it was accepted on the phone.', 6);
 
