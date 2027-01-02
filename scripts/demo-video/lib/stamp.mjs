@@ -14,7 +14,7 @@ import path from 'node:path';
 const stampFile = (step) => path.join(step.stamps, `${step.name}.stamp`);
 
 /** What the step would be built from now: git pathspecs of `repo`, and the flags, versions and variables that change the result. */
-export function inputHash({repo, inputs, settings = {}}) {
+function inputHash({repo, inputs, settings = {}}) {
   const listed = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...inputs],
     {cwd: repo, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe']});
   const files = [...new Set(listed.split('\0').filter(Boolean))].sort();

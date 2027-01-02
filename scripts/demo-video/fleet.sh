@@ -14,9 +14,9 @@
 #
 # Booking: 3 cores and 3 GB, for a film with SSH hosts 4 cores and 3.5 GB. The app runs in a docker container, outside the run's
 # cgroup, so docker caps it: 2 cores and 2 GB (BEAGLE_DEMO_STACK_CPUS, _MEM), and each SSH host 0.65 and 256 MB. The booking
-# has room for these caps and what the recording uses beside them, 0.7 cores and 0.7 GB. Measured on 2 Jan 2027 in twelve recordings
-# of four films: run and containers together 1.3 to 1.8 cores on average and at most 2.2 GB. Only the MP4, when the containers
-# are gone, goes past it where the runner has room: 4 to 6 cores. FLEET_CORES and FLEET_MEM book another size.
+# has room for these caps and what the recording uses beside them, 0.7 cores and 0.7 GB. Measured on 2 Jan 2027 in 15 recordings
+# of four films: run and containers together 1.3 to 1.8 cores on average and at most 2.2 GB. Only the cut, when the containers
+# are gone, goes past it for a few seconds where the runner has room: 5 cores, 2.9 on average. FLEET_CORES and FLEET_MEM book another size.
 #
 # FLEET_MAX_TIME limits the run itself, without the wait for room: 45 minutes, and 30 more for each further film of --each.
 # The films come back whole or not at all. One that could not be copied stays on the runner, in ~/bt-demos-out/<FLEET_NAME>, until

@@ -56,8 +56,8 @@ stops. Rehearsals and the voice need none of it. The fleet runners have all of t
 installs the three libraries); the agent hub records nothing (it builds nothing), so use `fleet.sh` from there.
 
 `fleet.sh` books 3 cores and 3 GB, and 4 cores and 3.5 GB for a film with SSH hosts. That has room for the recording and for
-all its containers at their caps. Twelve recordings on 2 January 2027 used 1.3 to 1.8 cores on average and at most 2.2 GB, containers
-included; the MP4 takes 4 to 6 cores for 20 s where the runner has them. filmcut itself needs under 300 MB.
+all its containers at their caps. Fifteen recordings on 2 January 2027 used 1.3 to 1.8 cores on average and at most 2.2 GB, containers
+included. Cutting the film takes 2.9 cores on average, and up to 5 for a few seconds where the runner has them.
 
 A recording holds its engine until it ends: one that fetches another pin removes the older engines, but not one in use.
 
