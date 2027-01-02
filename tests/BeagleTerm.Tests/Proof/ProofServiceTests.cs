@@ -65,8 +65,8 @@ public sealed class ProofServiceTests : IDisposable
         var proof = Service("press-release \"never\"\nproject \"video=never,report=never folder:/app\"\n");
         proof.Begin(Item() with { Proof = "report=always" });
         Assert.Equal([ProofKinds.Presentation, ProofKinds.Report], proof.Store.Get(Id)!.Asked.Select(a => a.Kind));
-        proof.Begin(Item("bl_other1") with { Proof = "hologram=always" });
-        Assert.Equal([ProofKinds.Presentation], proof.Store.Get("bl_other1")!.Asked.Select(a => a.Kind));
+        proof.Begin(Item("bl_0a1b2d") with { Proof = "hologram=always" });
+        Assert.Equal([ProofKinds.Presentation], proof.Store.Get("bl_0a1b2d")!.Asked.Select(a => a.Kind));
     }
 
     [Fact]

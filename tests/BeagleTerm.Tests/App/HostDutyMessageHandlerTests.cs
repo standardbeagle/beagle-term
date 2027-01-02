@@ -119,12 +119,12 @@ public sealed class HostDutyMessageHandlerTests
     [Theory]
     [InlineData("proof:read", "proof.read", """{"id":"bl_1","kind":"report","offset":5}""")]
     [InlineData("proof:accept", "proof.accept", """{"id":"bl_1"}""")]
-    [InlineData("proof:write", "proof.write", """{"project":"folder:/app","from":"2027-01-01T00:00:00Z","to":"2027-01-08T00:00:00Z"}""")]
+    [InlineData("proof:write", "proof.write", """{"id":"bl_1","project":"folder:/app","from":"2027-01-01","to":"2027-01-08"}""")]
     [InlineData("proof:sendBack", "proof.sendBack", """{"id":"bl_1","comment":"shorter"}""")]
     public async Task Proof_IsAskedOfItsHost_WithNothingElseThePageSent(string type, string method, string sent)
     {
         _remote.On(method, "{}");
-        Assert.Equal(type + ":result", (await SendAsync(type, $$"""{"hostKey":"{{_remoteKey}}","id":"bl_1","kind":"report","offset":5,"comment":"shorter","path":"/etc/passwd"}""")).Type);
+        Assert.Equal(type + ":result", (await SendAsync(type, $$"""{"hostKey":"{{_remoteKey}}","id":"bl_1","kind":"report","offset":5,"comment":"shorter","project":"folder:/app","from":"2027-01-01","to":"2027-01-08","path":"/etc/passwd"}""")).Type);
         Assert.Equal((method, sent), Assert.Single(_remote.Requests));
     }
 
