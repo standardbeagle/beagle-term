@@ -61,18 +61,26 @@ const run = (cmd, args, opts = {}) => {
 };
 
 // --- --prepare: everything slow, done once before recording ---------------------------------
+/** One step of --prepare: its time goes to the log, and its name to the recording's stages (BEAGLE_DEMO_STAGES, record.sh). */
+function step(name, work) {
+  const began = Date.now();
+  if (process.env.BEAGLE_DEMO_STAGES) fs.appendFileSync(process.env.BEAGLE_DEMO_STAGES, `${began / 1000}\tprepare: ${name}\n`);
+  work();
+  log(`prepare: ${name}: ${((Date.now() - began) / 1000).toFixed(1)} s`);
+}
+
 if (process.argv.includes('--prepare')) {
   const dotnetFlags = ['-c', 'Debug', '-p:SkipFrontend=true', '-p:SkipSessionServer=true', '--nologo', '-v:q'];
-  run('dotnet', ['build', 'src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj', ...dotnetFlags]);
+  step('session server', () => run('dotnet', ['build', 'src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj', ...dotnetFlags]));
   // BEAGLE_DEMO_REMOTE=1: also publish the linux session-server payloads an SSH/WSL host is
   // deployed from (incremental; skipped by default because no demo but a remote one needs them).
   const appFlags = process.env.BEAGLE_DEMO_REMOTE === '1' ? dotnetFlags.filter((f) => f !== '-p:SkipSessionServer=true') : dotnetFlags;
-  run('dotnet', ['build', 'src/BeagleTerm/BeagleTerm.csproj', ...appFlags]);
-  run('pnpm', ['install', '--frozen-lockfile'], {cwd: frontendDir});
+  step('app', () => run('dotnet', ['build', 'src/BeagleTerm/BeagleTerm.csproj', ...appFlags]));
+  step('frontend packages', () => run('pnpm', ['install', '--frozen-lockfile'], {cwd: frontendDir}));
   fs.mkdirSync(binDir, {recursive: true});
   // Static: the same binary runs on the host and in the stack container.
-  run('go', ['build', '-o', path.join(binDir, 'bctl'), '.'],
-    {cwd: path.join(repo, 'tools/bctl'), env: {...process.env, CGO_ENABLED: '0'}});
+  step('bctl', () => run('go', ['build', '-o', path.join(binDir, 'bctl'), '.'],
+    {cwd: path.join(repo, 'tools/bctl'), env: {...process.env, CGO_ENABLED: '0'}}));
   // The daemon answers `tmux split-window` & co. through bctl installed as tmux-shim/tmux beside
   // it (the published payload ships it; a Linux dev build does not), so a terminal can open panes.
   const shim = path.join(path.dirname(serverDll), 'tmux-shim');
@@ -83,7 +91,7 @@ if (process.argv.includes('--prepare')) {
   // The `tbl` command of a PowerShell terminal runs the bctl beside the session server.
   fs.copyFileSync(path.join(binDir, 'bctl'), path.join(path.dirname(serverDll), 'bctl'));
   fs.chmodSync(path.join(path.dirname(serverDll), 'bctl'), 0o755);
-  if (containerWanted()) ensureImage();
+  step('stack image', () => { if (containerWanted()) ensureImage(); });
   const py = findPillowPython();
   log(py ? `inline images: ${py} has Pillow` : 'inline images: no python3 with Pillow — the pure-python fallback card will be drawn');
   log('prepared');

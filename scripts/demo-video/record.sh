@@ -124,7 +124,8 @@ if [ -z "$assemble_only" ] && [ "${BEAGLE_DEMO_SKIP_PREPARE:-}" != 1 ]; then
   # The demo's upstream prepares itself (start-demo-stack.mjs, or lib/ssh-host.mjs around it): slow setup
   # belongs here, because the engine gives a starting upstream only a short wait for the frontend.
   stage "prepare (build)"
-  timeout --kill-after=30s 20m node "$(node -p 'require(process.argv[1]).setup.upstream' "$run_dir/demo.json")" --prepare
+  # Each step of it is a stage of its own.
+  BEAGLE_DEMO_STAGES="$evidence/stages.tsv" timeout --kill-after=30s 20m node "$(node -p 'require(process.argv[1]).setup.upstream' "$run_dir/demo.json")" --prepare
 fi
 
 echo "[record] $name: engine $engine" >&2
