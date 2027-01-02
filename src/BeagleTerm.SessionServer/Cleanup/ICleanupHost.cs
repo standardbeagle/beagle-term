@@ -8,15 +8,30 @@ internal sealed record ClaudeProcess(int Pid, DateTimeOffset? StartedAt, IReadOn
 /// <summary>A process, by when it began: in clock ticks since the computer started, and as the time of day.</summary>
 internal sealed record ProcessBirth(long Ticks, long? UtcTicks);
 
-/// <summary>What the processes of this host have open: every file, folder, program and listening socket by its path, every locked file by its inode.</summary>
-internal sealed class OpenFiles(IEnumerable<string> paths, IReadOnlySet<ulong> locked)
+/// <summary>
+/// What the processes of this host have open: every file, folder, program and listening socket by its path, every locked file by its inode.
+/// A file can be open by another path than the one asked for (a bind mount), so files and folders are known by what they are too.
+/// </summary>
+/// <param name="opened">The files and folders that are open.</param>
+/// <param name="identify">What a path is; null when nothing is there. A test names another.</param>
+internal sealed class OpenFiles(IEnumerable<string> paths, IReadOnlySet<ulong> locked, IReadOnlySet<FileIdentity>? opened = null, Func<string, FileIdentity?>? identify = null)
 {
+    private readonly Func<string, FileIdentity?> _identify = identify ?? (static path => FileFacts.Of(path)?.Identity);
     private readonly string[] _paths = [.. paths.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
     public bool IsLocked(ulong inode) => locked.Contains(inode);
 
-    /// <summary>The path itself, or something under it.</summary>
-    public bool Holds(string path)
+    /// <summary>The file or folder itself, by whatever path, or something under this path.</summary>
+    public bool Holds(string path) => HoldsPath(path) || IsOpen(path);
+
+    private bool IsOpen(string path)
+    {
+        if (opened is not { Count: > 0 }) return false;
+        try { return _identify(path) is { } it && opened.Contains(it); }
+        catch (IOException) { return true; } // it can't be told
+    }
+
+    private bool HoldsPath(string path)
     {
         if (Array.BinarySearch(_paths, path, StringComparer.Ordinal) >= 0) return true;
         var at = ~Array.BinarySearch(_paths, path + "/", StringComparer.Ordinal);
