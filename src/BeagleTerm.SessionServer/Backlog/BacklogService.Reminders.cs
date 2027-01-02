@@ -73,8 +73,7 @@ internal sealed partial class BacklogService
 
     /// <summary>
     /// The item without what was said, or missed, before the user gave its agent more to do, and with a step of its that was refused since; null:
-    /// it stands as it is. That it is not solved stands until
-    /// somebody says the opposite.
+    /// it stands as it is. That it is not solved stands until somebody says the opposite.
     /// </summary>
     private static BacklogItem? WithTurnsSince(BacklogItem item, BacklogSlot? was, BacklogAgentFacts? facts)
     {

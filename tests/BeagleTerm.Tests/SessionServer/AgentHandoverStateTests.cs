@@ -285,6 +285,26 @@ public class AgentHandoverStateTests
         Assert.Null(adopter.NeedsAtPrompt);
     }
 
+    /// <summary>A refusal the backlog has not read yet outlives an upgrade; one the user has typed a prompt after does not.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARefusedStep_IsHandedOver_UntilTheUsersOwnPrompt(bool prompted)
+    {
+        var now = DateTime.UtcNow;
+        var donor = NewProcess(new FeedablePipe(), hasScreen: true);
+        donor.ReportHook(new AgentHook("PermissionDenied", null, null, null, null, now));
+        if (prompted)
+        {
+            donor.WriteInput(Convert.ToBase64String("go on\r"u8), fromUser: true);
+            donor.ReportHook(new AgentHook("UserPromptSubmit", null, null, null, null, now.AddSeconds(1)));
+        }
+
+        var adopter = NewProcess(new FeedablePipe(), hasScreen: true);
+        adopter.RestoreActivity(OverTheWire(donor.DescribeActivity()), now);
+        Assert.Equal(prompted ? null : now, adopter.StepRefusedAt);
+    }
+
     /// <summary>Over the terminal's own output, where the clear says neither id nor app.</summary>
     [Fact]
     public async Task WhatAProgramNeeds_EndsWithItsClear()
