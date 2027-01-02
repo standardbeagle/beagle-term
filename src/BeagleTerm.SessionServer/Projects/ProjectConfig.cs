@@ -22,6 +22,9 @@ internal sealed record RecognizerParser(string Type, IReadOnlyList<string> Famil
     public const string JsonLines = "json-lines";
     public const string Exec = "exec";
 
+    /// <summary>The adapter as one line to read, each word quoted where it has to be.</summary>
+    public string CommandLine => string.Join(' ', Argv.Select(Capabilities.Http.ShellWords.Quote));
+
     public object Wire() => Type switch
     {
         Builtin => new { type = Type, families = Families },
@@ -37,7 +40,11 @@ internal sealed record RecognizerParser(string Type, IReadOnlyList<string> Famil
 /// </summary>
 internal sealed record RecognizerMatch(IReadOnlyList<string> Words, string Kind)
 {
-    public string Pattern => string.Join(' ', Words);
+    public string Pattern => TextOf(Words);
+
+    /// <summary>An argv pattern as one line to read; a word is quoted where it would read as two, or as quoted itself.</summary>
+    internal static string TextOf(IEnumerable<string> words) =>
+        string.Join(' ', words.Select(w => w.Any(c => char.IsWhiteSpace(c) || c is '\'' or '"') ? Capabilities.Http.ShellWords.Quote(w) : w));
 }
 
 /// <summary>
@@ -86,7 +93,9 @@ internal sealed record ReservedSection(string Section, string? Name, string File
 /// </summary>
 internal sealed record DockLine(IReadOnlyList<string> Words, string? Kind, string? View, string File, int Line)
 {
-    public object Wire(string source) => new { match = string.Join(' ', Words), kind = Kind, view = View, source, file = File, line = Line };
+    public string Pattern => RecognizerMatch.TextOf(Words);
+
+    public object Wire(string source) => new { match = Pattern, kind = Kind, view = View, source, file = File, line = Line };
 }
 
 /// <summary>What one directory of config says: every recognizer, dock line and reserved section, and every error.</summary>

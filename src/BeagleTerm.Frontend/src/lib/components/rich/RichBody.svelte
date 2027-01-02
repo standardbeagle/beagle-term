@@ -81,6 +81,10 @@
     background: var(--surface-raised);
     padding: 0 3px;
     border-radius: 3px;
+    /* As it is written: no space is dropped, it wraps to the width, and its direction stays its own. */
+    white-space: break-spaces;
+    overflow-wrap: anywhere;
+    unicode-bidi: isolate;
   }
   .rich-body :global(pre) {
     background: var(--surface-raised);
@@ -92,6 +96,8 @@
   .rich-body :global(pre code) {
     background: none;
     padding: 0;
+    white-space: inherit;
+    overflow-wrap: inherit;
   }
   .rich-body :global(table) {
     border-collapse: collapse;

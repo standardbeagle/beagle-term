@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"text/tabwriter"
+	"unicode"
 )
 
 // bctl project config: a repository's BeagleTerm config (<repo>/.beagleterm/*.kdl) as the daemon on
@@ -100,6 +103,13 @@ type projectConfigFiles struct {
 			Shows  string   `json:"shows"`
 		} `json:"tiles"`
 	} `json:"layouts"`
+	Dock []struct {
+		Match string `json:"match"`
+		Kind  string `json:"kind"`
+		View  string `json:"view"`
+		File  string `json:"file"`
+		Line  int    `json:"line"`
+	} `json:"dock"`
 	Reserved []struct {
 		Section string `json:"section"`
 		Name    string `json:"name"`
@@ -150,9 +160,14 @@ func (r projectRecognizer) matchText() string {
 func (r projectRecognizer) parserText() string {
 	switch r.Parser.Type {
 	case "exec":
-		return "exec " + strings.Join(r.Parser.Argv, " ")
+		return "exec " + shownCommand(r.Parser.Argv)
 	case "json-lines":
-		return "json-lines"
+		fields := make([]string, 0, len(r.Parser.Fields))
+		for field, from := range r.Parser.Fields {
+			fields = append(fields, field+"="+from)
+		}
+		sort.Strings(fields)
+		return "json-lines " + strings.Join(fields, " ")
 	}
 	return strings.Join(r.Parser.Families, "+")
 }
@@ -170,7 +185,7 @@ func trustText(trust string) string {
 	case "trusted":
 		return "trusted - applied"
 	case "untrusted":
-		return "untrusted - ignored until you press Trust on its notice in the window's Projects lens"
+		return "untrusted - ignored until you press Trust on its notice in the window's Projects lens (too large to show whole: it has no Trust)"
 	case "declined":
 		return "declined - ignored; --ask-again posts the question again"
 	case "none":
@@ -244,13 +259,85 @@ func runProject(c caller, sub string, args []string, asJSON bool, getwd func() (
 			return 0
 		}
 		var r projectConfigReply
-		if err := json.Unmarshal(raw, &r); err != nil {
+		shown, err := visibleTexts(raw)
+		if err == nil {
+			err = json.Unmarshal(shown, &r)
+		}
+		if err != nil {
 			return fail("project config: unreadable reply: %v", err)
 		}
 		printProjectConfig(out, r)
 		return 0
 	}
 	return fail("unknown project subcommand %q (bctl project --help)", sub)
+}
+
+// visible writes every character of a repository's text that a terminal shows as nothing, or that turns the text around,
+// and every space that is not the plain one, as its code: ⟨U+202E⟩. The daemon's trust question writes them the same way
+// (DesktopLayoutParser.Visible). A word written from right to left ends with a left-to-right mark, so what follows stays after it.
+func visible(s string) string {
+	var b strings.Builder
+	turned := false
+	for _, r := range s {
+		turns := isRightToLeft(r) || turned && unicode.Is(unicode.Mn, r)
+		if turned && !turns {
+			b.WriteRune(leftToRight)
+		}
+		turned = turns
+		if unicode.IsPrint(r) && r != unicode.ReplacementChar && !drawsNothing(r) {
+			b.WriteRune(r)
+		} else {
+			fmt.Fprintf(&b, "⟨U+%04X⟩", r)
+		}
+	}
+	if turned {
+		b.WriteRune(leftToRight)
+	}
+	return b.String()
+}
+
+const leftToRight = '\u200e'
+
+// isRightToLeft is the blocks of the scripts written from right to left (Hebrew, Arabic and their like), digits included.
+func isRightToLeft(r rune) bool {
+	return r >= 0x0590 && r <= 0x08FF || r >= 0xFB1D && r <= 0xFDFF || r >= 0xFE70 && r <= 0xFEFE ||
+		r >= 0x10800 && r <= 0x10FFF || r >= 0x1E800 && r <= 0x1EFFF
+}
+
+// drawsNothing is letters, marks and signs that draw nothing though their category says otherwise: fillers, blanks and variation selectors.
+func drawsNothing(r rune) bool {
+	switch r {
+	case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, 0x13441, 0x13442, 0x16FE4, 0x1D159:
+		return true
+	}
+	return r >= 0x180B && r <= 0x180F || r >= 0xFE00 && r <= 0xFE0F || r >= 0xE0000 && r <= 0xE0FFF
+}
+
+// visibleTexts is a JSON reply with every text in it made visible.
+func visibleTexts(raw []byte) ([]byte, error) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var reply any
+	if err := d.Decode(&reply); err != nil {
+		return nil, err
+	}
+	var walk func(any) any
+	walk = func(v any) any {
+		switch v := v.(type) {
+		case string:
+			return visible(v)
+		case []any:
+			for i := range v {
+				v[i] = walk(v[i])
+			}
+		case map[string]any:
+			for k := range v {
+				v[k] = walk(v[k])
+			}
+		}
+		return v
+	}
+	return json.Marshal(walk(reply))
 }
 
 func printProjectConfig(out io.Writer, r projectConfigReply) {
@@ -282,6 +369,12 @@ func printProjectConfig(out io.Writer, r projectConfigReply) {
 				printRecognizers(out, cfg.Recognizers)
 			}
 			printLayouts(out, cfg)
+			if len(cfg.Dock) > 0 {
+				fmt.Fprintln(out, "How the dock shows commands")
+				for _, d := range cfg.Dock {
+					fmt.Fprintf(out, "  %s  %s  %s:%d\n", d.Match, strings.TrimSpace(d.Kind+" "+d.View), d.File, d.Line)
+				}
+			}
 			if len(cfg.Reserved) > 0 {
 				fmt.Fprintln(out, "Stored for later, not used yet")
 				for _, s := range cfg.Reserved {
