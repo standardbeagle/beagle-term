@@ -307,7 +307,7 @@
 
 :is(.file-listing, .fl-layer) .children-error {
   margin-left: var(--fl-indent, 3em);
-  color: var(--intent-error);
+  color: var(--tx-error);
   font-size: 0.85em;
   padding: 1px 6px;
 }

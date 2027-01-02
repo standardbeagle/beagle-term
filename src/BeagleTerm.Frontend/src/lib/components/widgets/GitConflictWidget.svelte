@@ -585,7 +585,7 @@
 
   .conflict-count {
     font-size: 0.85em;
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-weight: 500;
   }
 
@@ -626,7 +626,7 @@
   .abort-btn:hover:not(:disabled) {
     background-color: color-mix(in srgb, var(--intent-error) 12%, var(--bg-secondary));
     border-color: var(--intent-error);
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   /* ── Feedback ─────────────────────────── */
@@ -643,7 +643,7 @@
 
   .feedback-toast.error {
     background-color: color-mix(in srgb, var(--intent-error) 12%, var(--bg-secondary));
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .merge-message {
@@ -729,7 +729,7 @@
   .todo-action[data-action="edit"] { color: var(--intent-warning); }
   .todo-action[data-action="squash"] { color: var(--ansi-magenta); }
   .todo-action[data-action="fixup"] { color: var(--ansi-magenta); }
-  .todo-action[data-action="drop"] { color: var(--intent-error); }
+  .todo-action[data-action="drop"] { color: var(--tx-error); }
 
   .todo-hash {
     color: var(--accent);

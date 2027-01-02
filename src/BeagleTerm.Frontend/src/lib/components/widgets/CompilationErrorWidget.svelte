@@ -49,7 +49,7 @@
   .error-code {
     font-family: var(--font-mono);
     font-size: 0.8em;
-    color: var(--intent-error);
+    color: var(--tx-error);
     background-color: var(--bg-tertiary);
     padding: 1px 4px;
     border-radius: 3px;

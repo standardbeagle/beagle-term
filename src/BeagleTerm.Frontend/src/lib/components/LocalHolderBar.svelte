@@ -52,7 +52,7 @@
 
   .error {
     flex-basis: 100%;
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   button {

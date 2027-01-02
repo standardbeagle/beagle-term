@@ -63,6 +63,6 @@
   }
   .error {
     margin: 0;
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 </style>

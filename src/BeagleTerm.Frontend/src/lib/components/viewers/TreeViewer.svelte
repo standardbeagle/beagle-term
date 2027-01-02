@@ -465,7 +465,7 @@
 
   .error-message {
     flex: 1;
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-size: 0.9em;
   }
 
