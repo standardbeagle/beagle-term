@@ -29,7 +29,7 @@ public sealed class RepeatedOverviewCostTests : IDisposable
     [Fact]
     public async Task ARepositoryIsReadOnce_WhileNothingInItChanges_AndAtOnceWhenSomethingDoes()
     {
-        PreparedRepo.Copy(App, "x", []);
+        PreparedRepo.Copy(App, "feature", [], PreparedCommit.Base("x"));
         var (src, docs, plain) = (Path.Combine(App, "src"), Path.Combine(App, "docs"), Path.Combine(_temp.Path, "plain"));
         foreach (var folder in (string[])[src, docs, plain]) Directory.CreateDirectory(folder);
         Settle(App);
@@ -60,7 +60,7 @@ public sealed class RepeatedOverviewCostTests : IDisposable
         // A repository made inside another one, and one made where there was none.
         foreach (var folder in (string[])[docs, plain])
         {
-            PreparedRepo.Copy(Path.Combine(_temp.Path, "made-" + Path.GetFileName(folder)), "x", []);
+            PreparedRepo.Copy(Path.Combine(_temp.Path, "made-" + Path.GetFileName(folder)), "feature", [], PreparedCommit.Base("x"));
             Directory.Move(Path.Combine(_temp.Path, "made-" + Path.GetFileName(folder), ".git"), Path.Combine(folder, ".git"));
         }
         Assert.Equal(["main", "main", "main", "feature", "feature"], await Branches());
@@ -101,7 +101,7 @@ public sealed class RepeatedOverviewCostTests : IDisposable
     [Fact]
     public async Task ABranchsStart_IsAskedOfGitAgain_OnlyWhenOneOfTheTwoBranchesMoved()
     {
-        PreparedRepo.Copy(App, "x", [], "a");
+        PreparedRepo.Copy(App, "feature", [], PreparedCommit.Base("x"), PreparedCommit.On("feature", "a"));
         await Git("update-ref", "refs/remotes/origin/main", "main");
         Settle(App);
         var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
@@ -139,7 +139,7 @@ public sealed class RepeatedOverviewCostTests : IDisposable
     [Fact]
     public async Task ABranchsStart_IsKnown_ThoughAnotherReferenceIsBroken()
     {
-        PreparedRepo.Copy(App, "x", [], "a");
+        PreparedRepo.Copy(App, "feature", [], PreparedCommit.Base("x"), PreparedCommit.On("feature", "a"));
         await Git("update-ref", "refs/remotes/origin/main", "main");
         // As a power cut leaves it: git then lists no references at all.
         await File.WriteAllTextAsync(Path.Combine(App, ".git", "refs", "heads", "broken"), new string('1', 40) + "\n");
