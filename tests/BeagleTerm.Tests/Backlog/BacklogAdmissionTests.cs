@@ -1,6 +1,7 @@
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Tests.Helpers;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
@@ -17,9 +18,9 @@ public sealed class BacklogAdmissionTests : IDisposable
 
     public void Dispose() => _temp.Dispose();
 
-    private BacklogService NewService(bool plansFirst = false, bool measures = true)
+    private BacklogService NewService(bool plansFirst = false, bool measures = true, string? db = null)
     {
-        var s = new BacklogService(new BacklogStore(null), _time, maxRunning: 64, plansFirst)
+        var s = new BacklogService(new BacklogStore(db), _time, maxRunning: 64, plansFirst)
         {
             NudgeOnChange = false,
             InstanceId = "daemon-1",
@@ -208,16 +209,28 @@ public sealed class BacklogAdmissionTests : IDisposable
     }
 
     [Fact]
-    public async Task Without_a_session_that_is_said_and_not_the_processor_it_last_saw()
+    public async Task A_full_disk_is_said_and_not_what_the_processor_was_like_before_it()
     {
         _cpu = new(Pressure: 90, FreeCores: 0, Cores: 8);
-        var s = NewService();
+        var db = Path.Combine(_temp.Path, "backlog.db");
+        using var s = NewService(db: db);
         var item = Add(s, "a");
         await Tick(s);
         Assert.Equal(BacklogCpuRoom.ShortText, s.WaitOf(item).Text);
-        s.HasSession = () => false;
+
+        using (var full = new SqliteConnection($"Data Source={db};Pooling=False"))
+        {
+            full.Open();
+            using var cmd = full.CreateCommand();
+            cmd.CommandText = "CREATE TRIGGER full_i BEFORE INSERT ON items BEGIN SELECT RAISE(ABORT, 'no'); END;"
+                + "CREATE TRIGGER full_u BEFORE UPDATE ON items BEGIN SELECT RAISE(ABORT, 'no'); END;";
+            cmd.ExecuteNonQuery();
+        }
+        s.Store.Put(s.Store.Get(item.Id)! with { Title = "b" });
         await Tick(s);
-        Assert.Equal(BacklogWaits.NoSession, s.WaitOf(item).Wait);
+
+        Assert.NotNull(s.Store.SaveError);
+        Assert.Equal((BacklogWaits.NotSaved, s.Store.SaveError), s.WaitOf(s.Store.Get(item.Id)!));
     }
 
     private sealed class NoWriter : IPlanWriter
