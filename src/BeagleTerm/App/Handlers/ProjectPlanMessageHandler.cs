@@ -7,7 +7,7 @@ namespace BeagleTerm.App.Handlers;
 
 /// <summary>
 /// What the planning pages ask (<c>plan:*</c>), of every host this window is connected to (<see cref="ConnectedHosts"/>):
-/// <c>plan:overview {refresh?}</c>, <c>plan:attention</c>, <c>plan:work {hostKey, project, refresh?}</c>, <c>plan:machines</c>, <c>plan:accounts</c> and
+/// <c>plan:overview {refresh?}</c>, <c>plan:attention</c>, <c>plan:work {hostKey, project, refresh?}</c>, <c>plan:machines</c>, <c>plan:accounts</c>, <c>plan:tasks</c> and
 /// <c>plan:backlog {hostKey?, move?}</c>, each answered <c>{hosts: [{hostKey, label, kind, result, error, unsupported}]}</c>.
 /// A <c>move</c> is only looked at, and names its host. <c>plan:move {hostKey, …}</c> makes one there (<c>backlog.reorder</c>),
 /// with the <c>order</c> it was looked at on; its answer's <c>undo</c> is sent back the same way to undo it.
@@ -36,6 +36,7 @@ internal sealed class ProjectPlanMessageHandler : IMessageHandler
         register("plan:attention", p => ReadAsync("plan:attention", p, HostKey(p), (proxy, ct) => proxy.AttentionAsync(ct)));
         register("plan:machines", p => ReadAsync("plan:machines", p, HostKey(p), (proxy, ct) => proxy.MachinesAsync(ct)));
         register("plan:accounts", p => ReadAsync("plan:accounts", p, HostKey(p), (proxy, ct) => proxy.AccountsAsync(ct)));
+        register("plan:tasks", p => ReadAsync("plan:tasks", p, HostKey(p), (proxy, ct) => proxy.TasksAsync(ct)));
         register("plan:work", p => HostKey(p) is { } host && Str(p, "project", MaxProjectKeyChars) is { } project
             ? ReadAsync("plan:work", p, host, (proxy, ct) => proxy.WorkAsync(project, Refresh(p), ct))
             : BadRequest("plan:work", p));

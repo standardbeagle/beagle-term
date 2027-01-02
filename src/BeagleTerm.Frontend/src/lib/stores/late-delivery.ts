@@ -61,7 +61,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'getEnvironment', 'getHistory', 'git:worktree:list',
   'history:recent', 'host:resources', 'hosts:list', 'listJobs',
   'modules:list', 'modules:search', 'notice:list', 'notification:list', 'objects:style-check', 'plugins:list',
-  'goal:history', 'goal:list', 'plan:accounts', 'plan:attention', 'plan:backlog', 'plan:machines', 'plan:overview', 'plan:work',
+  'goal:history', 'goal:list', 'plan:accounts', 'plan:attention', 'plan:backlog', 'plan:machines', 'plan:overview', 'plan:tasks', 'plan:work',
   'post:get', 'post:list', 'post:roundDiff', 'service:list',
   'process:listActivity', 'process:look', 'process:messages', 'process:place', 'process:preview', 'process:promptCaches',
   'process:resolve-path', 'process:unplaced', 'process:describe-work', 'process:thread-diff', 'process:thread-hint',
