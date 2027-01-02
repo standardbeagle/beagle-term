@@ -21,7 +21,7 @@ const ask = <T>(page: Page, type: string, payload: Record<string, unknown> = {})
   return request(type, payload, { timeoutMs: 30_000 });
 }, { type, payload }) as Promise<T>;
 
-type Item = { id: string; state: string; processId?: string; planning?: { revision?: number } };
+type Item = { id: string; state: string; processId?: string };
 
 /** As the user's own shell, outside every terminal: it may hand in for any item. */
 function bctl(...args: string[]): string {
@@ -64,30 +64,25 @@ test('finished work is looked at, sent back and accepted, in the window and on t
   execFileSync('git', ['-C', repo, '-c', 'user.name=Sam', '-c', 'user.email=sam@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Start']);
   const file = (name: string, data: string | Buffer) => { const at = tempDir.file(name); fs.writeFileSync(at, data); return at; };
 
-  buildBctl();
-  // Nothing starts until the item has its plan.
-  await ask(localPage, 'backlog:pause');
   const { item } = await ask<{ item: Item }>(localPage, 'backlog:add', { cwd: repo, agent: 'agy', prompt: 'Make the search find a file in a second' });
   const read = async () => (await ask<{ items: Item[] }>(localPage, 'backlog:list')).items.find((i) => i.id === item.id);
   const state = async () => (await read())?.state;
   let window = localPage;
   let phone: Page | null = null;
   try {
-    const commit = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-    const plan = file('plan.json', JSON.stringify({ commit, summary: 'Look files up in an index', touches: ['src/search.ts'], reliesOn: [], testedBy: 'its tests', needs: { cores: 1, memMb: 100, kind: 'test' }, dependsOn: [], questions: [] }));
-    bctl('backlog', 'set-plan', item.id, '--file', plan);
-    await ask(localPage, 'backlog:resume');
-    await expect.poll(async () => {
-      const held = await read();
-      // Ready: started before whatever else waits. It may have begun by itself meanwhile.
-      if (held?.state === 'ready') await ask(localPage, 'backlog:start', { id: item.id, revision: held.planning?.revision }).catch(() => {});
-      return held?.state;
-    }, { timeout: 90_000, message: 'the stand-in agent never ran' }).toBe('running');
+    await expect.poll(state, { timeout: 90_000, message: 'the stand-in agent never ran' }).toBe('running');
     bctl('proof', 'add', item.id, 'video', file('demo.webm', Buffer.from(TINY_FILM.split(',')[1], 'base64')), '--shows', 'The new search finds a file in a second');
     bctl('proof', 'add', item.id, 'report', file('report.html', page('Search answers in a second', '<p>Anyone who looks for a file waits one second instead of four. Measured on 20 searches in a made-up project.</p>')), '--shows', 'What is better, and for whom');
     bctl('proof', 'add', item.id, 'press-release', file('facts.md', 'A search took 4 seconds and takes 1 second now (20 searches, made-up project).\n'), '--shows', 'The facts');
-    bctl('term', 'kill', (await read())!.processId!);
-    await expect.poll(state, { timeout: 60_000, message: 'its session never ended' }).toBe('finished');
+    // The stand-in reads until its input ends; then it has ended well, and the user says that the work is on main.
+    await expect.poll(async () => {
+      const now = await read();
+      if (now?.state === 'running' && now.processId) {
+        // It may end between the look and the key.
+        try { bctl('term', 'key', now.processId, 'ctrl-d'); } catch (error) { console.log(`[proof] ${String(error).split('\n')[1] ?? error}`); }
+      }
+      return now?.state;
+    }, { timeout: 60_000, intervals: [2_000], message: 'its session never ended' }).toBe('finished');
     await ask(localPage, 'backlog:finish', { id: item.id, landed: true });
 
     window = (await filmed(browser, baseURL)) ?? localPage;
@@ -152,7 +147,6 @@ test('finished work is looked at, sent back and accepted, in the window and on t
   } finally {
     await phone?.context().close();
     if (window !== localPage) await window.context().close();
-    await ask(localPage, 'backlog:resume').catch(() => {});
     await ask(localPage, 'backlog:remove', { id: item.id }).catch(() => {});
   }
 });
