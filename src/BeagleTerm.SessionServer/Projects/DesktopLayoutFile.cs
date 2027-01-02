@@ -272,12 +272,13 @@ internal static partial class DesktopLayoutParser
     }
 
     /// <summary>
-    /// Whether the user sees the text as it is: no control character, and none that is invisible or turns the text around,
+    /// Whether the user sees the text as it is: no control character, and none that is invisible, unknown or turns the text around,
     /// which would show a command in the trust question as another than it is.
     /// </summary>
     internal static bool IsShown(string s, int max) =>
         s.Length > 0 && s.Length <= max && !s.EnumerateRunes().Any(r => r == Rune.ReplacementChar || DrawsNothing(r.Value) || Rune.GetUnicodeCategory(r)
-            is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator);
+            is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator
+            or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned);
 
     /// <summary>Letters and marks by their category that draw nothing: joiners, fillers and variation selectors.</summary>
     private static bool DrawsNothing(int rune) => rune is 0x034F or 0x115F or 0x1160 or 0x17B4 or 0x17B5 or 0x2800 or 0x3164 or 0xFFA0

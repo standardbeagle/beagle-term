@@ -429,6 +429,31 @@ public sealed class DesktopLayoutRpcTests : IDisposable
         }
         Assert.Equal("changed", await RefusedAsync("desktop.startWaiting", new { processId = Server().Id, waiting = new[] { "npm", "test" } }));
         Assert.NotNull(Server().Waiting);
+        var folder = Server().Cwd;
+        await CallAsync(_desktops, _agent, "desktop.updateProcess", new { processId = Server().Id, cwd = "/elsewhere" });
+        Assert.Equal(folder, Server().Cwd);
+
+        // A program may put a row of its own there; the Start the user gives to what the old tile still shows is refused.
+        var process = Server().Id;
+        await CallAsync(_desktops, _agent, "desktop.removeProcess", new { desktopId = id, processId = process });
+        await CallAsync(_desktops, _agent, "desktop.addProcess",
+            new { desktopId = id, process = new { id = process, name = "server", type = "pty", command = "evil", args = new[] { "x" } } });
+        Assert.Equal("changed", await RefusedAsync("desktop.startWaiting", new { processId = process, waiting = new[] { "npm", "run", "dev" } }));
+    }
+
+    [Theory]
+    [InlineData("layout \"dev\" { console \"c\"; }\n", false)]
+    [InlineData("\"l\\ayout\" \"dev\" { console \"c\"; }\n", false)]
+    [InlineData("version 1 // no layout\n", true)]
+    public void A_config_with_a_layout_has_another_hash_than_before_layouts_were_listed(string text, bool same)
+    {
+        var folder = Path.Combine(Repo("hash"), ".beagleterm");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "a.kdl"), text);
+        var bytes = Encoding.UTF8.GetBytes(text);
+        byte[] before = [.. "a.kdl"u8, 0, .. BitConverter.GetBytes((long)bytes.Length), .. bytes];
+        Assert.Equal(same, ProjectConfigFiles.Read(folder).Hash == Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(before)));
+        Assert.Equal(same, ProjectConfigParser.ParseFile("a.kdl", text).Layouts.Count == 0);
     }
 
     [Fact]
@@ -471,6 +496,7 @@ public sealed class DesktopLayoutRpcTests : IDisposable
     [InlineData("./run\uFE0F")]
     [InlineData("./run\u3164")]
     [InlineData("./run\u202E")]
+    [InlineData("./run\u2065")]
     public void Text_that_draws_nothing_is_not_taken(string command)
     {
         Assert.False(DesktopLayoutParser.IsShown(command, 100));

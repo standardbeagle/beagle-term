@@ -46,7 +46,7 @@ internal sealed partial class DesktopLayoutSaver(string root, Func<ProcessSnapsh
 
         var panes = desktop.Attachments?.FirstOrDefault(a => a.Kind == DesktopAttachmentKinds.Panes)?.Payload is { } payload
             ? PanesOf(payload, tiles) : null;
-        var title = DesktopLayoutParser.IsShown(desktop.Name, DesktopLayoutParser.MaxTileNameChars) && !LooksSecret([desktop.Name]) ? desktop.Name : null;
+        var title = LooksSecret([desktop.Name]) || Shown(desktop.Name, DesktopLayoutParser.MaxTileNameChars) is not { Length: > 0 } shown ? null : shown;
         // The default column is what a desktop without any has: written out it would only be noise.
         return new(name, title, tiles, columns.SequenceEqual(DockColumns.Default) ? [] : columns, panes, name + DesktopLayoutFile.Extension, 0);
     }
@@ -104,13 +104,27 @@ internal sealed partial class DesktopLayoutSaver(string root, Func<ProcessSnapsh
 
     // ---- names -----------------------------------------------------------------------------------------
 
+    /// <summary>What of a name a file takes: no character that is not seen, and no half of one where it is cut.</summary>
+    private static string Shown(string name, int max)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var r in name.EnumerateRunes())
+        {
+            if (!DesktopLayoutParser.IsShown(r.ToString(), 2)) continue;
+            if (sb.Length + r.Utf16SequenceLength > max) break;
+            sb.Append(r);
+        }
+        return sb.ToString().Trim();
+    }
+
     /// <summary>A name to read and to refer to: the row's own, once each, and never one that carries a secret of its command line.</summary>
     private string NameFor(ProcessSnapshot p)
     {
-        var name = string.Concat(p.Name.EnumerateRunes().Where(r => DesktopLayoutParser.IsShown(r.ToString(), 2))).Trim();
+        // Judged whole and cut after: a part of a secret no longer looks like one.
+        var name = Shown(p.Name, int.MaxValue);
         if (name.Length == 0 || LooksSecret(name.Split(' ')))
             name = p.Type == "pty" && p.Command is { Length: > 0 } c && !LooksSecret([c]) ? c.Split('/', '\\')[^1] : p.Type == "pty" ? LayoutTile.Terminal : p.Type;
-        if (name.Length > DesktopLayoutParser.MaxTileNameChars - 8) name = name[..(DesktopLayoutParser.MaxTileNameChars - 8)].TrimEnd();
+        name = Shown(name, DesktopLayoutParser.MaxTileNameChars - 8); // room for the number that tells two apart
         var taken = _nameOfRow.Values;
         if (!taken.Contains(name)) return name;
         for (var i = 2; ; i++)

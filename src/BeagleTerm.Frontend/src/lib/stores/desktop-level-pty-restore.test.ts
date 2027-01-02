@@ -674,6 +674,12 @@ describe('desktop-level PTY restore', () => {
     expect(mockCreateSessionManager).not.toHaveBeenCalled();
 
     mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-A' });
+    // A program put another command in the row: the tile shows the old one, so nothing runs.
+    desktopStore.remote.startWaiting('tile', 'evil', ['run', 'dev']);
+    desktopStore.remote.startWaiting('tile', 'npm', ['run', 'dev', 'x']);
+    await settle();
+    expect(tile()).toMatchObject({ waiting: ['npm', 'run', 'dev'] });
+    expect(ptyBlocks()).toHaveLength(0);
     // The answer to this window's Start, and the daemon's word to every window.
     desktopStore.remote.startWaiting('tile', 'npm', ['run', 'dev']);
     desktopStore.remote.startWaiting('tile', 'npm', ['run', 'dev']);
