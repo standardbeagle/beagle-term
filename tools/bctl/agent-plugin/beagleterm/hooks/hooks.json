@@ -61,6 +61,13 @@
         ]
       }
     ],
+    "PermissionDenied": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bctl activity hook permission-denied", "timeout": 10 }
+        ]
+      }
+    ],
     "Notification": [
       {
         "hooks": [

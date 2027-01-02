@@ -289,6 +289,9 @@ func TestActivityHook_RelaysTheToolCallAndSubagentItNames(t *testing.T) {
 			map[string]string{"event": "PreToolUse", "toolUseId": "toolu_01", "toolName": "Bash"}},
 		{"post-tool-use-failure", `{"tool_name":"Bash","tool_use_id":"toolu_01","error":"exit 1"}`, "working", "",
 			map[string]string{"event": "PostToolUseFailure", "toolUseId": "toolu_01"}},
+		// Claude's own permission check refused the call (auto mode): what was to run, and why not, stays here.
+		{"permission-denied", `{"tool_name":"Bash","tool_use_id":"toolu_01","tool_input":{"command":"rm -rf x"},"reason":"rm -rf x is not allowed"}`, "working", "",
+			map[string]string{"event": "PermissionDenied", "toolUseId": "toolu_01", "toolName": "Bash"}},
 		{"subagent-start", `{"agent_id":"a-7","agent_type":"Explore"}`, "", "",
 			map[string]string{"event": "SubagentStart", "agentId": "a-7", "agentType": "Explore"}},
 		{"session-end", `{"reason":"prompt_input_exit"}`, "", "", map[string]string{"event": "SessionEnd"}},
