@@ -37,7 +37,8 @@ function processes() {
 /**
  * Linux says so while a crashed process's memory is written down, which takes seconds; elsewhere a crash is not seen. A
  * "corrupted double-linked list" here, now and then on a busy machine, is WebKitGTK's own: its GPU painting threads end while
- * the process is in exit() (https://bugs.webkit.org/show_bug.cgi?id=303336).
+ * the process is in exit() (https://bugs.webkit.org/show_bug.cgi?id=303336). The app ends that process before it gets there
+ * (WebKitPageProcess), so here it is a fault.
  */
 function isCrashing(pid) {
   try { return /^CoreDumping:\s*1/m.test(fs.readFileSync(`/proc/${pid}/status`, 'utf8')); } catch { return false; }

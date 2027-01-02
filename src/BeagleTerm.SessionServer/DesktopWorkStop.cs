@@ -312,5 +312,8 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool 
     /// <summary>Whether a tile's row is this host's own, whatever address it names (<see cref="OwnHostProof"/>).</summary>
     internal bool ProvesOwn(ProcessSnapshot p) => _own.Proves(p);
 
+    /// <summary>Whether this daemon is the one on the window's own computer, whose rows name no host.</summary>
+    internal bool OnWindowsComputer => localHost;
+
     private bool IsLocalTab(string? kind, string? uri) => localHost && kind is (null or "local") && string.IsNullOrEmpty(uri);
 }

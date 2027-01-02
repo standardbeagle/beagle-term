@@ -31,7 +31,8 @@ internal sealed partial class DesktopRpcHandler
         // Window requests (window.call, forwarded edits, focus/split) go to LOCAL windows only, and a
         // connection can turn remote or into a terminal's after it subscribed, so the feed asks it each time.
         if (!_feed.Subscribe(client.Id, window, line => client.WriteLineAsync(line, CancellationToken.None),
-                () => client.IsLocalWindow))
+                () => client.IsLocalWindow,
+                request.GetStringParam("hostUri") is { } uri && Projects.DesktopLayoutParser.IsHost(uri) ? uri : null))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Too many desktop subscribers", ct);
             return;

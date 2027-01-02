@@ -104,6 +104,11 @@ A named set of terminals, chats and **panels** with their layout. It belongs to 
 - States: open (a tab), or detached, which the sidebar lists under "Closed here".
 - Avoid: tab (only the strip's button for a desktop), workspace.
 
+**Desktop layout**
+A **desktop**'s arrangement as a file in a repository, from which the desktop can be made again.
+- States of a terminal made from one: waiting (it shows its command and a Start button), then as any other.
+- Avoid: session (Zellij's and tmux's word for a running one), template, profile. The code's `LayoutService` and `DesktopLayout` are about every desktop.
+
 **Close**
 To take a **desktop** or a chat out of view while its work goes on. For a desktop the code also says detach.
 - Avoid: exit, end.
@@ -370,6 +375,15 @@ The branch the work of a **backlog item** starts from and ends on, where that is
 The one download a **host** runs in a repository to bring the remote's branches here for the **backlog**. It goes on when whoever asked no longer waits
 ("still being fetched"), and waits longer after each failure. In the code: `BacklogFetch`; a branch that failed more than once in a row is a `FetchTrouble`.
 - Avoid: sync, pull (that changes a worktree), poll.
+
+**Young agent**
+One that started less than five minutes ago. The processor does not show yet what it will use, so the **backlog** counts it at what agents on
+this **host** usually use. In the code: `BacklogCpuRoom.YoungFor`, `BacklogAgentUse`.
+
+**Folder reading**
+What git last said of the files in a **backlog item**'s folder that are not committed, and when. It is *stale* once there is a reason to read the folder again. In
+the code: `FolderReading`, kept by `WorktreeFiles`.
+- Avoid: snapshot, scan, cache.
 
 **Agent slot**
 Room for one working **agent** on a **host**. An agent that only waits can give it up and keep its terminal.

@@ -281,6 +281,7 @@ internal sealed partial class BacklogService
                 if (ended.SettlesBranches && SettlerOfAll(items, ended.Project) is not null) return Refuse("Another agent settles this project's old branches by now");
                 if (!byUser && HeldNow.Blocks(ended.Project)) return Refuse("The backlog is paused, and only the user may reopen an item then, in the window");
                 if (!byUser && NoPlaceFor(ended.Agent!, SlotsHeld(items), SlotsHeld(items), items) is { } full) return Refuse(full);
+                if (!byUser && _cpuRoom.For(ended) is { } cpu) return Refuse(cpu);
                 _reopening = id;
             }
             // Nobody cleans up in there meanwhile.

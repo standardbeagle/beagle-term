@@ -350,7 +350,7 @@
     white-space: nowrap;
   }
 
-  /* Same shape as FileTree.svelte's root Retry and App.svelte's .filetree-ask-again. */
+  /* Same shape as FileTree.svelte's root Retry and FileTreePanel.svelte's .filetree-ask-again. */
   .retry {
     flex-shrink: 0;
     padding: 0 8px;

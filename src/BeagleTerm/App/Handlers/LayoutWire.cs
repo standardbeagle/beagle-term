@@ -49,7 +49,7 @@ internal static class LayoutWire
     public static IEnumerable<object> ToRestoredPayloadFor(LayoutSnapshot snapshot, string host)
         => snapshot.Desktops.Select(d => ToDesktop(d, host));
 
-    private static object ToDesktop(DesktopSnapshot d, string? host) => new
+    internal static object ToDesktop(DesktopSnapshot d, string? host) => new
     {
         host,
         id = d.Id,
@@ -87,6 +87,8 @@ internal static class LayoutWire
             sessionKey = p.SessionKey,
             // The argv a desktop-level PTY was started with; a restart relaunches exactly this.
             args = p.Args,
+            // A layout's command that waits for the user's Start; args is null until then.
+            waiting = p.Waiting,
             // The tags the daemon mirrored onto the row. Restore reads `beagle:readonly` from them: a
             // read-only terminal lost to a restart offers no Restart (there is nothing to re-run).
             tags = p.Tags,

@@ -89,6 +89,8 @@ if ($IsolatedRuntime) {
     # the documented auto-approve for fixtures that must run the build under test (see
     # MessageRouter.AutoReplaceServerEnvVar). Never set it for a real user.
     $env:BEAGLE_AUTO_REPLACE_SERVER = '1'
+    # The browsers keep this host busy, and a backlog item would wait for that.
+    $env:BEAGLE_BACKLOG_CPU_STOP_AT = 'off'
     Write-Host "Replace stale remote session servers without asking (headless)" -ForegroundColor Gray
     # The vault's test unlock: DPAPI refuses the key-authenticated SSH logon the Windows E2E boxes run
     # the backend under, so the e2e instance's vault key is wrapped with this fixed test passphrase

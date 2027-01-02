@@ -330,6 +330,9 @@ public sealed class AppHost : IDisposable, IAsyncDisposable
         DiagnosticLog.Log("[AppHost] window closing");
         _probe?.Dispose();
         _transport.Dispose();
+        // Every way to close comes through here: the window's button, Exit, a stop signal. The transport is closed, so
+        // nothing the page still says would arrive.
+        if (OperatingSystem.IsLinux()) WebKitPageProcess.End();
         return false; // Allow close
     }
 

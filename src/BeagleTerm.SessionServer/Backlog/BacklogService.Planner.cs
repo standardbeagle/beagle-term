@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.SessionServer.Capabilities.AccountOutlook;
@@ -232,23 +233,86 @@ internal sealed partial class BacklogService
     private readonly CancellationTokenSource _closing = new();
 
     /// <summary>
-    /// Looks at the repositories, then has plans written as long as one is due, on the thread pool. A hand-over to another daemon ends it:
+    /// Looks at the repositories, and has plans written as long as one is due, on the thread pool. A hand-over to another daemon ends it:
     /// that one begins the plan again, and removes the copy it was written in.
     /// </summary>
-    private void LookSoon()
+    /// <param name="why">Who asks, for the log.</param>
+    private void LookSoon([CallerMemberName] string why = "") => InBackground("looking at the plans", async ct =>
+    {
+        await RemovePlanFoldersAsync(ct).ConfigureAwait(false);
+        await Task.WhenAll([WatchSoonAsync(why, ct), .. Enumerable.Range(0, MaxPlanners).Select(_ => PlanAllAsync(ct))]).ConfigureAwait(false);
+    });
+
+    /// <summary>Reads what these items changed now, whatever was read before: something was said of them. What else follows comes with the next look.</summary>
+    private void LookAtOnce(IReadOnlyList<string> ids, [CallerMemberName] string why = "")
+    {
+        InBackground("looking at what an item changed", async ct =>
+        {
+            foreach (var id in ids) await LookAtWorkAsync(id, null, ct).ConfigureAwait(false);
+        });
+        LookSoon(why);
+    }
+
+    private void InBackground(string what, Func<CancellationToken, Task> work)
     {
         if (Volatile.Read(ref _disposed) != 0 || !NudgeOnChange || !PlansFirst || _displaced) return;
         _ = Task.Run(async () =>
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token, FreezeToken);
-            try
-            {
-                await RemovePlanFoldersAsync(cts.Token).ConfigureAwait(false);
-                await Task.WhenAll([WatchAsync(cts.Token, WorkLookEvery), .. Enumerable.Range(0, MaxPlanners).Select(_ => PlanAllAsync(cts.Token))]).ConfigureAwait(false);
-            }
+            try { await work(cts.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-            catch (Exception ex) { ServerLog.Log($"backlog: looking at the plans failed ({ex.GetType().Name}: {ex.Message})"); }
+            catch (Exception ex) { ServerLog.Log($"backlog: {what} failed ({ex.GetType().Name}: {ex.Message})"); }
         });
+    }
+
+    /// <summary>A look asked for sooner than this after another is made when the time is over, once for all who ask until then.</summary>
+    internal static readonly TimeSpan LooksApart = TimeSpan.FromSeconds(10);
+    private readonly SemaphoreSlim _watchTurn = new(1, 1);
+    /// <summary>Who asked for the look that has not begun yet; empty: there is none.</summary>
+    private readonly List<string> _watchAskedBy = [];
+    private long? _watchedAt;
+
+    /// <summary>
+    /// The look everybody shares who only follows the work. Asked for during one, another comes after it, since the one under way may have passed
+    /// what changed; however many ask, it is one.
+    /// </summary>
+    internal async Task WatchSoonAsync(string why, CancellationToken ct)
+    {
+        lock (_watchAskedBy)
+        {
+            var waits = _watchAskedBy.Count > 0;
+            if (!_watchAskedBy.Contains(why)) _watchAskedBy.Add(why);
+            if (waits) return;
+        }
+        var (inTurn, begun) = (false, false);
+        try
+        {
+            await _watchTurn.WaitAsync(ct).ConfigureAwait(false);
+            inTurn = true;
+            if (_watchedAt is { } last && LooksApart - _time.GetElapsedTime(last) is var wait && wait > TimeSpan.Zero) await Task.Delay(wait, _time, ct).ConfigureAwait(false);
+            var asked = TakeAskers();
+            begun = true;
+            await WatchAsync(ct, WorkLookEvery, asked).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (!begun) TakeAskers();
+            if (inTurn)
+            {
+                if (begun) _watchedAt = _time.GetTimestamp();
+                _watchTurn.Release();
+            }
+        }
+
+        string TakeAskers()
+        {
+            lock (_watchAskedBy)
+            {
+                var all = string.Join(", ", _watchAskedBy);
+                _watchAskedBy.Clear();
+                return all;
+            }
+        }
     }
 
     private async Task PlanAllAsync(CancellationToken ct)
@@ -257,23 +321,13 @@ internal sealed partial class BacklogService
         while (await PlanNextAsync(ct).ConfigureAwait(false)) { }
     }
 
-    /// <summary>
-    /// Room for planning that nobody waits for: the machine is not full. A second plan at the same time only where its
-    /// capacity is measured and free, so that what runs is not slowed by a guess.
-    /// </summary>
-    private bool RoomToPlan(BacklogItem item)
-    {
-        if (NoRoom is not null) return false;
-        var room = RoomFor(item).State;
-        return _planning.Count == 0 ? room != BacklogRoom.Full : room == BacklogRoom.Free;
-    }
-
     /// <summary>Has the next plan written, when one is due. False: none was, or as many as may be are being written.</summary>
     public async Task<bool> PlanNextAsync(CancellationToken ct)
     {
         if (!PlansFirst || PlanWriter is not { } usual || IsFrozen || ServerEnds() || _store.SaveError is not null) return false;
         await LookAtAccountAsync(ct).ConfigureAwait(false);
         var writer = _spareWrites && SparePlanWriter is { } spare ? spare : usual;
+        LookAtCpu();
         BacklogItem item;
         bool lookFirst;
         lock (_gate)
@@ -282,7 +336,8 @@ internal sealed partial class BacklogService
             var items = _store.List();
             var facts = Facts(items);
             bool IsBeingPlanned(BacklogItem i) => _planning.Contains(i.Id);
-            bool MayPlan(BacklogItem i) => (!_planAgain.TryGetValue(i.Id, out var at) || at <= Now) && !(_lookedOver.Contains(RepositoryOf(i)) && WantsOverview(i, items));
+            // A planner is an agent too. What the user asked for is planned whatever the processor says: PlanTurn does not ask this of it.
+            bool MayPlan(BacklogItem i) => _cpuRoom.For(i) is null && (!_planAgain.TryGetValue(i.Id, out var at) || at <= Now) && !(_lookedOver.Contains(RepositoryOf(i)) && WantsOverview(i, items));
             var room = items.FirstOrDefault(i => i.State == BacklogStates.Entered && !IsBeingPlanned(i) && (i.IsPlanDue || MayPlan(i))) is { } some && RoomToPlan(some);
             if (PlanTurn.Next(items, i => Weigh(i, facts), i => ChangedSince(i).Count > 0, _store.Pause, PlanSettings, PlanChecks, _accountShort, room, MaxRunning - SlotsHeld(items),
                     IsBeingPlanned, MayPlan, Now, IsPutBackNews) is not { } next) return false;

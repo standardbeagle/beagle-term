@@ -4,22 +4,25 @@ Scripted, re-recordable promo videos of BeagleTerm. Each video is a directory wi
 for agnt's scripted demo engine (`site/screenshots/engine` in github.com/standardbeagle/agnt,
 fetched and pinned by `fetch-engine.sh`). The engine renders title cards, records browser segments
 that drive the real UI with Playwright, records terminal segments with VHS, adds narration and
-burned-in captions, puts the Standard Beagle logo on, and writes `out/<name>.webm` + `.vtt`.
+burned-in captions, puts the Standard Beagle logo on, and writes `out/<name>.webm` + `.vtt`. The film is cut by filmcut, agnt's
+own program, which encodes the picture once and writes the MP4 and the poster's picture in the same run.
 
 ```
 scripts/demo-video/
   fleet.sh               record (or rehearse) on a fleet runner and copy the result back
   record.sh              record + assemble + deliver one video on THIS machine
   house.json             what every video shares: stack, viewport, frame rate, brand, caption band, voice
-  fetch-engine.sh        the pinned agnt engine + Playwright, cached under ~/.cache/bt-demo-engine
+  fetch-engine.sh        the pinned agnt engine + Playwright + filmcut, cached under ~/.cache/bt-demo-engine
   start-demo-stack.mjs   the app under demo: an isolated backend + daemon + Vite (setup.upstream)
   stack/Dockerfile       the box the stack runs in: hostname devbox, user demo
   rehearse.mjs           run segments without recording; a screenshot at every d.mark()
   summit-review.sh       have the summit panel score how a film was made (BEAGLE_DEMO_SUMMIT=1)
-  finish.sh              poster still + animated webp from an assembled video (record.sh does this)
+  finish.sh              the poster of a finished film, and on request a README animation (record.sh runs it)
   lib/spec.mjs           loadSpec(demoDir): house.json with the video's demo.json over it
   lib/voice.mjs          speaks a video's narration where the key is; the runner gets only the sound
-  lib/evidence.py        what a recording cost: stages, cores, memory and every ffmpeg call, for the review
+  lib/stamp.mjs          skips a build step when nothing it reads or made has changed
+  lib/check-film.sh      is a film whole: sound, picture, lengths and colour labels, before it replaces the last one
+  lib/evidence.py        what a recording cost: stages, the parts of "assemble", cores, memory and every ffmpeg call, for the review
   lib/beagle.mjs         segment helpers: cursor dot, human-paced typing, readiness waits, desktops
   lib/ssh-host.mjs       setup.upstream of a video with an SSH host: the stack plus a container named build-server
   lib/stack.mjs          act inside the running stack from a segment: stackSh, bctl
@@ -46,9 +49,18 @@ scripts/demo-video/
 
 ## Requirements (the recording host)
 
-ffmpeg/ffprobe, node, dotnet 10 SDK, pnpm, go, git, docker and `vhs` (terminal segments).
-`fetch-engine.sh` installs Playwright and its Chromium beside the engine. The fleet runners have all of these; the agent hub
-records nothing (it builds nothing), so use `fleet.sh` from there.
+ffmpeg/ffprobe, node, dotnet 10 SDK, pnpm, go, git, docker and `vhs` (terminal segments). For filmcut: cargo (Rust 1.88 or
+newer), a C compiler, and `libvpx-dev`, `libopus-dev` and `libturbojpeg0-dev`.
+`fetch-engine.sh` installs Playwright and its Chromium beside the engine, and `fetch-engine.sh --film`, which `record.sh` uses,
+also builds filmcut there, once per pinned engine. What filmcut lacks is named before anything is built, and the recording
+stops. Rehearsals and the voice need none of it. The fleet runners have all of these (`deploy-build-deps.sh` in dev-setup
+installs the three libraries); the agent hub records nothing (it builds nothing), so use `fleet.sh` from there.
+
+`fleet.sh` books 3 cores and 3 GB, and 4 cores and 3.5 GB for a film with SSH hosts. That has room for the recording and for
+all its containers at their caps. Fifteen recordings on 2 January 2027 used 1.3 to 1.8 cores on average and at most 2.2 GB, containers
+included. Cutting the film takes 2.9 cores on average, and up to 5 for a few seconds where the runner has them.
+
+A recording holds its engine until it ends: one that fetches another pin removes the older engines, but not one in use.
 
 Without docker (or with `BEAGLE_DEMO_CONTAINER=0`) the stack runs natively. That works, but the
 backend and daemon then report the recording machine's real name and user to the UI, which a
@@ -68,19 +80,51 @@ beaglectl secret run MINIMAX_AUTH_TOKEN -- node scripts/demo-video/lib/voice.mjs
 scripts/demo-video/record.sh close-the-window
 ```
 
-`record.sh` runs `start-demo-stack.mjs --prepare` (incremental .NET build, frontend deps, a static
-`bctl`, the stack image), records and assembles with the engine, then writes
-`<name>.webm`, `<name>.mp4`, `<name>.vtt`, `<name>-poster.webp`, `<name>-demo.webp` (README animation) and
-`<name>.timing.txt` to `BEAGLE_DEMO_DELIVER/<name>/` and deletes the raw takes and mezzanines
+`record.sh` runs `start-demo-stack.mjs --prepare` (the .NET build, frontend deps, a static
+`bctl`, the stack image; each step is a stage of its own in the evidence), records and assembles with the engine, then writes
+`<name>.webm`, `<name>.mp4`, `<name>.vtt`, `<name>-poster.webp` and
+`<name>.timing.txt` to `BEAGLE_DEMO_DELIVER/<name>/`, all of them or none, and deletes the raw takes and mezzanines
 (`KEEP_TAKES=1` keeps them for `--only` / `--assemble-only`). The engine's own flags pass through:
 `--inspect` renders contact sheets for choosing `keep` cuts.
 
 Both video files are in the limited colour range (`lib/deliver-video.sh`): full-range films stopped at their first picture in a
 viewer's BeagleTerm, although they played on every test machine.
 
-Two recordings on one machine wait for each other (a lock per frontend port). `fleet.sh` keeps its
-fleet-run worktree (`FLEET_NAME`, default `bt-demo-videos`) so the next build is incremental; use
+Before a film takes the place of the one delivered earlier, `lib/check-film.sh` looks whether it is whole: picture and sound in
+both files, both as long as `<name>.timing.txt` says, the sound up to the last word at least and equally long in both, and in the
+MP4 the limited range and a name for the matrix, the primaries and the transfer. If anything is wrong it says all of it, nothing
+is delivered, and the earlier film stays. filmcut's films are BT.601 and say so; a film converted here is BT.709.
+
+filmcut makes the MP4 (`"mp4": true` in `house.json`) and the picture for the poster while it cuts the film. The poster shows the
+film at `POSTER_AT`, else at the demo's `"poster"`, else at 6 s. With `AGNT_DEMO_RENDERER=ffmpeg` there is neither, and
+`lib/deliver-video.sh` and `finish.sh` make them from the finished WebM, which takes longer and more memory. `finish.sh` run by
+itself also takes the poster from the WebM.
+
+A README animation, `<name>-demo.webp`, is made only on request: `"animation": true` in the `demo.json`, or
+`BEAGLE_DEMO_ANIMATION=1`. It is for a hero of 15 to 18 s; one of 93 s took 49 s to make and 21 MB. For a film already
+delivered, `BEAGLE_DEMO_ANIMATION=1 scripts/demo-video/finish.sh <demo-dir>` makes it without recording again.
+
+Two recordings on one machine each take a frontend port of their own (a lock per port). `fleet.sh` keeps its
+fleet-run worktree (`FLEET_NAME`, default `bt-demo-videos`) so the next recording needs no build; use
 your own `FLEET_NAME` when another agent is recording, and `fleet-run done --name <it>` at the end.
+
+The .NET build takes about 80 to 110 s of a recording, and is skipped when nothing has changed (`lib/stamp.mjs`): the contents of what it
+reads, uncommitted and untracked files included, its flags, the SDK, and the files it made. In doubt it builds. To force it,
+delete `scripts/demo-video/.bin/dotnet.stamp`. The app shows the last commit that changed what it is built from, not HEAD.
+
+`fleet.sh --each <demo> <demo>` records several films in one run. It builds once, before the first, for what all of them need; if
+that fails, no film is recorded.
+
+### When a recording fails
+
+`record.sh` and `fleet.sh` name the stage it failed in and end with an error. What was gathered, at least the stages and
+their times, is in `out/failed/<name>/`; `fleet.sh` brings it back from the runner and adds `evidence.md` and the run's log.
+Nothing of the film is delivered, and a film delivered earlier stays as it is. The raw takes are deleted, unless
+`KEEP_TAKES=1` was set or the run worked on takes kept earlier (`--only`, `--assemble-only`).
+
+A film that was recorded but could not be copied stays on the runner; `fleet.sh` says where, and the next recording of that
+film under the same `FLEET_NAME` replaces it. Every step has a limit: `BEAGLE_DEMO_TAKE_TIMEOUT` (15m) for recording and assembling, and
+`FLEET_MAX_TIME` for the run on the runner, without its wait for room (45m, and 30m more for each further film of `--each`).
 
 Shared settings: `house.json` holds them once, and a `demo.json` says only what is its own. A key in
 `demo.json` wins over the house's (`"captionBand": 100`), objects merge key by key (`"setup":
@@ -90,9 +134,7 @@ are relative to the file they stand in.
 Branding: the house `brand` puts the logo in the `captionBand` of every demo,
 so it sits in the caption strip for the whole video and never over the app. Without a band the
 engine shows it on cards only, which is not enough for a delivered video.
-Say "BeagleTerm" in at least one narration line: the band's wordmark lights up when the name is
-spoken, and with no line saying it the engine's final mux hangs at full CPU instead of finishing
-(`record.sh` refuses such a spec, and bounds every take at `BEAGLE_DEMO_TAKE_TIMEOUT`, 35m).
+The band's wordmark lights up when a narration line says "BeagleTerm".
 
 ## Voice and picture
 
@@ -126,17 +168,18 @@ scripts/demo-video/summit-review.sh scripts/demo-video/out/summit/close-the-wind
 ```
 
 With `BEAGLE_DEMO_SUMMIT=1` the recording also writes down when each stage began, the cores and memory it used, and every
-ffmpeg call. Then the summit panel scores two subjects by
+ffmpeg call. `evidence.md` splits "assemble" into its parts (the stop of the app, cards, captions, the cut, the pacing check), each
+with the time in which a program ran and the rest, and adds filmcut's own report of the cut. Then the summit panel scores two subjects by
 [docs/content/summit-rubric-optimization.md](../../docs/content/summit-rubric-optimization.md): **fleet**, recording on a
 runner, and **filmcut**, agnt's replacement for ffmpeg. `out/summit/<name>/` gets `evidence.md` and, per subject, `scores.md`
-with the problems and improvements. The review files no tasks: check a judge's claim against the code first. The first round
-and its tasks are in [docs/design/film-pipeline-summit/round-1.md](../../docs/design/film-pipeline-summit/round-1.md).
+with the problems and improvements. The review files no tasks: check a judge's claim against the code first. The rounds so
+far and their tasks are in [docs/design/film-pipeline-summit/](../../docs/design/film-pipeline-summit/), the latest in `round-2.md`.
 
 Without the setting nothing changes. The delivered files are the same either way, and a missing panel, judge or evidence
 never fails a recording. The judges run where `fleet.sh` runs, because their accounts are there.
 
-The pinned engine makes films with ffmpeg. To record one with filmcut, put an engine and a built filmcut on the runner and
-name both: `AGNT_ENGINE_DIR`, `AGNT_FILMCUT` and, with an older engine, `AGNT_DEMO_RENDERER=filmcut`. `fleet.sh` passes them on.
+To compare, `AGNT_DEMO_RENDERER=ffmpeg` makes the film with ffmpeg. To try another engine or filmcut, name what is on the
+runner with `AGNT_ENGINE_DIR` and `AGNT_FILMCUT`. `fleet.sh` passes all three on.
 
 ## The stack under demo
 
@@ -147,7 +190,7 @@ By default it runs inside the `stack/Dockerfile` image: it starts `docker run` o
 checkout mounted at `/opt/beagleterm`, hostname `devbox`, the user `demo` (the host's uid, so files
 it writes in the checkout stay yours) and HOME `/home/demo`, publishes only the frontend port, and
 turns the engine's SIGTERM into `docker stop`. The container is capped at `BEAGLE_DEMO_STACK_CPUS`
-(3) and `BEAGLE_DEMO_STACK_MEM` (4g), because docker runs it outside the caller's cgroup. The box
+(2) and `BEAGLE_DEMO_STACK_MEM` (2g), because docker runs it outside the caller's cgroup; `fleet.sh` passes both on. The box
 has git, htop, vim, less, man, tmux and python3-pil for the terminals to use. Inside it:
 
 - one root (`$TMPDIR/beagleterm-demo`, or a fresh `mkdtemp` one if that is taken) holds TMPDIR

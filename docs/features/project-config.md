@@ -8,6 +8,8 @@ The config lives in `<repo>/.beagleterm/`, at the root of the git working tree. 
 
 - **recognizers**: which commands are builds, tests or lints, and how to read their output
   (the Checks chip; see [checks.md](checks.md));
+- **desktop layouts**: a desktop's terminals, panels and panes, to open from the repository
+  (see [desktop-layouts.md](desktop-layouts.md));
 - **panels** (reserved): process-fed tool panels;
 - **notification rules** (reserved): how a tool's notices are routed.
 
@@ -142,6 +144,11 @@ Without a matching line the daemon uses, in this order: the agent it found in th
 configured recognizers above, whether the program has taken the whole screen (`htop`), and a short list of well-known
 servers, monitors and script runners (`WorkKindRule`).
 
+### Desktop layouts
+
+`layout "<name>" { … }` is a desktop to open: [desktop-layouts.md](desktop-layouts.md). `bctl desktop save` writes one. Layouts
+are read from the repository only, not from the user's own config.
+
 ### The user's own config and precedence
 
 The same schema in `~/.beagleterm/config/*.kdl` (on each host, beside `~/.beagleterm/plugins`) is the
@@ -168,7 +175,7 @@ The parser is strict on purpose. A misspelt section in a file a repository ships
 skipped. Every error names its file and line:
 
 ```
-kw.kdl:3: unknown section "recogniser" (expected version, recognizer, dock, panel, notify)
+kw.kdl:3: unknown section "recogniser" (expected version, recognizer, dock, layout, panel, notify)
 kw.kdl:7: unknown entry "shell" in recognizer "kw" (expected match, kind, tool, parser)
 kw.kdl:9: match: kind="deploy" is not a kind (build, test or lint)
 kw.kdl:4: recognizer "kw" has no kind (build, test or lint); it is required unless every match line gives kind=
@@ -206,8 +213,23 @@ when a terminal is opened in the repository, when a check runs there, or when a 
   `beagleterm.project-config`;
 - titled "Trust this project's BeagleTerm config?";
 - its body names the repository, the files, the config hash, **every program an `exec` parser would
-  run** with its arguments, the recognizers, the reserved sections and every error;
+  run** with its arguments and the check it belongs to, every entry of every desktop layout with its command and
+  host, every `dock` line, the checks every other recognizer takes and how it reads them, the reserved sections and the errors (the first 20, and how many more);
 - its buttons are **Trust** and **Ignore**.
+
+**It shows everything that trusting allows.** No list and no command is cut, and errors, which allow nothing, are the only
+thing shortened. Arguments are quoted where a shell would need it, so `"a b"` and `"a" "b"` read differently. A character that
+draws nothing or changes the direction of the text, and a space that is not the plain one, is written as its code: `⟨U+202E⟩`.
+Words written from right to left keep their place in the line.
+`bctl project config` writes them the same way; its `--json` is the reply as it is.
+
+A config whose question would be longer than a notice holds (64 KB) **cannot be trusted**: its notice says so and has only
+**Ignore**. Move long commands into a script in the repository, or keep fewer recognizers.
+
+An answer records that it was given to this complete question. A "trusted" from before that is asked about once more if the
+question of that time left out or changed something the config asks for (`EarlierQuestionLeftOut`); any other answer stands.
+Trust is saved only when the notice pressed showed exactly what the files ask for now, so a question an earlier daemon asked in
+other words is asked again.
 
 It is asked once per root and hash. Looking again does not post it again or mark it unread. A config
 still unanswered after a daemon restart, whose notice is still in the queue, is not asked again.

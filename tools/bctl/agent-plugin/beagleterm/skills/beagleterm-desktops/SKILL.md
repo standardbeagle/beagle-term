@@ -1,6 +1,6 @@
 ---
 name: beagleterm-desktops
-description: Make, rename, close, reopen and shut down BeagleTerm desktops (the window's tabs), move terminals between them, dock a terminal in the drawer, and bring a desktop or terminal forward, with bctl desktop or the desktop_* MCP tools, from any host's terminal. Use when organising work into tabs, giving a team of agents its own desktop, parking a terminal out of the way, or showing the user a desktop.
+description: Make, rename, close, reopen and shut down BeagleTerm desktops (the window's tabs), move terminals between them, dock a terminal in the drawer, save a desktop's layout to the repository and open one from it, and bring a desktop or terminal forward, with bctl desktop or the desktop_* MCP tools, from any host's terminal. Use when organising work into tabs, giving a team of agents its own desktop, parking a terminal out of the way, or showing the user a desktop.
 ---
 
 # BeagleTerm desktops
@@ -63,6 +63,21 @@ that can wait in a compact one; columns themselves are the user's to add, remove
 In the window, a click on a docked terminal's card undocks it: it comes to the front and keeps
 its place in the desktop's list. Bringing a docked terminal forward any other way undocks it too.
 
+## Save a layout, and open one
+
+A repository can ship desktop layouts as files (`.beagleterm/<name>.layout.kdl`), so a teammate gets the
+same desktop:
+
+    bctl desktop save fleet --name dev     # the desktop's panels, places, folders, hosts and commands
+    bctl desktop layouts                   # this repository's layouts, and what each would start
+    bctl desktop open dev                  # a desktop from one (--another for a second copy)
+
+`save` leaves out chats, environment values and any command that looks like it holds a secret; `notes` says
+what. An existing file is kept unless you pass `--replace`. `open` makes nothing until the user trusts
+the repository's config in the window (the question is in their Inbox; saving a layout asks it again), and
+then its commands wait for the user's Start unless the file says `wait=false`. You cannot press Start: tell
+the user the desktop is ready. A layout that is open already is shown, not doubled (`opened` is false).
+
 ## Other hosts' desktops
 
 An edit of a desktop another host owns (a desktop on the Windows machine, from a terminal on an SSH
@@ -77,6 +92,7 @@ keyboard; otherwise the tab is marked for attention, so a script never steals fo
 
 `desktop_list`, `desktop_new`, `desktop_rename`, `desktop_close`, `desktop_attach`,
 `desktop_shutdown`, `desktop_move`, `desktop_dock` (undock=true for a pane, column for a dock column), `desktop_pin`,
+`desktop_layouts`, `desktop_save_layout` and `desktop_open_layout` are the layout verbs.
 `desktop_focus` and `desktop_split` take the same references and an optional `host`.
 
 Exit status: 0 done, 125 nothing matched, 1 refused (the message says why).

@@ -101,6 +101,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         // trail. One table of ops shared with the GUI's own layout (ConsoleOps); each is desktop.{op}.
         foreach (var op in ConsoleOps.All)
             Register("desktop." + op, RpcWork.Plumbing, ConsoleMutate(op));
+        RegisterLayouts(); // desktop layouts as files (DesktopRpcHandler.Layouts.cs)
         // Live updates, window requests and cross-host forwarding (DesktopRpcHandler.Live.cs).
         Register("desktop.subscribe", RpcWork.Plumbing, HandleSubscribe);
         Register("desktop.focus", RpcWork.Plumbing, HandleFocus);
@@ -838,8 +839,10 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         var prior = owner?.Processes.First(p => p.Id == processId);
         // What will be stored: a re-add without arguments keeps the row's own (LayoutService.AddProcess).
         if (!LaunchLimits.Fits(command, args ?? prior?.Args)) throw TooLong("args");
-        RefuseOverTotal(desktop, LineChars(command, args ?? prior?.Args),
-            from == desktopId ? LineChars(prior?.Command, prior?.Args) : 0, "the command line");
+        var waiting = JsonArgs(el, "waiting");
+        if (waiting is { Count: > 0 } && !LaunchLimits.Fits(waiting[0], waiting.Skip(1).ToArray())) throw TooLong("waiting");
+        RefuseOverTotal(desktop, LineChars(command, args ?? prior?.Args) + LineChars(null, waiting),
+            from == desktopId ? LineChars(prior?.Command, prior?.Args) + LineChars(null, prior?.Waiting) : 0, "the command line");
         var added = new DesktopProcess
         {
             Id = processId,
@@ -860,6 +863,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             DaemonInstanceId = JsonString(el, "daemonInstanceId", MaxFieldChars),
             SessionKey = JsonString(el, "sessionKey", MaxFieldChars),
             Args = args,
+            Waiting = waiting is { Count: > 0 } ? waiting : null,
             NameSource = ProcessNameSources.Normalize(JsonString(el, "nameSource", 16)),
             Place = ProcessPlaces.Normalize(JsonString(el, "place", ProcessPlaces.MaxChars)),
         };
@@ -1060,7 +1064,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     private void RefuseOverTotal(DesktopSnapshot? desktop, long now, long was, string what)
     {
         if (desktop is null || now <= was) return;
-        var others = desktop.Processes.Sum(p => LineChars(p.Command, p.Args))
+        var others = desktop.Processes.Sum(p => LineChars(p.Command, p.Args) + LineChars(null, p.Waiting))
             + (desktop.Attachments?.Sum(a => (a.Payload?.Length ?? 0) + LineChars(a.Command, null)) ?? 0) - was;
         if (others + now > MaxDesktopPayloadBytes)
             throw new Invalid($"{what} would take this desktop over {MaxDesktopPayloadBytes} characters ({others} held, {now} more)", "too-large");
@@ -1119,10 +1123,10 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : null;
 
     /// <summary>The argv, or null. A non-string element rejects the whole list: an argv with a hole in it relaunches a different command.</summary>
-    private static IReadOnlyList<string>? JsonArgs(JsonElement el)
+    private static IReadOnlyList<string>? JsonArgs(JsonElement el, string name = "args")
     {
-        if (!el.TryGetProperty("args", out var v) || v.ValueKind != JsonValueKind.Array) return null;
-        if (v.GetArrayLength() > LaunchLimits.MaxCommandLineChars) throw TooLong("args");
+        if (!el.TryGetProperty(name, out var v) || v.ValueKind != JsonValueKind.Array) return null;
+        if (v.GetArrayLength() > LaunchLimits.MaxCommandLineChars) throw TooLong(name);
         var list = new List<string>(v.GetArrayLength());
         foreach (var item in v.EnumerateArray())
         {

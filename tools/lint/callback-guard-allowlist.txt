@@ -30,8 +30,8 @@ src/BeagleTerm.SessionServer/Secrets/SecretBackupService.cs::_debounce ??= _time
 src/BeagleTerm.SessionServer/SessionServer.CrashRecovery.cs::_crashNoteTimer ??= new Timer(_ => _ = WriteCrashNotesAsync(skipIfRunning: true), null, CrashNotes.Interval, CrashNotes.Interval);  # calls an async method: a failure is in its task
 src/BeagleTerm.SessionServer/SessionServer.CrashRecovery.cs::else _leftTimer ??= new Timer(_ => _ = TakeOverLeftAsync(), null, LeftRetryEvery, LeftRetryEvery);  # calls an async method: a failure is in its task
 src/BeagleTerm.SessionServer/SessionServer.CrashRecovery.cs::else _heldTimer ??= new Timer(_ => _ = TakeOverLeftAsync(), null, HeldElsewhereRetryEvery, HeldElsewhereRetryEvery);  # calls an async method: a failure is in its task
-src/BeagleTerm.SessionServer/SessionServer.cs::ThreadPool.QueueUserWorkItem(_ =>  # the work item catches and logs
-src/BeagleTerm.SessionServer/SessionServer.cs::ThreadPool.QueueUserWorkItem(_ => notices.Busy(method));  # HostNotices.Busy writes its post inside a catch
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::ThreadPool.QueueUserWorkItem(_ =>  # the work item catches and logs
+src/BeagleTerm.SessionServer/SessionServer.Clients.cs::ThreadPool.QueueUserWorkItem(_ => notices.Busy(method));  # HostNotices.Busy writes its post inside a catch
 src/BeagleTerm.SessionServer/Shutdown/ShutdownPlanner.cs::if (startTimer) _timer = _time.CreateTimer(_ => _ = SafeTickAsync(), null, TickEvery, TickEvery);  # SafeTickAsync catches
 src/BeagleTerm.Web/DeviceSocketHub.cs::using var expiry = _time.CreateTimer(_ => Close(client, ClosedSessionEnded, "session ended"),  # Close only starts the close
 src/BeagleTerm.SessionServer/ProcessRpcHandler.ThreadRest.cs::ThreadRestClock.CreateTimer(_ => _ = TickThreadRestsAsync(), null, ThreadRestTick, ThreadRestTick);  # an async method that catches and logs every error; a throw would stay in its Task

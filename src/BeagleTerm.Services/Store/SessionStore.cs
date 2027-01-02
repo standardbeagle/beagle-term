@@ -288,8 +288,8 @@ public sealed partial class SessionStore : IDisposable
     public void UpsertDesktop(Desktop desktop)
     {
         const string sql = """
-            INSERT INTO desktops (id, name, sort_order, is_active, created_at, updated_at, detached_at, close_summary_json, home_host_key)
-            VALUES (@id, @name, @sortOrder, @isActive, @createdAt, @updatedAt, @detachedAt, @closeSummary, @homeHostKey)
+            INSERT INTO desktops (id, name, sort_order, is_active, created_at, updated_at, detached_at, close_summary_json, home_host_key, opened_layout_json)
+            VALUES (@id, @name, @sortOrder, @isActive, @createdAt, @updatedAt, @detachedAt, @closeSummary, @homeHostKey, @openedLayout)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 sort_order = excluded.sort_order,
@@ -298,7 +298,8 @@ public sealed partial class SessionStore : IDisposable
                 detached_at = excluded.detached_at,
                 close_summary_json = excluded.close_summary_json,
                 -- A home machine is never unset by a write that does not know it (a stale in-memory copy).
-                home_host_key = COALESCE(excluded.home_host_key, desktops.home_host_key)
+                home_host_key = COALESCE(excluded.home_host_key, desktops.home_host_key),
+                opened_layout_json = COALESCE(excluded.opened_layout_json, desktops.opened_layout_json)
             """;
 
         lock (_connectionLock)
@@ -315,6 +316,8 @@ public sealed partial class SessionStore : IDisposable
                 (object?)desktop.DetachedAt?.ToString("o") ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@closeSummary", (object?)desktop.CloseSummaryJson ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@homeHostKey", (object?)desktop.HomeHostKey ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@openedLayout",
+                desktop.OpenedLayout is { } opened ? JsonSerializer.Serialize(opened, PlacementJson) : DBNull.Value);
             cmd.ExecuteNonQuery();
         }
     }
@@ -494,13 +497,13 @@ public sealed partial class SessionStore : IDisposable
                  source_kind, source_uri, cwd, state, pid, is_foreground,
                  sort_order, created_at, daemon_process_id, daemon_instance_id, session_key,
                  args_json, placement_json, tags_json, name_source, place_json,
-                 is_cli, console_of, console_json)
+                 is_cli, console_of, console_json, waiting_json)
             VALUES
                 (@id, @desktopId, @name, @type, @command, @connectionProfileId,
                  @sourceKind, @sourceUri, @cwd, @state, @pid, @isForeground,
                  @sortOrder, @createdAt, @daemonProcessId, @daemonInstanceId, @sessionKey,
                  @argsJson, @placementJson, @tagsJson, @nameSource, @placeJson,
-                 @isCli, @consoleOf, @consoleJson)
+                 @isCli, @consoleOf, @consoleJson, @waitingJson)
             ON CONFLICT(id) DO UPDATE SET
                 desktop_id = excluded.desktop_id,
                 name = excluded.name,
@@ -524,7 +527,8 @@ public sealed partial class SessionStore : IDisposable
                 place_json = excluded.place_json,
                 is_cli = excluded.is_cli,
                 console_of = excluded.console_of,
-                console_json = excluded.console_json
+                console_json = excluded.console_json,
+                waiting_json = excluded.waiting_json
             """;
 
         lock (_connectionLock)
@@ -556,6 +560,7 @@ public sealed partial class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@isCli", process.IsCli ? 1 : DBNull.Value);
             cmd.Parameters.AddWithValue("@consoleOf", (object?)process.ConsoleOf ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@consoleJson", (object?)process.Console?.ToJson() ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@waitingJson", (object?)SerializeArgs(process.Waiting) ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
     }
@@ -1089,6 +1094,7 @@ public sealed partial class SessionStore : IDisposable
             DetachedAt = GetNullableTimestamp(reader, "detached_at"),
             CloseSummaryJson = GetNullableString(reader, "close_summary_json"),
             HomeHostKey = GetNullableString(reader, "home_host_key"),
+            OpenedLayout = DeserializeOpenedLayout(GetNullableString(reader, "opened_layout_json")),
         };
     }
 
@@ -1115,6 +1121,7 @@ public sealed partial class SessionStore : IDisposable
             DaemonInstanceId = GetNullableString(reader, "daemon_instance_id"),
             SessionKey = GetNullableString(reader, "session_key"),
             Args = DeserializeArgs(GetNullableString(reader, "args_json")),
+            Waiting = DeserializeArgs(GetNullableString(reader, "waiting_json")),
             Placement = DeserializePlacement(GetNullableString(reader, "placement_json")),
             // A string array like args_json; unreadable reads as none (the layout still loads).
             Tags = DeserializeArgs(GetNullableString(reader, "tags_json")),
@@ -1131,6 +1138,18 @@ public sealed partial class SessionStore : IDisposable
 
     private static string? SerializePlacement(ProcessPlacement? placement) =>
         placement is null ? null : JsonSerializer.Serialize(placement, PlacementJson);
+
+    // Unreadable reads as "not from a file": the desktop still loads, and a second open makes a second one.
+    private static OpenedLayout? DeserializeOpenedLayout(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            var o = JsonSerializer.Deserialize<OpenedLayout>(json, PlacementJson);
+            return o is { Root.Length: > 0, Name.Length: > 0 } ? o : null;
+        }
+        catch (JsonException) { return null; }
+    }
 
     // A row this build cannot read reads as "never placed" (a pane) — never as a failed load: the
     // layout must come back even if one process's placement does not.
@@ -1595,6 +1614,14 @@ public sealed partial class SessionStore : IDisposable
         // writing it with SetDesktopHomeHost. An older build's upsert names its own columns and leaves it alone.
         (24, """
             ALTER TABLE desktops ADD COLUMN home_host_key TEXT;
+            """),
+
+        // Desktop layouts as a file (docs/features/desktop-layouts.md). `waiting_json`: the command a terminal waits with
+        // until the user starts it, a JSON string array like args_json and never read as one: an older build sees a row
+        // with no args and starts nothing. `opened_layout_json`: the file a desktop was opened from. Additive and nullable.
+        (25, """
+            ALTER TABLE desktop_processes ADD COLUMN waiting_json TEXT;
+            ALTER TABLE desktops ADD COLUMN opened_layout_json TEXT;
             """),
     ];
 }

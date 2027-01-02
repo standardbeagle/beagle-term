@@ -20,13 +20,14 @@ const WAITING: Record<string, number> = {
   'lib/components/surfaces/interview/kinds/StatechartKind.svelte': 1,  // SVG units: text inside a drawing scales with the drawing
   'lib/components/surfaces/interview/kinds/ChartKind.svelte': 1,  // SVG units: text inside a drawing scales with the drawing
   'lib/components/surfaces/SurfaceChart.svelte': 1,  // SVG units: text inside a drawing scales with the drawing
-  'App.svelte': 1,
   'lib/components/ConnectionEditor.svelte': 1,
   'lib/components/ConsoleHeader.svelte': 1,
-  'lib/components/DockCard.svelte': 9,
+  'lib/components/DockCard.svelte': 7,
   'lib/components/DockHoverCard.svelte': 7,
   'lib/components/DockIcon.svelte': 5,
   'lib/components/DockSidebar.svelte': 5,
+  'lib/components/dock/DockScreen.svelte': 1,
+  'lib/components/dock/DockTaskLines.svelte': 1,
   'lib/components/ExecutionBlock.svelte': 4,
   'lib/components/execution-block/WhatRan.svelte': 2,
   'lib/components/InlinePtyTerminal.svelte': 4,
@@ -46,6 +47,7 @@ const WAITING: Record<string, number> = {
   'lib/components/rail/ProjectNotices.svelte': 1,
   'lib/components/rail/ProjectsLens.svelte': 1,
   'lib/components/rail/ReviewsSection.svelte': 3,
+  'lib/components/window/FileTreePanel.svelte': 1,
   'lib/components/widgets/ModuleMapWidget.svelte': 1,  // SVG units of a map with its own zoom, not interface text
 };
 

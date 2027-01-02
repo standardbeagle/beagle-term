@@ -292,7 +292,7 @@ describe('unclaimedTerminalKey', () => {
     expect(unclaimedTerminalKey(key('a', { isComposing: true } as Partial<KeyboardEvent>), true)).toBe('pass');
   });
 
-  it(`passes ${TERMINAL_ESCAPE_CHORD}, which is the app's (App.svelte) and never reaches the terminal`, () => {
+  it(`passes ${TERMINAL_ESCAPE_CHORD}, which is the app's (window-keys.ts) and never reaches the terminal`, () => {
     expect(unclaimedTerminalKey(key('Tab', { ctrlKey: true, shiftKey: true }), true)).toBe('pass');
   });
 });

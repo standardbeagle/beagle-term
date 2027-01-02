@@ -11,7 +11,7 @@ import {
 } from '$lib/utils/notification-coalesce';
 
 /**
- * Resolving and going to a notification's source. Registered from App.svelte: it needs the desktop
+ * Resolving and going to a notification's source. Registered from window-start.ts: it needs the desktop
  * store, which already imports this one.
  */
 export interface SourceFocus {

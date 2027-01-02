@@ -20,7 +20,12 @@ export async function say(page: Page, text: string, seconds = 6) {
 const hideHost = (page: Page) => page.addInitScript((name) => {
   const hide = () => {
     const texts = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_TEXT);
-    for (let t = texts.nextNode(); t; t = texts.nextNode()) if (t.nodeValue?.includes(name)) t.nodeValue = t.nodeValue.replaceAll(name, 'workbench');
+    for (let t = texts.nextNode(); t; t = texts.nextNode()) {
+      if (t.nodeValue?.includes(name)) t.nodeValue = t.nodeValue.replaceAll(name, 'workbench');
+      // A narrow prompt shortens it in the middle.
+      const [, start, end] = /^\s*(\S+)…(\S+)\s*$/.exec(t.nodeValue ?? '') ?? [];
+      if (start && name.startsWith(start) && name.endsWith(end)) t.nodeValue = 'workbench';
+    }
   };
   new MutationObserver(hide).observe(document, { childList: true, subtree: true, characterData: true });
 }, os.hostname());

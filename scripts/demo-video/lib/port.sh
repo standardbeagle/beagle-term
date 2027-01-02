@@ -7,7 +7,9 @@ claim_demo_port() {
   local p
   if [ -n "${BEAGLE_DEMO_FRONTEND_PORT:-}" ]; then
     exec 8>"/tmp/bt-demo-stack-$BEAGLE_DEMO_FRONTEND_PORT.lock"
-    flock -n 8 || { echo "[port] waiting for port $BEAGLE_DEMO_FRONTEND_PORT" >&2; flock 8; }
+    flock -n 8 || { echo "[port] waiting for port $BEAGLE_DEMO_FRONTEND_PORT" >&2
+      # As long as the recording that holds it may still need.
+      flock -w 1800 8 || { echo "[port] port $BEAGLE_DEMO_FRONTEND_PORT was still taken after 30 minutes" >&2; return 1; }; }
   else
     for p in $(seq 5373 5399); do
       exec 8>"/tmp/bt-demo-stack-$p.lock"

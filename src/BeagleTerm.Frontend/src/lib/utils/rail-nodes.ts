@@ -395,7 +395,8 @@ export function buildDesktopNodes(
       const activity = input.activityOf(p.activityId);
       const interruption = (p.tile ? bySession(interruptions, [p.daemonProcessId]) : undefined)
         ?? byOwner(unclaimed, p.id);
-      const facts: BlockFacts = { activity: activity?.state, interruption, ...(activity?.agent ? { agent: true } : {}) };
+      // Without a word from the daemon a terminal counts as running; one that waits for its Start is not.
+      const facts: BlockFacts = { activity: activity?.state ?? (p.waiting ? 'idle' : undefined), interruption, ...(activity?.agent ? { agent: true } : {}) };
       const status = leafStatus({
         exited: p.state === 'exited',
         disconnected: hostDown(input.hostOf(p.hostKey)),

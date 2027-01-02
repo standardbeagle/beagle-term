@@ -11,7 +11,7 @@ import (
 
 func init() {
 	declareTargets("desktop", map[string]int{"rename": 1, "close": 1, "attach": 1, "shutdown": 1, "move": 2,
-		"dock": 1, "undock": 1, "pin": 1, "focus": 1, "split": 1})
+		"dock": 1, "undock": 1, "pin": 1, "focus": 1, "split": 1, "save": 1})
 }
 
 // cmdDesktop implements `bctl desktop …`: the desktops (the window's tabs) a session-server daemon
@@ -33,6 +33,9 @@ func init() {
 //	pin <process> [--off] [--size N]      keep a terminal's size fixed (or stop)
 //	focus <desktop|process>               bring it forward in the window (only switches tab if the window has focus)
 //	split <process> [--beside <process>] [--down] [--off]   show a terminal beside another in the window
+//	layouts [--path DIR]                  the desktop layouts a repository ships, and what each would start
+//	save <desktop> [--name L] [--path DIR] [--replace]   save its arrangement to .beagleterm/<name>.layout.kdl
+//	open <layout> [--path DIR] [--another]   make a desktop from one; an open one is shown instead of doubled
 //
 // A <desktop> is an id, a name (case-insensitive) or an id prefix of at least four characters; a
 // <process> is a desktop process id, the daemon process id `term list` prints, a name, or a prefix.
@@ -40,7 +43,7 @@ func init() {
 // hosts own, together; two matches are an error naming each candidate and its host, never a guess.
 func cmdDesktop(args []string) {
 	if len(args) == 0 {
-		fatal("desktop requires a subcommand\nUsage: bctl desktop list|new|rename|close|attach|shutdown|move|dock|undock|pin|focus|split [--host URI]")
+		fatal("desktop requires a subcommand\nUsage: bctl desktop list|new|rename|close|attach|shutdown|move|dock|undock|pin|focus|split|layouts|save|open [--host URI]")
 	}
 	host, rest := takeHostFlag(args[1:])
 	remaining, pretty, _ := parseFlagsAndArgs(rest)
@@ -92,10 +95,16 @@ func describeDesktopError(e *RPCError) string {
 			Kind   string `json:"kind"`
 			Reason string `json:"reason"`
 		} `json:"failures"`
+		Errors []string `json:"errors"` // of a layout file that did not open
 	}
 	_ = json.Unmarshal(e.Data, &d)
 	for _, f := range d.Failures {
 		msg += fmt.Sprintf("\n  %s (%s): %s", f.ID, f.Kind, f.Reason)
+	}
+	for _, line := range d.Errors {
+		if !strings.Contains(msg, line) {
+			msg += "\n  " + line
+		}
 	}
 	return msg
 }
@@ -449,7 +458,10 @@ func desktopRun(c *Client, sub string, args []string) (json.RawMessage, error) {
 		}
 		return c.Call("desktop.split", params)
 
+	case "layouts", "save", "open":
+		return desktopLayout(c, sub, args)
+
 	default:
-		return nil, usagef("unknown desktop subcommand %q (list|new|rename|close|attach|shutdown|move|dock|undock|pin|focus|split)", sub)
+		return nil, usagef("unknown desktop subcommand %q (list|new|rename|close|attach|shutdown|move|dock|undock|pin|focus|split|layouts|save|open)", sub)
 	}
 }

@@ -65,8 +65,9 @@ internal sealed partial class BacklogRpcHandler
             return new(BacklogFitRefusals.Paused, false, null, "Paused on this host", TakesFiles: TakesFiles);
 
         var (running, most) = (Service.RunningCount, Service.MaxRunning);
-        var hasPlace = running < most && Service.NoRoom is null;
-        var isFree = hasPlace && Service.DueCount < Math.Min(most - running, MostDue);
+        var free = Service.FreePlaces;
+        var hasPlace = free > 0;
+        var isFree = hasPlace && Service.DueCount < Math.Min(free, MostDue);
         var use = await UseAsync(ct).ConfigureAwait(false);
         var agents = Service.IsLimitSet ? $"{running} of {most} agents running" : $"{running} agent{(running == 1 ? "" : "s")} running";
         return new(null, hasPlace, use?.Load, use is null ? agents : $"{agents}, {use.Value.Text}", isFree, TakesFiles);
