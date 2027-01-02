@@ -10,7 +10,7 @@
 #
 # The number of entries below. The check fails when there are more, and when there are fewer it asks to lower this
 # line, so a cleared entry stays cleared. Raising it takes a reason a reviewer accepts: a user outside this repository.
-# max-entries: 99
+# max-entries: 98
 
 message-unheard filetree:unwatchResult  # the answer to filetree:unwatch, which the page does not wait for
 message-unheard process:resized  # old, nothing waits for it; delete it with its test
@@ -111,4 +111,3 @@ export src/lib/utils/question-files.ts::FileReference  # unused when the check w
 export src/lib/utils/question-files.ts::QuestionFiles  # unused when the check was added; delete it with the next change of its file
 export src/mobile/drag-scroll.ts::PLAIN_INPUT  # unused when the check was added; delete it with the next change of its file
 export src/mobile/needs-round.svelte.ts::NeedsRound  # unused when the check was added; delete it with the next change of its file
-export src/mobile/terminal-view.svelte.ts::TerminalViewStore  # unused when the check was added; delete it with the next change of its file
