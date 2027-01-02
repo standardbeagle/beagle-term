@@ -16,7 +16,7 @@ set -euo pipefail
 if [ -n "${AGNT_ENGINE_DIR:-}" ]; then echo "$AGNT_ENGINE_DIR"; exit 0; fi
 
 # Pinned: a recording should not change because the engine moved on. Bump on purpose.
-ref="${AGNT_ENGINE_REF:-64d8380c853da823c064273a061ee0bfd996a6f6}"
+ref="${AGNT_ENGINE_REF:-17f23ec4ef8c510c88bdc14791fa587f071ddde7}"
 pw_version="${AGNT_ENGINE_PLAYWRIGHT:-1.65.2}"
 ready=.ready; film=""
 case "${1:-}" in --source) ready=.source ;; --film) film=1 ;; esac
