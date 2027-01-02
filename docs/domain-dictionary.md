@@ -371,6 +371,10 @@ The one download a **host** runs in a repository to bring the remote's branches 
 ("still being fetched"), and waits longer after each failure. In the code: `BacklogFetch`; a branch that failed more than once in a row is a `FetchTrouble`.
 - Avoid: sync, pull (that changes a worktree), poll.
 
+**Young agent**
+One that started less than five minutes ago. The processor does not show yet what it will use, so the **backlog** counts it at what agents on
+this **host** usually use. In the code: `BacklogCpuRoom.YoungFor`, `BacklogAgentUse`.
+
 **Agent slot**
 Room for one working **agent** on a **host**. An agent that only waits can give it up and keep its terminal.
 - Avoid: seat, worker.

@@ -154,6 +154,30 @@ retry, or an item's terminal exiting. Ticks never overlap.
    next tick asks once more.
 5. Repeat until something blocks. One start runs at a time.
 
+### 4.1 The processor
+
+The cap counts agents, and one that only waits gives its slot up, so a cap alone lets new ones in for as long as others wait. Before the cap
+each item is therefore asked what this host's processor can take (`BacklogCpuRoom`; states: [backlog-admission](../../states/backlog-admission.md)).
+It is read at every look, at most every 10 seconds.
+
+- **Pressure.** At 40 % CPU pressure over five minutes (`avg300` of `/proc/pressure/cpu`) nothing starts by itself any more, and it goes on
+  once the pressure is under 25 %. The gap keeps starts from going on and off. Both are settings (`docs/design/live-settings.md`). A server
+  that has just started waits for the lower level. Where the host does not tell its pressure (Windows), only the free cores count.
+- **Young agents.** An agent that started less than five minutes ago counts at what agents usually use, whatever it uses so far. While there
+  is one, the next starts only if the free cores less all of these still hold one more.
+- **What agents usually use** is learned: what an agent and all it started have used, divided by its age, once it ran for 15 minutes. Each
+  agent moves the figure by a fifth. Only on Linux: elsewhere the system forgets what ended programs used, and the start value stays. It starts at one core, is never under a quarter, and is kept in `backlog-agent-use.json` beside `backlog.db`.
+- **Low priority means idle time.** Such an item needs a pressure under the lower level, and its usual use and a quarter of the cores free
+  (on a small host: half of them). While it waits for that, others may start.
+- **Who is exempt.** What the user started with "Start now", a plan the user asked for, and a chat's thread, before which the user sits. All
+  of them count as young agents. Planners the server starts by itself wait like items. An agent that
+  reopens a finished item is told no while the processor holds it back.
+- **Said on every item it holds back**, not only on the head, with `waitingFor: capacity`: "waits: this machine is short of CPU", or for low
+  priority "waits: low priority starts when this machine has CPU to spare".
+
+Nothing that runs is paused or stopped for it, and memory is not looked at. A server of the tests, and the E2E backend
+(`BEAGLE_BACKLOG_CPU_STOP_AT=off`), do not ask the processor: other tests keep it busy.
+
 The seam, in `Backlog/BacklogCapacity.cs`:
 
 ```csharp
