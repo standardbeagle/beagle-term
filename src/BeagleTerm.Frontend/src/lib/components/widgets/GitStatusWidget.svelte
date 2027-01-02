@@ -1,5 +1,4 @@
 <script lang="ts">
-  import When from '$lib/components/When.svelte';
   import { onDestroy, tick, untrack } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
   import { nextRead, type OnPanelData } from '$lib/utils/read-order';
@@ -7,23 +6,23 @@
   import { gitTransferOf } from './git-transfer.svelte';
   import {
     extractGitStatusData,
-    formatRelativeTime,
     diffLinePrefix,
     hunkPatch,
     type DiffHunk,
-    type GitBranchEntry,
-    type GitLogEntry,
-    type GitCommitDetail,
     normalizeStatusReply,
-    type GitStatusReply,
+    type GitStatusReply
   } from './git-status';
   import GitDiffViewer from './GitDiffViewer.svelte';
   import GitStagingPanel from './GitStagingPanel.svelte';
   import GitCommitForm from './GitCommitForm.svelte';
+  import GitLogPanel from './GitLogPanel.svelte';
+  import GitBranchesPanel from './GitBranchesPanel.svelte';
   import GitRefsPanel from './GitRefsPanel.svelte';
-  import { ConfirmGate, refNameProblem, readStartOutcome } from './git-ops';
+  import { ConfirmGate, readStartOutcome } from './git-ops';
   import { extractMergeState, operationInProgress } from './git-conflict';
   import { keybindingsStore, type GitAction } from '$lib/stores/keybindings.svelte';
+  import { createGitLog } from './git-log.svelte';
+  import { createGitBranches } from './git-branches.svelte';
   import { watchGitRepo } from './git-watch';
 
   interface Props {
@@ -72,24 +71,9 @@
   let actionFeedback = $state<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
   let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Log panel state
-  let logEntries = $state<GitLogEntry[]>([]);
-  let logLoading = $state(false);
-  let expandedCommit = $state<string | null>(null);
-  let commitDetails = $state<Map<string, GitCommitDetail>>(new Map());
-  let commitDetailLoading = $state<string | null>(null);
-
-  // Branches panel state
-  let branches = $state<GitBranchEntry[]>([]);
-  let branchesLoading = $state(false);
-  let showRemoteBranches = $state(false);
-
-  // New-branch form (Branches tab). `newBranchBase` empty means HEAD.
-  let branchFormOpen = $state(false);
-  let newBranchName = $state('');
-  let newBranchBase = $state('');
-  const newBranchProblem = $derived(newBranchName ? refNameProblem(newBranchName) : null);
-  let branchNameInput = $state<HTMLInputElement | null>(null);
+  // What the Log and Branches tabs show; it outlives a change of tab.
+  const log = createGitLog({ get client() { return client; }, showFeedback });
+  const branches = createGitBranches({ get client() { return client; }, showFeedback });
 
   // A repository operation (merge / rebase / cherry-pick / branch create) is running.
   let operating = $state(false);
@@ -175,7 +159,6 @@
     if (feedbackTimer) clearTimeout(feedbackTimer);
     feedbackTimer = setTimeout(() => { actionFeedback = null; }, 4000);
   }
-
 
   // ---- Repository actions -------------------------------------------------
   //
@@ -316,55 +299,9 @@
   // Tab switching
   function switchTab(tab: PanelTab) {
     activeTab = tab;
-    if (tab === 'log' && logEntries.length === 0) void loadLog();
-    if (tab === 'branches' && branches.length === 0) void loadBranches(showRemoteBranches);
+    if (tab === 'log' && log.entries.length === 0) void log.load();
+    if (tab === 'branches' && branches.list.length === 0) void branches.load(branches.showRemote);
     if (tab !== 'tags') tagTarget = null;
-  }
-
-  async function loadLog(): Promise<void> {
-    logLoading = true;
-    const outcome = await client.call<{ commits?: GitLogEntry[] }>('git:log', { count: 15 });
-    logLoading = false;
-    if (!outcome.ok) {
-      if (outcome.error.code !== 'aborted') showFeedback(outcome.error.message, 'error');
-      return;
-    }
-    logEntries = outcome.value.commits ?? [];
-  }
-
-  function refreshLog() {
-    expandedCommit = null;
-    void loadLog();
-  }
-
-  async function toggleCommitDetail(hash: string) {
-    if (expandedCommit === hash) {
-      expandedCommit = null;
-      return;
-    }
-    expandedCommit = hash;
-    if (commitDetails.has(hash)) return;
-
-    commitDetailLoading = hash;
-    const outcome = await client.call<GitCommitDetail>('git:commitDetail', { hash });
-    commitDetailLoading = null;
-    if (!outcome.ok || !outcome.value.hash) return;
-    commitDetails = new Map(commitDetails).set(outcome.value.hash, outcome.value);
-  }
-
-  async function loadBranches(all: boolean): Promise<void> {
-    branchesLoading = true;
-    const outcome = await client.call<{ branches?: GitBranchEntry[] }>('git:branches', { all });
-    branchesLoading = false;
-    if (!outcome.ok) {
-      if (outcome.error.code !== 'aborted') showFeedback(outcome.error.message, 'error');
-      return;
-    }
-    branches = outcome.value.branches ?? [];
-  }
-
-  function refreshBranches() {
-    void loadBranches(showRemoteBranches);
   }
 
   async function loadMergeState(): Promise<void> {
@@ -422,8 +359,8 @@
     mergeStateFailed = false;
     await refreshStatus();
     if (result.conflicts) await loadMergeState();
-    if (logEntries.length) void loadLog();
-    if (branches.length) refreshBranches();
+    if (log.entries.length) void log.load();
+    if (branches.list.length) branches.refresh();
   }
 
   function mergeBranch(name: string) {
@@ -443,20 +380,16 @@
 
   async function openBranchForm(base = '') {
     activeTab = 'branches';
-    if (branches.length === 0) void loadBranches(showRemoteBranches);
-    branchFormOpen = true;
-    newBranchBase = base;
-    await tick();
-    branchNameInput?.focus();
+    await branches.openForm(base);
   }
 
   async function createBranch(): Promise<void> {
-    const name = newBranchName.trim();
-    if (!name || newBranchProblem) return;
+    const name = branches.newName.trim();
+    if (!name || branches.newProblem) return;
     operating = true;
     const outcome = await client.call<{ success?: boolean; error?: string }>(
       'git:branch:create',
-      { name, base: newBranchBase.trim() || undefined },
+      { name, base: branches.newBase.trim() || undefined },
     );
     if (!outcome.ok) {
       operating = false;
@@ -470,11 +403,9 @@
     }
     showFeedback(`Created ${name}`, 'success');
     operating = false;
-    newBranchName = '';
-    newBranchBase = '';
-    branchFormOpen = false;
+    branches.closeForm();
     await refreshStatus();
-    refreshBranches();
+    branches.refresh();
   }
 
   function tagCommit(hash: string) {
@@ -499,8 +430,8 @@
   async function followRepository(): Promise<void> {
     await refreshStatus();
     if (hasConflicts || mergeState) await loadMergeState();
-    if (activeTab === 'log') await loadLog();
-    else if (activeTab === 'branches') await loadBranches(showRemoteBranches);
+    if (activeTab === 'log') await log.load();
+    else if (activeTab === 'branches') await branches.load(branches.showRemote);
     else if (refsPanel) await refsPanel.reload();
   }
 
@@ -523,8 +454,8 @@
     switch (action) {
       case 'git:refresh':
         void refreshStatus();
-        if (activeTab === 'log') refreshLog();
-        else if (activeTab === 'branches') refreshBranches();
+        if (activeTab === 'log') log.refresh();
+        else if (activeTab === 'branches') branches.refresh();
         else if (refsPanel) void refsPanel.reload();
         break;
       case 'git:fetch': handleFetch(); break;
@@ -544,10 +475,6 @@
       case 'git:new-branch': void openBranchForm(); break;
     }
   }
-
-  const localBranches = $derived(branches.filter(b => !b.isRemote));
-  const remoteBranches = $derived(branches.filter(b => b.isRemote));
-
 </script>
 
 <!-- The panel's keymap: keys bubble up from its buttons; text fields are left alone. -->
@@ -718,170 +645,30 @@
 
   <!-- Log panel -->
   {#if activeTab === 'log'}
-    <div class="panel log-panel">
-      <div class="panel-toolbar">
-        <button type="button" class="toolbar-btn" onclick={refreshLog} disabled={logLoading || !connected}>
-          &#x21BB; Refresh
-        </button>
-      </div>
-      {#if logLoading}
-        <div class="panel-loading">Loading log...</div>
-      {:else if logEntries.length === 0}
-        <div class="panel-empty">No commits found</div>
-      {:else}
-        <div class="log-list">
-          {#each logEntries as commit}
-            {@const isExpanded = expandedCommit === commit.hash}
-            {@const detail = commitDetails.get(commit.hash)}
-            {@const isLoading = commitDetailLoading === commit.hash}
-            <div class="log-entry" class:expanded={isExpanded}>
-              <button type="button" class="log-entry-clickable" onclick={() => toggleCommitDetail(commit.hash)}>
-                <div class="log-entry-header">
-                  <span class="log-expand-icon">{isExpanded ? '▾' : '▸'}</span>
-                  <span class="log-hash">{commit.shortHash}</span>
-                  <span class="log-date"><When at={commit.authorDate}>{formatRelativeTime(commit.authorDate)}</When></span>
-                </div>
-                <div class="log-subject">{commit.subject}</div>
-                <div class="log-author">{commit.author}</div>
-              </button>
-              {#if isExpanded}
-                <div class="log-detail">
-                  {#if isLoading}
-                    <div class="log-detail-loading">Loading...</div>
-                  {:else if detail}
-                    {#if detail.body}
-                      <pre class="log-body">{detail.body}</pre>
-                    {/if}
-                    <div class="log-stats-summary">
-                      <span class="log-stat-files">{detail.filesChanged} file{detail.filesChanged !== 1 ? 's' : ''}</span>
-                      {#if detail.totalInsertions > 0}
-                        <span class="log-stat-add">+{detail.totalInsertions}</span>
-                      {/if}
-                      {#if detail.totalDeletions > 0}
-                        <span class="log-stat-del">-{detail.totalDeletions}</span>
-                      {/if}
-                    </div>
-                    {#if detail.files.length > 0}
-                      <div class="log-file-list">
-                        {#each detail.files as file}
-                          <div class="log-file-row">
-                            <span class="log-file-path">{file.path}</span>
-                            <span class="log-file-stats">
-                              {#if file.isBinary}
-                                <span class="log-stat-binary">binary</span>
-                              {:else}
-                                {#if file.insertions > 0}<span class="log-stat-add">+{file.insertions}</span>{/if}
-                                {#if file.deletions > 0}<span class="log-stat-del">-{file.deletions}</span>{/if}
-                              {/if}
-                            </span>
-                          </div>
-                        {/each}
-                      </div>
-                    {/if}
-                    <div class="log-actions">
-                      <button type="button" class="row-btn" disabled={!connected || operating}
-                        onclick={() => cherryPick(commit.hash, commit.shortHash)}
-                        title="Apply this commit on top of the current branch">
-                        {armed === `pick:${commit.hash}` ? 'Confirm cherry-pick' : 'Cherry-pick'}
-                      </button>
-                      <button type="button" class="row-btn" disabled={!connected} onclick={() => tagCommit(commit.hash)}>Tag…</button>
-                      <button type="button" class="row-btn" disabled={!connected} onclick={() => openBranchForm(commit.hash)}>Branch here…</button>
-                    </div>
-                    {#if detail.tags.length > 0 || detail.branches.length > 0}
-                      <div class="log-refs">
-                        {#each detail.tags as tag}
-                          <span class="log-ref-tag">{tag}</span>
-                        {/each}
-                        {#each detail.branches as br}
-                          <span class="log-ref-branch">{br}</span>
-                        {/each}
-                      </div>
-                    {/if}
-                  {/if}
-                </div>
-              {/if}
-            </div>
-          {/each}
-        </div>
-      {/if}
-    </div>
+    <GitLogPanel
+      {log}
+      {connected}
+      {operating}
+      {armed}
+      onCherryPick={cherryPick}
+      onTag={tagCommit}
+      onBranchHere={openBranchForm}
+    />
   {/if}
 
   <!-- Branches panel -->
   {#if activeTab === 'branches'}
-    <div class="panel branches-panel">
-      <div class="panel-toolbar">
-        <button type="button" class="toolbar-btn" onclick={refreshBranches} disabled={branchesLoading || !connected}>
-          &#x21BB; Refresh
-        </button>
-        <label class="toolbar-toggle">
-          <input
-            type="checkbox"
-            bind:checked={showRemoteBranches}
-            onchange={() => refreshBranches()}
-          />
-          Remote
-        </label>
-        <button type="button" class="toolbar-btn" onclick={() => (branchFormOpen ? (branchFormOpen = false) : openBranchForm())} disabled={!connected}>
-          + New branch
-        </button>
-      </div>
-      {#if branchFormOpen}
-        <form class="branch-form" onsubmit={(e) => { e.preventDefault(); void createBranch(); }}>
-          <input type="text" bind:this={branchNameInput} bind:value={newBranchName} placeholder="Branch name"
-            aria-label="New branch name" aria-invalid={!!newBranchProblem} disabled={operating}
-            onkeydown={(e) => { if (e.key === 'Escape') branchFormOpen = false; }} />
-          <input type="text" bind:value={newBranchBase} placeholder="from HEAD" aria-label="Start point" disabled={operating} />
-          <button type="submit" class="toolbar-btn" disabled={operating || !newBranchName.trim() || !!newBranchProblem}>Create</button>
-        </form>
-        {#if newBranchProblem}<div class="field-problem">{newBranchProblem}</div>{/if}
-      {/if}
-      {#if branchesLoading}
-        <div class="panel-loading">Loading branches...</div>
-      {:else}
-        {#if localBranches.length > 0}
-          <div class="branch-section">
-            <div class="branch-section-label">Local</div>
-            {#each localBranches as b}
-              <div class="branch-row" class:current={b.isCurrent}>
-                <span class="branch-indicator">{b.isCurrent ? '*' : ' '}</span>
-                <span class="branch-row-name">{b.name}</span>
-                {#if b.trackingBranch}
-                  <span class="branch-tracking">{b.trackingBranch}</span>
-                {/if}
-                {#if b.ahead > 0}
-                  <span class="sync-badge ahead small">&uarr;{b.ahead}</span>
-                {/if}
-                {#if b.behind > 0}
-                  <span class="sync-badge behind small">&darr;{b.behind}</span>
-                {/if}
-                {#if b.lastCommitSubject}
-                  <span class="branch-commit-subject" title={b.lastCommitSubject}>{b.lastCommitSubject}</span>
-                {/if}
-                {#if !b.isCurrent}
-                  {@render branchActions(b.name)}
-                {/if}
-              </div>
-            {/each}
-          </div>
-        {/if}
-        {#if showRemoteBranches && remoteBranches.length > 0}
-          <div class="branch-section">
-            <div class="branch-section-label">Remote</div>
-            {#each remoteBranches as b}
-              <div class="branch-row remote">
-                <span class="branch-indicator">&nbsp;</span>
-                <span class="branch-row-name">{b.name}</span>
-                {#if b.lastCommitSubject}
-                  <span class="branch-commit-subject" title={b.lastCommitSubject}>{b.lastCommitSubject}</span>
-                {/if}
-                {@render branchActions(b.name)}
-              </div>
-            {/each}
-          </div>
-        {/if}
-      {/if}
-    </div>
+    <GitBranchesPanel
+      {branches}
+      {connected}
+      {operating}
+      {armed}
+      {onSpawn}
+      onMerge={mergeBranch}
+      onRebase={rebaseOnto}
+      onOpenForm={openBranchForm}
+      onCreate={createBranch}
+    />
   {/if}
 
   {#if activeTab === 'stash' || activeTab === 'tags' || activeTab === 'reflog' || activeTab === 'restore'}
@@ -900,87 +687,7 @@
   {/if}
 </div>
 
-{#snippet branchActions(name: string)}
-  <span class="branch-actions">
-    {#if onSpawn}
-      <button type="button" class="row-btn" disabled={!connected} onclick={() => onSpawn('gitHistory', { onto: name })}
-        title="See what a rebase onto {name} would do, without changing anything">
-        Preview rebase
-      </button>
-    {/if}
-    <button type="button" class="row-btn" disabled={!connected || operating} onclick={() => mergeBranch(name)}
-      title="Merge {name} into the current branch">
-      {armed === `merge:${name}` ? 'Confirm merge' : 'Merge'}
-    </button>
-    <button type="button" class="row-btn" disabled={!connected || operating} onclick={() => rebaseOnto(name)}
-      title="Rebase the current branch onto {name}">
-      {armed === `rebase:${name}` ? 'Confirm rebase' : 'Rebase onto'}
-    </button>
-  </span>
-{/snippet}
-
 <style>
-  .branch-form {
-    display: flex;
-    gap: 6px;
-    align-items: center;
-    padding: 4px 0;
-  }
-  .branch-form input[type='text'] {
-    flex: 1 1 auto;
-    min-width: 0;
-    background: var(--bg-secondary);
-    color: var(--fg-primary);
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    font: inherit;
-    font-size: calc(11 * var(--px));
-    padding: 2px 6px;
-  }
-  .branch-form input[aria-invalid='true'] {
-    border-color: var(--accent-red, #d66);
-  }
-  .field-problem {
-    color: var(--accent-red, #d66);
-    font-size: calc(11 * var(--px));
-  }
-  .branch-actions,
-  .log-actions {
-    display: inline-flex;
-    gap: 4px;
-    margin-left: auto;
-    flex: 0 0 auto;
-  }
-  .log-actions {
-    margin: 4px 0;
-  }
-  /* Faded, never visibility: hidden: a hidden button cannot take focus, so no key could reach it. */
-  .branch-actions {
-    opacity: 0;
-  }
-  .branch-row:hover .branch-actions,
-  .branch-row:focus-within .branch-actions {
-    opacity: 1;
-  }
-  @media (hover: none) {
-    .branch-actions {
-      opacity: 1;
-    }
-  }
-  .row-btn {
-    background: var(--bg-secondary);
-    color: var(--fg-primary);
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    font-size: calc(10 * var(--px));
-    padding: 0 6px;
-    cursor: pointer;
-  }
-  .row-btn:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-
   .git-status-card {
     border: 1px solid var(--border-color);
     border-radius: 6px;
@@ -1050,11 +757,6 @@
   .sync-badge.clean {
     background-color: color-mix(in srgb, var(--intent-success) 12%, var(--bg-tertiary));
     color: var(--intent-success);
-  }
-
-  .sync-badge.small {
-    font-size: 0.7em;
-    padding: 0 4px;
   }
 
   .header-actions {
@@ -1166,317 +868,6 @@
   .panel {
     max-height: 420px;
     overflow-y: auto;
-  }
-
-  .panel-toolbar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 12px;
-    border-bottom: 1px solid var(--border-color);
-    background-color: var(--bg-tertiary);
-  }
-
-  .toolbar-btn {
-    padding: 2px 8px;
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    color: var(--fg-secondary);
-    font-family: var(--font-mono);
-    font-size: 0.85em;
-    cursor: pointer;
-    transition: all 0.1s;
-  }
-
-  .toolbar-btn:hover:not(:disabled) {
-    background-color: var(--bg-hover);
-    color: var(--fg-primary);
-  }
-
-  .toolbar-btn:disabled {
-    opacity: 0.5;
-  }
-
-  .toolbar-toggle {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 0.85em;
-    color: var(--fg-muted);
-    cursor: pointer;
-    margin-left: auto;
-  }
-
-  .toolbar-toggle input {
-    accent-color: var(--accent);
-    cursor: pointer;
-  }
-
-  .panel-loading,
-  .panel-empty {
-    padding: 16px;
-    text-align: center;
-    color: var(--fg-muted);
-    font-style: italic;
-  }
-
-  /* -- Log panel ------------------------------ */
-  .log-list {
-    padding: 0;
-  }
-
-  .log-entry {
-    border-bottom: 1px solid var(--border-color);
-    transition: background-color 0.1s;
-  }
-
-  .log-entry:last-child {
-    border-bottom: none;
-  }
-
-  .log-entry.expanded {
-    background-color: color-mix(in srgb, var(--accent) 4%, var(--bg-secondary));
-  }
-
-  .log-entry-clickable {
-    display: block;
-    width: 100%;
-    padding: 6px 12px;
-    background: transparent;
-    border: none;
-    color: inherit;
-    font-family: var(--font-mono);
-    font-size: 1em;
-    cursor: pointer;
-    text-align: left;
-    transition: background-color 0.1s;
-  }
-
-  .log-entry-clickable:hover {
-    background-color: var(--bg-hover);
-  }
-
-  .log-entry-header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .log-expand-icon {
-    font-size: 0.7em;
-    color: var(--fg-muted);
-    width: 1em;
-    text-align: center;
-    flex-shrink: 0;
-  }
-
-  .log-hash {
-    color: var(--accent);
-    font-weight: 500;
-    flex-shrink: 0;
-  }
-
-  .log-date {
-    font-size: 0.85em;
-    color: var(--fg-muted);
-    margin-left: auto;
-    flex-shrink: 0;
-  }
-
-  .log-subject {
-    color: var(--fg-primary);
-    margin-top: 2px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .log-author {
-    font-size: 0.85em;
-    color: var(--fg-muted);
-    margin-top: 1px;
-  }
-
-  /* -- Expanded commit detail ----------------- */
-  .log-detail {
-    padding: 4px 12px 8px 28px;
-    border-top: 1px solid var(--border-color);
-    animation: fadeIn 0.15s ease-out;
-  }
-
-  .log-detail-loading {
-    padding: 8px 0;
-    color: var(--fg-muted);
-    font-style: italic;
-  }
-
-  .log-body {
-    margin: 4px 0 8px;
-    padding: 6px 8px;
-    background-color: var(--bg-primary);
-    border-radius: 3px;
-    font-size: 0.9em;
-    color: var(--fg-secondary);
-    white-space: pre-wrap;
-    word-break: break-word;
-    line-height: 1.4;
-  }
-
-  .log-stats-summary {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 4px 0;
-    font-size: 0.85em;
-    font-weight: 500;
-  }
-
-  .log-stat-files {
-    color: var(--fg-secondary);
-  }
-
-  .log-stat-add {
-    color: var(--diff-added);
-  }
-
-  .log-stat-del {
-    color: var(--diff-removed);
-  }
-
-  .log-stat-binary {
-    color: var(--fg-muted);
-    font-style: italic;
-  }
-
-  .log-file-list {
-    max-height: 200px;
-    overflow-y: auto;
-    margin: 4px 0;
-  }
-
-  .log-file-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 2px 4px;
-    border-radius: 2px;
-    font-size: 0.85em;
-    transition: background-color 0.1s;
-  }
-
-  .log-file-row:hover {
-    background-color: var(--bg-hover);
-  }
-
-  .log-file-path {
-    color: var(--fg-primary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    min-width: 0;
-  }
-
-  .log-file-stats {
-    display: flex;
-    gap: 6px;
-    flex-shrink: 0;
-    font-size: 0.9em;
-  }
-
-  .log-refs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    margin-top: 6px;
-  }
-
-  .log-ref-tag {
-    font-size: 0.8em;
-    padding: 1px 5px;
-    border-radius: 3px;
-    background-color: color-mix(in srgb, var(--intent-warning) 15%, var(--bg-tertiary));
-    color: var(--intent-warning);
-  }
-
-  .log-ref-branch {
-    font-size: 0.8em;
-    padding: 1px 5px;
-    border-radius: 3px;
-    background-color: color-mix(in srgb, var(--accent) 15%, var(--bg-tertiary));
-    color: var(--accent);
-  }
-
-  /* -- Branches panel ------------------------- */
-  .branch-section {
-    padding-bottom: 4px;
-  }
-
-  .branch-section + .branch-section {
-    border-top: 1px solid var(--border-color);
-  }
-
-  .branch-section-label {
-    padding: 4px 12px 2px;
-    font-size: 0.8em;
-    font-weight: 600;
-    color: var(--fg-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-  }
-
-  .branch-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 12px;
-    transition: background-color 0.1s;
-    overflow: hidden;
-  }
-
-  .branch-row:hover {
-    background-color: var(--bg-hover);
-  }
-
-  .branch-row.current {
-    background-color: color-mix(in srgb, var(--accent) 6%, var(--bg-secondary));
-  }
-
-  .branch-indicator {
-    width: 1em;
-    text-align: center;
-    color: var(--intent-success);
-    font-weight: 600;
-    flex-shrink: 0;
-  }
-
-  .branch-row-name {
-    font-weight: 500;
-    color: var(--fg-primary);
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  .branch-row.remote .branch-row-name {
-    color: var(--fg-secondary);
-  }
-
-  .branch-tracking {
-    font-size: 0.85em;
-    color: var(--fg-muted);
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  .branch-commit-subject {
-    font-size: 0.85em;
-    color: var(--fg-muted);
-    margin-left: auto;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    min-width: 0;
   }
 
   /* -- Conflict banner ------------------------ */
