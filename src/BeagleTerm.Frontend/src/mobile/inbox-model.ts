@@ -264,8 +264,10 @@ const HOST_QUEUE = 'host:';
  * answered it, read or not: with its agent gone its project can have no terminal, and then the phone has no sheet of it.
  */
 export function postIsToReview(p: Post): boolean {
-  if (!postIsNotice(p) || p.cleared || p.answerWaits) return false;
-  if (p.category === PROOF_NOTICE) return !p.resolved;
+  if (!postIsNotice(p)) return false;
+  // News that was read counts as cleared; this waits for the user's yes or no all the same.
+  if (p.category === PROOF_NOTICE) return !p.resolved && !p.snoozedUntil;
+  if (p.cleared || p.answerWaits) return false;
   const section = postSection(p);
   return section === 'needs' || (section === 'review' && p.projectKey === HOST_QUEUE);
 }
