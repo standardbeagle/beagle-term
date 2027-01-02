@@ -71,7 +71,11 @@ test('finished work is looked at, sent back and accepted, in the window and on t
   let phone: Page | null = null;
   try {
     const commit = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-    bctl('backlog', 'set-plan', item.id, '--file', file('plan.json', JSON.stringify({ commit, summary: 'Look files up in an index', changesNothing: true, touches: [], reliesOn: [], testedBy: 'its tests', needs: { cores: 1, memMb: 100, kind: 'test' }, dependsOn: [], questions: [] })));
+    const plan = file('plan.json', JSON.stringify({ commit, summary: 'Look files up in an index', changesNothing: true, touches: [], reliesOn: [], testedBy: 'its tests', needs: { cores: 1, memMb: 100, kind: 'test' }, dependsOn: [], questions: [] }));
+    try { bctl('backlog', 'set-plan', item.id, '--file', plan); } catch (error) {
+      // It may have begun by itself already, and then needs none.
+      if (!String(error).includes('has already started')) throw error;
+    }
     await expect.poll(async () => {
       const held = await read();
       // Ready: started before whatever else waits. It may have begun by itself meanwhile.
