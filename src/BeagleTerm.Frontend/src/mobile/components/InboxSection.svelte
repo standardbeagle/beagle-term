@@ -452,7 +452,7 @@
 
   .error {
     font-size: 14px;
-    color: var(--intent-error);
+    color: var(--tx-error);
     padding: 0 4px;
   }
 

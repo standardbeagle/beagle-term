@@ -519,7 +519,7 @@
     color: var(--fg-muted, #9aa);
     white-space: nowrap;
   }
-  .reverse-search.failed { color: var(--intent-error, #e06c75); }
+  .reverse-search.failed { color: var(--tx-error); }
   .rs-query { color: var(--fg-primary, #ddd); }
 
   .entry-question {

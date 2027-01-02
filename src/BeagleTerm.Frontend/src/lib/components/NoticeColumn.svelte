@@ -37,28 +37,29 @@
    * S to skip, J/K and ↑/↓ through the list, Home/End, R to mark read, D to dismiss a
    * notice, Esc to close the column (as its ×: it never answers or dismisses), ? for the list.
    */
-  import { onMount, setContext, tick, untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { notices, posts, inQueue, asks, putsQuestion, type NoticeGoneReason, type Post } from '$lib/stores/posts.svelte';
-  import { DISMISS_ALL_HINT, dismissAllLabel, errandWaits, onlyInforms } from '$lib/stores/post-model';
+  import { errandWaits, onlyInforms } from '$lib/stores/post-model';
   import { questionsStore } from '$lib/stores/questions.svelte';
   import { surfaces } from '$lib/stores/surfaces.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { railStore } from '$lib/stores/rail.svelte';
-  import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
+  import { optionsIn, PANEL_BINDINGS } from '$lib/utils/panel-keys';
   import { askedAs, createQuestionHold, ownActs, surfaceAskedAs } from '$lib/utils/question-hold.svelte';
   import QuestionChanged from '$lib/components/QuestionChanged.svelte';
   import PostCard from '$lib/components/posts/PostCard.svelte';
   import SurfaceCard from '$lib/components/surfaces/SurfaceCard.svelte';
   import PanelActs from '$lib/components/posts/PanelActs.svelte';
-  import { actLabel } from '$lib/components/rail/InboxLens.svelte';
-  import { attentionAct, attentionWords } from '$lib/utils/plan-overview';
-  import { openWait } from '$lib/stores/plan-open';
+  import PanelList from '$lib/components/notice-column/PanelList.svelte';
+  import PanelEdges from '$lib/components/notice-column/PanelEdges.svelte';
+  import AskedElsewhere from '$lib/components/notice-column/AskedElsewhere.svelte';
+  import { createPanelPlace } from '$lib/components/notice-column/panel-place.svelte';
+  import { actOnPanelKey } from '$lib/components/notice-column/panel-key-acts';
   import { given } from '$lib/stores/given.svelte';
   import {
     noticeColumn, NOTICE_COLUMN_MIN_WIDTH, postItemKey, surfaceItemKey
   } from '$lib/stores/notice-column.svelte';
-  import { panelFittingWidth, panelMaxWidth, PANEL_PAGE_WIDTH, PANEL_TEXT_WIDTH, TIGHT_HEIGHT, type Area, type NoticePlacement } from '$lib/utils/notice-placement';
-  import { startPointerDrag } from '$lib/utils/pointer-drag';
+  import type { Area, NoticePlacement } from '$lib/utils/notice-placement';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { isRowOf } from '$lib/utils/needs-you';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
@@ -67,18 +68,11 @@
   import { sayLater } from '$lib/utils/say-later';
   import { ACCEPTED_MS, acceptedWord } from '$lib/utils/post-answer';
   import { questionKeys, questionTakingOver } from '$lib/utils/post-placement';
-  import { panelItems, wantsUser, PANEL_ROWS, type PanelItem } from '$lib/utils/panel-items';
-  import { performInboxAct, actGoes } from '$lib/utils/inbox-open';
-  import { ago } from '$lib/utils/review-list';
+  import { panelItems, wantsUser, type PanelItem } from '$lib/utils/panel-items';
   import { restoreFocusReturn } from '$lib/utils/focus-return';
-  import { EDGES, firstRect, fitRect, moveRect, resizeRect, type Edge } from '$lib/utils/floating-rect';
   import { closePanel } from '$lib/utils/panel-close';
   import { isTakenOut, SIDE_PANEL, shownTabKey, takeOutShown } from '$lib/stores/pane-tab-peel';
   import { processDrag } from '$lib/stores/process-drag-live';
-  import { PAGE_WANTS } from '$lib/components/surfaces/page-room';
-
-  /** What stands left and right of a page in its card. */
-  const PAGE_MARGINS = 30;
 
   interface Props {
     /** Beside the desktops or over them, while it is not popped out. */
@@ -500,115 +494,19 @@
     said(await surfaces.dismiss(s));
   }
 
-  /** To where the question is asked: its terminal, its dialog, or the backlog item whose plan asks. The panel stays, and the keyboard goes there. */
-  function goTo() {
-    if (other?.kind === 'listed') {
-      const said = reportAbout(noticeColumn.shownKey, other.title, setError);
-      void openWait(other.item).then((why) => { if (why) said(why); });
-      return;
-    }
-    const act = other && (other.kind === 'request' || other.kind === 'thread') ? other.entry.act ?? other.entry.open : null;
-    if (!act) return;
-    performInboxAct(act, {
-      chats: overlays!,
-      focusWork: onFocusWork,
-      stay: !actGoes(act),
-      say: (text) => railStore.say(text),
-      notice: (text) => railStore.notice(text)
-    });
-  }
-
   function onKey(event: KeyboardEvent) {
-    if (event.defaultPrevented || !columnEl || (!shown && !other && !otherSurface)) return;
-    const active = document.activeElement;
-    const onOption = isOption(columnEl, active);
-    const action = matchPanelKey(event, {
-      kind: asking ? 'question' : 'update',
-      inText: isTextField(active),
-      onOption,
-      dismissible: !!live && !errandWaits(live)
-    });
-    if (!action) return;
-    if (hold.blocksKey(event, action.type, onOption)) {
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
-    const multiple = !!shown?.question?.multiple;
-    let handled = true;
-    switch (action.type) {
-      case 'close':
+    if (!columnEl || (!shown && !other && !otherSurface)) return;
+    actOnPanelKey(event, columnEl, { post: shown, asking, dismissible: !!live && !errandWaits(live), hold }, {
+      close: () => {
         if (helpOpen) helpOpen = false;
         else closeColumn();
-        break;
-      case 'dismiss':
-        void dismissShown();
-        break;
-      case 'skip':
-        skip();
-        break;
-      case 'mark-read':
-        markReadAndNext();
-        break;
-      case 'next':
-      case 'prev':
-      case 'first':
-      case 'last':
-        stepPanel(action.type);
-        break;
-      case 'pick':
-        handled = pickOptionN(columnEl, action.n, multiple);
-        break;
-      case 'option-next':
-        moveOption(columnEl, active, 1);
-        break;
-      case 'option-prev':
-        moveOption(columnEl, active, -1);
-        break;
-      case 'help':
-        helpOpen = !helpOpen;
-        break;
-      case 'submit-text': {
-        const send = columnEl.querySelector<HTMLElement>('[data-testid="post-send"]');
-        handled = !!send && !(send as HTMLButtonElement).disabled;
-        if (handled) send!.click();
-        break;
-      }
-      case 'confirm': {
-        if (active instanceof HTMLButtonElement && !isOption(columnEl, active)) {
-          handled = false;
-          break;
-        }
-        if (asking && !shown) {
-          // On an option Enter is the option's own. An interview is answered with its own buttons and Ctrl+Enter:
-          // its first button can be "Looks right", or an option the user did not choose.
-          if (active instanceof HTMLButtonElement || columnEl.querySelector('[data-testid="interview"]')) {
-            handled = false;
-            break;
-          }
-          // Its first button; never a tool of its page, nor what puts it away.
-          const go = [...columnEl.querySelectorAll<HTMLElement>('.item button:not([disabled])')]
-            .find((b) => !b.closest('[data-answers-nothing], [data-testid="notice-column-dismiss"]'));
-          handled = !!go;
-          go?.click();
-        } else if (asking) {
-          const recommended = optionsIn(columnEl).find((o) => o.querySelector('.rec')) ?? null;
-          handled = confirmQuestion(columnEl, active, columnEl.querySelector<HTMLElement>('[data-testid="post-send"]'), { multiple, recommended })
-            || isOption(columnEl, active);
-        } else {
-          // A notice: its first action, else its page.
-          // A question that was put away takes its answer from the button itself, not from the panel's key; so does an interview.
-          const act = shown?.answerable ? null : columnEl.querySelector<HTMLElement>('.acts button:not(.link):not([data-interview-act]):not([disabled])');
-          handled = !!act;
-          act?.click();
-        }
-        break;
-      }
-    }
-    if (handled) {
-      event.preventDefault();
-      event.stopPropagation();
-    }
+      },
+      dismiss: () => void dismissShown(),
+      skip,
+      markRead: markReadAndNext,
+      step: stepPanel,
+      help: () => (helpOpen = !helpOpen)
+    });
   }
 
   // A different notice is a fresh start: an error about the last one is not about this one.
@@ -621,42 +519,16 @@
     }
   });
 
-  let stopDrag: (() => void) | null = null;
-  let resizing = $state(false);
-
-  // --- Popped out ----------------------------------------------------------------------------
-  const popped = $derived(noticeColumn.popped);
-  let room = $state.raw({ width: window.innerWidth, height: window.innerHeight });
-  /** Where it is drawn: the user's place, made to fit the window as it is now. */
-  const rect = $derived(popped ? fitRect(noticeColumn.rect ?? firstRect(room), room) : null);
-
-  function popOut() {
-    if (!popped && !noticeColumn.rect) noticeColumn.setRect(firstRect(room));
-    noticeColumn.setPopped(!popped);
-  }
-
-  /** Moves the popped-out panel (`edge` null) or one of its edges with the pointer. */
-  function startFloatDrag(e: PointerEvent, edge: Edge | null, immediate = true) {
-    if (!rect) return;
-    const from = rect;
-    const startX = e.clientX;
-    const startY = e.clientY;
-    stopDrag = startPointerDrag(e, {
-      el: e.currentTarget as HTMLElement,
-      immediate,
-      onStart: () => (resizing = true),
-      onMove: (ev) => {
-        const dx = ev.clientX - startX;
-        const dy = ev.clientY - startY;
-        noticeColumn.setRect(edge ? resizeRect(from, edge, dx, dy, room) : moveRect(from, dx, dy, room), false);
-      },
-      onEnd: (commit) => {
-        stopDrag = null;
-        resizing = false;
-        noticeColumn.setRect(commit ? noticeColumn.rect : from, commit);
-      }
-    });
-  }
+  const place = createPanelPlace({
+    area: () => area,
+    placement: () => placement,
+    paged: () => paged,
+    onResizing: (dragging) => onResizing(dragging)
+  });
+  const { popOut, startFloatDrag, floatKey, startResize, resizeKey } = place;
+  const popped = $derived(place.popped);
+  const rect = $derived(place.rect);
+  const width = $derived(place.width);
 
   /**
    * The panel's top is the handle every panel has: what it shows is dragged onto a pane's side, the dock or another desktop, and is a
@@ -672,60 +544,11 @@
     });
   }
 
-  function floatKey(e: KeyboardEvent, edge: Edge | null) {
-    const step = e.shiftKey ? 64 : 16;
-    const [dx, dy] = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key] ?? [0, 0];
-    if (!rect || (!dx && !dy)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    noticeColumn.setRect(edge ? resizeRect(rect, edge, dx, dy, room) : moveRect(rect, dx, dy, room));
-  }
-
-  const atSide = $derived(!popped && placement === 'side');
-  /** The whole list, over what is shown; closed, a few rows around the shown one, and one line alone where there is little room. */
+  /** The whole list, over what is shown. */
   let listOpen = $state(false);
-  const LIST_ROWS = 4;
-  const low = $derived((rect ?? area)?.height !== undefined && (rect ?? area)!.height < 420);
-  /** A page on a narrow panel needs the height too. */
-  const narrow = $derived(rect ? rect.width < 480 : placement === 'sheet');
-  const rows = $derived.by(() => {
-    if (listOpen) return items.slice(0, PANEL_ROWS);
-    if (low || (narrow && paged)) return [];
-    const first = Math.max(0, Math.min(at - 1, items.length - LIST_ROWS));
-    return items.slice(first, first + LIST_ROWS);
-  });
   $effect(() => activityClock.acquire());
 
-  /** Keeps the shown row in the list's view, moving nothing but the list. */
-  function inView(el: HTMLElement, on: boolean) {
-    const show = (now: boolean) => {
-      const list = el.closest<HTMLElement>('.rows');
-      if (!now || !list) return;
-      const row = el.getBoundingClientRect();
-      const seen = list.getBoundingClientRect();
-      if (row.top < seen.top) list.scrollTop -= seen.top - row.top;
-      else if (row.bottom > seen.bottom) list.scrollTop += row.bottom - seen.bottom;
-    };
-    show(on);
-    return { update: show };
-  }
-
-  /** What a page on screen would like, once it said so (SurfaceFrame): a wide table or picture asks for more than text. */
-  let wants = $state.raw<{ key: string; width: number } | null>(null);
-  setContext(PAGE_WANTS, (width: number) => {
-    const key = noticeColumn.shownKey;
-    if (key) wants = { key, width: width + PAGE_MARGINS };
-  });
   const paged = $derived(items[at]?.paged ?? otherSurface?.kind === 'frame');
-  const maxWidth = $derived(area ? panelMaxWidth(area.width) : NOTICE_COLUMN_MIN_WIDTH);
-  const fitting = $derived(Math.max(paged ? PANEL_PAGE_WIDTH : PANEL_TEXT_WIDTH, wants && wants.key === noticeColumn.shownKey ? wants.width : 0));
-  /** Its width at the side: the user's as far as the area allows, else what its content would like. */
-  const width = $derived(!area ? noticeColumn.width ?? PANEL_TEXT_WIDTH
-    : noticeColumn.width !== null ? Math.min(maxWidth, noticeColumn.width) : panelFittingWidth(area.width, fitting));
-  /** A page that wants more than the column it has beside its answers: they stand below it. */
-  const widePage = $derived(!!wants && wants.key === noticeColumn.shownKey && wants.width > (rect?.width ?? (atSide ? width : area?.width ?? width)) * 0.6);
-  const tight = $derived(rect ? rect.height < 300 : !!area && area.height < TIGHT_HEIGHT);
-
   // Moved between its places: the same elements, reflowed. What the user is typing in, or
   // has the keyboard on, stays in view.
   let placedAt: NoticePlacement | 'popped' | null = null;
@@ -735,11 +558,6 @@
     placedAt = now;
     const focused = document.activeElement;
     if (moved && focused && focused !== columnEl && columnEl?.contains(focused)) focused.scrollIntoView?.({ block: 'nearest' });
-  });
-
-  onMount(() => {
-    // A drag in flight when this unmounts would strand its listeners, and the frame would wait for its end.
-    return () => stopDrag?.();
   });
 
   /**
@@ -772,49 +590,9 @@
     closePanel({ close });
   }
 
-  function startResize(e: PointerEvent) {
-    const startX = e.clientX;
-    const startWidth = width;
-    const chosen = noticeColumn.width;
-    let moved = false;
-    // Docked on the right, dragging the left edge leftwards widens it. The placement does not change during a drag (NoticeFrame).
-    stopDrag = startPointerDrag(e, {
-      el: e.currentTarget as HTMLElement,
-      immediate: true,
-      onStart: () => {
-        // The tiles are held at the width they have before the panel leaves their row.
-        onResizing(true);
-        resizing = true;
-      },
-      onMove: (ev) => {
-        moved = true;
-        setWidth(startWidth - (ev.clientX - startX), false);
-      },
-      onEnd: (commit) => {
-        stopDrag = null;
-        resizing = false;
-        // A press that never moved chose nothing: a panel that fits its content goes on fitting it.
-        if (moved) noticeColumn.setWidth(commit ? noticeColumn.width : chosen, commit);
-        onResizing(false);
-      }
-    });
-  }
-
-  /** Within what this area allows: dragging past it must not store more than was seen. */
-  const setWidth = (w: number, keep = true) => noticeColumn.setWidth(Math.min(maxWidth, w), keep);
-
-  function resizeKey(e: KeyboardEvent) {
-    const step = e.shiftKey ? 64 : 16;
-    if (e.key === 'ArrowLeft') setWidth(width + step);
-    else if (e.key === 'ArrowRight') setWidth(width - step);
-    else if (e.key === 'Home') setWidth(maxWidth);
-    else if (e.key === 'End') setWidth(NOTICE_COLUMN_MIN_WIDTH);
-    else return;
-    e.preventDefault();
-  }
 </script>
 
-<svelte:window onresize={() => (room = { width: window.innerWidth, height: window.innerHeight })} />
+<svelte:window onresize={place.measure} />
 
 {#snippet icon(d: string)}
   <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path {d} /></svg>
@@ -823,14 +601,14 @@
 {#if noticeColumn.isOpen}
   <aside
     class="notice-column"
-    class:resizing
-    style:width={rect ? `${rect.width}px` : atSide ? `${width}px` : null}
+    class:resizing={place.resizing}
+    style:width={rect ? `${rect.width}px` : place.atSide ? `${width}px` : null}
     style:height={rect ? `${rect.height}px` : null}
     style:left={rect ? `${rect.left}px` : null}
     style:top={rect ? `${rect.top}px` : null}
     data-placement={popped ? 'popped' : placement}
-    data-tight={tight || undefined}
-    data-wide-page={widePage || undefined}
+    data-tight={place.tight || undefined}
+    data-wide-page={place.widePage || undefined}
     aria-label={`Questions and pages: ${shown ? noticeHeadline(shown) : other?.title ?? otherSurface?.title ?? 'nothing open'}`}
     data-testid="notice-column"
     data-notice-id={ref?.noticeId}
@@ -850,19 +628,17 @@
       aria-orientation="vertical"
       aria-label="Resize the panel"
       aria-valuemin={NOTICE_COLUMN_MIN_WIDTH}
-      aria-valuemax={maxWidth}
+      aria-valuemax={place.maxWidth}
       aria-valuenow={width}
       title="Drag to resize. Double-click: fit what is shown"
       tabindex="0"
       onpointerdown={startResize}
       onkeydown={resizeKey}
       ondblclick={() => noticeColumn.setWidth(null)}
-      hidden={!atSide}
+      hidden={!place.atSide}
     ></div>
     {#if popped}
-      {#each EDGES.filter((e) => e !== 'se') as edge (edge)}
-        <div class="edge {edge}" aria-hidden="true" onpointerdown={(e) => startFloatDrag(e, edge)}></div>
-      {/each}
+      <PanelEdges onstart={startFloatDrag} />
     {/if}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <header class="grab" data-testid="notice-column-top" onpointerdown={(e) => { if (popped) startFloatDrag(e, null, false); else dragOut(e); }}>
@@ -913,35 +689,7 @@
       </dl>
     {/if}
     {#if items.length > 1}
-      <div class="list" class:open={listOpen} data-testid="notice-column-list" data-folded={rows.length === 0 || undefined}>
-        <div class="list-top">
-        {#if items.length > rows.length || listOpen}
-          <button type="button" class="fold" data-testid="notice-column-fold" aria-expanded={listOpen} onclick={() => (listOpen = !listOpen)}>
-            <span>{listOpen ? 'Back to what is shown' : `all ${items.length}`} <span aria-hidden="true">{listOpen ? '\u25B4' : '\u25BE'}</span></span>
-          </button>
-        {/if}
-        {#if toDismiss.length}
-          <button type="button" class="link dismiss-all" data-testid="notice-column-dismiss-all" title={DISMISS_ALL_HINT} onclick={dismissAll}>{dismissAllLabel(toDismiss.length)}</button>
-        {/if}
-        </div>
-        {#if rows.length}
-          <ul class="rows" aria-label="Everything that asks or is to be read">
-            {#each rows as i (i.key)}
-              {@const detail = [questions.isSkipped(i.key) && !isNew(i.key) ? 'skipped' : '', i.key === noticeColumn.shownKey ? i.what : i.detail, ago(new Date(i.since).toISOString(), activityClock.now)].filter(Boolean).join(' \u00b7 ')}
-              <li>
-                <button type="button" class="row" data-testid="notice-column-row" data-item-key={i.key} data-new={isNew(i.key) || undefined}
-                  title={`${i.title}\n${isNew(i.key) ? 'New \u00b7 ' : ''}${detail}`}
-                  aria-current={i.key === noticeColumn.shownKey || undefined} use:inView={listOpen && i.key === noticeColumn.shownKey} onclick={() => choose(i)}>
-                  <span class="dot" class:asks={i.asks} aria-hidden="true"></span>
-                  <span class="title">{i.title}</span>
-                  <span class="detail">{#if isNew(i.key)}<b>New</b>{' \u00b7 '}{/if}{detail}</span>
-                </button>
-              </li>
-            {/each}
-            {#if listOpen && items.length > PANEL_ROWS}<li class="detail">and {items.length - PANEL_ROWS} more in the Inbox</li>{/if}
-          </ul>
-        {/if}
-      </div>
+      <PanelList {items} {at} {isNew} bind:open={listOpen} oneLine={place.low || (place.narrow && !!paged)} {toDismiss} onchoose={choose} ondismissall={dismissAll} />
     {/if}
     <p class="sr-only" role="status" aria-live="polite" data-testid="notice-column-announce">{announcement}</p>
     {#if caughtUp && !undelivered}
@@ -970,24 +718,8 @@
             </PanelActs>
           </div>
         {/key}
-      {:else if other && (other.kind === 'request' || other.kind === 'thread')}
-        {@const act = other.entry.act ?? other.entry.open}
-        <div class="plain" data-testid="notice-column-elsewhere">
-          <p class="what">{other.title}</p>
-          {#if other.where}<p class="detail">{other.where}</p>{/if}
-          {#if other.entry.status}<p>{other.entry.status}</p>{:else if other.entry.phrases.length}<p>{other.entry.phrases.join(' · ')}</p>{/if}
-          {#if other.kind === 'request'}<p class="detail">Answered in its dialog.</p>
-          {:else if other.entry.orb === 'needs'}<p class="detail">Answered where it is asked.</p>{/if}
-          {#if act}<button type="button" class="mark-read" data-testid="notice-column-go" onclick={goTo}>{actLabel(act)}</button>{/if}
-        </div>
-      {:else if other?.kind === 'listed'}
-        <!-- Its daemon lists it and this window holds nothing of it: a question in a plan, an outage. -->
-        {@const act = attentionAct(other.item)}
-        <div class="plain" data-testid="notice-column-elsewhere">
-          <p class="what">{other.title}</p>
-          <p class="detail">{attentionWords(other.item, activityClock.now).why}</p>
-          {#if act.act}<button type="button" class="mark-read" data-testid="notice-column-go" onclick={goTo}>{act.label}</button>{/if}
-        </div>
+      {:else if other}
+        <AskedElsewhere question={other} {overlays} {onFocusWork} refusal={() => reportAbout(noticeColumn.shownKey, other.title, setError)} />
       {/if}
     </div>
     <QuestionChanged {hold} />
@@ -1112,118 +844,15 @@
     padding: 2px;
     cursor: nwse-resize;
   }
-  .edge {
-    position: absolute;
-    z-index: 2;
-    touch-action: none;
-  }
-  .edge.n, .edge.s { left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
-  .edge.e, .edge.w { top: 8px; bottom: 16px; width: 6px; cursor: ew-resize; }
-  .edge.ne, .edge.nw, .edge.sw { width: 12px; height: 12px; }
-  .edge.n, .edge.ne, .edge.nw { top: -3px; }
-  .edge.s, .edge.sw { bottom: -3px; }
-  .edge.s { right: 24px; }
-  .edge.e, .edge.ne { right: -3px; }
-  .edge.w, .edge.nw, .edge.sw { left: -3px; }
-  .edge.ne, .edge.sw { cursor: nesw-resize; }
-  .edge.nw { cursor: nwse-resize; }
   @media (pointer: coarse) {
     .grip, .corner { min-width: 36px; min-height: 36px; }
     .resize-handle { left: -10px; width: 24px; }
   }
-  .list {
-    flex: none;
-    border-bottom: 1px solid var(--border);
-  }
-  .list-top {
-    display: flex;
-    align-items: center;
-  }
-  .list-top .fold {
-    flex: 1;
-    min-width: 0;
-  }
-  .dismiss-all {
-    flex: none;
-    margin: 2px 6px 2px auto;
-  }
-  .rows {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-  /* The whole list lies over what is shown, which keeps its place under it: one scrollbar, the list's. */
-  .list.open {
-    flex: 1 1 100%;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    border-bottom: none;
-  }
-  .list.open > .rows {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-  }
-  .list.open ~ .item {
+  /* The whole list is open (PanelList). */
+  :global(.list.open) ~ .item {
     visibility: hidden;
     flex: 0 0 0;
     overflow: hidden;
-  }
-  .row,
-  .fold {
-    display: grid;
-    width: 100%;
-    border: none;
-    background: transparent;
-    color: var(--text-primary);
-    font: inherit;
-    text-align: left;
-    padding: 5px 10px;
-    cursor: pointer;
-  }
-  .row {
-    grid-template-columns: 12px minmax(0, 1fr);
-    align-items: baseline;
-  }
-  .fold {
-    grid-template-columns: minmax(0, 1fr) max-content;
-    gap: 8px;
-  }
-  .row:hover,
-  .fold:hover {
-    background: var(--bg-hover);
-  }
-  .row[aria-current] {
-    background: var(--bg-secondary);
-    box-shadow: inset 3px 0 0 var(--accent-blue);
-  }
-  .dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    border: 1px solid var(--text-muted);
-  }
-  .dot.asks {
-    border-color: var(--accent-yellow);
-    background: var(--accent-yellow);
-  }
-  .title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .row .detail {
-    grid-column: 2;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .detail {
-    color: var(--text-muted);
-  }
-  .detail b {
-    color: var(--accent-blue);
   }
   /* What is shown takes the rest of the panel; a post scrolls inside itself, its buttons in view below. */
   .item {
@@ -1231,12 +860,6 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-  }
-  .plain {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
-    padding: 10px 14px;
   }
   .surface-item {
     container-type: inline-size;
@@ -1253,12 +876,6 @@
     padding: 10px 14px;
     display: flex;
     flex-direction: column;
-  }
-  .plain p {
-    margin: 0 0 8px;
-  }
-  .what {
-    font-weight: 600;
   }
   /* Too low for its fixed rows and a question: everything in the post scrolls together. */
   .notice-column[data-tight] :global(:is(.post-card, .surface-item)) {

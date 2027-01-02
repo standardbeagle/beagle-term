@@ -437,6 +437,7 @@ describe('To review: messages that ask nothing', () => {
     expect(proof({ readAt: iso(1) })).toEqual(['post:n-1']);
     expect(proof({ resolved: { reason: 'proof-settled', at: iso(1) } })).toEqual([]);
     expect(proof({ dismissedAt: iso(1) })).toEqual([]);
+    expect(proof({ readAt: iso(1), snoozedUntil: new Date(NOW + 60_000).toISOString() })).toEqual([]);
   });
 
   it('leaves a question where it was: under Needs you, and off the inbox once put away', () => {

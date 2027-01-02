@@ -101,7 +101,7 @@
   }
 
   .problem {
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-size: 14px;
   }
 </style>

@@ -197,7 +197,7 @@
   .plain { margin: 0; padding: 4px 1ch; white-space: pre; tab-size: 4; }
   .wrap .plain { white-space: pre-wrap; overflow-wrap: anywhere; }
   .state { display: flex; align-items: center; justify-content: center; gap: 8px; height: 100%; color: var(--fg-secondary); }
-  .state.error { color: var(--intent-error); }
+  .state.error { color: var(--tx-error); }
   .spinner {
     width: 14px; height: 14px; border: 2px solid var(--border-color); border-top-color: var(--accent);
     border-radius: 50%; animation: spin 0.8s linear infinite;

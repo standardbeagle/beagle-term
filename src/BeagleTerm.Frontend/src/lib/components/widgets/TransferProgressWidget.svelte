@@ -216,7 +216,7 @@
   }
 
   .transfer-note-error {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .transfer-complete {
@@ -261,7 +261,7 @@
   }
 
   .transfer-error-message {
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-size: 0.9em;
     margin-top: 4px;
     overflow-wrap: anywhere;
@@ -350,7 +350,7 @@
 
   .transfer-cancel:hover {
     background-color: var(--bg-hover);
-    color: var(--intent-error);
+    color: var(--tx-error);
     border-color: var(--intent-error);
   }
 </style>

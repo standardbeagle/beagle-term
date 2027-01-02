@@ -136,7 +136,7 @@
   .counts { flex: 1; }
   /* Failing tests are findings (informative); red only for the machinery's fault, which the daemon names. */
   .check-row[data-state='failed'] .counts { color: var(--intent-info); }
-  .check-row[data-tone='alarm'] .counts { color: var(--intent-error); }
+  .check-row[data-tone='alarm'] .counts { color: var(--tx-error); }
   .check-row[data-state='passed'] .counts { color: var(--intent-success); }
   .meta { display: flex; gap: 8px; color: var(--text-muted); }
   .rerun { font: inherit; padding: 1px 8px; cursor: pointer; }
@@ -145,11 +145,11 @@
   .file { font-family: var(--font-mono, monospace); font-weight: 600; margin-top: 3px; }
   .diag, .failed-test { display: flex; gap: 6px; align-items: baseline; padding: 1px 0; }
   .sev { min-width: 48px; text-transform: lowercase; }
-  .diag[data-severity='error'] .sev, .failed-test .sev { color: var(--intent-error); }
+  .diag[data-severity='error'] .sev, .failed-test .sev { color: var(--tx-error); }
   .diag[data-severity='warning'] .sev { color: var(--intent-warning); }
   .loc { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; font-family: var(--font-mono, monospace); font-size: inherit; }
   .loc:disabled { color: inherit; cursor: default; }
   .code { color: var(--text-muted); }
   .msg { white-space: pre-wrap; word-break: break-word; }
-  .error { color: var(--intent-error); margin-left: 22px; }
+  .error { color: var(--tx-error); margin-left: 22px; }
 </style>

@@ -232,5 +232,5 @@
   .audio-card { display: flex; flex-direction: column; align-items: center; gap: 12px; color: var(--fg-secondary); }
   .audio-icon { font-size: calc(64 * var(--px)); color: var(--accent); }
   .audio-name { font-family: var(--font-mono); }
-  .state.error { color: var(--intent-error); font-family: var(--font-mono); }
+  .state.error { color: var(--tx-error); font-family: var(--font-mono); }
 </style>

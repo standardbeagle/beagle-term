@@ -243,7 +243,7 @@
   }
 
   .asks .label {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .group .label {

@@ -221,7 +221,7 @@
 
   .error-badge {
     background: color-mix(in srgb, var(--intent-error, #e06c6c) 15%, transparent);
-    color: var(--intent-error, #e06c6c);
+    color: var(--tx-error);
   }
 
   .waiting {

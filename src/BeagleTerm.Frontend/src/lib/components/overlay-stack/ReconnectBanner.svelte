@@ -197,7 +197,7 @@
   .reconnect-banner.disconnected,
   .reconnect-banner.failed {
     background-color: color-mix(in srgb, var(--intent-error) 12%, var(--bg-primary));
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .reconnect-banner.reconnecting {
@@ -355,7 +355,7 @@
   }
 
   .doctor-result--error .doctor-stage {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .doctor-result--warning .doctor-stage {

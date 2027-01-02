@@ -480,7 +480,7 @@
   }
 
   .msg.system[data-tone='error'] {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .tools {
@@ -538,7 +538,7 @@
   }
 
   .tool-list li[data-status='failed'] {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .st {
@@ -703,7 +703,7 @@
   }
 
   .error {
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-size: 14px;
   }
 </style>
