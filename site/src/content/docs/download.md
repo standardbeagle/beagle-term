@@ -27,7 +27,7 @@ After downloading either package:
 2. Run `Setup.exe`, or unzip the portable archive to any writable location and run `BeagleTerm.exe`; if Windows SmartScreen appears, see [Why Windows SmartScreen warns](#why-windows-smartscreen-warns).
 3. If you used `Setup.exe`, start BeagleTerm from the Start Menu or Desktop shortcut.
 
-Both packages check the signed release feed automatically and download an update only when you ask. A downloaded update waits until you click **Restart to update**. Programs in local terminals normally keep running. If the session server runs from the install folder, the update ends those programs, so BeagleTerm asks before proceeding. If you use the in-app update button in v1.2.0-beta.3, let your local programs finish first. That update stops the local session server and ends those programs. See [Auto-update](../guide/reference/auto-update/).
+Both packages check the signed release feed automatically and download an update only when you ask. A downloaded update waits until you click **Restart to update**. Programs in local terminals normally keep running, starting with v1.2.0-beta.4. If the session server runs from the install folder, the update ends those programs, so BeagleTerm asks before proceeding. If you update from an older release with its in-app button, let your local programs finish first. That update stops the local session server and ends those programs. See [Auto-update](../guide/reference/auto-update/).
 
 Windows asset names carry the release channel: beta releases (`vX.Y.Z-beta.N`) ship `BeagleTerm-beta-win-*` and follow the beta channel, and stable releases will ship `BeagleTerm-win-Setup.exe` and `BeagleTerm-win-Portable.zip`. BeagleTerm isn't on winget yet.
 

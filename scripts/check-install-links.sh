@@ -16,7 +16,7 @@
 # on a tag link instead of a latest one.
 set -euo pipefail
 
-RELEASE_TAG="v1.2.0-beta.3"
+RELEASE_TAG="v1.2.0-beta.4"
 REPO="https://github.com/standardbeagle/beagle-term-releases/releases"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 FILES=(

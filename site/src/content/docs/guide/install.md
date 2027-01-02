@@ -52,7 +52,7 @@ Once that works, continue with [Quick start](../first-session/).
 | `bctl` | `%LOCALAPPDATA%\BeagleTerm\current` is added to your user `PATH` | `~/.local/bin/bctl`; `~/.local/bin` is added to `PATH` in your shell's startup file if it isn't there |
 | Updates | You choose when to download an update from BeagleTerm's signed update feed; a downloaded update waits until you click **Restart to update** | Run the line again; the app tells you when a newer release exists |
 
-On Windows, a downloaded update waits until you click **Restart to update**. Programs in local terminals normally keep running. If the session server runs from the install folder, the update ends those programs, so BeagleTerm asks before proceeding. If you use the in-app update button in v1.2.0-beta.3, let your local programs finish first. That update stops the local session server and ends those programs. See [Auto-update](../reference/auto-update/) for the full rules.
+On Windows, a downloaded update waits until you click **Restart to update**. Programs in local terminals normally keep running, starting with v1.2.0-beta.4. If the session server runs from the install folder, the update ends those programs, so BeagleTerm asks before proceeding. If you update from an older release with its in-app button, let your local programs finish first. That update stops the local session server and ends those programs. See [Auto-update](../reference/auto-update/) for the full rules.
 
 ### Installer options
 
