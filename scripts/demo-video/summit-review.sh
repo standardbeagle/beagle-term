@@ -54,7 +54,7 @@ fi
 [ $# -gt 0 ] || set -- fleet filmcut
 for subject in "$@"; do
   case $subject in
-    fleet) review fleet "$here"/{fleet.sh,record.sh,finish.sh,fetch-engine.sh,start-demo-stack.mjs,house.json} "$here"/lib/{port.sh,deliver-video.sh,evidence.py} ;;
+    fleet) review fleet "$here"/{fleet.sh,record.sh,finish.sh,fetch-engine.sh,start-demo-stack.mjs,house.json} "$here"/lib/{port.sh,deliver-video.sh,check-film.sh,evidence.py} ;;
     filmcut)
       if src=$(filmcut_source) && [ -d "$src/filmcut/src" ]; then
         review filmcut "$src"/filmcut/{README.md,Cargo.toml,build.rs} "$src"/filmcut/src/* "$src/engine/lib/filmcut.mjs" "${other[@]}" \

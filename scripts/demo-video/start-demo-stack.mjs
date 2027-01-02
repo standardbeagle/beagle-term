@@ -191,13 +191,14 @@ if (!process.argv.includes('--prepare') && containerWanted()) {
   const stop = () => {
     if (stoppingContainer) return;
     stoppingContainer = true;
+    log('stopping the container');
     // docker stop sends SIGTERM to the container's init, which hands it to the stack script.
     spawn('docker', ['stop', '-t', '30', containerName], {stdio: 'ignore'});
   };
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, stop);
   const parent = process.ppid;
   setInterval(() => { if (process.ppid !== parent) stop(); }, 2000).unref();
-  child.on('exit', (code) => process.exit(code ?? 0));
+  child.on('exit', (code) => { log('the container stopped'); process.exit(code ?? 0); });
   await new Promise(() => {});   // the container's exit ends this process
 }
 

@@ -207,3 +207,5 @@ jobs:
         run: node --test scripts/tests/packaged-window.test.mjs
       - name: A film's build is skipped only when nothing it reads or made has changed
         run: node --test scripts/tests/demo-build-stamp.test.mjs
+      - name: A film that is not whole is refused before it replaces the last one
+        run: node --test scripts/tests/demo-film-check.test.mjs

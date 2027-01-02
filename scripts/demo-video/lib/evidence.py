@@ -7,8 +7,8 @@
   ffmpeg ... | ffprobe ... | filmcut ...     called by one of these names (record.sh's links): runs the real program
                                              and adds the call, its time and its memory to <dir>/ffmpeg.jsonl
 
-<dir> also holds stages.tsv (start time and name of each stage, written by record.sh), booking.json, and on a fleet
-recording fleet.json (fleet.sh).
+<dir> also holds stages.tsv (start time and name of each stage, written by record.sh), engine.tsv (when the engine said
+each line), filmcut.json (filmcut's own report of its cut), booking.json, and on a fleet recording fleet.json (fleet.sh).
 """
 import ctypes, json, os, re, signal, subprocess, sys, time
 
@@ -147,10 +147,47 @@ def short(args):
     return (text if len(text) <= 420 else text[:400] + f' ... ({len(text)} characters)').replace('|', '\\|').replace('\n', ' ')
 
 
+def covered(spans, a, b):
+    """Seconds from a to b in which at least one of the spans ran."""
+    total, at = 0.0, a
+    for begin, end in sorted(spans):
+        begin, end = max(begin, at), min(end, b)
+        if end > begin:
+            total, at = total + end - begin, end
+    return total
+
+
+def assemble_parts(stages, lines, calls):
+    """"assemble" from its beginning to its end, as [name, begin, end]: one part follows the other, so nothing is left out.
+
+    A part whose end left no mark is one with the next. Between two segments the stage of that name is only the moment
+    until the next one begins, so the last is meant."""
+    at = next((i for i in range(len(stages) - 2, -1, -1) if stages[i][1] == 'assemble'), None)
+    if at is None:
+        return []
+    begin, end = stages[at][0], stages[at + 1][0]
+    said = lambda text: next((t for t, line in lines if begin <= t <= end and text in line), None)
+    cut = next((c['start'] for c in calls if c['program'] == 'filmcut' and c['args'][:1] == ['cut'] and begin <= c['start'] <= end), None)
+    marks = [('before the app is told to stop', said('[demo-stack] stopping')),
+             ('the stop of the app', said('[demo-stack] the container stopped') or said('[demo-stack] stopped')),
+             ('takes, cards and openings', said('  timeline ')),
+             ('captions and logo', cut),
+             ('the cut', said('timing report')),
+             ('pacing check, copies, end of the engine', end)]
+    parts, names, last = [], [], begin
+    for name, mark in marks:
+        names.append(name)
+        if mark is not None and mark >= last:
+            parts.append([' + '.join(names), last, mark])
+            names, last = [], mark
+    return parts
+
+
 def report(out):
     stages = [(float(t), name) for t, name in (l.split('\t') for l in read(out + '/stages.tsv').splitlines())]
     rows = load(out + '/usage.json', {}).get('rows', [])
     calls = [json.loads(l) for l in read(out + '/ffmpeg.jsonl').splitlines()]
+    lines = [(float(t), line) for t, _, line in (l.partition('\t') for l in read(out + '/engine.tsv').split('\n') if l)]
     booking, fleet = load(out + '/booking.json', {}), load(out + '/fleet.json', {})
     figure = lambda v, unit='': '-' if v is None else f'{v:.1f}{unit}'
 
@@ -181,6 +218,22 @@ def report(out):
         line(name, a, b)
     if len(stages) > 1:
         line('**all**', stages[0][0], stages[-1][0])
+
+    parts = assemble_parts(stages, lines, calls)
+    if parts:
+        spans = [(c['start'], c['start'] + c['seconds']) for c in calls]
+        print('\n## The parts of "assemble"\n\n"In programs" is the time in which ffmpeg, ffprobe or filmcut ran; the rest is the engine, its browser or the app.\n')
+        print('| Part | Seconds | In programs | The rest |\n|---|---|---|---|')
+        for name, a, b in parts + [['**all**', parts[0][1], parts[-1][2]]]:
+            ran = covered(spans, a, b)
+            print(f'| {name} | {b - a:.1f} | {ran:.1f} | {b - a - ran:.1f} |')
+    own = load(out + '/filmcut.json', {})
+    if own.get('spent'):
+        print('\n## filmcut\'s own report of the cut\n\nIts phases run side by side, so together they can take longer than the clock says.\n\n| Phase | Seconds |\n|---|---|')
+        for name, seconds in own['spent'].items():
+            print(f'| {"**by the clock**" if name == "clock" else name} | {seconds:.1f} |')
+        print(f"\n{own.get('encoded', '?')} pictures encoded for {figure(own.get('seconds'), ' s')} of film, {figure(own['bytes'] / 1e6 if 'bytes' in own else None, ' MB')}; "
+              f"at most {figure(own['peakMemory'] / 1e6 if own.get('peakMemory') else None, ' MB')} of memory.")
 
     print('\n## ffmpeg, ffprobe and filmcut\n\n| Program | Calls | Seconds | Processor seconds | Ended with an error |\n|---|---|---|---|---|')
     for program in ('ffmpeg', 'ffprobe', 'filmcut'):
