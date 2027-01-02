@@ -21,7 +21,8 @@ scripts/demo-video/
   lib/spec.mjs           loadSpec(demoDir): house.json with the video's demo.json over it
   lib/voice.mjs          speaks a video's narration where the key is; the runner gets only the sound
   lib/stamp.mjs          skips a build step when nothing it reads or made has changed
-  lib/evidence.py        what a recording cost: stages, cores, memory and every ffmpeg call, for the review
+  lib/check-film.sh      is a film whole: sound, picture, lengths and colour labels, before it replaces the last one
+  lib/evidence.py        what a recording cost: stages, the parts of "assemble", cores, memory and every ffmpeg call, for the review
   lib/beagle.mjs         segment helpers: cursor dot, human-paced typing, readiness waits, desktops
   lib/ssh-host.mjs       setup.upstream of a video with an SSH host: the stack plus a container named build-server
   lib/stack.mjs          act inside the running stack from a segment: stackSh, bctl
@@ -88,6 +89,11 @@ scripts/demo-video/record.sh close-the-window
 
 Both video files are in the limited colour range (`lib/deliver-video.sh`): full-range films stopped at their first picture in a
 viewer's BeagleTerm, although they played on every test machine.
+
+Before a film takes the place of the one delivered earlier, `lib/check-film.sh` looks whether it is whole: picture and sound in
+both files, both as long as `<name>.timing.txt` says, the sound up to the last word at least and equally long in both, and in the
+MP4 the limited range and a name for the matrix, the primaries and the transfer. If anything is wrong it says all of it, nothing
+is delivered, and the earlier film stays. filmcut's films are BT.601 and say so; a film converted here is BT.709.
 
 filmcut makes the MP4 (`"mp4": true` in `house.json`) and the picture for the poster while it cuts the film. The poster shows the
 film at `POSTER_AT`, else at the demo's `"poster"`, else at 6 s. With `AGNT_DEMO_RENDERER=ffmpeg` there is neither, and
@@ -162,7 +168,8 @@ scripts/demo-video/summit-review.sh scripts/demo-video/out/summit/close-the-wind
 ```
 
 With `BEAGLE_DEMO_SUMMIT=1` the recording also writes down when each stage began, the cores and memory it used, and every
-ffmpeg call. Then the summit panel scores two subjects by
+ffmpeg call. `evidence.md` splits "assemble" into its parts (the stop of the app, cards, captions, the cut, the pacing check), each
+with the time in which a program ran and the rest, and adds filmcut's own report of the cut. Then the summit panel scores two subjects by
 [docs/content/summit-rubric-optimization.md](../../docs/content/summit-rubric-optimization.md): **fleet**, recording on a
 runner, and **filmcut**, agnt's replacement for ffmpeg. `out/summit/<name>/` gets `evidence.md` and, per subject, `scores.md`
 with the problems and improvements. The review files no tasks: check a judge's claim against the code first. The rounds so
