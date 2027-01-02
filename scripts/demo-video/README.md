@@ -54,6 +54,9 @@ also builds filmcut there, once per pinned engine. What filmcut lacks is named b
 stops. Rehearsals and the voice need none of it. The fleet runners have all of these (`deploy-build-deps.sh` in dev-setup
 installs the three libraries); the agent hub records nothing (it builds nothing), so use `fleet.sh` from there.
 
+`fleet.sh` books 3 cores and 4 GB. Two films measured on 2 January 2027 used 1.0 to 1.1 cores on average, 2.8 while the MP4 is
+written, and at most 2.1 GB with the app's container. filmcut itself needs under 300 MB.
+
 A recording holds its engine until it ends: one that fetches another pin removes the older engines, but not one in use.
 
 Without docker (or with `BEAGLE_DEMO_CONTAINER=0`) the stack runs natively. That works, but the

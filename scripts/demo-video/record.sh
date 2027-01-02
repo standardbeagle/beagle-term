@@ -128,7 +128,7 @@ fi
 echo "[record] $name: engine $engine" >&2
 # What an earlier recording left here must not pass for this one's.
 rm -f "$out/$name.webm" "$out/$name.webm.vtt" "$out/$name.vtt" "$out/$name".timing.*
-# A bound on the whole take: a film of 93 s needs TAKETIME on a busy machine; anything near this is a hang, not a slow encode.
+# A bound on the whole take: a film of 100 to 130 s needs about 4 minutes on a busy machine; anything near this is a hang, not a slow encode.
 take() { (cd "$engine" && timeout --kill-after=30s "${BEAGLE_DEMO_TAKE_TIMEOUT:-15m}" node engine/demo.mjs "$run_dir" "$@"); }
 stage "start the app"
 take "$@" | while IFS= read -r line; do   # the engine says when it goes from one part to the next

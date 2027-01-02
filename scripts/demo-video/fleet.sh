@@ -12,10 +12,11 @@
 # `fleet-run done --name <FLEET_NAME>` when the work is over. Use your own FLEET_NAME when another
 # agent records at the same time.
 #
-# Booking: Chromium + its encoder + ffmpeg + the stack. The stack runs in a docker container,
+# Booking: Chromium + filmcut + ffmpeg (the MP4) + the stack. The stack runs in a docker container,
 # outside the run's cgroup, so it is capped by docker instead (BEAGLE_DEMO_STACK_CPUS, default 3; BEAGLE_DEMO_STACK_MEM, 4g)
-# and counted here. Measured on 31 Dec 2026: the run itself 0.9 to 1.8 cores and 2.2 GB, its containers 0.7 to 0.9 cores
-# (short peaks of 3) and 1.6 GB. FLEET_CORES and FLEET_MEM book another size.
+# and counted here. Measured on 2 Jan 2027 with two films: the run itself 1.0 to 1.1 cores on average (2.8 while it writes the MP4)
+# and at most 1.9 GB, in the build; its containers up to 0.5 cores and 1.5 GB while the app is filmed. Never more than 2.1 GB
+# together. FLEET_CORES and FLEET_MEM book another size.
 #
 # FLEET_MAX_TIME limits the run itself, without the wait for room: 45 minutes, and 30 more for each further film of --each.
 # The films come back whole or not at all. One that could not be copied stays on the runner, in ~/bt-demos-out/<FLEET_NAME>, until
