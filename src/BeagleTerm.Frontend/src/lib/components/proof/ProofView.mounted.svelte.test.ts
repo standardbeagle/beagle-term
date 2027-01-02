@@ -1,0 +1,81 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+import { flushSync, mount, unmount } from 'svelte';
+import type { Proof } from '$lib/types/proof';
+import type { ProofActs } from '$lib/utils/proof';
+import ProofView from './ProofView.svelte';
+
+const at = '2027-01-01T09:00:00Z';
+const proof = (over: Partial<Proof> = {}): Proof => ({
+  id: 'bl_1', title: 'Search', project: 'folder:/a', projectName: 'a', stage: 'missing', missing: ['report'], changedAt: at,
+  pieces: [{ kind: 'video', file: 'video-1.mp4', bytes: 4, shows: 'search in use', commit: 'abcdef1234567', at, withheld: 0 }],
+  reasons: [{ kind: 'report', why: 'the figures are not in', at }, { kind: 'press-release', why: 'no new feature', at }], ...over
+});
+
+let view: ReturnType<typeof mount> | null = null;
+afterEach(async () => { if (view) await unmount(view); view = null; document.body.innerHTML = ''; });
+
+function show(props: { proof?: Proof; mayAnswer?: boolean } = {}) {
+  const acts = {
+    file: vi.fn<ProofActs['file']>(async () => ({ blob: new Blob(['film'], { type: 'video/mp4' }) })),
+    accept: vi.fn<ProofActs['accept']>(async () => ({ done: true, say: null })),
+    sendBack: vi.fn<ProofActs['sendBack']>(async () => ({ done: true, say: null }))
+  };
+  view = mount(ProofView, { target: document.body, props: { proof: proof(), acts, ...props } });
+  flushSync();
+  return acts;
+}
+const q = <T extends HTMLElement>(id: string) => document.querySelector<T>(`[data-testid="${id}"]`);
+const press = async (id: string) => { q<HTMLButtonElement>(id)!.click(); await vi.waitFor(() => {}); await new Promise((r) => setTimeout(r)); flushSync(); };
+
+describe('ProofView', () => {
+  it('says what came, what is missing and why', () => {
+    show();
+    const text = document.body.textContent!.replace(/\s+/g, ' ');
+    for (const said of ['Finished, proof missing: executive report', 'Video search in use', 'made at abcdef1234', 'No executive report the figures are not in', 'No press release no new feature'])
+      expect(text).toContain(said);
+  });
+
+  it('fetches a video only when it is played, and forgets it when it is closed', async () => {
+    const revoked = vi.spyOn(URL, 'revokeObjectURL');
+    const acts = show();
+    expect(acts.file).not.toHaveBeenCalled();
+    await press('proof-open-video');
+    expect(q<HTMLVideoElement>('proof-video')!.src).toMatch(/^blob:/);
+    await press('proof-open-video');
+    expect(q('proof-video')).toBeNull();
+    expect(revoked).toHaveBeenCalledOnce();
+  });
+
+  it('sends it back with a comment, and keeps what was written when the host refuses', async () => {
+    const acts = show();
+    acts.sendBack.mockResolvedValueOnce({ done: false, say: 'Its agent is still at work on it' });
+    await press('proof-send-back');
+    expect(q<HTMLButtonElement>('proof-send')!.disabled).toBe(true);
+    const box = q<HTMLTextAreaElement>('proof-comment')!;
+    box.value = ' say for whom ';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    await press('proof-send');
+    expect(acts.sendBack).toHaveBeenCalledWith('say for whom');
+    expect(q('proof-said')!.textContent).toBe('Its agent is still at work on it');
+    expect(q<HTMLTextAreaElement>('proof-comment')!.value).toBe(' say for whom ');
+    await press('proof-send');
+    expect(q('proof-comment')).toBeNull();
+  });
+
+  it('asks for the user\'s word only while it is their turn, and only where they may give it', () => {
+    show({ proof: proof({ stage: 'accepted' }) });
+    expect(q('proof-accept')).toBeNull();
+    document.body.innerHTML = '';
+    show({ mayAnswer: false });
+    expect(q('proof-accept')).toBeNull();
+  });
+});

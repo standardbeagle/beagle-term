@@ -1,0 +1,30 @@
+/** What the finished work of each connected host shows for itself (`proof:list`), and the user's word on it. */
+import { createHostDutyStore } from './host-duty.svelte';
+import { on } from './messages';
+import { tryRequest } from './rpc';
+import { proofActs, type ProofActs } from '$lib/utils/proof';
+import type { Proof, ProofHost } from '$lib/types/proof';
+
+const duty = createHostDutyStore<ProofHost>('proof:list');
+let off: (() => void) | undefined;
+let viewers = 0;
+
+export const proofStore = {
+  get hosts() { return duty.hosts; },
+  of(hostKey: string, id: string): Proof | null {
+    return duty.hosts.find((h) => h.hostKey === hostKey)?.result?.proofs.find((p) => p.id === id) ?? null;
+  },
+  start(): () => void {
+    const stop = duty.start();
+    if (viewers++ === 0) off = on('proof:changed', () => { void duty.refresh(); });
+    let stopped = false;
+    return () => {
+      if (stopped) return;
+      stopped = true;
+      stop();
+      if (--viewers === 0) { off?.(); off = undefined; }
+    };
+  },
+  acts: (hostKey: string, id: string): ProofActs => proofActs(tryRequest, hostKey, id, duty.refresh),
+  resetForTests: duty.resetForTests
+};
