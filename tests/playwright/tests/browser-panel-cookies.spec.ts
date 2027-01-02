@@ -28,6 +28,7 @@ class Site {
         res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', ...headers });
         res.end(body);
       };
+      const plain = { 'content-type': 'text/plain; charset=utf-8' };
       const signIn = [`sid=${name}; Path=/; HttpOnly`, `token=${name}-token; Path=/; SameSite=Strict`];
       switch (pathname) {
         case '/login': return page('', { 'set-cookie': signIn, location: '/home' }, 302);
@@ -38,8 +39,8 @@ class Site {
         case '/frame': return page(html('sign in here', '<form method="post" action="/frame-login"><button>Sign in</button></form>'));
         case '/frame-login': return page(html('thank you'), { 'set-cookie': signIn });
         case '/transfer':
-          return page(req.method === 'POST' && sessionOf(req) === name && req.headers['x-token'] === `${name}-token` ? 'done' : 'refused');
-        case '/sent': return page(req.headers.cookie ?? '');
+          return page(req.method === 'POST' && sessionOf(req) === name && req.headers['x-token'] === `${name}-token` ? 'done' : 'refused', plain);
+        case '/sent': return page(req.headers.cookie ?? '', plain);
         case '/held': this.held.push(() => page('')); return;
         default: return page(html(name));
       }

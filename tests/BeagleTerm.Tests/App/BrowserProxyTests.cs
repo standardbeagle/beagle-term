@@ -301,14 +301,48 @@ public sealed class BrowserProxyTests : IAsyncLifetime
     public async Task Cookies_StayWithTheProxy_AndGoWithTheSitesRequests()
     {
         Assert.Equal("none", await Text(Ask("/cookies")));
-        using var set = await Ask(Set("sid=abc; HttpOnly", "seen=1", "name=Zoë"));
+        using var set = await Ask(Set("sid=abc; HttpOnly", "seen=1", "name=Ann"));
         Assert.False(set.Headers.Contains("Set-Cookie"));
-        Assert.Equal("sid=abc; seen=1; name=Zoë", await Text(Ask("/cookies")), ignoreCase: false);
+        Assert.Equal("sid=abc; seen=1; name=Ann", await Text(Ask("/cookies")));
 
-        Assert.Equal("seen=1; name=Zoë", await Script());
-        Assert.Equal("seen=1; name=Zoë; mine=2", await Script("mine=2; path=/"));
-        Assert.Equal("seen=1; name=Zoë; mine=2", await Script("sid=stolen"));
-        Assert.Equal("seen=1; name=Zoë", await Script("mine=; max-age=0; path=/"));
+        Assert.Equal("seen=1; name=Ann", await Script());
+        Assert.Equal("seen=1; name=Ann; mine=2", await Script("mine=2; path=/"));
+        Assert.Equal("seen=1; name=Ann; mine=2", await Script("sid=stolen"));
+        Assert.Equal("seen=1; name=Ann", await Script("mine=; max-age=0; path=/"));
+    }
+
+    [Fact]
+    public async Task ACookieOutsideAscii_ComesAndGoesAsUtf8()
+    {
+        // A socket, because HttpListener reads and writes such a header in its own way.
+        using var site = new TcpListener(IPAddress.Loopback, 0);
+        site.Start();
+        using var proxy = BrowserProxy.Start(new Uri($"http://127.0.0.1:{((IPEndPoint)site.LocalEndpoint).Port}/"));
+        var asked = new List<string>();
+        var answering = Task.Run(async () =>
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                using var client = await site.AcceptTcpClientAsync();
+                var stream = client.GetStream();
+                var read = new MemoryStream();
+                var buffer = new byte[4096];
+                while (!Encoding.UTF8.GetString(read.ToArray()).Contains("\r\n\r\n"))
+                {
+                    var n = await stream.ReadAsync(buffer);
+                    if (n == 0) break;
+                    read.Write(buffer, 0, n);
+                }
+                asked.Add(Encoding.UTF8.GetString(read.ToArray()));
+                await stream.WriteAsync(Encoding.UTF8.GetBytes("HTTP/1.1 200 OK\r\nSet-Cookie: name=Zoë\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+            }
+        });
+
+        (await Ask("/", proxy: proxy)).Dispose();
+        Assert.Equal("name=Zoë", await Script(proxy: proxy));
+        (await Ask("/", proxy: proxy)).Dispose();
+        await answering.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Contains("Cookie: name=Zoë\r\n", asked[1]);
     }
 
     [Fact]
@@ -420,7 +454,7 @@ public sealed class BrowserProxyTests : IAsyncLifetime
     public async Task PageWithoutHead_StillGetsTheBridge()
     {
         using var res = await Get("/bare");
-        Assert.StartsWith("<script src=\"/__beagle/bridge.js\"></script>", await res.Content.ReadAsStringAsync());
+        Assert.StartsWith("<script src=\"/__beagle/cookies.js\"></script><script src=\"/__beagle/bridge.js\"></script>", await res.Content.ReadAsStringAsync());
     }
 
     [Fact]

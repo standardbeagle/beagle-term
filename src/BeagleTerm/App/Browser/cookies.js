@@ -9,6 +9,10 @@
 (function () {
   'use strict';
   if (window.origin === 'null') return; // a sandboxed page has no cookies: the web view's own refusal stands
+  // HTML that a page fetches has this script too, and some libraries run the scripts in what they insert.
+  var here = Symbol.for('beagleterm.cookies');
+  if (window[here]) return;
+  Object.defineProperty(window, here, { value: true });
 
   // Taken now: a page may replace them later, and its own count of requests is not to show these.
   var Request = window.XMLHttpRequest;
