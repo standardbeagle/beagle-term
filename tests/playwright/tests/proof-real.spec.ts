@@ -46,7 +46,8 @@ async function openProject(window: Page, name: string) {
   await window.getByRole('tab', { name: /^Projects/ }).click();
   await window.getByTestId('plan-nav').getByRole('button', { name: /All projects/ }).click();
   const frame = window.getByTestId('plan-frame');
-  await frame.getByTestId('plan-project-name').filter({ hasText: name }).first().click({ timeout: 60_000 });
+  // Among those with nothing open: its only work is finished.
+  await frame.getByTestId('plan-list').getByRole('button').filter({ hasText: name }).first().click({ timeout: 60_000 });
   return frame;
 }
 
@@ -142,6 +143,7 @@ test('finished work is looked at, sent back and accepted, in the window and on t
     await shot(window, 'summary');
     await say(window, 'You can also have a project’s finished work summed up over a time you pick.', 6);
   } catch (error) {
+    console.log(`[proof] window:\n${(await window.getByTestId('plan-frame').innerText({ timeout: 5_000 }).catch(() => 'no Projects page')).slice(-3000)}`);
     if (phone) console.log(`[proof] phone:\n${(await phone.locator('body').innerText().catch(() => '')).slice(-2000)}`);
     throw error;
   } finally {
