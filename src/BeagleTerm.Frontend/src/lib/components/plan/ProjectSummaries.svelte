@@ -8,6 +8,7 @@
   import type { ProofDraft } from '$lib/types/proof';
   import DraftView from '../proof/DraftView.svelte';
 
+  /** `project` is the window's key. */
   let { project, manyHosts }: { project: string; manyHosts: boolean } = $props();
 
   const DAY = 86_400_000;
@@ -20,9 +21,9 @@
   /** The day after, by the calendar: a day is not always 24 hours. */
   const after = (date: string) => new Date(Date.parse(`${date}T00:00Z`) + DAY).toISOString().slice(0, 10);
 
-  async function sumUp(hostKey: string) {
+  async function sumUp({ hostKey, project: itsKey }: (typeof hosts)[number]) {
     busy = true;
-    refused = await proofStore.summarize(hostKey, project, wallClock(`${from}T00:00`), wallClock(`${after(to)}T00:00`));
+    refused = await proofStore.summarize(hostKey, itsKey, wallClock(`${from}T00:00`), wallClock(`${after(to)}T00:00`));
     busy = false;
   }
   const nameOf = (d: ProofDraft) => (d.from && d.to ? `${day(Date.parse(d.from))} to ${day(Date.parse(d.to) - 1)}` : 'Summary');
@@ -36,7 +37,7 @@
         <label>From <input type="date" bind:value={from} max={to} data-testid="summary-from" /></label>
         <label>to <input type="date" bind:value={to} min={from} data-testid="summary-to" /></label>
         {#each hosts as h (h.hostKey)}
-          <button type="button" class="plan-btn" disabled={busy || !isTime} data-testid="summary-write" onclick={() => void sumUp(h.hostKey)}>Sum up{manyHosts ? ` the work on ${hostLabelOf(h.hostKey)}` : ''}</button>
+          <button type="button" class="plan-btn" disabled={busy || !isTime} data-testid="summary-write" onclick={() => void sumUp(h)}>Sum up{manyHosts ? ` the work on ${hostLabelOf(h.hostKey)}` : ''}</button>
         {/each}
       </div>
     {/if}

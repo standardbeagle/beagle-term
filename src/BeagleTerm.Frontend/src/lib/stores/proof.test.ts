@@ -38,8 +38,10 @@ describe('proofStore', () => {
     const stop = proofStore.start();
     asked[0].answer([host('open', { projects: ['folder:/b'] }), { ...host('open'), hostKey: 'old' }]);
     await settled();
-    expect(proofStore.summariesOf('folder:/b')).toEqual([{ hostKey: 'local', drafts: [] }]);
-    expect(proofStore.summariesOf('folder:/a')).toEqual([]);
+    // The page knows a folder by its host too; the host is asked with its own key.
+    expect(proofStore.summariesOf('folder:local|/b')).toEqual([{ hostKey: 'local', project: 'folder:/b', drafts: [] }]);
+    expect(proofStore.summariesOf('folder:local|/a')).toEqual([]);
+    expect(proofStore.summariesOf('folder:elsewhere|/b')).toEqual([]);
     useFormats({ locale: 'en-US', timeZone: 'Asia/Kolkata', hourCycle: 'h23', firstDay: 1 });
     void proofStore.summarize('local', 'folder:/b', Date.parse('2026-12-31T18:30:00Z'), Date.parse('2027-01-01T18:30:00Z'));
     expect(asked[1]).toMatchObject({ type: 'proof:write', payload: { hostKey: 'local', project: 'folder:/b', from: '2027-01-01T00:00:00.000+05:30', to: '2027-01-02T00:00:00.000+05:30' } });

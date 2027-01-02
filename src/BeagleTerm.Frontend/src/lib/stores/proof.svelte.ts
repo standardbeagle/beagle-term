@@ -4,6 +4,7 @@ import { on } from './messages';
 import { tryRequest } from './rpc';
 import { isoHere } from '$lib/utils/formats.svelte';
 import { proofActs, type ProofActs } from '$lib/utils/proof';
+import { windowKeyOf } from '$lib/utils/rail-projects';
 import type { Proof, ProofDraft, ProofHost } from '$lib/types/proof';
 
 const duty = createHostDutyStore<ProofHost>('proof:list');
@@ -19,12 +20,16 @@ export const proofStore = {
   draftOf(hostKey: string, id: string): ProofDraft | null {
     return duty.hosts.find((h) => h.hostKey === hostKey)?.result?.drafts?.find((d) => d.id === id) ?? null;
   },
-  /** The summaries of a project, the last asked for first, and the hosts that have finished work of it. */
-  summariesOf(project: string): Array<{ hostKey: string; drafts: ProofDraft[] }> {
-    return duty.hosts.filter((h) => h.result?.drafts && (h.result.projects?.includes(project) || h.result.drafts.some((d) => d.kind === 'summary' && d.project === project)))
-      .map((h) => ({ hostKey: h.hostKey, drafts: h.result!.drafts!.filter((d) => d.kind === 'summary' && d.project === project) }));
+  /** The summaries of the project with this window key, the last asked for first, and the hosts that have finished work of it, each with its own key of it. */
+  summariesOf(windowKey: string): Array<{ hostKey: string; project: string; drafts: ProofDraft[] }> {
+    return duty.hosts.flatMap(({ hostKey, result }) => {
+      if (!result?.drafts) return [];
+      const summaries = result.drafts.filter((d) => d.kind === 'summary');
+      const project = [...(result.projects ?? []), ...summaries.map((d) => d.project)].find((p) => windowKeyOf(p, hostKey) === windowKey);
+      return project === undefined ? [] : [{ hostKey, project, drafts: summaries.filter((d) => d.project === project) }];
+    });
   },
-  /** Times in ms; `to` is no longer part of it. The refusal, or null. */
+  /** `project` is the host's own key of it. Times in ms; `to` is no longer part of it. The refusal, or null. */
   summarize: (hostKey: string, project: string, from: number, to: number) =>
     duty.act('proof:write', hostKey, { project, from: isoHere(from), to: isoHere(to) }),
   start(): () => void {
