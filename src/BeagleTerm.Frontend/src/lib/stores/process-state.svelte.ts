@@ -39,7 +39,7 @@ import type { SplitOptions } from '$lib/utils/pane-layout';
 export interface ProcessStateDeps {
   /**
    * Makes a desktop-level PTY tile's terminal — the renderer restore also uses
-   * (execution-actions `createDesktopPtyTerminal`), so a created tile and a restored one are the
+   * (terminal-blocks.ts `createDesktopPtyTerminal`), so a created tile and a restored one are the
    * same thing on screen.
    */
   createDesktopPtyTerminal(

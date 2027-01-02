@@ -7,8 +7,8 @@ import {
 } from '$lib/utils/rail-width';
 
 /**
- * These tests cover the prefsLoaded race-gating logic in DesktopSidebar.svelte
- * (onMount at lines ~224-257). The logic is not exported, so we mirror the
+ * These tests cover the prefsLoaded race-gating logic of the sidebar's width
+ * (`load` in rail/rail-size.svelte.ts). The logic is not exported, so we mirror the
  * exact policy here in a factory and assert the behavior rules spelled out in
  * the task spec:
  *
@@ -18,7 +18,7 @@ import {
  *      initial load — no write-back poisoning.
  *   4. Reconnect with a stored width restores server value, not the default.
  *
- * If the onMount body in DesktopSidebar.svelte is edited in a way that drifts
+ * If `load` in rail/rail-size.svelte.ts is edited in a way that drifts
  * from this policy, these tests will NOT catch it directly — but the harness
  * mirrors the exact shape, so keep them in sync.
  */
@@ -33,7 +33,7 @@ interface PrefReply {
 }
 
 /**
- * Replicates the onMount handler policy from DesktopSidebar.svelte.
+ * Replicates the policy of `load` in rail/rail-size.svelte.ts.
  * Returns a controller: `reply()` delivers a ui:pref:value payload;
  * state exposes the gated values and the emitted write-back count.
  */

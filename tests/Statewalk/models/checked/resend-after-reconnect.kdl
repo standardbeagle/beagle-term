@@ -1,5 +1,5 @@
 // A command its host refused because the session it named was gone, and what the user does while the tab connects again
-// (execution-actions.svelte.ts `retryAfterSessionManagerGone`, execution-stops.svelte.ts `settleStoppedUnsent`).
+// (execution-launch.ts `retryAfterSessionManagerGone`, execution-stops.svelte.ts `settleStoppedUnsent`).
 //
 // The daemon restarted, so the command did not run. The window connects the tab again and sends the command a second time, once.
 // The connect can take long, and the block shows Stop and Close all the while. It used to look only for a block already
