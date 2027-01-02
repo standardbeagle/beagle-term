@@ -364,7 +364,7 @@ internal sealed class BacklogSources : IDisposable
                 said.Prompt, said.Title, Cwd: null, said.Priority,
                 Estimate: null, Desktop: null,
                 new BacklogSource(adapter.Kind, item.Ref, UrlOf(item.Url), current.Id),
-                Model: model, Effort: effort));
+                Model: model, Effort: effort, Kind: said.Kind));
             if (added == BacklogService.Outcome.Done) imported++;
             // The next pull brings the rest: they are still ready there.
             else if (added == BacklogService.Outcome.NotSaved) notSaved = _service.NotSavedText;
@@ -385,7 +385,7 @@ internal sealed class BacklogSources : IDisposable
 
     /// <summary>What a source says of a task, as an item holds it.</summary>
     private static SourceText SaidOf(SourceItem item) =>
-        new(TitleOf(item), PromptOf(item), BacklogPriority.IsValid(item.Priority) ? item.Priority : BacklogPriority.Normal);
+        new(TitleOf(item), PromptOf(item), BacklogPriority.IsValid(item.Priority) ? item.Priority : BacklogPriority.Normal, TaskKinds.Told(item.Tags));
 
     private static string TitleOf(SourceItem item)
     {

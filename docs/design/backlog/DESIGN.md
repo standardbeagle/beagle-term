@@ -840,6 +840,7 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 | `backlog.list` | `{project?, subscribe?, window?}` |
 | `backlog.remove` | `{id, ifHeld?, move?}`: `ifHeld` only one that is still held back, `move` only while it is held for that move and for 60 seconds after the hold (`late`), or the copy that move brought |
 | `backlog.reorder` | `{id, beforeId? \| position?, priority?}`, or `{id, priority, rank, from}` from an `undo`; `order?` |
+| `backlog.graph` | `{project?}` → every item with its state, kind and place, what it waits for, and the chain that holds up the most |
 | `backlog.plan` | `{project?, move?: {id, beforeId? \| position?, priority?}}` (§9.1) |
 | `backlog.update` | `{id, priority?, title?, prompt?, agent?, model?, effort?}`: null leaves the agent, the model or the effort open; another agent drops the model and the effort |
 | `backlog.unassigned` | `{}`: the items without a host, the first to give away first, at most 10 of one project and agent: `{items: [{id, project, agent}]}` |

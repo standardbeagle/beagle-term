@@ -343,7 +343,22 @@ The work a **host** has queued for new agent terminals, grouped by **project** a
 **Backlog item**
 One prompt in the **backlog**, which starts a new agent terminal when it is ready and there is room.
 - States: `entered`, `ready`, `starting`, `running`, `finished`, `failed`.
-- Avoid: task (what an outside tracker calls it), job, ticket.
+- In the window's texts it is a *task*, the person's word for it; the code and the commands keep this one.
+- Avoid: job, ticket.
+
+**Task picture**
+The **backlog items** of one **project** or of all as boxes, with a line for each wait, and the same as a list. The daemon works it out
+(`backlog.graph`, `BacklogTaskGraph`), and a window only places it.
+- A wait is for a *result* (the other item's work must be on main) or for *files* (both change the same ones).
+- Avoid: board, dependency tree.
+
+**Chain**
+Backlog items that wait for each other's results one after another. The one marked in the **task picture** holds up the most.
+- Avoid: critical path (nobody measured the times).
+
+**Kind (of a task)**
+Fix, feature, refactoring and so on: what the tracker said, else the word before the colon of the title, else other. In the code: `TaskKinds`.
+- Avoid: type, category, label.
 
 **Proof**
 What the agent of a finished **backlog item** hands in to show its work: a video, a presentation, an executive report, or the facts for a press
@@ -517,4 +532,4 @@ The saved settings for reaching one **host**.
 - "Session": alone, it is the entry above. An agent's conversation is a **chat**; a signed-in SSH or WinRM link is a connection.
 - "Workspace": only the scheme for SSH hosts. What a person arranges is a **desktop**; what they work on is a **project**.
 - "Close" and "shut down": the first keeps the work, the second ends it. A button never says one and does the other.
-- "Task": a branch with a worktree in the **window**'s task list, or an entry of an outside tracker. BeagleTerm's own queue holds **backlog items**.
+- "Task": on the planning pages a **backlog item**. Elsewhere a branch with a worktree in the **window**'s task list, or an entry of an outside tracker, which the pages say is the tracker's.

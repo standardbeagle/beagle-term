@@ -112,18 +112,28 @@ internal static class BacklogReadiness
             if (others.FirstOrDefault(i => i.Id == id) is not { GivenUp: false } needed) return new(NotReady.NeedsMissing, id);
             if (!needed.Landed) return new(NotReady.WaitsFor, id);
         }
-        // With nothing of its own to change, nobody's files are in its way. What it changed all the same is weighed.
-        var changesNothing = plan.ChangesNothing && item.Changed.Count == 0;
-        foreach (var other in others.Where(i => !changesNothing && (i.Holds || i.Claims) && i.Repository == item.Repository))
-        {
-            if (other.Plan is null) return new(NotReady.UnplannedWork, other.Id);
-            var common = CommonFiles(item, other, shared).Count;
-            if (common > 0 && MayChangeAny(other)) return new(NotReady.Overlaps, other.Id);
-            if (common > MaxCommonFiles || common > 0 && MayChangeAny(item)) return new(NotReady.Overlaps, other.Id, CommonFiles: common);
-        }
+        if (FileWaits(item, others, shared).FirstOrDefault() is { } inTheWay) return inTheWay;
         // Last: a look at a plan that could not start anyway would be out of date by the time it can.
         if (!item.ChecksSpent && ChangedSince(plan, shared) is [var changed, ..]) return new(NotReady.CodeChanged, About: changed);
         return ReadyVerdict.Ready;
+    }
+
+    /// <summary>Every item whose files keep this one waiting. <see cref="Weigh"/> names the first; the task picture shows them all.</summary>
+    internal static IEnumerable<ReadyVerdict> FileWaits(PlannedItem item, IEnumerable<PlannedItem> items, SharedFiles shared)
+    {
+        // With nothing of its own to change, nobody's files are in its way. What it changed all the same is weighed.
+        if (item.Plan is not { } plan || plan.ChangesNothing && item.Changed.Count == 0) yield break;
+        foreach (var other in items.Where(i => i.Id != item.Id && (i.Holds || i.Claims) && i.Repository == item.Repository))
+        {
+            if (other.Plan is null)
+            {
+                yield return new(NotReady.UnplannedWork, other.Id);
+                continue;
+            }
+            var common = CommonFiles(item, other, shared).Count;
+            if (common > 0 && MayChangeAny(other)) yield return new(NotReady.Overlaps, other.Id);
+            else if (common > MaxCommonFiles || common > 0 && MayChangeAny(item)) yield return new(NotReady.Overlaps, other.Id, CommonFiles: common);
+        }
     }
 
     /// <summary>
@@ -143,7 +153,8 @@ internal static class BacklogReadiness
         return NeededBeforePlan(item, items.ToDictionary(i => i.Id, StringComparer.Ordinal)).FirstOrDefault();
     }
 
-    private static IEnumerable<string> NeededBeforePlan(PlannedItem item, IReadOnlyDictionary<string, PlannedItem> byId)
+    /// <summary>All of them (<see cref="NeededFirst"/>).</summary>
+    internal static IEnumerable<string> NeededBeforePlan(PlannedItem item, IReadOnlyDictionary<string, PlannedItem> byId)
     {
         return (item.Needs ?? []).Where(id => byId.GetValueOrDefault(id) is { Landed: false, GivenUp: false, Held: false } && !WaitsForThis(id));
 

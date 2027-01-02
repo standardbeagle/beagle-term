@@ -766,7 +766,7 @@ internal sealed partial class BacklogService : IDisposable
         string? Model = null, string? Effort = null, bool AsksPermissions = false, string? AddedBy = null,
         bool SettlesBranches = false, IReadOnlyList<Posts.CarriedAnswer>? UserAnswers = null, bool UnassignedHost = false,
         string? Id = null, IReadOnlyList<BacklogFile>? Files = null, bool PlanNow = false, bool NotifyOnPlan = false,
-        string? BaseBranch = null, string? Proof = null);
+        string? BaseBranch = null, string? Proof = null, string? Kind = null);
 
     /// <summary>
     /// Queues an item at the end of its project's priority band. <c>Duplicate</c>, with the item there is: the project's old branches have
@@ -827,7 +827,7 @@ internal sealed partial class BacklogService : IDisposable
                 PlanAskedAt = r.PlanNow && !r.SettlesBranches ? now : null,
                 NotifyOnPlan = r.NotifyOnPlan && !r.SettlesBranches,
             };
-            if (item.SourceId is not null) item = item with { SourceSaid = new SourceText(item.Title, item.Prompt, item.Priority) };
+            if (item.SourceId is not null) item = item with { SourceSaid = new SourceText(item.Title, item.Prompt, item.Priority, r.Kind) };
             if (!_store.Commit(put: [item], remove: covered)) return (Outcome.NotSaved, null);
             unseen = !r.UnassignedHost && HoldUntilSeen(r.Project);
         }
