@@ -15,11 +15,14 @@
   import QuestionFiles from '../posts/QuestionFiles.svelte';
   import ProjectPicker from '../ProjectPicker.svelte';
   import StartsOn from './StartsOn.svelte';
+  import { PROOF_KINDS, PROOF_NAME, WISH_NAME } from '$lib/utils/proof';
+  import type { ProofWish } from '$lib/types/proof';
 
   const uid = $props.id();
   let field: HTMLTextAreaElement;
   let root: HTMLDivElement;
   let withTitle = $state(addWork.title !== '');
+  let withProof = $state(PROOF_KINDS.some((k) => addWork.proof[k]));
   const projects = $derived(pickerProjectsOf(backlogStore.hosts));
   /** The hosts with a backlog, and the last one added to when it is away now. */
   const hosts = $derived.by(() => {
@@ -97,6 +100,19 @@
       <div class="pair">
         <StartsOn value={addWork.start} takes={addWork.takes} canBeOpen={addWork.canPick} onchange={(v) => addWork.setStart(v)} testId="add-work" />
       </div>
+      {#if withProof && addWork.takesProof}
+        <fieldset class="pair" data-testid="add-work-proof">
+          <legend>Proof it brings when it is finished</legend>
+          {#each PROOF_KINDS as kind (kind)}
+            <label><span>{PROOF_NAME[kind]}</span>
+              <select class="plan-btn" value={addWork.proof[kind] ?? ''} data-testid={`add-work-proof-${kind}`} onchange={(e) => addWork.setProof(kind, (e.currentTarget.value || null) as ProofWish | null)}>
+                <option value="">As its project wants</option>
+                {#each Object.entries(WISH_NAME) as [wish, name] (wish)}<option value={wish}>{name}</option>{/each}
+              </select>
+            </label>
+          {/each}
+        </fieldset>
+      {/if}
       {#if addWork.canPlanNow}
         <label class="check"><input type="checkbox" bind:checked={addWork.planNow} data-testid="add-work-plan-now" /><span>Plan immediately and notify</span></label>
       {/if}
@@ -105,6 +121,7 @@
       {#if addWork.error}<p class="error" role="alert" data-testid="add-work-error">{addWork.error}</p>{/if}
       <footer>
         {#if !withTitle}<button type="button" class="plan-link" onclick={() => { withTitle = true; }}>Give it a title</button>{/if}
+        {#if !withProof && addWork.takesProof}<button type="button" class="plan-link" data-testid="add-work-choose-proof" onclick={() => { withProof = true; }}>Choose its proof</button>{/if}
         <span></span>
         <button type="button" class="plan-btn" onclick={() => addWork.close()}>Cancel</button>
         <button type="submit" class="plan-btn primary" data-testid="add-work-submit" disabled={addWork.busy}>{addWork.busy ? 'Adding' : 'Add'}</button>
@@ -133,6 +150,8 @@
   textarea { resize: vertical; line-height: 1.4; }
   option { background: var(--surface-overlay); color: var(--text-primary); }
   .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+  legend { padding: 0 0 4px; font-size: 0.86em; color: var(--text-muted); }
   .note { margin: 0; font-size: 0.86em; line-height: 1.4; color: var(--text-muted); }
   .fit { display: grid; gap: 4px; font-size: 0.86em; line-height: 1.4; color: var(--text-muted); }
   .fit p { margin: 0; }

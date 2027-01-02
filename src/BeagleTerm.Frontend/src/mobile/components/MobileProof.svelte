@@ -20,7 +20,7 @@
 {#each list as proof (proof.id)}
   <div data-testid="mobile-proof">
     {#if project}<p>{proof.title}</p>{/if}
-    <ProofView {proof} acts={store.proofs.acts(hostKey, proof.id)} mayAnswer={scopes.includes('respond')}
+    <ProofView {proof} draft={store.proofs.draftOf(hostKey, proof.id)} acts={store.proofs.acts(hostKey, proof.id)} mayAnswer={scopes.includes('respond')}
       maySendBack={scopes.includes(START_AGENTS_SCOPE)} wholeScreen openLink={openOnPhone(hostLabelOf(hostKey))} />
   </div>
 {/each}

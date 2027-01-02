@@ -56,16 +56,16 @@ func TestBacklogAdd_PromptAfterDashesAndTheCallersCwdWhenNoProject(t *testing.T)
 }
 
 func TestBacklogAdd_SendsEveryOption(t *testing.T) {
-	c := &fakeCaller{answers: map[string][]string{"backlog.add": {strings.Replace(addedItem, `"state"`, `"baseBranch":"develop","state"`, 1)}}}
+	c := &fakeCaller{answers: map[string][]string{"backlog.add": {strings.Replace(addedItem, `"state"`, `"baseBranch":"develop","proof":"video=never","state"`, 1)}}}
 	code, _, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), "add", "--project", "web", "--agent", "agy",
-		"--model", "gemini-helium-high", "--effort", "low", "--title", "Fix it", "--cwd", "/abs/dir", "--branch", "develop", "--priority", "urgent", "--desktop", "Work", "--cores", "2", "--mem", "4096",
+		"--model", "gemini-helium-high", "--effort", "low", "--title", "Fix it", "--cwd", "/abs/dir", "--branch", "develop", "--proof", "video=never", "--priority", "urgent", "--desktop", "Work", "--cores", "2", "--mem", "4096",
 		"--source", "github:owner/repo#12:extra", "--url", "https://example.test/12", "--", "do", "it")
 	if code != 0 {
 		t.Fatalf("exit %d err %q", code, errOut)
 	}
 	p := c.last("backlog.add")
 	if p["project"] != "web" || p["agent"] != "agy" || p["model"] != "gemini-helium-high" || p["effort"] != "low" || p["title"] != "Fix it" || p["cwd"] != "/abs/dir" || p["baseBranch"] != "develop" ||
-		p["priority"] != "urgent" || p["desktop"] != "Work" || p["prompt"] != "do it" {
+		p["priority"] != "urgent" || p["proof"] != "video=never" || p["desktop"] != "Work" || p["prompt"] != "do it" {
 		t.Fatalf("params %v", p)
 	}
 	est, _ := p["estimate"].(map[string]any)
@@ -453,7 +453,7 @@ func TestBacklogToolsAreListedWithSchemas(t *testing.T) {
 		}
 	}
 	props := tools["backlog_add"].InputSchema["properties"].(map[string]any)
-	for _, k := range []string{"prompt", "project", "cwd", "branch", "agent", "model", "effort", "title", "priority", "desktop", "settles_branches", "estimate", "source", "host"} {
+	for _, k := range []string{"prompt", "project", "cwd", "branch", "proof", "agent", "model", "effort", "title", "priority", "desktop", "settles_branches", "estimate", "source", "host"} {
 		if _, ok := props[k]; !ok {
 			t.Errorf("backlog_add has no %s", k)
 		}

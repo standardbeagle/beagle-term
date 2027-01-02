@@ -10,4 +10,4 @@
   const acts = $derived(post.itemId ? proofStore.acts(post.hostKey, post.itemId) : null);
 </script>
 
-{#if proof && acts}<ProofView {proof} {acts} />{/if}
+{#if proof && acts}<ProofView {proof} {acts} draft={proofStore.draftOf(post.hostKey, proof.id)} mayWrite />{/if}

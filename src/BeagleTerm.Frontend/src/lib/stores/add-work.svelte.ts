@@ -16,6 +16,8 @@ import { hostRoutes } from './host-routes';
 import { notOffered } from './picker-projects';
 import { projectRegistry } from './project-registry.svelte';
 import { tryRequest } from './rpc';
+import { wishText } from '$lib/utils/proof';
+import type { ProofKind, ProofWish, ProofWishes } from '$lib/types/proof';
 
 const shortened = (s: string) => (s.length > 60 ? `${s.slice(0, 59).trimEnd()}…` : s);
 
@@ -31,12 +33,14 @@ interface Draft {
   priority: BacklogPriority;
   /** Have it planned next, and tell the user when that ended. */
   planNow: boolean;
+  /** What proof this one is to bring, where it is not what its project wants. */
+  proof: ProofWishes;
   /** The priority was chosen in this form: another project no longer changes it. */
   byHand: boolean;
 }
 
 const emptyDraft = (): Draft => ({
-  prompt: '', title: '', place: { hostKey: 'local', project: '' }, agent: null, model: null, effort: null, priority: 'normal', planNow: false, byHand: false
+  prompt: '', title: '', place: { hostKey: 'local', project: '' }, agent: null, model: null, effort: null, priority: 'normal', planNow: false, proof: {}, byHand: false
 });
 
 /** What the uploads are for, which only `backlog:add` takes, and the way to `hostKey` whenever one is sent. Away, it is never another host. */
@@ -97,6 +101,7 @@ function createAddWork() {
   const request = (): BacklogAddRequest => ({
     ...place(), prompt: draft.prompt, ...start, agent, priority: draft.priority, title: draft.title.trim() || undefined,
     ...(draft.planNow && canPlanNow ? { planNow: true, notifyOnPlan: true } : {}),
+    ...(host?.takesProof && wishText(draft.proof) ? { proof: wishText(draft.proof) } : {}),
     files: files.items.length ? files.uploads().map((uploadId) => ({ uploadId })) : undefined
   });
   function place(): Pick<BacklogAddRequest, 'hostKey' | 'project' | 'unassignedHost' | 'projectName'> {
@@ -133,6 +138,12 @@ function createAddWork() {
     get planNow() { return draft.planNow; },
     set planNow(v: boolean) { draft.planNow = v; },
 
+    /** Whether the work can say what proof it is to bring, and what was chosen. */
+    get takesProof() { return !!host?.takesProof; },
+    get proof(): Readonly<ProofWishes> { return draft.proof; },
+    /** `wish` null: what its project wants. */
+    setProof(kind: ProofKind, wish: ProofWish | null) { draft.proof = { ...draft.proof, [kind]: wish ?? undefined }; },
+
     /** What goes with the work. A list that stays the same one while the page is open. */
     get files() { return files; },
     /** The chosen host can keep files with an item. */
@@ -144,7 +155,7 @@ function createAddWork() {
       isOpen = true;
       const isNew = !draft.prompt.trim() && !files.items.length;
       // Nothing was typed or attached the last time: an agent or a priority chosen then was for work that never came.
-      if (isNew) Object.assign(draft, { agent: null, model: null, effort: null, planNow: false, byHand: false });
+      if (isNew) Object.assign(draft, { agent: null, model: null, effort: null, planNow: false, proof: {}, byHand: false });
       if (isNew || at.project) put(canBeAnywhere ? { ...at, hostKey: ANY_HOST } : at);
     },
     /** What it said was seen. A refusal that comes after this shows when it is opened again. */

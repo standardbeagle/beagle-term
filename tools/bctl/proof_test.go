@@ -83,3 +83,22 @@ func TestProof_AsksNothingWhenTheCommandIsWrong(t *testing.T) {
 		}
 	}
 }
+
+func TestProofSet_AsksForAKindAndSaysWhatCounts(t *testing.T) {
+	answer := `{"wishes":{"video":"never","report":"always"},"projects":[{"key":"folder:/app","wishes":{"video":"always"}}],"privateCount":2,"taskMb":300,"hostGb":20,"oldVideos":"90","writer":"agy:neon","reviewer":"codex:astra","usedBytes":2048}`
+	code, out, c := handedIn([]string{answer}, "set", "--project", "folder:/app", "video=always")
+	project, _ := c.asked[0]["project"].(map[string]any)
+	if code != 0 || project["key"] != "folder:/app" || project["wishes"].(map[string]string)["video"] != "always" || c.asked[0]["wishes"] != nil {
+		t.Fatalf("exit %d, asked %v: %s", code, c.asked[0], out)
+	}
+	for _, want := range []string{"asked for: video=never report=always", "folder:/app: video=always", "2 KiB of 20 GB", "deleted after 90 days", "written by agy:neon, reviewed by codex:astra", "taken out of texts: 2"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+	for _, args := range [][]string{{}, {"film=always"}, {"video"}} {
+		if code, _, c := handedIn(nil, "set", args...); code == 0 || len(c.asked) != 0 {
+			t.Errorf("%v was asked for", args)
+		}
+	}
+}

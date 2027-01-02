@@ -249,6 +249,8 @@ export interface BacklogHostState {
   takesUnassigned?: boolean;
   /** Files can be attached to an item. Absent: an older daemon, which would add it without them. */
   takesFiles?: boolean;
+  /** An item can say what proof it is to bring. Absent: an older daemon, which would leave that out. */
+  takesProof?: boolean;
   /** What the host does about plans. Absent: it starts items without one. */
   plans?: BacklogPlans;
   /** The projects with work that is not on main. Absent: a daemon that does not follow branches. */
@@ -573,6 +575,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
   const takesUnassigned = r.takesUnassigned === true || prior?.takesUnassigned;
   // Said with every list: the session server behind a connection can be replaced by an older one.
   const takesFiles = typeof r.takesFiles === 'boolean' ? r.takesFiles : prior?.takesFiles;
+  const takesProof = typeof r.takesProof === 'boolean' ? r.takesProof : prior?.takesProof;
   const settingsProblem = r.settingsProblem === undefined ? prior?.settingsProblem : str(r.settingsProblem);
   const limitOpen = typeof r.limitSet === 'boolean' ? !r.limitSet : prior?.limitOpen;
   const branches = parseBranchCounts(r.branches) ?? prior?.branches;
@@ -592,6 +595,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
     ...(agents ? { agents } : {}),
     ...(takesUnassigned ? { takesUnassigned } : {}),
     ...(takesFiles ? { takesFiles } : {}),
+    ...(takesProof ? { takesProof } : {}),
     ...(plans ? { plans } : {}),
     ...(branches ? { branches } : {}),
     ...(fetchTroubles ? { fetchTroubles } : {}),
