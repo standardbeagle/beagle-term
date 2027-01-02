@@ -45,7 +45,7 @@ p{margin:0 0 12px;max-width:78ch;color:var(--muted)}
 .link{display:block;width:100%;text-align:left;background:var(--overlay);border:1px solid var(--border);padding:6px 10px;border-radius:5px;position:relative}
 .link[aria-pressed=true]{border-color:var(--accent);background:var(--selected)}
 .link .r{display:flex;justify-content:space-between;gap:10px}
-.link .s{display:block;color:var(--muted)}
+.link .s{color:var(--muted)}.link .s:not(.r){display:block}
 
 /* the same as a list */
 .list{list-style:none;margin:0;padding:0}
@@ -74,6 +74,7 @@ pre{margin:6px 0 0;padding:10px;background:var(--raised);border-radius:4px;white
 .foot .m{flex:1;min-width:180px}
 @container (max-width:680px){
  .ed{grid-template-columns:minmax(0,1fr)}.ed>div+div{border-left:0;border-top:1px solid var(--border)}
+ .ex li{grid-template-columns:minmax(0,1fr)}.ex .v{order:3}
  .map{display:none}.wide-only{display:none}
 }
 @container (min-width:681px){.narrow-only{display:none}}
@@ -95,7 +96,7 @@ pre{margin:6px 0 0;padding:10px;background:var(--raised);border-radius:4px;white
 <div class="frame" id="picture"></div>
 
 <h2>2. One connector</h2>
-<p>Read from top to bottom. On the right is what the build really printed in the last ten minutes, and what becomes of it.</p>
+<p>Read from top to bottom. With it is what the build really printed in the last ten minutes, and what becomes of it.</p>
 <div class="frame ed-here"></div>
 
 <h2>3. In a narrow panel</h2>

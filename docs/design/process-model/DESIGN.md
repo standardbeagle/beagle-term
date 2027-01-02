@@ -637,6 +637,8 @@ in one call. **New is that it stays** after whoever made it has gone. So it is a
   answers, in the window or on a paired phone as today. Until then the connector is `asking`, and reads nothing.
 - **The yes is for exactly what was shown**: source, filters, input, command line, and the bytes of a script it names. Change
   one and it asks again. Pausing, renaming and removing do not ask.
+- **Any program can take a name.** So a yes to type into a terminal holds for the tile it was given for, over a restart too. When the
+  name later finds another tile, the connector asks again.
 - A file is asked about because a line appended to a shell profile would run later. The path is fixed, links are refused, and a file
   that exists and was not made by a connector is named as such in the question.
 - **A remote host can never make this computer do something** without that yes, given in this computer's window.
