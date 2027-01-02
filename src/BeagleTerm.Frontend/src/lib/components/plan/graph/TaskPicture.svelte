@@ -108,12 +108,12 @@
             {#if s}
               <button type="button" class="box" class:holds={inChain.has(t.key)} class:dim={!isHit(t)} data-testid="task-box" data-key={t.key} data-task={t.id} data-state={t.state}
                 style:left={`${s.x}px`} style:top={`${s.y}px`} style:width={`${layout.nodeWidth}px`} style:height={`${layout.nodeHeight}px`}
-                tabindex={t.key === stop ? 0 : -1} aria-current={picked === t.id ? 'true' : undefined} aria-label={spokenTask(t, picture, now)} title={t.title}
+                tabindex={t.key === stop ? 0 : -1} aria-current={picked === t.id ? 'true' : undefined} title={t.title}
                 onclick={() => onPick(t)} onkeydown={(e) => onKeydown(e, t.key)} onfocus={() => { last = pointed = t.key; }} onblur={() => { pointed = null; }}
                 onmouseenter={() => { pointed = t.key; }} onmouseleave={() => { pointed = null; }}>
                 <TaskMark state={t.state} />
-                <span class="tx"><span class="title">{t.title}</span>{#if layout.rich > 0}<span class="line">{taskLine(t, now)}</span>{/if}</span>
-                {#if t.holds > 1 && t.state !== 'finished'}<span class="more" title={`${plural(t.holds, 'task waits', 'tasks wait')} for it`}>+{t.holds}</span>{/if}
+                <span class="tx"><span class="title">{t.title}</span>{#if layout.rich > 0}<span class="line" aria-hidden="true">{taskLine(t, now)}</span>{/if}<span class="plan-sr">. {spokenTask(t, picture, now)}</span></span>
+                {#if t.holds > 1 && t.state !== 'finished'}<span class="more" aria-hidden="true" title={`${plural(t.holds, 'task waits', 'tasks wait')} for it`}>+{t.holds}</span>{/if}
               </button>
             {/if}
           {/each}

@@ -40,5 +40,8 @@
   .tabs button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -3px; }
   span { font-size: 0.86em; font-weight: 400; }
   .need { padding: 0 7px; border: 1px solid var(--plan-need); border-radius: 9px; color: var(--tx-needs); font-weight: 650; }
+  /* What waits for the user stays in sight while the tabs scroll. */
+  button:first-child:has(.need) { position: sticky; left: -10px; z-index: 1; background: var(--surface-base); }
+  @container plan (max-width: 700px) { .need + .note { display: none; } }
   :global([data-input-mode='touch']) button { min-height: 44px; }
 </style>

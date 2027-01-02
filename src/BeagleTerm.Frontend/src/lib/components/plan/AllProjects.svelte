@@ -42,6 +42,8 @@
   let { now }: PlanPageProps = $props();
 
   const HOUR = 3_600_000;
+  /** The longest waits; the others are one press away, so that they do not push the tasks off the page. */
+  const MOST_WAITS = 3;
   const STAGES = 'task, branch, pull request, checks, merge';
   const axis = $derived<PlanAxis>({ now, spanMs: 12 * HOUR });
 
@@ -184,13 +186,13 @@
       {#if o.needsYouTotal > 0}
         <section aria-labelledby="plan-needs">
           <div class="sec"><h3 id="plan-needs">Needs you</h3><span>{o.needsYouTotal === 1 ? '1' : `${count(o.needsYouTotal)}, the longest wait first`}</span></div>
-          {#if o.needsYou.length > 0}<AttentionList items={o.needsYou} total={o.needsYouTotal} {now} {manyHosts} projects={o.projects} forUser />{/if}
+          {#if o.needsYou.length > 0}<AttentionList items={o.needsYou} total={o.needsYouTotal} most={MOST_WAITS} {now} {manyHosts} projects={o.projects} forUser />{/if}
         </section>
       {/if}
       {#if o.forAgents.length > 0}
         <section aria-labelledby="plan-agents">
           <div class="sec"><h3 id="plan-agents">An agent should pick this up</h3><span>{capitalized(least(o.forAgentsTotal, o.forAgentsAtLeast))}. Nothing for you to do</span></div>
-          <AttentionList items={o.forAgents} total={o.forAgentsTotal} atLeast={o.forAgentsAtLeast} {now} {manyHosts} projects={o.projects} />
+          <AttentionList items={o.forAgents} total={o.forAgentsTotal} most={MOST_WAITS} atLeast={o.forAgentsAtLeast} {now} {manyHosts} projects={o.projects} />
         </section>
       {/if}
       {#if accounts.rows.length + accounts.unread.length > 0}
@@ -246,12 +248,12 @@
 
 <style>
   h3 { margin: 0; font-size: 1em; font-weight: 650; }
-  .say { margin: 0 0 12px; max-width: 78ch; font-size: 1.04em; line-height: 1.5; overflow-wrap: anywhere; }
+  .say { margin: 0 0 12px; max-width: 120ch; font-size: 1.04em; line-height: 1.5; overflow-wrap: anywhere; }
   .caution { margin: -6px 0 12px; max-width: 78ch; font-size: 0.9em; color: var(--text-muted); }
 
   /* The picture takes what is left of the page, and never so little that it cannot be read: then the page scrolls. */
   .all { display: flex; flex-direction: column; min-height: 100%; }
-  .head { flex: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22em, 100%), 1fr)); gap: 14px 30px; margin-bottom: 14px; }
+  .head { flex: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(17.5em, 100%), 1fr)); gap: 14px 24px; margin-bottom: 14px; }
   .head section { min-width: 0; }
   .unread { margin: 4px 0 0; font-size: 0.86em; color: var(--text-muted); overflow-wrap: anywhere; }
   .tasks { flex: 1 0 30em; display: flex; flex-direction: column; margin: 0 -18px -24px; border-top: 1px solid var(--border); }

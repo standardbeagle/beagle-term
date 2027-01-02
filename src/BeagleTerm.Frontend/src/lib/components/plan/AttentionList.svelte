@@ -18,6 +18,8 @@
     manyHosts?: boolean;
     /** How many there are in all; the daemon lists the longest waiting. */
     total?: number;
+    /** How many are shown before the rest is asked for. */
+    most?: number;
     /** There may be more than `total`. */
     atLeast?: boolean;
     /** For the tiles' states. Without it the rows have no tile: they are all of one project. */
@@ -29,10 +31,10 @@
     /** The question that `under` can answer, in full. The item was read by another ask and may still tell of the one before. */
     asksNow?: (item: PlanAttentionItem) => string | null;
   }
-  let { items, now, forUser = false, manyHosts = false, total = items.length, atLeast = false, projects, under, inPlace, asksNow }: Props = $props();
+  let { items, now, forUser = false, manyHosts = false, total = items.length, most = 5, atLeast = false, projects, under, inPlace, asksNow }: Props = $props();
 
   let all = $state(false);
-  const rows = $derived(shownOf(items, all, 5));
+  const rows = $derived(shownOf(items, all, most));
   let refused = $state<Record<string, string>>({});
   let list: HTMLUListElement;
 
@@ -56,6 +58,7 @@
   };
 </script>
 
+<div class="room">
 <ul class="waits" bind:this={list}>
   {#each rows.shown as i (attentionId(i))}
     {@const w = attentionWords(i, now, manyHosts)}
@@ -75,6 +78,7 @@
     </li>
   {/each}
 </ul>
+</div>
 {#if rows.hidden.length > 0}
   <button type="button" class="plan-link more" onclick={showAll}>Show {count(rows.hidden.length)} more</button>
 {:else if total > items.length}
@@ -84,6 +88,7 @@
 {/if}
 
 <style>
+  .room { container: waits / inline-size; }
   .waits { margin: 0; padding: 0; list-style: none; }
   li {
     display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 11px; margin-bottom: 4px; padding: 8px 10px;
@@ -100,7 +105,7 @@
   .more { margin: 2px 10px 6px; font-size: 0.9em; }
   .cut { margin: 2px 10px 6px; font-size: 0.86em; color: var(--text-muted); }
 
-  @container plan-page (max-width: 53em) {
+  @container waits (max-width: 27em) {
     li button { grid-column: 1; justify-self: start; margin-top: 5px; }
     li.tiled { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
     li.tiled button { grid-column: 2; }

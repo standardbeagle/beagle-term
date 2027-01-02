@@ -1,6 +1,5 @@
 <script lang="ts">
   /** What a project has besides its pieces: pull requests, runs, checks, issues, tasks, who is here, and what is finished. */
-  import { count } from '$lib/utils/formats.svelte';
   import {
     agentCounts, agentTimes, checksHere, issueWords, mergedWords, missingSource, pullRequestWords, readNote, runsOf, runWords, standsStill, taskWords, terminalsHere, usualWords, type ProjectWork, type Say
   } from '$lib/utils/plan-project';
@@ -42,8 +41,6 @@
   const timesOf = (processId: string) => { const t = view?.terminals.find((x) => x.processId === processId); return t?.agent ? agentTimes(t, now) : null; };
   const runs = $derived(runsOf(projectPlanStore.machines, name, new Set(here.map((t) => t.processId))));
   const trends = $derived(checksHere(view?.checks.trends ?? [], manyHosts));
-  /** By name: a test that fails now and then on two hosts is one test. */
-  const flaky = $derived([...new Set((view?.checks.flaky ?? []).map((f) => f.name))]);
 
   let refused = $state<{ at: string; why: string } | null>(null);
   async function go(at: string, what: Promise<string | null>) {
@@ -113,9 +110,6 @@
     </PlanList>
   {/if}
 </div>
-{#if flaky.length > 0 && show.includes('project-checks')}
-  <p class="flaky">{count(flaky.length)} {flaky.length === 1 ? 'test fails' : 'tests fail'} now and then: {flaky.slice(0, 3).join(', ')}{flaky.length > 3 ? ' and more' : ''}.</p>
-{/if}
 
 <style>
   .lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(24em, 100%), 1fr)); gap: 22px 32px; }
@@ -127,5 +121,4 @@
   .bars i[data-state='failed'] { background: var(--plan-trouble); }
   .bars i[data-state='cancelled'], .bars i[data-state='cut-off'] { background: var(--text-subtle); }
   .bars i[data-state='running'] { background: none; border: 1px solid var(--plan-work); border-bottom: 0; }
-  .flaky { margin: 14px 0 0; font-size: 0.88em; color: var(--text-muted); overflow-wrap: anywhere; }
 </style>

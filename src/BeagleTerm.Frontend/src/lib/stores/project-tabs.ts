@@ -2,7 +2,7 @@
 export type ProjectTab = 'now' | 'tasks' | 'pieces' | 'checks' | 'folders' | 'time' | 'prompts';
 
 export const PROJECT_TABS: ReadonlyArray<{ id: ProjectTab; name: string; sections: readonly string[] }> = [
-  { id: 'now', name: 'Now', sections: ['project-needs', 'project-agents', 'project-answers', 'project-landing', 'project-running', 'project-next', 'project-terminals', 'project-today', 'project-merged'] },
+  { id: 'now', name: 'Now', sections: ['project-needs', 'project-agents', 'project-answers', 'project-landing', 'project-running', 'project-up-next', 'project-terminals', 'project-today', 'project-merged'] },
   { id: 'tasks', name: 'Tasks', sections: ['project-backlog'] },
   { id: 'pieces', name: 'Goals and pieces', sections: ['project-work', 'project-issues', 'project-tasks'] },
   { id: 'checks', name: 'Checks', sections: ['project-runs', 'project-pull-requests', 'project-checks', 'more-checks'] },

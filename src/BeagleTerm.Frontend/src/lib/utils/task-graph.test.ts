@@ -60,7 +60,7 @@ describe('the picture of tasks', () => {
     expect(waitWords(find('b-links'), all())).toEqual(['changes the same files as “Passkey sign-in”']);
     // That result is there: only the order was ever left.
     expect(waitWords(find('b-prices'), all())).toEqual([]);
-    expect(spokenTask(find('b-passkeys'), all(), NOW)).toBe('Waits: Passkey sign-in. orchard-api. It needs the result of “One session store for every region”. 3 tasks wait for it');
+    expect(spokenTask(find('b-passkeys'), all(), NOW)).toBe('orchard-api. It needs the result of “One session store for every region”. 3 tasks wait for it');
   });
 
   it('finds by title, project, type, state and machine, in any order', () => {

@@ -49,7 +49,7 @@
   <div>{@render needs()}{@render area('project-landing', 'In line to merge', landing, landing.length)}</div>
   <div>
     {@render area('project-running', 'Running', running, running.length)}
-    {@render area('project-next', 'Next', next.slice(0, MOST), next.length, lineOf)}
+    {@render area('project-up-next', 'Next', next.slice(0, MOST), next.length, lineOf)}
     {@render terminals()}
   </div>
   <div>

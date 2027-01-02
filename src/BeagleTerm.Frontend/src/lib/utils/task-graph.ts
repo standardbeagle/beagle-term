@@ -115,10 +115,10 @@ export function taskLine(t: TaskNode, now: number): string {
   }
 }
 
-/** All a screen reader gets of a task in the picture, where the lines say nothing to it. */
+/** What a screen reader gets of a task in the picture after its state and title, where the lines say nothing to it. */
 export function spokenTask(t: TaskNode, picture: TaskPicture, now: number): string {
   const waits = waitWords(t, picture);
-  return [`${stateName(t)}: ${t.title}`, t.projectName, waits.length > 0 ? `It ${waits.join(', and ')}` : taskLine(t, now),
+  return [t.projectName, waits.length > 0 ? `It ${waits.join(', and ')}` : taskLine(t, now),
     t.holds > 0 && t.state !== 'finished' ? `${capitalized(plural(t.holds, 'task waits', 'tasks wait'))} for it` : null].filter(Boolean).map((s) => s!.replace(/\.$/, '')).join('. ');
 }
 

@@ -158,7 +158,7 @@ describe('the picture', () => {
     one('[data-task="b-store"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
     await settle();
     expect((document.activeElement as HTMLElement).dataset.task).toBe('b-passkeys');
-    expect(document.activeElement!.getAttribute('aria-label')).toContain('It needs the result of “One session store for every region”');
+    expect(words(document.activeElement)).toContain('It needs the result of “One session store for every region”');
   });
 
   it.each([['picture', TaskPicture], ['list', TaskList]] as const)('has no fault a screen reader would meet, as a %s', async (_name, Part) => {
