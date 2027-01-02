@@ -307,8 +307,9 @@ internal sealed partial class ProjectConfigService
                   .Append(", for `").Append(Code(string.Join(" or ", r.Matches.Select(m => m.Pattern)))).Append("`)\n");
             sb.Append('\n');
         }
-        // Every command and every host, whole: what is left out of this list would be trusted unseen. A name or a text from the
-        // repository stands only in list items: in a paragraph, a "$$" in it would begin a formula that swallows what follows.
+        // Every command and every host, whole: what is left out of this list would be trusted unseen. Text from the
+        // repository that is no plain name (ProjectConfigParser.IsName) stands only in list items: in a paragraph, a "$$" in it
+        // would begin a formula that swallows what follows.
         foreach (var l in view.Parsed.Layouts)
         {
             sb.Append("**Desktop layout `").Append(Code(l.Name)).Append("`**, when someone opens it:\n\n- from the file `").Append(Code(l.File)).Append("`\n");
@@ -327,10 +328,10 @@ internal sealed partial class ProjectConfigService
         }
         var others = view.Parsed.Recognizers.Where(r => r.Parser.Type != RecognizerParser.Exec).ToList();
         if (others.Count > 0)
-            sb.Append("- Recognizers: ").Append(string.Join(", ", others.Take(MaxListed).Select(r => Code(r.Name)))).Append("\n\n");
+            sb.Append("Recognizers: ").Append(string.Join(", ", others.Take(MaxListed).Select(r => Code(r.Name)))).Append(".\n\n");
         if (view.Parsed.Reserved.Count > 0)
-            sb.Append("- Stored for a later version, not used yet: ")
-              .Append(string.Join(", ", view.Parsed.Reserved.Take(MaxListed).Select(s => s.Section + (s.Name is null ? "" : " " + Code(s.Name))))).Append("\n\n");
+            sb.Append("Stored for a later version, not used yet: ")
+              .Append(string.Join(", ", view.Parsed.Reserved.Take(MaxListed).Select(s => s.Section + (s.Name is null ? "" : " " + Code(s.Name))))).Append(".\n\n");
         var errors = view.Errors.ToList();
         if (errors.Count > 0)
         {
