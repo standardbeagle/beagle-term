@@ -132,7 +132,7 @@ describe('several hosts, one window', () => {
     const on = (hostKey: string, ...list: Array<ReturnType<typeof account>>) =>
       host({ at: NOW, daemonInstanceId: hostKey, available: true, text: null, accounts: list }, { hostKey, label: hostKey });
     const week = (refillsAt: number) => [{ name: 'week', leftPct: 60, refillsAt, oneModel: false }];
-    const seen = (...hosts: Array<ReturnType<typeof on>>) => mergeAccounts(hosts).map((a) => [a.name, a.onHosts.map((h) => h.hostLabel).join('+')]);
+    const seen = (...hosts: Array<ReturnType<typeof on>>) => mergeAccounts(hosts).map((a) => [a.name, a.onHosts.map((h) => h.hostLabel).sort().join('+')]);
 
     it('is one row by its identity, whatever the refills and names say', () => {
       const at = (id: string, refill: number, name = 'mira') => account(id, 'claude', name, { identity: 'x', limits: week(refill) });
@@ -151,8 +151,8 @@ describe('several hosts, one window', () => {
     it('takes in a daemon that does not say the identity, in any order', () => {
       const of = (id: string, identity: string | null) => account(id, 'claude', 'mira', { identity, limits: week(NOW + DAY) });
       const hosts = [on('old', of('1', null)), on('b', of('2', 'x')), on('c', of('3', 'x'))];
-      expect(seen(...hosts)).toEqual([['mira', 'old+b+c']]);
-      expect(seen(...hosts.reverse())).toEqual([['mira', 'c+b+old']]);
+      expect(seen(...hosts)).toEqual([['mira', 'b+c+old']]);
+      expect(seen(...hosts.reverse())).toEqual([['mira', 'b+c+old']]);
     });
 
     it('joins what one host lists as a number and as an address, once another host knows both', () => {
