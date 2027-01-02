@@ -209,10 +209,14 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
         if (request.Item.Overview?.RefactorFirst is { } first)
             sb.Append("\nA look over the whole backlog, which read little of the code, proposes to refactor this first: ").Append(first.What).Append("\nIt would serve: ").AppendJoin(", ", first.Serves).Append(". Judge it by the code.\n");
         sb.Append("\nThese files are shared by nearly every change and need not be named: ").AppendJoin(", ", request.Shared.All.Select(f => f.Path)).Append('\n');
+        if (request.Beside.Where(i => i.PutBack is not null).Select(i => i.Id).ToList() is { Count: > 0 } putBack)
+            sb.Append("\nThe user put these items back, so their work may never come: ").AppendJoin(", ", putBack)
+                .Append(". Where this work would need one of them, do without it, or plan only the part that does not need it and say in the summary what is left out. ")
+                .Append("Name it in dependsOn only when nothing useful can be done without it, and then give the reason in the summary.\n");
         if (request.Beside.Count > 0) sb.Append("\nOther items (id, state, title, paths):\n");
         foreach (var i in request.Beside.Take(MaxBeside))
         {
-            sb.Append(i.Id).Append(", ").Append(i.State).Append(", ").Append(i.Title).Append(", ");
+            sb.Append(i.Id).Append(", ").Append(i.PutBack is null ? i.State : "put back").Append(", ").Append(i.Title).Append(", ");
             sb.AppendJoin(' ', (i.Plan?.Touches ?? []).Take(MaxPathsEach)).Append('\n');
         }
         if (request.Beside.Count > MaxBeside) sb.Append("and ").Append(request.Beside.Count - MaxBeside).Append(" more\n");

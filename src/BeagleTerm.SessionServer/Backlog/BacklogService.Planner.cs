@@ -438,12 +438,16 @@ internal sealed partial class BacklogService
         {
             var shared = SharedIn(RepositoryOf(item));
             var asked = item.Plan is { } old ? item with { Plan = old with { ChangedSince = [.. shared.Without(old.ChangedSince.Union(main.Changed))] } } : item;
+            var items = _store.List();
+            var beside = InRepositoryOf(item, items);
+            // One of another repository too, when it was put back: the planner is to know that it may not come.
+            beside.AddRange(items.Where(i => i.PutBack is not null && item.Plan?.DependsOn.Contains(i.Id) == true && beside.All(b => b.Id != i.Id)));
             begins(true);
-            var (plan, problem, use, begun) = await writer.WriteAsync(new PlanRequest(asked, InRepositoryOf(item, _store.List()), shared, named, pictures), folder, main.Head!, ct).ConfigureAwait(false);
+            var (plan, problem, use, begun) = await writer.WriteAsync(new PlanRequest(asked, beside, shared, named, pictures), folder, main.Head!, ct).ConfigureAwait(false);
             begins(begun);
             used = use;
             if (plan is null) return problem ?? "The plan could not be written";
-            var (outcome, _, wrong) = SetPlan(item.Id, plan with { CheckedCommit = main.Head!, BaseBranch = baseBranch }, item.PlanRevision);
+            var (outcome, _, wrong) = SetPlan(item.Id, plan with { CheckedCommit = main.Head!, BaseBranch = baseBranch }, item.PlanRevision, [.. beside.Select(b => b.PutBack).OfType<PutBack>()]);
             return outcome switch
             {
                 Outcome.Refused => "The planning agent's plan can't be used: " + wrong,
