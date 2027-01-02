@@ -147,7 +147,7 @@ internal static partial class AccountOutlookRules
             var over = a.EmptyUntil <= now || a.Limits.Any(l => l.Name == a.EmptyLimit && l.RefillsAt <= now);
             var seen = a.AsOf < oldBefore ? AsOld(a) : over ? WithoutEnd(a) : a;
             var first = a.Limits.Count > 0 ? EndsFirst(a.Limits, now) : null;
-            return seen with { Id = Opaque(a.Id), Name = names[a.Id], Whose = Whose(a.Name), LeftPct = first?.LeftPct, RefillsAt = first?.RefillsAt };
+            return seen with { Id = Opaque(a.Id), Name = names[a.Id], Whose = Whose(a.Name), Identity = Identity(a.Id), LeftPct = first?.LeftPct, RefillsAt = first?.RefillsAt };
         })];
     }
 
@@ -166,6 +166,17 @@ internal static partial class AccountOutlookRules
         label.Split('@') is [_, var domain, ..] && domain.Split('.')[0].Trim() is { Length: > 0 } whose ? whose : null;
 
     private static string Opaque(string id) => Convert.ToHexStringLower(HMACSHA256.HashData(IdKey, Encoding.UTF8.GetBytes(id)))[..16];
+
+    /// <summary>
+    /// What every daemon says of the same account, so that a window can tell it is one. Anyone may try ids out on it, so it is made
+    /// only from what cannot be guessed: the provider's random number of the account, or the fingerprint of a key that stays
+    /// (opencode). An address or a name can be guessed, and a sign-in's token is another one tomorrow and on the next computer.
+    /// </summary>
+    internal static string? Identity(string id) => IdThatLasts().IsMatch(id)
+        ? Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("beagleterm account " + id)))[..32] : null;
+
+    [GeneratedRegex(@"^(?:[a-z-]+:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|opencode:[^:@]+:[0-9a-f]{12})\z")]
+    private static partial Regex IdThatLasts();
 
     /// <summary>
     /// <paramref name="now"/> with what <paramref name="before"/> knew where it says nothing: an account without figures keeps

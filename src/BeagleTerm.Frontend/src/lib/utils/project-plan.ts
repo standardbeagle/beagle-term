@@ -349,12 +349,18 @@ export interface PlanAccount extends Account, FromHost { onHosts: FromHost[] }
 /** The provider's own times, read by two hosts: a refill is the same moment within this. */
 const SAME_REFILL_MS = 5 * 60_000;
 
-/** How far apart the two readings have the refills of the same limits. One that was over by the later reading tells nothing. */
+/** A limit nobody has begun to use refills a fixed time after each reading, give or take how long the reading took. */
+const UNBEGUN_MS = 60_000;
+
+/** How far apart the two readings have the refills of the same limits. One that was over by the later reading, or had not begun, tells nothing. */
 function refillsApart(a: Account, b: Account): number[] {
+  const readApart = (a.asOf ?? 0) - (b.asOf ?? 0);
   const read = Math.max(a.asOf ?? 0, b.asOf ?? 0);
   return a.limits.flatMap((x) => {
     const y = b.limits.find((l) => l.name === x.name);
-    return x.refillsAt !== null && y && y.refillsAt !== null && Math.min(x.refillsAt, y.refillsAt) > read ? [Math.abs(x.refillsAt - y.refillsAt)] : [];
+    if (x.refillsAt === null || !y || y.refillsAt === null || Math.min(x.refillsAt, y.refillsAt) <= read) return [];
+    const apart = x.refillsAt - y.refillsAt;
+    return Math.abs(apart) > SAME_REFILL_MS && Math.abs(apart - readApart) <= UNBEGUN_MS ? [] : [Math.abs(apart)];
   });
 }
 
@@ -365,11 +371,13 @@ const isNameless = (name: string) => /^no name( \d+)?$/.test(name) || / \d+$/.te
 const bareName = (a: Account) => (a.whose && a.name.endsWith(` (${a.whose})`) ? a.name.slice(0, -a.whose.length - 3) : a.name);
 
 /**
- * Whether two hosts' accounts are one. The id is made anew by every daemon (AccountOutlookRules.IdKey), so equal refills tell, or the
- * name together with whose address it is. A name alone does not: two people can have it.
+ * Whether two hosts' accounts are one. Their identities settle it. Where one has none (an older daemon, or nothing lasting to make it
+ * from), equal refills tell, or the name together with whose address it is. A name alone does not: two people can have it.
  */
 function isSameAccount(a: Account, b: Account): boolean {
-  if (a.provider !== b.provider || bareName(a) !== bareName(b) || (a.whose && b.whose && a.whose !== b.whose)) return false;
+  if (a.provider !== b.provider) return false;
+  if (a.identity && b.identity) return a.identity === b.identity;
+  if (bareName(a) !== bareName(b) || (a.whose && b.whose && a.whose !== b.whose)) return false;
   const apart = refillsApart(a, b);
   return apart.every((ms) => ms <= SAME_REFILL_MS) && (apart.length > 0 || (!!a.whose && a.whose === b.whose && !isNameless(bareName(a))));
 }
@@ -378,22 +386,30 @@ const isBetterRead = (a: Account, than: Account) => (a.leftPct !== null) !== (th
 
 /** Each account once, as it was read last, with every host that is signed in to it. */
 export function mergeAccounts(hosts: PlanHost<AccountsResult>[]): PlanAccount[] {
-  const rows: PlanAccount[] = [];
-  for (const h of answered(hosts)) {
-    for (const a of h.result.accounts) {
-      const own: PlanAccount = { ...a, ...from(h), onHosts: [from(h)] };
-      const byId = rows.findIndex((r) => r.provider === a.provider && r.id === a.id);
-      // One host never names two accounts alike, so what it told already is another one.
-      const at = byId >= 0 ? byId : rows.findIndex((r) => !r.onHosts.some((x) => x.hostKey === h.hostKey) && isSameAccount(r, a));
-      if (at < 0) { rows.push(own); continue; }
-      const prior = rows[at];
-      const onHosts = prior.onHosts.some((x) => x.hostKey === h.hostKey) ? prior.onHosts : [...prior.onHosts, from(h)];
-      rows[at] = { ...(isBetterRead(a, prior) ? own : prior), onHosts };
-    }
+  const rows: Array<{ row: PlanAccount; first: number; namedBy: Set<string> }> = [];
+  const told = answered(hosts).flatMap((h) => h.result.accounts.map((a) => ({ a, h }))).map((x, first) => ({ ...x, first }));
+  // Those with an identity first: one host may know only the number of an account and another its name, and a row without an identity is found by the name.
+  for (const { a, h, first } of [...told.filter((x) => x.a.identity), ...told.filter((x) => !x.a.identity)]) {
+    const own: PlanAccount = { ...a, ...from(h), onHosts: [from(h)] };
+    const isNamed = !isNameless(bareName(a));
+    const byId = rows.findIndex(({ row: r }) => r.provider === a.provider && (r.id === a.id || (!!a.identity && r.identity === a.identity)));
+    // One host never names two accounts alike, so what it told already under a name is another one.
+    const at = byId >= 0 ? byId : rows.findIndex(({ row: r, namedBy }) =>
+      !namedBy.has(h.hostKey) && (isNamed || !r.onHosts.some((x) => x.hostKey === h.hostKey)) && isSameAccount(r, a));
+    if (at < 0) { rows.push({ row: own, first, namedBy: new Set(isNamed ? [h.hostKey] : []) }); continue; }
+    const { row: prior, namedBy } = rows[at];
+    const [read, other] = isBetterRead(a, prior) ? [own, prior] : [prior, own];
+    const named = isNameless(bareName(read)) && !isNameless(bareName(other)) ? other : read;
+    const onHosts = prior.onHosts.some((x) => x.hostKey === h.hostKey) ? prior.onHosts : [...prior.onHosts, from(h)];
+    rows[at] = {
+      row: { ...read, name: named.name, whose: named.whose, identity: read.identity ?? other.identity, onHosts },
+      first: Math.min(rows[at].first, first), namedBy: isNamed ? new Set([...namedBy, h.hostKey]) : namedBy
+    };
   }
+  const merged = rows.sort((a, b) => a.first - b.first).map((r) => r.row);
   // Two people of one name, each from a host that knows only one of them.
-  const isTwice = (r: PlanAccount) => rows.some((x) => x !== r && x.provider === r.provider && x.name === r.name && x.whose !== r.whose);
-  return rows.map((r) => (r.whose && isTwice(r) ? { ...r, name: `${r.name} (${r.whose})` } : r));
+  const isTwice = (r: PlanAccount) => merged.some((x) => x !== r && x.provider === r.provider && x.name === r.name && x.whose !== r.whose);
+  return merged.map((r) => (r.whose && isTwice(r) ? { ...r, name: `${r.name} (${r.whose})` } : r));
 }
 
 /** A host's line of work. Lines are never merged: each host starts its own. */

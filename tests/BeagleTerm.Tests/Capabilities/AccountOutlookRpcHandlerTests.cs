@@ -320,6 +320,29 @@ public sealed class AccountOutlookRpcHandlerTests
         Assert.Equal(first.Select(a => a.Id), (await Ask()).Accounts.Select(a => a.Id));
     }
 
+    /// <summary>The same on every computer, so it must hold nothing that can be tried out and nothing that changes with the next sign-in.</summary>
+    [Theory]
+    [InlineData("claude:11111111-2222-3333-4444-555555555555", true)]
+    [InlineData("codex:11111111-2222-3333-4444-555555555555", true)]
+    [InlineData("opencode:credit:0123456789ab", true)] // Of a key that stays.
+    [InlineData("claude:0123456789ab", false)] // Of a token.
+    [InlineData("agy:0123456789ab", false)]
+    [InlineData("agy:alice@example.com", false)]
+    [InlineData("claude:declared:alice@example.com", false)]
+    [InlineData("claude:declared:0123456789ab", false)]
+    [InlineData("opencode-go:workspace", false)]
+    public async Task TheIdentity_IsGivenOnlyForWhatLastsAndCannotBeGuessed(string id, bool given)
+    {
+        Says(Row(id, id.Split(':')[0], "alice@example.com", Window("week", 5, null)));
+        var account = Assert.Single((await Ask()).Accounts);
+        Assert.Equal(given, account.Identity is not null);
+        if (account.Identity is not { } identity) return;
+        Assert.Matches("^[0-9a-f]{32}$", identity);
+        // Pinned: a daemon of another version or computer has to say the same.
+        if (id.StartsWith("claude:", StringComparison.Ordinal)) Assert.Equal("9ad8ac0c0c8771a98fe18ab83368fd9f", identity);
+        Assert.NotEqual(AccountOutlookRules.Identity(id[..^1] + "0"), identity);
+    }
+
     [Fact]
     public async Task ASetBackClock_MakesNoReadingFresh()
     {
