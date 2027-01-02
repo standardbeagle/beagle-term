@@ -295,5 +295,6 @@ the rest), and anything typed is the demo's own.
 2. Write the commit it was merged as into `site/films.json`. The site build downloads that commit to `site/public/films/`.
 3. On the page, on a line of its own: `![What the film shows](film:<name>)`.
 
-The build fails when a page names a film that the pinned commit does not have. A merge publishes the site, so a film that
-shows something unreleased waits for its release.
+The build fails when a page names a film that the pinned commit does not have. Only films that a page shows are published, and
+the build fails when the site is over 800 MB, as GitHub Pages takes at most 1 GB (`site/plugins/published-films.mjs`). A merge
+publishes the site, so a film that shows something unreleased waits for its release.

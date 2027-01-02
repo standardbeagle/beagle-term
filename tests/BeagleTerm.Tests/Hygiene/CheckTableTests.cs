@@ -62,7 +62,7 @@ public class CheckTableTests
     }
 
     [Theory]
-    [InlineData("fast-checks.yml", "frontend", "precompiled")]
+    [InlineData("fast-checks.yml", "frontend", "precompiled", "site")]
     [InlineData("event-subscription-lint.yml", "event-subscriptions")]
     public void AWorkflowThatSkipsAJob_AsksTheTable(string workflow, params string[] checks)
     {

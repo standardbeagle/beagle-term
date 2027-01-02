@@ -53,6 +53,7 @@ jobs:
     outputs:
       relevant: ${{ steps.files.outputs.relevant }}
       packaging: ${{ steps.files.outputs.packaging }}
+      site: ${{ steps.files.outputs.site }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -66,16 +67,18 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          relevant=true packaging=true files="$RUNNER_TEMP/files.txt"
+          relevant=true packaging=true site=true files="$RUNNER_TEMP/files.txt"
           if [ "$EVENT" = pull_request ] \
              && gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > "$files" \
              && [ "$(grep -c . "$files")" -lt 3000 ] \
              && checks=$(pwsh -NoProfile -File scripts/ci/checks-for.ps1 -PathsFrom "$files") && grep -qx hygiene <<< "$checks"; then
             grep -qx frontend <<< "$checks" || relevant=false
             grep -qx precompiled <<< "$checks" || packaging=false
+            grep -qx site <<< "$checks" || site=false
           fi
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
           echo "packaging=$packaging" >> "$GITHUB_OUTPUT"
+          echo "site=$site" >> "$GITHUB_OUTPUT"
           echo "checks needed: $relevant"
 
   # `frontend` is a required check, and GitHub counts a SKIPPED one as passed under its fixed name. A skipped job with an
@@ -161,6 +164,35 @@ jobs:
           dotnet-version: "10.0.x"
       - name: The server and the payloads are precompiled, and a payload keeps its hash
         run: bash scripts/tests/precompiled.test.sh
+
+  # The website, built as deploy-docs.yml builds it after the merge: a broken link, a film the pinned commit lacks or a site too big
+  # for GitHub Pages shows here and not at the deploy.
+  site:
+    needs: changes
+    if: needs.changes.outputs.site == 'true' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The job's own temp directory, emptied by the runner after the job (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
+      - uses: actions/setup-node@v4
+        with:
+          # site/package.json engines
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+        working-directory: site
+      - name: The site's own tests
+        run: npm test
+        working-directory: site
+      - name: Build
+        run: npm run build
+        working-directory: site
 
   # The one-line installers (scripts/install.sh, install-bctl.sh) against a fake curl, the install
   # links in the docs, and the E2E spec platform manifest, offline. Seconds; no network, no build.
