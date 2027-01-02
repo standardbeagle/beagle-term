@@ -1,8 +1,7 @@
 // e2e: linux and windows: runs bctl.exe there
 /**
  * A project's messages are read in ONE place, the daemon's post record (docs/design/shared-attention.md), and every
- * project-level view follows it: the Projects lens's notice count, the mini project view's ✉ badge (which used to be
- * the project summary's polled snapshot of the count) and the phone's project sheet (whose Messages used to list only
+ * project-level view follows it: the Projects lens's notice count and the phone's project sheet (whose Messages used to list only
  * what needs the user and what is done, so a project's notices were not there at all, read or unread).
  *
  * Two desktop windows (separate browser contexts: two pages with their own stores, as a second window is) and a phone
@@ -61,9 +60,8 @@ async function projectsLens(page: Page): Promise<void> {
 /** The project's row in the Projects lens, and its unread count (absent at zero). */
 const projectRow = (p: Page, name: string) => p.locator('[data-testid="projects-lens"] [data-kind="project"]').filter({ hasText: name }).first();
 const railCount = (p: Page, name: string) => projectRow(p, name).getByTestId('project-notice-count');
-/** The mini project view's line and its ✉ badge (absent at zero). */
-const dockBadge = (p: Page, name: string) =>
-  p.locator('[data-testid="dock-project-line"]').filter({ hasText: name }).first().locator('[data-badge="notices"]');
+/** The line of a project that is at work with no terminal in this window. */
+const elsewhereLine = (p: Page, name: string) => p.getByTestId('dock-project-line').filter({ hasText: name });
 
 test.describe('project messages read once', () => {
   test.setTimeout(300_000);
@@ -140,7 +138,7 @@ test.describe('project messages read once', () => {
       for (const w of [page, windowB]) {
         await projectsLens(w);
         await expect(railCount(w, projectName), 'the project row never counted its notices').toHaveText('2', { timeout: 45_000 });
-        await expect(dockBadge(w, projectName), 'the mini view never counted its notices').toHaveText('✉2', { timeout: 45_000 });
+        await expect(elsewhereLine(w, projectName), 'a project with a terminal here is listed twice').toHaveCount(0);
       }
 
       await phone.getByTestId('mobile-refresh').tap();
@@ -163,9 +161,7 @@ test.describe('project messages read once', () => {
       await expect(queue).toBeVisible({ timeout: 10_000 });
       await queue.getByTestId('project-notice').filter({ hasText: first }).getByTestId('notice-row').click();
       await expect(railCount(page, projectName)).toHaveText('1', { timeout: CLEARS_WITHIN });
-      await expect(dockBadge(page, projectName)).toHaveText('✉1', { timeout: CLEARS_WITHIN });
       await expect(railCount(windowB, projectName), 'window B kept the read notice unread').toHaveText('1', { timeout: CLEARS_WITHIN });
-      await expect(dockBadge(windowB, projectName), 'window B’s mini view waited for a poll').toHaveText('✉1', { timeout: CLEARS_WITHIN });
       // Read before the phone looked at this tab: it leaves the list for "Earlier".
       await expect(phoneRow(first), 'the phone kept listing the read notice').toHaveCount(0, { timeout: CLEARS_WITHIN });
       await expect(phoneRow(second)).toHaveAttribute('data-unread', 'true');
@@ -177,7 +173,6 @@ test.describe('project messages read once', () => {
       await shoot(phone, 'phone-messages-read');
       for (const w of [page, windowB]) {
         await expect(railCount(w, projectName), 'a window kept the phone’s read notice unread').toHaveCount(0, { timeout: CLEARS_WITHIN });
-        await expect(dockBadge(w, projectName), 'a window’s mini view kept the phone’s read notice unread').toHaveCount(0, { timeout: CLEARS_WITHIN });
       }
       // Read, not gone. The phone keeps the one read under the reader; the other is behind Earlier. In window A the one
       // its column shows stays listed, and the one the phone read left for Earlier.

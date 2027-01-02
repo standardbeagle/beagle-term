@@ -166,6 +166,7 @@ test('finished work is looked at, sent back and accepted, in the window and on t
 
     // The detail can lie over the page.
     await window.getByTestId('plan-detail').getByRole('button', { name: 'Close the detail' }).click();
+    await frame.locator('[data-tab="time"]').click();
     const sums = frame.getByTestId('project-summaries');
     await sums.getByTestId('summary-write').first().click();
     await expect(sums.getByTestId('proof-draft')).toHaveAttribute('data-stage', 'unwritten', { timeout: 60_000 });
