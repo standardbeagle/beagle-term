@@ -57,6 +57,25 @@ func TestProjectConfig_DefaultsToTheWorkingDirectoryAndPrintsTrustErrorsAndRecog
 	}
 }
 
+func TestProjectConfig_TellsArgumentsApartAndMakesHiddenTextVisible(t *testing.T) {
+	reply := `{"path":"/work/kw","repoRoot":"/work/kw","trust":"untrusted","config":{"configDir":"/work/kw/.beagleterm","exists":true,
+ "files":[{"name":"a\u200bb.kdl","bytes":1}],"hash":"3f2a","errors":[{"text":"a.kdl:1: \u001b[2Jx"}],
+ "recognizers":[
+  {"name":"one","matches":["kw"],"kind":"test","tool":"kw","parser":{"type":"exec","argv":["kw","a b",""]}},
+  {"name":"two","matches":["kw"],"kind":"test","tool":"kw","parser":{"type":"exec","argv":["kw","a","b"]}},
+  {"name":"three","matches":["kw"],"kind":"test","tool":"kw","parser":{"type":"exec","argv":["kw","x\u202ey\tz\u00a0\u3164"]}}]}}`
+	c := &fakeCaller{answers: map[string][]string{"project.config": {reply, reply}}}
+	_, out, _ := runProjectTest(t, c, false, "config")
+	for _, want := range []string{"exec kw 'a b' ''", "exec kw a b", "exec kw 'x⟨U+202E⟩y⟨U+0009⟩z⟨U+00A0⟩⟨U+3164⟩'", "a⟨U+200B⟩b.kdl", "a.kdl:1: ⟨U+001B⟩[2Jx"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if _, out, _ = runProjectTest(t, c, true, "config"); strings.TrimSpace(out) != reply {
+		t.Errorf("--json is not the reply as it came:\n%s", out)
+	}
+}
+
 func TestProjectConfig_RepoFlagAskAgainAndJSON(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"project.config": {projectConfigTrusted}}}
 	code, out, _ := runProjectTest(t, c, true, "config", "--repo", "/elsewhere/repo", "--ask-again")

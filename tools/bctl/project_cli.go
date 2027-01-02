@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"text/tabwriter"
+	"unicode"
 )
 
 // bctl project config: a repository's BeagleTerm config (<repo>/.beagleterm/*.kdl) as the daemon on
@@ -150,7 +152,7 @@ func (r projectRecognizer) matchText() string {
 func (r projectRecognizer) parserText() string {
 	switch r.Parser.Type {
 	case "exec":
-		return "exec " + strings.Join(r.Parser.Argv, " ")
+		return "exec " + shownCommand(r.Parser.Argv)
 	case "json-lines":
 		return "json-lines"
 	}
@@ -244,13 +246,68 @@ func runProject(c caller, sub string, args []string, asJSON bool, getwd func() (
 			return 0
 		}
 		var r projectConfigReply
-		if err := json.Unmarshal(raw, &r); err != nil {
+		shown, err := visibleTexts(raw)
+		if err == nil {
+			err = json.Unmarshal(shown, &r)
+		}
+		if err != nil {
 			return fail("project config: unreadable reply: %v", err)
 		}
 		printProjectConfig(out, r)
 		return 0
 	}
 	return fail("unknown project subcommand %q (bctl project --help)", sub)
+}
+
+// visible writes every character of a repository's text that a terminal shows as nothing, or that turns the text around,
+// and every space that is not the plain one, as its code: ⟨U+202E⟩. The daemon's trust question writes them the same way
+// (DesktopLayoutParser.Visible).
+func visible(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsPrint(r) && r != unicode.ReplacementChar && !drawsNothing(r) {
+			b.WriteRune(r)
+		} else {
+			fmt.Fprintf(&b, "⟨U+%04X⟩", r)
+		}
+	}
+	return b.String()
+}
+
+// drawsNothing is letters and marks that draw nothing though their category says otherwise: fillers and variation selectors.
+func drawsNothing(r rune) bool {
+	switch r {
+	case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0:
+		return true
+	}
+	return r >= 0x180B && r <= 0x180F || r >= 0xFE00 && r <= 0xFE0F || r >= 0xE0000 && r <= 0xE0FFF
+}
+
+// visibleTexts is a JSON reply with every text in it made visible.
+func visibleTexts(raw []byte) ([]byte, error) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var reply any
+	if err := d.Decode(&reply); err != nil {
+		return nil, err
+	}
+	var walk func(any) any
+	walk = func(v any) any {
+		switch v := v.(type) {
+		case string:
+			return visible(v)
+		case []any:
+			for i := range v {
+				v[i] = walk(v[i])
+			}
+		case map[string]any:
+			for k := range v {
+				v[k] = walk(v[k])
+			}
+		}
+		return v
+	}
+	return json.Marshal(walk(reply))
 }
 
 func printProjectConfig(out io.Writer, r projectConfigReply) {
