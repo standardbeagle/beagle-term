@@ -214,6 +214,11 @@ Say how it ended as the last thing you do: `bctl backlog done ID` when the task 
 (`backlog_done`, `landed: false`). An item that changes nothing needs the word too. Need the user first? Post a question card instead. The
 word outlives a turn that a message begins, and ends when the user gives you more to do.
 
+Your first prompt may ask for proof of the work. Hand it in before that word: `bctl proof add ID KIND FILE --shows "one line"`, or
+`bctl proof skip ID KIND --why "the reason"` (`proof_add`, `proof_skip`). KIND: `video`, `presentation`, `report`, `press-release` (the facts only;
+another model writes the text). Show the real product at the finished commit, with made-up data, and nothing private. When the user sends it back,
+their comment comes to you: change it, hand it in again, and say again how the task ended.
+
 ## After it starts
 
 A started item is an ordinary terminal running the agent: find it with `bctl term list` or

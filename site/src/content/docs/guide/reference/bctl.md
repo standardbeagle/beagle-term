@@ -675,6 +675,10 @@ In the next beta, `bctl branches` manages unmerged work for a project (beta). Ru
 
 Once work is merged and its item is over, the session server removes its worktree, its branch and the copy on the remote. `bctl branches cleanup [--all] [--json]` shows what goes next, what can't be told, and what was removed; `undo <id>` brings one back for 90 days; `setting [off|report|auto] [--limit N] [--keep-file PATTERN]...` shows or changes the rules. Changes are refused from a BeagleTerm terminal.
 
+### `proof`
+
+In the next beta, `bctl proof` handles what a finished backlog item shows for itself (beta). `bctl proof add <item> <kind> <file> --shows <line> [--commit <hash>]` hands in a `video`, `presentation`, `report` or `press-release`; `skip <item> <kind> --why <reason>` says why one is not there; `list [<item>] [--project P] [--json]` shows what was handed in, what is missing, and what the user said. A terminal hands in for its own item only.
+
 ### `events`
 
 `bctl events watch|query|emit` streams, queries, or emits events on a host's session server for terminals, messages, operations, desktops, panes, and custom events. Run `bctl events --help` for flags.
