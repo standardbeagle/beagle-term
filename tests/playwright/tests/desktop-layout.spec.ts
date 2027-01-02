@@ -124,6 +124,7 @@ test('a saved desktop opens from another checkout once trusted, and its program 
       const waiting = page.locator('.desktop-content:not(.hidden)').getByTestId('waiting-tile');
       await expect(waiting.getByTestId('waiting-command')).toHaveText('node serve.mjs', { timeout: 30_000 });
       await expect(waiting).toContainText(theirs.web);
+      await expect(activeTab(page)).not.toContainText('running');
       expect(theirs.runs()).toBe(0);
       await shot(page, 'waiting');
       await say(page, 'The same arrangement, in their folder. The program waits and shows its command', 7);

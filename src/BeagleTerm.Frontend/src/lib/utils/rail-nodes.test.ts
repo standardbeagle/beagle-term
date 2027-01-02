@@ -434,6 +434,8 @@ describe('row text (§5.3, §7.4)', () => {
     expect(said('unknown', 'claude'), 'an agent with no status is not known to run').toEqual(['idle']);
     const tiled = buildDesktopNodes(input({ structure: structure(proc('sh'), tile('t', 'dp')) })).nodes;
     expect(aggregatePhrases(aggregateNodes(tiled)), 'the console itself is at rest').toEqual(['1 running']);
+    const waits = buildDesktopNodes(input({ structure: structure(proc('sh'), proc('t', { type: 'pty', tile: true, waiting: true })) })).nodes;
+    expect(aggregatePhrases(aggregateNodes(waits)), "a layout's terminal before its Start").toEqual(['idle']);
   });
 
   it('a child names what it is, its state, its failure and what Enter does', () => {
