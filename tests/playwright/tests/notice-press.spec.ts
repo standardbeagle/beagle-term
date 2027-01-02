@@ -51,7 +51,7 @@ test('Trust says that it was saved, in the window and on the phone', async ({ lo
     await checkout(page, tempDir.file('sample-app'));
     const sidebar = desktopSidebar(page);
     await sidebar.locator('[data-testid="rail-lenses"] [data-lens="inbox"]').click();
-    const card = sidebar.getByTestId('inbox-needs').locator('.card').filter({ hasText: TITLE }).filter({ hasText: 'sample-app' });
+    const card = sidebar.getByTestId('inbox-needs').locator('.card').filter({ hasText: TITLE });
     await expect(card).toHaveCount(1, { timeout: 60_000 });
     await card.locator('.body').click();
     const column = page.getByTestId('notice-column').filter({ hasText: TITLE });
@@ -80,7 +80,7 @@ test('Trust says that it was saved, in the window and on the phone', async ({ lo
     try {
       const phone = await context.newPage();
       await phone.goto('/m/');
-      const row = phone.getByTestId('mobile-section-needs').getByTestId('mobile-row').filter({ hasText: TITLE }).filter({ hasText: 'sample-site' });
+      const row = phone.getByTestId('mobile-section-needs').getByTestId('mobile-row').filter({ hasText: TITLE });
       await expect(row).toHaveCount(1, { timeout: 60_000 });
       await row.getByRole('button', { name: 'Trust', exact: true }).tap();
       await expect(phone.getByTestId('mobile-accepted')).toContainText('Trusted: sample-site. This is saved');

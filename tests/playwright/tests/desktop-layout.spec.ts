@@ -144,6 +144,18 @@ test('a saved desktop opens from another checkout once trusted, and its program 
       await expect(tabs(page)).toHaveCount(before);
       expect(theirs.runs()).toBe(1);
     });
+
+    // The checkout it was saved in asks too: answered, so that it does not wait in the specs that run after this one.
+    await test.step('no question is left open', async () => {
+      const sidebar = desktopSidebar(page);
+      await sidebar.locator('[data-testid="rail-lenses"] [data-lens="inbox"]').click();
+      const asks = sidebar.getByTestId('inbox-needs').locator('.card').filter({ hasText: TITLE });
+      await expect(asks).toHaveCount(1);
+      await asks.locator('.body').click();
+      const column = page.getByTestId('notice-column').filter({ hasText: 'mine/shop' });
+      await column.getByRole('button', { name: 'Ignore', exact: true }).click();
+      await expect(asks).toHaveCount(0, { timeout: 15_000 });
+    });
   } finally {
     if (film) {
       await resetAppState(page).catch(() => {});
