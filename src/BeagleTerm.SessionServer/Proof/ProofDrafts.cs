@@ -217,7 +217,7 @@ internal sealed class ProofDrafts(string root, ProofStore proof, SettingsFile<Pr
         if (facts.Count == 0) return new(null, null, null, "There are no facts to write it from", []);
         var (writer, reviewer) = (models(now.Writer.Cli), models(now.Reviewer.Cli));
         var (how, listed) = (draft.Kind == ProofDraft.Summary ? SummaryText : PressText, ProofFacts.Listed(facts));
-        var question = $"{(draft is { From: { } from, To: { } to } ? $"The project: {Clean(draft.ProjectName)}. The time: {from:yyyy-MM-dd} until before {to:yyyy-MM-dd}.\n" : "")}The facts:\n{listed}";
+        var question = $"{(draft is { From: { } from, To: { } to } ? $"The project: {Clean(draft.ProjectName)}. The time: {ProofFacts.Day(from.DateTime)} until before {ProofFacts.Day(to.DateTime)}.\n" : "")}The facts:\n{listed}";
 
         var (text, problem) = await writer.AskAsync(now.Writer.Model, how, question, ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(text)) return new(null, null, null, problem ?? "The writing model gave no text", []);

@@ -26,12 +26,15 @@ internal static partial class ProofFacts
         [.. records.OrderByDescending(r => r.FinishedAt).Take(MostTasks).Select(r =>
         {
             var report = r.Piece(ProofKinds.Report) is { GoneAt: null } piece ? piece : null;
-            var text = new StringBuilder($"Task \"{r.Title}\", finished {(r.FinishedAt + ahead)?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.");
+            var text = new StringBuilder($"Task \"{r.Title}\", finished {(r.FinishedAt is { } at ? Day(at + ahead) : "")}.");
             foreach (var p in r.Pieces) text.Append($" Its {ProofKinds.Name(p.Kind)} shows: {p.Shows}.");
             if (r.Missing.Count > 0) text.Append($" Not handed in: {string.Join(", ", r.Missing.Select(ProofKinds.Name))}.");
             if (report is not null && read(r, report) is { } page) text.Append($" Its report says: {Cut(PlainText(page), MostReportChars)}");
             return new ProofFact(text.ToString(), $"{r.Title} ({r.ItemId}{((report ?? r.Pieces.FirstOrDefault())?.Commit is { } commit ? $", commit {commit[..Math.Min(10, commit.Length)]}" : "")})");
         })];
+
+    /// <summary>A day as the writing model is told it, in ISO 8601: no person reads it.</summary>
+    internal static string Day(DateTime at) => DateOnly.FromDateTime(at).ToString("O", CultureInfo.InvariantCulture);
 
     internal static string Listed(IReadOnlyList<ProofFact> facts) => string.Join('\n', facts.Select((f, i) => $"F{i + 1}: {f.Text}"));
 
