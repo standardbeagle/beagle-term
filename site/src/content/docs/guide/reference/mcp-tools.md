@@ -210,6 +210,9 @@ Arrange desktop tabs, split panes, and the right-hand **dock** (columns where ba
 | `desktop_pin` | | Fix a terminal's size when the desktop resizes, or unpin it. |
 | `desktop_focus` | | Bring a desktop or terminal forward in the open window (switches tabs if focused; else marks for attention). |
 | `desktop_split` | | Show a terminal beside or below another in the open window, or close the split. |
+| `desktop_layouts` | read-only | List the desktop layouts a repository ships, and whether they are trusted and open. |
+| `desktop_save_layout` | | Save a desktop's layout to `.beagleterm/<name>.layout.kdl` in its repository. |
+| `desktop_open_layout` | | Make a desktop from a repository's layout, once you trust it. |
 
 ## Events
 
