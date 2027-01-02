@@ -684,6 +684,62 @@ public class TestHygieneInvariantTests
             "runs them on machines whose checkout is in another folder.");
     }
 
+    // The signals whose default action dumps core (signal(7)), by name, and by number on Linux.
+    private const string CoreDumpSignal = @"(?:(?:SIG)?(?:QUIT|ILL|TRAP|ABRT|IOT|BUS|FPE|SEGV|XCPU|XFSZ|SYS)|3|4|5|6|7|8|11|24|25|31)\b";
+
+    // In a shell script (`kill -SEGV $$`, `pkill -s 11`), as an argument of the kill program, through UnixSignal.Send.
+    private static readonly Regex SendsCoreDumpSignal = new(
+        @"\b(?:kill|pkill|killall)\s+-(?:-signal[\s=]|[sn]\s+)?" + CoreDumpSignal +
+        @"|""kill""[^;]*?""-" + CoreDumpSignal + @"""" +
+        @"|""-(?:SIG)?(?:QUIT|ILL|TRAP|ABRT|IOT|BUS|FPE|SEGV|XCPU|XFSZ|SYS)""" +
+        @"|\bUnixSignal\s*\.\s*Send\s*\([^;]*?,\s*(?:[\w.]+\.)?" + CoreDumpSignal + @"\s*\)",
+        RegexOptions.IgnoreCase);
+
+    [Theory]
+    [InlineData("""["-c", "echo ready; kill -SEGV $$"]""", true)]
+    [InlineData("""["-c", "kill -s SIGABRT $$"]""", true)]
+    [InlineData("""["-c", "kill -11 $$"]""", true)]
+    [InlineData("""["-c", "pkill -QUIT -f x"]""", true)]
+    [InlineData("""new ProcessStartInfo(Program("kill"), ["-6", pid])""", true)]
+    [InlineData("""[InlineData("--daemon", "-QUIT")]""", true)]
+    [InlineData("UnixSignal.Send(pid, 3)", true)]
+    [InlineData("UnixSignal.Send(server.Id, UnixSignal.SIGQUIT)", true)]
+    [InlineData("""["-c", "kill -KILL $$"]""", false)]
+    [InlineData("""["-c", "kill -9 $PPID; kill -0 $P; kill -TSTP $$"]""", false)]
+    [InlineData("""["-c", "pkill -f sys"]""", false)]
+    [InlineData("""new ProcessStartInfo(Program("kill"), ["-TERM", pid])""", false)]
+    [InlineData("UnixSignal.Send(pid, 2)", false)]
+    [InlineData("""["-c", "exit 139"]""", false)]
+    public void R12_ThePattern_MatchesOnlySignalsThatDumpCore(string code, bool hit) =>
+        Assert.Equal(hit, SendsCoreDumpSignal.IsMatch(code));
+
+    // A program crashed on purpose leaves a core dump and a crash alarm on the machine that runs the tests. Two tests
+    // did it with `kill -SEGV $$` (ProcessExitCodeTests' forerunner, then JobEndingsTests), and the alarm they kept
+    // raising for dash would have hidden a real crash.
+    [Fact]
+    public void R12_Tests_NeverSendASignalThatDumpsCore()
+    {
+        var corpus = Corpus.Instance;
+        var violations = new List<Violation>();
+        foreach (var file in corpus.Files)
+        {
+            if (file.RelPath == TestRootRelPath + "/Hygiene/TestHygieneInvariantTests.cs") continue; // the samples above
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Match m in SendsCoreDumpSignal.Matches(file.Code))
+            {
+                var owner = corpus.OwnerOf(file, m.Index);
+                AddOnce(seen, violations, "R12", file, m.Index, $"class {owner?.Name ?? "<top-level>"}",
+                    $"`{Collapse(m.Value)}` — a signal that dumps core");
+            }
+        }
+
+        AssertClean("R12", violations,
+            "End the program with `kill -KILL $$` (an ending by a signal, no dump), or with `exit 139` where only the code of " +
+            "a crash matters. Check how a dumped core is decoded by its literal wait status (0x8b), as " +
+            "ProcessExitCodeTests.AWaitStatus_IsReportedAsAShellWould_WithOrWithoutACoreDump does (#1180). Why: each run " +
+            "leaves a core dump and a crash alarm on the machine, and those hide a real crash.");
+    }
+
     // ------------------------------------------------------------------ reporting
 
     private sealed record Violation(string Rule, SourceFile File, int Offset, string KeyText, string Message)
