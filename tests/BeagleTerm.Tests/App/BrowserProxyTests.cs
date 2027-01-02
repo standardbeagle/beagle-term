@@ -341,7 +341,7 @@ public sealed class BrowserProxyTests : IAsyncLifetime
         (await Ask("/", proxy: proxy)).Dispose();
         Assert.Equal("name=Zoë", await Script(proxy: proxy));
         (await Ask("/", proxy: proxy)).Dispose();
-        await answering.WaitAsync(TimeSpan.FromSeconds(30));
+        await answering.WaitAsync(Bound);
         Assert.Contains("Cookie: name=Zoë\r\n", asked[1]);
     }
 
