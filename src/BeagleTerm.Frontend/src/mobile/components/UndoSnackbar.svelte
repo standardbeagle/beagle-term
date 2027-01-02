@@ -3,7 +3,7 @@
    * The Undo for a swipe (`store.swipeClear`): the newest swiped row, with Undo, for the few seconds before it is
    * cleared on its host. Several swipes in a row stack: each Undo brings back its own, newest first.
    */
-  import type { PendingClear } from '../mobile-inbox.svelte';
+  import type { PendingClear } from '../inbox-clears.svelte';
 
   interface Props {
     pending: readonly PendingClear[];

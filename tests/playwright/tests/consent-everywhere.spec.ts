@@ -136,6 +136,19 @@ test('a question from an ignored terminal on another desktop is answered where t
     throw error;
   } finally {
     for (const step of steps) await request(page, 'addon:remove', { name: name(step) }).catch(() => {});
+    // The asking terminal is a tile, which the reset leaves running. The desktop is shared with the specs that follow:
+    // dock-quick-undo ends its console and is given a new one only on a desktop with nothing else on it.
+    await page.evaluate(async (asker) => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+        desktopStore: {
+          desktops: Array<{ id: string; processes: Array<{ id: string; daemonProcessId?: string }> }>;
+          killProcess(desktopId: string, processId: string): void;
+        } };
+      for (const d of desktopStore.desktops) {
+        const tile = d.processes.find((p) => p.daemonProcessId === asker);
+        if (tile) desktopStore.killProcess(d.id, tile.id);
+      }
+    }, read(join(dir, 'id.txt'))).catch(() => {});
     await resetAppState(page).catch(() => {});
   }
 });
