@@ -2,7 +2,7 @@ import type { Scenario } from '../lib/types';
 import { blocks, echoMarker, IDLE, stamp } from './_shared';
 
 /**
- * The fix: clearing is a daemon act too. execution-actions.svelte.ts `clearTranscript` empties
+ * The fix: clearing is a daemon act too. execution-clear.ts `clearTranscript` empties
  * the page AND sends `sm:clear-output`, because the daemon's console timeline is what
  * `sm:get-history` refills the transcript from on reload — a page-only clear came straight back.
  * The daemon deletes the finished output, so nothing brings it back (utils/console-clear.ts).

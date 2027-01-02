@@ -63,6 +63,31 @@ public class BacklogReadinessTests
     }
 
     [Fact]
+    public void AnItemWaitsBehindWhatWasPutBack_HoweverFarUp_AndNotBehindWhatHoldsNobody()
+    {
+        static List<string> Before(PlannedItem item, params PlannedItem[] others) =>
+            BacklogReadiness.PutBackBefore(item, others.Append(item).ToDictionary(i => i.Id));
+        var back = Item("x", Plan(["x"])) with { Held = true, PutBack = true };
+        var direct = Item("a", Plan(["a"], dependsOn: ["x"]));
+        var second = Item("b", Plan(["b"], dependsOn: ["a"]));
+        Assert.Equal(["x"], Before(direct, back));
+        Assert.Equal(["x"], Before(second, direct, back));
+        // By the overview's word, before it has a plan: behind what it waits for, and never for the put-back one itself.
+        Assert.Equal(["x"], Before(Item("c", null) with { Needs = ["a"] }, direct, back));
+        Assert.Empty(Before(Item("c", null) with { Needs = ["x"] }, back));
+        Assert.Empty(Before(Item("c", null) with { Needs = ["a"], PlanAsked = true }, direct, back));
+        // The nearest first, and on through one that is put back itself.
+        Assert.Equal(["a", "x"], Before(second, direct with { Held = true, PutBack = true }, back));
+
+        Assert.Empty(Before(direct, back with { PutBack = false })); // held for a move
+        Assert.Empty(Before(direct, back with { Landed = true }));
+        Assert.Empty(Before(direct, back with { GivenUp = true }));
+        Assert.Empty(Before(second, direct with { Holds = true }, back)); // it is at work already
+        // A circle, which no plan may make and an overview can, ends.
+        Assert.Equal(["x"], Before(direct with { Plan = Plan(["a"], dependsOn: ["b", "x"]) }, second, back));
+    }
+
+    [Fact]
     public void WhatOneOnlyReliesOn_HoldsNeitherBack_HoweverMuchTheOtherChangesThere()
     {
         var (reads, writes) = (Item("a", Plan(["lib/a.cs"], reliesOn: ["src"])), Item("b", Plan(Files(10))));

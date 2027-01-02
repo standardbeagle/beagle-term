@@ -3,30 +3,25 @@
   import { baseName } from '$lib/utils/path-display';
   import { onMount, onDestroy, untrack } from 'svelte';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
-  import { EditorState, Compartment } from '@codemirror/state';
-  import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightSpecialChars, drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightActiveLine } from '@codemirror/view';
-  import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
-  import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, foldGutter, indentOnInput, indentUnit } from '@codemirror/language';
-  import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
-  import { searchKeymap, highlightSelectionMatches, gotoLine, openSearchPanel } from '@codemirror/search';
+  import { EditorView } from '@codemirror/view';
   import { tryRequest } from '$lib/stores/rpc';
   import { onConnectionChange } from '$lib/stores/messages';
   import { LINK_DOWN_CODE } from '$lib/stores/late-delivery';
-  import { bufferFileName, saveToComputer } from '$lib/utils/save-local';
   import { notificationStore } from '$lib/stores/notifications.svelte';
-  import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { themeStore } from '$lib/theme/theme.svelte';
-  import { editorThemeFor } from '$lib/theme/codemirror-theme';
+  import { createCodeView } from './file-editor/code-view';
+  import ConflictBar from './file-editor/ConflictBar.svelte';
+  import DiskCompare from './file-editor/DiskCompare.svelte';
+  import EditorFooter from './file-editor/EditorFooter.svelte';
+  import SaveAsForm from './file-editor/SaveAsForm.svelte';
+  import SaveToComputer from './file-editor/SaveToComputer.svelte';
   import { EditorBuffer } from './editor-buffer.svelte';
   import { isAbsoluteHostPath } from '$lib/utils/host-path';
   import {
-    ABSENT_VERSION, conflictFromReply, conflictMessage, describeEncoding, diffLines,
+    ABSENT_VERSION, conflictFromReply, describeEncoding,
     readOnlyMessage, restoredDraftConflict, sameText,
     type EditorConflict, type EditorController, type EditorFileIdentity, type FileReadReply, type FileWriteReply
   } from '$lib/utils/editor-file';
-
-  import { getLanguageExtension } from '$lib/utils/language-detect';
-  import { detectIndent } from '$lib/utils/indent-detect';
 
   interface Props {
     filePath: string;
@@ -65,8 +60,7 @@
 
   let editorContainer: HTMLDivElement;
   let editorView: EditorView | null = $state(null);
-  // Themeable editor theme: reconfigured live when the app theme changes.
-  const themeCompartment = new Compartment();
+  const code = createCodeView();
   let unsubTheme: (() => void) | null = null;
   // Aborted on destroy so an in-flight read/write settles with the component (cleanup-on-destroy).
   const lifetime = new AbortController();
@@ -118,16 +112,12 @@
   const targetPath = $derived(pinnedPath ?? filePath);
   const readOnly = $derived(readOnlyReason !== null);
   const encodingLabel = $derived(describeEncoding(textEncoding, newline, mixedNewlines));
-  const diff = $derived(comparing && diskContent !== null
-    ? diffLines(diskContent, buffer.content ?? '') : null);
-  const editableCompartment = new Compartment();
   // Word wrap (Alt+Z, as in Edit). Per mount: a view preference, not buffer state.
-  const wrapCompartment = new Compartment();
   let wordWrap = $state(false);
 
   function toggleWordWrap() {
     wordWrap = !wordWrap;
-    editorView?.dispatch({ effects: wrapCompartment.reconfigure(wordWrap ? EditorView.lineWrapping : []) });
+    if (editorView) code.setWordWrap(editorView, wordWrap);
   }
 
   // Restore can render the binding before its owner reconnects. Start the read when that
@@ -152,97 +142,25 @@
   // Get file name from path
   const fileName = $derived(baseName(targetPath));
 
-  function editableExtensions(editable: boolean) {
-    return [EditorState.readOnly.of(!editable), EditorView.editable.of(editable)];
-  }
-
   function setReadOnly(reason: string | null) {
     readOnlyReason = reason;
-    editorView?.dispatch({ effects: editableCompartment.reconfigure(editableExtensions(reason === null)) });
+    if (editorView) code.setEditable(editorView, reason === null);
   }
 
   function createEditor(content: string) {
-    const languageExt = getLanguageExtension(targetPath);
-    const indent = detectIndent(content);
-
-    const state = EditorState.create({
-      doc: content,
-      extensions: [
-        // Basic setup
-        lineNumbers(),
-        highlightActiveLineGutter(),
-        highlightSpecialChars(),
-        history(),
-        foldGutter(),
-        drawSelection(),
-        dropCursor(),
-        EditorState.allowMultipleSelections.of(true),
-        indentOnInput(),
-        ...(indent ? [indentUnit.of(indent)] : []),
-        syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-        bracketMatching(),
-        closeBrackets(),
-        rectangularSelection(),
-        crosshairCursor(),
-        highlightActiveLine(),
-        highlightSelectionMatches(),
-
-        // Keymaps
-        // Controls follow Microsoft Edit (the `edit` TUI). Listed first so they win over the
-        // CodeMirror defaults they replace (Ctrl+G is "go to line" there, not "find next").
-        // Escape closes the editor, but only once nothing inside it wants the key: it is bound LAST,
-        // so the search panel (searchKeymap) and a multi-cursor selection (defaultKeymap's
-        // simplifySelection) still take it first. Closing goes through closeEditor, which asks
-        // nothing: unsaved changes are kept — the same path as Ctrl+Q / Ctrl+W and the Close button.
-        keymap.of([
-          { key: 'Mod-s', run: () => { void saveFile(); return true; } },
-          { key: 'Mod-Shift-s', run: () => { openSaveAs(); return true; } },
-          { key: 'Mod-q', run: () => { closeEditor(); return true; } },
-          { key: 'Mod-w', run: () => { closeEditor(); return true; } },
-          { key: 'Mod-g', run: gotoLine },
-          { key: 'Mod-r', run: openSearchPanel },
-          { key: 'Mod-h', run: openSearchPanel },
-          { key: 'Alt-z', run: () => { toggleWordWrap(); return true; } },
-          ...closeBracketsKeymap,
-          ...defaultKeymap,
-          ...searchKeymap,
-          ...historyKeymap,
-          indentWithTab,
-          { key: 'Escape', run: () => { closeEditor(); return true; } },
-        ]),
-        wrapCompartment.of(wordWrap ? EditorView.lineWrapping : []),
-
-        // Theme (compartment so it can be reconfigured on app theme change)
-        themeCompartment.of(editorThemeFor(themeStore.current)),
-
-        // Read-only for content that cannot round-trip as text (B09).
-        editableCompartment.of(editableExtensions(readOnlyReason === null)),
-
-        // Language support
-        ...(Array.isArray(languageExt) ? languageExt : [languageExt]),
-
-        // Track changes and sync to store
-        EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
-            const currentDoc = update.state.doc.toString();
-            buffer.content = currentDoc;
-            onBufferChange?.(currentDoc, buffer.dirty);
-          }
-        }),
-      ],
-    });
-
-    editorView = new EditorView({
-      state,
-      parent: editorContainer,
+    editorView = code.open(editorContainer, content, {
+      path: targetPath, editable: readOnlyReason === null, wordWrap,
+      save: () => void saveFile(), saveAs: openSaveAs, close: closeEditor, toggleWordWrap,
+      onChange: (text) => {
+        buffer.content = text;
+        onBufferChange?.(text, buffer.dirty);
+      }
     });
 
     // Re-theme the editor live when the OS light/dark preference flips.
     unsubTheme?.();
     unsubTheme = themeStore.onChange((theme) => {
-      editorView?.dispatch({
-        effects: themeCompartment.reconfigure(editorThemeFor(theme)),
-      });
+      if (editorView) code.setTheme(editorView, theme);
     });
   }
 
@@ -391,36 +309,6 @@
     onBufferChange?.(buffer.content!, buffer.dirty);
     await saveIfWanted(reply.isNew === true);
   }
-
-  /*
-   * "Save to computer": a copy in this computer's Downloads folder (files:saveLocal). With unsaved edits there are two
-   * different things to save, and the menu names which: the buffer as it is on screen, or the file as it is on disk.
-   * With none they are the same, and the button saves at once.
-   */
-  let saveLocalMenu = $state<{ x: number; y: number } | null>(null);
-  async function saveLocal(which: 'buffer' | 'disk') {
-    saveLocalMenu = null;
-    if (which === 'disk' && !sessionId) {
-      error = ownerGone(', then retry').error.message;
-      return;
-    }
-    const where = which === 'buffer'
-      ? await saveToComputer({ text: editorView?.state.doc.toString() ?? buffer.content ?? '', name: bufferFileName(targetPath) }, sessionId)
-      : await saveToComputer({ path: targetPath }, sessionId);
-    if (where) {
-      notificationStore.showToast(which === 'buffer' ? 'Saved your edits to this computer' : 'Saved the file on disk to this computer',
-        where, 'success');
-    }
-  }
-  function saveLocalClicked(event: MouseEvent) {
-    if (!hasChanges) { void saveLocal('disk'); return; }
-    const r = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    saveLocalMenu = { x: r.left, y: r.bottom };
-  }
-  const saveLocalItems: ContextMenuItem[] = [
-    { label: 'Your edits (as on screen, unsaved)', testId: 'editor-save-local-buffer', action: () => { void saveLocal('buffer'); } },
-    { label: 'The file on disk (without your edits)', testId: 'editor-save-local-disk', action: () => { void saveLocal('disk'); } }
-  ];
 
   /** The text of a save asked for while a read or another save was still running: written when that ends well. */
   let saveWanted: string | null = null;
@@ -857,21 +745,9 @@
           Save
         {/if}
       </button>
-      <button
-        type="button"
-        class="editor-btn"
-        data-testid="editor-save-local"
-        onclick={saveLocalClicked}
-        disabled={isLoading}
-        aria-haspopup={hasChanges ? 'menu' : undefined}
-        title={hasChanges ? 'Save a copy to this computer: your edits, or the file on disk' : "Save a copy of this file to this computer's Downloads folder"}
-      >
-        Save to computer{hasChanges ? ' ▾' : ''}
-      </button>
-      {#if saveLocalMenu}
-        <ContextMenu items={saveLocalItems} x={saveLocalMenu.x} y={saveLocalMenu.y} label="Save to this computer"
-          onClose={() => (saveLocalMenu = null)} />
-      {/if}
+      <SaveToComputer path={targetPath} {sessionId} {hasChanges} disabled={isLoading}
+        text={() => editorView?.state.doc.toString() ?? buffer.content ?? ''}
+        onOwnerGone={() => { error = ownerGone(', then retry').error.message; }} />
       <button
         type="button"
         class="editor-btn close-btn"
@@ -897,65 +773,17 @@
   {/if}
 
   {#if conflict}
-    <div class="editor-conflict" role="alert" data-reason={conflict.reason}>
-      <span class="conflict-message">{conflictMessage(conflict)}</span>
-      <div class="conflict-actions">
-        <button type="button" class="conflict-btn conflict-compare" onclick={toggleCompare} disabled={isSaving || isLoading}>
-          {comparing ? 'Hide comparison' : 'Compare'}
-        </button>
-        <button type="button" class="conflict-btn conflict-reload" onclick={reloadFromDisk} disabled={isSaving || isLoading || conflict.reason === 'deleted'}
-          title="Discard your changes and load the file as it is on disk now">
-          Discard mine &amp; reload
-        </button>
-        <button type="button" class="conflict-btn conflict-save-as" onclick={openSaveAs} disabled={isSaving}>
-          Save as…
-        </button>
-        {#if answersRound && onEndRound}
-          <button type="button" class="conflict-btn conflict-end-round" data-testid="editor-conflict-end-round" onclick={onEndRound}
-            disabled={isSaving} title="Tell the program the file changed underneath and you did not overwrite it. Your draft stays here.">
-            Cancel the edit, keep my draft
-          </button>
-        {/if}
-        <button type="button" class="conflict-btn conflict-overwrite" onclick={overwrite} disabled={isSaving || isLoading}
-          title="Replace what is on disk with your changes">
-          {#if conflict.reason === 'deleted'}
-            Recreate file
-          {:else if conflict.reason === 'unverified'}
-            Save to {targetPath}
-          {:else}
-            Overwrite with mine
-          {/if}
-        </button>
-      </div>
-    </div>
+    <ConflictBar {conflict} {comparing} {isSaving} {isLoading} {targetPath} onCompare={toggleCompare} onReload={reloadFromDisk}
+      onSaveAs={openSaveAs} onOverwrite={overwrite} onEndRound={answersRound ? onEndRound : undefined} />
   {/if}
 
   {#if saveAsOpen}
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <form class="save-as-form" onsubmit={(e) => { e.preventDefault(); void confirmSaveAs(); }}
-      onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); closeSaveAs(); editorView?.focus(); } }}>
-      <label class="save-as-label" for="file-editor-save-as">Save a new file at</label>
-      <input id="file-editor-save-as" class="save-as-input" type="text" bind:value={saveAsPath} spellcheck="false" />
-      <button type="submit" class="conflict-btn save-as-confirm" disabled={isSaving || isLoading || !saveAsPath.trim()}>Save</button>
-      <button type="button" class="conflict-btn save-as-cancel" onclick={closeSaveAs}>Cancel</button>
-      {#if saveAsError}
-        <span class="save-as-error">{saveAsError}</span>
-      {/if}
-    </form>
+    <SaveAsForm bind:path={saveAsPath} error={saveAsError} {isSaving} {isLoading} onSave={() => void confirmSaveAs()}
+      onCancel={closeSaveAs} onEscape={() => { closeSaveAs(); editorView?.focus(); }} />
   {/if}
 
   {#if comparing && diskContent !== null}
-    <div class="editor-compare" aria-label="Disk copy compared with your changes">
-      <div class="compare-legend">
-        {#if diskMissing}
-          The file no longer exists on disk. Everything below is only in your changes.
-        {:else}
-          <span class="legend-disk">− on disk only</span> <span class="legend-draft">+ in your changes only</span>
-        {/if}
-      </div>
-      <pre class="compare-body">{#if diff}{#each diff as line, index (index)}<span class="diff-line diff-{line.kind}">{line.kind === 'disk' ? '− ' : line.kind === 'draft' ? '+ ' : '  '}{line.text}
-</span>{/each}{:else}<span class="diff-line diff-disk">{diskContent}</span>{/if}</pre>
-    </div>
+    <DiskCompare disk={diskContent} missing={diskMissing} draft={buffer.content ?? ''} />
   {/if}
 
   <div class="editor-container" bind:this={editorContainer}>
@@ -967,17 +795,7 @@
     {/if}
   </div>
 
-  <div class="editor-footer">
-    <span class="file-path-full" title={targetPath}>{targetPath}</span>
-    {#if encodingLabel}
-      <span class="encoding-indicator" title="Saved back in the encoding and line endings it was read with">{encodingLabel}</span>
-    {/if}
-    <span class="keyboard-hints">
-      <kbd>Ctrl+S</kbd> Save
-      <kbd>Ctrl+Z</kbd> Undo
-      <kbd>Ctrl+F</kbd> Find
-    </span>
-  </div>
+  <EditorFooter path={targetPath} {encodingLabel} />
 </div>
 
 <style>
@@ -1135,39 +953,6 @@
     to { transform: rotate(360deg); }
   }
 
-  .editor-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 2px var(--spacing-sm);
-    background-color: var(--bg-tertiary);
-    border-top: 1px solid var(--border-color);
-    font-size: 0.75em;
-    color: var(--fg-muted);
-    flex-shrink: 0;
-  }
-
-  .file-path-full {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    min-width: 0;
-  }
-
-  .keyboard-hints {
-    display: flex;
-    gap: var(--spacing-sm);
-    flex-shrink: 0;
-  }
-
-  .keyboard-hints kbd {
-    padding: 1px 4px;
-    background-color: var(--bg-secondary);
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    font-size: 0.9em;
-  }
-
   .readonly-badge {
     flex-shrink: 0;
     padding: 0 6px;
@@ -1183,126 +968,5 @@
     border-bottom: 1px solid var(--accent-yellow);
     color: var(--fg-primary);
     font-size: 0.85em;
-  }
-
-  .editor-conflict {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--spacing-sm);
-    padding: var(--spacing-sm);
-    background-color: color-mix(in srgb, var(--accent-yellow) 18%, var(--bg-secondary));
-    border-bottom: 1px solid var(--accent-yellow);
-  }
-
-  .conflict-message {
-    flex: 1 1 280px;
-    color: var(--fg-primary);
-    font-size: 0.9em;
-  }
-
-  .conflict-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--spacing-xs);
-  }
-
-  .conflict-btn {
-    padding: 2px 8px;
-    background: var(--bg-tertiary);
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    color: var(--fg-primary);
-    font-family: var(--font-mono);
-    font-size: 0.85em;
-    cursor: pointer;
-  }
-
-  .conflict-btn:hover:not(:disabled) {
-    background: var(--bg-hover);
-  }
-
-  .conflict-btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  .conflict-overwrite {
-    border-color: var(--accent-red);
-  }
-
-  .save-as-form {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--spacing-xs);
-    padding: var(--spacing-xs) var(--spacing-sm);
-    background-color: var(--bg-secondary);
-    border-bottom: 1px solid var(--border-color);
-    font-size: 0.85em;
-  }
-
-  .save-as-input {
-    flex: 1 1 240px;
-    min-width: 0;
-    padding: 2px 6px;
-    background: var(--bg-primary);
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    color: var(--fg-primary);
-    font-family: var(--font-mono);
-  }
-
-  .save-as-error {
-    flex-basis: 100%;
-    color: var(--accent-red);
-  }
-
-  .editor-compare {
-    max-height: 40%;
-    overflow: auto;
-    flex-shrink: 0;
-    border-bottom: 1px solid var(--border-color);
-    background-color: var(--bg-secondary);
-  }
-
-  .compare-legend {
-    position: sticky;
-    top: 0;
-    padding: 2px var(--spacing-sm);
-    background-color: var(--bg-tertiary);
-    color: var(--fg-muted);
-    font-size: 0.8em;
-  }
-
-  .legend-disk { color: var(--accent-red); }
-  .legend-draft { color: var(--accent-green); }
-
-  .compare-body {
-    margin: 0;
-    padding: var(--spacing-xs) var(--spacing-sm);
-    font-size: calc(13 * var(--px));
-    white-space: pre-wrap;
-    word-break: break-all;
-  }
-
-  .diff-disk {
-    color: var(--accent-red);
-    background-color: color-mix(in srgb, var(--accent-red) 10%, transparent);
-  }
-
-  .diff-draft {
-    color: var(--accent-green);
-    background-color: color-mix(in srgb, var(--accent-green) 10%, transparent);
-  }
-
-  .diff-same {
-    color: var(--fg-muted);
-  }
-
-  .encoding-indicator {
-    flex-shrink: 0;
-    margin: 0 var(--spacing-sm);
-    white-space: nowrap;
   }
 </style>

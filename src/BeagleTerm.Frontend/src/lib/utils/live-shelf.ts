@@ -25,7 +25,7 @@ export const SHELF_LINE_MAX = 120;
 
 /**
  * A block the daemon has not started yet: submitted, holding its `pending-…` id until
- * `sm:exec:started` renames it (execution-actions.svelte.ts). It may be queued behind a running
+ * `sm:exec:started` renames it (execution-launch.ts). It may be queued behind a running
  * command for as long as that runs.
  */
 export function isQueuedExecution(execution: Pick<Execution, 'id'>): boolean {
