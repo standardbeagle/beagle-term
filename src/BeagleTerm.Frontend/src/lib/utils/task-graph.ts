@@ -59,20 +59,23 @@ const GROUP_OF: Record<GroupBy, (t: TaskNode) => string> = {
   none: () => '', project: (t) => t.projectName || t.project, kind: (t) => kindName(t.kind), machine: machineOf, state: stateName, agent: agentOf
 };
 
-export interface TaskGroup { /** Also its name. */ key: string; open: TaskNode[]; finished: TaskNode[] }
+export interface TaskGroup { key: string; name: string; open: TaskNode[]; finished: TaskNode[] }
+
+/** Two projects can have one name. */
+const keyIn = (by: GroupBy, t: TaskNode) => (by === 'project' ? t.projectKey : GROUP_OF[by](t));
 
 /** Finished ones apart, the latest first; the groups with the most open work first, states in the order of a task's way. */
 export function groupTasks(tasks: TaskNode[], by: GroupBy, isOpen: (t: TaskNode) => boolean = (t) => t.state !== 'finished'): TaskGroup[] {
   const groups = new Map<string, TaskGroup>();
   for (const t of tasks) {
-    const key = GROUP_OF[by](t);
-    const g = groups.get(key) ?? { key, open: [], finished: [] };
+    const key = keyIn(by, t);
+    const g = groups.get(key) ?? { key, name: GROUP_OF[by](t), open: [], finished: [] };
     groups.set(key, g);
     (isOpen(t) ? g.open : g.finished).push(t);
   }
   for (const g of groups.values()) g.finished.sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
-  const rank = (g: TaskGroup) => (by === 'state' ? STATE_ORDER.findIndex((s) => STATE_NAMES[s] === g.key) : 0);
-  return [...groups.values()].sort((a, b) => rank(a) - rank(b) || b.open.length - a.open.length || b.finished.length - a.finished.length || compareNames(a.key, b.key));
+  const rank = (g: TaskGroup) => (by === 'state' ? STATE_ORDER.findIndex((s) => STATE_NAMES[s] === g.name) : 0);
+  return [...groups.values()].sort((a, b) => rank(a) - rank(b) || b.open.length - a.open.length || b.finished.length - a.finished.length || compareNames(a.name, b.name));
 }
 
 /** "2 need you, 3 running, 8 wait". */
@@ -96,10 +99,13 @@ export const isHit = (t: TaskNode, search: string): boolean => {
 /** What it still waits for. */
 export const blockersOf = (key: string, links: TaskLink[]) => links.filter((l) => l.to === key && l.open);
 
-/** "needs the result of “X”", "changes the same files as “Y”". */
-export function waitWords(t: TaskNode, picture: TaskPicture): string[] {
+/** Why it waits: the daemon's reason, which names one task at most, then the other tasks it waits for. */
+export function whyLine(t: TaskNode, picture: TaskPicture): string {
   const titleOf = new Map(picture.tasks.map((x) => [x.key, x.title]));
-  return blockersOf(t.key, picture.links).map((l) => `${l.kind === 'files' ? 'changes the same files as' : 'needs the result of'} “${titleOf.get(l.from) ?? 'another task'}”`);
+  const others = blockersOf(t.key, picture.links).map((l) => ({ ...l, title: titleOf.get(l.from) ?? 'another task' })).filter((l) => !t.reason?.includes(l.title))
+    .map((l) => `${l.kind === 'files' ? 'changes the same files as' : 'needs the result of'} “${l.title}”`).join(', and ');
+  if (!t.reason) return others && `It ${others}`;
+  return others ? `${t.reason.replace(/\.$/, '')}. It also ${others}` : t.reason;
 }
 
 /** Where it stands, in one line under its title. */
@@ -117,8 +123,7 @@ export function taskLine(t: TaskNode, now: number): string {
 
 /** What a screen reader gets of a task in the picture after its state and title, where the lines say nothing to it. */
 export function spokenTask(t: TaskNode, picture: TaskPicture, now: number): string {
-  const waits = waitWords(t, picture);
-  return [t.projectName, waits.length > 0 ? `It ${waits.join(', and ')}` : taskLine(t, now),
+  return [t.projectName, blockersOf(t.key, picture.links).length > 0 ? whyLine(t, picture) : taskLine(t, now),
     t.holds > 0 && t.state !== 'finished' ? `${capitalized(plural(t.holds, 'task waits', 'tasks wait'))} for it` : null].filter(Boolean).map((s) => s!.replace(/\.$/, '')).join('. ');
 }
 

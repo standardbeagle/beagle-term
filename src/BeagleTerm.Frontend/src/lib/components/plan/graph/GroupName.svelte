@@ -9,8 +9,8 @@
   const project = $derived(ofProjects ? (group.open[0] ?? group.finished[0])?.projectKey : undefined);
 </script>
 
-{#if project}<button type="button" class="plan-link" data-testid="plan-project-name" onclick={() => planView.open('project', { projectKey: project })}>{group.key}</button>
-{:else}{group.key || fallback}{/if}
+{#if project}<button type="button" class="plan-link" data-testid="plan-project-name" onclick={() => planView.open('project', { projectKey: project })}>{group.name}</button>
+{:else}{group.name || fallback}{/if}
 
 <style>
   button { font: inherit; text-align: left; overflow-wrap: anywhere; }

@@ -37,7 +37,7 @@
   const isNarrow = $derived(width > 0 && width <= 700);
   /** A host without the picture's facts still has its line of work. */
   const chosen = $derived(taskView.look ?? (taskGraphStore.loaded && picture.tasks.length === 0 && line ? 'line' : null));
-  const look = $derived<TaskLook>(chosen === 'line' ? (line ? 'line' : 'picture') : isNarrow ? 'list' : (chosen ?? 'picture'));
+  const look = $derived<TaskLook>(chosen === 'line' && line ? 'line' : isNarrow || chosen === 'list' ? 'list' : 'picture');
   const looks = $derived<Array<{ id: TaskLook; name: string }>>([
     ...(isNarrow ? [] : [{ id: 'picture' as const, name: 'Picture' }]), { id: 'list', name: 'List' }, ...(line ? [{ id: 'line' as const, name: 'Backlog' }] : [])
   ]);

@@ -33,7 +33,7 @@
   const SCROLL_BAR = 14;
   let [width, height] = $state([0, 0]);
   const named = $derived(groups.length > 1 || (groups[0]?.key ?? '') !== '');
-  const labelLines = (g: TaskGroup) => (named ? Math.ceil(g.key.length / 14) * 1.15 + Math.ceil(countsOf(g.open).length / 17) + (g.finished.length > 0 ? 1.3 : 0) : 0);
+  const labelLines = (g: TaskGroup) => (named ? Math.ceil(g.name.length / 14) * 1.15 + Math.ceil(countsOf(g.open).length / 17) + (g.finished.length > 0 ? 1.3 : 0) : 0);
 
   /** The size of the boxes stays while the room and the grouping do: a task more or less must not make all of them jump. */
   let settled: { of: string; size: number } | null = null;
@@ -85,7 +85,7 @@
     {#if layout}
       <div class="canvas" data-rich={layout.rich} style:width={`${layout.width}px`} style:height={`${layout.height + (named ? 0 : 34)}px`} bind:this={canvas}>
         {#each layout.bands as b (b.group.key)}
-          <section class="band" class:named aria-label={b.group.key || 'Tasks'} data-testid="task-group" data-group={b.group.key} style:top={`${b.y}px`} style:height={`${b.height}px`}>
+          <section class="band" class:named aria-label={b.group.name || 'Tasks'} data-testid="task-group" data-group={b.group.name} style:top={`${b.y}px`} style:height={`${b.height}px`}>
             {#if named}
               <div class="label"><h3><GroupName group={b.group} {ofProjects} /></h3><p>{countsOf(b.group.open)}</p><FinishedFold group={b.group} unfolded={isUnfolded(b.group)} {onFold} /></div>
             {/if}

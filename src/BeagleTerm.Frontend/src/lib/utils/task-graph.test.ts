@@ -3,7 +3,7 @@ import { GRAPH_TASKS, graphTask, needs, sameFiles, taskGraph } from '$lib/compon
 import { LOCAL, NOW, ORCHARD, SECOND, TIDEPOOL, host } from '$lib/components/plan/plan-fixtures';
 import { resolveFormats, useFormats, viewerFormats } from './formats.svelte';
 import { parseTaskGraph } from './task-graph-parse';
-import { countsOf, finishedToday, groupTasks, isHit, pictureOf, spokenTask, taskLine, waitWords, type GroupBy } from './task-graph';
+import { countsOf, finishedToday, groupTasks, isHit, pictureOf, spokenTask, taskLine, whyLine, type GroupBy } from './task-graph';
 import { windowKeyOf } from './rail-projects';
 
 const before = viewerFormats();
@@ -11,7 +11,7 @@ beforeEach(() => useFormats(resolveFormats({ locale: 'en-GB', timeZone: 'UTC' })
 afterEach(() => useFormats(before));
 
 const all = () => pictureOf([host(taskGraph())]);
-const names = (by: GroupBy) => groupTasks(all().tasks, by).map((g) => `${g.key}: ${g.open.length}+${g.finished.length}`);
+const names = (by: GroupBy) => groupTasks(all().tasks, by).map((g) => `${g.name}: ${g.open.length}+${g.finished.length}`);
 const find = (id: string) => all().tasks.find((t) => t.id === id)!;
 
 describe('the picture of tasks', () => {
@@ -42,6 +42,11 @@ describe('the picture of tasks', () => {
     expect(names('none')).toEqual([': 10+2']);
   });
 
+  it('keeps two projects of one name apart', () => {
+    const twins = pictureOf([host(taskGraph({ tasks: [graphTask('a', 'A'), graphTask('b', 'B', { project: 'folder:/other/orchard-api' })], waits: [], chains: [] }))]);
+    expect(groupTasks(twins.tasks, 'project').map((g) => g.name)).toEqual(['orchard-api', 'orchard-api']);
+  });
+
   it('says where each stands and why', () => {
     const line = (id: string) => taskLine(find(id), NOW);
     expect(line('b-store')).toMatch(/^Unit tests runs on cellar, likely until /);
@@ -56,11 +61,15 @@ describe('the picture of tasks', () => {
   });
 
   it('tells a result apart from the same files, and says it all to a screen reader', () => {
-    expect(waitWords(find('b-load'), all())).toEqual(['needs the result of “Passkey sign-in”']);
-    expect(waitWords(find('b-links'), all())).toEqual(['changes the same files as “Passkey sign-in”']);
+    const why = (id: string, reason: string | null) => whyLine({ ...find(id), reason }, all());
+    expect(why('b-load', null)).toBe('It needs the result of “Passkey sign-in”');
+    expect(why('b-links', null)).toBe('It changes the same files as “Passkey sign-in”');
+    // The daemon's reason comes first, and is not said twice.
+    expect(why('b-links', '“Passkey sign-in” changes 4 of the same files')).toBe('“Passkey sign-in” changes 4 of the same files');
+    expect(why('b-load', 'You put it back.')).toBe('You put it back. It also needs the result of “Passkey sign-in”');
     // That result is there: only the order was ever left.
-    expect(waitWords(find('b-prices'), all())).toEqual([]);
-    expect(spokenTask(find('b-passkeys'), all(), NOW)).toBe('orchard-api. It needs the result of “One session store for every region”. 3 tasks wait for it');
+    expect(why('b-prices', null)).toBe('');
+    expect(spokenTask(find('b-passkeys'), all(), NOW)).toBe('orchard-api. It needs the result of "One session store for every region". 3 tasks wait for it');
   });
 
   it('finds by title, project, type, state and machine, in any order', () => {

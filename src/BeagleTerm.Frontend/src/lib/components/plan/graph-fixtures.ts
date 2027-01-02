@@ -31,7 +31,8 @@ export const GRAPH_TASKS = {
 };
 
 export const taskGraph = (o: Partial<TaskGraphResult> = {}): TaskGraphResult => ({
-  at: NOW, tasks: Object.values(GRAPH_TASKS),
+  // Copies: a test changes the state of its own.
+  at: NOW, tasks: structuredClone(Object.values(GRAPH_TASKS)),
   waits: [needs('b-store', 'b-passkeys'), needs('b-passkeys', 'b-load'), needs('b-passkeys', 'b-guide'), sameFiles('b-passkeys', 'b-links'), needs('b-sync', 'b-maps'), needs('b-earlier', 'b-prices', false)],
   chains: [{ project: null, holds: 4, ids: ['b-store', 'b-passkeys', 'b-load'] }, { project: ORCHARD, holds: 4, ids: ['b-store', 'b-passkeys', 'b-load'] }], ...o
 });

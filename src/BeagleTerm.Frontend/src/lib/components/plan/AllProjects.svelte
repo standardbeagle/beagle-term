@@ -165,7 +165,7 @@
         <p role="status">Reading your projects</p>
       {:else}
         <h3>No projects yet</h3>
-        <p>A project appears here when a terminal opens in a repository. Nothing else is needed: this page works with this computer alone.</p>
+        <p>No task is in the backlog either. A project appears here when a terminal opens in a repository. Nothing else is needed: this page works with this computer alone.</p>
         <p>Connect more when you want it to know more: GitHub adds pull requests, checks and issues, other machines add room for work, and a task tracker adds tasks.</p>
       {/if}
       {#each silent as h (h.hostKey)}<p><b>{h.hostLabel}</b>: {h.text}.</p>{/each}

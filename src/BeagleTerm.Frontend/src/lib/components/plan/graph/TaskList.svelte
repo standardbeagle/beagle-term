@@ -1,7 +1,6 @@
 <script lang="ts">
   /** The same tasks and groups as the picture, as a list: for a narrow page, and for whom a picture of lines says nothing. */
-  import { countsOf, waitWords, type TaskGroup, type TaskNode, type TaskPicture } from '$lib/utils/task-graph';
-  import { capitalized } from '$lib/utils/plan-words';
+  import { countsOf, whyLine, type TaskGroup, type TaskNode, type TaskPicture } from '$lib/utils/task-graph';
   import FinishedFold from './FinishedFold.svelte';
   import GroupName from './GroupName.svelte';
   import TaskRow from './TaskRow.svelte';
@@ -19,7 +18,7 @@
     onPick: (t: TaskNode) => void;
   }
   let { picture, groups, ofProjects, now, picked, isHit, finishedOf, isUnfolded, onFold, onPick }: Props = $props();
-  const lineOf = (t: TaskNode) => { const w = t.state === 'waits' ? waitWords(t, picture) : []; return w.length > 0 ? capitalized(w.join(', and ')) : undefined; };
+  const lineOf = (t: TaskNode) => (t.state === 'waits' ? whyLine(t, picture) || undefined : undefined);
 </script>
 
 <div class="list" data-testid="task-list">
@@ -27,7 +26,7 @@
     {@const open = g.open.filter(isHit)}
     {@const finished = finishedOf(g)}
     {#if open.length > 0 || g.finished.length > 0}
-      <section aria-label={g.key || 'Tasks'} data-testid="task-group" data-group={g.key}>
+      <section aria-label={g.name || 'Tasks'} data-testid="task-group" data-group={g.name}>
         <h3><GroupName group={g} {ofProjects} fallback="Open tasks" /> <span>{countsOf(g.open)}</span></h3>
         {#each open as t (t.key)}<TaskRow task={t} {now} picked={picked === t.id} {onPick} line={lineOf(t)} />{/each}
         <FinishedFold group={g} unfolded={isUnfolded(g)} {onFold} />

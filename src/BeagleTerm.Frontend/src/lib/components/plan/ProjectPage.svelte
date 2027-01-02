@@ -46,6 +46,7 @@
   import { PROJECT_TABS, tabOf, type ProjectTab } from '$lib/stores/project-tabs';
   import { taskGraphStore } from '$lib/stores/task-graph.svelte';
   import { taskView } from '$lib/stores/task-view.svelte';
+  import type { TaskNode } from '$lib/utils/task-graph';
   import { hasTerminal } from '$lib/utils/backlog';
   import BacklogArea from './tabs/BacklogArea.svelte';
   import NothingStarts from './tabs/NothingStarts.svelte';
@@ -215,6 +216,18 @@
     goTo(section);
     return section !== undefined;
   }
+  /** The button that leads there is gone with its tab, so the keyboard goes on from the new one. */
+  async function openTasks() {
+    wanted = null;
+    tab = 'tasks';
+    await tick();
+    document.getElementById(`${PANEL}-tasks`)?.focus();
+  }
+  /** What a task here waits for can be another project's, and its detail is on that one's page. */
+  function pickTask(t: TaskNode) {
+    if (t.projectKey !== key) planView.open('project', { projectKey: t.projectKey, pieceId: t.id });
+    else planView.pick(planView.pieceId === t.id ? null : t.id);
+  }
   const sectionNow = () => sections().find((s) => s.contains(document.activeElement));
 
   /** On past the last section of a tab to the first of the next one that has any. */
@@ -266,7 +279,7 @@
     void [shown, project, view, work, rows, picture];
     if (!wanted) return;
     const at = document.activeElement;
-    if (at && at !== document.body && !at.matches('.title')) wanted = null;
+    if (at && at !== document.body && !at.matches('.title')) { wanted = null; tab = shown; }
     else void goToSection(wanted).then((found) => { if (found) wanted = null; });
   });
 </script>
@@ -315,7 +328,7 @@
   {/if}
 {/snippet}
 
-{#snippet tabBar()}<PlanTabs label="Parts of the project" {tabs} value={shown} panel={PANEL} onPick={(id) => { tab = id; }} />{/snippet}
+{#snippet tabBar()}<PlanTabs label="Parts of the project" {tabs} value={shown} panel={PANEL} onPick={(id) => { wanted = null; tab = id; }} />{/snippet}
 {#snippet needs()}
   {#if project || needsYou.length > 0}
     <NeedsArea {project} {view} {needsYou} total={needsYouTotal} {forAgents} {now} {manyHosts} />
@@ -378,9 +391,9 @@
       {#if !project}<p class="plan-caution" data-testid="project-little">{view ? 'This is a folder without a repository, or it is not read yet, so only its terminals and checks are known.' : 'No terminal is open in it and it is not read yet, so only its backlog is known.'}</p>{/if}
 
       <NothingStarts {queues} {paused} {now} {manyHosts} />
-      <NowTab project={key} {picture} {now} {needs} terminals={lists} {merged} onTasks={() => { tab = 'tasks'; }} />
+      <NowTab project={key} {picture} {now} {needs} terminals={lists} {merged} onTasks={openTasks} />
     {:else if shown === 'tasks'}
-      <TaskView project={key} {now} picked={planView.pieceId} onPick={(t) => planView.pick(planView.pieceId === t.id ? null : t.id)} line={queues.length > 0 || rows.length > 0 ? line : undefined} />
+      <TaskView project={key} {now} picked={planView.pieceId} onPick={pickTask} line={queues.length > 0 || rows.length > 0 ? line : undefined} />
     {:else if shown === 'pieces' && project}
       <PiecesArea {project} {work} {pieces} total={piecesTotal} goals={goalsHere} beside={picked !== null || goal !== null} {now} {manyHosts} />
       <GoalUndo />

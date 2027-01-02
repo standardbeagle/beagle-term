@@ -43,9 +43,10 @@ vi.mock('$lib/stores/ui-actions-wiring', () => ({ actionRoute: (hostKey: string)
 import axe from 'axe-core';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import ProjectPage from './ProjectPage.svelte';
+import { needs, taskGraph } from './graph-fixtures';
 import { withGoals, withoutGoals } from './goal-fixtures';
 import { PROJECT_TABS } from '$lib/stores/project-tabs';
-import { NOW, ORCHARD, PAPERKITE, TIDEPOOL, answerPlan, scenes, summaryFor, summaryOf, type PlanScene, type SceneName } from './plan-fixtures';
+import { NOW, ORCHARD, PAPERKITE, TIDEPOOL, answerPlan, host as answered, scenes, summaryFor, summaryOf, type PlanScene, type SceneName } from './plan-fixtures';
 import '$lib/stores/host-links.svelte';
 import '$lib/stores/plan-shell-window';
 import { MAY_NOT_ANSWER, planAccess } from '$lib/stores/plan-access.svelte';
@@ -521,6 +522,20 @@ describe('a project', () => {
     page = mount(ProjectPage, { target: host, props: { now: NOW } });
     await settle();
     expect(one('[role="tab"][aria-selected="true"]')!.dataset.tab).toBe('now');
+  });
+
+  it("leads to another project's task on that project's page, and to all tasks with the keyboard", async () => {
+    const s = scenes.normal();
+    const graph = taskGraph();
+    graph.waits.push(needs('b-sync', 'b-prices'));
+    s.graph = [answered(graph)];
+    taskView.look = 'list';
+    await show(s, ORCHARD, summaryOf(s));
+    press(all('button.all')[0]);
+    await settle();
+    expect((document.activeElement as HTMLElement).id).toBe('project-tab-tasks');
+    press(one('[data-task="b-sync"]')!);
+    expect([planView.projectKey, planView.pieceId]).toEqual([windowKeyOf(graph.tasks.find((t) => t.id === 'b-sync')!.project, s.overview[0].hostKey), 'b-sync']);
   });
 
   it('moves between tabs with the arrow keys, and each names what it shows', async () => {

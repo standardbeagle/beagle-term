@@ -2,8 +2,7 @@
   /** What a project is doing now: what waits for the user, what an agent should pick up, what runs, comes next and ended today. An area with nothing in it is not there. */
   import type { Snippet } from 'svelte';
   import { count, clock } from '$lib/utils/formats.svelte';
-  import { blockersOf, finishedToday, waitWords, type TaskNode, type TaskPicture } from '$lib/utils/task-graph';
-  import { capitalized } from '$lib/utils/plan-words';
+  import { blockersOf, finishedToday, whyLine, type TaskNode, type TaskPicture } from '$lib/utils/task-graph';
   import { planView } from '$lib/stores/plan-view.svelte';
   import TaskRow from '../graph/TaskRow.svelte';
 
@@ -31,7 +30,7 @@
   /** Ready ones, then those that wait only for what runs, then the others. */
   const rank = (t: TaskNode) => (t.state === 'ready' ? 0 : blockersOf(t.key, picture.links).every((l) => stateOf.get(l.from) !== 'waits') ? 1 : 2);
   const next = $derived(own.filter((t) => t.state === 'ready' || t.state === 'waits').map((t, i) => ({ t, i, at: rank(t) })).sort((a, b) => a.at - b.at || b.t.holds - a.t.holds || a.i - b.i).map((x) => x.t));
-  const lineOf = (t: TaskNode) => { const w = waitWords(t, picture); return w.length > 0 ? capitalized(w[0]) : undefined; };
+  const lineOf = (t: TaskNode) => (t.state === 'waits' ? whyLine(t, picture) || undefined : undefined);
   const pick = (t: TaskNode) => planView.pick(planView.pieceId === t.id ? null : t.id);
 </script>
 

@@ -78,8 +78,8 @@ describe('the tasks', () => {
     taskView.look = 'list';
     await show();
     expect(all('[data-testid="task-group"]').map((g) => g.dataset.group)).toEqual(['orchard-api', 'tidepool']);
-    expect(words(one('[data-task="b-load"] small'))).toBe('Needs the result of “Passkey sign-in”');
-    expect(words(one('[data-task="b-links"] small'))).toBe('Changes the same files as “Passkey sign-in”');
+    expect(words(one('[data-task="b-load"] small'))).toBe('It needs the result of "Passkey sign-in"');
+    expect(words(one('[data-task="b-links"] small'))).toBe('It changes the same files as "Passkey sign-in"');
     expect(words(one('[data-testid="plan-project-name"]'))).toBe('orchard-api');
     const by = one<HTMLSelectElement>('[data-testid="task-group-by"]')!;
     by.value = 'state';
@@ -158,7 +158,7 @@ describe('the picture', () => {
     one('[data-task="b-store"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
     await settle();
     expect((document.activeElement as HTMLElement).dataset.task).toBe('b-passkeys');
-    expect(words(document.activeElement)).toContain('It needs the result of “One session store for every region”');
+    expect(words(document.activeElement)).toContain('It needs the result of "One session store for every region"');
   });
 
   it.each([['picture', TaskPicture], ['list', TaskList]] as const)('has no fault a screen reader would meet, as a %s', async (_name, Part) => {
