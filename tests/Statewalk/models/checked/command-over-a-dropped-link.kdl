@@ -1,5 +1,5 @@
 // A command whose block is on screen when the link to its host drops (restore-transcripts.ts `endCutOffCommands`,
-// execution-actions.svelte.ts `settleUnanswered`).
+// execution-launch.ts `settleUnanswered`).
 //
 // The page learns that a command started, and that it ended, from one frame each. A frame sent while the link is down reaches
 // no page and is not sent again. So a command that ended meanwhile said "Running..." for good, and one whose start was not
