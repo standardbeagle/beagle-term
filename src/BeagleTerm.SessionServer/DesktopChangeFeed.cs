@@ -38,12 +38,14 @@ internal sealed class DesktopChangeFeed
     internal const int MaxSubscribers = 64;
     internal const int QueuePerSubscriber = 256;
 
-    private sealed class Subscriber(string clientId, bool window, Func<string, Task> write, Func<bool>? localWindow)
+    private sealed class Subscriber(string clientId, bool window, Func<string, Task> write, Func<bool>? localWindow, string? hostUri)
     {
         public string ClientId { get; } = clientId;
         public bool Window { get; } = window;
         /// <summary>Takes window requests: subscribed as a window and, asked now, still a LOCAL window.</summary>
         public bool TakesWindowRequests => Window && (localWindow?.Invoke() ?? true);
+        /// <summary>The address the window reaches this host by; null when it did not say.</summary>
+        public string? HostUri { get; } = hostUri;
         public long Order { get; init; }
         public FeedQueue Queue { get; } = new(QueuePerSubscriber, write);
     }
@@ -72,15 +74,24 @@ internal sealed class DesktopChangeFeed
     /// is asked each time a window request is routed — whether the client is still a LOCAL window
     /// (<see cref="ServerClient.IsLocalWindow"/>); null means a window is local (tests).
     /// </summary>
-    public bool Subscribe(string clientId, bool window, Func<string, Task> write, Func<bool>? localWindow = null)
+    public bool Subscribe(string clientId, bool window, Func<string, Task> write, Func<bool>? localWindow = null,
+        string? hostUri = null)
     {
         if (!_subscribers.ContainsKey(clientId) && _subscribers.Count >= MaxSubscribers) return false;
-        var sub = new Subscriber(clientId, window, write, localWindow) { Order = Interlocked.Increment(ref _order) };
+        var sub = new Subscriber(clientId, window, write, localWindow, hostUri) { Order = Interlocked.Increment(ref _order) };
         if (_subscribers.TryGetValue(clientId, out var old)) old.Queue.Complete();
         _subscribers[clientId] = sub;
         _ = DrainAsync(sub);
         return true;
     }
+
+    /// <summary>
+    /// The address this host is reached by from the user's window: <paramref name="clientId"/>'s own word when it is a window that
+    /// gave one, else the newest window's. Rows name their host so, and a daemon does not know by itself what it is called elsewhere.
+    /// </summary>
+    public string? HostUriFor(string clientId) =>
+        _subscribers.GetValueOrDefault(clientId)?.HostUri
+        ?? _subscribers.Values.Where(s => s.TakesWindowRequests && s.HostUri is not null).MaxBy(s => s.Order)?.HostUri;
 
     public void Unsubscribe(string clientId)
     {

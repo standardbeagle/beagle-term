@@ -389,12 +389,12 @@ internal static class DispatchOrdering
             "process.ackOutput");
         // Desktops (DesktopRpcHandler). One layout store per daemon, so every write is one chain; the list is a read.
         // The chain is also what orders desktop.changed: a revision is minted inside the write.
-        Add(Unordered, "desktop.list", "desktop.resolve");
+        Add(Unordered, "desktop.list", "desktop.resolve", "desktop.layouts");
         Add((_, _) => "desktop:layout",
             "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.setHomeHost", "desktop.reorder",
             "desktop.addProcess", "desktop.removeProcess", "desktop.setForeground", "desktop.updateProcess",
             "desktop.recordAttachment", "desktop.forgetAttachment", "desktop.changePaneTabs", "desktop.moveProcess", "desktop.setPlacement",
-            "desktop.setDockColumns");
+            "desktop.setDockColumns", "desktop.saveLayout", "desktop.openLayout", "desktop.startWaiting");
         // The CLI's ops (ConsoleOps): the same layout chain, so two windows' accepts share one order and an
         // accept is ordered after the add that made its machine (docs/features/cli.md).
         Add((_, _) => "desktop:layout", ConsoleOps.All.Select(op => "desktop." + op).ToArray());

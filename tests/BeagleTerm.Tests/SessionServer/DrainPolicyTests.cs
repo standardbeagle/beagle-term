@@ -50,6 +50,7 @@ public sealed class DrainPolicyTests
     {
         ["desktop.create"] = "a tab: no process",
         ["desktop.split"] = "places an existing terminal beside another",
+        ["desktop.startWaiting"] = "writes the user's Start into the row; the process itself is asked for with process.spawn, which a drain holds",
         ["ps.resolveLaunch"] = "a read: how a command would launch",
         ["sm.exec"] = "the next command of a session that exists: work inside it continues while draining",
         ["process.createReadonly"] = "a view of a stream the caller pipes in; nothing runs here, and refusing it would break the caller's own pipeline",

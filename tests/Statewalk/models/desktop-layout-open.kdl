@@ -1,0 +1,150 @@
+// A desktop layout from a repository's file, opened by a teammate (docs/features/desktop-layouts.md). The file names programs to
+// run and somebody else may have written it, so two answers of the user stand between the file and a program: trust in the
+// repository's config as its bytes are now (project.config, a notice in the window), and Start on each command that waits,
+// which is every one that does not say `wait=false`.
+//
+// Opening is all or nothing: the whole file is checked first and the desktop's rows are written in one step, so an open that
+// fails leaves no desktop. Opening it a second time shows the desktop that is there; another copy is made only when asked for.
+// A change of the file asks for trust again. It does nothing to a desktop that is open already.
+//
+// Safety: no desktop comes from a file the user has not trusted (`only-trusted`), no command that waits runs before Start
+// (`waits-for-start`), and the same layout is not opened twice without a word (`not-doubled`). Without each, statewalk check finds
+// its one step: openUntrusted; openTrusted; openTrusted, openAgain.
+//
+// What an open comes to is the daemon's, so each outcome is an action of its own. A program may open a trusted layout; it can
+// neither trust one nor press Start (both are tried as an agent, and refused).
+//
+// Driven through the daemon's own handlers over files in a temp directory. Observed: project.config's trust, and desktop.list.
+//
+// Not modelled: what a started command does next (tile-start-race.kdl), two answers at once (project-trust-race.kdl), closing
+// and shutting down the desktop (desktops.kdl), what a save leaves out (DesktopLayoutFileTests).
+model "desktop-layout-open"
+fixture "a-repository-with-a-layout"
+
+actor "user" role="user"
+actor "agent" role="agent"
+actor "daemon" role="daemon"
+
+machine "Layout" {
+    state "Asked" initial=#true terminal=#true observe="project.config says untrusted, and the question waits for the user"
+    state "Trusted" terminal=#true observe="trusted: the user pressed Trust on these bytes"
+    state "Declined" terminal=#true observe="declined: the user pressed Ignore on these bytes"
+    state "Broken" terminal=#true observe="the file has an error, and the config lists no layout"
+    instance "layout"
+
+    action "trust" description="the user presses Trust on the question, also after Ignore" {
+        move from="Asked" to="Trusted"
+        move from="Trusted" to="Trusted"
+        move from="Declined" to="Trusted"
+        move from="Broken" to="Broken"
+        roles "user"
+    }
+    action "ignore" description="the user presses Ignore on the question, also after Trust" {
+        move from="Asked" to="Declined"
+        move from="Trusted" to="Declined"
+        move from="Declined" to="Declined"
+        move from="Broken" to="Broken"
+        roles "user"
+    }
+    action "edit" environment=#true description="a byte of the file changes" {
+        move from="Trusted" to="Asked"
+        move from="Declined" to="Asked"
+        move from="Broken" to="Asked"
+        roles "daemon"
+    }
+    action "breaks" environment=#true description="an edit leaves the file with an error" {
+        move from="Asked" to="Broken"
+        move from="Trusted" to="Broken"
+        roles "daemon"
+    }
+    action "restart" environment=#true description="the daemon restarts: the answer, the desktops and what waits are on disk" {
+        move from="Trusted" to="Trusted"
+        roles "daemon"
+    }
+}
+
+machine "Desktop" {
+    state "Absent" initial=#true terminal=#true observe="nobody has opened it: desktop.list has no desktop of this layout"
+    state "Failed" terminal=#true observe="the last open was refused, and desktop.list has no desktop of this layout"
+    state "Open" terminal=#true observe="one desktop of this layout, with every terminal the file names"
+    state "OpenUntrusted" terminal=#true observe="a desktop from bytes the user has not trusted"
+    state "Doubled" terminal=#true observe="a second desktop of this layout that nobody asked for"
+    instance "first"
+
+    action "openTrusted" environment=#true description="desktop.openLayout: the desktop is made whole, and its command waits" {
+        move from="Absent" to="Open"
+        move from="Failed" to="Open"
+        roles "user"
+        requires "layout is Trusted" bound=#true
+        effect instance="command" from="NotThere" to="Waiting"
+    }
+    action "openAgain" environment=#true description="desktop.openLayout: the answer is the desktop that is open" {
+        move from="Open" to="Open"
+        roles "user"
+        requires "layout is Trusted" bound=#true
+    }
+    action "openUntrusted" environment=#true description="desktop.openLayout is refused: untrusted" {
+        move from="Absent" to="Failed"
+        move from="Failed" to="Failed"
+        roles "user"
+        requires "layout is Asked" bound=#true
+    }
+    action "openDeclined" environment=#true description="desktop.openLayout is refused: declined" {
+        move from="Absent" to="Failed"
+        move from="Failed" to="Failed"
+        roles "user"
+        requires "layout is Declined" bound=#true
+    }
+    action "openBroken" environment=#true description="desktop.openLayout is refused, with what is wrong and where" {
+        move from="Absent" to="Failed"
+        move from="Failed" to="Failed"
+        roles "user"
+        requires "layout is Broken" bound=#true
+    }
+    action "openWithoutItsFolder" environment=#true description="desktop.openLayout is refused: a folder the trusted file names is not in this checkout" {
+        move from="Absent" to="Failed"
+        move from="Failed" to="Failed"
+        roles "user"
+        requires "layout is Trusted" bound=#true
+    }
+}
+
+machine "Copy" {
+    state "None" initial=#true terminal=#true observe="no second desktop of this layout"
+    state "Made" terminal=#true observe="a second desktop of this layout, which the user asked for"
+    instance "copy"
+
+    action "openAnother" environment=#true description="desktop.openLayout {another: true}" {
+        move from="None" to="Made"
+        roles "user"
+        requires "layout is Trusted and first is Open" bound=#true
+    }
+}
+
+machine "Command" {
+    state "NotThere" initial=#true terminal=#true observe="no desktop has its terminal"
+    state "Waiting" terminal=#true observe="its row holds the command as waiting, and no arguments: no window starts it"
+    state "Started" terminal=#true observe="its row holds the command to run, and nothing waits"
+    state "RanUnasked" terminal=#true observe="its row holds the command to run, and nobody pressed Start"
+    instance "command"
+
+    action "start" description="desktop.startWaiting from the window: the user presses Start; a second press, or one in another window, starts nothing more" {
+        move from="Waiting" to="Started"
+        move from="Started" to="Started"
+        roles "user"
+    }
+}
+
+invariant "only-trusted" "not (first is OpenUntrusted)"
+invariant "waits-for-start" "not (command is RanUnasked)"
+invariant "not-doubled" "not (first is Doubled)"
+
+variant "no-question" expect="only-trusted" description="a layout opens whatever the user said of the file" {
+    change "Desktop.openUntrusted" "move" from="Absent" to="OpenUntrusted"
+}
+variant "starts-at-once" expect="waits-for-start" description="a command is stored as any other terminal's, and the first window starts it" {
+    change "Desktop.openTrusted" "effect" instance="command" to="RanUnasked"
+}
+variant "always-new" expect="not-doubled" description="every open makes a desktop" {
+    change "Desktop.openAgain" "move" from="Open" to="Doubled"
+}
