@@ -89,6 +89,9 @@ internal sealed partial class BacklogService
     private volatile HostCpuReading? _cpu;
     /// <summary>Written under <c>_gate</c>.</summary>
     private volatile BacklogCpuRoom _cpuRoom = BacklogCpuRoom.Unknown;
+    internal BacklogCpuRoom CpuRoom => _cpuRoom;
+    /// <summary>What the last tick left. Only the tick uses it: the planner weighs too.</summary>
+    private BacklogCpuRoom _cpuRoomTold = BacklogCpuRoom.Unknown;
     /// <summary>When the threads that took a slot did so. Under <c>_gate</c>.</summary>
     private readonly Dictionary<string, DateTime> _threadsSince = new(StringComparer.Ordinal);
     /// <summary>The terminals whose use was learned. Only the tick uses it.</summary>
@@ -122,11 +125,23 @@ internal sealed partial class BacklogService
             + $"(pressure {_cpu?.Pressure:0.#} %, {_cpu?.FreeCores:0.#} cores free, {young} agents just started at {AgentUse.Cores:0.##} cores each)");
     }
 
+    /// <summary>Plans wait for the processor too: the planner looks as soon as it has room again, for any or for those of low priority.</summary>
+    private void WakePlanner()
+    {
+        var (was, now) = (_cpuRoomTold, _cpuRoom);
+        _cpuRoomTold = now;
+        if (was.Any is not null && now.Any is null || was.Low is not null && now.Low is null) LookSoon();
+    }
+
+    /// <summary>Why nobody plans an item that waits for its plan; null: the processor is not the reason.</summary>
+    internal string? CpuWaitOfPlan(BacklogItem i) => PlansFirst && PlanWriter is not null && PlanSettings.OnItsOwn && i is { State: BacklogStates.Entered, HeldAt: null, IsPlanDue: false }
+        && _cpuRoom.For(i) is { } cpu && NotReadyBecause(i)?.Why is NotReady.NoPlan or NotReady.PlannedAgain or NotReady.CodeChanged ? cpu : null;
+
     /// <summary>Agents that started so lately that the processor does not show yet what they will use. Under <c>_gate</c>.</summary>
     private int YoungAgents()
     {
         var since = Now - BacklogCpuRoom.YoungFor;
-        return _store.List().Count(i => i.IsActive && (i.StartedAt ?? Now) > since)
+        return _store.List().Count(i => i.IsActive && ((i.Reopened ? i.ReopenedAt : null) ?? i.StartedAt ?? Now) > since)
             + _threadsSince.Values.Count(at => at > since)
             + _planning.Count(id => _store.Get(id)?.PlanLooks is [.., var at] && at > since);
     }

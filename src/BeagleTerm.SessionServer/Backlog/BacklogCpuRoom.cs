@@ -39,14 +39,16 @@ internal sealed record BacklogCpuRoom(bool IsShort, string? Any, string? Low)
     /// <param name="usual">The cores an agent usually uses (<see cref="BacklogAgentUse"/>).</param>
     public static BacklogCpuRoom Of(BacklogCpuRoom was, HostCpuReading? cpu, BacklogCpuLimits? limits, int young, double usual)
     {
-        if (limits is null || cpu is null) return Open;
+        if (limits is null) return Open;
+        // Not known holds nothing back, and does not end a stop either.
+        if (cpu is null) return Open with { IsShort = was.IsShort };
         var goOnUnder = Math.Min(limits.GoOnUnder, limits.StopAt);
-        var isShort = cpu.Pressure is { } pressure && pressure >= (was.IsShort ? goOnUnder : limits.StopAt);
+        var stopped = cpu.Pressure is { } pressure && pressure >= (was.IsShort ? goOnUnder : limits.StopAt);
         var left = cpu.FreeCores - young * usual;
         // Without young ones the pressure says it all: a full processor that nothing waits for takes one more.
-        var any = isShort || young > 0 && left < usual ? ShortText : null;
+        var any = stopped || young > 0 && left < usual ? ShortText : null;
         // Room for it and a quarter of the machine, but never more than half of that: a small one would never have it.
         var clear = Math.Min(usual + cpu.Cores / 4.0, cpu.Cores / 2.0);
-        return new(isShort, any, any ?? (cpu.Pressure >= goOnUnder || left < clear ? IdleText : null));
+        return new(cpu.Pressure is null ? was.IsShort : stopped, any, any ?? (cpu.Pressure >= goOnUnder || left < clear ? IdleText : null));
     }
 }

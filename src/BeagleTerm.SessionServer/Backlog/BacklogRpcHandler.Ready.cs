@@ -74,7 +74,7 @@ internal sealed partial class BacklogRpcHandler
 
     /// <summary>Why an item that waits has not started, in the words its row shows; null when nothing holds it.</summary>
     internal string? WhyWaits(BacklogItem i) =>
-        (Service.PlansFirst && Service.NotReadyBecause(i) is { Why: not null } why ? NotReadyText(why, i) : null) ?? Service.WaitOf(i).Text;
+        (Service.PlansFirst && Service.NotReadyBecause(i) is { Why: not null } why ? NotReadyText(why, i) + (Service.CpuWaitOfPlan(i) is { } cpu ? $"; {cpu}" : "") : null) ?? Service.WaitOf(i).Text;
 
     /// <summary>Why "Start now" does nothing for it, and so what would help.</summary>
     private string NotReadyText(BacklogItem? item) =>

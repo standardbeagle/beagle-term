@@ -436,7 +436,6 @@ internal sealed partial class BacklogService : IDisposable
                 Settle();
                 await LookAtAccountsAsync(ct).ConfigureAwait(false);
                 await LearnUseAsync().ConfigureAwait(false);
-                var wasHeld = _cpuRoom.Any is not null;
                 // Read again before every start: an agent that went back to work meanwhile holds its slot again.
                 do
                 {
@@ -445,8 +444,7 @@ internal sealed partial class BacklogService : IDisposable
                     await LookAtAgentsAsync(ct).ConfigureAwait(false);
                 }
                 while (!ct.IsCancellationRequested && !IsFrozen && await TryStartNextAsync(ct).ConfigureAwait(false));
-                // Plans waited for the processor too.
-                if (wasHeld && _cpuRoom.Any is null) LookSoon();
+                WakePlanner();
             }
             BroadcastWaits();
             Looked?.Invoke();
@@ -1328,8 +1326,8 @@ internal sealed partial class BacklogService : IDisposable
         var now = Now;
         if (item.NotBefore is { } nb && nb > now)
             return (BacklogWaits.RetryLater, $"Trying again in {Math.Max(1, (int)Math.Ceiling((nb - now).TotalSeconds))}s");
-        // Said on every one that it holds back, not only on the next: no place in line helps them.
-        if (_cpuRoom.For(item) is { } cpu) return (BacklogWaits.Capacity, cpu);
+        // Said on every one that it holds back, not only on the next: no place in line helps them. Nobody reads the processor while nothing can start at all.
+        if (_blocked is not { Wait: BacklogWaits.NotSaved or BacklogWaits.NoSession } && _cpuRoom.For(item) is { } cpu) return (BacklogWaits.Capacity, cpu);
         var items = all ?? _store.List();
         var head = BacklogOrder.Next(items, pause, _lastStart, now);
         if (head is not null && head.Id != item.Id) return (BacklogWaits.Behind, "Queued");
@@ -1547,6 +1545,7 @@ internal sealed partial class BacklogService : IDisposable
     {
         if (i.State == BacklogStates.Running) return SlotFor(i) is { } s ? $"{s.Finished}|{s.Since:O}|{s.Text}" : "";
         var (wait, text) = WaitOf(i, items);
+        if (wait is null && CpuWaitOfPlan(i) is { } plan) return plan;
         return wait is BacklogWaits.RunningCap or BacklogWaits.NotSaved || wait == BacklogWaits.Capacity && _cpuRoom.For(i) is not null ? wait + "|" + text : wait ?? "";
     }
 

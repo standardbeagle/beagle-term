@@ -392,7 +392,8 @@ internal sealed partial class BacklogService
             {
                 after = current with
                 {
-                    State = BackInLine(current), Reason = result.Reason,
+                    // The user's word holds for the tries that follow.
+                    State = BackInLine(current), Reason = result.Reason, StartAskedAt = mayPassLimit ? asked : null,
                     NotBefore = Now + RetryBackoff * current.Attempts,
                 };
             }

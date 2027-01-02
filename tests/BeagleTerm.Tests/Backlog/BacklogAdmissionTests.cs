@@ -171,21 +171,103 @@ public sealed class BacklogAdmissionTests : IDisposable
         Assert.Equal(BacklogAgentUse.StartValue, new BacklogAgentUse(path).Cores);
     }
 
+    [Fact]
+    public async Task An_agent_that_was_reopened_just_now_counts_as_young()
+    {
+        _cpu = new(Pressure: 10, FreeCores: 1.5, Cores: 8);
+        var s = NewService();
+        var old = Add(s, "a", BacklogPriority.Normal);
+        await Tick(s);
+        _time.Advance(TimeSpan.FromHours(1));
+        s.Store.Put(s.Store.Get(old.Id)! with { Reopened = true, ReopenedAt = _time.GetUtcNow().UtcDateTime });
+        Add(s, "b", BacklogPriority.Normal);
+
+        await Tick(s);
+        Assert.Equal([old.Id], _started);
+        _time.Advance(BacklogCpuRoom.YoungFor);
+        await Tick(s);
+        Assert.Equal(2, _started.Count);
+    }
+
+    [Fact]
+    public async Task What_the_user_started_is_tried_again_under_pressure()
+    {
+        _cpu = new(Pressure: 90, FreeCores: 0, Cores: 8);
+        var s = NewService();
+        var opens = s.Start!;
+        s.Start = (_, _, _, _) => Task.FromResult(BacklogStartResult.Failed("no terminal"));
+        var item = Add(s, "a");
+        s.Store.Put(s.Store.Get(item.Id)! with { StartAskedAt = _time.GetUtcNow().UtcDateTime, StartAskedByUser = true });
+        await Tick(s);
+        Assert.Equal(BacklogStates.Queued, s.Store.Get(item.Id)!.State);
+
+        s.Start = opens;
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await Tick(s);
+        Assert.Equal([item.Id], _started);
+    }
+
+    [Fact]
+    public async Task Without_a_session_that_is_said_and_not_the_processor_it_last_saw()
+    {
+        _cpu = new(Pressure: 90, FreeCores: 0, Cores: 8);
+        var s = NewService();
+        var item = Add(s, "a");
+        await Tick(s);
+        Assert.Equal(BacklogCpuRoom.ShortText, s.WaitOf(item).Text);
+        s.HasSession = () => false;
+        await Tick(s);
+        Assert.Equal(BacklogWaits.NoSession, s.WaitOf(item).Wait);
+    }
+
+    private sealed class NoWriter : IPlanWriter
+    {
+        public Task<PlanAnswer> WriteAsync(PlanRequest request, string folder, string commit, CancellationToken ct) => throw new NotSupportedException();
+        public Task<OverviewAnswer> LookOverAsync(OverviewRequest request, string folder, CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task An_item_nobody_plans_for_want_of_cpu_says_so()
+    {
+        _cpu = new(Pressure: 90, FreeCores: 0, Cores: 8);
+        var s = NewService(plansFirst: true);
+        s.PlanWriter = new NoWriter();
+        var item = Add(s, "a");
+        await Tick(s);
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal(BacklogCpuRoom.ShortText, s.CpuWaitOfPlan(s.Store.Get(item.Id)!));
+        _cpu = new(Pressure: 10, FreeCores: 8, Cores: 8);
+        await Tick(s);
+        Assert.Null(s.CpuWaitOfPlan(s.Store.Get(item.Id)!));
+    }
+
+    [Fact]
+    public void A_look_that_fails_holds_nothing_back_and_ends_no_stop()
+    {
+        var stopped = BacklogCpuRoom.Of(BacklogCpuRoom.Open, new(45, 0, 8), BacklogCpuLimits.Default, 0, 1);
+        foreach (var unknown in new[] { null, new HostCpuReading(null, 8, 8) })
+        {
+            var blind = BacklogCpuRoom.Of(stopped, unknown, BacklogCpuLimits.Default, 0, 1);
+            Assert.Null(blind.Any);
+            Assert.Equal(BacklogCpuRoom.ShortText, BacklogCpuRoom.Of(blind, new(35, 8, 8), BacklogCpuLimits.Default, 0, 1).Any);
+        }
+    }
+
     private static string Says(BacklogCpuRoom r) => $"{(r.Any is null ? "any" : "")}{(r.Low is null ? "+low" : "")}";
 
     [Theory]
-    [InlineData(39.9, 8, 8, 0, false, "any")]      // some pressure: no idle time
-    [InlineData(40, 8, 8, 0, false, "")]
-    [InlineData(25, 8, 8, 0, true, "")]            // stopped, and not under the lower level
-    [InlineData(24.9, 8, 8, 0, true, "any+low")]
-    [InlineData(10, 0, 8, 0, false, "any")]        // full, and nothing waits for it
-    [InlineData(10, 2.9, 8, 0, false, "any")]
-    [InlineData(10, 3, 8, 0, false, "any+low")]
-    [InlineData(10, 6, 8, 3, false, "any+low")]    // three young ones take one core each
-    [InlineData(10, 5.9, 8, 3, false, "any")]
-    [InlineData(10, 3.9, 8, 3, false, "")]
-    [InlineData(10, 0.5, 1, 0, false, "any+low")]  // a small machine has clear room too
-    [InlineData(null, 1, 8, 0, true, "any")]       // no pressure to read (Windows): the cores decide
+    [InlineData(39.9, 8.0, 8, 0, false, "any")]      // some pressure: no idle time
+    [InlineData(40.0, 8.0, 8, 0, false, "")]
+    [InlineData(25.0, 8.0, 8, 0, true, "")]            // stopped, and not under the lower level
+    [InlineData(24.9, 8.0, 8, 0, true, "any+low")]
+    [InlineData(10.0, 0.0, 8, 0, false, "any")]        // full, and nothing waits for it
+    [InlineData(10.0, 2.9, 8, 0, false, "any")]
+    [InlineData(10.0, 3.0, 8, 0, false, "any+low")]
+    [InlineData(10.0, 6.0, 8, 3, false, "any+low")]    // three young ones take one core each
+    [InlineData(10.0, 5.9, 8, 3, false, "any")]
+    [InlineData(10.0, 3.9, 8, 3, false, "")]
+    [InlineData(10.0, 0.5, 1, 0, false, "any+low")]  // a small machine has clear room too
+    [InlineData(null, 1.0, 8, 0, true, "any")]       // no pressure to read (Windows): the cores decide
     [InlineData(null, null, 8, 3, true, "any+low")]
     public void Room(double? pressure, double? free, int cores, int young, bool wasShort, string may) =>
         Assert.Equal(may, Says(BacklogCpuRoom.Of(BacklogCpuRoom.Open with { IsShort = wasShort }, new(pressure, free, cores), BacklogCpuLimits.Default, young, usual: 1)));
