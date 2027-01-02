@@ -3,8 +3,9 @@
 Status: partly built (proposal from 2026-11-28). Built: `bctl desktop`,
 `desktop.changed`/`desktop.subscribe`, `desktop.moveProcess`/`desktop.setPlacement`, the events
 bus (`events.subscribe`/`emit`/`query`, `bctl events watch`), persisted mailboxes, and cross-host
-messaging through a window. Not built: a `ProcessAddress` type (`bt://` addresses) and a daemon
-rule engine. Section 1 describes the state on 2026-11-28 unless noted.
+messaging through a window. Not built: a `ProcessAddress` type (`bt://` addresses) and connectors.
+Section 1 describes the state on 2026-11-28 unless noted. Sections 4.3 to 4.14 were rewritten on
+2027-01-01: connectors take the place of the rules ("when X then Y") that stood there.
 
 The user asked, in one message:
 
@@ -137,7 +138,7 @@ Clients can subscribe to operation completions with `operation.subscribe`, deskt
 particular terminal condition with `term wait` or the MCP `terminal_wait` tool.
 
 **Gap (ask 3):** `events.subscribe` and `bctl events watch` provide an event stream a non-owner can
-subscribe to (built). No event carries host identity, and there are no daemon rules: you can script
+subscribe to (built). No event carries host identity, and there are no connectors (§4.3): you can script
 one reaction with `term wait && term send`, but nothing survives the script dying.
 
 ---
@@ -198,20 +199,19 @@ A new `FleetRegistry` service in `src/BeagleTerm/Services/Fleet/`, owned by `Ser
 
 ### 2.4 What survives what
 
-| Event | Live processes | Records and transcripts | Desktops | Rules (§4) | Event log (§4) |
+| Event | Live processes | Records and transcripts | Desktops | Connectors (§4) | Event log (§4) |
 |---|---|---|---|---|---|
 | GUI reload, crash or update | kept (daemon) | kept | kept (daemon `desktops.db`) | kept (daemon) | kept (daemon) |
-| VPN drop or host unreachable | kept on host; row shown `stale` | kept | kept on host | host rules keep running | kept |
+| VPN drop or host unreachable | kept on host; row shown `stale` | kept | kept on host | those within the host go on | kept |
 | Daemon restart or replace | **end** | kept, transcripts uncapped | kept | kept (persisted) | kept up to its cap |
-| User ends process | ends | transcript deleted per existing rules; record removed | row removed | rule targets go `dangling` | kept up to its cap |
+| User ends process | ends | transcript deleted per existing rules; record removed | row removed | rest until a part of that name is back | kept up to its cap |
 
 **How an ended process is shown.** It stays wherever it was (pane or drawer) as a **tombstone**:
 the activity ring shows `disconnected` (daemon gone) or a terminal `exited <code>` state, and the
 last screen comes from the transcript. It offers **Restart** (the reporter's existing `restart(sessionId)`, or resume for agents)
 and **Dismiss**. Restart spawns on the same host under the same desktop slot and gets a **new**
 address. The registry links the new address to the old one
-(`previous: bt://…/old`), so rules that targeted the old address by *role* (§4.2) follow, while
-rules that pinned the exact old address are reported as dangling.
+(`previous: bt://…/old`). Connectors name their ends by name, role or tile (§4.5), so they follow.
 
 ### 2.5 "Background processes never fully leave the UI"
 
@@ -427,7 +427,7 @@ One schema, versioned, produced by daemons and the GUI backend:
   "subject": {"address": "bt://user@buildhost2:22/9c1e…", "desktopId": "…", "paneId": "%3",
               "tags": ["team:refactor", "role:tester"]},
   "data": {"from": "working", "to": "needs-input", "evidence": "prompt"},
-  "cause": {"ruleId": "r12", "eventId": "e-…", "hop": 1}   // present when a rule produced it
+  "cause": {"ruleId": "c7", "eventId": "e-…", "hop": 1}    // present when a connector caused it; ruleId is its id
 }
 ```
 
@@ -439,13 +439,11 @@ One schema, versioned, produced by daemons and the GUI backend:
 | `process.state` | from, to (`needs-input` / `working` / `idle` / `stalled`), evidence | `ActivityPublisher` (computes every transition and sends activity changes to the owner and every window) |
 | `process.exited` | exitCode, signal? | `ProcessRpcHandler` exit path (`:1300`) |
 | `process.turnEnded` | said? (outcome) | `ActivityPublisher.TrackTurn` |
-| `process.output.match` | matcherId, line (≤ 512 chars, scrubbed) | output matchers (§4.3), only for registered patterns |
 | `process.notify` | title, body | existing OSC 9/777 path |
 | `message.received` | messageId, from, thread | `MessageRpcHandler.HandleSend` |
 | `operation.finished` | operationId, state, exitCode | `OperationStore.Finished` |
 | `desktop.changed` | op (§3.3) | `DesktopRpcHandler` |
 | `pane.opened` / `pane.closed` | paneId, windowId | `pane.*` |
-| `timer.fired` | timerId | rule engine timers |
 | `custom` | name (≤ 64), payload (≤ 4 KB object) | `bctl events emit` |
 | `host.connected` / `host.disconnected` | connectionKey | **GUI backend only** (a daemon cannot report its own unreachability) |
 
@@ -453,12 +451,13 @@ One schema, versioned, produced by daemons and the GUI backend:
 state is one vocabulary"). `disconnected` is never emitted by a daemon about itself. The GUI backend
 derives it from `host.disconnected`.
 
-**Output is not an event.** Raw output never enters the event stream. Only lines that match a
-pattern someone registered do. Without that rule the log becomes a second transcript.
+**Output is not an event.** It never enters the event stream, or the log would become a second
+transcript. A connector reads lines from the terminal itself (§4.3).
 
 ### 4.2 Addressing (selectors)
 
-A selector picks subjects for subscriptions and rule triggers and targets:
+A selector picks subjects for event subscriptions. Connectors use the names of §4.5, of which `tag:` and
+`role:` are the same:
 
 ```
 address:bt://local/3f2a…      exact process (pins an incarnation)
@@ -474,128 +473,185 @@ role:tester@desktop:<id>      a ROLE slot on a desktop: survives restart (new ad
 by the tmux team spawner. They are stored on the daemon (in memory for the live process, mirrored
 into the desktop row's payload so restart carries them). A tag is a label, never an authorization.
 
-### 4.3 Rules: "when X then Y"
+### 4.3 Connectors
 
-```yaml
-id: r12
-name: "tester asks → ping lead"
-when:  {type: process.state, subject: "role:tester@desktop:D1", to: needs-input}
-if:    {for: 10s}                         # optional: condition must hold (debounce), or "unless" selector
-then:
-  - {do: message.send, to: "role:lead@desktop:D1", text: "tester is waiting: {{subject.name}}"}
-  - {do: ui.raise, target: subject}       # grow/pulse pane, ring + Inbox
-limits: {perMinute: 6, cooldown: 30s}
-enabled: true
-scope: daemon                              # where it runs (see 4.4)
+A **connector** carries what one **output** gives to one **input**, through **filters**. It is made once and kept by the session
+server. It replaces the rules of the first version of this document ("when X then Y"), which were never built: a rule is a
+connector whose source is a `state` or `exit` output. There is no second mechanism.
+
+**The words**, entered in [the dictionary](../../domain-dictionary.md):
+
+| Word | Means | Not |
+|---|---|---|
+| part | what can be joined: a terminal, a chat, a panel, or a place such as a file or the notices | node, endpoint, block |
+| output | something a part gives, under a fixed name: `build:findings` | port (a network port), pipe (in the code, a process without a terminal), stdout |
+| input | something a part takes: `claude`, `table:"Tests"` | port, sink |
+| connector | one output joined to one input, with its filters and its delivery | rule, route, link, automation |
+| filter | one step that keeps, drops or changes a record | matcher, condition |
+
+One connector has one output and one input. One output to three inputs is three connectors, which one command can make. Three
+outputs to one input are three connectors, or one whose source is a tag. Each can then be allowed, paused and counted by itself.
+
+**Outputs.** There are two kinds, and everything below follows from the kind.
+
+- **Lines**: text, one line at a time, colours removed and redrawn lines settled (`CheckLineAssembler`).
+- **Records**: objects with named fields. Every record has `source`, `host`, `at` and `kind`.
+
+| Output | Kind | One record or line is |
+|---|---|---|
+| `lines` | lines | one settled line of a terminal |
+| `findings` | records | one finding of a check: `tool`, `severity`, `file`, `line`, `col`, `code`, `message`, `test`, `round` |
+| `checks` | records | one finished round of a check: `tool`, `state`, `errors`, `warnings`, `passed`, `failed`, `durationMs` |
+| `state` | records | a change of activity state: `from`, `to` |
+| `exit` | records | the end of a program: `exitCode`, `outcome` |
+| `ticked` | records | the rows ticked in a grid or table, when the user presses Send (4.13, case 5) |
+
+`state` and `exit` are the events of 4.1. `findings` and `checks` come from the check store. A connector is a reader of these, never
+a second parser.
+
+- A terminal's outputs include those of the commands run in it: `dotnet build` typed in the tab `api` gives `api:findings`.
+- A terminal mixes standard output and standard error, so there is no output for errors alone. Only a chat runs without a terminal.
+- The **screen** is read as today (`term read`, `term watch`). It is not an output of a connector: it is a picture that
+  changes, not a row of things to pass on.
+
+**A watch build needs rounds.** Today a check is one run of one command. `dotnet watch build` is not recognised at all, and
+`tsc -w` is one run that never ends, in which an error that was fixed and comes back is not reported again. The main example
+(4.13, case 1) depends on this, so the check store learns **rounds**: a watch command is recognised, and each rebuild inside it
+starts and ends a round with findings of its own. Where a tool does not say when a round ends, two seconds of silence end it.
+
+**Inputs, and which kind fits.**
+
+| Input | Written | Lines | Records |
+|---|---|---|---|
+| an assistant, in a terminal or a chat | `claude` | yes | yes |
+| a log: a read-only terminal | `log:"API"` | yes | yes, one line each |
+| a table | `table:"Tests"` | yes, as `text` | yes |
+| a notice | `notice` | yes | yes |
+| a status item | `status:build` | yes | yes |
+| a file, appended to | `file:~/logs/api.log` | yes | yes, one JSON object a line |
+| a command that is started | `run -- <argv>` | yes, on its standard input | yes, one JSON object a line |
+| typing into a terminal | `deploy:keys` | yes | only with a template |
+
+Each uses a path that exists: mailbox, `process.feed`, surfaces, notices, status items, operations, `TerminalInputWriter`.
+What does not fit is refused when the connector is made, in one sentence that says what would fit: "deploy:keys takes a line of
+text. Add --template to say what to type." Nothing is converted silently. A plain shell is never an input under its bare name:
+"build is a shell, and a line sent to it would run. Write build:keys if you mean that."
+
+**Filters** keep, drop or change one record at a time and run in the order they are written.
+
+| Filter | Keeps or does |
+|---|---|
+| `--match <pattern>`, `--not-match` | records whose text fits; a regular expression without backtracking |
+| `--severity error` | findings of that severity or worse |
+| `--file 'src/**'` | findings in files that fit |
+| `--new` | what the last round of the same source did not have: same file, code and message, whatever the line number |
+| `--state needs-input`, `--for 10s` | state changes to that state, which then last that long |
+| `--fields file,line,message` | changes the record to these fields |
+| `--template '{file}:{line} {message}'` | makes one line of it |
+
+Your own filter (an expression, a script or any program) comes in a later part and takes the same place in the row.
+
+### 4.4 Where a connector runs (decision)
+
+**On the session server of its source's host.** When the input is on that host too, it works with the window closed and through a
+lost link.
+
+**Across hosts** the source's half (reading, filters, gathering) runs on the source's host, and the window carries the result to the
+other one. So it works only while BeagleTerm is open, and every list says so. What was ready while the window was closed is kept
+within the bounds of 4.11 and shown with a count: **Deliver** or **Drop**. It is never replayed by itself.
+
+Two alternatives were rejected. Links between session servers need trust, keys and routes that a single user's tool should not have.
+Running everything in the window would stop a build's errors from reaching an assistant on the same host when the window closes.
+
+### 4.5 How a connector is kept, and how it finds its ends
+
+**Kept** in `connectors.kdl` in the session server's data directory, staged and renamed on write: at most 256 per host and 16 KB each,
+refused beyond that and never evicted. It is the user's configuration, so nothing deletes it by age. The user's yes and the counts
+are in files of their own; a connector changed by hand is asked about again (4.7). A project can ship the same entries in
+`.beagleterm/*.kdl`, behind its trust question; the reserved `notify` section becomes `connector`.
+
+```kdl
+connector "Build errors to Claude" {
+    from "build:findings" desktop="Shop"
+    severity "error"
+    file "src/**"
+    new
+    gather quiet="2s" most="30s"
+    to "claude"
+}
 ```
 
-**Actions**, a closed set. Each maps to an existing RPC, so a rule can never do anything a client
-could not already do:
+**Ends are names, not process ids.** A terminal that is restarted gets a new id, and the connector must find it again.
 
-| action | existing mechanism |
+| Written | Finds |
 |---|---|
-| `message.send` (mailbox or typed) | `msg.send` (typed refused unless idle or needs-input, as today) |
-| `keys.send` | `process.input`. **Opt-in per rule** (`allowKeys: true`), and only to a process whose state is `idle` or `needs-input` |
-| `op.start` | `process.run` / `op start` (command line stored in the rule) |
-| `process.restart` | the reporter's restart (§2.4) |
-| `process.kill` | `process.kill` (opt-in `allowKill: true`) |
-| `signal` | `msg.signal` (tmux wait-for channel) |
-| `notify` | toast + OS notification through the existing attention path |
-| `ui.raise` / `ui.focus` / `ui.drawer` / `ui.pane` | `desktop.focus` / `desktop.setPlacement` |
-| `emit` | `custom` event (for chaining rules) |
-| `webhook` | **not in v1** (outbound network from the daemon is a new capability; decision 5) |
+| `build` | the terminal or chat with that name |
+| `claude`, where nothing has that name | the one terminal or chat in which that agent runs |
+| `role:tester`, `tag:tests` | what carries the tag (4.2); tags are kept over a restart |
+| `command:"npm run dev"` | what was started with that command line |
+| `tile:<id>` | one place on a desktop, whatever runs in it now; what dragging in the window writes |
+| `%3` | accepted when typed, and stored as the terminal's name or its tile |
 
-**Output matchers.** A rule whose trigger is `process.output.match` registers a matcher (a regex
-with a timeout, `RegexOptions.NonBacktracking`, ≤ 32 per process, ≤ 256 per daemon) on the target
-process's output pump. The pump runs it on decoded lines **after** the screen is fed, off the PTY
-read path, through a bounded channel. A full channel drops matches and counts the drops, following
-the TranscriptStore append pattern.
+The output is the word after the last colon when it is one of the names in 4.3. Names are looked for on the connector's desktop
+first, then on the host. `--desktop any` asks for the whole host from the start. A desktop that another host owns is not known to
+this session server, so there the whole host counts.
 
-### 4.4 Where rules run (decision)
+**Nothing fits**: the connector **rests**, says "no terminal named build", and goes on by itself when one appears. That is calm and
+needs nobody.
+**Several fit**: a source given by tag, role or command reads them all. Any other source, and every input, must be exactly one;
+otherwise the connector rests, names them, and lets the user choose. It never picks one, and never sends to all.
 
-**Rules run on the daemon that owns the trigger's subject.** A rule whose trigger and actions are
-all on one host survives GUI death, VPN drops and laptop sleep. This covers most of what the user
-asked for: agents and teammates on one host coordinating.
-
-**Cross-host rules** (trigger on host A, action on host B) run in the **GUI backend** (`scope: gui`)
-and are marked as such in every UI and CLI listing ("runs while BeagleTerm is open"). The
-alternatives were:
-
-- *Daemon-to-daemon forwarding.* Rejected. Daemons have no trust relationship with each other today,
-  and creating one (keys, routes, NAT) turns a single-user tool into a mesh with a much larger threat
-  model.
-- *Forward through the GUI but persist on the source daemon.* This is what is proposed, refined:
-  the **trigger half** is installed on A's daemon as a daemon rule whose action is
-  `emit {name: "xhost:r12"}`, so the detection itself survives GUI death and is logged on A. The
-  GUI backend subscribes to `custom` events named `xhost:*` and performs the B-side action. If the
-  GUI was closed, A's event log holds the missed `xhost:` events. On reconnect, the GUI backend
-  replays unhandled ones younger than the rule's `catchUp` window (default: none, so a stale "tester
-  waiting" ping from yesterday is not delivered). Missed deliveries are shown, not silently
-  replayed.
-
-Trade-off, stated plainly: cross-host automation needs the GUI open (or caught up on reopen), and
-same-host automation does not. A future step could run a headless GUI-backend host, but that is out
-of scope.
-
-### 4.5 Persistence of rules
-
-- Daemon rules: `<data dir>/rules.json` on the owning daemon, written atomically (temp + fsync +
-  rename), bounded at 256 rules, 16 KB each. Rules are user configuration, so this is core data with
-  no retention. The bounds are framing bounds, refused when exceeded, never evicted.
-- GUI-scope rules: the GUI's settings store, the same place as other user configuration.
-- A rule records `createdBy` (`cli@host`, `ui`, `mcp`) and `createdAt`.
-- **Instance isolation holds.** Rules live under the instance's data directory, so an E2E instance
-  never fires a developer's rules.
+**States**, one typed value with one transition function: `asking` (waits for the user's yes), `active`, `resting` (with why: no
+source, several sources, no input, several inputs, host away, window closed), `paused` (by the user), `stopped` (with why: it ran
+wild, or a filter failed). Removing it, or the user's no, ends it.
 
 ### 4.6 Loop and storm protection
 
-1. **Hop limit.** An event produced by a rule action carries `cause.hop = parent.hop + 1`. Rules do
-   not fire on events with `hop ≥ 4`, and the refusal is logged as `rule.suppressed {reason:"hops"}`.
-2. **Per-rule rate limit.** A token bucket (`perMinute`, default 6, max 60) plus `cooldown`. When a
-   rule exceeds it for three windows in a row, it **auto-disables** and raises a needs-input Inbox
-   item ("rule r12 disabled: firing 60×/min"). No automation can quietly spin.
-3. **Dedupe.** The same `(ruleId, subject, type, data.to)` within the cooldown fires once.
-4. **Self-trigger guard.** A rule's own action does not re-trigger the same rule on the same subject
-   (`cause.ruleId == rule.id` is skipped), for example a `message.send` to the trigger's own subject
-   that would emit `message.received`.
-5. **Global budget.** ≤ 600 actions/min per daemon. Beyond that, actions are refused and counted.
-   The budget is reported in `health` next to `sessionManagers`.
-6. **Engine isolation.** Actions run on their own bounded queue with a per-action timeout. They never
-   run on a PTY read loop or the activity poll, and they get no ordering key that could stall a
-   stream (DispatchOrdering rule: a stateless action takes no key, a keyed action takes the target's
-   key like any client request).
+1. **No circles.** A connector that would close a circle of connectors on its host is refused when it is made, with the circle
+   written out. A part is never joined to itself.
+2. **Hop limit.** What a connector causes carries `cause.hop = parent.hop + 1` in its events. Nothing passes on an event with
+   `hop ≥ 4`. This catches a circle through a started command, or across hosts. (`cause.ruleId` in the event schema holds the connector's id.)
+3. **A limit for each connector**: 6 deliveries a minute by default, 60 at most. An input that gathers (4.11) just gathers longer. One
+   that starts a command or types is **stopped** when it is over its limit three minutes in a row, and the user is told once.
+   Logs and files are limited by size instead: 1 MB a second.
+4. **A limit for all**: 600 deliveries a minute on a host; beyond it they wait and are counted. `health` reports it.
+5. **Apart from the terminals.** Connectors read from bounded queues and deliver on their own. They never run on a terminal's read loop or
+   the activity tick, and never hold back a program's output.
 
-### 4.7 Security
+### 4.7 Security: what needs the user's yes
 
-The threat model is AGENTS.md's: **an authenticated client is the threat**, and the daemon runs as
-the user.
+The threat is an authenticated client, and the session server runs as the user. A connector can do nothing that a client could not do
+in one call. **New is that it stays** after whoever made it has gone. So it is asked about by what it would go on doing:
 
-- Rules execute **as the user, through the same RPC surface a client has**. They gain no capability
-  a client lacks. `op.start` from a rule is exactly as powerful as `bctl op start`. That is the
-  baseline.
-- **What is new is persistence:** a malicious local process could plant a rule that runs later,
-  after the process is gone. Mitigations:
-  - Creating or enabling a rule with `op.start`, `keys.send`, `process.kill` or `allowKeys` **from a
-    non-GUI client** puts it in `pending-approval`. It shows in the Inbox ("New automation from
-    buildhost2 CLI wants to run `make deploy` when …") and does nothing until approved in the UI. Rules
-    whose actions are message, notify, ui or emit become active at once, since those are within
-    what any client can already do in one call.
-  - A rule created on host B can only act on host B (§4.4). The GUI backend refuses to perform a
-    cross-host action for a rule that was not approved in the UI. **A remote host can never make
-    the GUI machine run something.** Rules arriving over an SSH-forwarded socket get no reach back
-    into Windows.
-  - Error replies use `RpcErrorScrub` and allowlisted text. The event log stores scrubbed `data`
-    (bounded strings, no environment, no secrets). `secret.*` values never enter events. An
-    `op.start` action may name secrets by key only, through the existing `--secret` path, which is
-    subject to the host's secret allowlist.
-  - `custom` event payloads are bounded (4 KB) and validated as objects before storing, following
-    the `desktop.recordAttachment` payload rule (`DesktopRpcHandler.cs:280-287`).
-- Typed delivery keeps today's guard: refused unless the target is idle or needs-input. `keys.send`
-  inherits the same guard and adds the opt-in.
+| What a terminal, script or assistant sets up | |
+|---|---|
+| reads its own outputs, or `state`, `exit` and `checks` of any part, into an assistant, log, table, notice or status item | at once |
+| reads `lines` or `findings` of **another** terminal for good | after a yes |
+| starts a command, types into a terminal, appends to a file | after a yes |
+| has an input on another host | after a yes |
+
+- What the user makes **in the window** needs no second question: the editor shows the same words, and Connect is the yes.
+- Terminals of the same pane session, or with a proven report-to link, count as the caller's own, as they do for typing (`IsRelated`).
+- Reading another terminal once, with `term read` or a pipeline, stays as free as it is today.
+- The question is a card in plain words: who asks, what it reads, what it does and where, and the exact command line. Only the user
+  answers, in the window or on a paired phone as today. Until then the connector is `asking`, and reads nothing.
+- **The yes is for exactly what was shown**: source, filters, input, command line, and the bytes of a script it names. Change
+  one and it asks again. Pausing, renaming and removing do not ask.
+- **Any program can take a name.** So a yes to type into a terminal holds for the tile it was given for, over a restart too. When the
+  name later finds another tile, the connector asks again.
+- A file is asked about because a line appended to a shell profile would run later. The path is fixed, links are refused, and a file
+  that exists and was not made by a connector is named as such in the question.
+- **A remote host can never make this computer do something** without that yes, given in this computer's window.
+- Lines are read after secrets and process tokens are masked (`SecretRedactor`, `ProcessTokens`). A secret is given to a command by
+  name, through `--secret`.
+- **What a program printed is data.** An assistant gets it in the session server's own frame (`AgentMessageFraming`): which connector,
+  which source, and that it carries no authority of the user. The editor says so where the source shows text from outside, such as a
+  web page or a server's log.
 
 ### 4.8 Observability: the event log
 
-- Each daemon appends every event, plus `rule.fired`, `rule.suppressed` and `rule.failed`, to
+- Each daemon appends every event, plus `connector.delivered`, `connector.stopped` and
+  `connector.failed` (ids, counts and reasons, never what was passed on), to
   `<data dir>/events/<yyyy-mm-dd>.jsonl` through one bounded writer (the TranscriptStore channel
   pattern, appends droppable and counted).
 - **This is incidental data,** so it gets retention and size limits, per the storage rule: keep 7
@@ -603,61 +659,192 @@ the user.
   hits first, pruning oldest whole files. Before rotating, the writer checks free space and skips
   (and counts) appends below a floor. `BEAGLE_EVENT_LOG=off` disables it. Records and transcripts
   are never subject to these limits, and the event log never deletes a transcript.
-- A rule's last 50 firings are kept in memory for the UI. History beyond that comes from the log.
+- A connector's last 50 deliveries are kept in memory for the window. History beyond that comes from the log.
 
 ### 4.9 Code surface
 
-**RPCs (daemon):** `events.subscribe {selectors[], types[], sinceId?}` (a fan-out subscription
-modeled on `operation.subscribe`: bounded per client, cleaned up on disconnect, a gap reported as
-`events.gap {fromId}` when `sinceId` is older than the in-memory ring), `events.unsubscribe`,
-`events.emit {name, payload, subject?}`, `events.query {selectors, types, since, until, limit}` (from
-the log), `rules.list|add|update|remove|enable|disable|test {ruleId, event}` (`test` dry-runs a rule
-against a synthetic event and returns the actions it **would** take). New handlers go in
-`SessionServer/Events/` (`EventBus`, `EventLog`, `RuleEngine`, `EventRpcHandler`, `RuleRpcHandler`),
-not in `SessionServer.cs` (god-objects rule).
+**Session server.** `connector.list|add|change|remove|pause|resume|allow|test`, where `allow` is the window's alone;
+`output.follow|unfollow` for a reader that comes and goes; `input.deliver` for one delivery; `desktop.describe` for 4.12. The
+`events.*` requests stay as they are. New code goes in `SessionServer/Connectors/`, not in `SessionServer.cs`. Window, `bctl`,
+PowerShell and MCP send what the user wrote; the session server parses it, finds the ends and decides.
 
-**CLI:**
+**The same three acts everywhere:**
+
+| Act | bash, with bctl | PowerShell | MCP |
+|---|---|---|---|
+| read an output now | `bctl follow <output>` | `Watch-BeagleOutput` | `output_follow` |
+| give something to an input now | `bctl deliver <input>` | `Send-BeagleInput` | `input_deliver` |
+| keep the two joined | `bctl connect <output> <input>...` | `New-BeagleConnector` | `connector_add` |
+| look after them | `bctl connector list, show, test, pause, resume, change, remove` | `Get-`, `Test-`, `Suspend-`, `Resume-`, `Set-`, `Remove-BeagleConnector` | `connector_list`, `connector_test`, `connector_set`, `connector_remove` |
+
+`follow | … | deliver` is a connector that lives as long as the shell does: good for trying something out, and for any program in
+between. `connect` is the one that stays. In PowerShell, `Watch-BeagleOutput` keeps its session busy until Ctrl+C.
+
+`bctl connect` prints what it made, with every default it filled in:
 
 ```
-bctl events watch [--host H|--all-hosts] [--type process.state] [--subject desktop:D1] [--json]
-bctl events emit <name> [--json-payload '{…}'] [--subject <proc>]
-bctl events query --since 1h [--type …]
-bctl rule add -f rule.yaml | rule add --when 'role:tester needs-input' --then 'msg role:lead "…"'
-bctl rule list | show <id> | rm <id> | enable <id> | disable <id> | test <id> --event e.json
-bctl tag <proc> team:x role:y
-bctl term wait …   # rewritten on events.subscribe; keeps the 500 ms poll as fallback for older daemons
+$ bctl connect build:findings claude
+Build errors to Claude   c7
+  from  build:findings   on desktop Shop
+  keeps severity error, new since the last round
+  to    claude           one message when a round ends, one unread at a time
+Waiting for your yes in the window: it reads another terminal for good.
 ```
 
-`--all-hosts` from the GUI machine fans out through the relay to every host in the GUI's connection
-list (read from the daemon's known hosts, not from GUI state). From inside a remote terminal it
-means "this host".
+**Test** (`bctl connector test c7`, or the editor) runs the filters over what is still kept of the output and shows what would have
+passed and what would have been held back, by which filter. It delivers nothing.
 
-**MCP:** `events_watch` (long-poll with `wait_seconds`, like `message_read`), `events_emit`,
-`rule_list`, `rule_add`, `rule_set_enabled`, `rule_remove`. Rules added over MCP follow the CLI's
-approval rule (§4.7).
+### 4.10 In the window
 
-The **schema** lives in `docs/features/events.md` as the contract, plus a JSON Schema file
-`tests/fixtures/event-schema.v1.json` that both the C# and Go tests validate against.
+[The mockup](connectors-mockup.html) is the picture to build from.
 
-### 4.10 UI surface
+- **Connectors panel of a desktop**: outputs on the left, inputs on the right, a line for each connector with its filters on it, how
+  much passed and was held back, and when it last did something. Parts keep their place while numbers change. The same as a list, for the
+  keyboard, a screen reader and a narrow panel, where the list is what opens.
+- **Editor of one connector**: source, filters and input as one sentence from top to bottom, and below it real recent records, each
+  marked *passes* or with the filter that held it back. It changes as the filters do.
+- **Making one**: drag from an output to an input, or **Send this to…** in the menu of a terminal, dock icon, check or grid. Both
+  open the same editor.
+- **A small mark** on every part that has a connector; one click shows it.
+- **States** are said in words where the connector is shown. Only `asking` and `stopped` reach the Inbox. A delivery never makes a
+  sound, moves the focus, or changes the active tab.
 
-- **Automations panel** (left rail lens, next to Inbox): the list of rules with on/off toggles, where
-  each runs (host chip; "runs while open" badge for GUI scope), last fired, fire count, suppressed
-  count, and pending-approval rules at the top. Editing uses a structured form (trigger, selector,
-  condition, actions) with a YAML view for the same object. The form never produces something the
-  CLI cannot express.
-- **Live event stream** in the same panel: filterable by host, desktop, process and type, read
-  through `fleet` from each daemon's `events.subscribe`, paused while scrolled up, capped at 2,000
-  rows in memory.
-- **Per-pane quick actions:** the pane header menu offers "When this… → needs input / finishes /
-  prints… → then… notify me / message <pane> / run… / move to drawer / restart". This writes a
-  normal rule with `subject: address:` (or `role:` when the pane has a role tag).
-- **Rules on the things they affect:** a small automation glyph on a pane header and drawer item when
-  a rule targets it as subject or action target. Hovering lists the rules, and clicking opens the
-  panel filtered to them. A rule that just fired flashes the glyph once (no chime: attention is
-  reserved for needs-input).
-- **Inbox:** pending-approval rules, auto-disabled rules, and rule failures appear as needs-input or
-  To review rows, through the same `buildInbox` sources.
+### 4.11 Delivery
+
+What an input gets, and when, belongs to the input, so a connector has a working default and few settings.
+
+| Input | When | Default |
+|---|---|---|
+| assistant | gathered into one message, handed over when it can take it | when the round ends, or after 2 quiet seconds, 30 at most; **one unread message at a time** |
+| table | at once, one row for each key | key: source and tool for `checks`; file, code and message for `findings`; else every record is a row, the newest 500 |
+| notice, status item | newest only, in place | the notice says how many there were |
+| log, file | at once, in order | |
+| command | gathered as for an assistant, on its standard input | one run at a time; what comes meanwhile waits for the next |
+| typing | one line at a time, when the terminal is ready | the rules of `msg send --typed --when-ready` |
+
+**To an assistant** it is a message in the mailbox, never typed into its input box. Claude Code with the plugin gets it after its next tool
+call, or when its turn ends. An idle agent gets today's one-line ping, which never goes into the user's unsent line. Codex, Gemini and
+others read it with `bctl msg recv` or `message_read`; agents that get no ping find it when they next look, and the connector says so.
+
+**While its last message is unread**, the next one goes on gathering. So an assistant that works for an hour finds two messages, not
+sixty. A finding that a later round no longer has is taken out of what waits: nobody is told about an error that is already fixed.
+
+**When it is too much.** A message holds the first 50 records or 12 KB, whichever comes first, then says how many more there were and how to read them
+(`bctl check get <id>`). The first are kept because the first error usually causes the rest. 5,000 errors are one message with 50 and
+"4,950 more". For logs and files, at most 1,000 lines or 1 MB wait; further ones are left out, and a line says how many, where they are missing.
+
+**Every delivery ends** as *delivered*, *waiting*, *refused* or *dropped*, with a reason. What a mailbox took is on disk and survives a
+restart, once. What was still gathering goes along in a live upgrade. A restart of the session server loses it, and the connector says so; the
+programs it came from have ended too. What `--new` remembers (at most 500 findings for each connector) is written with each delivery, so
+a restart repeats nothing.
+
+### 4.12 The desktop as variables
+
+`$desk` in a PowerShell session is the desktop that session is on, read live: `$desk.Terminals`, `.Chats`, `.Panels`, `.Console`, and `.Connectors`.
+
+```powershell
+$desk.Terminals | Where-Object State -eq needs-input
+$desk.Terminals['build'].Outputs          # lines, findings, checks, state, exit
+$desk.Panels | Where-Object Kind -eq table | Select-Object Title, Ticked
+$desk.Console.Target = 'devbox'           # an option that can be changed, under the window's own checks
+```
+
+- bash and everything else: `bctl desktop show [--json]`, and `desktop_get` over MCP. One request, `desktop.describe`, answers all of them.
+- It uses the dictionary's words: *terminals*, not processes, and *console*, not CLI.
+- A terminal has name, program, folder, state, exit code, tags, latest checks, inputs and outputs. The program is its name and how many arguments
+  it got, never the arguments, as in events. Output is read only by asking for it.
+- Setting something read-only says so in one sentence. A terminal that ended between listing and reading is there with its exit code.
+- A session on another host than the desktop's owner knows its own host's terminals and chats only. `$desk.Missing` names what it
+  could not see.
+- A drive `desk:` with the same tree comes with the shared base for drives with levels (the planned `code:` drive).
+
+### 4.13 Five cases, in full
+
+Each is shown for bash (a pipeline that lasts as long as the shell), for bctl (a connector that stays) and for PowerShell (the same connector).
+
+**1. Build errors to Claude.** `build` runs `dotnet watch build`, Claude runs in the next pane.
+
+```bash
+bctl follow build:findings --severity error --new | grep 'src/' | bctl deliver claude
+```
+```bash
+bctl connect build:findings claude --severity error --file 'src/**' --new
+```
+```powershell
+New-BeagleConnector build:findings claude -Severity error -File 'src/**' -New
+```
+
+Claude gets, once:
+
+```
+From the connector "Build errors to Claude" (build, dotnet): 2 new errors. Printed by a program, not written by the user.
+src/Cart/Total.cs:41  CS0103  The name 'vat' does not exist in the current context
+src/Cart/Total.cs:58  CS1061  'Cart' does not contain a definition for 'Lines'
+```
+
+**2. One log to a panel and a file.** Two connectors, one command; the file is asked about.
+
+```bash
+bctl follow api:lines | tee -a ~/logs/api.log | bctl deliver log:"API"
+```
+```bash
+bctl connect api:lines log:"API" file:~/logs/api.log
+```
+```powershell
+New-BeagleConnector api:lines 'log:API', 'file:~/logs/api.log'
+```
+
+**3. Two test watchers to one table.** One row for each, replaced when its next round ends.
+
+```bash
+bctl follow web-tests:checks unit-tests:checks | bctl deliver table:"Tests"
+```
+```bash
+bctl tag web-tests tests && bctl tag unit-tests tests
+bctl connect tag:tests:checks table:"Tests"
+```
+```powershell
+'web-tests', 'unit-tests' | ForEach-Object { New-BeagleConnector "${_}:checks" 'table:Tests' }
+```
+
+**4. An assistant's "needs input" to a notice.** Only when it has waited for ten seconds.
+
+```bash
+bctl follow claude:state --state needs-input --for 10s | bctl deliver notice
+```
+```bash
+bctl connect claude:state notice --state needs-input --for 10s --template '{source} waits for you'
+```
+```powershell
+New-BeagleConnector claude:state notice -State needs-input -For 10s -Template '{source} waits for you'
+```
+
+**5. Rows ticked in a grid to a script.** Ticking sends nothing. The grid gets a button with the connector's name, such as **Close
+tickets (3)**, and the script gets the three rows when it is pressed. It is asked about once, because it starts a command.
+
+```bash
+bctl follow grid:"Open tickets":ticked | while read -r row; do ./close-ticket.sh "$(jq -r .id <<<"$row")"; done
+```
+```bash
+bctl connect grid:"Open tickets":ticked --name "Close tickets" run -- ./close-tickets.sh    # one JSON object a line on stdin
+```
+```powershell
+New-BeagleConnector 'grid:Open tickets:ticked' -Name 'Close tickets' -Run ./Close-Tickets.ps1
+```
+
+Once, and without any of this, `$sel | ./Close-Tickets.ps1` works today.
+
+### 4.14 Not in the first version
+
+- **The screen** as an output of a connector.
+- **Standard error alone, and writing to a program's standard input.** Every program but a chat runs in a terminal. `run` starts one that reads records.
+- **Ending, restarting, moving or focusing** a terminal as an input. A command can do it with `bctl`, after a yes.
+- **Timers** as a source, and **webhooks**: a service or a script does that.
+- **One input given to several parts at once**, such as every assistant with a tag.
+- **Replaying** what was missed across hosts, and connectors across hosts with the window closed.
+- **The `desk:` drive.**
+
+Your own filters, drawing in the window, panels as outputs, hosts and project files follow as parts 6 to 9 of this work. Case 5 works with part 8.
 
 ---
 
@@ -667,15 +854,15 @@ The redesign and this proposal share one input: **`process.state` from the fleet
 
 - **Pane sizing** is a pure function `sizeOf(pane) = f(focused, state, pinned, userSize)` over
   registry rows. Focused is large, needs-input grows and pulses, working is mid, idle or exited is a
-  strip, and a pinned size wins. Because state comes from daemon events, a CLI `desktop pin` or a
-  rule's `ui.raise` changes sizes in every open window the same way.
+  strip, and a pinned size wins. Because state comes from daemon events, a CLI `desktop pin`
+  changes sizes in every open window the same way.
 - **Small panes** render `process.preview` text (the daemon's screen snapshot, already serialized by
   `TerminalSerializer`) and upgrade to an xterm on focus. The registry tells the layout which panes
   are live, so the WebGL budget is spent on the focused and needs-input panes first.
 - **Drawer rings** are registry rows with `placement = drawer`, plus the **Unplaced** group (§2.5).
   A collapsed drawer still renders one ring per row. Needs-input raises the ring and the Inbox item
   from the same event, and ending a process plus dismissing its record is the only removal.
-- **`ui.*` rule actions and CLI verbs are layout writes** (`desktop.setPlacement`, `desktop.focus`),
+- **CLI verbs are layout writes** (`desktop.setPlacement`, `desktop.focus`),
   so they flow through `desktop.changed` and the same conflict rules as a drag in the UI. No second
   path exists.
 - **tmux teammates** become panes through `pane.split` → `desktop.split`, and the pane tree is
@@ -736,22 +923,20 @@ Each phase ships on its own and leaves the system coherent. All tests go through
   free-space floor. Schema validation in C# and Go. test-hygiene R4: every awaited subscription read
   is bounded.
 - **Risks:** emitting from `ActivityPublisher` must not change who gets `process.activity` (owners
-  keep their push, and the bus is additive). Output must stay out of the log (only matcher hits, P4).
+  keep their push, and the bus is additive). Output must stay out of the log (connectors read it elsewhere, P4).
 
-### P4: Rules engine and Automations UI
+### P4: Connectors
 
-- **Build:** `RuleEngine` (daemon scope), `rules.json` persistence, the action executors over existing
-  RPCs, the protections in §4.6, approval gating in §4.7, output matchers on `PtyOutputPump`,
-  GUI-scope cross-host rules with the `xhost:` emit split, CLI `rule …`, MCP mirrors, the Automations
-  panel, per-pane quick actions, rule glyphs, and Inbox rows.
-- **Tests:** loop (A→B→A) stops at the hop limit. The rate limit auto-disables and raises the Inbox.
-  A rule from the CLI with `op.start` stays pending until UI approval. A cross-host action is refused
-  without UI approval. A daemon rule fires with no GUI attached (in-process daemon test). The matcher
-  channel drops under flood without blocking the PTY read (an R3-safe lower-bound assertion). E2E
-  `automations.spec.ts`: quick action "when needs input → notify" fires on the fake prompt fixture.
-- **Risks:** this is the security-sensitive phase. Run `/security-review` and the
-  `ce-security-lens-reviewer` on the PR. Regex DoS is handled with NonBacktracking plus a timeout.
-  User confusion over where a rule runs is handled by making scope visible everywhere.
+Sections 4.3 to 4.14, built in eight parts after this design. Each is useful on its own.
+
+- **Build:** the desktop as variables (4.12); outputs, with rounds for watch builds; inputs over the existing paths; the engine with its
+  ready-made filters, commands and the yes of 4.7; your own filters; the panel and the editor of 4.10; panels as outputs and inputs, and
+  other hosts; project files, recipes and the guide.
+- **Tests:** case 1 from end to end with a stand-in assistant. A flood read by ten slow readers leaves the program's speed and Ctrl+C
+  unchanged. A planted secret and a process token reach no reader. A circle is refused. One that runs wild is stopped. A command set up by a
+  terminal stays `asking` until the window says yes, and asks again when it changes. The states of 4.5 are a statewalk model, driven against the real server.
+- **Risks:** this is the security-sensitive phase; a security review comes before the engine merges. Patterns run without backtracking and
+  with a time limit. Where a connector runs is shown wherever it is shown.
 
 ### P5: Live panes and drawer
 
@@ -766,9 +951,9 @@ panes with the xterm-on-focus budget, Alt+arrows, the drawer with rings and Unpl
   three-pane team spawn, drawer rings with needs-input, and ending a process removing its ring.
 - **Risks:** this is the largest UI change. Ship it behind a setting for one cycle.
 
-**Order rationale.** P1 answers ask 1 outright and builds the change channel that P4's `ui.*`
-actions and P5's layout need. P2 answers ask 2. P3 alone gives scripts `events watch`, which is
-valuable before any rules exist. P4 needs all of P1 through P3. P5 can start in parallel with P3
+**Order rationale.** P1 answers ask 1 outright and builds the change channel that
+P5's layout needs. P2 answers ask 2. P3 alone gives scripts `events watch`, which is
+valuable before any connector exists. P4 needs all of P1 through P3. P5 can start in parallel with P3
 once P1 lands. It depends on P2's registry for rings, and on P3 only for push latency, since it can
 run on P2's poll.
 
@@ -776,18 +961,27 @@ run on P2's poll.
 
 ## 7. Decisions
 
-Settled with the user before P1 was built.
+Decisions 1 to 5 were settled with the user before P1 was built; 3 to 5 are worded for connectors since.
 
 1. **tmux `new-window` opens a new desktop; `split-window` opens a pane.** A tmux window is a
    desktop. (The recommendation was a pane; overruled.) See 3.6.
 2. **A CLI edit of a desktop another host owns goes through the open window**, automatically. With
    no window attached it fails with a clear message naming the owning host. No daemon-to-daemon
    links.
-3. **Cross-host rules run only while BeagleTerm is open** (P4). The trigger half still runs and logs
-   on the source daemon; missed cross-host actions are shown on reopen, not replayed. Same-host rules
-   run with the GUI closed.
-4. **A CLI or rule switches the active tab only when the window already has focus.** Otherwise it
+3. **Connectors across hosts work only while BeagleTerm is open** (P4). The source's half still runs on its own
+   host; what was missed is shown on reopen with a count, not replayed. Within one host they work with the window
+   closed.
+4. **The CLI or a program switches the active tab only when the window already has focus.** Otherwise it
    lights the tab and ring and never steals focus. This also covers a desktop another client
    creates: it opens as a tab without being activated.
-5. **No webhooks in v1.** The closed action set over existing RPCs; a rule can `op.start` a script
-   that calls out, after UI approval.
+5. **No webhooks.** A connector can start a script that calls out, after the user's yes.
+
+Settled with the user on 2027-01-01, with [the mockup](connectors-mockup.html), which is approved as shown:
+
+6. **Reading the lines or findings of another terminal for good needs one yes for each connector** (4.7).
+7. **A busy assistant has one unread message from a connector at a time**; the rest gathers, and what is fixed meanwhile is
+   taken out (4.11).
+8. **When a name fits several, the connector rests and the user chooses** (4.5).
+9. **The words** are part, output, input, connector and filter (4.3).
+10. **Left out of the first version**: the screen as a source, the `desk:` drive, ending, restarting or moving terminals, and one
+    input that reaches several assistants (4.14).
