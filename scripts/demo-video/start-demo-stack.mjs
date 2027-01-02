@@ -41,6 +41,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {stackPointer} from './lib/stack.mjs';
+import {ensure, isCurrent} from './lib/stamp.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..', '..');
@@ -69,13 +70,41 @@ function step(name, work) {
   log(`prepare: ${name}: ${((Date.now() - began) / 1000).toFixed(1)} s`);
 }
 
+const versionOf = (cmd, ...args) => spawnSync(cmd, args, {cwd: repo, encoding: 'utf8'}).stdout?.trim();
+
+/** The two .NET builds as one step: both read the same sources, and the second may build the first's project again. */
+function dotnetStep(payloads) {
+  const flags = ['-c', 'Debug', '-p:SkipFrontend=true', '--nologo', '-v:q'];
+  // The variables our project files and the SDK take a setting of the result from.
+  const env = Object.fromEntries(['IncludeSourceRevisionInInformationalVersion', 'BEAGLE_COMMIT_DATE', 'BEAGLE_BUILD_CHANNEL',
+    'BeaglePrecompile', 'BeaglePrecompilePayload', 'IsolatedBuildRoot', 'DefineConstants', 'Version'].map((k) => [k, process.env[k] ?? null]));
+  const server = path.dirname(serverDll);
+  return {
+    name: 'dotnet', repo, stamps: binDir, flags,
+    // Wider than what the projects name today. Of the frontend only the files at its top: a take is served by Vite.
+    inputs: ['src', ':(exclude)src/BeagleTerm.Frontend/*/*', 'third_party', 'assets', 'docs/privacy', 'scripts/fleet-cores.props',
+      ':(glob)*.props', ':(glob)*.targets', ':(glob)*.config', ':(glob)*.json', ':(glob).editorconfig', 'NOTICE'],
+    settings: {flags, env, payloads, sdk: versionOf('dotnet', '--version')},
+    outputs: [path.dirname(appDll), server],
+    others: [path.join(server, 'tmux-shim'), path.join(server, 'bctl')],   // copied there below
+  };
+}
+
 if (process.argv.includes('--prepare')) {
-  const dotnetFlags = ['-c', 'Debug', '-p:SkipFrontend=true', '-p:SkipSessionServer=true', '--nologo', '-v:q'];
-  step('session server', () => run('dotnet', ['build', 'src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj', ...dotnetFlags]));
+  // No commit in the version: fleet-run ships each run as a commit of its own, which would compile every project again.
+  // Set in the environment, not as a flag: the payloads are published by a dotnet that the build starts.
+  process.env.IncludeSourceRevisionInInformationalVersion = 'false';
   // BEAGLE_DEMO_REMOTE=1: also publish the linux session-server payloads an SSH/WSL host is
   // deployed from (incremental; skipped by default because no demo but a remote one needs them).
-  const appFlags = process.env.BEAGLE_DEMO_REMOTE === '1' ? dotnetFlags.filter((f) => f !== '-p:SkipSessionServer=true') : dotnetFlags;
-  step('app', () => run('dotnet', ['build', 'src/BeagleTerm/BeagleTerm.csproj', ...appFlags]));
+  const payloads = process.env.BEAGLE_DEMO_REMOTE === '1';
+  const dotnet = dotnetStep(payloads);
+  const build = (name, project, ...more) => step(name, () => run('dotnet', ['build', project, ...dotnet.flags, ...more]));
+  // A build with the payloads is good for a film without them, too.
+  const built = !(!payloads && isCurrent(dotnetStep(true))) && ensure(dotnet, () => {
+    build('session server', 'src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj', '-p:SkipSessionServer=true');
+    build('app', 'src/BeagleTerm/BeagleTerm.csproj', ...(payloads ? [] : ['-p:SkipSessionServer=true']));
+  });
+  if (!built) log('prepare: session server and app: unchanged');
   step('frontend packages', () => run('pnpm', ['install', '--frozen-lockfile'], {cwd: frontendDir}));
   fs.mkdirSync(binDir, {recursive: true});
   // Static: the same binary runs on the host and in the stack container.
