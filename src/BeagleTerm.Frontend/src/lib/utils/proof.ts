@@ -1,6 +1,6 @@
 /** What finished work shows for itself, in words, and its files in parts. Shared by the window and the phone. */
 import type { RpcOptions, RpcOutcome } from '$lib/stores/rpc';
-import type { Proof, ProofKind, ProofPiece, ProofWish, ProofWishes } from '$lib/types/proof';
+import type { Proof, ProofDraft, ProofKind, ProofPiece, ProofWish, ProofWishes } from '$lib/types/proof';
 
 export const PROOF_NAME: Record<ProofKind, string> = {
   video: 'Video', presentation: 'Presentation', report: 'Executive report', 'press-release': 'Press release'
@@ -39,6 +39,21 @@ export function proofWords(p: Proof): string | null {
   }
 }
 
+/** Where a written text stands, in one line. */
+export function draftWords(d: ProofDraft): string {
+  const why = d.problem ? `: ${d.problem.replace(/\.$/, '')}` : '';
+  switch (d.stage) {
+    case 'writing': return d.writtenAt ? 'It is being written again' : 'It is being written';
+    case 'unwritten': return `Unwritten${why}`;
+    case 'unreviewed': return `Draft by ${d.writer}, unreviewed${why}`;
+    case 'reviewed': return `Draft by ${d.writer}, reviewed by ${d.reviewer}`;
+  }
+}
+
+/** A file that can be read from a host: one that was handed in, or a text written from it. */
+export type ProofSource = Pick<ProofPiece, 'file' | 'bytes'> & { kind: string };
+export const draftFile = (d: ProofDraft): ProofSource => ({ kind: 'draft', file: `${d.id}.md`, bytes: d.bytes });
+
 export type ProofRequest = <T>(type: string, payload: Record<string, unknown>, options?: RpcOptions) => Promise<RpcOutcome<T>>;
 export type ProofFile = { blob: Blob } | { error: string };
 
@@ -47,7 +62,7 @@ const RETRIES = 20;
 const RETRY_EVERY_MS = 1_500;
 
 /** Fetches a file part after part; a lost connection is waited for. `live` false: nobody waits for it any more. */
-export async function fetchProof(request: ProofRequest, hostKey: string, id: string, piece: ProofPiece, onProgress: (received: number, bytes: number) => void,
+export async function fetchProof(request: ProofRequest, hostKey: string, id: string, piece: ProofSource, onProgress: (received: number, bytes: number) => void,
   live: () => boolean = () => true, pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))): Promise<ProofFile> {
   if (piece.bytes > MOST_SHOWN_BYTES) return { error: 'It is too large to show here. Its file is on the host, in the data folder under proof.' };
   const parts: Uint8Array<ArrayBuffer>[] = [];
@@ -75,9 +90,11 @@ export async function fetchProof(request: ProofRequest, hostKey: string, id: str
 
 /** What a view of one task's proof can ask of its host. */
 export interface ProofActs {
-  file(piece: ProofPiece, onProgress: (received: number, bytes: number) => void, live: () => boolean): Promise<ProofFile>;
+  file(piece: ProofSource, onProgress: (received: number, bytes: number) => void, live: () => boolean): Promise<ProofFile>;
   accept(): Promise<ProofSaid>;
   sendBack(comment: string): Promise<ProofSaid>;
+  /** Has the text made from it written again. */
+  write(): Promise<ProofSaid>;
 }
 /** `done`: the host has the user's word. `say`: what the user has to know, a refusal or that the agent could not be told. */
 export interface ProofSaid { done: boolean; say: string | null }
@@ -94,6 +111,7 @@ export function proofActs(request: ProofRequest, hostKey: string, id: string, af
   return {
     file: (piece, onProgress, live) => fetchProof(request, hostKey, id, piece, onProgress, live),
     accept: () => act('proof:accept', {}),
-    sendBack: (comment) => act('proof:sendBack', { comment })
+    sendBack: (comment) => act('proof:sendBack', { comment }),
+    write: () => act('proof:write', {})
   };
 }

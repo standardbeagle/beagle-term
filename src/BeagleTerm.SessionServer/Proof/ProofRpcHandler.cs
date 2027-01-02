@@ -7,7 +7,8 @@ namespace BeagleTerm.SessionServer.Proof;
 /// <summary>
 /// The wire of <see cref="ProofService"/> (<c>bctl proof</c>, the <c>proof_*</c> tools, the window and the phone):
 /// <c>proof.list</c>, <c>proof.read</c>; <c>proof.begin</c>, <c>proof.part</c>, <c>proof.skip</c> to hand in; <c>proof.accept</c>,
-/// <c>proof.sendBack</c>; <c>proof.settings</c> and <c>proof.set</c> for what is asked for and how much is kept; and the push <c>proof.changed {proof}</c> to every window.
+/// <c>proof.sendBack</c>; <c>proof.write</c> for the texts made from it (<see cref="ProofDrafts"/>), which <c>proof.list</c> names and
+/// <c>proof.read</c> reads as the kind <c>draft</c>; <c>proof.settings</c> and <c>proof.set</c> for what is asked for and how much is kept; and the push <c>proof.changed {proof}</c> to every window.
 /// <para>
 /// <b>Who may do what.</b> A terminal hands in for the item it runs, and for no other. Accepting and sending back are the user's: a request
 /// with a terminal's token, or on a connection that ever showed one, is refused. So are the names to take out, the limits and the rule for old
@@ -17,7 +18,7 @@ namespace BeagleTerm.SessionServer.Proof;
 internal sealed class ProofRpcHandler : RpcHandlerBase
 {
     internal const string ListMethod = "proof.list", ReadMethod = "proof.read", BeginMethod = "proof.begin", PartMethod = "proof.part",
-        SkipMethod = "proof.skip", AcceptMethod = "proof.accept", SendBackMethod = "proof.sendBack", SettingsMethod = "proof.settings", SetMethod = "proof.set", Push = "proof.changed";
+        SkipMethod = "proof.skip", AcceptMethod = "proof.accept", SendBackMethod = "proof.sendBack", SettingsMethod = "proof.settings", SetMethod = "proof.set", WriteMethod = "proof.write", Push = "proof.changed";
     internal const int MaxListed = 200;
 
     private readonly Func<string, BacklogItem?> _item;
@@ -31,6 +32,17 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
     /// <summary>Keeps the user's notice about a task's proof as its record is.</summary>
     internal ProofNotices? Notices { get; set; }
 
+    /// <summary>The texts written from proof; null: none are written here (tests).</summary>
+    internal ProofDrafts? Drafts
+    {
+        get;
+        set
+        {
+            field = value;
+            if (value is not null) value.Changed = draft => Tell(new { draft = Wire(draft) });
+        }
+    }
+
     public ProofRpcHandler(ProofService service, Func<string, BacklogItem?> item, Func<IEnumerable<ServerClient>> windows)
     {
         (Service, _item, _windows) = (service, item, windows);
@@ -43,6 +55,7 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
         Register("proof.skip", RpcWork.Plumbing, Answer(HandleSkip));
         Register("proof.accept", RpcWork.Plumbing, Answer(HandleAccept));
         Register("proof.sendBack", RpcWork.Plumbing, HandleSendBackAsync);
+        Register("proof.write", RpcWork.Plumbing, Answer(HandleWrite));
         Register("proof.settings", RpcWork.Plumbing, Answer((client, request) => SettingsWire(!CallerIdentity.IsTerminal(client, request))));
         Register("proof.set", RpcWork.Plumbing, Answer(HandleSet));
     }
@@ -51,11 +64,27 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
 
     private void Say(ProofRecord record)
     {
-        var frame = JsonRpcProtocol.SerializeNotification(Push, new { proof = Wire(record) });
-        foreach (var window in _windows()) _ = window.WriteLineAsync(frame, CancellationToken.None);
-        // Not here: a record can change under the service's lock, and the posts have locks of their own.
+        Tell(new { proof = Wire(record) });
+        // Not here: a record can change under the service's lock, and the posts and the texts have locks of their own.
         if (Notices is { } notices) _ = Task.Run(() => notices.Sync(record.ItemId));
+        if (Drafts is { } drafts) _ = Task.Run(() =>
+        {
+            try { drafts.Follow(record); }
+            catch (Exception ex) when (ex is ProofService.Refusal or IOException or UnauthorizedAccessException or JsonException) { ServerLog.Log($"proof: no text is written for {record.ItemId} now ({ex.GetType().Name}); the next look tries again"); }
+        });
     }
+
+    private void Tell(object what)
+    {
+        var frame = JsonRpcProtocol.SerializeNotification(Push, what);
+        foreach (var window in _windows()) _ = window.WriteLineAsync(frame, CancellationToken.None);
+    }
+
+    internal static object Wire(ProofDraft d) => new
+    {
+        id = d.Id, kind = d.Kind, title = d.Title, project = d.Project, projectName = d.ProjectName, stage = Camel(d.Stage), askedAt = d.AskedAt, writtenAt = d.WrittenAt,
+        from = d.From, to = d.To, bytes = d.Bytes, problem = d.Problem, remarks = d.Remarks, writer = d.Writer, reviewer = d.Reviewer, turn = d.Turn,
+    };
 
     private static string Camel<T>(T value) where T : struct, Enum => JsonNamingPolicy.CamelCase.ConvertName(value.ToString());
 
@@ -86,15 +115,25 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
     private object HandleList(ServerClient client, JsonRpcRequest request)
     {
         var (id, project) = (request.GetStringParam("id"), request.GetStringParam("project"));
-        if (id is not null) return new { proofs = ProofStore.IsItem(id) && Service.Store.Get(id) is { } one ? new[] { Wire(one) } : [], more = false };
+        var drafts = (Drafts?.List() ?? []).Where(d => id is not null ? d.Id == id : project is null || d.Project == project).Take(ProofDrafts.MaxListed).Select(Wire);
+        if (id is not null) return new { drafts, proofs = ProofStore.IsItem(id) && Service.Store.Get(id) is { } one ? new[] { Wire(one) } : [], more = false };
         var all = Service.Store.List().Where(r => project is null || r.Project == project).ToList();
-        return new { proofs = all.Take(MaxListed).Select(Wire), more = all.Count > MaxListed };
+        return new { drafts, proofs = all.Take(MaxListed).Select(Wire), more = all.Count > MaxListed };
     }
 
     private object HandleRead(ServerClient client, JsonRpcRequest request)
     {
         var offset = request.GetParam("offset") is { ValueKind: JsonValueKind.Number } n && n.TryGetInt64(out var at) ? at : 0;
-        var (data, length, file) = Service.Read(Named(request, "id"), Named(request, "kind"), offset);
+        var (id, kind) = (Named(request, "id"), Named(request, "kind"));
+        if (kind == "draft")
+        {
+            if (Drafts is not { } drafts || !ProofDrafts.IsSummary(id) && !ProofStore.IsItem(id) || drafts.Get(id) is not { WrittenAt: not null }) throw new ProofService.Refusal("not-found", "That text is not written");
+            var text = drafts.Read(id);
+            if (offset < 0 || offset > text.Length) throw new ProofService.Refusal("bad-offset", "That is past the end of the text");
+            var part = text.AsSpan((int)offset, (int)Math.Min(ProofService.MaxPartBytes, text.Length - offset));
+            return new { data = Convert.ToBase64String(part), offset, length = (long)text.Length, file = id + ".md" };
+        }
+        var (data, length, file) = Service.Read(id, kind, offset);
         return new { data = Convert.ToBase64String(data), offset, length, file };
     }
 
@@ -126,6 +165,21 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
         return new { proof = Wire(Service.Accept(Named(request, "id"))) };
     }
 
+    /// <summary><c>proof.write {id}</c>: that text again; <c>proof.write {project, from, to}</c>: a summary of it. The user's: it uses their accounts.</summary>
+    private object HandleWrite(ServerClient client, JsonRpcRequest request)
+    {
+        OnlyTheUser(client, request, "has texts written");
+        if (Drafts is not { } drafts) throw new ProofService.Refusal("unsupported", "No texts are written on this computer");
+        if (request.GetStringParam("id") is { } id)
+            return new { draft = Wire((ProofStore.IsItem(id) || ProofDrafts.IsSummary(id) ? drafts.Again(id) : null) ?? throw new ProofService.Refusal("not-found", "There are no facts to write it from")) };
+        var (from, to) = (Day("from"), Day("to"));
+        if (to <= from) throw new ProofService.Refusal("bad-request", "The time ends before it begins");
+        return new { draft = Wire(drafts.Summarize(Named(request, "project", BacklogRpcHandler.MaxKeyChars), from, to) ?? throw new ProofService.Refusal("not-found", "No work of this project was finished with proof in that time")) };
+
+        DateTime Day(string name) => DateTimeOffset.TryParse(Named(request, name), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var at)
+            ? at.UtcDateTime : throw new ProofService.Refusal("bad-request", $"'{name}' is no time");
+    }
+
     /// <param name="names">With the private names themselves: they are for the user alone.</param>
     private object SettingsWire(bool names)
     {
@@ -135,19 +189,19 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
             wishes = ProofSettings.Words(now.Wishes),
             projects = now.Projects.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => new { key = p.Key, wishes = ProofSettings.Words(p.Value) }),
             privateNames = names ? now.Private : null, privateCount = now.Private.Count,
-            taskMb = now.TaskMegabytes, hostGb = now.HostGigabytes, oldVideos = now.OldVideosWord, usedBytes = Service.UsedBytes(), problem = Service.Settings.Problem,
+            taskMb = now.TaskMegabytes, hostGb = now.HostGigabytes, oldVideos = now.OldVideosWord, writer = now.Writer.ToString(), reviewer = now.Reviewer.ToString(), usedBytes = Service.UsedBytes(), problem = Service.Settings.Problem,
         };
     }
 
-    /// <summary><c>proof.set {wishes?: {kind: word}, project?: {key, wishes: {kind: word}}, privateNames?, taskMb?, hostGb?, oldVideos?}</c>: a project's wishes are
+    /// <summary><c>proof.set {wishes?: {kind: word}, project?: {key, wishes: {kind: word}}, privateNames?, taskMb?, hostGb?, oldVideos?, writer?, reviewer?}</c>: a project's wishes are
     /// all it has afterwards; none: it has this computer's. The names and a project are two lists of the file, so one request changes one of them.</summary>
     private object HandleSet(ServerClient client, JsonRpcRequest request)
     {
         var (names, own) = (Given(request, "privateNames"), Given(request, "project"));
         var lines = new List<(string, string)>();
-        foreach (var (field, setting) in new[] { ("taskMb", "task-mb"), ("hostGb", "host-gb"), ("oldVideos", "old-videos") })
+        foreach (var (field, setting) in new[] { ("taskMb", "task-mb"), ("hostGb", "host-gb"), ("oldVideos", "old-videos"), ("writer", "writer"), ("reviewer", "reviewer") })
             if (Given(request, field) is { } value) lines.Add((setting, value.ValueKind is JsonValueKind.Number or JsonValueKind.String ? value.ToString() : throw Malformed()));
-        if (lines.Count > 0 || names is not null) OnlyTheUser(client, request);
+        if (lines.Count > 0 || names is not null) OnlyTheUser(client, request, "changes that");
         if (Given(request, "wishes") is { } wishes) lines.AddRange(WishesIn(wishes).Select(w => (w.Key, ProofSettings.Word(w.Value))));
         if (names is not null && own is not null) throw Malformed();
 
@@ -212,8 +266,8 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
         return id;
     }
 
-    private static void OnlyTheUser(ServerClient client, JsonRpcRequest request)
+    private static void OnlyTheUser(ServerClient client, JsonRpcRequest request, string does = "accepts proof or sends it back")
     {
-        if (CallerIdentity.IsTerminal(client, request)) throw new ProofService.Refusal("terminal-refused", "Only the user accepts proof or sends it back");
+        if (CallerIdentity.IsTerminal(client, request)) throw new ProofService.Refusal("terminal-refused", $"Only the user {does}");
     }
 }

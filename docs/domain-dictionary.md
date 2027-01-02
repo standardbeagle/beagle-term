@@ -341,6 +341,11 @@ What the agent of a finished **backlog item** hands in to show its work: a video
 release. It is *missing* while something that was asked for is not there; the user *accepts* it or *sends it back*.
 - Avoid: evidence (what a claim in a text points to), deliverable, attachment.
 
+**Draft**
+A text a model wrote from **proof**: the press release of a task, or the *summary* of a project over a time. It is being written, *unwritten*,
+*unreviewed* or *reviewed*, and it stays a draft: BeagleTerm sends it nowhere. In the code: `ProofDraft`.
+- Avoid: article, announcement; report (that one the agent hands in).
+
 **Plan**
 What a **backlog item** will change, needs and waits for, written before it may start.
 - Avoid: spec, estimate.

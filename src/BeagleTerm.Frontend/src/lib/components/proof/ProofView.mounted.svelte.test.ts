@@ -8,7 +8,7 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 import { flushSync, mount, unmount } from 'svelte';
-import type { Proof } from '$lib/types/proof';
+import type { Proof, ProofDraft } from '$lib/types/proof';
 import type { ProofActs } from '$lib/utils/proof';
 import ProofView from './ProofView.svelte';
 
@@ -22,11 +22,12 @@ const proof = (over: Partial<Proof> = {}): Proof => ({
 let view: ReturnType<typeof mount> | null = null;
 afterEach(async () => { if (view) await unmount(view); view = null; document.body.innerHTML = ''; });
 
-function show(props: { proof?: Proof; mayAnswer?: boolean } = {}) {
+function show(props: { proof?: Proof; mayAnswer?: boolean; draft?: ProofDraft; mayWrite?: boolean } = {}) {
   const acts = {
     file: vi.fn<ProofActs['file']>(async () => ({ blob: new Blob(['film'], { type: 'video/mp4' }) })),
     accept: vi.fn<ProofActs['accept']>(async () => ({ done: true, say: null })),
-    sendBack: vi.fn<ProofActs['sendBack']>(async () => ({ done: true, say: null }))
+    sendBack: vi.fn<ProofActs['sendBack']>(async () => ({ done: true, say: null })),
+    write: vi.fn<ProofActs['write']>(async () => ({ done: true, say: null }))
   };
   view = mount(ProofView, { target: document.body, props: { proof: proof(), acts, ...props } });
   flushSync();
@@ -34,6 +35,32 @@ function show(props: { proof?: Proof; mayAnswer?: boolean } = {}) {
 }
 const q = <T extends HTMLElement>(id: string) => document.querySelector<T>(`[data-testid="${id}"]`);
 const press = async (id: string) => { q<HTMLButtonElement>(id)!.click(); await vi.waitFor(() => {}); await new Promise((r) => setTimeout(r)); flushSync(); };
+
+const draft = (over: Partial<ProofDraft> = {}): ProofDraft => ({
+  id: 'bl_1', kind: 'press-release', title: 'Search', project: 'folder:/a', projectName: 'a', stage: 'reviewed', askedAt: at, writtenAt: at, bytes: 9,
+  remarks: [], writer: 'agy:neon', reviewer: 'codex:astra', turn: 1, ...over
+});
+
+describe('the press release written from its facts', () => {
+  it('says who wrote and read it, what is left to check, and is read as a draft', async () => {
+    const acts = show({ draft: draft({ remarks: ['F2 does not say who it helps.'] }) });
+    const text = () => q('proof-draft')!.textContent!.replace(/\s+/g, ' ');
+    expect(text()).toContain('Press release Draft by agy:neon, reviewed by codex:astra');
+    expect(text()).toContain('F2 does not say who it helps.');
+    expect(q('proof-draft-write'), 'not where it may not be asked for').toBeNull();
+    await press('proof-draft-read');
+    expect(acts.file.mock.calls[0][0]).toEqual({ kind: 'draft', file: 'bl_1.md', bytes: 9 });
+    await vi.waitFor(() => { flushSync(); expect(text()).toContain('BeagleTerm sends it nowhere.'); });
+  });
+
+  it('says why there is none, and has it tried again', async () => {
+    const acts = show({ draft: draft({ stage: 'unwritten', writtenAt: null, writer: null, reviewer: null, problem: 'no agy CLI on this host' }), mayWrite: true });
+    expect(q('proof-draft')!.textContent).toContain('Unwritten: no agy CLI on this host');
+    expect(q('proof-draft-read')).toBeNull();
+    await press('proof-draft-write');
+    expect(acts.write).toHaveBeenCalledOnce();
+  });
+});
 
 describe('ProofView', () => {
   it('says what came, what is missing and why', () => {

@@ -61,8 +61,8 @@ in `merged-cleanup.json`, changed in the Fleet panel or with `bctl branches sett
 `block` for each of the user's own entries, there as often as needed. Both count from the next command. A name it does not know is a mistake, since
 it may be a misspelt `block`. Settings > General writes it, `bctl` does not: an agent must not widen what it may do.
 
-`proof.kdl` (what finished work has to show, [proof](../features/proof.md)): a wish for each kind, `project` and `private` as often as needed, the limits and the
-rule for old videos. It counts for the agents that start after the change, and the limits from the next file.
+`proof.kdl` (what finished work has to show, [proof](../features/proof.md)): a wish for each kind, `project` and `private` as often as needed, the limits, the
+rule for old videos, and the models that write and review texts. It counts for the agents that start after the change, and the limits from the next file.
 
 ## What stays a variable, read once
 

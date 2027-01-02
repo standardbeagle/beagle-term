@@ -3,7 +3,7 @@ import { createHostDutyStore } from './host-duty.svelte';
 import { on } from './messages';
 import { tryRequest } from './rpc';
 import { proofActs, type ProofActs } from '$lib/utils/proof';
-import type { Proof, ProofHost } from '$lib/types/proof';
+import type { Proof, ProofDraft, ProofHost } from '$lib/types/proof';
 
 const duty = createHostDutyStore<ProofHost>('proof:list');
 let off: (() => void) | undefined;
@@ -14,6 +14,18 @@ export const proofStore = {
   of(hostKey: string, id: string): Proof | null {
     return duty.hosts.find((h) => h.hostKey === hostKey)?.result?.proofs.find((p) => p.id === id) ?? null;
   },
+  /** The text written from a task's proof. */
+  draftOf(hostKey: string, id: string): ProofDraft | null {
+    return duty.hosts.find((h) => h.hostKey === hostKey)?.result?.drafts?.find((d) => d.id === id) ?? null;
+  },
+  /** The summaries of a project, the last asked for first, and the hosts that have finished work of it. */
+  summariesOf(project: string): Array<{ hostKey: string; drafts: ProofDraft[] }> {
+    return duty.hosts.filter((h) => h.result?.drafts && h.result.proofs.some((p) => p.project === project && p.stage !== 'open'))
+      .map((h) => ({ hostKey: h.hostKey, drafts: h.result!.drafts!.filter((d) => d.kind === 'summary' && d.project === project) }));
+  },
+  /** Times in ms; `to` is no longer part of it. The refusal, or null. */
+  summarize: (hostKey: string, project: string, from: number, to: number) =>
+    duty.act('proof:write', hostKey, { project, from: new Date(from).toISOString(), to: new Date(to).toISOString() }),
   start(): () => void {
     const stop = duty.start();
     if (viewers++ === 0) off = on('proof:changed', () => { void duty.refresh(); });

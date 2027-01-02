@@ -11,7 +11,7 @@ export interface ProofSettingsHost {
 }
 
 /** One request changes the names or a project, not both: each is a list of the host's file. */
-export type ProofSettingsChange = { wishes?: ProofWishes; taskMb?: number; hostGb?: number; oldVideos?: string }
+export type ProofSettingsChange = { wishes?: ProofWishes; taskMb?: number; hostGb?: number; oldVideos?: string; writer?: string; reviewer?: string }
   & ({ privateNames?: string[]; project?: never } | { project?: { key: string; wishes: ProofWishes }; privateNames?: never });
 
 const duty = createHostDutyStore<ProofSettingsHost>('proof:settings');

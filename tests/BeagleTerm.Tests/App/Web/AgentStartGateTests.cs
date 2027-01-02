@@ -69,6 +69,8 @@ public sealed class AgentStartGateTests
         Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe], "proof:accept", at));
         Assert.Null(DeviceGate.Refuse(Phone, "proof:accept", at));
         Assert.Equal("scope", DeviceGate.Refuse(Phone, "proof:sendBack", at));
+        // It spends the user's accounts at other companies, and is asked for at the computer.
+        Assert.NotNull(DeviceGate.Refuse(DeviceGate.Scopes.Keys.ToArray(), "proof:write", at));
         Assert.Null(DeviceGate.Refuse(Starter, "proof:sendBack", at));
         Assert.True(DeviceGate.MaySend("proof:changed"));
         // A file's bytes go to the device that asked, and to no other.

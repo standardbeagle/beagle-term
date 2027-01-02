@@ -36,7 +36,7 @@ async function put(id: string, value: string, event = 'change') {
 async function show() {
   h.hosts = [{ hostKey: 'local', label: 'This computer', result: {
     wishes: { video: 'when-it-applies', presentation: 'always', report: 'always', 'press-release': 'when-it-applies' },
-    projects: [{ key: 'folder:/app', wishes: { video: 'never' } }], privateNames: ['Example Client'], taskMb: 300, hostGb: 20, oldVideos: 'keep', usedBytes: 2048 } }];
+    projects: [{ key: 'folder:/app', wishes: { video: 'never' } }], privateNames: ['Example Client'], taskMb: 300, hostGb: 20, oldVideos: 'keep', writer: 'agy:gemini-4-neon-high', reviewer: 'codex:gpt-6.3-astra', usedBytes: 2048 } }];
   shown = mount(ProofSettings, { target: document.body });
   await settle();
 }

@@ -31,12 +31,15 @@ internal sealed record ProofSettings
     public int TaskMegabytes { get; init; } = 300;
     public int HostGigabytes { get; init; } = 20;
     public OldVideos OldVideos { get; init; } = new();
+    /// <summary>Who writes the texts made from proof, and who reads them after.</summary>
+    public ProofModelName Writer { get; init; } = new(ProofModelName.Agy, "gemini-4-neon-high");
+    public ProofModelName Reviewer { get; init; } = new(ProofModelName.Codex, "gpt-6.3-astra");
 
     // A record compares collections by reference; the settings file asks whether the values are others.
     public bool Equals(ProofSettings? other) => other is not null && ToString() == other.ToString();
     public override int GetHashCode() => ToString().GetHashCode(StringComparison.Ordinal);
     public override string ToString() => string.Join("; ", [WishText(Wishes), .. Projects.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{p.Key}: {WishText(p.Value)}"),
-        $"{Private.Count} private names {string.Join(',', Private).GetHashCode(StringComparison.Ordinal)}", $"{TaskMegabytes} MB a task, {HostGigabytes} GB in all", $"{OldVideos}"]);
+        $"{Private.Count} private names {string.Join(',', Private).GetHashCode(StringComparison.Ordinal)}", $"{TaskMegabytes} MB a task, {HostGigabytes} GB in all", $"{OldVideos}", $"{Writer} writes, {Reviewer} reviews"]);
 
     internal static SettingsFile<ProofSettings> In(string directory, Action<string> log) =>
         new(Path.Combine(directory, FileName), () => new ProofSettings(), Set, log);
@@ -95,6 +98,8 @@ internal sealed record ProofSettings
                 : throw new FormatException($"project takes what it wants and then its key, such as  project \"video=never git:example.com/app\", at most {MaxProjects} times"),
             "private" => value is { Length: >= 3 and <= 200 } && s.Private.Count < MaxPrivate ? s with { Private = [.. s.Private, value] }
                 : throw new FormatException($"private takes one name of 3 to 200 characters, at most {MaxPrivate} times"),
+            "writer" => s with { Writer = ProofModelName.Parse(value) },
+            "reviewer" => s with { Reviewer = ProofModelName.Parse(value) },
             "task-mb" => s with { TaskMegabytes = Number(10, 10_000) },
             "host-gb" => s with { HostGigabytes = Number(1, 10_000) },
             "old-videos" => s with

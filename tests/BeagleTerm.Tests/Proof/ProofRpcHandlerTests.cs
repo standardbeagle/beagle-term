@@ -93,7 +93,7 @@ public sealed class ProofRpcHandlerTests : IDisposable
     {
         await AskAsync("proof.set", new { privateNames = new[] { "Example Client" } });
         var token = ProcessTokens.Issue(Mine);
-        foreach (var change in new object[] { new { taskMb = 9000, callerToken = token }, new { oldVideos = "1", callerToken = token }, new { privateNames = Array.Empty<string>(), callerToken = token } })
+        foreach (var change in new object[] { new { taskMb = 9000, callerToken = token }, new { oldVideos = "1", callerToken = token }, new { writer = "codex:other", callerToken = token }, new { privateNames = Array.Empty<string>(), callerToken = token } })
             Assert.Equal("terminal-refused", Reason(await AskAsync("proof.set", change)));
         foreach (var answer in new[] { await AskAsync("proof.settings", new { callerToken = token }), await AskAsync("proof.set", new { wishes = new { video = "never" }, callerToken = token }) })
         {
@@ -108,6 +108,7 @@ public sealed class ProofRpcHandlerTests : IDisposable
     [InlineData("""{"taskMb":1}""")]
     [InlineData("""{"taskMb":[5]}""")]
     [InlineData("""{"oldVideos":"now"}""")]
+    [InlineData("""{"writer":"claude:opus"}""")]
     [InlineData("""{"privateNames":["ab"]}""")]
     [InlineData("""{"project":{"key":"a\nb","wishes":{"video":"never"}}}""")]
     [InlineData("""{"project":{"key":"a","wishes":{"video":"never"}},"privateNames":["Example"]}""")]
@@ -115,6 +116,32 @@ public sealed class ProofRpcHandlerTests : IDisposable
     {
         Assert.Equal("bad-request", Reason(await AskAsync("proof.set", JsonSerializer.Deserialize<JsonElement>(change))));
         Assert.False(File.Exists(Path.Combine(_temp.Path, ProofSettings.FileName)));
+    }
+
+    private sealed class Writer : IProofModel
+    {
+        public Task<(string? Text, string? Problem)> AskAsync(string model, string instructions, string question, CancellationToken ct) => Task.FromResult<(string?, string?)>(("# News\n\nFast [F1].", null));
+    }
+
+    [Fact]
+    public async Task Only_the_user_has_a_text_written_and_anybody_who_sees_the_proof_reads_it()
+    {
+        Assert.Equal("unsupported", Reason(await AskAsync("proof.write", new { id = Id })));
+        var drafts = _handler.Drafts = new ProofDrafts(Path.Combine(_temp.Path, "proof", "texts"), _handler.Service.Store, _handler.Service.Settings, _ => new Writer());
+        var facts = "It is fast\n"u8.ToArray();
+        Assert.Equal("not-found", Reason(await AskAsync("proof.write", new { id = Id })));
+        Assert.Equal("not-found", Reason(await AskAsync("proof.read", new { id = Id, kind = "draft" })));
+        var upload = _handler.Service.BeginFile("c", _item, Id, ProofKinds.PressRelease, "f.md", "facts", null, facts.Length, Convert.ToHexStringLower(SHA256.HashData(facts)));
+        _handler.Service.Part("c", upload, 0, Convert.ToBase64String(facts));
+        Assert.Equal("terminal-refused", Reason(await AskAsync("proof.write", new { id = Id, callerToken = ProcessTokens.Issue(Mine) })));
+        Assert.Equal("writing", (await AskAsync("proof.write", new { id = Id })).GetProperty("result").GetProperty("draft").GetProperty("stage").GetString());
+        await drafts.SettledAsync().WaitAsync(TestTimeouts.Hang);
+        var listed = (await AskAsync("proof.list", new { id = Id })).GetProperty("result").GetProperty("drafts")[0];
+        var read = (await AskAsync("proof.read", new { id = Id, kind = "draft" })).GetProperty("result");
+        Assert.Equal(listed.GetProperty("bytes").GetInt64(), read.GetProperty("length").GetInt64());
+        Assert.StartsWith("# News", Encoding.UTF8.GetString(read.GetProperty("data").GetBytesFromBase64()), StringComparison.Ordinal);
+        foreach (var odd in new object[] { new { project = "folder:/app", from = "2027-01-02", to = "2027-01-01" }, new { project = "folder:/app", from = "soon", to = "2027-01-01" } })
+            Assert.Equal("bad-request", Reason(await AskAsync("proof.write", odd)));
     }
 
     [Fact]

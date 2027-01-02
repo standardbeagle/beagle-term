@@ -6,12 +6,17 @@
   import { onDestroy } from 'svelte';
   import { formatBytes } from '$lib/utils/format-bytes';
   import { PROOF_ACT, PROOF_NAME, proofWords, type ProofActs } from '$lib/utils/proof';
-  import type { Proof, ProofPiece } from '$lib/types/proof';
+  import type { Proof, ProofDraft, ProofPiece } from '$lib/types/proof';
+  import DraftView from './DraftView.svelte';
   import type { OpenPageLink } from '$lib/components/surfaces/page-links';
 
   interface Props {
     proof: Proof;
     acts: ProofActs;
+    /** The press release written from its facts. */
+    draft?: ProofDraft | null;
+    /** The user may have it written again from here. */
+    mayWrite?: boolean;
     /** The user may accept it and send it back from here. */
     mayAnswer?: boolean;
     /** Sending it back starts its agent: a phone without "Start agents" may only accept. */
@@ -20,7 +25,7 @@
     wholeScreen?: boolean;
     openLink?: OpenPageLink;
   }
-  let { proof, acts, mayAnswer = true, maySendBack = mayAnswer, wholeScreen = false, openLink }: Props = $props();
+  let { proof, acts, draft = null, mayWrite = false, mayAnswer = true, maySendBack = mayAnswer, wholeScreen = false, openLink }: Props = $props();
 
   const MAX_COMMENT = 4000;
   const words = $derived(proofWords(proof));
@@ -82,7 +87,7 @@
       {#each proof.pieces as piece (piece.kind)}
         <li data-kind={piece.kind}>
           <div class="piece">
-            <span><b>{PROOF_NAME[piece.kind]}</b> {piece.shows}
+            <span><b>{piece.kind === 'press-release' ? 'Facts for the press release' : PROOF_NAME[piece.kind]}</b> {piece.shows}
               <small>{formatBytes(piece.bytes)}{piece.commit ? `, made at ${piece.commit.slice(0, 10)}` : ''}{piece.withheld > 0 ? `, ${piece.withheld} private ${piece.withheld === 1 ? 'name' : 'names'} taken out` : ''}</small></span>
             {#if piece.goneAt}<small>Deleted by your rule for old videos</small>
             {:else}<button type="button" class="act" data-testid={`proof-open-${piece.kind}`} aria-expanded={open?.piece.kind === piece.kind}
@@ -106,6 +111,7 @@
       {#each proof.missing as kind (kind)}<li class="quiet" data-kind={kind} data-missing><b>No {PROOF_NAME[kind].toLowerCase()}</b> {whyNot(kind) ?? 'Its agent did not say why.'}</li>{/each}
       {#each skipped as r (r.kind)}<li class="quiet" data-kind={r.kind}><b>No {PROOF_NAME[r.kind].toLowerCase()}</b> {r.why}</li>{/each}
     </ul>
+    {#if draft}<DraftView {draft} name="Press release" {acts} {mayWrite} />{/if}
     {#if mayAnswer && waits}
       {#if commenting}
         <label>What should be otherwise

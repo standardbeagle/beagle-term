@@ -15,6 +15,7 @@
   import { unsaved } from './kit/unsaved.svelte';
 
   const DEFAULTS: Record<ProofKind, ProofWish> = { video: 'when-it-applies', presentation: 'always', report: 'always', 'press-release': 'when-it-applies' };
+  const MODELS = { writer: 'agy:gemini-4-neon-high', reviewer: 'codex:gpt-6.3-astra' };
   const TASK_MB = 300, HOST_GB = 20, DAYS = 90;
 
   /** Names the user typed and has not saved, by host: a refresh must not take them away. */
@@ -113,6 +114,15 @@
         {/if}
       {/snippet}
     </SettingRow>
+    {#each [{ name: 'writer', label: 'Who writes press releases and summaries' }, { name: 'reviewer', label: 'Who reviews them' }] as const as m (m.name)}
+      <SettingRow label={m.label} modified={s[m.name] !== MODELS[m.name]} onReset={() => void set(key, { [m.name]: MODELS[m.name] })} defaultText={MODELS[m.name]}
+        description={m.name === 'writer' ? 'As agy:MODEL or codex:MODEL, with the program you have on that computer. It gets the facts with private names taken out. Claude gathers them and does not write the text.' : 'Another model, which checks each claim against the facts.'}>
+        {#snippet control({ labelId, describedBy })}
+          {#key refusals}<input class="sk-input" type="text" maxlength="90" spellcheck="false" value={s[m.name]} aria-labelledby={labelId} aria-describedby={describedBy} data-testid={`proof-${m.name}`}
+            onchange={(e) => void set(key, { [m.name]: e.currentTarget.value.trim() })} />{/key}
+        {/snippet}
+      </SettingRow>
+    {/each}
     <SettingRow label="Room for one task, in MB" modified={s.taskMb !== TASK_MB} onReset={() => void set(key, { taskMb: TASK_MB })} defaultText={`${TASK_MB}`}>
       {#snippet control({ labelId })}
         {#key refusals}<input class="sk-input" type="number" min="10" max="10000" value={s.taskMb} aria-labelledby={labelId} data-testid="proof-task-mb"

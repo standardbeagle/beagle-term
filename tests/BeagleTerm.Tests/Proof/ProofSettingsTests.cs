@@ -34,6 +34,8 @@ public sealed class ProofSettingsTests : IDisposable
     [InlineData("old-videos \"0\"")]
     [InlineData("host-gb \"many\"")]
     [InlineData("private \"ab\"")]
+    [InlineData("writer \"claude:opus\"")]
+    [InlineData("reviewer \"gpt\"")]
     public void A_line_that_can_not_be_understood_is_said_and_changes_nothing(string line)
     {
         Assert.Equal(new ProofSettings(), Read(line, out var problem));

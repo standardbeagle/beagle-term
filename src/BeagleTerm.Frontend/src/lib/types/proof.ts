@@ -19,6 +19,9 @@ export interface ProofSettings {
   hostGb: number;
   /** `keep`, `when-full` or a number of days. */
   oldVideos: string;
+  /** Who writes the texts and who reads them, as `agy:MODEL` or `codex:MODEL`. */
+  writer: string;
+  reviewer: string;
   usedBytes: number;
   /** Why the host's file does not count as it is written. */
   problem?: string | null;
@@ -55,10 +58,33 @@ export interface Proof {
   comment?: string | null;
 }
 
+/** A text a model wrote from proof: a task's press release (`id` is the item's) or a project's summary. Always a draft. */
+export interface ProofDraft {
+  id: string;
+  kind: 'press-release' | 'summary';
+  title: string;
+  project: string;
+  projectName: string;
+  stage: 'writing' | 'unwritten' | 'unreviewed' | 'reviewed';
+  askedAt: string;
+  /** When the text that can be read was written; while another is being written it is still that one. */
+  writtenAt?: string | null;
+  from?: string | null;
+  to?: string | null;
+  bytes: number;
+  /** Why it is unwritten or unreviewed. */
+  problem?: string | null;
+  /** What the review still finds wrong in it. */
+  remarks: string[];
+  writer?: string | null;
+  reviewer?: string | null;
+  turn: number;
+}
+
 export interface ProofHost {
   hostKey: string;
   label: string;
-  result?: { proofs: Proof[]; more: boolean } | null;
+  result?: { proofs: Proof[]; drafts?: ProofDraft[]; more: boolean } | null;
   error?: string | null;
   unsupported?: boolean;
 }

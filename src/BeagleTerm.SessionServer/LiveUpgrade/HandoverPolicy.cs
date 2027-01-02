@@ -109,7 +109,7 @@ internal static class HandoverPolicy
         // A small file each, written before the answer.
         Lifetimes.LifetimeRpcHandler.RecordMethod, Lifetimes.LifetimeRpcHandler.ForgetMethod,
         // The proof of a task, and what is asked for: one file each, written before the answer.
-        Proof.ProofRpcHandler.SkipMethod, Proof.ProofRpcHandler.AcceptMethod, Proof.ProofRpcHandler.SetMethod,
+        Proof.ProofRpcHandler.SkipMethod, Proof.ProofRpcHandler.AcceptMethod, Proof.ProofRpcHandler.SetMethod, Proof.ProofRpcHandler.WriteMethod,
         // Add-ons: a change rewrites addons.kdl and starts or ends one; the successor's supervisor is the one that acts.
         "addon.add", "addon.switch", "addon.remove", "addon.enable", "addon.disable", "addon.restart",
         "service.add", "service.remove", "service.start", "service.stop", "service.restart", "service.attach",

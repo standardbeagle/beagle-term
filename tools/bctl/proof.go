@@ -309,6 +309,8 @@ func proofSettings(c caller, method string, params map[string]any, asJSON bool, 
 		TaskMb       int    `json:"taskMb"`
 		HostGb       int    `json:"hostGb"`
 		OldVideos    string `json:"oldVideos"`
+		Writer       string `json:"writer"`
+		Reviewer     string `json:"reviewer"`
 		UsedBytes    uint64 `json:"usedBytes"`
 		Problem      string `json:"problem"`
 	}
@@ -333,6 +335,9 @@ func proofSettings(c caller, method string, params map[string]any, asJSON bool, 
 		old = "deleted after " + s.OldVideos + " days"
 	}
 	fmt.Fprintf(out, "kept: %s of %d GB, up to %d MB for a task; videos of accepted work are %s\n", formatBytes(s.UsedBytes), s.HostGb, s.TaskMb, old)
+	if s.Writer != "" {
+		fmt.Fprintf(out, "press releases and summaries: written by %s, reviewed by %s\n", s.Writer, s.Reviewer)
+	}
 	fmt.Fprintf(out, "names taken out of texts: %d\n", s.PrivateCount)
 	if s.Problem != "" {
 		fmt.Fprintln(out, s.Problem)

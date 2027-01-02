@@ -20,7 +20,7 @@ user, and the proof still counts as missing.
 You choose it in three places, and the nearest one counts: for the computer and for a project under **Settings, Finished work**, and for a single
 task under **Choose its proof** as you add it. From a terminal: `bctl proof settings`, `bctl proof set [--project KEY] video=never report=always`
 and `bctl backlog add --proof video=never`. A program in a terminal can change what is asked for, which counts for the tasks that start
-afterwards and never for its own. The limits, the rule for old videos and the private names are yours alone: a terminal is refused, and is told
+afterwards and never for its own. The limits, the rule for old videos, the models and the private names are yours alone: a terminal is refused, and is told
 only how many names there are.
 
 Nothing here holds up the backlog. An item whose proof is missing is as finished as any other: it keeps no slot and no file, and blocks no item.
@@ -50,6 +50,28 @@ neither can be done the user is told why, and the comment stays with the proof.
 A notice tells the user what a finished task brought, or what is missing and why. It is one notice for a task, and it goes once they
 accepted the proof or sent it back.
 
+## Texts that are written from it
+
+Two texts are written by a model from what was handed in:
+
+- **The press release** of a task, from the facts its agent handed in. It is written once the task is finished, and again when other facts come.
+- **An executive summary** of a project, from the reports and records of the work finished in a time. You ask for it on the project's page, with
+  the first and the last day. It covers up to 60 tasks, the newest.
+
+One model writes, and another checks each claim against the facts. What it finds is mended once; what it still finds then is shown with the text.
+Each claim names the fact it rests on, as `[F3]`, and the list of those facts, with the task and the commit they come from, stands below the text.
+A claim that names none is pointed out without any model.
+
+They are drafts. BeagleTerm sends and publishes none: a press release leaves the computer only when you take it somewhere. Only you have one
+written again; a program in a terminal and a paired phone can't.
+
+At the start Gemini 4 Neon writes, through `agy`, and an OpenAI model reviews, through `codex`, both as you are signed in on that host. You can name other models of
+these two programs under **Settings, Finished work**. Claude gathers the facts as the agent and can't be chosen here. Where a program is
+missing or gives no answer, the text is shown as *unwritten* or *unreviewed*, with the reason, and you can try again.
+
+Private things are taken out of the facts before a model reads them, and out of the text again. Both programs run in an empty folder. `agy` may only
+read there; `codex` has no shell, no web and none of your MCP servers. The model is [proof-draft](../states/proof-draft.md).
+
 ## Private things
 
 Values of stored secrets, the computer's name, the path of the home folder and every name listed as `private` are taken out of a text as it is
@@ -72,7 +94,9 @@ project "video=never,report=always git:example.com/app"   // what one project wa
 private "Example Client"         // taken out of every text; once for each name
 task-mb "300"
 host-gb "20"
+writer "agy:gemini-4-neon-high"  // agy:MODEL or codex:MODEL
+reviewer "codex:gpt-6.3-astra"
 old-videos "keep"                // keep, when-full (the oldest go when room is needed), or a number of days
 ```
 
-The files are in `proof/<item>/` beside it, with `proof.json` as the record. The record outlives the backlog item.
+The files are in `proof/<item>/` beside it, with `proof.json` as the record, and the written texts in `proof/texts/`. The record outlives the backlog item.

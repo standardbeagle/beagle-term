@@ -119,6 +119,7 @@ public sealed class HostDutyMessageHandlerTests
     [Theory]
     [InlineData("proof:read", "proof.read", """{"id":"bl_1","kind":"report","offset":5}""")]
     [InlineData("proof:accept", "proof.accept", """{"id":"bl_1"}""")]
+    [InlineData("proof:write", "proof.write", """{"project":"folder:/app","from":"2027-01-01T00:00:00Z","to":"2027-01-08T00:00:00Z"}""")]
     [InlineData("proof:sendBack", "proof.sendBack", """{"id":"bl_1","comment":"shorter"}""")]
     public async Task Proof_IsAskedOfItsHost_WithNothingElseThePageSent(string type, string method, string sent)
     {
