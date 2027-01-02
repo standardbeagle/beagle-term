@@ -8,7 +8,7 @@ paths:
 
 Enforced by `tests/BeagleTerm.Tests/Hygiene/TestHygieneInvariantTests.cs` (fast gate), one `[Fact]`
 per rule. It scans `tests/BeagleTerm.Tests/**/*.cs` with comments and string literals stripped
-(R9 keeps the literals, and also scans the vitest, Playwright and Go test trees).
+(R9 and R12 keep the literals; R9 also scans the vitest, Playwright and Go test trees).
 
 ## Why
 
@@ -48,6 +48,7 @@ Every rule is a flake this suite has had. A failing rule prints why it exists an
   `TestTemp.Root` either. A log a failure needs goes under `test-results/`.
 - **R10** Every in-process daemon a test makes is disposed in that file, or handed to what owns it.
 - **R11** Never find a source file through `[CallerFilePath]`: use `Helpers/SourceTree.Root`.
+- **R12** Never send a real process a signal that dumps core (SEGV, ABRT, QUIT, ...): use `kill -KILL $$`, or `exit 139`.
 
 xUnit allows one `[Collection]` per class; any serial collection satisfies R1/R3/R5/R6.
 
