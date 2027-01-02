@@ -20,6 +20,7 @@
   import { registerNavView, stepIndex, type NavAnswer } from '$lib/stores/view-nav';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { proofStore } from '$lib/stores/proof.svelte';
+  import ProjectSummaries from './ProjectSummaries.svelte';
   import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
   import { goalProgress, groupsIn, pickedGoal, type PieceOf } from '$lib/utils/plan-goals';
   import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
@@ -414,6 +415,7 @@
       <WorkLists {parts} {now} {move} {manyHosts} showProject={false} picked={planView.pieceId} onPick={(id) => planView.pick(id)} onEdit={(id) => { planView.pick(id); editing = id; }} />
       <WorkSources {queues} {name} {now} />
     </section>
+    <ProjectSummaries project={key} {manyHosts} />
     <MoveUndo {move} />
     <GoalUndo />
 

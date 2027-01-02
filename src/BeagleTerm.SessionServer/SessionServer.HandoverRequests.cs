@@ -158,7 +158,11 @@ public sealed partial class SessionServer
         var left = bound > waited.Elapsed ? bound - waited.Elapsed : TimeSpan.Zero;
         var stopped = _backlogHandler.Sources is not { } sources || await sources.FreezeAsync(left).ConfigureAwait(false);
         // Last: a lease given back just now is news to the file too.
-        if (stopped && _backlogHandler.Service.Store.SaveAll()) return null;
+        if (stopped && _backlogHandler.Service.Store.SaveAll())
+        {
+            if (_proofHandler.Drafts is { } drafts) await drafts.HoldAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            return null;
+        }
         ResumeBacklog();
         return stopped ? SaveStage : RequestsStage;
     }
@@ -167,6 +171,7 @@ public sealed partial class SessionServer
     private void ResumeBacklog()
     {
         _backlogHandler.Service.ResumeAfterHandover(() => _backlogHandler.Sources?.Thaw());
+        _proofHandler.Drafts?.GoOn();
         // An answer that came before that could not go on to its item yet.
         _ = _follow.Schedule();
     }

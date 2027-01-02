@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import vectors from '../../../../../tests/fixtures/formats-vectors.json';
-import { aheadOfUtc, calendarDay, clock, count, day, full, upTo, wallClock, weekday, followSystem, viewerFormats, isLocale, isTimeZone, resolveFormats, time, useFormats, type HourCycle } from './formats.svelte';
+import { aheadOfUtc, calendarDay, clock, count, day, full, upTo, wallClock, weekday, followSystem, viewerFormats, isLocale, isTimeZone, resolveFormats, time, useFormats, isoHere, type HourCycle } from './formats.svelte';
 
 const words = (s: string) => s.replace(/[\u202f\u00a0]/g, ' ');
 const set = (locale: string, timeZone: string, hourCycle: HourCycle) => useFormats({ locale, timeZone, hourCycle, firstDay: 1 });
@@ -95,5 +95,13 @@ describe('the window\'s formats', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('writes a moment for a host with the reader\'s distance from UTC', () => {
+    const at = Date.parse('2026-12-31T18:30:00Z');
+    set('en-US', 'Asia/Kolkata', 'h23');
+    expect(isoHere(at)).toBe('2027-01-01T00:00:00.000+05:30');
+    set('en-US', 'America/New_York', 'h23');
+    expect(isoHere(at)).toBe('2026-12-31T13:30:00.000-05:00');
   });
 });

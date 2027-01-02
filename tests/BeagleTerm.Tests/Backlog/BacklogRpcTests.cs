@@ -117,6 +117,9 @@ public sealed class BacklogRpcTests : IDisposable
         Assert.True(item.GetProperty("planNow").GetBoolean() && item.GetProperty("notifyOnPlan").GetBoolean());
         var plain = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "y" })).GetProperty("result").GetProperty("item");
         Assert.All(["planNow", "notifyOnPlan"], (string f) => Assert.False(plain.TryGetProperty(f, out var v) && v.ValueKind != JsonValueKind.Null));
+        var chosen = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", unassignedHost = true, proof = "report=always, video=never" })).GetProperty("result").GetProperty("item");
+        Assert.Equal("video=never,report=always", chosen.GetProperty("proof").GetString());
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", unassignedHost = true, proof = "video=sometimes" })));
     }
 
     [Fact]

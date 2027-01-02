@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Proof, ProofPiece } from '$lib/types/proof';
-import { fetchProof, MOST_SHOWN_BYTES, proofActs, proofWords, type ProofRequest } from './proof';
+import type { Proof, ProofDraft, ProofPiece } from '$lib/types/proof';
+import { draftWords, fetchProof, MOST_SHOWN_BYTES, proofActs, proofWords, type ProofRequest } from './proof';
 
 const piece = (over: Partial<ProofPiece> = {}): ProofPiece => ({ kind: 'report', file: 'report-1.html', bytes: 5, shows: 'x', at: '2027-01-01T09:00:00Z', withheld: 0, ...over });
 const proof = (over: Partial<Proof>): Proof =>
@@ -23,6 +23,14 @@ describe('proofWords', () => {
     // What an agent before this one brought is not its own.
     expect(proofWords(proof({ pieces: [piece()], beganAt: '2027-01-01T10:00:00Z' }))).toBeNull();
     expect(proofWords(proof({ pieces: [piece()], beganAt: '2027-01-01T08:00:00Z' }))).toContain('handed in so far');
+  });
+});
+
+describe('draftWords', () => {
+  const draft = (over: Partial<ProofDraft>) => ({ id: 'bl_1', kind: 'press-release', stage: 'reviewed', writer: 'agy:w', reviewer: 'codex:r', remarks: [], turn: 1, ...over }) as ProofDraft;
+  it('says why a text that is there could not be written again', () => {
+    expect(draftWords(draft({}))).toBe('Draft by agy:w, reviewed by codex:r');
+    expect(draftWords(draft({ rewriteProblem: 'No agy CLI on this host.' }))).toBe('Draft by agy:w, reviewed by codex:r. It could not be written again: No agy CLI on this host');
   });
 });
 

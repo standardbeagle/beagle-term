@@ -74,6 +74,8 @@ export interface BacklogAddRequest {
   planNow?: boolean;
   /** The user gets a notice when its planning ended. */
   notifyOnPlan?: boolean;
+  /** What proof it is to bring, as `video=never,report=always`; absent: what its project wants. */
+  proof?: string;
   /** Finished uploads on the host that gets the item, begun for `backlog:add`. */
   files?: { uploadId: string }[];
 }

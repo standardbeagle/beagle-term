@@ -588,7 +588,7 @@ In the next beta, `backlog` adds model/branch controls and item-lifecycle verbs:
 
 | Next-beta addition | Effect |
 | --- | --- |
-| `backlog add [--model M] [--effort E] [--branch B] [--settles-branches]` | Set model, effort, and branch options when queuing an item. |
+| `backlog add [--model M] [--effort E] [--branch B] [--proof KIND=WHEN,...] [--settles-branches]` | Set model, effort, branch, and proof options when queuing an item. |
 | `backlog move <id> ... [--priority P] [--order T]` | Change priority or order while moving an item. |
 | `backlog source add ... [--model M] [--effort E] [--rule TAG=AGENT[:MODEL[:EFFORT]]]` | Set default model, effort, and tag routing rules on a source; `source list` also shows the models each agent takes. |
 | `bctl backlog source set <id> [--agent claude\|agy] [--model M] [--effort E] [--rule TAG=AGENT[:MODEL[:EFFORT]] \| --no-rules] [--ask-permissions]` | Change which agent, model, and rules later imports start with. |
@@ -677,7 +677,7 @@ Once work is merged and its item is over, the session server removes its worktre
 
 ### `proof`
 
-In the next beta, `bctl proof` handles what a finished backlog item shows for itself (beta). `bctl proof add <item> <kind> <file> --shows <line> [--commit <hash>]` hands in a `video`, `presentation`, `report` or `press-release`; `skip <item> <kind> --why <reason>` says why one is not there; `list [<item>] [--project P] [--json]` shows what was handed in, what is missing, and what the user said. A terminal hands in for its own item only.
+In the next beta, `bctl proof` handles what a finished backlog item shows for itself (beta). `bctl proof add <item> <kind> <file> --shows <line> [--commit <hash>]` hands in a `video`, `presentation`, `report` or `press-release`; `skip <item> <kind> --why <reason>` says why one is not there; `list [<item>] [--project P] [--json]` shows what was handed in, what is missing, and what the user said. `settings` shows what this host asks for, and `set [--project KEY] <kind>=<always|when-it-applies|never> ...` changes it for work that starts afterwards. A terminal hands in for its own item only.
 
 ### `events`
 

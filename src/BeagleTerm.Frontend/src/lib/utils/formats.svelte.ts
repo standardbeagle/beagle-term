@@ -183,6 +183,13 @@ export function wallClock(text: string): number {
   return utc - aheadOfUtc(utc - aheadOfUtc(utc));
 }
 
+/** A moment for the wire, written as the reader's clock shows it with its distance from UTC: a host can tell their days from it. */
+export function isoHere(at: number): string {
+  const ahead = Math.round(aheadOfUtc(at) / 60_000);
+  const two = (n: number) => String(n).padStart(2, '0');
+  return new Date(at + ahead * 60_000).toISOString().replace('Z', `${ahead < 0 ? '-' : '+'}${two(Math.floor(Math.abs(ahead) / 60))}:${two(Math.abs(ahead) % 60)}`);
+}
+
 /** How far the reader's clock is ahead of UTC at a moment: `at` plus this, read as UTC, is what their clock shows. */
 export function aheadOfUtc(at: number): number {
   let f = made.get(current.timeZone);
