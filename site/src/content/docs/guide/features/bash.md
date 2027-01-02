@@ -9,6 +9,8 @@ PsBash runs in the **session server** (the background program that owns your ses
 
 ## Find the biggest files in a folder
 
+![BeagleTerm bash line piping ls and grep into PowerShell Where-Object and Sort-Object, leaving three logs](film:bash-and-powershell)
+
 To list only files over 1 KB in the current folder, run this in the command bar:
 
 ```bash
@@ -38,10 +40,10 @@ ps aux | Sort-Object CPU -Descending | Select-Object -First 5
 ps aux | grep node
 ```
 
-In a folder with a `package.json` file and a `src` directory, the first line reads the package's `version` field (for more than one field, see [Limits](#limits)) and the second prints a number for how many lines under `src` mention `TODO`:
+In a folder with a `package.json` file and a `src` directory, the first line reads the package's `name` and `version` fields and the second prints a number for how many lines under `src` mention `TODO`:
 
 ```bash
-cat package.json | ConvertFrom-Json | Select-Object version
+cat package.json | ConvertFrom-Json | Select-Object name, version
 grep -rn TODO src | wc -l
 ```
 
@@ -70,7 +72,7 @@ Here are the property names for items from `ls -la` and `ps aux`:
 
 ## How a line runs, and choosing a shell
 
-In `ps-bash`, PsBash reads each line as bash and translates it to PowerShell; `&&`, `||`, pipes, redirects, `export`, here-strings, globs, and `for` loops all work on one line. BeagleTerm decides this for each line, so you don't have to: a line runs as PowerShell instead when bash can't read it, when it pipes into a PowerShell command with a `{ }` block, or when it assigns a variable the PowerShell way (`$x = Get-Process`). Other PowerShell expressions can still be read as bash and go wrong (see [Environment variables](#environment-variables)).
+In `ps-bash`, PsBash reads each line as bash and translates it to PowerShell; `&&`, `||`, pipes, redirects, `export`, here-strings, globs, and `for` loops all work on one line. BeagleTerm decides this for each line, so you don't have to: a line runs as PowerShell instead when bash can't read it; when it pipes into a PowerShell command with a `{ }` block; when it pipes into one of PowerShell's object commands with a comma list (such as `Select-Object name, version`); or when it assigns a variable the PowerShell way (`$x = Get-Process`). Other PowerShell expressions can still be read as bash and go wrong (see [Environment variables](#environment-variables)).
 
 To run lines strictly as PowerShell without bash translation, click the shell button on the command bar or press `Ctrl+Alt+H`, then pick `pwsh`. The chooser lists two shells: `pwsh` ("PowerShell") and `ps-bash` ("bash syntax, run by PowerShell (PsBash)"). In `pwsh`, each line runs as PowerShell exactly as typed. Whichever shell you choose, BeagleTerm saves the choice for that **desktop**'s **console**. Each desktop works like a tab, one per job, and its console is the list of commands above the command bar (see [Desktops, panes and the command bar](../desktops-and-command-bar/)).
 
@@ -94,8 +96,6 @@ On a WSL or SSH host, BeagleTerm reads that host's own `~/.psbashrc`. For hosts 
 
 PsBash covers a large part of bash, not all of it. Check the [PsBash known issues](https://dev.standardbeagle.com/ps-bash/reference/known-issues/) and test a script before relying on it (see also [Limitations](../../reference/limitations/)).
 
-- **Comma lists in BeagleTerm 1.2.0 beta 3:** A list with a comma such as `Select-Object name, version` fails with `A positional parameter cannot be found that accepts argument 'version'`. It's fixed for the next release; until then, a line that also has a `{ }` block takes comma lists, and so does `pwsh`.
-- **Variables in arithmetic in BeagleTerm 1.2.0 beta 3:** A variable inside bash arithmetic reads as `0`, so `x=5; echo $((x*2))` prints `0` instead of `10`. That's fixed for the next release; until then, use `/x bash` or PowerShell for arithmetic with variables.
 - **Platform reporting:** On Windows, `uname` reports `MINGW64`; elsewhere, it reports the host's kernel.
 - **Where bash is off:** In PowerShell's Constrained Language Mode (some company-managed Windows machines), bash is off, BeagleTerm says so, and lines run as PowerShell. In a PowerShell Remoting tab (a session on another machine opened through PowerShell Remoting), lines also run as PowerShell only.
 

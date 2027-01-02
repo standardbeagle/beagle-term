@@ -18,6 +18,8 @@ A passing build stays quiet because BeagleTerm doesn't signal when a command sim
 
 ## Tell me when it's done
 
+![BeagleTerm tab list showing a blue dot when a build run through tell finishes, and again when npm test fails](film:notifications)
+
 [`bctl`](../../reference/bctl/) is BeagleTerm's command-line tool in every BeagleTerm terminal. `bctl activity status` lets a program say whether it is working, done, or failed. Run `bctl activity status` in a real terminal opened with `/x bash`, because typing it at the command bar raises nothing.
 
 Add `tell` to `~/.bashrc` or `~/.zshrc`:
@@ -62,6 +64,8 @@ BeagleTerm has no switch for system notifications, and whether Focus Assist or D
 BeagleTerm can chime when a terminal or coding agent waits while you're on another tab or window. Open **Settings > General > Notifications** (`Ctrl+,`) and enable **Sound when something needs you**. The chime is off by default.
 
 ## The status bar
+
+![BeagleTerm status bar changing from 142 passed to 3 failed, which focuses the test terminal on click, beside a Load item](film:status-bar)
 
 The status bar's left side shows only problems, like a lost connection with **Reconnect**. The right side shows `N need you` and `N working` when there are any, the version, and a `⋯` menu. Items that don't fit move into the `+N` button.
 

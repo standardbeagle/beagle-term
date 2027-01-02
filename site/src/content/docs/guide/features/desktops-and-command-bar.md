@@ -57,21 +57,27 @@ When you want to set a desktop aside or end its work:
 
 ## Put vim and htop beside the console
 
-Full-screen programs like `vim`, `htop`, and `less` run in a console block with plain `Enter`. To open `vim notes.md` or `htop` in a **pane** to the right of the console instead, press `Ctrl+Enter`. A pane opened with `Ctrl+Enter` starts in the folder the command bar shows. In the released 1.2.0 beta 3, it starts in your home folder instead, so give a full path there; this is fixed for the next release. You can also press `Shift+Alt+N` for an empty terminal in a new pane, up to 12 panes on a desktop (counting the console).
+![BeagleTerm opening vim in a pane beside a git log, then htop beside npm run build](film:full-screen-programs)
+
+Full-screen programs like `vim`, `htop`, and `less` run in a console block with plain `Enter`. To open `vim notes.md` or `htop` in a **pane** to the right of the console instead, press `Ctrl+Enter`. A pane opened with `Ctrl+Enter` starts in the folder the command bar shows. You can also press `Shift+Alt+N` for an empty terminal in a new pane, up to 12 panes on a desktop (counting the console).
 
 While a program's pane has focus, there's no command bar because your keys go to that program. To get the bar back, click the console, or press `Alt+←` to move to it.
 
-`git status` normally shows a list of changed files you can click instead of plain text, so pressing `Ctrl+Enter` on it—or on any other command with a BeagleTerm view of its own—runs the plain command in the console instead of opening a pane. In the next release, if you want a new pane anyway, press `Ctrl+Shift+Enter`: it always starts the line you typed in a new pane, even for a command with a BeagleTerm view of its own.
+`git status` normally shows a list of changed files you can click instead of plain text, so pressing `Ctrl+Enter` on it—or on any other command with a BeagleTerm view of its own—runs the plain command in the console instead of opening a pane. If you want a new pane anyway, press `Ctrl+Shift+Enter`: it always starts the line you typed in a new pane, even for a command with a BeagleTerm view of its own.
 
 The pane you're in stays wide while the others shrink to narrow strips showing their last line; click any strip to switch. Drag the border between two panes to fix their sizes, or double-click it to let them follow you again.
 
 ## Keep background programs in the dock
+
+![BeagleTerm dock holding a dev server and test watcher as small live terminals beside the command bar](film:mini-terminals)
 
 When a server or monitor doesn't need a full block or pane, move it to the dock by pressing `Ctrl+Shift+D` in its terminal or clicking a block's **Dock** button.
 
 A docked program keeps running, and its card shows a small live picture of its screen. Hold the pointer on a card for its program, folder, state, and last line, or click the card to bring it back at full size. See [Background tasks and the dock](../background-and-dock/).
 
 ## The same moves from the keyboard
+
+![BeagleTerm leader key menu switching from vim to a desktop running an npm build and back](film:leader-key)
 
 BeagleTerm's **leader key** is `Ctrl+'` (Control and the apostrophe): you press it, let go, and then press the next key. The direct shortcuts below go to the program while a terminal has the keyboard, and the leader key doesn't, so it works even inside `vim` or another program; if you pause after pressing it, a menu shows what comes next so you don't have to memorize the keys. To jump to the next desktop, press `Ctrl+'` and then `j`.
 
@@ -103,7 +109,7 @@ BeagleTerm also has direct shortcuts you press at once, without the leader key. 
 | Go to desktop 1–9 | `Ctrl+1` … `Ctrl+9` |
 | Next desktop | `Ctrl+Tab` |
 | Run the line in a pane on the right | `Ctrl+Enter` |
-| Always run the line in a new pane (next release) | `Ctrl+Shift+Enter` |
+| Always run the line in a new pane | `Ctrl+Shift+Enter` |
 | New terminal in a pane | `Shift+Alt+N` |
 | Move between panes | `Alt+arrow keys` |
 | Move this terminal to the dock | `Ctrl+Shift+D` |

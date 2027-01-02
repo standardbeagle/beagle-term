@@ -8,27 +8,39 @@ const FILM = /^film:([a-z0-9][a-z0-9-]*)$/;
 
 const element = (tagName, properties, children = []) => ({ type: 'element', tagName, properties, children });
 
-/** @param {{ filmsDir: string, base: string }} options */
-export default function remarkFilms({ filmsDir, base }) {
-  const url = `${base.replace(/\/$/, '')}/films`;
+/**
+ * The addresses of a film's files; throws when one is not in the pinned commit. The landing page's player uses it too.
+ * @param {{ filmsDir: string, base: string }} options
+ * @param {string} name
+ */
+export function filmFiles({ filmsDir, base }, name) {
+  const at = (file) => {
+    if (!existsSync(join(filmsDir, name, file))) throw new Error(`The film "${name}" has no ${file} in the pinned films (films.json)`);
+    return `${base.replace(/\/$/, '')}/films/${name}/${file}`;
+  };
+  return { mp4: at(`${name}.mp4`), webm: at(`${name}.webm`), poster: at(`${name}-poster.webp`), captions: at(`${name}.vtt`) };
+}
 
+/** @param {{ filmsDir: string, base: string }} options */
+export default function remarkFilms(options) {
   const player = (name, title, vfile, node) => {
-    const files = { mp4: `${name}.mp4`, webm: `${name}.webm`, poster: `${name}-poster.webp`, captions: `${name}.vtt` };
-    for (const file of Object.values(files)) {
-      if (!existsSync(join(filmsDir, name, file))) vfile.fail(`The film "${name}" has no ${file} in the pinned films (films.json)`, node);
+    let files;
+    try {
+      files = filmFiles(options, name);
+    } catch (e) {
+      vfile.fail(e.message, node);
     }
     if (!title) vfile.fail(`The film "${name}" needs a text that says what it shows`, node);
-    const at = (file) => `${url}/${name}/${file}`;
     return element(
       'video',
       // Not preload 'none': Chromium then ignores a click on the picture, and only the small play button starts the film.
-      { controls: true, preload: 'metadata', playsInline: true, poster: at(files.poster), width: 1920, height: 1080, ariaLabel: title },
+      { controls: true, preload: 'metadata', playsInline: true, poster: files.poster, width: 1920, height: 1080, ariaLabel: title },
       [
         // A browser takes the first one it can play: the MP4 nearly everywhere, the WebM where there is no H.264.
-        element('source', { src: at(files.mp4), type: 'video/mp4' }),
-        element('source', { src: at(files.webm), type: 'video/webm' }),
+        element('source', { src: files.mp4, type: 'video/mp4' }),
+        element('source', { src: files.webm, type: 'video/webm' }),
         // Not on by itself: the films carry their captions in the picture.
-        element('track', { kind: 'captions', src: at(files.captions), srcLang: 'en', label: 'English' }),
+        element('track', { kind: 'captions', src: files.captions, srcLang: 'en', label: 'English' }),
       ],
     );
   };

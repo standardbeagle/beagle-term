@@ -15,6 +15,8 @@ There's no menu entry for a new panel, so open one with `bctl http`.
 
 ## Editing and resending a request
 
+![Opening a failing curl line with bctl http, fixing quoted stock in the Body tab after status 422, and clicking Send for 201](film:api-call)
+
 `bctl http` takes `curl`'s arguments. Paste a command from API docs or **Copy as cURL** after `bctl http`.
 
 Something has to listen on port 3000 for the example below. Otherwise, **Send** answers `Connection refused`.
