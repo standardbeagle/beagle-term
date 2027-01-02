@@ -33,6 +33,9 @@ public sealed class PhotinoTransport : IMessageTransport, IDisposable
     private readonly SerialMessagePump _inbound;
     private readonly SerialMessagePump _outbound;
 
+    /// <summary>The window is closing or gone: nothing more may reach <c>SendWebMessage</c>.</summary>
+    private volatile bool _closed;
+
     /// <summary>Nothing reaches <c>SendWebMessage</c> before the page has spoken (<see cref="WebViewStartGate"/>).</summary>
     internal WebViewStartGate StartGate { get; } = new();
 
@@ -123,6 +126,9 @@ public sealed class PhotinoTransport : IMessageTransport, IDisposable
         {
             foreach (var message in batch)
             {
+                // Asked before each one: on Linux a send runs the window's event loop until the page has answered, and the
+                // window can close in there. A web view that is gone never answers, and the app then never ended.
+                if (_closed) return;
                 try
                 {
                     if (ReferenceEquals(message, PageKey.Reply)) SendPageKey();
@@ -156,6 +162,7 @@ public sealed class PhotinoTransport : IMessageTransport, IDisposable
 
     public Task StopAsync()
     {
+        _closed = true;
         // First: a pump blocked on the gate would otherwise hold its own dispose.
         StartGate.Dispose();
         _inbound.Dispose();
