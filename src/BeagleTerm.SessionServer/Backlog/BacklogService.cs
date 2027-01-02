@@ -390,7 +390,7 @@ internal sealed partial class BacklogService : IDisposable
     public void StartLoop()
     {
         _timer ??= _time.CreateTimer(_ => Nudge(), null, TimeSpan.FromSeconds(1), TickInterval);
-        _lookTimer ??= _time.CreateTimer(CallbackGuard.ForTimer("backlog plan look", m => ServerLog.Log(m), LookSoon, _time), null, TimeSpan.FromSeconds(5), BacklogMain.FetchEvery);
+        _lookTimer ??= _time.CreateTimer(CallbackGuard.ForTimer("backlog plan look", m => ServerLog.Log(m), () => LookSoon("the timer"), _time), null, TimeSpan.FromSeconds(5), BacklogMain.FetchEvery);
         StartFollowing();
     }
 
@@ -1301,12 +1301,6 @@ internal sealed partial class BacklogService : IDisposable
         }
     }
 
-    /// <summary>
-    /// Why the machine has no room for the next item, as its capacity provider last said; null when it did not say so. Unlike
-    /// <see cref="CapacityNow"/>, never the running cap, which the plan counts by itself.
-    /// </summary>
-    public string? NoRoom => _blocked is { Wait: BacklogWaits.Capacity } b ? b.Text ?? "the machine is full" : null;
-
     /// <summary>The capacity answer now (for the window's header): that nothing can be saved, else the provider's, else the running cap's.</summary>
     public (string? Provider, string State, string? Text) CapacityNow()
     {
@@ -1428,8 +1422,8 @@ internal sealed partial class BacklogService : IDisposable
             Changed?.Invoke(i);
         }
         Settle();
-        // Soon, so that what it does from now on is told from what it had done.
-        if (done.Count > 0) LookSoon();
+        // At once, so that what it does from now on is told from what it had done.
+        if (done.Count > 0) LookAtOnce([.. done.Select(i => i.Id)]);
     }
 
     private void ReadSlotsInto(List<BacklogItem> wentOn, List<BacklogItem> done)
