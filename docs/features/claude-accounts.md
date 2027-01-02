@@ -54,6 +54,22 @@ answered in your normal Claude (`~/.claude.json`): that the first run is done, a
 there, keeps the file readable by you alone, and does not open the file with the sign-in. What you have not answered yourself is not
 answered for you: a backlog item then fails with the reason, and "Try again" starts it once you have. A worktree BeagleTerm made is trusted, as before.
 
+## Accounts that share their conversations
+
+The `projects` folder of each account in `~/.claude-accounts` is expected to be `~/.claude/projects` itself, by a bind mount or a link, so that
+every account has every conversation. Where the mount did not come up, the empty folder beneath it is there, and Claude Code would begin a new history in it.
+
+So on Linux, before BeagleTerm starts or resumes `claude` on an account of `~/.claude-accounts`, it compares the two folders by device and inode. When they
+are not the same, claude is not started, and the message says how to bring the folder back: `sudo systemctl start '<unit>'`, with the
+unit named in the `NOT-MOUNTED.txt` of the folder beneath, or dev-setup's `deploy-claude-accounts.sh`. This counts for terminals, chats, agents of the
+backlog and the short calls BeagleTerm makes itself. An item of the backlog says why and is tried again every five minutes. A line that resumes claude in a restarted shell waits until the folder is back.
+
+An account whose `projects` is a folder of its own, or that has none, is refused too, also on a machine without dev-setup. To share, make it a link:
+`ln -s ~/.claude/projects ~/.claude-accounts/<name>/projects`. To keep an account's conversations apart, put its config folder
+somewhere else: folders outside `~/.claude-accounts` are not checked. Signing in is not checked either.
+
+It does not see a `claude` you type into a shell yourself, one in the command line of a shell (`bash -c "claude"`), or one that an ACP agent of `/acp` starts.
+
 ## From a chat that is signed out
 
 A `/claude` chat whose sign-in has expired has its own **Sign in** button ([AI integration](ai-integration.md)). It signs in the config folder
@@ -89,6 +105,7 @@ bctl action register claude-card --install --title "Switch Claude account" --tar
 | Piece | Where |
 |---|---|
 | `claudeacct.*`: folders, sessions, the login and its verdict, resume | `SessionServer/Capabilities/ClaudeAccounts/` |
+| The check before a start | `ClaudeAccountMount`, in the same folder |
 | The card's decision, the switch, browser profiles | `BeagleTerm/App/ClaudeAccounts/` |
 | Commands | `tools/bctl/claude.go` |
 | Card and settings page | `lib/components/ClaudeAccountCard.svelte`, `settings/ClaudeAccountsSettings.svelte`, `lib/utils/claude-accounts.ts` |

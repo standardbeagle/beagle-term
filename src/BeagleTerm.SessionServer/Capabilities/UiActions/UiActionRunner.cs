@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Capabilities.ClaudeAccounts;
 
 namespace BeagleTerm.SessionServer.Capabilities.UiActions;
 
@@ -224,6 +225,7 @@ internal sealed class UiActionRunner
             {
                 ProgramBlockedException blocked => new(blocked.Message, blocked.Reason, "command"),
                 WorkingFolderMissingException gone => new(gone.Message, gone.Reason),
+                ClaudeAccountNotMountedException account => new(account.Message, account.Reason),
                 ExecutableNotFoundException => new($"{Path.GetFileName(action.Command[0])} is not installed on this host", "not-installed", "command"),
                 PtyHost.PtyHostSpawnUnsureException unsure => new(unsure.Message, PtyHost.PtyHostSpawnUnsureException.Reason),
                 _ => new($"{action.Title} could not be started", "spawn-failed"),
@@ -350,6 +352,7 @@ internal sealed class UiActionRunner
                 {
                     ProgramBlockedException blocked => new(blocked.Message, blocked.Reason, "open.argv"),
                     WorkingFolderMissingException gone => new(gone.Message, gone.Reason, "open"),
+                    ClaudeAccountNotMountedException account => new(account.Message, account.Reason, "open"),
                     ExecutableNotFoundException => new($"{(open.Argv.Count > 0 ? Path.GetFileName(open.Argv[0]) : "The shell")} is not installed on this host", "not-installed", "open.argv"),
                     PtyHost.PtyHostSpawnUnsureException unsure => new(unsure.Message, PtyHost.PtyHostSpawnUnsureException.Reason, "open"),
                     _ => new("The terminal could not be started", "open-failed", "open"),

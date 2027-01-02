@@ -280,6 +280,9 @@ public class UiActionRpcTests : IDisposable
         _spawnFails = new BeagleTerm.SessionServer.PtyHost.PtyHostSpawnUnsureException(new TimeoutException("no answer"));
         Assert.Contains("\"reason\":\"start-unsure\"", await Call(h, NewPeer(), UiActionMethods.Run,
             """{"window":true,"id":"new-agent-here","context":{}}"""));
+        _spawnFails = new BeagleTerm.SessionServer.Capabilities.ClaudeAccounts.ClaudeAccountNotMountedException("claude", "how to mount it");
+        Assert.Contains("how to mount it", await Call(h, NewPeer(), UiActionMethods.Run,
+            """{"window":true,"id":"new-agent-here","context":{}}"""));
         _spawnFails = new IOException("no");
         Assert.Contains("\"reason\":\"spawn-failed\"", await Call(h, NewPeer(), UiActionMethods.Run,
             """{"window":true,"id":"new-agent-here","context":{}}"""));
