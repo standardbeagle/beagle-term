@@ -1,0 +1,116 @@
+// When the backlog's watch reads the folder of an item (FolderReading.Next, docs/design/backlog/READY.md).
+//
+// Git reads a whole folder to tell what is not committed there. The watch looks many times a minute, and most agents rest: theirs are read once their
+// turn is over, and again only for a reason, because nothing says that a person changed a file by hand. What was read before may say what an
+// item holds. It never says that the item's files are free: whoever lets go of files reads the folder then.
+//
+// Safety: no file is let go of while a change to it is in the folder (`no-release-on-an-old-reading`).
+//
+// Left out: how often a folder somebody works in is read, what a look costs, that a moved reference is compared without git reading the folder, and looks that
+// are joined (BacklogRestingReadTests); what the files of an item mean for others (backlog-ready).
+//
+// Driven against the real BacklogService with a repository, a worktree and git. The clock, the agent's state and the other terminal are the driver's.
+model "backlog-folder-read"
+fixture "an-agents-folder-between-its-turns"
+
+actor "daemon" role="daemon"
+
+machine "Folder" {
+    state "AtWork" initial=#true terminal=#true observe="its agent works: read at a rate"
+    state "Settling" observe="its turn is over, and it may still go on by itself: read at the same rate"
+    state "Stale" observe="it rests, and the next look reads the folder"
+    state "Read" terminal=#true observe="it rests, and a look leaves the folder alone"
+    instance "folder"
+
+    action "turnEnds" environment=#true description="the agent says that its turn is over" {
+        move from="AtWork" to="Settling"
+        roles "daemon"
+    }
+    action "settles" environment=#true description="it has rested long enough" {
+        move from="Settling" to="Stale"
+        roles "daemon"
+    }
+    action "goesOn" environment=#true description="the agent begins another turn" {
+        move from="Settling" to="AtWork"
+        move from="Stale" to="AtWork"
+        move from="Read" to="AtWork"
+        roles "daemon"
+    }
+    action "tenMinutesPass" environment=#true description="a person may have changed a file by hand" {
+        move from="Read" to="Stale"
+        roles "daemon"
+    }
+    action "otherTerminalActs" environment=#true description="another terminal in the folder did something" {
+        move from="Read" to="Stale"
+        roles "daemon"
+    }
+    action "commitMoves" environment=#true description="somebody commits there" {
+        move from="Read" to="Stale"
+        roles "daemon"
+    }
+    action "lookReads" description="a look reads the folder, and nothing new is there" {
+        move from="Stale" to="Read"
+        roles "daemon"
+        requires "not (file is Unread)" bound=#true
+    }
+    action "lookFinds" description="a look reads the folder, and finds the changed file" {
+        move from="Stale" to="Read"
+        roles "daemon"
+        requires "file is Unread" bound=#true
+        effect instance="file" from="Unread" to="Known"
+    }
+    action "lookLeaves" description="a look finds no reason to read the folder" {
+        move from="Read" to="Read"
+        roles "daemon"
+    }
+}
+
+machine "File" {
+    state "Clean" initial=#true terminal=#true observe="the file is as it is on main"
+    state "Unread" terminal=#true observe="it is changed, and the item does not know"
+    state "Known" terminal=#true observe="it is changed, and the item holds it"
+    instance "file"
+
+    action "changedByHand" environment=#true description="a person changes the file; nothing says so" {
+        move from="Clean" to="Unread"
+        roles "daemon"
+        requires "release is Held and not (folder is AtWork) and not (folder is Settling)" bound=#true
+    }
+}
+
+machine "Release" {
+    state "Held" initial=#true terminal=#true observe="the item holds the file"
+    state "Released" terminal=#true observe="the item let go of it, and nobody had changed it"
+    state "ReleasedOpen" terminal=#true observe="the item let go of it while a change to it was in the folder"
+    instance "release"
+
+    action "letsGo" description="the user lets go of the file: the folder is read, and it is clean. Once more changes nothing" {
+        move from="Held" to="Released"
+        move from="Released" to="Released"
+        roles "daemon"
+        requires "file is Clean" bound=#true
+    }
+    action "refusedNew" description="the user lets go of the file: the folder is read, the change is found, and nothing is released" {
+        move from="Held" to="Held"
+        roles "daemon"
+        requires "file is Unread" bound=#true
+        effect instance="file" from="Unread" to="Known"
+    }
+    action "refusedKnown" description="the user lets go of a file that is known to be changed" {
+        move from="Held" to="Held"
+        roles "daemon"
+        requires "file is Known" bound=#true
+    }
+}
+
+invariant "no-release-on-an-old-reading" "not (release is ReleasedOpen)"
+
+variant "by-what-was-read" expect="no-release-on-an-old-reading" description="a release goes by what the last look read, and the file changed by hand is not seen" {
+    add "Release" {
+        action "letsGoUnseen" description="the last reading shows no change" {
+            move from="Held" to="ReleasedOpen"
+            roles "daemon"
+            requires "file is Unread and folder is Read" bound=#true
+        }
+    }
+}
