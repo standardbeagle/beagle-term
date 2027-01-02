@@ -67,6 +67,7 @@
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import { telemetryStore } from '$lib/stores/telemetry.svelte';
   import FeedbackDialog from '$lib/components/FeedbackDialog.svelte';
+  import ChangelogDialog from '$lib/components/ChangelogDialog.svelte';
   import TelemetryConsentCard from '$lib/components/TelemetryConsentCard.svelte';
   import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
   // Contributes the terminal's settings so they are listed before the first (lazy) terminal opens.
@@ -184,6 +185,7 @@
 
   // --- Modal overlays (not per-desktop --- they are transient popups, not persistent overlay state) ---
   let showKeybindingsHelp = $state(false);
+  let showChangelog = $state(false);
 
   // The window's own life, owned by the host (AppHost): Exit leaves sessions running in the
   // daemon; Close all stops the local daemon too, so it asks first.
@@ -202,6 +204,7 @@
       case 'help': void tryRequest('browser:openExternal', { url: DOCS_URL }); break;
       case 'report': reportDialog.show(); break;
       case 'build': buildStatusStore.openPanel(); break;
+      case 'changelog': showChangelog = true; break;
       case 'feedback': feedbackDialog.show(); break;
       // The rail row's own Close and Shut down, for the desktop on screen.
       case 'desktop-close': if (desktop) desktopStore.closeDesktop(desktop.id); break;
@@ -833,6 +836,9 @@
   {/if}
   {#if feedbackDialog.open}
     <FeedbackDialog initialText={feedbackDialog.initialText} onClose={() => feedbackDialog.hide()} />
+  {/if}
+  {#if showChangelog}
+    <ChangelogDialog onClose={() => (showChangelog = false)} />
   {/if}
   {#if telemetryStore.askNow}
     <TelemetryConsentCard />

@@ -1,53 +1,32 @@
 <script lang="ts">
-  import OutputBlock from './OutputBlock.svelte';
   import { commandForm } from '$lib/stores/command-form.svelte';
   import { assistOn, assistHoverHelp, assistResultActions } from '$lib/stores/assist-preferences.svelte';
-  import HelpCard from './assist/HelpCard.svelte';
   import ExplainPanel from './assist/ExplainPanel.svelte';
   import PipelineXray from './object-grid/PipelineXray.svelte';
-  import ObjectResult from './object-grid/ObjectResult.svelte';
   import TypingNote from './TypingNote.svelte';
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
-  import ConsolePrompt from './ConsolePrompt.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
-  import RunAgain from './RunAgain.svelte';
-  import ConnectFailedActs from './ConnectFailedActs.svelte';
-  import SlotStartAgain from './SlotStartAgain.svelte';
   import type { SpawnedLaunch } from '$lib/stores/launch';
   import type { Execution } from '$lib/types';
   import { tick, type Snippet } from 'svelte';
   import { stopControlFor, stopControlLabel } from '$lib/utils/execution-stop';
-  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
-  import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
-  import { remoteTargetOf } from '$lib/utils/remote-terminal-command';
-  import { hostWorthShowing } from '$lib/utils/card-identity';
-  import { managerConnectionKey } from '$lib/utils/connection';
-  import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
-  import { titleWorthShowing } from '$lib/utils/terminal-context';
-  import { groupOutputs } from './output-groups';
+  import type { OutputGroup } from './output-groups';
+  import BlockBadges from './execution-block/BlockBadges.svelte';
+  import BlockOutputs from './execution-block/BlockOutputs.svelte';
+  import { createHeaderFacts } from './execution-block/header-facts.svelte';
+  import WhatRan from './execution-block/WhatRan.svelte';
   import { checksStore } from '$lib/stores/checks.svelte';
   import { countsLabel } from '$lib/utils/checks';
-  import { causeWords, outcomeTone } from '$lib/utils/run-outcome';
+  import { outcomeTone } from '$lib/utils/run-outcome';
   import { openChecksPanel } from '$lib/utils/checks-open';
-  import { readonlyTerminals } from '$lib/stores/readonly-terminals.svelte';
-  import { terminalPlaceOf } from '$lib/stores/process-identity';
-  import PlaceCwd from './PlaceCwd.svelte';
   import TileHeader from './TileHeader.svelte';
   import { moveInto, paneHeaderSlots } from '$lib/stores/pane-header-slots.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { portal } from '$lib/actions/portal';
-  import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { copyText } from '$lib/utils/terminal-copy';
-  import { machineLabel, tileState } from '$lib/utils/tile-header';
-  import { agentTitleFacts, formatTileTitle, programFirst, programOf, tileTitleLabel } from '$lib/utils/tile-title';
-  import { settingsStore } from '$lib/stores/settings.svelte';
-  import { processActivity } from '$lib/stores/process-activity.svelte';
   import { unreadTyping } from '$lib/stores/unread-typing.svelte';
   import { briefInArgs } from '$lib/utils/project-brief';
   import ProjectBriefLine from './ProjectBrief.svelte';
-  import { FEED_ENDED_LABEL, READONLY_KEY_HINT, READONLY_LABEL } from '$lib/utils/readonly-terminal';
-
-  let copyLabel = $state('Copy');
 
   interface Props {
     execution: Execution;
@@ -208,142 +187,20 @@
   const check = $derived(hasPty ? checksStore.forBlock(execution.id, liveSessionId) : undefined);
 
   /**
-   * Where a terminal block runs and what it is doing, for its header: the host (every kind alike —
-   * "local" included, so the header reads the same on every transport), the directory (the one the
-   * program last reported over OSC 7 / 9;9, else the one it was started in, home collapsed by the
-   * session's own platform rules) and the program's title when it says more than the command does.
-   * All read off the execution, so a dock, a remount or a desktop switch shows the same thing.
-   */
-  /** The hosts the window's sessions are on: what a header's host chip is weighed against. */
-  function otherHostKeys(): string[] {
-    const keys: string[] = [];
-    for (const m of sessionManagerStore.sessionManagers?.values?.() ?? []) {
-      const k = managerConnectionKey(m);
-      if (k) keys.push(k);
-    }
-    return keys;
-  }
-
-  const ptyContext = $derived.by(() => {
-    const found = execution.outputs.find(o => o.type === 'pty');
-    const pty = found?.type === 'pty' ? found : undefined;
-    // A tombstone (a terminal lost with its daemon) has no terminal left, but its record says where
-    // it ran (createLostSessionExecution): the header shows that as the live block's did.
-    if (!pty && !execution.lostSessionId) return null;
-    const smId = pty?.sessionManagerId ?? execution.sessionManagerId ?? '';
-    const sm = sessionManagerStore.getSessionManager(smId);
-    // The terminal's place by the one accessor (terminalPlaceOf: the daemon's order — the running program's own
-    // directory first, unknown behind ssh), with what the page recorded as where it started for an older daemon.
-    const place = terminalPlaceOf(ptyProcessId, {
-      startCwd: execution.renderState?.cwd ?? pty?.cwd ?? null,
-      ended: !!execution.endTime,
-      sessionManagerId: smId
-    });
-    const rawCwd = place.cwd ?? undefined;
-    const cwd = rawCwd
-      ? collapseHome(rawCwd, sm?.env?.home, isCaseInsensitivePlatform(sm?.env?.platform)) || rawCwd
-      : undefined;
-    // The host by THE host-name rule: its alias (`buildhost2`), else the computer's name, never the address the
-    // connection was made with; the address and the system's name are in the tooltip.
-    const key = sm ? managerConnectionKey(sm) : undefined;
-    // Named only when it tells the user something (docs/design/terminal-names.md, Decision 3): not on this computer,
-    // and not when every session the window holds is on this one host — then the alias, never the system's name.
-    const runsOn = key && hostWorthShowing([key, ...otherHostKeys()], 'local')(key) ? hostLabelOf(key, sm?.hostLabel) : undefined;
-    // An ssh or docker terminal is on its target, always named: the host its client runs on is only where it left from.
-    const target = remoteTargetOf(pty?.command, pty?.args);
-    const where = target?.name ?? runsOn;
-    const whereTitle = target
-      ? `${target.full}, from ${key ? hostLabelOf(key, sm?.hostLabel) : 'this computer'}`
-      : key ? hostTitleOf(key, sm?.hostLabel) : undefined;
-    const title = titleWorthShowing(execution.renderState?.title, execution.command);
-    const known = place.source !== null;
-    if (!where && !cwd && !title && !known) return null;
-    // An ssh or docker terminal's directory is on its target: where its local client started is never offered in its
-    // stead, so until the daemon has a report from the far side the place is not known.
-    const shown = target && !['remote', 'unknown', 'pending'].includes(place.source ?? '')
-      ? { ...place, cwd: null, project: null, branch: null, source: 'pending' as const }
-      : place;
-    return { where, whereTitle, cwd, rawCwd, title, place: shown };
-  });
-
-  /**
-   * A read-only terminal (docs/features/readonly-terminals.md) says so in its header — `read-only`,
-   * or `feed ended` once its feeder is done — and a refused key shows one brief hint here.
-   */
-  const ptyProcessId = $derived.by(() => {
-    const pty = execution.outputs.find(o => o.type === 'pty');
-    return liveSessionId ?? (pty && pty.type === 'pty' ? pty.attachSessionId : undefined);
-  });
-  /**
-   * What the daemon calls this terminal (docs/design/terminal-names.md): the header leads with it, as every other
-   * surface does, and the command line it runs is the tooltip. A name that is only the command leaves the command.
-   */
-  const daemonName = $derived.by(() => {
-    if (!hasPty) return undefined;
-    const named = processActivity.nameOf(ptyProcessId);
-    return named && named.nameSource !== 'command' && named.name !== execution.command ? named : undefined;
-  });
-  /**
    * A terminal's header is the one-row tile header (core-state UI, Decision 2) while it runs, and for an ended tile
    * (which keeps its Resume / Dismiss); a finished inline block keeps the compact history header.
    */
   const tileMode = $derived(hasPty && (!execution.endTime || !!endedControls));
-  // The daemon's name when it says more than the command line (the rule the history header has always used), else the
-  // command as typed: a block is found by what was run.
-  const tileName = $derived(daemonName?.name ?? execution.command);
-  /** Whether a working orb turns: for as long as its daemon says the terminal is working (processRingFlow's rule). */
-  const tileFlow = $derived(
-    tileMode && processActivity.get(ptyProcessId)?.state === 'working' ? true : undefined
-  );
   /** The pane's tab row this header is lent to, when its pane has tabs (pane-header-slots). */
   const headerSlot = $derived(tileMode && headerHost ? paneHeaderSlots.slotOf(headerHost) : null);
-  const tileFacts = $derived.by(() => {
-    if (!tileMode) return null;
-    const activity = processActivity.get(ptyProcessId);
-    const found = execution.outputs.find(o => o.type === 'pty');
-    const pty = found?.type === 'pty' ? found : undefined;
-    const sm = sessionManagerStore.getSessionManager(pty?.sessionManagerId ?? execution.sessionManagerId ?? '');
-    const state = tileState({
-      daemon: activity?.state,
-      background: activity?.phase === 'background',
-      quietSince: activity?.quiet?.since ?? null,
-      ended: !!execution.endTime,
-      exitCode: execution.exitCode ?? null,
-      exitKnown: execution.exitCode !== undefined,
-      outcome: execution.outcome,
-      // A retired session is no lost connection: a terminal that outlived it is held by the new one, and one that did
-      // not is ended by its own report.
-      disconnected: !execution.endTime && !!sm && sm.state !== 'connected' && sm.state !== 'retired',
-      agent: !!activity?.agent,
-      now: activityClock.now
-    });
-    const place = ptyContext?.place ?? null;
-    const key = sm ? managerConnectionKey(sm) : undefined;
-    const target = remoteTargetOf(pty?.command, pty?.args);
-    const host = hostLabelOf(key, sm?.hostLabel);
-    const machine = machineLabel({
-      host, hostTitle: key ? hostTitleOf(key, sm?.hostLabel) : null, home: homeHost,
-      remote: place?.remoteHost ?? target?.name ?? null
-    });
-    // The tooltip: the command as run, the program's own title when it says more, and the terminal's name (the
-    // default title leads with the project, so the name lives here and in the accessible name).
-    const nameTitle = [...new Set([
-      execution.command,
-      ptyContext?.title && daemonName?.nameSource !== 'title' ? ptyContext.title : null,
-      tileName
-    ].filter((x): x is string => !!x))].join('\n');
-    // The terminal's own identity, from the terminal header's template (Settings → Tile titles).
-    // As its pane's CLI tab, or beside a panel peeled out of it, the header names the command first, as the sidebar and the dock do, so the command is
-    // called one thing beside its panels (pane-tabs); the template's own pieces follow.
-    const template = headerSlot || besidePanels
-      ? programFirst(settingsStore.tileTitleTerminal) : settingsStore.tileTitleTerminal;
-    const title = formatTileTitle(template, {
-      name: tileName, ...agentTitleFacts(activity?.agent, processActivity.nameOf(ptyProcessId)),
-      project: place?.project, branch: place?.branch, host: machine, place,
-      process: programOf(pty?.command ?? execution.command), state
-    });
-    const label = tileTitleLabel(title, { name: tileName, state: state.label, cwd: place?.cwd });
-    return { state, place, machine, nameTitle, title, label };
+  const facts = createHeaderFacts({
+    get execution() { return execution; },
+    get liveSessionId() { return liveSessionId; },
+    get hasPty() { return hasPty; },
+    get tileMode() { return tileMode; },
+    get headerSlot() { return headerSlot; },
+    get besidePanels() { return besidePanels; },
+    get homeHost() { return homeHost; }
   });
 
   // The tile header's ⋯ menu: everything the header used to show as text buttons, and the place card.
@@ -358,7 +215,7 @@
     if (onToggleStretch && !isFullscreen) out.push({ label: stretched ? 'Inline' : 'Stretch', testId: 'menu-stretch', action: onToggleStretch });
     if (onShowEarlier && !isFullscreen) out.push({ label: 'Earlier output', testId: 'menu-earlier-output', action: onShowEarlier });
     if (!placementControls && onDock && liveSessionId && !execution.endTime) out.push({ label: 'Dock', testId: 'menu-dock', action: onDock });
-    const cwd = tileFacts?.place?.cwd;
+    const cwd = facts.tileFacts?.place?.cwd;
     out.push({ label: 'Location…', testId: 'menu-location', action: () => tileHeader?.showPlaceCard() });
     if (cwd) out.push({ label: 'Copy path', testId: 'menu-copy-path', action: () => { void copyText(cwd); } });
     return out;
@@ -373,24 +230,6 @@
     menuAt = null;
   }
 
-  const readonlyState = $derived(readonlyTerminals.stateOf(ptyProcessId));
-  const readonlyHint = $derived(readonlyTerminals.hinting(ptyProcessId));
-
-  const showNoOutput = $derived(
-    !!execution.endTime && execution.outputs.length === 0 && !execution.backgrounded && !execution.dismissed
-  );
-  /**
-   * The room the header asks for beside its buttons before they go to a line of their own: a readable start of the
-   * command (all of a short one), its marks and its labels (the start of a long one). Never the last line of the output or the
-   * place, which change while a command runs: the header's height must not follow them.
-   */
-  // A Chinese, Japanese or Korean character is as wide as two others.
-  const commandChars = $derived(Math.min(tileName.length + (tileName.match(/[\u2e80-\uffff]/g)?.length ?? 0), 14));
-  const labelChars = $derived(
-    (showNoOutput ? 10 : 0) + (execution.endTime ? 5 + String(execution.exitCode ?? '').length : 0) + (execution.recovered ? 14 : 0)
-    + (execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded ? 12 : 0) + (execution.cutOff ? 12 : 0));
-  const whatWidth = $derived(
-    `calc(${commandChars + 8 + labelChars + (execution.enhanced?.title.length ?? 0)}ch + ${rowMachine ? 84 : 0}px)`);
   // Header-only blocks (an `ls`-less `cd`, a silent command) sit tight against the next prompt.
   const hasContent = $derived(execution.outputs.length > 0 || !!execution.lostSessionId);
 
@@ -453,69 +292,8 @@
     (Alt+Up from the input, then arrows) and acts on the controls inside the focused one.
     data-live marks a block still doing something, so `n` / `p` can jump between those.
   -->
-  {#snippet lifecycleBadge()}
-    {#if execution.dismissed === 'not-found'}
-      <!-- The cancel was answered not-found: nothing on the server will ever complete it. -->
-      <span
-        class="badge dismissed"
-        data-testid="execution-dismissed"
-        data-reason="not-found"
-        title="The session server no longer has this command (it restarted, or the session is gone)."
-      >Ended — the server no longer has this command</span>
-    {:else if execution.dismissed}
-      <!-- Ended here by the user's Dismiss: the server never confirmed it stopped. -->
-      <span
-        class="badge dismissed"
-        data-testid="execution-dismissed"
-        data-reason="user"
-        title="Dismissed here after the server did not confirm the stop. Anything it still sends is ignored."
-      >Stopped — the server did not confirm</span>
-    {:else if execution.abandoned}
-      <!-- The daemon gave up waiting for it to honour the cancel; it is still running there. -->
-      <span
-        class="badge abandoned"
-        data-testid="execution-abandoned"
-        title="It ignored the cancel and is still running on the host. Later commands in this tab queue behind it until it ends or the session is stopped."
-      >Abandoned — did not stop when cancelled; later commands queue behind it until it ends or the session is stopped</span>
-    {:else if execution.cutOff}
-      <span class="badge cut-off" data-testid="execution-cut-off"
-        title="The session server restarted while this ran. Rerun starts it again.">cut off, not run again</span>
-    {:else if execution.cancelled}
-      <span class="badge cancelled">(cancelled)</span>
-    {:else if execution.backgrounded}
-      <span class="badge backgrounded">(backgrounded)</span>
-    {/if}
-  {/snippet}
-  {#snippet stateBadges()}
-    {#if execution.recovered}
-      <!--
-        Read back from a transcript the previous session daemon persisted. Additive to the
-        outcome badge: a recovered command still has its exit code, it just ran on a runspace
-        that no longer exists.
-      -->
-      <span
-        class="badge recovered"
-        data-testid="recovered-execution"
-        title="Ran before the background service restarted; this is the saved record."
-      >before restart</span>
-    {/if}
-    {#if readonlyState}
-      <span
-        class="badge readonly"
-        data-testid="readonly-badge"
-        data-state={readonlyState}
-        title={readonlyState === 'ended'
-          ? 'Read-only terminal whose feed has ended: its last screen is kept. Close it when you are done.'
-          : 'Read-only terminal: a program streams into it, and nothing you type is sent'}
-      >{readonlyState === 'ended' ? FEED_ENDED_LABEL : READONLY_LABEL}</span>
-    {/if}
-    {#if readonlyHint}
-      <span class="readonly-hint" role="status" data-testid="readonly-hint">{READONLY_KEY_HINT}</span>
-    {/if}
-  {/snippet}
   {#snippet tileBadges()}
-    {#if execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded}{@render lifecycleBadge()}{/if}
-    {@render stateBadges()}
+    <BlockBadges {execution} processId={facts.ptyProcessId} />
     <TypingNote processId={execution.endTime ? null : liveSessionId} />
   {/snippet}
   {#snippet tileStatus()}
@@ -595,10 +373,10 @@
     class:tile-row={tileMode}
     class:beside={besidePanels}
     class:focused={tileMode && focused}
-    class:needs={tileMode && tileFacts?.state.tone === 'needs'}
+    class:needs={tileMode && facts.tileFacts?.state.tone === 'needs'}
     data-testid={tileMode ? headerTestId : undefined}
     data-process-id={tileMode && headerTestId ? ownerProcessId : undefined}
-    data-state={tileFacts?.state.orb}
+    data-state={facts.tileFacts?.state.orb}
     onpointerdown={onHeaderDrag ? (e) => onHeaderDrag(e, e.currentTarget as HTMLElement) : undefined}
     onmouseenter={() => clearTimeout(helpTimer)}
     onmouseleave={leaveHeader}
@@ -607,18 +385,18 @@
     } : undefined}
     tabindex="0"
     role="group"
-    aria-label={tileFacts ? tileFacts.label : `Command: ${execution.command}`}
+    aria-label={facts.tileFacts ? facts.tileFacts.label : `Command: ${execution.command}`}
     data-block-header
     data-live={!execution.endTime ? '' : undefined}
     use:moveInto={headerSlot}
   >
-    {#if tileMode && tileFacts}
+    {#if tileMode && facts.tileFacts}
       <TileHeader bind:this={tileHeader}
-        title={tileFacts.title}
-        nameTitle={tileFacts.nameTitle}
-        headerState={tileFacts.state}
-        place={tileFacts.place}
-        machine={tileFacts.machine}
+        title={facts.tileFacts.title}
+        nameTitle={facts.tileFacts.nameTitle}
+        headerState={facts.tileFacts.state}
+        place={facts.tileFacts.place}
+        machine={facts.tileFacts.machine}
         {desktopId}
         {ownerProcessId}
         badges={tileBadges}
@@ -627,78 +405,12 @@
         hover={tileHover}
         trailing={tileTrailing}
         showWhere
-        flow={tileFlow} />
+        flow={facts.tileFlow} />
       {#if !headerSlot && !collapsed}{@render earlierFade()}{/if}
     {:else}
-    <div class="what" style:flex-basis={whatWidth}>
-    <button
-      type="button"
-      class="collapse-toggle"
-      onclick={() => { collapsed = !collapsed; userToggled = true; onUserToggle?.(!collapsed); }}
-      title={collapsed ? 'Expand' : 'Collapse'}
-      aria-label={collapsed ? 'Expand the output' : 'Collapse the output'}
-      aria-expanded={!collapsed}
-    >
-      {collapsed ? '\u25B8' : '\u25BE'}
-    </button>
-    <span class="prompt">$</span>
-    <!-- A long preview of the output beside it takes no more than what is left of the line. -->
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <span class="command" class:has-card={showHelpCard} style:min-width="min({commandChars}ch, 100%)" onmouseenter={() => { hoveringCommand = true; }} onmouseleave={() => { hoveringCommand = false; }}>
-      {#if daemonName}<span class="command-text" data-testid="pty-name" title={execution.command}>{daemonName.name}</span>{:else}<span class="command-text" title={execution.command}>{execution.command}</span>{/if}
-      {#if showHelpCard}
-        <HelpCard line={execution.command} sessionManagerId={execution.sessionManagerId} onClose={() => { showHelpCard = false; hoveringCommand = false; }} />
-      {/if}
-    </span>
-    {#if collapsed && lastLine && !failureTail.length}
-      <span class="last-line" title={lastLine}>{lastLine}</span>
-    {/if}
-    {#if rowMachine}
-      <span class="machine-col" data-testid="row-machine" title={rowMachine}>{rowMachine}</span>
-    {/if}
-    {#if execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded}
-      {@render lifecycleBadge()}
-    {:else if execution.endTime && execution.exitCode !== undefined}
-      {#if execution.exitCode === 0}
-        <span class="badge success">✓</span>
-      {:else if outcomeTone(execution.outcome) === 'alarm'}
-        <!-- The machinery failed (the daemon's outcome): a missing program, a kill, a lost link. -->
-        <span class="badge exit-code" data-testid="execution-exit" data-tone="alarm"
-          title={causeWords(execution.outcome) ?? `exit ${execution.exitCode}`}>✗ {execution.exitCode}</span>
-      {:else}
-        <!-- It ran and gave its result (failing tests, a finding): a verdict to read, not an error of the terminal. -->
-        <span class="badge exit-finding" data-testid="execution-exit" data-tone={outcomeTone(execution.outcome)}
-          title={causeWords(execution.outcome) ?? `exit ${execution.exitCode}`}>exit {execution.exitCode}</span>
-      {/if}
-    {:else if execution.endTime}
-      <!-- Ended with no status to report (one the daemon could not learn — a terminal adopted in a
-           live upgrade — or a block ended for it): no verdict, never a ✗. -->
-      <span class="badge exit-unknown" data-testid="exit-unknown" title={causeWords(execution.outcome) ?? 'Ended — its exit status is not known'}>ended</span>
-    {/if}
-    {@render stateBadges()}
-    {#if hasPty}<TypingNote processId={execution.endTime ? null : liveSessionId} />{/if}
-    {#if ptyContext}
-      <span class="pty-context" data-testid="pty-context">
-        {#if ptyContext.where}
-          <span class="pty-host" data-testid="pty-host" title={`Running on ${ptyContext.whereTitle}`}>{ptyContext.where}</span>
-        {/if}
-        {#if ptyContext.place.source !== null}
-          <PlaceCwd place={ptyContext.place} hostLine={ptyContext.whereTitle ?? null} />
-        {/if}
-        {#if ptyContext.title && daemonName?.nameSource !== 'title'}
-          <span class="pty-title" data-testid="pty-title" title={ptyContext.title}>{ptyContext.title}</span>
-        {/if}
-      </span>
-    {/if}
-    {#if showNoOutput}
-      <!-- Inline in the header: an empty command costs one line, not two. -->
-      <span class="no-output">no output</span>
-    {/if}
-    {#if execution.enhanced}
-      <span class="enhanced-as" data-testid="execution-enhanced"
-        title={execution.enhanced.view === false ? `Ran ${execution.enhanced.title} instead of the standard command` : `Opened as ${execution.enhanced.title} instead of the standard command's text`}>{execution.enhanced.title}</span>
-    {/if}
-    </div>
+    <WhatRan {execution} {facts} {hasPty} {liveSessionId} {collapsed} {rowMachine} {lastLine} {failureTail}
+      onToggle={() => { collapsed = !collapsed; userToggled = true; onUserToggle?.(!collapsed); }}
+      bind:showHelpCard bind:hoveringCommand />
     <div class="controls">
       {#if stopControl}
         <button
@@ -831,63 +543,36 @@
       {#if execution.xray && execution.xray.stages.length > 1 && !xrayHidden}
         <PipelineXray report={execution.xray} sessionManagerId={execution.sessionManagerId} viewKey={execution.id} />
       {/if}
-      {#each groupOutputs(execution.outputs) as group (group.key)}
-        {#if group.type === 'text'}
-          <OutputBlock block={group.block.block} />
-        {:else if group.type === 'objects'}
-          <ObjectResult objects={group.objects} sessionManagerId={execution.sessionManagerId} viewKey={`${execution.id}:${group.key}`} {gridRequest} />
-        {:else if group.type === 'error'}
-          <div class="error-message">{group.message}</div>
-          {#if group.connectFailed}<ConnectFailedActs failed={group.connectFailed} />{/if}
-        {:else if group.type === 'info'}
-          <div class="info-message">{group.message}{#if group.startAgain}<SlotStartAgain executionId={execution.id} remoteCompile={group.startAgain.remoteCompile} />{/if}{#if group.runAgain && liveSessionId && !execution.endTime}<RunAgain executionId={execution.id} line={group.runAgain} />{/if}</div>
-        {:else if group.type === 'ai-response'}
-          <div class="ai-response">
-            <pre class="ai-response-content">{group.output.content}{#if !group.output.done}<span class="ai-cursor">|</span>{/if}</pre>
-            {#if group.output.done}
-              <button
-                type="button"
-                class="copy-btn"
-                onclick={() => {
-                  navigator.clipboard.writeText(group.output.content);
-                  copyLabel = 'Copied!';
-                  setTimeout(() => { copyLabel = 'Copy'; }, 1500);
-                }}
-              >{copyLabel}</button>
-            {/if}
-          </div>
-        {:else if group.type === 'prompt'}
-          <ConsolePrompt promptId={group.promptId} />
-        {:else if group.type === 'pty'}
-          {@const brief = briefInArgs(group.args)}
-          {#if brief}<ProjectBriefLine {brief} />{/if}
-          <InlinePtyTerminal
-            command={group.command}
-            args={group.args}
-            psSessionId={group.psSessionId}
-            attachSessionId={group.attachSessionId ?? liveSessionId}
-            sessionManagerId={group.sessionManagerId}
-            cwd={group.cwd}
-            cwdOf={group.cwdOf}
-            respawnOf={group.respawnOf}
-            continueOf={group.continueOf}
-            fromCommand={group.fromCommand}
-            submittedAt={(execution.submittedAt ?? execution.startTime).getTime()}
-            untyped={execution.untyped}
-            executionId={execution.id}
-            {ownerProcessId}
-            isFullscreen={filled}
-            {refreshToken}
-            completed={!!execution.endTime}
-            onSessionCreated={(sid, launch) => onPtySessionCreated?.(execution.id, sid, launch)}
-            onSessionExited={(sid, code) => onPtySessionExited?.(execution.id, code, sid)}
-            onFocus={onPtyFocus}
-            onBlur={onPtyBlur}
-            cardSize={filled ? null : cardSize}
-            onUserSized={onCardUserSized}
-          />
-        {/if}
-      {/each}
+      {#snippet terminal(group: Extract<OutputGroup, { type: 'pty' }>)}
+        {@const brief = briefInArgs(group.args)}
+        {#if brief}<ProjectBriefLine {brief} />{/if}
+        <InlinePtyTerminal
+          command={group.command}
+          args={group.args}
+          psSessionId={group.psSessionId}
+          attachSessionId={group.attachSessionId ?? liveSessionId}
+          sessionManagerId={group.sessionManagerId}
+          cwd={group.cwd}
+          cwdOf={group.cwdOf}
+          respawnOf={group.respawnOf}
+          continueOf={group.continueOf}
+          fromCommand={group.fromCommand}
+          submittedAt={(execution.submittedAt ?? execution.startTime).getTime()}
+          untyped={execution.untyped}
+          executionId={execution.id}
+          {ownerProcessId}
+          isFullscreen={filled}
+          {refreshToken}
+          completed={!!execution.endTime}
+          onSessionCreated={(sid, launch) => onPtySessionCreated?.(execution.id, sid, launch)}
+          onSessionExited={(sid, code) => onPtySessionExited?.(execution.id, code, sid)}
+          onFocus={onPtyFocus}
+          onBlur={onPtyBlur}
+          cardSize={filled ? null : cardSize}
+          onUserSized={onCardUserSized}
+        />
+      {/snippet}
+      <BlockOutputs {execution} {liveSessionId} {gridRequest} {terminal} />
       <!--
         A tombstone for a session the daemon restart took. The error text says what was lost; this
         is the only thing that can retire the record behind it, without which the same tombstone
@@ -1063,27 +748,6 @@
     outline: 1px solid var(--state-needs, #e5a50a);
   }
 
-  .last-line {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 12px;
-    color: var(--fg-faint, #6f7378);
-  }
-
-  .machine-col {
-    flex: 0 0 76px;
-    width: 76px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    text-align: right;
-    font-size: 12px;
-    color: var(--fg-muted, #9aa0a6);
-  }
-
   .failure-tail {
     margin: 0 0 0 24px;
     padding: 2px 8px;
@@ -1119,19 +783,10 @@
   .command-header:where(:not(.tile-row)) { position: relative; }
 
   /* In a narrow pane the buttons go to a line of their own instead of squeezing the command to nothing: when `.what`
-     has less room beside them than it asks for (whatWidth). */
+     has less room beside them than it asks for (whatWidth, WhatRan.svelte). */
   .command-header:not(.tile-row) {
     flex-wrap: wrap;
     row-gap: 2px;
-  }
-
-  /* Everything that says what ran and how it went. One line, always. */
-  .what {
-    display: flex;
-    align-items: center;
-    gap: var(--spacing-sm);
-    flex: 1 1 auto;
-    min-width: 0;
   }
 
   .command-header.has-content {
@@ -1154,178 +809,13 @@
   .fullscreen .command-header.tile-row { padding: 0 6px 0 5px; background: var(--bg-secondary); }
   .fullscreen .command-header.tile-row.focused { background: var(--bg-elevated); border-bottom-color: var(--border-focus); }
 
-  /* The header's chrome is not the command: a selection shows, and copies, "$ command" and nothing else. */
-  .collapse-toggle, .badge, .pty-context, .no-output, .enhanced-as, .controls {
-    user-select: none;
-  }
-
-  .collapse-toggle {
-    background: none;
-    border: none;
-    color: var(--fg-muted);
-    cursor: pointer;
-    padding: 0 2px;
-    font-size: 0.85em;
-    line-height: 1;
-  }
-
-  .collapse-toggle:hover {
-    color: var(--fg-primary);
-  }
-
-  .prompt {
-    color: var(--accent-green);
-    font-weight: bold;
-  }
-
-  /* The command, the last line and the place give way first (down to the command's own minimum), so a label is cut only
-     when nothing else is left to cut. */
-  .what > .command, .what > .last-line, .what > .pty-context {
-    flex-shrink: 1000;
-  }
-
-  .command {
-    color: var(--fg-primary);
-    min-width: 0;
-    display: flex;
-  }
-
-  /* One line, however long the command: a long script path wrapped the header onto three lines and pushed the
-     terminal down. The whole line is its tooltip. */
-  .command-text {
-    min-width: 0;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-
-  .badge {
-    font-size: 0.9em;
-  }
-
-  /* A long label ("Ended — the server no longer has this command") is cut before it lies over the buttons. */
-  .what > .badge, .what > .no-output, .what > .readonly-hint {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /* How it ended is a few characters, and always whole. */
-  .what > .badge:is(.success, .exit-code, .exit-finding, .exit-unknown) {
-    flex-shrink: 0;
-  }
-
-  /* Where the terminal is: shrinks (and ellipsizes) before the command or the controls do. */
-  .pty-context {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--spacing-xs);
-    min-width: 0;
-    flex: 1 1 auto;
-    overflow: hidden;
-    font-size: 0.8em;
-    color: var(--fg-muted);
-  }
-
-  .pty-context > span {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
-  }
-
-  .pty-host {
-    flex-shrink: 0;
-    padding: 0 4px;
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-  }
-
-  .pty-title {
-    font-style: italic;
-  }
-
-  .pty-title::before {
-    content: '\2014  ';
-  }
-
-  .badge.cancelled {
-    color: var(--accent-yellow);
-  }
-
-  .badge.backgrounded {
-    color: var(--accent-blue);
-  }
-
-  .badge.success {
-    color: var(--accent-green);
-  }
-
-  .badge.exit-code {
-    color: var(--stderr);
-  }
-
-  /* Muted: the server went, the command did not fail. */
-  .badge.cut-off,
-  .badge.exit-unknown {
-    color: var(--fg-muted);
-  }
-
-  .badge.exit-finding {
-    color: var(--fg-muted);
-  }
-
-  .badge.exit-finding[data-tone='finding'] {
-    color: var(--intent-info);
-  }
-
-  .badge.dismissed {
-    color: var(--accent-yellow);
-    font-style: italic;
-  }
-
-  .badge.abandoned {
-    color: var(--stderr);
-    font-style: italic;
-  }
-
-  /* Muted, never a warning colour: nothing broke — this is history read back from the saved record. */
-  .badge.recovered {
-    color: var(--fg-muted);
-    background: var(--bg-tertiary, transparent);
-    font-size: 0.75em;
-    padding: 0 0.4em;
-    border: 1px solid var(--border-color, var(--fg-muted));
-    border-radius: 3px;
-    letter-spacing: 0.02em;
-    white-space: nowrap;
-  }
-
-  .badge.readonly {
-    color: var(--fg-muted);
-    font-size: 0.75em;
-    padding: 0 0.4em;
-    border: 1px solid var(--fg-muted);
-    border-radius: 3px;
-    letter-spacing: 0.02em;
-  }
-
-  .badge.readonly[data-state='ended'] {
-    border-style: dashed;
-  }
-
-  .readonly-hint {
-    font-size: 0.75em;
-    color: var(--intent-warning, #b58900);
-  }
-
   .execution-block.recovered {
     border-left: 2px dashed var(--fg-muted);
     padding-left: var(--spacing-xs, 4px);
   }
 
   .controls {
+    user-select: none;
     margin-left: auto;
     display: flex;
     flex-wrap: wrap;
@@ -1383,88 +873,5 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
-  }
-
-  .error-message {
-    color: var(--stderr);
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
-
-  .info-message {
-    color: var(--info);
-    /* Several lines are several lines (/help prints a list), as in an error. */
-    white-space: pre-wrap;
-    word-break: break-word;
-    font-size: 0.9em;
-    font-style: italic;
-    padding: var(--spacing-xs) var(--spacing-sm);
-    background-color: color-mix(in srgb, var(--accent-blue) 10%, var(--bg-primary));
-    border-left: 2px solid var(--accent-blue);
-    border-radius: 2px;
-    margin: var(--spacing-xs) 0;
-  }
-
-  .enhanced-as {
-    color: var(--fg-muted);
-    font-size: 0.8em;
-    white-space: nowrap;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .no-output {
-    color: var(--fg-muted);
-    font-style: italic;
-    font-size: 0.8em;
-  }
-
-  .ai-response {
-    position: relative;
-    padding: var(--spacing-sm);
-    background-color: color-mix(in srgb, var(--accent-cyan) 8%, var(--bg-primary));
-    border-left: 2px solid var(--accent-cyan);
-    border-radius: 2px;
-    margin: var(--spacing-xs) 0;
-  }
-
-  .ai-response-content {
-    margin: 0;
-    white-space: pre-wrap;
-    word-break: break-word;
-    font-family: var(--font-mono);
-    font-size: var(--font-size);
-    color: var(--fg-primary);
-    line-height: 1.5;
-  }
-
-  .ai-cursor {
-    animation: blink 1s step-end infinite;
-    color: var(--accent-cyan);
-  }
-
-  @keyframes blink {
-    50% { opacity: 0; }
-  }
-
-  .copy-btn {
-    position: absolute;
-    top: var(--spacing-xs);
-    right: var(--spacing-xs);
-    padding: 2px 8px;
-    background: var(--bg-tertiary);
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    color: var(--fg-secondary);
-    font-size: 0.75em;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-
-  .copy-btn:hover {
-    background: var(--bg-hover);
-    color: var(--fg-primary);
-    border-color: var(--accent-cyan);
   }
 </style>

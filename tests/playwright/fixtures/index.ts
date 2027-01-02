@@ -461,11 +461,11 @@ export async function answerShutdown(page: Page, answer: "confirm" | "keep" = "c
 
 /**
  * The app menu (≡, top left of the rail; AppMenu.svelte): Settings, shortcuts, help, the active
- * desktop's Close and Shut down, the update row, Report a problem, Send feedback, and Reload / Exit /
+ * desktop's Close and Shut down, the update row, What's new, Report a problem, Send feedback, and Reload / Exit /
  * Close all. Opens it and picks the item by its test id (`app-menu-settings`, `app-reload`, ...).
  */
 export type AppMenuItem =
-  | "settings" | "shortcuts" | "help" | "desktop-close" | "desktop-shutdown" | "build" | "update" | "report" | "feedback"
+  | "settings" | "shortcuts" | "help" | "desktop-close" | "desktop-shutdown" | "build" | "update" | "changelog" | "report" | "feedback"
   | "reload" | "exit" | "close-all";
 
 export async function appMenu(page: Page, item: AppMenuItem): Promise<void> {

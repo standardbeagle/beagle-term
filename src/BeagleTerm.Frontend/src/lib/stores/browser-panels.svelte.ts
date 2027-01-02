@@ -82,6 +82,8 @@ export interface BrowserPanel {
   /** Proxy origin and real origin of the current page, to translate addresses the page reports. */
   proxyBase: string;
   targetOrigin: string;
+  /** The page shown asked for a window of its own, which a panel does not give. */
+  wantsWindow?: boolean;
   /** Bumped to force the iframe to reload even when its address did not change. */
   reload: number;
   /** Set when the proxy lookup failed, so the panel can say why it is blank. */
@@ -244,6 +246,7 @@ function createBrowserPanelStore() {
     panel.proxyBase = new URL(reply.proxyUrl).origin;
     panel.targetOrigin = reply.origin;
     panel.error = null;
+    panel.wantsWindow = false;
   }
 
   function newPage(id: string, reply: ProxyReply, title = ''): BrowserPanel {
@@ -410,6 +413,11 @@ function createBrowserPanelStore() {
     }
     // A fresh document starts without bodies capture; a watch that asked for them says so again.
     if (event.event === 'ready' && watching.get(panelId)?.bodies) tellPage(panelId);
+    if (event.event === 'window') {
+      panel.wantsWindow = true;
+      flushSync();
+      return;
+    }
     if (event.event === 'navigate' && event.url) {
       // The page is leaving the proxied origin: hand it to a proxy for the new one.
       void navigate(panelId, event.url).catch((e) => {
