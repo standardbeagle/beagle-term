@@ -28,5 +28,6 @@ else
   picture=(-pix_fmt yuv420p -color_range tv)
 fi
 # The same film for browsers that do not play the WebM; faststart puts the index first, so it starts before it is loaded.
-encode -i "$src" "${picture[@]}" -c:v libx264 -preset slow -crf 20 -c:a aac -b:a 160k -movflags +faststart "$out.mp4"
+# medium: slow took a third more processor time for a film no smaller and no better to look at.
+encode -i "$src" "${picture[@]}" -c:v libx264 -preset medium -crf 20 -c:a aac -b:a 160k -movflags +faststart "$out.mp4"
 limited "$out.mp4"
