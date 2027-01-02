@@ -256,13 +256,13 @@ const written = async (name, ok, ms) => {
   for (const end = Date.now() + ms; !ok(inFile(name)) && Date.now() < end;) await sleep(100);
   return inFile(name);
 };
-// The terminal's shell says when it reads, and works in the run's directory: a path on its screen is a link, and a click in the
-// terminal would open it. `prints` prints once it is told to, until its terminal is gone.
-fs.writeFileSync(path.join(app.dir, 'rc'), `cd '${app.dir}'
+// The terminal's shell, in the run's own home, says when it reads. It works in the run's directory: a path on its screen is a
+// link, and a click in the terminal would open it. `prints` prints once it is told to, until its terminal is gone.
+if (!windows) fs.writeFileSync(path.join(app.dir, 'home', '.bashrc'), `cd '${app.dir}'
 PS1='$ '
 PROMPT_COMMAND='echo reads > shell'
 prints() {
-  while [ -e rc ] && [ ! -e print ]; do sleep 0.2; done
+  while [ -d home ] && [ ! -e print ]; do sleep 0.2; done
   local n=0
   while seq $n $((n + 200)); do n=$((n + 200)); echo $n >> printed; sleep 0.02; done
 }
@@ -303,7 +303,7 @@ try {
   if (!windows) {
     // ---- a terminal: what its program got -------------------------------------------------------------------------------
     await enter(BAR);
-    await user.type(`bash --rcfile '${app.dir}/rc'`);
+    await user.type('bash');
     await user.key('Return');
     await until(`return !!document.querySelector(${JSON.stringify(TERMINAL)})`, 40_000);
     await written('shell', (said) => said !== null, 40_000);
@@ -329,9 +329,10 @@ try {
       await putAway();
     }
     await enter(TERMINAL);
-    await user.type(`sleep 8; printf '\\033]52;c;%s\\a' ${Buffer.from('copied much later').toString('base64')}`);
+    await user.type(`sleep 8; printf '\\033]52;c;%s\\a' ${Buffer.from('copied much later').toString('base64')}; echo yes > copied`);
     await user.key('Return');
-    await sleep(10_000);
+    await written('copied', Boolean, 40_000);
+    await sleep(2000);
     await enter(BAR);
     await user.key('ctrl+v');
     check('a program copies long after the last key', await holds(BAR, 'copied much later'), await page(value(BAR)));
