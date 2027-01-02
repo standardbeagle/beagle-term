@@ -26,7 +26,10 @@ export const PROOF_NOTICE = 'beagleterm.proof';
 /** More than this is not taken into the memory of a phone or a window; it can be seen with a player on its host. */
 export const MOST_SHOWN_BYTES = 200 * 1024 * 1024;
 
-const names = (kinds: ProofKind[]) => new Intl.ListFormat('en', { type: 'conjunction' }).format(kinds.map((k) => PROOF_NAME[k].toLowerCase()));
+function names(kinds: ProofKind[]): string {
+  const all = kinds.map((k) => PROOF_NAME[k].toLowerCase());
+  return [...all.slice(0, -2), all.slice(-2).join(' and ')].join(', ');
+}
 
 /** An agent before the last one brought it: it does not count for this one's work. */
 export const isEarlier = (p: Proof, piece: ProofPiece) => p.beganAt !== undefined && Date.parse(piece.at) < Date.parse(p.beganAt);

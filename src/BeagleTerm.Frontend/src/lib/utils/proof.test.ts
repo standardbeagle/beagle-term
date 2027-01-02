@@ -18,6 +18,7 @@ function host(...answers: unknown[]) {
 describe('proofWords', () => {
   it('says what is missing, and nothing of work that brought nothing yet', () => {
     expect(proofWords(proof({ stage: 'missing', missing: ['presentation', 'report'] }))).toBe('Finished, proof missing: presentation and executive report');
+    expect(proofWords(proof({ stage: 'missing', missing: ['video', 'presentation', 'report'] }))).toBe('Finished, proof missing: video, presentation and executive report');
     expect(proofWords(proof({}))).toBeNull();
     // What an agent before this one brought is not its own.
     expect(proofWords(proof({ pieces: [piece()], beganAt: '2027-01-01T10:00:00Z' }))).toBeNull();
