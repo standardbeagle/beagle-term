@@ -33,6 +33,7 @@ if [ -n "$summit" ] && ! command -v python3 >/dev/null; then
   echo "[record] no python3: recording without evidence for the review" >&2; summit=""
 fi
 export AGNT_DEMO_RENDERER="${AGNT_DEMO_RENDERER:-filmcut}"; renderer="$AGNT_DEMO_RENDERER"
+case $renderer in filmcut | ffmpeg) ;; *) echo "AGNT_DEMO_RENDERER is ffmpeg or filmcut, not '$renderer'" >&2; exit 2 ;; esac
 assemble_only=""; recut=""
 for a in "$@"; do case $a in --assemble-only) assemble_only=1; recut=1 ;; --only=*|--inspect*) recut=1 ;; esac; done
 
@@ -82,8 +83,9 @@ while :; do   # held until this run ends, so that fetching another pin leaves it
   if exec 7<"$engine/.source" && flock -s 7 && [ -f "$engine/.source" ]; then break; fi
 done
 if [ "$renderer" != ffmpeg ]; then
-  export AGNT_FILMCUT="${AGNT_FILMCUT:-$engine/filmcut/target/release/filmcut}"
-  [ -x "$AGNT_FILMCUT" ] || { echo "[record] no filmcut at $AGNT_FILMCUT: build it there, or name one with AGNT_FILMCUT" >&2; exit 1; }
+  AGNT_FILMCUT=$(realpath -m "${AGNT_FILMCUT:-$engine/filmcut/target/release/filmcut}"); export AGNT_FILMCUT   # the engine runs in another folder
+  "$AGNT_FILMCUT" >/dev/null 2>&1 </dev/null && starts=0 || starts=$?   # without a command it ends with 1; 126 and up: it did not start
+  [ "$starts" -lt 126 ] || { echo "[record] no filmcut that starts at $AGNT_FILMCUT: build it there, or name one with AGNT_FILMCUT" >&2; exit 1; }
 fi
 if [ -n "$summit" ]; then
   mkdir "$evidence/bin"

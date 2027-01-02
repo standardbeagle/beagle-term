@@ -45,7 +45,7 @@ can_build_film() {   # say everything that is missing at once, before anything i
   [ ${#missing[@]} = 0 ] || { printf '[fetch-engine] filmcut, which makes the film, cannot be built here. Missing:%s (deploy-build-deps.sh in dev-setup installs the libraries)\n' \
     "$(printf ' %s,' "${missing[@]}" | sed 's/,$//')" >&2; exit 1; }
 }
-if [ ! -f "$eng/$ready" ] || { [ -n "$film" ] && ! film_ready; }; then
+if [ ! -f "$eng/.source" ] || [ ! -f "$eng/$ready" ] || { [ -n "$film" ] && ! film_ready; }; then
   [ -z "$film" ] || film_ready || can_build_film
   mkdir -p "$cache"
   exec 9>"$cache/.lock"                   # two recordings on one host fetch once
