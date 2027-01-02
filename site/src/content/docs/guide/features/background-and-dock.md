@@ -31,9 +31,11 @@ After 5 seconds, `unit-tests` fails and stays in the dock marked `failed`. Becau
 
 ## Putting work out of the way
 
+![Background moves a deploy script aside but ls queues; /x npm run build leaves the prompt free, running as a miniature in the dock](film:send-to-background)
+
 When a slow console command is taking up space on your desktop, click **Background** (tooltip "Move to background") beside `Running...` to move its block out of the way. It doesn't go to the dock. Instead, its block reads `(backgrounded)` and shows `✓` or its exit code once the command finishes.
 
-Today, output printed after you click **Background** doesn't appear in that block; the fix that streams it there isn't in the latest release yet. Either way, the command still holds the desktop's shell, so the command bar reads `Still running <command>... (type to queue)` and runs any lines you type after it finishes.
+Output printed after you click **Background** appears in that block. The command still holds the desktop's shell, so the command bar reads `Still running <command>... (type to queue)` and runs any lines you type after it finishes.
 
 If you want your prompt free right away, start the work with `/x <program>` or `Start-Job` instead. Don't use bash `./build.sh &`, because it gets no dock item and its block just says `no output`; for a shell build, use `bctl op start`. Because a terminal already leaves your prompt free, docking it with the **Dock** button in its header or `Ctrl+Shift+D` only makes room on the desktop while the terminal keeps running.
 
@@ -77,7 +79,9 @@ Because cards, items, and the dock itself each have a `⋯` menu, they're easy t
 
 ## When work ends and when it needs you
 
-Finished console commands stay on the desktop with `✓` or their exit code and their output (aside from the **Background** limit above). Finished `/x` terminals also keep their output and show an exit code such as `exit 1`. Those still in the console offer **Rerun**, **Fullscreen**, and **✕**; one in its own pane (for example, after it was docked) has no **Rerun** button. Reloading the window drops finished terminal blocks, while console commands return from command history with only their first rows.
+![Docked npm test failing while another desktop is open; its card waits with exit 1 until switching back and opening it](film:failed-until-seen)
+
+Finished console commands stay on the desktop with `✓` or their exit code and their output. Finished `/x` terminals also keep their output and show an exit code such as `exit 1`. Those still in the console offer **Rerun**, **Fullscreen**, and **✕**; one in its own pane (for example, after it was docked) has no **Rerun** button. Reloading the window drops finished terminal blocks, while console commands return from command history with only their first rows.
 
 - **Succeeded items** leave the dock and move to the dock's own `⋯` menu (for example, `beagle-demo: report (done)`, where `beagle-demo` is the project's name). Open an entry to read its output. That menu also holds **Clear finished (1)**, **Stop all N background jobs** (when two or more are running), and **Hide background work**.
 - **Failed items** stay in the dock marked `failed` until you've seen them: either you open their output, or they sit in front of you for 8 seconds while you're at the window. While you're away, they wait in the dock. Once you've seen them, they move to the dock's own `⋯` menu marked `(failed)` (for example, `beagle-demo: unit-tests (failed)`), keeping their full output.
@@ -127,11 +131,12 @@ Both `wait` commands report their outcome through their exit code:
 | --- | --- | --- |
 | `0` | The command exited with `0` | The terminal reached the target state |
 | Command's non-zero code | The command's own exit code | — |
+| `122` | The session server stopped while the operation was running | — |
 | `124` | The command is still running when `--timeout` expires | `--timeout` expired before the state was reached |
 | `125` | The operation ID is unknown | The terminal doesn't exist or ended first |
 | `130` | The operation was canceled | — |
 
-If the session server stops while an operation is running, that command never runs again by itself. Exit code `122` for that case and `bctl op start --rerun` to run it again automatically aren't in the latest release yet.
+If the session server stops while an operation is running, the command doesn't run again by itself and `bctl op wait` exits with `122`. With `bctl op start --rerun`, the session server runs it again from the start. Even then, command lines that push, publish, deploy, or merge never repeat.
 
 See the [bctl reference](../../reference/bctl/) for all flags, or the [agent plugin](../../agents/plugin/) and [MCP tools reference](../../reference/mcp-tools/) to give coding agents the same controls as MCP tools.
 
@@ -157,4 +162,4 @@ printf '\e]1337;BeagleStatus=building\a' > /dev/tty
 
 Closing the BeagleTerm window doesn't stop any of these jobs, operations, or terminals, because the session server owns them. Stopping the session server or rebooting the machine does end them all; see [Persistence](../../features/persistence/).
 
-Today, BeagleTerm doesn't restart stopped programs after a crash or reboot; [Services](../../features/services/) handles that, and it isn't in the latest release yet.
+After a session server restart, plain shells reopen, while jobs are gone. A command or program that was cut off does not restart on its own (its terminal offers **Run again**), unless it is an operation started with `--rerun`. A program that must stay on should be a service, which comes back after a crash, a session server restart, or a reboot; see [Services](../../features/services/).

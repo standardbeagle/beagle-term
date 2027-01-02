@@ -3,11 +3,13 @@ title: Services
 description: Keep dev servers, feeds, and looping agents running across crashes, session server restarts, and reboots.
 ---
 
-Services aren't in the latest release yet, so its `bctl` doesn't have these commands.
+Services require BeagleTerm v1.2.0-beta.4 or later; `bctl` in older versions doesn't have these commands.
 
 If a dev server, a feed, or a looping coding agent crashes overnight, nobody is around to start it again. In BeagleTerm, a **service** is a program meant to stay on by itself.
 
 BeagleTerm's **session server** (the process that owns your terminals) watches each service on the host where you declare it—either your own machine or another connected host—and keeps it running under a restart rule you choose (`always` by default). Under that rule, the service comes back after a crash, a server restart, or a reboot, and before every start the server attaches to any copy still running instead of launching a second one.
+
+![Dev server added as web with bctl and Allow clicked; after kill -9 it returns with a new process ID, then Stop keeps it stopped](film:services)
 
 ## Declare, check, and control a service
 
