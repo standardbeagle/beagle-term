@@ -15,7 +15,7 @@
  * order). Only the ACTIVE desktop's dock is a target: a process from another desktop (a rail row)
  * is never over it. A release anywhere else, Esc, or a cancelled pointer moves nothing.
  *
- * Panes (Terminal.svelte) register the active desktop's pane boxes. Over a pane the zone under
+ * Panes (terminal/pane-sizes.svelte.ts) register the active desktop's pane boxes. Over a pane the zone under
  * the pointer lights, Windows-snap style (utils/pane-drop.ts): an edge band splits that pane on
  * that side, the middle swaps the two panes. A drop is a layout operation on the desktop's pane
  * tree — `dropOnPane`, which is desktop-panes `movePane` (tmux join-pane) or `swap` (swap-pane),
@@ -50,7 +50,7 @@ export interface DockDropZone {
   columnAt?(x: number, y: number, exceptId: string): { column: string; before: string | null } | null;
 }
 
-/** One desktop's panes, as drawn now (Terminal.svelte registers the panes of its desktop). */
+/** One desktop's panes, as drawn now (terminal/pane-sizes.svelte.ts registers the panes of its desktop). */
 export interface PaneDropTargets {
   desktopId: string;
   /**
