@@ -132,7 +132,8 @@ sealed class BacklogFolderReadDriver : IScenarioDriver
             case "letsGo" or "refusedNew" or "refusedKnown":
                 var (outcome, _, problem) = await _backlog.ReleaseFilesAsync(_id, [TheFile], null, byUser: true, CancellationToken.None).WaitAsync(Bound);
                 _openAtRelease = _changed;
-                if (outcome == BacklogService.Outcome.Done != (r.Action == "letsGo")) return Reply.Fault($"the release was answered {outcome}: {problem}");
+                // With a change there, an answer other than the model's shows in what is observed.
+                if (outcome == BacklogService.Outcome.Done != (r.Action == "letsGo")) return Reply.Refused("other-answer", $"the release was answered {outcome}: {problem}");
                 break;
             default: return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
         }
