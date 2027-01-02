@@ -16,6 +16,12 @@ internal sealed record TmanResult(int ExitCode, string Stdout, string Stderr, bo
         if (TmanExec.SaysNoTman(ExitCode, Stderr)) return "no-tman";
         return "ok";
     }
+
+    /// <summary>Whether it was the machine that ended it: tman failed there, or its ssh turned the sign-in away. One that is off says neither.</summary>
+    public bool IsFromTheMachine(bool viaSsh) => Verdict(viaSsh) != "unreachable"
+        || !TimedOut && !StartFailed && TurnedAway.Any(t => Stderr.Contains(t, StringComparison.Ordinal));
+
+    private static readonly string[] TurnedAway = ["Permission denied", "Host key verification failed", "Connection refused"];
 }
 
 /// <summary>A way to start a program on a machine: locally, over ssh, or in a WSL distro of this host.</summary>

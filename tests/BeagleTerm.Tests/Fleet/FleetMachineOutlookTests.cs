@@ -114,6 +114,26 @@ public sealed class FleetMachineOutlookTests
         Assert.All(machine.Runs, r => Assert.Equal(((long?)null, (long?)null), (r.ExpectedStartAt, r.ExpectedEndAt)));
     }
 
+    private sealed class OverSsh : ITmanTransport
+    {
+        public string Machine => "big";
+        public bool ViaSsh => true;
+        public (string File, IReadOnlyList<string> Args) CommandFor(IReadOnlyList<string> tmanArgs) => ("ssh", tmanArgs);
+    }
+
+    [Theory]
+    [InlineData(-1, "", true, "Off")]
+    [InlineData(255, "ssh: connect to host big port 22: No route to host", false, "Off")]
+    [InlineData(255, "mira@big: Permission denied (publickey).", false, "It is on, but what it does could not be read")]
+    [InlineData(3, "tman: its state is locked", false, "It is on, but what it does could not be read")]
+    [InlineData(0, "", false, "It is on, but what it does could not be read")]   // an answer that is no report
+    public async Task OnlyAMachineThatIsNotThere_IsOff(int exit, string stderr, bool timedOut, string text)
+    {
+        var poller = new FleetMachinePoller(new OverSsh(), TimeSpan.FromSeconds(15)) { Run = (_, _, _, _) => Task.FromResult(new TmanResult(exit, "", stderr, timedOut, false)) };
+        var poll = await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(text, Assert.Single(FleetMachineOutlook.From(Snapshot((Spec("big"), poll)), NoWindows, Now)!.Machines).Text);
+    }
+
     [Fact]
     public void AComputerOnItsOwn_WithNothingThatSchedules_IsLeftToMeasureItself()
     {

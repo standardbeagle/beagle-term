@@ -71,6 +71,7 @@ internal sealed class FleetMachineOutlook(FleetAllocations allocations, TimeProv
     private static string? WhyAway(FleetMachineWire m) => m.State switch
     {
         "unreachable" when m.PolledAt is null => null,
+        "unreachable" or "stale" when m.Answers == true => "It is on, but what it does could not be read",
         "unreachable" or "asleep" => "Off",
         "stale" => "Does not answer now",
         _ => null,
