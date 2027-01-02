@@ -24,7 +24,7 @@ import (
 const backlogUsage = `bctl backlog — queue agent sessions for a project; they start when they are ready and there is room
 
   bctl backlog add [--project P] [--agent claude|agy] [--model M] [--effort E]
-                        [--title T] [--cwd DIR] [--branch B]
+                        [--title T] [--cwd DIR] [--branch B] [--proof KIND=WHEN,…]
                         [--priority urgent|high|normal|low] [--desktop D] [--cores N] [--mem MB]
                         [--source KIND:REF] [--url URL] [--settles-branches] [--json]
                         (-- PROMPT… | --prompt-file F | stdin)
@@ -138,6 +138,8 @@ type backlogAdd struct {
 	Source                                                               backlogSource
 	// Branch is where its work starts and ends; empty: the project's, else the repository's default.
 	Branch string
+	// Proof is what it is to bring when it is finished ("video=never"); empty: what its project wants.
+	Proof string
 	// SettlesBranches: it settles all that is left over in the project; the daemon has the prompt when none is given.
 	SettlesBranches bool
 }
@@ -169,7 +171,7 @@ func (a backlogAdd) params(callerCwd string) (map[string]any, error) {
 	a.Priority = backlogPriority(a.Priority)
 	params := map[string]any{"prompt": a.Prompt, "source": a.Source}
 	for k, v := range map[string]string{"project": a.Project, "agent": a.Agent, "model": a.Model, "effort": a.Effort, "title": a.Title,
-		"priority": a.Priority, "desktop": a.Desktop, "cwd": a.Cwd, "baseBranch": a.Branch} {
+		"priority": a.Priority, "desktop": a.Desktop, "cwd": a.Cwd, "baseBranch": a.Branch, "proof": a.Proof} {
 		if v != "" {
 			params[k] = v
 		}
@@ -274,30 +276,34 @@ func checkAssigned(raw json.RawMessage, asked map[string]any) error {
 	return nil
 }
 
-// checkBranchKept refuses an answer to an add whose item does not name the branch asked for: a session server from before base branches
-// ignores it, and the work would start from the repository's default. The item is taken out again.
-func checkBranchKept(raw json.RawMessage, params map[string]any, remove func(id string) error) error {
-	want, _ := params["baseBranch"].(string)
-	if want == "" {
-		return nil
+// checkAddKept refuses an answer to an add whose item leaves out the branch or the proof asked for: an older session server ignores them,
+// and the work would start from the repository's default, or be asked for other proof. The item is taken out again.
+func checkAddKept(raw json.RawMessage, params map[string]any, remove func(id string) error) error {
+	for _, k := range []struct{ name, old, without string }{
+		{"baseBranch", "this host's session server is too old to start work from a branch", "it"},
+		{"proof", "this host's session server is too old to be told what proof a task brings", "that"},
+	} {
+		want, _ := params[k.name].(string)
+		if want == "" {
+			continue
+		}
+		var r struct {
+			Item map[string]any `json:"item"`
+		}
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return fmt.Errorf("the session server's answer can't be read: %v", err)
+		}
+		// The proof comes back in the daemon's own order.
+		if got, _ := r.Item[k.name].(string); got == want || k.name == "proof" && got != "" {
+			continue
+		}
+		id, _ := r.Item["id"].(string)
+		if err := remove(id); err != nil {
+			return fmt.Errorf("%s, and %s is in the backlog without %s: remove it (%v)", k.old, id, k.without, err)
+		}
+		return errors.New(k.old + "; nothing was queued")
 	}
-	var r struct {
-		Item struct {
-			ID         string  `json:"id"`
-			BaseBranch *string `json:"baseBranch"`
-		} `json:"item"`
-	}
-	if err := json.Unmarshal(raw, &r); err != nil {
-		return fmt.Errorf("the session server's answer can't be read: %v", err)
-	}
-	if deref(r.Item.BaseBranch) == want {
-		return nil
-	}
-	const old = "this host's session server is too old to start work from a branch"
-	if err := remove(r.Item.ID); err != nil {
-		return fmt.Errorf("%s, and %s is in the backlog without it: remove it (%v)", old, r.Item.ID, err)
-	}
-	return errors.New(old + "; nothing was queued")
+	return nil
 }
 
 // backlogTagRule sends a source's items with Tag to an agent, model and effort of their own.
@@ -768,6 +774,7 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 		a.Title, flags = takeStringFlag(flags, "--title")
 		a.Cwd, flags = takeStringFlag(flags, "--cwd")
 		a.Branch, flags = takeStringFlag(flags, "--branch")
+		a.Proof, flags = takeStringFlag(flags, "--proof")
 		a.Priority, flags = takeStringFlag(flags, "--priority")
 		a.Desktop, flags = takeStringFlag(flags, "--desktop")
 		cores, flags = takeStringFlag(flags, "--cores")
@@ -845,7 +852,7 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 		if code != 0 {
 			return code
 		}
-		if err := checkBranchKept(raw, params, func(id string) error {
+		if err := checkAddKept(raw, params, func(id string) error {
 			if _, code := call("backlog.remove", map[string]any{"id": id}); code != 0 {
 				return errors.New("it could not be removed")
 			}

@@ -35,6 +35,7 @@ func backlogMCPTools() []mcpTool {
 				"effort":   effort,
 				"title":    str("One line the queue shows (up to 120). Default: the prompt's first line."),
 				"priority": {"type": "string", "enum": backlogPriorities, "description": "urgent | high | normal (default; medium is the same) | low."},
+				"proof":    str("What proof it brings when it is finished, where that is not what its project wants: video=never,report=always. Kinds: video, presentation, report, press-release; each always, when-it-applies or never."),
 				"desktop":  str("The desktop (id or name) to put its terminal on when it starts."),
 				"settles_branches": map[string]any{"type": "boolean", "description": "It merges or drops every branch left over in the project, " +
 					"so it is not held by them. One per project; with an empty prompt it gets the standard one."},
@@ -43,7 +44,7 @@ func backlogMCPTools() []mcpTool {
 					"description": "Where the work came from: {kind, ref, url}, e.g. {kind: \"github\", ref: \"owner/repo#12\", url}. Default {kind: \"mcp\"}."},
 			}, "prompt"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
-				add := backlogAdd{Project: strArg(a, "project"), Cwd: strArg(a, "cwd"), Branch: strArg(a, "branch"), Agent: strArg(a, "agent"),
+				add := backlogAdd{Project: strArg(a, "project"), Cwd: strArg(a, "cwd"), Branch: strArg(a, "branch"), Proof: strArg(a, "proof"), Agent: strArg(a, "agent"),
 					Model: strArg(a, "model"), Effort: strArg(a, "effort"),
 					Prompt: strArg(a, "prompt"), Title: strArg(a, "title"), Priority: strArg(a, "priority"),
 					Desktop: strArg(a, "desktop"), Source: backlogSource{Kind: "mcp"},
@@ -80,7 +81,7 @@ func backlogMCPTools() []mcpTool {
 				if err != nil {
 					return "", err
 				}
-				if err := checkBranchKept(json.RawMessage(said), params, func(id string) error {
+				if err := checkAddKept(json.RawMessage(said), params, func(id string) error {
 					_, err := backlogCall(s, a, "backlog.remove", map[string]any{"id": id})
 					return err
 				}); err != nil {

@@ -1,4 +1,5 @@
 using System.Globalization;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Settings;
 
 namespace BeagleTerm.SessionServer.Proof;
@@ -30,19 +31,24 @@ internal sealed record ProofSettings
     public int TaskMegabytes { get; init; } = 300;
     public int HostGigabytes { get; init; } = 20;
     public OldVideos OldVideos { get; init; } = new();
+    /// <summary>Who writes the texts made from proof, and who reads them after.</summary>
+    public ProofModelName Writer { get; init; } = new(ProofModelName.Agy, "gemini-4-neon-high");
+    public ProofModelName Reviewer { get; init; } = new(ProofModelName.Codex, "gpt-6.3-astra");
 
     // A record compares collections by reference; the settings file asks whether the values are others.
     public bool Equals(ProofSettings? other) => other is not null && ToString() == other.ToString();
     public override int GetHashCode() => ToString().GetHashCode(StringComparison.Ordinal);
     public override string ToString() => string.Join("; ", [WishText(Wishes), .. Projects.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{p.Key}: {WishText(p.Value)}"),
-        $"{Private.Count} private names {string.Join(',', Private).GetHashCode(StringComparison.Ordinal)}", $"{TaskMegabytes} MB a task, {HostGigabytes} GB in all", $"{OldVideos}"]);
+        $"{Private.Count} private names {string.Join(',', Private).GetHashCode(StringComparison.Ordinal)}", $"{TaskMegabytes} MB a task, {HostGigabytes} GB in all", $"{OldVideos}", $"{Writer} writes, {Reviewer} reviews"]);
 
     internal static SettingsFile<ProofSettings> In(string directory, Action<string> log) =>
         new(Path.Combine(directory, FileName), () => new ProofSettings(), Set, log);
 
-    /// <summary>What a task's agent is asked for: the project's wishes over this computer's.</summary>
-    internal IReadOnlyList<ProofAsk> AsksOf(string project) => [.. ProofKinds.All
-        .Select(kind => (kind, wish: Projects.GetValueOrDefault(project)?.TryGetValue(kind, out var own) == true ? own : Wishes[kind]))
+    /// <summary>What a task's agent is asked for: the task's own wishes over its project's, and those over this computer's.</summary>
+    /// <param name="own">What was chosen as the task was queued (<see cref="BacklogItem.Proof"/>).</param>
+    internal IReadOnlyList<ProofAsk> AsksOf(string project, IReadOnlyDictionary<string, ProofWish>? own = null) => [.. ProofKinds.All
+        .Select(kind => (kind, wish: own?.TryGetValue(kind, out var its) == true ? its
+            : Projects.GetValueOrDefault(project)?.TryGetValue(kind, out var theirs) == true ? theirs : Wishes[kind]))
         .Where(k => k.wish != ProofWish.Never).Select(k => new ProofAsk(k.kind, k.wish == ProofWish.WhenItApplies))];
 
     internal static string Word(ProofWish wish) => wish switch { ProofWish.Always => "always", ProofWish.Never => "never", _ => "when-it-applies" };
@@ -68,6 +74,28 @@ internal sealed record ProofSettings
     internal static string WishText(IReadOnlyDictionary<string, ProofWish> wishes) =>
         string.Join(',', ProofKinds.All.Where(wishes.ContainsKey).Select(k => $"{k}={Word(wishes[k])}"));
 
+    /// <summary>Each kind and its word, for the wire.</summary>
+    internal static IReadOnlyDictionary<string, string> Words(IReadOnlyDictionary<string, ProofWish> wishes) =>
+        ProofKinds.All.Where(wishes.ContainsKey).ToDictionary(k => k, k => Word(wishes[k]), StringComparer.Ordinal);
+
+    internal string OldVideosWord => OldVideos.Days is { } days ? days.ToString(CultureInfo.InvariantCulture) : OldVideos.WhenFull ? "when-full" : "keep";
+
+    /// <summary>The lines of the file that say what each project wants otherwise, with one project's wishes changed; none: it has the computer's.</summary>
+    internal IReadOnlyList<string> ProjectLines(string key, IReadOnlyDictionary<string, ProofWish> wishes) =>
+        [.. Projects.Where(p => p.Key != key).Append(new(key, wishes)).Where(p => p.Value.Count > 0).OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{WishText(p.Value)} {p.Key}")];
+
+    /// <summary>A project has another key. What the new one wants already stays. The problem, or null.</summary>
+    internal static string? MoveProject(SettingsFile<ProofSettings> file, string from, string to)
+    {
+        // Twice, as before every change of the list: what somebody wrote into the file just now counts once two looks found it.
+        file.Look();
+        file.Look();
+        var now = file.Now;
+        if (!now.Projects.TryGetValue(from, out var wishes)) return null;
+        var rest = now with { Projects = now.Projects.Where(p => p.Key != from).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal) };
+        return file.Write([], ("project", rest.ProjectLines(to, rest.Projects.GetValueOrDefault(to) ?? wishes)));
+    }
+
     internal static ProofSettings Set(ProofSettings s, string name, string? value)
     {
         return name switch
@@ -82,6 +110,8 @@ internal sealed record ProofSettings
                 : throw new FormatException($"project takes what it wants and then its key, such as  project \"video=never git:example.com/app\", at most {MaxProjects} times"),
             "private" => value is { Length: >= 3 and <= 200 } && s.Private.Count < MaxPrivate ? s with { Private = [.. s.Private, value] }
                 : throw new FormatException($"private takes one name of 3 to 200 characters, at most {MaxPrivate} times"),
+            "writer" => s with { Writer = ProofModelName.Parse(value) },
+            "reviewer" => s with { Reviewer = ProofModelName.Parse(value) },
             "task-mb" => s with { TaskMegabytes = Number(10, 10_000) },
             "host-gb" => s with { HostGigabytes = Number(1, 10_000) },
             "old-videos" => s with

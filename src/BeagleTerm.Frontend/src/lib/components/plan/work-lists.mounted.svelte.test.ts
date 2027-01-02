@@ -842,6 +842,23 @@ describe('adding work', () => {
     expect(addWork.prompt).toBe('');
   });
 
+  it('sends what proof was chosen for it, only where the host can be told', async () => {
+    await seed([]);
+    await open({ hostKey: 'local', project: APP });
+    expect(one('add-work-choose-proof'), 'a host from before it would leave it out').toBeNull();
+    backlogStore.stateChanged({ sessionManagerId: 'sm1', takesProof: true });
+    await settle();
+    await click(one('add-work-choose-proof'));
+    await choose(field<HTMLSelectElement>('proof-video'), 'never');
+    await choose(field<HTMLSelectElement>('proof-report'), 'always');
+    await choose(field<HTMLSelectElement>('proof-report'), '');
+    await type(field<HTMLTextAreaElement>('prompt'), 'Fix the login bug');
+    await click(field('submit'));
+    expect(sent('backlog:add').at(-1)).toMatchObject({ proof: 'video=never' });
+    // Its answer: the form is every test's, and stays busy until it has one.
+    await answer('backlog:add', { item: wire('p1') });
+  });
+
   it('asks for a plan at once and a notice only when that is ticked, and only where a host plans', async () => {
     await seed([]);
     await open({ hostKey: 'local', project: APP });

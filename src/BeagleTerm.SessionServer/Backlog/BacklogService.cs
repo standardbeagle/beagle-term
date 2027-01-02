@@ -1489,7 +1489,7 @@ internal sealed partial class BacklogService : IDisposable
         string? Model = null, string? Effort = null, bool AsksPermissions = false, string? AddedBy = null,
         bool SettlesBranches = false, IReadOnlyList<Posts.CarriedAnswer>? UserAnswers = null, bool UnassignedHost = false,
         string? Id = null, IReadOnlyList<BacklogFile>? Files = null, bool PlanNow = false, bool NotifyOnPlan = false,
-        string? BaseBranch = null);
+        string? BaseBranch = null, string? Proof = null);
 
     /// <summary>
     /// Queues an item at the end of its project's priority band. <c>Duplicate</c>, with the item there is: the project's old branches have
@@ -1530,6 +1530,7 @@ internal sealed partial class BacklogService : IDisposable
                 Files = r.Files is { Count: > 0 } ? r.Files : null,
                 Cwd = r.Cwd,
                 BaseBranch = r.BaseBranch,
+                Proof = r.Proof,
                 Priority = r.Priority,
                 Rank = BacklogOrder.RankAtEnd(items, r.Project),
                 Estimate = r.Estimate,

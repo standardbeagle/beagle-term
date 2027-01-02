@@ -34,10 +34,25 @@ public sealed class ProofSettingsTests : IDisposable
     [InlineData("old-videos \"0\"")]
     [InlineData("host-gb \"many\"")]
     [InlineData("private \"ab\"")]
+    [InlineData("writer \"claude:opus\"")]
+    [InlineData("reviewer \"gpt\"")]
     public void A_line_that_can_not_be_understood_is_said_and_changes_nothing(string line)
     {
         Assert.Equal(new ProofSettings(), Read(line, out var problem));
         Assert.Contains(ProofSettings.FileName, problem);
+    }
+
+    [Fact]
+    public void What_a_project_wants_moves_with_it_unless_the_new_one_wants_something()
+    {
+        Read("project \"video=never folder:/a\"\nproject \"video=always folder:/b\"\nproject \"report=never folder:/c\"\n", out _);
+        var file = ProofSettings.In(_temp.Path, _ => { });
+        Assert.Null(ProofSettings.MoveProject(file, "folder:/a", "repo:x"));
+        Assert.Null(ProofSettings.MoveProject(file, "folder:/b", "folder:/c"));
+        Assert.Null(ProofSettings.MoveProject(file, "folder:/none", "folder:/d"));
+        var projects = ProofSettings.In(_temp.Path, _ => { }).Now.Projects;
+        Assert.Equal(["folder:/c", "repo:x"], projects.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal((ProofWish.Never, ProofWish.Never), (projects["repo:x"][ProofKinds.Video], projects["folder:/c"][ProofKinds.Report]));
     }
 
     [Fact]

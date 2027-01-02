@@ -49,7 +49,7 @@ internal sealed class ProofService(ProofStore store, SettingsFile<ProofSettings>
     internal string? Begin(BacklogItem item)
     {
         if (!ProofStore.IsItem(item.Id) || item.IsBranchSettler) return null;
-        var asked = settings.Now.AsksOf(item.Project);
+        var asked = settings.Now.AsksOf(item.Project, WishesOf(item));
         ProofRecord record;
         try
         {
@@ -60,6 +60,16 @@ internal sealed class ProofService(ProofStore store, SettingsFile<ProofSettings>
         catch (Exception ex) when (Unusable(ex)) { ServerLog.Log($"proof: {item.Id} starts without being asked for proof ({ex.GetType().Name})"); return null; }
         return asked.Count == 0 ? null : AskText(item.Id, asked, record.Comment);
     }
+
+    /// <summary>What was chosen for this task alone. What can't be read (a newer build's) chooses nothing.</summary>
+    private static IReadOnlyDictionary<string, ProofWish>? WishesOf(BacklogItem item)
+    {
+        try { return item.Proof is { } own ? ProofSettings.ParseWishes(own) : null; }
+        catch (FormatException) { return null; }
+    }
+
+    /// <summary>The bytes of all proof on this computer.</summary>
+    internal long UsedBytes() => store.List().Sum(r => r.Bytes);
 
     /// <summary>The item's agent is finished, and said that its task is solved or ended so.</summary>
     /// <param name="ended">When, if that is known: an agent that began after it is another.</param>
@@ -306,7 +316,7 @@ internal sealed class ProofService(ProofStore store, SettingsFile<ProofSettings>
         {
             if (delete) DropVideos(records, _ => true, over);
         }
-        else throw new Refusal("full", $"The proof on this computer has reached its limit of {now.HostGigabytes} GB. The user sets that limit and what becomes of old videos in Settings, Proof");
+        else throw new Refusal("full", $"The proof on this computer has reached its limit of {now.HostGigabytes} GB. The user sets that limit and what becomes of old videos in Settings, Finished work");
     }
 
     /// <summary>Deletes videos of accepted work, the oldest first, until <paramref name="enough"/> bytes are free. Reports are never deleted.</summary>

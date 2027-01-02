@@ -22,6 +22,7 @@ internal sealed class BacklogMessageHandler : IMessageHandler
     private const int MaxTitleChars = 120;
     private const int MaxDesktopChars = 256;
     private const int MaxProjectNameChars = 256;
+    private const int MaxProofChars = 200;
 
     private readonly MessageSender _sender;
     private readonly BridgeRequestPipeline _pipeline;
@@ -246,10 +247,10 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         var prompt = Str(p, "prompt", MaxPromptChars) ?? "";
         if (Bad(p, "project", MaxKeyChars) || Bad(p, "cwd", MaxPathChars) || Bad(p, "agent", 16) || Bad(p, "priority", 16)
             || Bad(p, "model", MaxModelChars) || Bad(p, "effort", 16)
-            || Bad(p, "title", MaxTitleChars) || Bad(p, "desktop", MaxDesktopChars) || Bad(p, "projectName", MaxProjectNameChars)) return null;
+            || Bad(p, "title", MaxTitleChars) || Bad(p, "desktop", MaxDesktopChars) || Bad(p, "projectName", MaxProjectNameChars) || Bad(p, "proof", MaxProofChars)) return null;
         var args = new Dictionary<string, object?> { ["prompt"] = prompt, ["source"] = new Dictionary<string, object?> { ["kind"] = "window" } };
         foreach (var (name, max) in new[] { ("project", MaxKeyChars), ("cwd", MaxPathChars), ("agent", 16), ("model", MaxModelChars), ("effort", 16), ("priority", 16),
-                     ("title", MaxTitleChars), ("desktop", MaxDesktopChars), ("projectName", MaxProjectNameChars) })
+                     ("title", MaxTitleChars), ("desktop", MaxDesktopChars), ("projectName", MaxProjectNameChars), ("proof", MaxProofChars) })
             if (Str(p, name, max) is { } v) args[name] = v;
         foreach (var name in new[] { "unassignedHost", "planNow", "notifyOnPlan" })
         {

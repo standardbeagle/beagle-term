@@ -322,7 +322,8 @@ public sealed class RemoteHostWatchTests
         Assert.False(rig.Registry.TryGet(RemoteHostWatch.RouteIdFor(Box), out _));
         Assert.Empty(rig.Wired);
         Assert.Equal(0, rig.Announced);
-        Assert.Contains(rig.Pushes(), p => p.GetProperty("hosts")[0].GetProperty("state").GetString() == "offline");
+        // The state is there a moment before the message that says so.
+        await EventWaiters.WaitForConditionAsync(() => rig.Pushes().Any(p => p.GetProperty("hosts")[0].GetProperty("state").GetString() == "offline"), Bound, "the phone to be told");
 
         // The daemon starts at the computer: the next attempt (after the backoff) attaches.
         rig.Manager.Fail = null;
