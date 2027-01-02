@@ -58,6 +58,10 @@ when  frontend src/* tests/* third_party/XTerm.NET/* scripts/* tools/lint/* Dire
 when  frontend Directory.Packages.props global.json nuget.config .tman.kdl .github/workflows/fast-checks.yml
 left  frontend type check, all of vitest, the production build (tman check, tman vitest); the installers' own tests (scripts/tests/)
 
+check site fast-checks.yml site
+when  site docs/* site/* assets/icon/* .github/workflows/fast-checks.yml
+left  site the site's own tests and its build, which checks links, films and size (npm ci, npm test, npm run build in site/)
+
 check precompiled fast-checks.yml precompiled
 when  precompiled Precompile.targets Directory.Build.* Directory.Packages.props global.json *.csproj scripts/build.sh
 when  precompiled scripts/publish-windows.ps1 scripts/verify-package.ps1 scripts/tests/precompiled.test.sh .github/workflows/fast-checks.yml
