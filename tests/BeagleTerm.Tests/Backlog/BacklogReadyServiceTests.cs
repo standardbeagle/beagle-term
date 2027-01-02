@@ -502,6 +502,28 @@ public sealed class BacklogReadyServiceTests : IDisposable
     }
 
     [Fact]
+    public void Without_a_planner_nothing_is_asked_and_everyone_up_the_chain_is_told()
+    {
+        var s = NewService();
+        var (x, direct, second) = (Add(s), Add(s), Add(s));
+        Give(s, x, Plan("x"));
+        Give(s, direct, Plan("a") with { DependsOn = [x] });
+        Give(s, second, Plan("b") with { DependsOn = [direct] });
+        List<string> told = [];
+        s.Changed = i => told.Add(i.Id);
+        s.SetHeld(x, true);
+        Assert.Equal(new ReadyVerdict(NotReady.WaitsFor, x), s.NotReadyBecause(s.Store.Get(direct)!));
+        Assert.Null(s.Store.Get(direct)!.PlanAskedAt);
+        // Nothing of theirs changed but what is said of them.
+        Assert.Equal(new[] { x, direct, second }.Order(), told.Distinct().Order());
+        told.Clear();
+        s.Settle();
+        Assert.Empty(told);
+        s.SetHeld(x, false);
+        Assert.Equal(new[] { x, direct, second }.Order(), told.Distinct().Order());
+    }
+
+    [Fact]
     public async Task What_the_user_put_back_or_is_asked_no_agent_lets_go_or_takes_away()
     {
         var s = NewService();

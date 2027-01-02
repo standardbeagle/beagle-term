@@ -4,8 +4,8 @@
    * the card does. It lies over the whole card and takes no pointer, so the card keeps its own click, drag and hover, and
    * the card's other controls (its menu, its marks) are beside this button. A control inside a button is not announced.
    *
-   * It holds the focus for its card: the dock's roving tab stop and its keys (DockSidebar) are here; the card draws the ring.
-   * The card has tabindex -1 only so that a press on it lands somewhere: DockSidebar passes that focus on to this button.
+   * It holds the focus for its card: the dock's roving tab stop and its keys (dock-keys.svelte.ts) are here; the card draws the ring.
+   * The card has tabindex -1 only so that a press on it lands somewhere: the dock passes that focus on to this button.
    */
   interface Props {
     label: string;

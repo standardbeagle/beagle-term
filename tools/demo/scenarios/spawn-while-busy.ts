@@ -5,7 +5,7 @@ import { IDLE, RUNNING, stamp, submit } from './_shared';
 /**
  * The path to "a second process on a busy session manager" is the one a user has: `/x <shell>`
  * typed while a command runs. The command input stays enabled during execution, and
- * Terminal.svelte `handlePtySlashCommand` handles `/x` synchronously — `createInlinePtyExecution`
+ * terminal/command-launch `handlePtySlashCommand` handles `/x` synchronously — `createInlinePtyExecution`
  * sends `process:spawn` for the SAME session manager whose runspace is busy.
  *
  * The scenario asserts the observable outcome only (terminal up and answering while the first

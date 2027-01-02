@@ -137,7 +137,7 @@
   }
 
   .error {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .took {

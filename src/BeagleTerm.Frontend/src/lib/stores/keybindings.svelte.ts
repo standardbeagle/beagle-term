@@ -234,7 +234,7 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
 /**
  * Walking the history. `Alt+Up` is the only entry point (from the command input, or from
  * anywhere in the terminal pane); the rest apply while a block header has focus. Bare letters
- * are safe here because a header is not a text field. Dispatched locally by Terminal.svelte.
+ * are safe here because a header is not a text field. Dispatched locally by terminal/block-keys.svelte.ts.
  */
 const BLOCK_BINDINGS: KeyBinding<BlockAction>[] = [
   { keys: 'Alt+Up', action: 'block:enter', description: 'Browse history blocks (from the input)', context: 'blocks' },

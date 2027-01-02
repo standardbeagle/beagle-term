@@ -36,7 +36,7 @@ public sealed class AgentStartGateTests
         Assert.True(DeviceGate.MaySend("backlog:add:error"));
         // Beside starting an agent: running again, or stopping, a program the user already hooked up (addon:switch), and
         // what concerns work that waits: its order, its plan and its start.
-        Assert.Equal(["addon:switch", "backlog:add", "backlog:hold", "backlog:planNow", "backlog:reopen", "backlog:start", "plan:move", "service:restart", "service:start", "service:stop"], DeviceGate.Scopes[DeviceGate.Agents].Order(StringComparer.Ordinal));
+        Assert.Equal(["addon:switch", "backlog:add", "backlog:hold", "backlog:planNow", "backlog:reopen", "backlog:start", "plan:move", "proof:sendBack", "service:restart", "service:start", "service:stop"], DeviceGate.Scopes[DeviceGate.Agents].Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -59,6 +59,20 @@ public sealed class AgentStartGateTests
             Assert.True(DeviceGate.Pushes.Contains(push));
             Assert.True(DeviceGate.MaySend(push));
         }
+    }
+
+    [Fact]
+    public void Proof_IsLookedAtAndAcceptedByAnyPhone_ButSendingItBackStartsAnAgent()
+    {
+        var at = P(new { hostKey = "local", id = "bl_0a1b2c" });
+        foreach (var read in new[] { "proof:list", "proof:read" }) Assert.Null(DeviceGate.Refuse([DeviceGate.Observe], read, at));
+        Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe], "proof:accept", at));
+        Assert.Null(DeviceGate.Refuse(Phone, "proof:accept", at));
+        Assert.Equal("scope", DeviceGate.Refuse(Phone, "proof:sendBack", at));
+        Assert.Null(DeviceGate.Refuse(Starter, "proof:sendBack", at));
+        Assert.True(DeviceGate.MaySend("proof:changed"));
+        // A file's bytes go to the device that asked, and to no other.
+        Assert.True(DeviceGate.IsPrivateReply("proof:read:result"));
     }
 
     [Theory]

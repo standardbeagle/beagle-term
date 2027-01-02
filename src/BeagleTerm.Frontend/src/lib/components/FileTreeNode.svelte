@@ -337,7 +337,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-size: calc(12 * var(--px));
     padding: 2px 6px;
   }

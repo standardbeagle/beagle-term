@@ -18,6 +18,8 @@
   import { hostInText, hostLabelOf } from '$lib/utils/host-name';
   import type { WorkMove } from '$lib/stores/work-move.svelte';
   import type { BacklogMove } from '$lib/types/project-plan';
+  import { proofStore } from '$lib/stores/proof.svelte';
+  import ProofView from '$lib/components/proof/ProofView.svelte';
   import PlanDetail from './PlanDetail.svelte';
   import WhenDone from './WhenDone.svelte';
   import WorkMark from './WorkMark.svelte';
@@ -79,6 +81,10 @@
   /** Here it stays listed under the same id, so there is something left to look at. */
   const giveTo = (hostKey: string) => (hostKey === row.hostKey ? workActs.rehost(row, hostKey) : thenClose(workActs.rehost(row, hostKey)));
 
+  $effect(() => proofStore.start());
+  const proof = $derived(proofStore.of(row.hostKey, item.id));
+  const proofActs = $derived(proofStore.acts(row.hostKey, item.id));
+
   const host = $derived(backlogStore.host(row.hostKey));
   let refusals = $state(0);
   async function setStart(to: BacklogStart) {
@@ -106,6 +112,8 @@
         <button type="button" class="plan-btn primary" onclick={() => workActs.answer(row)}>Answer</button>
       </div>
     {/if}
+
+    {#if proof}<ProofView {proof} acts={proofActs} mayAnswer={may.manage} />{/if}
 
     <div class="acts">
       {#if may.start && part === 'ready' && planning && !planning.startAsked}<button type="button" class="plan-btn primary" disabled={busy} onclick={() => workActs.start(row)}>Start now</button>{/if}

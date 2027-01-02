@@ -28,17 +28,24 @@ namespace BeagleTerm.App.Browser;
 /// Content-Security-Policy is removed from the pages it serves, because a page policy would block the
 /// injected script and the panel exists to drive the page. That is a trade made for developer pages the
 /// user chose to open here; do not point the panel at a page whose CSP you are relying on.
+///
+/// Cookies never reach the web view, which would take every panel's page for one host: the site's go into
+/// <see cref="SiteCookies"/>, its requests get theirs from there, and <c>/__beagle/cookies.js</c> gives a page its document.cookie.
 /// </summary>
 internal sealed class BrowserProxy : IDisposable
 {
     public const string ControlPrefix = "/__beagle/";
     public const string BridgePath = "/__beagle/bridge.js";
     public const string GotoPath = "/__beagle/goto";
+    public const string CookieScriptPath = "/__beagle/cookies.js";
+    public const string CookiesPath = "/__beagle/cookies";
 
     private static readonly HashSet<string> HopByHop = new(StringComparer.OrdinalIgnoreCase)
     {
         "Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "TE", "Trailer",
         "Transfer-Encoding", "Upgrade", "Host",
+        // The web view's own are not the site's: see SiteCookies.
+        "Cookie", "Set-Cookie",
     };
 
     // Headers that stop a page being framed or let it run without the injected script. Content-Length
@@ -58,18 +65,25 @@ internal sealed class BrowserProxy : IDisposable
         @"<meta[^>]+http-equiv\s*=\s*[""']?content-security-policy[""']?[^>]*>",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    private static readonly Lazy<string> BridgeScript = new(() =>
+    // What forbids a page requests it waits for, in a Permissions-Policy or a Feature-Policy: cookies.js needs them.
+    private static readonly Regex WaitingRequests = new(@"(?<=^|[,;])\s*sync-xhr\b[^,;]*[,;]?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Lazy<string> BridgeScript = new(() => Embedded("bridge.js"));
+    private static readonly Lazy<string> CookieScript = new(() => Embedded("cookies.js"));
+
+    private static string Embedded(string name)
     {
-        using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("bridge.js")
-            ?? throw new InvalidOperationException("bridge.js is not embedded");
+        using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(name)
+            ?? throw new InvalidOperationException($"{name} is not embedded");
         using var reader = new StreamReader(stream, Encoding.UTF8);
         return reader.ReadToEnd();
-    });
+    }
 
     private readonly HttpListener _listener;
     private readonly HttpClient _client;
     private readonly CancellationTokenSource _cts = new();
     private readonly string _targetOrigin;
+    private readonly SiteCookies _cookies;
     private int _otherUserLogged, _unprovenLogged, _unreadableLogged;
 
     /// <summary>Whose process a client is, asked for every request.</summary>
@@ -86,9 +100,13 @@ internal sealed class BrowserProxy : IDisposable
     /// <summary>The origin of the window whose panel shows this, which the bridge obeys (bridge.js); null gives no page a bridge.</summary>
     public string? WindowOrigin { get; set; }
 
+    /// <summary>Whether BeagleTerm's own window shows it. Another browser's (development) may be on 127.0.0.1 itself and has cookies of others there.</summary>
+    private bool IsInAppWindow => WindowOrigin is PackagedResourceServer.CustomSchemeOrigin or PackagedResourceServer.WindowsOrigin;
+
     private BrowserProxy(HttpListener listener, int port, Uri target, HttpMessageHandler? handler,
-        Func<IPEndPoint, IPEndPoint, LoopbackPeer.Owner>? ownerOf)
+        Func<IPEndPoint, IPEndPoint, LoopbackPeer.Owner>? ownerOf, SiteCookies? cookies)
     {
+        _cookies = cookies ?? new SiteCookies();
         _listener = listener;
         Port = port;
         OwnerOf = ownerOf ?? SystemsOwnerOf;
@@ -111,12 +129,13 @@ internal sealed class BrowserProxy : IDisposable
 
     /// <summary><paramref name="choosePort"/> is asked again whenever the port it gave turns out to be taken.</summary>
     /// <param name="ownerOf">Whose process a client is; the kernel's word when omitted.</param>
+    /// <param name="cookies">The store it shares with the other panels' proxies; one of its own when omitted.</param>
     internal static BrowserProxy Start(Uri target, HttpMessageHandler? handler, Func<int> choosePort,
-        Func<IPEndPoint, IPEndPoint, LoopbackPeer.Owner>? ownerOf = null)
+        Func<IPEndPoint, IPEndPoint, LoopbackPeer.Owner>? ownerOf = null, SiteCookies? cookies = null)
     {
         if (!IsProxyable(target)) throw new ArgumentException("only http and https pages can be shown", nameof(target));
         var (listener, port) = LoopbackListener.StartOnFreePort(choosePort, "127.0.0.1");
-        var proxy = new BrowserProxy(listener, port, target, handler, ownerOf);
+        var proxy = new BrowserProxy(listener, port, target, handler, ownerOf, cookies);
         _ = Task.Run(() => proxy.AcceptLoopAsync(proxy._cts.Token));
         return proxy;
     }
@@ -126,15 +145,18 @@ internal sealed class BrowserProxy : IDisposable
 
     private static HttpMessageHandler CreateHandler(Uri target)
     {
-        var handler = new HttpClientHandler
+        var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
             UseCookies = false,
             AutomaticDecompression = DecompressionMethods.All,
+            // Browsers write a cookie's other letters in UTF-8; without this such a request fails.
+            RequestHeaderEncodingSelector = (name, _) => name == "Cookie" ? Encoding.UTF8 : null,
+            ResponseHeaderEncodingSelector = (name, _) => name == "Set-Cookie" ? Encoding.UTF8 : null,
         };
         // A dev server on https://localhost uses a self-signed certificate. Trust that for loopback only.
         if (target.IsLoopback)
-            handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
+            handler.SslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true;
         return handler;
     }
 
@@ -185,8 +207,20 @@ internal sealed class BrowserProxy : IDisposable
             // A site's service worker would stay with the port in the web view's data, and serve whichever site has the port next.
             if (ctx.Request.Headers["Service-Worker"] is not null) { await RefuseAsync(ctx, 403, "Service workers do not run in a browser panel"); return; }
 
+            if (IsInAppWindow)
+            {
+                // The window opens the panels, and it is no neighbour of theirs. What says it comes from one is another panel's page.
+                if (ctx.Request.Headers["Sec-Fetch-Site"] == "same-site") { await RefuseAsync(ctx, 403, "Not allowed"); return; }
+                // A panel's page is shown by the window and by its own site's pages, whatever frames are in between.
+                ctx.Response.AppendHeader("Content-Security-Policy", "frame-ancestors 'self' " + WindowOrigin);
+                // The web view is to hold no cookies for a panel.
+                if (ctx.Request.Headers["Cookie"] is not null) ctx.Response.AppendHeader("Clear-Site-Data", "\"cookies\"");
+            }
+
             var path = ctx.Request.Url?.AbsolutePath ?? "/";
             if (path == BridgePath) { await WriteBridgeAsync(ctx); return; }
+            if (path == CookieScriptPath) { await WriteScriptAsync(ctx, CookieScript.Value); return; }
+            if (path == CookiesPath) { await AnswerPageAsync(ctx); return; }
             if (path == GotoPath) { await WriteGotoAsync(ctx); return; }
             if (path.StartsWith(ControlPrefix, StringComparison.Ordinal)) { await RefuseAsync(ctx, 404, "Not found"); return; }
 
@@ -224,13 +258,23 @@ internal sealed class BrowserProxy : IDisposable
                 || name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
                 continue;
             var value = req.Headers[name]!;
-            if (name.Equals("Origin", StringComparison.OrdinalIgnoreCase)) value = _targetOrigin;
+            if (name.Equals("Origin", StringComparison.OrdinalIgnoreCase)) value = value == BaseUrl ? _targetOrigin : value;
             else if (name.Equals("Referer", StringComparison.OrdinalIgnoreCase)) value = value.Replace(BaseUrl, _targetOrigin);
             if (!outbound.Headers.TryAddWithoutValidation(name, value))
                 outbound.Content?.Headers.TryAddWithoutValidation(name, value);
         }
 
+        var url = outbound.RequestUri!;
+        var from = FromOf(req);
+        if (_cookies.HeaderFor(url, from) is { } cookies) outbound.Headers.TryAddWithoutValidation("Cookie", cookies);
+
         using var inbound = await _client.SendAsync(outbound, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (inbound.Headers.TryGetValues("Set-Cookie", out var set))
+            foreach (var cookie in set) _cookies.Take(url, cookie, from);
+        // The next address of an opening that is sent on is opened from where the first was.
+        if (from != RequestFrom.AnotherSite && req.Headers["Sec-Fetch-Site"] != "same-origin" && inbound.Headers.Location is { } next
+            && Uri.TryCreate(url, next, out var then) && then.GetLeftPart(UriPartial.Authority) == _targetOrigin)
+            Open(then, from);
         var res = ctx.Response;
         try
         {
@@ -258,13 +302,22 @@ internal sealed class BrowserProxy : IDisposable
             foreach (var v in h.Value)
             {
                 if (h.Key.Equals("Location", StringComparison.OrdinalIgnoreCase)) res.RedirectLocation = RewriteLocation(v);
-                else if (h.Key.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase)) res.AppendHeader("Set-Cookie", RewriteCookie(v));
                 else if (h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) res.ContentType = v;
+                else if (h.Key.Equals("Clear-Site-Data", StringComparison.OrdinalIgnoreCase))
+                {
+                    // The site's cookies are here. Its storage is its port's, which the web view may clear.
+                    if (v.Contains("\"cookies\"") || v.Contains("\"*\"")) _cookies.Clear(inbound.RequestMessage!.RequestUri!);
+                    if (v.Contains("\"storage\"") || v.Contains("\"*\"")) res.AppendHeader(h.Key, "\"storage\"");
+                }
+                else if (h.Key.Equals("Permissions-Policy", StringComparison.OrdinalIgnoreCase) || h.Key.Equals("Feature-Policy", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (WaitingRequests.Replace(v, "").Trim(' ', ',', ';') is { Length: > 0 } rest) res.AppendHeader(h.Key, rest);
+                }
                 else res.AppendHeader(h.Key, v);
             }
         }
 
-        var isHtml = inbound.Content.Headers.ContentType?.MediaType?.Equals("text/html", StringComparison.OrdinalIgnoreCase) == true;
+        var isHtml = inbound.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() is "text/html" or "application/xhtml+xml";
         await using var body = await inbound.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         if (isHtml)
         {
@@ -302,11 +355,11 @@ internal sealed class BrowserProxy : IDisposable
         return inbound.Content.Headers.ContentLength;
     }
 
-    /// <summary>Adds the bridge to an HTML page and drops a meta-tag content security policy.</summary>
+    /// <summary>Adds the cookies' script and the bridge to an HTML page and drops a meta-tag content security policy.</summary>
     internal static string Inject(string html)
     {
         html = MetaCsp.Replace(html, "");
-        const string tag = "<script src=\"" + BridgePath + "\"></script>";
+        const string tag = "<script src=\"" + CookieScriptPath + "\"></script><script src=\"" + BridgePath + "\"></script>";
         var head = HeadOpen.Match(html);
         if (head.Success) return html.Insert(head.Index + head.Length, tag);
         var root = HtmlOpen.Match(html);
@@ -324,15 +377,66 @@ internal sealed class BrowserProxy : IDisposable
         return BaseUrl + GotoPath + "?u=" + Uri.EscapeDataString(location);
     }
 
-    // A cookie from the target is stored for the proxy's own host. Domain would name the target and
-    // be rejected; Secure would be refused on a plain-http loopback origin by some engines.
-    internal static string RewriteCookie(string setCookie)
+    // ---- where a request comes from --------------------------------------------------------------------------------------------
+    // For the web view every panel's page is 127.0.0.1, so it cannot say which requests come from another site's page.
+
+    /// <summary>
+    /// The most openings remembered, for Back and for a panel that loads its page again. Past it the oldest counts as led there by
+    /// another site's link, as does every address no panel opened.
+    /// </summary>
+    internal const int MaxOpened = 64;
+    private readonly OrderedDictionary<string, RequestFrom> _opened = new(StringComparer.Ordinal); // the latest is last
+
+    /// <summary>.NET leaves an apostrophe as it is, a browser escapes it in a query.</summary>
+    private static string OpenedKey(string pathAndQuery) => pathAndQuery.Replace("'", "%27");
+
+    /// <summary>The URL in the proxy at which a panel opens <paramref name="url"/>, remembering who led it there.</summary>
+    public string Open(Uri url, RequestFrom from)
     {
-        var parts = setCookie.Split(';').Select(p => p.Trim())
-            .Where(p => !p.StartsWith("Domain=", StringComparison.OrdinalIgnoreCase)
-                     && !p.Equals("Secure", StringComparison.OrdinalIgnoreCase));
-        return string.Join("; ", parts);
+        lock (_opened)
+        {
+            _opened.Remove(OpenedKey(url.PathAndQuery));
+            _opened.Add(OpenedKey(url.PathAndQuery), from);
+            if (_opened.Count > MaxOpened) _opened.RemoveAt(0);
+        }
+        return ToProxyUrl(url);
     }
+
+    private RequestFrom FromOf(HttpListenerRequest req)
+    {
+        if (IsFromOwnPage(req) || req.Headers["Sec-Fetch-Site"] == "none") return RequestFrom.Site;
+        if (req.IsWebSocketRequest || req.HttpMethod is not ("GET" or "HEAD") || req.Headers["Sec-Fetch-Mode"] is not (null or "navigate")
+            || req.Headers["Origin"] is not null) // opening a page sends none
+            return RequestFrom.AnotherSite;
+        lock (_opened) return _opened.GetValueOrDefault(OpenedKey(req.RawUrl ?? "/"), RequestFrom.AnotherSitesLink);
+    }
+
+    /// <summary>Whether a page of this proxy sent it. No page can write these headers itself.</summary>
+    private bool IsFromOwnPage(HttpListenerRequest req) =>
+        req.Headers["Sec-Fetch-Site"] is { } site ? site == "same-origin"
+        : req.Headers["Origin"] is { } origin ? origin == BaseUrl
+        : req.Headers["Referer"]?.StartsWith(BaseUrl + "/", StringComparison.Ordinal) == true;
+
+    /// <summary>document.cookie (cookies.js): takes what the page writes, if anything, and answers with what it reads.</summary>
+    private async Task AnswerPageAsync(HttpListenerContext ctx)
+    {
+        var req = ctx.Request;
+        if (req.HttpMethod != "POST" || !IsFromOwnPage(req)) { await RefuseAsync(ctx, 403, "Not allowed"); return; }
+        if (req.ContentLength64 is < 0 or > MaxWrittenCookie || req.QueryString["path"] is not ['/', ..] path
+            || !Uri.TryCreate(_targetOrigin + path, UriKind.Absolute, out var page))
+        {
+            await RefuseAsync(ctx, 400, "Bad request");
+            return;
+        }
+        using var reader = new StreamReader(req.InputStream, Encoding.UTF8);
+        var written = await reader.ReadToEndAsync().ConfigureAwait(false);
+        if (written.Length > 0) _cookies.TakeFromScript(page, written);
+        ctx.Response.Headers["Cache-Control"] = "no-store";
+        await WriteTextAsync(ctx, 200, _cookies.ForScript(page));
+    }
+
+    /// <summary>Well above the longest cookie a browser takes, attributes included.</summary>
+    private const int MaxWrittenCookie = 16 * 1024;
 
     private static Encoding EncodingFor(MediaTypeHeaderValue? contentType)
     {
@@ -347,13 +451,18 @@ internal sealed class BrowserProxy : IDisposable
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         using var upstream = new ClientWebSocket();
         foreach (var p in protocols) upstream.Options.AddSubProtocol(p);
-        upstream.Options.SetRequestHeader("Origin", _targetOrigin);
-        if (Target.IsLoopback)
-            upstream.Options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
+        var origin = ctx.Request.Headers["Origin"];
+        upstream.Options.SetRequestHeader("Origin", origin is null || origin == BaseUrl ? _targetOrigin : origin);
+        upstream.Options.CollectHttpResponseDetails = true;
 
+        var url = new Uri(_targetOrigin + ctx.Request.Url!.PathAndQuery);
+        var from = FromOf(ctx.Request);
+        using var invoker = new HttpMessageInvoker(new WithCookies(_client, _cookies.HeaderFor(url, from)), disposeHandler: false);
         var wsUri = new UriBuilder(Target) { Scheme = Target.Scheme == "https" ? "wss" : "ws", Path = ctx.Request.Url!.AbsolutePath, Query = ctx.Request.Url.Query.TrimStart('?') }.Uri;
-        try { await upstream.ConnectAsync(wsUri, ct).ConfigureAwait(false); }
+        try { await upstream.ConnectAsync(wsUri, invoker, ct).ConfigureAwait(false); }
         catch { await WriteTextAsync(ctx, 502, "WebSocket upstream unavailable"); return; }
+        if (upstream.HttpResponseHeaders?.TryGetValue("Set-Cookie", out var set) == true)
+            foreach (var cookie in set) _cookies.Take(url, cookie, from);
 
         var accepted = await ctx.AcceptWebSocketAsync(upstream.SubProtocol).ConfigureAwait(false);
         using var downstream = accepted.WebSocket;
@@ -366,6 +475,16 @@ internal sealed class BrowserProxy : IDisposable
         await Task.WhenAny(pumps).ConfigureAwait(false);
         linked.Cancel();
         try { await Task.WhenAll(pumps).ConfigureAwait(false); } catch { /* the other side ended */ }
+    }
+
+    /// <summary>Adds the cookies to a handshake: ClientWebSocket itself refuses some letters that a cookie may have.</summary>
+    private sealed class WithCookies(HttpClient client, string? cookies) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (cookies is not null) request.Headers.TryAddWithoutValidation("Cookie", cookies);
+            return client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        }
     }
 
     private static async Task Pump(WebSocket from, WebSocket to, CancellationToken ct)
@@ -390,9 +509,11 @@ internal sealed class BrowserProxy : IDisposable
         catch (OperationCanceledException) { /* shutting down */ }
     }
 
-    private async Task WriteBridgeAsync(HttpListenerContext ctx)
+    private Task WriteBridgeAsync(HttpListenerContext ctx) =>
+        WriteScriptAsync(ctx, BridgeScript.Value.Replace("'__BEAGLE_WINDOW_ORIGIN__'", JsonSerializer.Serialize(WindowOrigin)));
+
+    private static async Task WriteScriptAsync(HttpListenerContext ctx, string script)
     {
-        var script = BridgeScript.Value.Replace("'__BEAGLE_WINDOW_ORIGIN__'", JsonSerializer.Serialize(WindowOrigin));
         var bytes = Encoding.UTF8.GetBytes(script);
         ctx.Response.ContentType = "text/javascript; charset=utf-8";
         ctx.Response.Headers["Cache-Control"] = "no-store";

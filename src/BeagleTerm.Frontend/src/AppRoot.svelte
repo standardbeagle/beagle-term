@@ -40,7 +40,7 @@
   h1 {
     margin: 0 0 8px;
     font-size: 1.1em;
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   pre {

@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { claudeRests } from '$lib/stores/claude-rests.svelte';
   import { editRounds } from '$lib/stores/edit-rounds.svelte';
   import Terminal from '$lib/components/Terminal.svelte';
   // FileEditor (CodeMirror) is loaded the first time an editor opens, not at startup.
@@ -8,22 +7,18 @@
   import { describeLoadError } from '$lib/utils/lazy-module';
   import { editedFile } from '$lib/utils/editor-file';
   import { viewerPanels } from '$lib/stores/viewer-panels';
-  import { parentDirectory } from '$lib/utils/host-path';
-  import { liveViewerHosts, viewerSourceOf } from '$lib/stores/viewer-host-lookup';
+  import { liveViewerHosts } from '$lib/stores/viewer-host-lookup';
   import ViewerPanelBody from '$lib/components/viewers/ViewerPanelBody.svelte';
   import PaneControls from './PaneControls.svelte';
   import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import DatabaseBrowser from '$lib/components/database/DatabaseBrowser.svelte';
   import ClaudeChat from '$lib/components/ClaudeChat.svelte';
   import ClaudeResumeList from '$lib/components/ai/ClaudeResumeList.svelte';
-  import type { AskingChat } from '$lib/stores/claude-conversations';
-  import type { ResumeWanted } from '$lib/utils/claude-command';
-  import { buildClaudeSpawnArgs } from '$lib/utils/claude-pty';
-  import { goToTerminal } from '$lib/utils/post-owner';
-  import { openNode } from '$lib/utils/rail-open';
   import LegacyCopilotChat from '$lib/components/LegacyCopilotChat.svelte';
   import AcpChat from '$lib/components/AcpChat.svelte';
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
+  import ReconnectBanner from './overlay-stack/ReconnectBanner.svelte';
+  import { createChatPanes } from './overlay-stack/chat-panes.svelte';
   import WidgetPanelView from '$lib/components/widgets/WidgetPanelView.svelte';
   import { peeledKeys } from '$lib/stores/panel-views.svelte';
   import { widgetTabKey } from '$lib/utils/pane-tabs';
@@ -36,29 +31,16 @@
   import type { Attachment } from 'svelte/attachments';
   import { type AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
   import { agentProcesses } from '$lib/stores/agent-processes.svelte';
-  import { successorForegroundProcessId } from '$lib/stores/desktop-shared';
   import ChatPaneSlot from './ChatPaneSlot.svelte';
-  import type { ChatPaneControls } from './chat-pane-context';
   import { consoleStore } from '$lib/stores/console.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { connectedShellHosts } from '$lib/stores/windows-shells';
-  import { dockStore } from '$lib/stores/dock.svelte';
-  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { provideDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
-  import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
-  import { databaseSessionResolver, getOverlayManager, sessionToRestartOn, type PtyRequestEvent } from '$lib/stores/overlay-manager.svelte';
+  import { databaseSessionResolver, getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
   import { on } from '$lib/stores/messages';
-  import { remoteConnectionKey, connectionStore, formatFailureReason } from '$lib/stores/connection.svelte';
-  import { uploadPercent } from '$lib/utils/connection-stages';
-  import { hostLabelOf, hostPhrases, hostReconnect } from '$lib/utils/connection-summary';
-  import ConnectionMark from './ConnectionMark.svelte';
-  import ConnectionProgressDetail from '$lib/components/ConnectionProgressDetail.svelte';
-  import { notificationStore } from '$lib/stores/notifications.svelte';
   import { servedHtml } from '$lib/stores/served-html-live';
 
-
-  const activeSessionManagerId = $derived(desktopStore.activeForegroundProcess?.sessionManagerId);
   // NOTE: agents are deliberately passed NO cwd. The backend resolves it from the session named
   // by sessionManagerId, by asking the session server (sm.get-env) for that session manager's
   // live working directory — see SessionScope / SessionCwd. `cd` runs inside the session's
@@ -99,7 +81,6 @@
 
   const overlayManager = getOverlayManager();
 
-
   // Panels are per desktop, so a panel spawned on one desktop does not follow the user to another.
   const widgetPanels = $derived(widgetPanelStore.panelsFor(desktopId ?? null));
   // A panel whose process is on any desktop is a tab of that process's pane (PaneTabs, model `pane-tabs`), or a
@@ -121,7 +102,6 @@
     ?.processes.find((p) => p.id === overlay.editorOwnerProcessId)?.sessionManagerId
     ?? consoleStore.shellRow(overlay.editorOwnerProcessId)?.sessionManagerId ?? null);
 
-
   // Doctor results by connectionKey — populated by workspace:doctor-result events
   let doctorResults = $state<Map<string, { stage: string; status: string; message: string; fix?: string; fixAction?: string }[]>>(new Map());
   let doctorExpanded = $state<Map<string, boolean>>(new Map());
@@ -138,12 +118,6 @@
     return () => {
       unsub();
     };
-  });
-
-  // Derive connectionKey for the active foreground process
-  const activeConnectionKey = $derived.by(() => {
-    const proc = desktopStore.activeForegroundProcess;
-    return remoteConnectionKey(proc?.sessionManagerId);
   });
 
   // Provide desktop lifecycle context so descendant components can register
@@ -200,56 +174,6 @@
     const layers = host ? Array.from(host.querySelectorAll<HTMLElement>(':scope > .overlay-layer:not(.terminal-layer)')) : [];
     layers[layers.length - 1]?.focus({ preventScroll: true });
   });
-
-  // Connection state for the active foreground process
-  const foregroundProcess = $derived(desktopStore.activeForegroundProcess);
-  const activeSmState = $derived(
-    foregroundProcess ? sessionManagerStore.getStateForProcess(foregroundProcess) : undefined
-  );
-  const showReconnectBanner = $derived(
-    activeSmState === 'disconnected' ||
-    activeSmState === 'failed' ||
-    activeSmState === 'reconnecting'
-  );
-
-  // Stage progress from connection store — used to show upload progress in reconnect banner
-  const activeConnectionState = $derived(
-    activeConnectionKey ? connectionStore.getConnectionState(activeConnectionKey) : undefined
-  );
-  /** Long absent and probed quietly: said once, calmly, with nothing turning. */
-  const hostAway = $derived(activeSmState === 'reconnecting' && activeConnectionState?.away === true);
-  const activeStageMessage = $derived(
-    activeConnectionState?.stageMessage ?? null
-  );
-  // Shared with the connection picker so the two cannot disagree about what upload progress is.
-  const uploadPct = $derived(
-    uploadPercent(activeConnectionState?.stage, activeStageMessage)
-  );
-  const isUploadStage = $derived(uploadPct !== null);
-
-  // The banner and the rail press the same reconnect (connection-summary): one in flight per host,
-  // shown here and on the rail alike, and pending until the session is usable — not until the
-  // backend says it started. The banner's own manager goes first.
-  const hostActs = hostReconnect();
-  const reconnectInFlight = $derived(!!activeConnectionKey && hostActs.isReconnecting(activeConnectionKey));
-  const reconnectRefusal = $derived.by(() => {
-    const v = activeConnectionKey ? hostActs.view(activeConnectionKey) : undefined;
-    return v?.phase === 'refused' ? v.message : null;
-  });
-
-  function reconnectFromBanner() {
-    const smId = activeSessionManagerId;
-    if (!smId) return;
-    if (activeConnectionKey) void hostActs.reconnectHost(activeConnectionKey, smId);
-    else void sessionManagerStore.reconnect(smId);
-  }
-
-  function cancelFromBanner() {
-    const smId = activeSessionManagerId;
-    if (!smId) return;
-    if (activeConnectionKey) hostActs.cancelHost(activeConnectionKey, smId);
-    else sessionManagerStore.cancelReconnect(smId);
-  }
 
   // --- Agent chats ------------------------------------------------------------------------
   // Each chat is an `agent` desktop process (agent-processes.svelte.ts). Its component is mounted
@@ -379,256 +303,15 @@
     if (desktopId) centerFocus.request(desktopId);
   }
 
-  /**
-   * The process a chat steps aside for: the one it was opened from, else the desktop's fallback. Not a
-   * docked one: bringing it to the front would take it off the dock, and the user acted on the chat.
-   */
-  function returnTarget(slot: AgentChatSlot): string | null {
-    const d = desktopOf();
-    if (!d || !slot.processId) return null;
-    if (slot.ownerProcessId && slot.ownerProcessId !== slot.processId
-        && d.processes.some((p) => p.id === slot.ownerProcessId)
-        && !dockStore.isDocked(d.id, slot.ownerProcessId)) return slot.ownerProcessId;
-    const next = successorForegroundProcessId(d.processes, slot.processId, (id) => dockStore.isDocked(d.id, id));
-    return next !== slot.processId ? next : null;
-  }
+  const chats = createChatPanes({
+    get desktopId() { return desktopId; },
+    get overlay() { return overlay; }
+  }, overlayManager);
 
-  function splitOther(slot: AgentChatSlot): string | null {
-    if (!desktopId || !slot.processId) return null;
-    const pair = desktopStore.splitPairFor(desktopId);
-    if (!pair) return null;
-    if (pair.main === slot.processId) return pair.split;
-    if (pair.split === slot.processId) return pair.main;
-    return null;
-  }
-
-  /** The chat stepped aside (docked): whatever is now in front takes the keyboard. */
-  function focusTerminalSoon() {
-    if (desktopId) centerFocus.request(desktopId);
-  }
-
-  /** The controls a terminal process has, for a chat: split, dock, step aside. */
   /** The last segment of a folder path, for a Back button. */
   function folderName(path: string): string {
     const trimmed = path.replace(/[\\/]+$/, '');
     return trimmed.split(/[\\/]/).pop() || trimmed || path;
-  }
-
-  /**
-   * A chat's ✕: the view closes and the agent keeps running, docked (panel-close.ts — closing a view onto
-   * running work detaches it). A chat with no process of its own has no dock card to go to; it closes.
-   */
-  function closeChatView(kind: 'claude' | 'acp', slot: AgentChatSlot) {
-    if (desktopId && slot.processId) controlsFor(slot).dock();
-    else overlay.closeChat(kind, slot.id);
-  }
-
-  function controlsFor(slot: AgentChatSlot): ChatPaneControls {
-    return {
-      get split() { return splitOther(slot) !== null; },
-      toggleSplit() {
-        const pid = slot.processId;
-        if (!desktopId || !pid) return;
-        if (splitOther(slot)) {
-          desktopStore.closeSplit(desktopId);
-          desktopStore.foregroundProcess(desktopId, pid);
-        } else {
-          const partner = returnTarget(slot);
-          desktopStore.foregroundProcess(desktopId, pid);
-          if (partner) desktopStore.splitWith(desktopId, partner);
-        }
-        // The button was clicked from the chat, so the chat keeps the keyboard either way.
-        slot.session.requestFocus();
-      },
-      get docked() {
-        return !!desktopId && !!slot.processId && dockStore.isDocked(desktopId, slot.processId);
-      },
-      dock() {
-        if (desktopId && slot.processId) desktopStore.dockProcess(desktopId, slot.processId);
-        focusTerminalSoon();
-      },
-      undock() {
-        const pid = slot.processId;
-        if (!desktopId || !pid) return;
-        // A dock card's click: off the dock and in front, since it is
-        // being looked at — bringing it to the front is what undocks it.
-        desktopStore.foregroundProcess(desktopId, pid);
-        centerFocus.request(desktopId);
-      },
-      leave() {
-        if (!desktopId) return;
-        const other = splitOther(slot);
-        if (other) desktopStore.focusSplitPane(desktopId, other);
-        else {
-          // Nothing else is on the desktop: stepping aside is then asking for the shell, docked or not.
-          const target = returnTarget(slot) ?? slot.ownerProcessId;
-          if (target) desktopStore.foregroundProcess(desktopId, target);
-        }
-        focusTerminalSoon();
-      },
-      get cwd() { return chatCwd(slot); },
-      get sessionManagerId() { return chatSessionManagerId(slot); },
-      openPath(path, where = 'viewer', at = {}) {
-        // Owned by the process the agent was opened from: its session is the agent's host, so
-        // the viewer reads the file there (and its Edit button opens the editor there too). The host
-        // is named as well, for when that terminal is gone: never this machine's file of the same path.
-        const owner = slot.ownerProcessId ?? null;
-        const host = viewerSourceOf({ sessionManagerId: chatSessionManagerId(slot) ?? undefined });
-        if (where === 'editor') overlayManager.openEditor(overlay, path, { ownerProcessId: owner, ...at });
-        else if (where === 'viewer') {
-          overlayManager.openViewer(overlay, path, { ownerProcessId: owner, ...(host?.uri ? { host: { kind: host.kind, uri: host.uri } } : {}) });
-        } else if (desktopId) {
-          viewerPanels.open(desktopId, where === 'folder' ? parentDirectory(path) || path : path,
-            { owner, host, ...(slot.processId ? { beside: slot.processId } : {}) });
-        }
-      },
-      openTerminalBeside(cwd?: string) {
-        openTerminalBeside(slot, cwd);
-      },
-      openGitPanel(root: string) {
-        // Bound to the chat's host and owner process, like a panel a `git status` there spawns.
-        const smId = chatSessionManagerId(slot);
-        if (!desktopId || !smId) return;
-        widgetPanelStore.open(desktopId, 'gitStatus', { sessionManagerId: smId, repoPath: root }, null, slot.ownerProcessId ?? null);
-      }
-    };
-  }
-
-  /** The chat's session manager: the one it was started on, else its owner process's. */
-  function chatSessionManagerId(slot: AgentChatSlot): string | null {
-    const fromInit = slot.session.init?.sessionManagerId as string | undefined;
-    if (fromInit) return fromInit;
-    const d = desktopStore.desktops.find((x) => x.id === desktopId);
-    return d?.processes.find((p) => p.id === slot.ownerProcessId)?.sessionManagerId ?? null;
-  }
-
-  /** Chats whose restart waits for their session: a second press meanwhile is the same restart. */
-  const restarts = new Set<string>();
-
-  async function restart(kind: 'claude' | 'acp', slot: AgentChatSlot, init: AiChatInit, how?: { quiet?: boolean; sessionManagerId?: string; from?: Element | null }) {
-    if (restarts.has(slot.id)) return;
-    const from = how?.from ?? document.activeElement;
-    restarts.add(slot.id);
-    try {
-      const sessionManagerId = how?.sessionManagerId
-        ?? await sessionToRestartOn({ init: slot.session.init, ownerProcessId: slot.ownerProcessId });
-      await overlay.restartChat(kind, slot.id, { ...init, sessionManagerId }, { ...how, from });
-    } finally {
-      restarts.delete(slot.id);
-    }
-  }
-
-  /** Who asked for another chat: a chat, or a line at the prompt. */
-  interface Asker { sessionManagerId?: string; ownerProcessId?: string | null }
-  const askerOf = (slot: AgentChatSlot): Asker =>
-    ({ sessionManagerId: slot.session.init?.sessionManagerId as string | undefined, ownerProcessId: slot.ownerProcessId });
-
-  /** The resume list `/claude --resume` or `--continue` opened, and the line's terminal, which gets the keyboard back. */
-  let resuming = $state.raw<{ from: AskingChat; what: ResumeWanted; asker: Asker; went?: boolean } | null>(null);
-
-  function openRequested(event: PtyRequestEvent): void {
-    if (!event.resume || event.type === 'acp') overlayManager.handlePtyRequest(overlay, event);
-    else if (event.sessionManagerId && event.cwd) {
-      resuming = {
-        from: { sessionManagerId: event.sessionManagerId, cwd: event.cwd, argv: ['claude', ...buildClaudeSpawnArgs(event.args)] },
-        what: event.resume, asker: event
-      };
-    }
-  }
-
-  function closeResumeList(): void {
-    if (!resuming?.went) focusTerminalSoon();
-    resuming = null;
-  }
-
-  /** Opens a chat on a /claude process its host runs already, beside the one that asked. */
-  function attachClaudeChat(asker: Asker, chatProcessId: string, at: { sessionManagerId?: string; cwd?: string } = {}): void {
-    overlayManager.handlePtyRequest(overlay, {
-      type: 'claude',
-      args: [],
-      attachProcessId: chatProcessId,
-      // Finished and stopped by its host: there is no process to attach to, only its conversation to read back.
-      ...(claudeRests.of(chatProcessId) ? { recovered: true } : {}),
-      ...(at.cwd ? { cwd: at.cwd } : {}),
-      sessionManagerId: at.sessionManagerId ?? asker.sessionManagerId,
-      ownerProcessId: asker.ownerProcessId
-    });
-  }
-
-  /** Goes to the chat or terminal that has a conversation, on whatever desktop; a chat no desktop shows is opened here. */
-  async function showConversation(
-    asker: Asker, holder: { processId: string; sessionManagerId?: string; state: string; title: string }
-  ): Promise<string | null> {
-    const here = overlay.findChat('claude', holder.processId);
-    if (here) { overlay.selectChat('claude', here.id); return null; }
-    if (holder.state === 'terminal') return goToTerminal({ processId: holder.processId, name: holder.title });
-    const there = desktopStore.locateClaudeChat(holder.processId);
-    if (!there) { attachClaudeChat(asker, holder.processId, holder); return null; }
-    const show = () => openNode({ to: 'process', desktopId: there.desktopId, processId: there.processId }, overlayManager);
-    if (there.detached) desktopStore.reattachDesktop(there.desktopId, show); else show();
-    return null;
-  }
-
-  /** Goes to an /acp chat on whatever desktop; one that no desktop shows is opened here. */
-  function showAcpChat(asker: AgentChatSlot, sessionId: string): string | null {
-    const here = overlay.findChat('acp', sessionId);
-    if (here) { overlay.selectChat('acp', here.id); return null; }
-    const there = desktopStore.locateAcpChat(sessionId);
-    if (!there) {
-      overlayManager.handlePtyRequest(overlay, {
-        type: 'acp', args: [], command: asker.session.init?.command as string | undefined, attachSessionId: sessionId, ...askerOf(asker)
-      });
-      return null;
-    }
-    const show = () => openNode({ to: 'process', desktopId: there.desktopId, processId: there.processId }, overlayManager);
-    if (there.detached) desktopStore.reattachDesktop(there.desktopId, show); else show();
-    return null;
-  }
-
-  function chatCwd(slot: AgentChatSlot): string | null {
-    return slot.session.agentCwd
-      ?? (slot.session.init?.cwd as string | undefined)
-      ?? sessionManagerStore.getCwd(chatSessionManagerId(slot))
-      ?? null;
-  }
-
-  /**
-   * "Terminal here": a shell tile on the agent's host, in the agent's directory, split beside the
-   * chat. Its own session on that host (the tile's own key, so it restores like any `/tile`), never
-   * the agent's session — closing the shell must not disturb the agent.
-   */
-  function openTerminalBeside(slot: AgentChatSlot, at?: string) {
-    if (!desktopId) return;
-    const smId = chatSessionManagerId(slot);
-    const sm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
-    const source = sm && sm.connectionKind !== 'local' && sm.connectionUri
-      ? { kind: sm.connectionKind, uri: sm.connectionUri }
-      : undefined;
-    const cwd = at || chatCwd(slot);
-    if (slot.processId) desktopStore.foregroundProcess(desktopId, slot.processId);
-    desktopStore.createPtyProcess(desktopId, undefined, undefined, undefined, {
-      byUser: true,
-      ...(source ? { source } : {}),
-      ...(cwd ? { cwd } : {}),
-      ...(slot.processId ? { beside: slot.processId } : {})
-    });
-  }
-
-  /**
-   * A code block's Insert: into the command line the chat steps aside for, where the user can see and edit it. Named, not "the one in front":
-   * in front is the chat, which has no command line, and the text would be lost.
-   */
-  function insertCommand(slot: AgentChatSlot, command: string) {
-    const target = [splitOther(slot), returnTarget(slot), slot.ownerProcessId]
-      .find((id) => !!id && desktopStore.commandBoxOf(id) !== null);
-    if (!desktopId || !target) {
-      notificationStore.showToast('Nowhere to insert', 'This desktop has no terminal with a command line. Copy the code instead.', 'info');
-      return;
-    }
-    desktopStore.setInputOf(target, command);
-    if (splitOther(slot) === target) desktopStore.focusSplitPane(desktopId, target);
-    else desktopStore.foregroundProcess(desktopId, target);
-    focusTerminalSoon();
   }
 </script>
 
@@ -643,118 +326,13 @@
   />
 {:else}
   <div class="overlay-layer terminal-layer" class:hidden={hasOverlay} bind:this={terminalLayerEl}>
-    <!-- A host on an older session server is asked about once, app-wide, by the header line
-         (ReplaceServersBar) — not here, where it showed only on the open tab, once per host. -->
-    {#if showReconnectBanner && activeSessionManagerId}
-      <div
-        class="reconnect-banner"
-        class:reconnecting={activeSmState === 'reconnecting'}
-        class:away={hostAway}
-        class:failed={activeSmState === 'failed'}
-        class:disconnected={activeSmState === 'disconnected'}
-      >
-        <span class="reconnect-icon">
-          {#if hostAway}
-            <ConnectionMark kind="reconnecting" />
-          {:else if activeSmState === 'reconnecting'}
-            <span class="spinner"></span>
-          {:else}
-            !
-          {/if}
-        </span>
-        <span class="reconnect-message">
-          {#if hostAway && activeConnectionState}
-            {hostPhrases(hostLabelOf(activeConnectionKey!, sessionManagerStore.getSessionManager(activeSessionManagerId)?.hostLabel), activeConnectionState).join(' · ')}
-          {:else if activeSmState === 'reconnecting'}
-            {#if activeStageMessage}
-              {activeStageMessage}
-            {:else}
-              Reconnecting...
-            {/if}
-          {:else if activeSmState === 'failed'}
-            {activeConnectionState ? formatFailureReason(activeConnectionState) : 'Connection failed'}
-          {:else}
-            Connection lost
-          {/if}
-          {#if reconnectRefusal}
-            <span class="reconnect-refusal">· {reconnectRefusal}</span>
-          {/if}
-        </span>
-        {#if isUploadStage && uploadPct !== null}
-          <span class="upload-progress-bar">
-            <span class="upload-progress-fill" style="width: {uploadPct}%"></span>
-          </span>
-        {/if}
-        <div class="reconnect-actions">
-          {#if hostAway && !reconnectInFlight}
-            <button type="button" class="reconnect-btn primary" onclick={reconnectFromBanner}>
-              Reconnect now
-            </button>
-          {/if}
-          {#if activeSmState === 'reconnecting' || reconnectInFlight}
-            {#if reconnectInFlight && activeSmState !== 'reconnecting'}
-              <button type="button" class="reconnect-btn primary" disabled>Reconnecting…</button>
-            {/if}
-            <button type="button" class="reconnect-btn cancel" onclick={cancelFromBanner}>
-              {hostAway && !reconnectInFlight ? 'Stop trying' : 'Cancel'}
-            </button>
-          {:else}
-            <button type="button" class="reconnect-btn primary" onclick={reconnectFromBanner}>
-              Reconnect
-            </button>
-          {/if}
-        </div>
-      </div>
-      <!-- The banner's one line says what the connect is doing NOW; the trail says what it has
-           already done and how long each step took. On a failure it is the last thing that
-           worked, which is where diagnosis starts. -->
-      {#if activeConnectionState?.stages?.length && !hostAway}
-        <div class="reconnect-progress">
-          <ConnectionProgressDetail
-            stages={activeConnectionState.stages}
-            live={activeSmState === 'reconnecting'}
-            limit={5}
-          />
-        </div>
-      {/if}
-      {#if activeSmState === 'failed' && activeConnectionKey && doctorResults.has(activeConnectionKey)}
-        {@const results = doctorResults.get(activeConnectionKey)!}
-        {@const expanded = doctorExpanded.get(activeConnectionKey) ?? false}
-        <div class="doctor-section">
-          <button
-            type="button"
-            class="doctor-toggle"
-            onclick={() => {
-              const next = new Map(doctorExpanded);
-              next.set(activeConnectionKey, !expanded);
-              doctorExpanded = next;
-            }}
-          >
-            <span class="doctor-toggle-icon">{expanded ? '▼' : '►'}</span>
-            Diagnostics
-          </button>
-          {#if expanded}
-            <ul class="doctor-results">
-              {#each results as result (result.stage)}
-                <li class="doctor-result doctor-result--{result.status}">
-                  <span class="doctor-stage">{result.stage}</span>
-                  <span class="doctor-message">{result.message}</span>
-                  {#if result.fix}
-                    <span class="doctor-fix">{result.fix}</span>
-                  {/if}
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        </div>
-      {/if}
-    {/if}
+    <ReconnectBanner {doctorResults} bind:doctorExpanded />
     <Terminal
       bind:this={overlay.terminalRef}
       {desktopId}
       {overlay}
       layerHidden={hasOverlay}
-      onPtyRequest={openRequested}
+      onPtyRequest={chats.openRequested}
       onViewRequest={(filePath, ownerProcessId) => overlayManager.openViewer(overlay, filePath, { ownerProcessId })}
       onDatabaseRequest={(path, sessionManagerId, ownerProcessId) =>
         overlayManager.openDatabase(overlay, path, { sessionManagerId, ownerProcessId })}
@@ -922,11 +500,11 @@
   </div>
 {/if}
 
-{#if resuming}
-  {@const at = resuming}
-  <ClaudeResumeList from={at.from} {...at.what} onClose={closeResumeList}
-    onResumed={(chat) => { at.went = true; attachClaudeChat(at.asker, chat.chatProcessId, chat); }}
-    onShow={async (holder) => { const why = await showConversation(at.asker, holder); at.went = why === null; return why; }} />
+{#if chats.resuming}
+  {@const at = chats.resuming}
+  <ClaudeResumeList from={at.from} {...at.what} onClose={chats.closeResumeList}
+    onResumed={(chat) => { at.went = true; chats.attachClaudeChat(at.asker, chat.chatProcessId, chat); }}
+    onShow={async (holder) => { const why = await chats.showConversation(at.asker, holder); at.went = why === null; return why; }} />
 {/if}
 
 <!-- Database browser overlay (for /db, or a listing's "Database" action) -->
@@ -956,7 +534,7 @@
     <div class="chat-home">
       <div class="chat-slot claude-layer" data-testid="chat-slot" {@attach hostedIn(slot)}>
         {#if slot.session.active}
-          <ChatPaneSlot controls={controlsFor(slot)}>
+          <ChatPaneSlot controls={chats.controlsFor(slot)}>
           <ClaudeChat
             session={slot.session}
             args={slot.session.init?.args as string[] ?? []}
@@ -969,11 +547,11 @@
             attachProcessId={slot.session.init?.attachProcessId as string | undefined}
             recovered={slot.session.init?.recovered as boolean | undefined}
             resumeArgv={slot.session.init?.resumeArgv as string[] | undefined}
-            onRestart={(init, how) => void restart('claude', slot, init, how)}
-            onClose={() => closeChatView('claude', slot)}
+            onRestart={(init, how) => void chats.restart('claude', slot, init, how)}
+            onClose={() => chats.closeChatView('claude', slot)}
             onEnd={() => overlay.closeChat('claude', slot.id)}
-            onBackground={() => controlsFor(slot).dock()}
-            onInsertCommand={(command) => insertCommand(slot, command)}
+            onBackground={() => chats.controlsFor(slot).dock()}
+            onInsertCommand={(command) => chats.insertCommand(slot, command)}
             onOpenTerminal={(terminalProcessId, info) => {
               // D8: the terminal the daemon started for this chat, as an inline block in the chat's owner's transcript —
               // same desktop, same owner — shown beside the chat (a split with the owner), so both stay in view.
@@ -983,7 +561,7 @@
                 ...(info.sessionManagerId ? { sessionManagerId: info.sessionManagerId } : {}),
                 ...(info.cwd ? { cwd: info.cwd } : {})
               });
-              const controls = controlsFor(slot);
+              const controls = chats.controlsFor(slot);
               if (!controls.split) controls.toggleSplit();
               // Pinned half and half. Left to follow focus, the owner's pane (unfocused, and ready while claude waits
               // at its prompt) was drawn as a 200px strip — no terminal at all, so the conversation the user was
@@ -1001,11 +579,11 @@
               const open = overlay.findChat('claude', chatProcessId);
               if (open) { overlay.selectChat('claude', open.id); return; }
               // Its chat is not open here (closed, or on another desktop): attach to it, as restore does.
-              attachClaudeChat(askerOf(slot), chatProcessId);
+              chats.attachClaudeChat(chats.askerOf(slot), chatProcessId);
             }}
-            folder={chatCwd(slot)}
-            onResumed={(chat) => attachClaudeChat(askerOf(slot), chat.chatProcessId, chat)}
-            onShowConversation={(holder) => showConversation(askerOf(slot), holder)}
+            folder={chats.chatCwd(slot)}
+            onResumed={(chat) => chats.attachClaudeChat(chats.askerOf(slot), chat.chatProcessId, chat)}
+            onShowConversation={(holder) => chats.showConversation(chats.askerOf(slot), holder)}
           />
           </ChatPaneSlot>
         {/if}
@@ -1017,7 +595,7 @@
     <div class="chat-home">
       <div class="chat-slot copilot-layer" data-testid="chat-slot" {@attach hostedIn(slot)}>
         {#if slot.session.active}
-          <ChatPaneSlot controls={controlsFor(slot)}>
+          <ChatPaneSlot controls={chats.controlsFor(slot)}>
           <LegacyCopilotChat
             session={slot.session}
             sessionId={slot.session.init?.attachSessionId as string | undefined}
@@ -1031,8 +609,8 @@
               ownerProcessId: slot.ownerProcessId
             })}
             onClose={() => overlay.closeChat('copilot', slot.id)}
-            onBackground={() => controlsFor(slot).dock()}
-            onInsertCommand={(command) => insertCommand(slot, command)}
+            onBackground={() => chats.controlsFor(slot).dock()}
+            onInsertCommand={(command) => chats.insertCommand(slot, command)}
           />
           </ChatPaneSlot>
         {/if}
@@ -1044,10 +622,10 @@
     <div class="chat-home">
       <div class="chat-slot acp-layer" data-testid="chat-slot" {@attach hostedIn(slot)}>
         {#if slot.session.active}
-          <ChatPaneSlot controls={controlsFor(slot)}>
+          <ChatPaneSlot controls={chats.controlsFor(slot)}>
           <AcpChat
             session={slot.session}
-            folder={chatCwd(slot)}
+            folder={chats.chatCwd(slot)}
             command={slot.session.init?.command as string | undefined}
             initialPrompt={slot.session.init?.initialPrompt}
             sessionManagerId={slot.session.init?.sessionManagerId as string | undefined}
@@ -1059,9 +637,9 @@
             permission={slot.session.init?.permission as string | undefined}
             openedByCaller={slot.session.init?.openedByCaller as boolean | undefined}
             resume={slot.session.init?.resume === true}
-            onOpenBeside={(init) => overlayManager.handlePtyRequest(overlay, { type: 'acp', args: [], ...init, ...askerOf(slot) })}
-            onShowChat={(sessionId) => showAcpChat(slot, sessionId)}
-            onRestart={(init) => void restart('acp', slot, init)}
+            onOpenBeside={(init) => overlayManager.handlePtyRequest(overlay, { type: 'acp', args: [], ...init, ...chats.askerOf(slot) })}
+            onShowChat={(sessionId) => chats.showAcpChat(slot, sessionId)}
+            onRestart={(init) => void chats.restart('acp', slot, init)}
             onContinueInClaude={(init) => overlayManager.handlePtyRequest(overlay, {
               type: 'claude',
               args: [],
@@ -1070,10 +648,10 @@
               sessionManagerId: slot.session.init?.sessionManagerId as string | undefined,
               ownerProcessId: slot.ownerProcessId
             })}
-            onClose={() => closeChatView('acp', slot)}
+            onClose={() => chats.closeChatView('acp', slot)}
             onEnd={() => overlay.closeChat('acp', slot.id)}
-            onBackground={() => controlsFor(slot).dock()}
-            onInsertCommand={(command) => insertCommand(slot, command)}
+            onBackground={() => chats.controlsFor(slot).dock()}
+            onInsertCommand={(command) => chats.insertCommand(slot, command)}
           />
           </ChatPaneSlot>
         {/if}
@@ -1183,7 +761,7 @@
   }
 
   .lazy-error {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .viewer-layer {
@@ -1194,74 +772,7 @@
     z-index: 2;
   }
 
-  /* Reconnect banner */
-  .reconnect-banner {
-    display: flex;
-    align-items: center;
-    gap: var(--spacing-sm, 8px);
-    padding: var(--spacing-xs, 4px) var(--spacing-md, 12px);
-    flex-shrink: 0;
-    font-size: 0.85em;
-    border-bottom: 1px solid var(--border-color);
-  }
-
-  .reconnect-banner.disconnected,
-  .reconnect-banner.failed {
-    background-color: color-mix(in srgb, var(--intent-error) 12%, var(--bg-primary));
-    color: var(--intent-error);
-  }
-
-  .reconnect-banner.reconnecting {
-    background-color: color-mix(in srgb, var(--intent-warning) 12%, var(--bg-primary));
-    color: var(--intent-warning);
-  }
-
-  /* A state that can last all night: stated, not alarmed. */
-  .reconnect-banner.away {
-    background-color: var(--bg-secondary);
-    color: var(--text-muted);
-  }
-
-  .reconnect-icon {
-    font-weight: bold;
-    font-size: 1.1em;
-    flex-shrink: 0;
-    width: 16px;
-    height: 16px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .reconnect-message {
-    flex: 1;
-  }
-
-  .upload-progress-bar {
-    flex-shrink: 0;
-    width: 80px;
-    height: 6px;
-    border-radius: 3px;
-    background-color: color-mix(in srgb, currentColor 20%, transparent);
-    overflow: hidden;
-    display: inline-block;
-    vertical-align: middle;
-  }
-
-  .upload-progress-fill {
-    display: block;
-    height: 100%;
-    background-color: currentColor;
-    border-radius: 3px;
-    transition: width 0.3s ease;
-  }
-
-  .reconnect-actions {
-    display: flex;
-    gap: var(--spacing-xs, 4px);
-    flex-shrink: 0;
-  }
-
+  /* As the reconnect banner's Cancel (ReconnectBanner.svelte). */
   .reconnect-btn {
     padding: 3px 12px;
     border: none;
@@ -1272,25 +783,6 @@
     transition: all 0.15s;
   }
 
-  .reconnect-btn.primary {
-    background-color: var(--accent);
-    color: var(--text-on-accent);
-  }
-
-  .reconnect-btn.primary:hover {
-    background-color: color-mix(in srgb, var(--accent) 85%, white);
-  }
-
-  .reconnect-btn:disabled {
-    opacity: 0.6;
-    cursor: default;
-  }
-
-  .reconnect-refusal {
-    margin-left: 4px;
-    opacity: 0.85;
-  }
-
   .reconnect-btn.cancel {
     background-color: var(--bg-tertiary);
     color: var(--fg-secondary);
@@ -1298,99 +790,6 @@
 
   .reconnect-btn.cancel:hover {
     background-color: var(--bg-secondary);
-  }
-
-  .spinner {
-    display: inline-block;
-    width: 12px;
-    height: 12px;
-    border: 2px solid currentColor;
-    border-top-color: transparent;
-    border-radius: 50%;
-    animation: spin 0.8s linear infinite;
-  }
-
-  @keyframes spin {
-    to { transform: rotate(360deg); }
-  }
-
-  .reconnect-progress {
-    flex-shrink: 0;
-    padding: 4px 12px 6px;
-    border-bottom: 1px solid var(--border-color);
-    background-color: var(--bg-secondary);
-  }
-
-  .doctor-section {
-    flex-shrink: 0;
-    border-top: 1px solid var(--border-color);
-    background-color: color-mix(in srgb, var(--intent-error) 8%, var(--bg-primary));
-    font-size: 0.8em;
-  }
-
-  .doctor-toggle {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
-    padding: 4px var(--spacing-md, 12px);
-    background: none;
-    border: none;
-    cursor: pointer;
-    color: var(--fg-secondary);
-    font-size: inherit;
-    text-align: left;
-  }
-
-  .doctor-toggle:hover {
-    background-color: color-mix(in srgb, var(--intent-error) 12%, var(--bg-primary));
-  }
-
-  .doctor-toggle-icon {
-    font-size: 0.75em;
-    flex-shrink: 0;
-  }
-
-  .doctor-results {
-    list-style: none;
-    margin: 0;
-    padding: 0 var(--spacing-md, 12px) var(--spacing-xs, 4px);
-  }
-
-  .doctor-result {
-    display: grid;
-    grid-template-columns: 80px 1fr;
-    gap: 4px 8px;
-    padding: 2px 0;
-    align-items: baseline;
-  }
-
-  .doctor-result--error .doctor-stage {
-    color: var(--intent-error);
-  }
-
-  .doctor-result--warning .doctor-stage {
-    color: var(--intent-warning);
-  }
-
-  .doctor-result--ok .doctor-stage {
-    color: var(--intent-success);
-  }
-
-  .doctor-stage {
-    font-weight: 600;
-    font-size: 0.9em;
-    font-family: monospace;
-  }
-
-  .doctor-message {
-    color: var(--fg-primary);
-  }
-
-  .doctor-fix {
-    grid-column: 2;
-    color: var(--fg-secondary);
-    font-style: italic;
   }
 
   /* Panels flow beside the terminal and wrap; each keeps a workable minimum width so two
@@ -1463,5 +862,4 @@
     background: rgba(0, 0, 0, 0.45);
     pointer-events: auto;
   }
-
 </style>

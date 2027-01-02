@@ -451,7 +451,7 @@
     gap: 10px;
     padding: 10px 14px;
     font-size: calc(13 * var(--px));
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .autocomplete-retry {

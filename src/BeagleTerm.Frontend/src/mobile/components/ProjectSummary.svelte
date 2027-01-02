@@ -634,7 +634,7 @@
 
   .state-failed .name,
   li.state-failed {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .tag {

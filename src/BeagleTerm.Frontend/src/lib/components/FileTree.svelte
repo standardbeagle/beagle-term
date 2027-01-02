@@ -250,7 +250,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    color: var(--intent-error);
+    color: var(--tx-error);
     background: var(--intent-error-bg);
   }
 

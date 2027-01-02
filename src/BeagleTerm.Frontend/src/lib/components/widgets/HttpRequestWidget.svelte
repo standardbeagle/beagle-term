@@ -466,10 +466,10 @@
   .status { font-weight: 600; }
   .status-ok { color: var(--intent-success); }
   .status-redirect { color: var(--intent-warning); }
-  .status-error { color: var(--intent-error); }
+  .status-error { color: var(--tx-error); }
   .meta { color: var(--fg-muted); }
   .right { margin-left: auto; }
-  .error { color: var(--intent-error); }
+  .error { color: var(--tx-error); }
   .response-body { max-height: 400px; overflow: auto; font-family: var(--font-mono, monospace); }
   .response-body pre { margin: 0; white-space: pre-wrap; word-break: break-all; }
   .hint, .empty { color: var(--fg-muted); font-size: calc(11 * var(--px)); margin: 0; }

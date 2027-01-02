@@ -317,7 +317,7 @@
   }
 
   .off {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .project {
@@ -387,7 +387,7 @@
 
   .error {
     font-size: 14px;
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .empty {

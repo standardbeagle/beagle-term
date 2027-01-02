@@ -96,7 +96,7 @@
   }
 
   .member.failed .label {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .label {

@@ -70,6 +70,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "backlog.removeSource: a source whose agy asks for permission would ask no more when it is added again"),
         [Ss + "Capabilities/GitRpcHandler.cs::if (!CallerIdentity.Of(client, request).IsWindow)"] =
             (Needs.Any, "git.history edit/goto/apply/goback/forget/settle: the user's draft and branch are the user's to change, from any of their windows; an agent is refused"),
+        [Ss + "Proof/ProofRpcHandler.cs::if (CallerIdentity.IsTerminal(client, request) || !client.IsWindow) throw new ProofService.Refusal(\"terminal-refused\", \"Only the user accepts proof or sends it back\");"] =
+            (Needs.Any, "proof.accept and proof.sendBack: the user's word on what an agent brought, from the desktop or a phone that may answer"),
         [Ss + "CallerIdentity.cs::if (client.IsWindow) _ = client.WriteLineAsync(line, CancellationToken.None);"] =
             (Needs.Any, "TellWindows: a notice without contents that there is something new to look at, for any of the user's windows"),
         // ---- local window only ------------------------------------------------------------------

@@ -4,15 +4,15 @@
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import { notices } from '$lib/stores/posts.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
-  import { restoreStatus } from '$lib/stores/restore-status.svelte';
-  import { messagesMenuItem, terminalIdsOf } from '$lib/stores/terminal-marks';
   import { railStore, railGraph } from '$lib/stores/rail.svelte';
-  import { onConnectionChange, send } from '$lib/stores/messages';
+  import { send } from '$lib/stores/messages';
   import { loadUiPrefs } from '$lib/stores/ui-prefs';
-  import {
-    RAIL_HOME_TAB, RAIL_PREF_TABS, arrangeRail, moveTab, noArrangement, orderTabs, parseArrangement, resetArrangement, setTabHidden,
-    type RailArrangement
-  } from '$lib/utils/rail-arrange';
+  import { RAIL_HOME_TAB, orderTabs } from '$lib/utils/rail-arrange';
+  import { createRailTabs } from './rail/rail-tabs.svelte';
+  import { createRailSize } from './rail/rail-size.svelte';
+  import DesktopsLoading from './rail/DesktopsLoading.svelte';
+  import InboxScope from './rail/InboxScope.svelte';
+  import RailToast from './rail/RailToast.svelte';
   import { contributeLeaderGroup } from '$lib/leader/tree';
   import DesktopTree from './rail/DesktopTree.svelte';
   import LensTabs, { type RailLens } from './rail/LensTabs.svelte';
@@ -34,30 +34,15 @@
   import ConnectionsPopover from './rail/ConnectionsPopover.svelte';
   import ConnectionDoctor from './ConnectionDoctor.svelte';
   import { hostDesktopsStore } from '$lib/stores/host-desktops.svelte';
-  import { hostLabelOf, hostReconnect, hostUriOf, performHostAct } from '$lib/utils/connection-summary';
+  import { hostReconnect, hostUriOf, performHostAct } from '$lib/utils/connection-summary';
   import { appHostFacts, buildHostRows, type HostRow } from '$lib/utils/host-rows';
   import ContextMenu from './ContextMenu.svelte';
   import ConnectionPicker from './ConnectionPicker.svelte';
   import ConnectionEditor from './ConnectionEditor.svelte';
   import type { ContextMenuItem } from './ContextMenu.svelte';
   import type { ConnectionProfile } from '$lib/types';
-  import { desktopShutdowns } from '$lib/stores/desktop-shutdowns.svelte';
-  import { buildDesktopMenu } from '$lib/utils/desktop-menu';
-  import { connectionStore, processConnectionKey } from '$lib/stores/connection.svelte';
-  import { sameComputer } from '$lib/utils/host-name';
-  import { countsForHome, homeKeyOfSource } from '$lib/utils/desktop-home';
-  import { desktopHomeHostKey } from '$lib/stores/desktop-home';
-  import type { Desktop } from '$lib/types/desktop';
-  import {
-    RAIL_COLLAPSED_WIDTH as COLLAPSED_WIDTH,
-    RAIL_DEFAULT_WIDTH as DEFAULT_WIDTH,
-    RAIL_MAX_WIDTH as MAX_WIDTH,
-    RAIL_MIN_WIDTH as MIN_WIDTH,
-    RAIL_PREF_COLLAPSED as PREF_KEY_COLLAPSED,
-    RAIL_PREF_WIDTH as PREF_KEY_WIDTH,
-    clampStoredRailWidth,
-    railCrowdsWork
-  } from '$lib/utils/rail-width';
+  import { desktopRowMenu } from './rail/desktop-row-menu';
+  import { RAIL_COLLAPSED_WIDTH as COLLAPSED_WIDTH } from '$lib/utils/rail-width';
 
   /** The first-run line (§2.2): shown once, gone for good on the first lens switch. */
   const PREF_KEY_INTRO = 'rail.lensIntroSeen';
@@ -105,61 +90,14 @@
   // --- The user's arrangement of them (rail-arrange.ts) ---------------------------------------------
   /** The open tab. */
   let lens = $state('sessions');
-  let arrangement = $state<RailArrangement>(noArrangement());
-  /** What the user did before the saved arrangement arrived: done again to that one, and only then saved. */
-  let early: ((arr: RailArrangement) => RailArrangement)[] = [];
-  let arrangementLoad: 'loading' | 'loaded' | 'failed' = 'loading';
-  const tabs = $derived(arrangeRail(LENSES, arrangement, { selected: lens, needsUser: (t) => !!t.count }));
+  const tabs = createRailTabs({
+    get lenses() { return LENSES; },
+    get selected() { return lens; },
+    select: selectLens,
+    signal: lifetime.signal
+  });
   let arrangeAt = $state<DOMRect | null>(null);
   let arrangeFrom: HTMLElement | null = null;
-
-  function arrange(edit: (arr: RailArrangement) => RailArrangement) {
-    arrangement = edit(arrangement);
-    if (arrangementLoad === 'loaded') return saveArrangement();
-    early.push(edit);
-    if (arrangementLoad === 'failed') loadArrangement();
-  }
-
-  function saveArrangement() {
-    send('ui:pref:set', { key: RAIL_PREF_TABS, value: JSON.stringify(arrangement) });
-  }
-
-  function loadArrangement() {
-    arrangementLoad = 'loading';
-    void loadUiPrefs([RAIL_PREF_TABS], (_key, value) => {
-      arrangementLoad = 'loaded';
-      arrangement = early.reduce((arr, edit) => edit(arr), parseArrangement(value));
-      if (early.length > 0) saveArrangement();
-      early = [];
-    }, { signal: lifetime.signal, label: 'sidebar-tabs' }).then((ok) => { if (!ok) arrangementLoad = 'failed'; });
-  }
-
-  // What was done while the saved arrangement could not be read is on screen and not saved: read it once the wire is back.
-  onMount(() => onConnectionChange(({ status }) => {
-    if (status === 'connected' && arrangementLoad === 'failed' && early.length > 0) loadArrangement();
-  }));
-
-  function hideTab(id: string, hidden: boolean) {
-    arrange((arr) => setTabHidden(arr, id, hidden));
-    if (!hidden) return;
-    // The open tab is always in the bar, so hiding it goes to the desktops.
-    if (lens === id) selectLens(RAIL_HOME_TAB);
-    const tab = LENSES.find((l) => l.id === id);
-    if (tab?.count) railStore.notice(`${tab.label} will stay visible until you’ve dealt with the waiting items.`);
-  }
-
-  /** One step past the tab the user sees beside it: in the bar one that is shown, in the panel any. */
-  function stepTab(id: string, step: 1 | -1, where: 'bar' | 'panel') {
-    const all = LENSES;
-    const known = all.map((l) => l.id);
-    const now = { selected: lens, needsUser: (t: RailLens) => !!t.count };
-    // Asked of the arrangement it is done to: a saved one that arrives later can hide another neighbour.
-    const seenIn = (arr: RailArrangement) => (where === 'panel' ? all : arrangeRail(all, arr, now).shown);
-    arrange((arr) => moveTab(known, arr, id, step, seenIn(arr).map((l) => l.id)));
-    const among = seenIn(arrangement);
-    const at = orderTabs(among, arrangement).findIndex((l) => l.id === id);
-    railStore.say(`${among.find((l) => l.id === id)?.label} moved to position ${at + 1} of ${among.length}.`);
-  }
 
   async function openArrange() {
     const at = document.activeElement as HTMLElement | null;
@@ -206,15 +144,15 @@
   function openTabMenu(e: MouseEvent, id: string) {
     e.preventDefault();
     const at = tabs.shown.findIndex((t) => t.id === id);
-    const hidden = arrangement.hidden.includes(id);
+    const hidden = tabs.arrangement.hidden.includes(id);
     openContextMenu({
       x: e.clientX, y: e.clientY,
       items: [
-        { label: 'Move left', disabled: at <= 0, action: () => stepTab(id, -1, 'bar') },
-        { label: 'Move right', disabled: at === tabs.shown.length - 1, action: () => stepTab(id, 1, 'bar') },
+        { label: 'Move left', disabled: at <= 0, action: () => tabs.step(id, -1, 'bar') },
+        { label: 'Move right', disabled: at === tabs.shown.length - 1, action: () => tabs.step(id, 1, 'bar') },
         hidden
-          ? { label: 'Keep in the sidebar', action: () => hideTab(id, false) }
-          : { label: 'Hide', disabled: id === RAIL_HOME_TAB, action: () => hideTab(id, true) },
+          ? { label: 'Keep in the sidebar', action: () => tabs.hide(id, false) }
+          : { label: 'Hide', disabled: id === RAIL_HOME_TAB, action: () => tabs.hide(id, true) },
         arrangeItem()
       ]
     });
@@ -280,7 +218,7 @@
   function handleRailKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape' && overlaid && !e.defaultPrevented && !railStore.filterOpen) {
       e.preventDefault();
-      openOver = false;
+      closeOver();
       onLeaveRail?.();
       return;
     }
@@ -313,7 +251,6 @@
   }
   let filterField: RailFilter | undefined = $state();
   let filterList: FilterResults | undefined = $state();
-
 
   // --- The filter (§5.2): the field under the header, the results in place of the lens ---------
   const FILTER_LIST_ID = 'rail-filter-results';
@@ -348,49 +285,16 @@
     else if (!railStore.filtering) tree?.focusRail();
   }
 
-  let sidebarWidth = $state(DEFAULT_WIDTH);
-  let resizing = $state(false);
-  let stopDrag: (() => void) | null = null;
-  let prefsLoaded = $state(false);
-  /** The user's choice, stored (`sidebar.collapsed`). */
-  let collapsedPref = $state(false);
-  /** Changed here before the stored one arrived: the user's stands, and is saved once it has. */
-  let widthTouched = false;
-  let collapsedTouched = false;
-  /** The window's width, for {@link railCrowdsWork}. */
-  let windowWidth = $state(typeof window === 'undefined' ? 0 : window.innerWidth);
-  /** Opened over the work while the window is too narrow to give the rail its width. Never stored. */
-  let openOver = $state(false);
-  const crowded = $derived(railCrowdsWork(windowWidth, sidebarWidth));
-  /** What is shown: in a narrow window the rail is collapsed unless opened over the work (rail-width.ts). */
-  const collapsed = $derived(crowded ? !openOver : collapsedPref);
-  const overlaid = $derived(crowded && openOver);
-  function setCollapsed(value: boolean) {
-    if (crowded) openOver = !value;
-    else {
-      collapsedTouched = true;
-      collapsedPref = value;
-    }
-  }
-  // A window that stops (or starts) being narrow drops an opening made for the other width.
-  $effect(() => {
-    void crowded;
-    untrack(() => { openOver = false; });
-  });
-  // Opened over the work, it goes when the user goes back to the work: another desktop chosen, a press outside it.
-  // The first desktop to arrive at start is nobody's choice: a rail opened while they loaded stays open.
-  let desktopBefore: string | null = null;
-  $effect(() => {
-    const now = desktopStore.activeDesktopId;
-    if (desktopBefore !== null && now !== desktopBefore) untrack(() => { openOver = false; });
-    desktopBefore = now;
-  });
+  const size = createRailSize(lifetime.signal);
+  const { setCollapsed, closeOver } = size;
+  const collapsed = $derived(size.collapsed);
+  const overlaid = $derived(size.overlaid);
   let navEl: HTMLElement | undefined = $state();
   function closeOverOnOutsidePress(e: PointerEvent) {
     if (!overlaid || !navEl || !(e.target instanceof Node) || navEl.contains(e.target)) return;
     // A menu or popover the rail opened is drawn outside it (ContextMenu, ConnectionsPopover): still the rail's.
     if (contextMenu || connectionsOpen || arrangeAt) return;
-    openOver = false;
+    closeOver();
   }
 
   let contextMenu = $state<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
@@ -433,7 +337,6 @@
   /** A new profile to start Manage Connections on: the host the picker's "Save as profile…" named. */
   let editorDraft = $state<Partial<ConnectionProfile> | null>(null);
   let newBtnEl: HTMLButtonElement | undefined = $state();
-
 
   // --- Hosts (§4.2): the footer strip, its popover, and the doctor a Diagnose… opens -------------
   const hostActs = hostReconnect();
@@ -487,139 +390,24 @@
     return () => { consoleUi.setConnectOther(null); consoleUi.setDiagnose(null); };
   });
 
-  /** The machines a desktop's terminals run on, each once, as `Home machine:` choices (Decision 3). */
-  function homeChoicesOf(desktop: Desktop): { key: string; label: string; current: boolean }[] {
-    const homeKey = desktopHomeHostKey(desktop);
-    const out: { key: string; label: string; current: boolean; conn: string }[] = [];
-    for (const p of desktop.processes) {
-      if (!countsForHome(p)) continue;
-      const conn = processConnectionKey(p);
-      if (out.some((c) => sameComputer(c.conn, conn))) continue;
-      out.push({ key: homeKeyOfSource(p.source), label: hostLabelOf(conn), current: !!homeKey && sameComputer(homeKey, conn), conn });
-    }
-    return out.map(({ conn: _conn, ...c }) => c);
-  }
-
   function handleDesktopContextMenu(e: MouseEvent, desktopId: string) {
     e.preventDefault();
-
-    const desktop = desktopStore.desktops.find(d => d.id === desktopId);
-    if (!desktop) return;
-
-    const items = buildDesktopMenu(
-      {
-        desktops: desktopStore.desktops.map((d) => ({ id: d.id, name: d.name, processCount: d.processes.length })),
-        desktopId,
-        hosts: railGraph().hostsOf(desktopId).map((h) => ({
-          key: h.key,
-          label: hostLabelOf(h.key, h.label),
-          state: connectionStore.getConnectionState(h.key)?.state
-        })),
-        homeChoices: homeChoicesOf(desktop)
-      },
-      {
-        confirm: (message) => confirm(message),
-        rename: (id) => { renamingDesktopId = id; },
-        create: (name) => { desktopStore.createDesktop(name); },
-        close: (id) => desktopStore.closeDesktop(id),
-        shutdown: (id) => void desktopShutdowns.one({ id, name: desktop.name }),
-        reorder: (from, to) => desktopStore.reorderDesktops(from, to),
-        setHomeHost: (id, key) => desktopStore.setHomeHost(id, key),
-        disconnectHost: (key, label) => performHostAct('disconnect', key, { label, confirm: (m) => confirm(m) }),
-        ...(onNewProcess ? {
-          newProcess: (id: string) => {
-            desktopStore.setActiveDesktop(id);
-            onNewProcess();
-          }
-        } : {})
-      }
-    );
-    if (!items) return;
-    const row = () => document.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(`desktop:${desktopId}`)}"]`);
-    const mail = messagesMenuItem(desktop.processes.flatMap(terminalIdsOf), desktop.name, row);
-
-    openContextMenu({ x: e.clientX, y: e.clientY, items: [...mail, ...items] });
+    const items = desktopRowMenu(desktopId, { rename: (id) => { renamingDesktopId = id; }, newProcess: onNewProcess });
+    if (items) openContextMenu({ x: e.clientX, y: e.clientY, items });
   }
 
   onMount(() => {
-    // Only flip `prefsLoaded` once ALL keys have answered — otherwise the persist $effect fires
-    // after the first reply and poisons the server with defaults for keys whose replies have not
-    // arrived. A key that fails or goes silent leaves it false (nothing is persisted this
-    // session) rather than overwriting a stored value nobody read; the requests are correlated
-    // and bounded, so that is now an outcome instead of a wait that never ends.
     void loadUiPrefs([PREF_KEY_INTRO], (_key, value) => {
       introLoaded = true;
       // Switched before the answer came: already retired, and now persisted.
       if (introSeen && value !== 'true' && lens !== 'sessions') send('ui:pref:set', { key: PREF_KEY_INTRO, value: 'true' });
       else introSeen = value === 'true';
     }, { signal: lifetime.signal, label: 'sidebar-intro' });
-    loadArrangement();
-    void loadUiPrefs([PREF_KEY_WIDTH, PREF_KEY_COLLAPSED], (key, value) => {
-      if (value == null) return;
-      if (key === PREF_KEY_WIDTH) {
-        // A stored width is the user's choice and is kept, clamped to today's range (§7.7): the
-        // 264 default is for a fresh install, not a reason to override a width someone dragged.
-        const w = clampStoredRailWidth(value);
-        if (w !== null && !widthTouched) sidebarWidth = w;
-      } else if (key === PREF_KEY_COLLAPSED) {
-        if (!collapsedTouched) collapsedPref = value === 'true';
-      }
-    }, { signal: lifetime.signal, label: 'sidebar' }).then((complete) => {
-      if (complete) prefsLoaded = true;
-    });
+    tabs.load();
+    size.load();
 
     return () => lifetime.abort();
   });
-
-  // Persist on change — only after the initial load completes so we don't
-  // overwrite the stored value with the default before it arrives.
-  $effect(() => {
-    if (!prefsLoaded) return;
-    send('ui:pref:set', { key: PREF_KEY_COLLAPSED, value: String(collapsedPref) });
-  });
-
-  $effect(() => {
-    if (!prefsLoaded) return;
-    send('ui:pref:set', { key: PREF_KEY_WIDTH, value: String(sidebarWidth) });
-  });
-
-  function handleResizeStart(e: MouseEvent) {
-    e.preventDefault();
-    resizing = true;
-
-    const startX = e.clientX;
-    const startWidth = sidebarWidth;
-
-    function onMouseMove(ev: MouseEvent) {
-      const rawWidth = startWidth + (ev.clientX - startX);
-      if (rawWidth < MIN_WIDTH) {
-        setCollapsed(true);
-        finish();
-        return;
-      }
-      widthTouched = true;
-      sidebarWidth = Math.min(MAX_WIDTH, rawWidth);
-    }
-
-    function finish() {
-      resizing = false;
-      stopDrag = null;
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', finish);
-    }
-
-    stopDrag = finish;
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', finish);
-  }
-
-  // A drag still in flight when this unmounts would strand two window listeners.
-  $effect(() => () => stopDrag?.());
-
-  function handleResizeDblClick() {
-    widthTouched = true;
-    sidebarWidth = DEFAULT_WIDTH;
-  }
 
   export function toggleCollapse() {
     setCollapsed(!collapsed);
@@ -643,7 +431,7 @@
   }
 </script>
 
-<svelte:window bind:innerWidth={windowWidth} onpointerdown={closeOverOnOutsidePress} />
+<svelte:window bind:innerWidth={size.windowWidth} onpointerdown={closeOverOnOutsidePress} />
 
 {#if overlaid}
   <!-- The collapsed rail's column stays: the open rail lies over the work, it does not push it. -->
@@ -662,10 +450,10 @@
   class="sidebar"
   class:collapsed={collapsed}
   class:overlaid={overlaid}
-  class:resizing={resizing}
+  class:resizing={size.resizing}
   aria-label="Workspace"
   onkeydown={handleRailKeydown}
-  style:width="{collapsed ? COLLAPSED_WIDTH : sidebarWidth}px"
+  style:width="{collapsed ? COLLAPSED_WIDTH : size.width}px"
 >
   <div class="sidebar-content">
     <div class="sidebar-header">
@@ -732,24 +520,7 @@
         and a window the user assumes is broken.
       -->
       {#if desktopStore.desktops.length === 0}
-        <div
-          class="sidebar-empty"
-          class:failed={restoreStatus.isBootstrapFailed}
-          data-testid="sidebar-desktops-empty"
-          role="status"
-        >
-          {#if restoreStatus.isBootstrapFailed}
-            <span class="empty-title">Could not load your desktops.</span>
-            {#if !collapsed && restoreStatus.error}<span class="empty-detail">{restoreStatus.error}</span>{/if}
-            <button type="button" class="sidebar-retry" onclick={() => restoreStatus.retry()}>
-              <RailIcon name="retry" />
-              {#if !collapsed}<span>Retry</span>{/if}
-            </button>
-          {:else}
-            <span class="empty-loading" aria-hidden="true"></span>
-            {#if !collapsed}<span>Loading desktops…</span>{/if}
-          {/if}
-        </div>
+        <DesktopsLoading {collapsed} />
       {/if}
       {#if results}
         <FilterResults
@@ -776,7 +547,7 @@
             bind:this={projectsLens}
             {onFocusWork}
             onLeave={onLeaveRail}
-            onPlanOpen={() => { openOver = false; }}
+            onPlanOpen={closeOver}
             onMenu={(x, y, items) => openContextMenu({ x, y, items })}
           />
         </div>
@@ -815,35 +586,13 @@
       Slot A (§4.1): the close toast with its Undo, or a one-time key notice. Above the footer so
       it never covers a row; gone after 5s. Read aloud through the live region below, not here.
     -->
-    {#if railStore.toast && !collapsed}
-      {@const t = railStore.toast}
-      <div class="rail-toast" data-testid="rail-toast" data-kind={t.kind}>
-        <span class="rail-toast-text">{t.text}</span>
-        {#if t.undo}
-          <button type="button" class="rail-toast-btn" onclick={() => t.undo?.()}>Undo</button>
-        {/if}
-        <button type="button" class="rail-toast-x" aria-label="Dismiss" onclick={() => railStore.dismissToast()}>
-          <RailIcon name="x" size={10} />
-        </button>
-      </div>
-    {/if}
+    {#if !collapsed}<RailToast />{/if}
     <!-- The rail's one live region (§5.3): toasts, notices and the filter's count, at most one
          message per 2s (`rail-announcer`). -->
     <div class="sr-only" role="status" aria-live="polite" data-testid="rail-live">{railStore.announcement}</div>
     <!-- Slot B (§3.3): what the Inbox watches. Not shown at Inbox zero, which says it itself. -->
     {#if lens === 'inbox' && !collapsed && (inbox.lists.needs.length > 0 || inbox.lists.review.length > 0)}
-      {@const closed = desktopStore.detachedDesktops.length}
-      <div class="scope-line" data-testid="inbox-scope">
-        {#if closed > 0}
-          <!-- What needs the user comes from every desktop; what ended and what works, only from those open here. -->
-          <span class="scope-long">What ended and what works: open desktops only, {closed} closed</span>
-          <span class="scope-short">Open desktops only, {closed} closed</span>
-          <button type="button" class="scope-view" onclick={() => selectLens('sessions')}>View</button>
-        {:else}
-          <span class="scope-long">Watching the desktops open here</span>
-          <span class="scope-short">Open desktops</span>
-        {/if}
-      </div>
+      <InboxScope onDesktops={() => selectLens('sessions')} />
     {/if}
     <div class="sidebar-footer">
       <ConnectionStrip
@@ -867,8 +616,8 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="resize-handle"
-      onmousedown={handleResizeStart}
-      ondblclick={handleResizeDblClick}
+      onmousedown={size.handleResizeStart}
+      ondblclick={size.handleResizeDblClick}
     ></div>
   {/if}
 </nav>
@@ -884,12 +633,12 @@
 
 {#if arrangeAt}
   <RailArrange
-    tabs={orderTabs(LENSES, arrangement)}
-    {arrangement}
+    tabs={orderTabs(LENSES, tabs.arrangement)}
+    arrangement={tabs.arrangement}
     anchorRect={arrangeAt}
-    onHide={hideTab}
-    onMove={(id, step) => stepTab(id, step, 'panel')}
-    onReset={() => arrange((arr) => resetArrangement(LENSES.map((l) => l.id), arr))}
+    onHide={tabs.hide}
+    onMove={(id, step) => tabs.step(id, step, 'panel')}
+    onReset={tabs.reset}
     onClose={closeArrange}
   />
 {/if}
@@ -1029,44 +778,6 @@
     color: var(--text-muted);
   }
 
-  .scope-line {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border-top: 1px solid var(--border);
-    font-size: var(--fs-meta);
-    color: var(--text-muted);
-    container-type: inline-size;
-    white-space: nowrap;
-    overflow: hidden;
-  }
-
-  .scope-short {
-    display: none;
-  }
-
-  @container (max-width: 230px) {
-    .scope-long { display: none; }
-    .scope-short { display: inline; }
-  }
-
-  .scope-view {
-    margin-left: auto;
-    padding: 0 6px;
-    border: 0;
-    background: none;
-    color: var(--text-primary);
-    font: inherit;
-    cursor: pointer;
-    text-decoration: underline;
-  }
-
-  .scope-view:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 1px;
-  }
-
   .lens-body[hidden] {
     display: none;
   }
@@ -1179,8 +890,7 @@
     background-color: var(--surface-hover);
   }
 
-  .sidebar-btn:focus-visible,
-  .sidebar-retry:focus-visible {
+  .sidebar-btn:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 1px;
   }
@@ -1205,127 +915,8 @@
     height: 26px;
   }
 
-  .sidebar-empty {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 6px;
-    margin: 4px 6px;
-    padding: 12px 8px;
-    color: var(--text-muted);
-    font-size: var(--fs-meta);
-    text-align: center;
-  }
-
-  .sidebar-empty.failed .empty-title {
-    color: var(--tx-error);
-    font-weight: 600;
-  }
-
-  .empty-detail {
-    color: var(--text-subtle);
-    overflow-wrap: anywhere;
-  }
-
-  .empty-loading {
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    border: 1.5px solid color-mix(in srgb, var(--st-working) 28%, transparent);
-    border-top-color: var(--st-working);
-    animation: rail-spin 1.1s linear infinite;
-  }
-
-  @keyframes rail-spin {
-    to { transform: rotate(360deg); }
-  }
-
   @media (prefers-reduced-motion: reduce) {
-    .empty-loading { animation: none; }
     .sidebar { transition: none; }
-  }
-
-  :global(:root[data-dormant]) .empty-loading {
-    animation: none;
-  }
-
-  .sidebar-retry {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    height: 24px;
-    padding: 0 10px;
-    background: var(--surface-base);
-    color: var(--text-primary);
-    border: 1px solid var(--border-strong);
-    border-radius: 4px;
-    cursor: pointer;
-    font: inherit;
-  }
-
-  .sidebar-retry:hover {
-    background: var(--surface-hover);
-  }
-
-  .rail-toast {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin: 4px 8px;
-    padding: 6px 6px 6px 10px;
-    border-radius: 6px;
-    background: var(--surface-overlay);
-    border: 1px solid var(--border-strong);
-    box-shadow: 0 2px 8px rgb(0 0 0 / 0.18);
-    font-size: var(--fs-meta);
-    line-height: 1.35;
-  }
-
-  .rail-toast-text {
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .rail-toast-btn {
-    flex: none;
-    height: 22px;
-    padding: 0 8px;
-    border: 1px solid var(--border-strong);
-    border-radius: 4px;
-    background: transparent;
-    color: var(--accent);
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .rail-toast-btn:hover {
-    background: var(--surface-hover);
-  }
-
-  .rail-toast-x {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 20px;
-    height: 20px;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-  }
-
-  .rail-toast-x:hover {
-    color: var(--text-primary);
-    background: var(--surface-hover);
-  }
-
-  .rail-toast-btn:focus-visible,
-  .rail-toast-x:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 1px;
   }
 
   .sr-only {
