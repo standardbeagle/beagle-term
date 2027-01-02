@@ -76,7 +76,7 @@ internal sealed partial class ProjectConfigService
     internal const int MaxCached = 256;
     internal static readonly TimeSpan RecheckInterval = TimeSpan.FromSeconds(2);
 
-    [GeneratedRegex("config hash `([0-9a-f]{16})`")]
+    [GeneratedRegex("^- config hash `([0-9a-f]{16})`$", RegexOptions.Multiline)]
     private static partial Regex HashMarker();
 
     private sealed class Entry
@@ -84,6 +84,8 @@ internal sealed partial class ProjectConfigService
         public required string? Fingerprint;
         public required ProjectConfigFiles Files;
         public required ParsedConfig Parsed;
+        /// <summary>An answer to the question as it was before does not trust this config (<see cref="EarlierQuestionLeftOut"/>).</summary>
+        public required bool AskOnceMore;
         public required long CheckedAt;
         public string? ProjectKey;
     }
@@ -143,7 +145,7 @@ internal sealed partial class ProjectConfigService
     public ProjectConfigView ForRoot(string root, string? projectKey = null)
     {
         var entry = Cached(root, Path.Combine(root, ProjectConfigFiles.DirectoryName), projectKey);
-        return new ProjectConfigView(root, entry.Files, entry.Parsed, TrustOf(root, entry.Files));
+        return new ProjectConfigView(root, entry.Files, entry.Parsed, TrustOf(root, entry));
     }
 
     /// <summary>The user's own config, or null when this daemon reads none. Never asked about: it is the user's.</summary>
@@ -203,11 +205,13 @@ internal sealed partial class ProjectConfigService
                 {
                     var files = fingerprint is null ? ProjectConfigFiles.None(dir) : ProjectConfigFiles.Read(dir);
                     var wasIncomplete = cached is { Files.Incomplete: true };
+                    var parsed = files.Files.Count == 0 ? ParsedConfig.Empty : ProjectConfigParser.Parse(files.Files);
                     cached = new Entry
                     {
                         Fingerprint = fingerprint,
                         Files = files,
-                        Parsed = files.Files.Count == 0 ? ParsedConfig.Empty : ProjectConfigParser.Parse(files.Files),
+                        Parsed = parsed,
+                        AskOnceMore = EarlierQuestionLeftOut(files, parsed),
                         CheckedAt = now,
                         ProjectKey = cached?.ProjectKey,
                     };
@@ -223,13 +227,14 @@ internal sealed partial class ProjectConfigService
         }
     }
 
-    private string TrustOf(string root, ProjectConfigFiles files) =>
-        files.Incomplete ? TrustUntrusted // bytes nobody has seen: not trusted, and not asked about until they are read
-        : files.Hash is not { } hash ? TrustNone
-        : _trust.DecisionFor(root, hash) switch
+    private string TrustOf(string root, Entry entry) =>
+        entry.Files.Incomplete ? TrustUntrusted // bytes nobody has seen: not trusted, and not asked about until they are read
+        : entry.Files.Hash is not { } hash ? TrustNone
+        : _trust.AnswerFor(root, hash) switch
         {
-            ProjectTrustStore.Trusted => TrustTrusted,
-            ProjectTrustStore.Declined => TrustDeclined,
+            { Decision: ProjectTrustStore.Trusted, Question: < ProjectTrustStore.CompleteQuestion } when entry.AskOnceMore => TrustUntrusted,
+            { Decision: ProjectTrustStore.Trusted } => TrustTrusted,
+            { Decision: ProjectTrustStore.Declined } => TrustDeclined,
             _ => TrustUntrusted,
         };
 
@@ -271,15 +276,16 @@ internal sealed partial class ProjectConfigService
             if (!_asked.Add((view.Root, hash))) return;
             if (_asked.Count > MaxCached * 4) _asked.Clear();
         }
+        var question = QuestionFor(view, short16);
         // Asked by an earlier daemon and still waiting in the queue: not asked again (re-posting would mark it
-        // unread). One already pressed is no longer a question, and these bytes have no answer.
-        if (_notices.List(key).Any(n => IsOurs(n) && n.Pressed is null && n.Body?.Contains($"config hash `{short16}`", StringComparison.Ordinal) == true))
+        // unread), unless that daemon asked it in other words. One already pressed is no longer a question, and these bytes have no answer.
+        if (_notices.List(key).Any(n => IsOurs(n) && n.Pressed is null && Asked(n, question)))
             return;
         var name = _registry?.Get(key)?.Name ?? ProjectRegistry.NameOf(id, null);
         _notices.Add(new Post("", key, name, "action", "warning", NoticeCategory, NoticeKey,
-            "Trust this project's BeagleTerm config?", QuestionBody(view, short16),
+            question.Title, question.Body,
             null,
-            [new PostAction(TrustAction, "Trust", "event"), new PostAction(IgnoreAction, "Ignore", "event")],
+            [.. question.CanTrust ? [new PostAction(TrustAction, "Trust", "event")] : Array.Empty<PostAction>(), new PostAction(IgnoreAction, "Ignore", "event")],
             new PostFrom(null, "BeagleTerm", null), default, default, null, null));
         ServerLog.Log($"project config: asked to trust {view.Root} (hash {short16})");
     }
@@ -287,32 +293,69 @@ internal sealed partial class ProjectConfigService
     /// <summary>The daemon's own notice: no terminal posted it, so no agent can have replaced it.</summary>
     private static bool IsOurs(Post n) => n.From.ProcessId is null && n.Category == NoticeCategory && n.Key == NoticeKey;
 
+    /// <summary>The question about one config. Without <see cref="CanTrust"/> it could not be shown whole, and offers no Trust.</summary>
+    private sealed record Question(string Title, string Body, bool CanTrust);
+
+    private static Question QuestionFor(ProjectConfigView view, string short16)
+    {
+        var body = QuestionBody(view, short16);
+        return Encoding.UTF8.GetByteCount(body) <= PostRpcHandler.MaxBodyBytes
+            ? new("Trust this project's BeagleTerm config?", body, true)
+            : new("This project's BeagleTerm config is too large to trust", TooLargeBody(view, short16), false);
+    }
+
+    /// <summary>
+    /// Whether a notice asked exactly <paramref name="question"/>. The repository's folder is left out: the checkouts of one project
+    /// share the question's place, and an answer is for each that has the same files.
+    /// </summary>
+    private static bool Asked(Post n, Question question) =>
+        n.Body is { } body && RepositoryLine().Replace(body, "", 1) == RepositoryLine().Replace(question.Body, "", 1);
+
+    // What a repository wrote never begins a line: Visible leaves it no line break.
+    [GeneratedRegex("^- Repository: .*\n", RegexOptions.Multiline)]
+    private static partial Regex RepositoryLine();
+
+    private static StringBuilder QuestionHead(ProjectConfigView view, string short16)
+    {
+        var sb = new StringBuilder();
+        sb.Append("This repository ships BeagleTerm config in `").Append(ProjectConfigFiles.DirectoryName).Append("/`. ")
+          .Append("It is **ignored until you trust it**.\n\n");
+        sb.Append("- Repository: ").Append(Whole(view.Root)).Append('\n');
+        sb.Append("- Files: ").Append(string.Join(", ", view.Files.Files.Select(f => Whole(f.Name)))).Append('\n');
+        return sb.Append("- config hash `").Append(short16).Append("`\n\n");
+    }
+
+    private static string TooLargeBody(ProjectConfigView view, string short16) =>
+        QuestionHead(view, short16)
+            .Append("**It cannot be trusted from here**: what it asks for is too long to show you whole. It has ")
+            .Append(view.Parsed.Recognizers.Count).Append(" recognizers, ").Append(view.Parsed.Layouts.Count).Append(" desktop layouts, ")
+            .Append(view.Parsed.Dock.Count).Append(" dock lines and ").Append(view.Parsed.Reserved.Count).Append(" sections for a later version.\n\n")
+            .Append("To use it, make it shorter: move long commands into a script in the repository, or keep fewer recognizers. ")
+            .Append("You are asked again when the files change. `bctl project config` shows all of it.")
+            .ToString();
+
+    /// <summary>
+    /// What the user decides on: everything that trusting allows, whole (<see cref="Whole"/>). What is left out or cut here would be
+    /// trusted unseen; errors allow nothing, so only they are shortened.
+    /// </summary>
     internal static string QuestionBody(ProjectConfigView view, string short16)
     {
-        const int MaxListed = 20;
-        var sb = new StringBuilder();
-        sb.Append("This repository ships BeagleTerm config in `").Append(Code(ProjectConfigFiles.DirectoryName)).Append("/`. ")
-          .Append("It is **ignored until you trust it**.\n\n");
-        sb.Append("- Repository: `").Append(Code(view.Root)).Append("`\n");
-        sb.Append("- Files: ").Append(string.Join(", ", view.Files.Files.Take(MaxListed).Select(f => "`" + Code(f.Name) + "`")))
-          .Append(view.Files.Files.Count > MaxListed ? $" and {view.Files.Files.Count - MaxListed} more" : "").Append('\n');
-        sb.Append("- config hash `").Append(short16).Append("`\n\n");
-
+        const int MaxErrors = 20;
+        var sb = QuestionHead(view, short16);
         var execs = view.Parsed.Recognizers.Where(r => r.Parser.Type == RecognizerParser.Exec).ToList();
         if (execs.Count > 0)
         {
-            sb.Append("**Commands it would run** after a matching check ends — as you, on this host, never through a shell:\n\n");
-            foreach (var r in execs.Take(MaxListed))
-                sb.Append("- `").Append(Code(string.Join(' ', r.Parser.Argv))).Append("` (recognizer ").Append(Code(r.Name))
-                  .Append(", for `").Append(Code(string.Join(" or ", r.Matches.Select(m => m.Pattern)))).Append("`)\n");
+            sb.Append("**Commands it would run (").Append(execs.Count).Append(")** after a matching check ends — as you, on this host, never through a shell:\n\n");
+            foreach (var r in execs)
+                sb.Append("- ").Append(Whole(r.Parser.CommandLine)).Append(" (recognizer ").Append(Whole(r.Name))
+                  .Append(", for ").Append(string.Join(" or ", r.Matches.Select(m => Whole(m.Pattern)))).Append(")\n");
             sb.Append('\n');
         }
-        // Every command and every host, whole: what is left out of this list would be trusted unseen. Text from the
-        // repository that is no plain name (ProjectConfigParser.IsName) stands only in list items: in a paragraph, a "$$" in it
-        // would begin a formula that swallows what follows.
+        // Text from the repository that is no plain name (ProjectConfigParser.IsName) stands only in list items: in a paragraph,
+        // a "$$" in it would begin a formula that swallows what follows.
         foreach (var l in view.Parsed.Layouts)
         {
-            sb.Append("**Desktop layout `").Append(Code(l.Name)).Append("`**, when someone opens it:\n\n- from the file `").Append(Code(l.File)).Append("`\n");
+            sb.Append("**Desktop layout ").Append(Whole(l.Name)).Append("**, when someone opens it:\n\n- from the file ").Append(Whole(l.File)).Append('\n');
             foreach (var t in l.Tiles)
             {
                 sb.Append("- ");
@@ -326,17 +369,25 @@ internal sealed partial class ProjectConfigService
             }
             sb.Append('\n');
         }
+        if (view.Parsed.Dock.Count > 0)
+        {
+            sb.Append("**How the dock shows commands** (this runs nothing):\n\n");
+            foreach (var d in view.Parsed.Dock)
+                sb.Append("- ").Append(Whole(d.Pattern)).Append(" as ").Append(string.Join(", ", new[] { d.Kind, d.View }.OfType<string>())).Append('\n');
+            sb.Append('\n');
+        }
         var others = view.Parsed.Recognizers.Where(r => r.Parser.Type != RecognizerParser.Exec).ToList();
         if (others.Count > 0)
-            sb.Append("Recognizers: ").Append(string.Join(", ", others.Take(MaxListed).Select(r => Code(r.Name)))).Append(".\n\n");
+            sb.Append("Recognizers that run nothing: ").Append(string.Join(", ", others.Select(r => Whole(r.Name)))).Append(".\n\n");
         if (view.Parsed.Reserved.Count > 0)
             sb.Append("Stored for a later version, not used yet: ")
-              .Append(string.Join(", ", view.Parsed.Reserved.Take(MaxListed).Select(s => s.Section + (s.Name is null ? "" : " " + Code(s.Name))))).Append(".\n\n");
+              .Append(string.Join(", ", view.Parsed.Reserved.Select(s => s.Section + (s.Name is null ? "" : " " + Whole(s.Name))))).Append(".\n\n");
         var errors = view.Errors.ToList();
         if (errors.Count > 0)
         {
             sb.Append("**Errors** (a file with errors is not used):\n\n");
-            foreach (var e in errors.Take(MaxListed)) sb.Append("- `").Append(Code(e.ToString())).Append("`\n");
+            foreach (var e in errors.Take(MaxErrors)) sb.Append("- ").Append(Start(e.ToString())).Append('\n');
+            if (errors.Count > MaxErrors) sb.Append("- and ").Append(errors.Count - MaxErrors).Append(" more\n");
             sb.Append('\n');
         }
         sb.Append("Trust it only if you trust this repository's code. Any change to these files asks again. ")
@@ -344,34 +395,56 @@ internal sealed partial class ProjectConfigService
         return sb.ToString();
     }
 
-    /// <summary>Text from a repository, made safe inside a markdown code span: one line, no backticks, bounded.</summary>
-    private static string Code(string s)
+    /// <summary>
+    /// Text from a repository that the user must see all of, as it is, in a code span of its own: never cut, what is invisible or turns
+    /// the text around as its code (<see cref="DesktopLayoutParser.Visible"/>), and a backtick stays one, since in a command it runs
+    /// something. The span's fence is longer than any run of them inside.
+    /// </summary>
+    private static string Whole(string s) => Span(DesktopLayoutParser.Visible(s));
+
+    /// <summary>The start of a text that allows nothing (an error), in a code span.</summary>
+    private static string Start(string s)
     {
-        var t = OneLine(s).Replace('`', '\'');
-        return t.Length <= 200 ? t : t[..199] + "…";
+        const int Max = 200;
+        var text = DesktopLayoutParser.Visible(s);
+        if (text.Length <= Max) return Span(text);
+        return Span(text[..(char.IsHighSurrogate(text[Max - 2]) ? Max - 2 : Max - 1)] + "…");
     }
 
-    /// <summary>
-    /// What the user must see all of, as it is, in a code span of its own: no bound (its length is bounded where it is parsed), and a
-    /// backtick stays one, since in a command it runs something. The span's fence is longer than any run of them inside.
-    /// </summary>
-    private static string Whole(string s)
+    private static string Span(string text)
     {
-        var text = OneLine(s);
         var fence = new string('`', Backticks().Matches(text).Select(m => m.Length).DefaultIfEmpty(0).Max() + 1);
-        var pad = text.StartsWith('`') || text.EndsWith('`') ? " " : "";
+        // Markdown takes one space off both ends when both have one.
+        var pad = text is ['`' or ' ', ..] or [.., '`' or ' '] ? " " : "";
         return fence + pad + text + pad + fence;
     }
 
     [GeneratedRegex("`+")]
     private static partial Regex Backticks();
 
-    private static string OneLine(string s) => new(s.Select(c => char.IsControl(c) ? ' ' : c).ToArray());
+    /// <summary>
+    /// Whether the question as it was before <see cref="ProjectTrustStore.CompleteQuestion"/> left out or changed something this config
+    /// asks for. It listed 20 of each thing, cut a text at 200 characters, joined arguments with a space, showed no dock lines, and
+    /// before layouts were known it called them an error. A "trusted" given to it then does not stand.
+    /// </summary>
+    private static bool EarlierQuestionLeftOut(ProjectConfigFiles files, ParsedConfig parsed)
+    {
+        const int Listed = 20, Shown = 200;
+        static bool Changed(string s) => s.Contains('`') || !DesktopLayoutParser.IsShown(s, Shown);
+        static bool Unclear(IEnumerable<string> words) => words.Any(w => w.Any(c => char.IsWhiteSpace(c) || c is '\'' or '"'));
+        var execs = parsed.Recognizers.Where(r => r.Parser.Type == RecognizerParser.Exec).ToList();
+        return files.Files.Count > Listed || execs.Count > Listed || parsed.Recognizers.Count - execs.Count > Listed || parsed.Reserved.Count > Listed
+            || parsed.Dock.Count > 0 || parsed.Layouts.Count > 0
+            || files.Files.Any(f => Changed(f.Name))
+            || execs.Any(r => Unclear(r.Parser.Argv) || Changed(string.Join(' ', r.Parser.Argv))
+                || r.Matches.Any(m => Unclear(m.Words)) || Changed(string.Join(" or ", r.Matches.Select(m => string.Join(' ', m.Words)))));
+    }
 
     /// <summary>
     /// The user pressed a button on a notice (<c>notice.action</c>, a window's act). Null when it is not this service's question.
     /// Otherwise the answer is saved for the hash the question named, and only if the files still hash to it — a config that
-    /// changed after it was asked about is asked about again — and the outcome says which, for the user.
+    /// changed after it was asked about is asked about again — and the outcome says which, for the user. Trust is saved only when the
+    /// notice showed everything these files ask for: one an earlier daemon asked in other words is asked again.
     /// </summary>
     public PressOutcome? Answer(Post n, string actionId)
     {
@@ -394,10 +467,18 @@ internal sealed partial class ProjectConfigService
         var saved = true;
         var recognizes = false;
         var opens = false;
+        var tooLarge = false;
+        var otherWords = false;
         foreach (var root in roots)
         {
             var view = ForRoot(root);
             if (view.Files.Hash is not { } hash || !hash.StartsWith(short16, StringComparison.Ordinal)) continue;
+            if (decision == ProjectTrustStore.Trusted)
+            {
+                var question = QuestionFor(view, short16);
+                if (!question.CanTrust) { tooLarge = true; continue; }
+                if (!Asked(n, question)) { otherWords = true; continue; }
+            }
             saved &= _trust.Record(root, hash, decision);
             ServerLog.Log($"project config: {root} {decision} by the user (hash {short16})");
             answered = true;
@@ -414,12 +495,18 @@ internal sealed partial class ProjectConfigService
                 askedAbout = _asked.Where(a => roots.Contains(a.Root) && a.Hash.StartsWith(short16, StringComparison.Ordinal)).Select(a => a.Root).ToList();
                 _asked.RemoveWhere(a => roots.Contains(a.Root));
             }
-            ServerLog.Log($"project config: answer for hash {short16} matched no current config in {n.ProjectKey}; it will be asked again");
+            ServerLog.Log($"project config: answer for hash {short16} matched no current question in {n.ProjectKey}; it will be asked again");
             // Asked about the files as they are now, in the place of this question. Only the checkout it named: the others share its place.
             // After a restart nothing here remembers asking, and the question itself says which.
             var named = askedAbout.FirstOrDefault()
-                ?? roots.FirstOrDefault(r => n.Body.Contains("- Repository: `" + Code(r) + "`\n", StringComparison.Ordinal));
+                ?? roots.FirstOrDefault(r => n.Body.Contains("- Repository: " + Whole(r) + "\n", StringComparison.Ordinal));
             if (named is not null) ForPath(named);
+            if (tooLarge)
+                return PressOutcome.Refuse($"Nothing was saved: the config of {n.ProjectName} is too large to be shown whole, so it cannot be trusted from here. "
+                    + "Move long commands into a script in the repository, or keep fewer recognizers.");
+            if (otherWords)
+                return PressOutcome.Refuse($"Nothing was saved: this question did not show everything the config of {n.ProjectName} asks for. "
+                    + "Read the question again, then press again.");
             return PressOutcome.Refuse($"Nothing was saved: the config files of {n.ProjectName} changed since this was asked, or could not be read just now. "
                 + "Read the question again, then press again.");
         }

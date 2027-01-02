@@ -276,9 +276,26 @@ internal static partial class DesktopLayoutParser
     /// which would show a command in the trust question as another than it is.
     /// </summary>
     internal static bool IsShown(string s, int max) =>
-        s.Length > 0 && s.Length <= max && !s.EnumerateRunes().Any(r => r == Rune.ReplacementChar || DrawsNothing(r.Value) || Rune.GetUnicodeCategory(r)
-            is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator
+        s.Length > 0 && s.Length <= max && s.EnumerateRunes().All(IsShown);
+
+    private static bool IsShown(Rune r) => r != Rune.ReplacementChar && !DrawsNothing(r.Value) && Rune.GetUnicodeCategory(r)
+        is not (UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator
             or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned);
+
+    /// <summary>
+    /// The text with every character the user would not see as it is (<see cref="IsShown(string, int)"/>), and every space that is not
+    /// the plain one, written as its code: <c>⟨U+202E⟩</c>. <c>bctl</c> writes them the same way (<c>visible</c>, project_cli.go).
+    /// </summary>
+    internal static string Visible(string s)
+    {
+        var sb = new StringBuilder(s.Length);
+        foreach (var r in s.EnumerateRunes())
+        {
+            if (r.Value == ' ' || (IsShown(r) && !Rune.IsWhiteSpace(r))) sb.Append(r);
+            else sb.Append(CultureInfo.InvariantCulture, $"⟨U+{r.Value:X4}⟩");
+        }
+        return sb.ToString();
+    }
 
     /// <summary>Letters and marks by their category that draw nothing: joiners, fillers and variation selectors.</summary>
     private static bool DrawsNothing(int rune) => rune is 0x034F or 0x115F or 0x1160 or 0x17B4 or 0x17B5 or 0x2800 or 0x3164 or 0xFFA0

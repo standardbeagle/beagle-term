@@ -213,9 +213,22 @@ when a terminal is opened in the repository, when a check runs there, or when a 
   `beagleterm.project-config`;
 - titled "Trust this project's BeagleTerm config?";
 - its body names the repository, the files, the config hash, **every program an `exec` parser would
-  run** with its arguments, every entry of every desktop layout with its command and host, the recognizers,
-  the reserved sections and every error;
+  run** with its arguments and the check it belongs to, every entry of every desktop layout with its command and
+  host, every `dock` line, the other recognizers, the reserved sections and the errors (the first 20, and how many more);
 - its buttons are **Trust** and **Ignore**.
+
+**It shows everything that trusting allows.** No list and no command is cut, and errors, which allow nothing, are the only
+thing shortened. Arguments are quoted where a shell would need it, so `"a b"` and `"a" "b"` read differently. A character that
+draws nothing or changes the direction of the text, and a space that is not the plain one, is written as its code: `⟨U+202E⟩`.
+`bctl project config` writes them the same way; its `--json` is the reply as it is.
+
+A config whose question would be longer than a notice holds (64 KB) **cannot be trusted**: its notice says so and has only
+**Ignore**. Move long commands into a script in the repository, or keep fewer recognizers.
+
+An answer records that it was given to this complete question. A "trusted" from before that is asked about once more if the
+question of that time left out or changed something the config asks for (`EarlierQuestionLeftOut`); any other answer stands.
+Trust is saved only when the notice pressed showed exactly what the files ask for now, so a question an earlier daemon asked in
+other words is asked again.
 
 It is asked once per root and hash. Looking again does not post it again or mark it unread. A config
 still unanswered after a daemon restart, whose notice is still in the queue, is not asked again.

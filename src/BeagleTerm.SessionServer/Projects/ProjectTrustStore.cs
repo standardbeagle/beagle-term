@@ -24,12 +24,18 @@ internal sealed class ProjectTrustStore
     internal const string Trusted = "trusted";
     internal const string Declined = "declined";
 
+    /// <summary>The question that lists everything a config asks for. An answer without it was given to one that could leave things out.</summary>
+    internal const int CompleteQuestion = 1;
+
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     private sealed record Doc(int Version, List<Entry>? Entries);
 
-    /// <summary>One answer. <see cref="Root"/> is the repository root as this host spells it.</summary>
-    internal sealed record Entry(string Root, string Hash, string Decision, DateTime At);
+    /// <summary>
+    /// One answer. <see cref="Root"/> is the repository root as this host spells it; <see cref="Question"/> is the form of the
+    /// question it answered: <see cref="CompleteQuestion"/>, or 0 from before that was written down.
+    /// </summary>
+    internal sealed record Entry(string Root, string Hash, string Decision, DateTime At, int Question = 0);
 
     private readonly Lock _lock = new();
     private readonly TimeProvider _time;
@@ -44,9 +50,12 @@ internal sealed class ProjectTrustStore
     }
 
     /// <summary><see cref="Trusted"/>, <see cref="Declined"/>, or null when never answered for these bytes.</summary>
-    public string? DecisionFor(string root, string hash)
+    public string? DecisionFor(string root, string hash) => AnswerFor(root, hash)?.Decision;
+
+    /// <summary>The answer about these bytes, or null when never answered.</summary>
+    internal Entry? AnswerFor(string root, string hash)
     {
-        lock (_lock) return _entries.LastOrDefault(e => e.Root == root && e.Hash == hash)?.Decision;
+        lock (_lock) return _entries.LastOrDefault(e => e.Root == root && e.Hash == hash);
     }
 
     /// <summary>
@@ -60,7 +69,7 @@ internal sealed class ProjectTrustStore
         {
             // One answer per root: the bytes it was about are the only ones that can match again.
             _entries.RemoveAll(e => e.Root == root);
-            _entries.Add(new Entry(root, hash, decision, _time.GetUtcNow().UtcDateTime));
+            _entries.Add(new Entry(root, hash, decision, _time.GetUtcNow().UtcDateTime, CompleteQuestion));
             while (_entries.Count > MaxEntries)
             {
                 ServerLog.Log($"project trust: over {MaxEntries} answers; forgot the oldest ({_entries[0].Root})");

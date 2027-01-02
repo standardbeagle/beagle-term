@@ -701,6 +701,168 @@ public sealed class ProjectConfigTrustTests : IDisposable
         Assert.Null(rig.Notices.Store.Get(q.Id)!.Pressed);
     }
 
+    // ---- the question shows everything that trusting allows ----
+
+    private static string Exec(string name, params string[] argv) =>
+        $"recognizer \"{name}\" {{\n  match \"{name}\" \"check\"\n  kind \"test\"\n  parser \"exec\" {string.Join(' ', argv.Select(a => $"\"{a}\""))}\n}}\n";
+
+    private async Task<Post> QuestionAsync(Rig rig, string repo, string config)
+    {
+        WriteConfig(repo, "kw.kdl", config);
+        Assert.Equal("untrusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
+        return Assert.Single(Questions(rig));
+    }
+
+    [Fact]
+    public async Task The_question_lists_every_command_with_the_check_it_belongs_to()
+    {
+        var q = await QuestionAsync(NewRig(), Repo("kw"), string.Concat(Enumerable.Range(1, 64).Select(i => Exec($"r{i}", "./tools/adapter", $"--number={i}"))));
+        Assert.Contains("(64)", q.Body);
+        Assert.All(Enumerable.Range(1, 64), i => Assert.Contains($"- `./tools/adapter --number={i}` (recognizer `r{i}`, for `r{i} check`)\n", q.Body));
+        Assert.Equal(["trust", "ignore"], q.Actions.Select(a => a.Id));
+    }
+
+    [Fact]
+    public async Task The_question_shows_a_long_command_to_its_end()
+    {
+        string[] argv = ["kw", .. Enumerable.Range(0, 20).Select(i => new string((char)('a' + i), 249)), "--the-end"];
+        var command = string.Join(' ', argv);
+        Assert.True(command.Length > 5000);
+        Assert.Contains($"- `{command}` (", (await QuestionAsync(NewRig(), Repo("kw"), Exec("kw", argv))).Body);
+    }
+
+    [Fact]
+    public async Task The_question_tells_arguments_apart()
+    {
+        var body = (await QuestionAsync(NewRig(), Repo("kw"), Exec("one", "kw", "a b") + Exec("two", "kw", "a", "b")
+            + "recognizer \"three\" {\n  match \"kw\" \"x y\"\n  kind \"test\"\n  parser \"exec\" \"kw\"\n}\n")).Body;
+        Assert.Contains("- `kw 'a b'` (", body);
+        Assert.Contains("- `kw a b` (", body);
+        Assert.Contains("for `kw 'x y'`)", body);
+    }
+
+    [Theory]
+    [InlineData("\u202E", "202E")]
+    [InlineData("\u2066", "2066")]
+    [InlineData("\u200B", "200B")]
+    [InlineData("\u3164", "3164")]
+    [InlineData("\u00A0", "00A0")]
+    [InlineData("\u001B", "001B")]
+    [InlineData("\r", "000D")]
+    [InlineData("\U000E0041", "E0041")]
+    public async Task The_question_shows_text_that_is_invisible_or_turns_the_line_around_as_its_code(string hidden, string code)
+    {
+        var body = (await QuestionAsync(NewRig(), Repo("kw"), Exec("kw", "kw", $"a{hidden}b"))).Body!;
+        Assert.Contains($"- `kw 'a⟨U+{code}⟩b'` (", body);
+        Assert.DoesNotContain(hidden, body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_question_lists_what_runs_nothing_too_and_says_how_many_errors_it_left_out()
+    {
+        var rig = NewRig();
+        var repo = Repo("kw");
+        WriteConfig(repo, "bad.kdl", string.Concat(Enumerable.Range(1, 25).Select(i => $"wrong{i}\n")));
+        var body = (await QuestionAsync(rig, repo, "dock \"kw\" \"serve\" kind=\"server\" view=\"mini\"\n"
+            + string.Concat(Enumerable.Range(1, 30).Select(i => $"panel \"p{i}\"\n"))
+            + string.Concat(Enumerable.Range(1, 30).Select(i => $"recognizer \"g{i}\" {{\n  match \"g\" \"{i}\"\n  kind \"test\"\n  parser \"go\"\n}}\n")))).Body!;
+        Assert.Contains("- `kw serve` as server, mini\n", body);
+        Assert.All(Enumerable.Range(1, 30), i => { Assert.Contains($"panel `p{i}`", body); Assert.Contains($"`g{i}`", body); });
+        Assert.Contains("- and 5 more\n", body);
+    }
+
+    [Fact]
+    public async Task A_config_too_large_to_show_whole_cannot_be_trusted()
+    {
+        var rig = NewRig();
+        var repo = Repo("kw");
+        WriteConfig(repo, "more.kdl", string.Concat(Enumerable.Range(1, 8).Select(i => Exec($"m{i}", ["kw", .. Enumerable.Repeat(new string('x', 250), 20)]))));
+        var q = await QuestionAsync(rig, repo, string.Concat(Enumerable.Range(1, 8).Select(i => Exec($"r{i}", ["kw", .. Enumerable.Repeat(new string('x', 250), 20)]))));
+        Assert.Equal(["ignore"], q.Actions.Select(a => a.Id));
+        Assert.Contains("cannot be trusted from here", q.Body);
+        Assert.Contains("script in the repository", q.Body);
+        Assert.True(Encoding.UTF8.GetByteCount(q.Body!) <= PostRpcHandler.MaxBodyBytes);
+
+        var refused = rig.Config.Answer(q, "trust");
+        Assert.Contains("too large", refused!.Refused);
+        Assert.Equal("untrusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
+
+        Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "ignore" }));
+        Assert.Equal("declined", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
+    }
+
+    /// <summary>An answer as it was saved before the form of its question was written down.</summary>
+    private string EarlierAnswer(string repo, string decision)
+    {
+        var path = Path.Combine(_root, "trust", "project-trust.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var hash = ProjectConfigFiles.Read(Path.Combine(repo, ".beagleterm")).Hash;
+        var root = BeagleTerm.SessionServer.Capabilities.RepoPaths.RealPath(repo);
+        File.WriteAllText(path, JsonSerializer.Serialize(new { version = 1, entries = new[] { new { root, hash, decision, at = "2026-12-01T00:00:00Z" } } }));
+        return path;
+    }
+
+    [Theory]
+    [InlineData("complete", "trusted", "trusted")]
+    [InlineData("many", "trusted", "untrusted")]
+    [InlineData("long", "trusted", "untrusted")]
+    [InlineData("words", "trusted", "untrusted")]
+    [InlineData("hidden", "trusted", "untrusted")]
+    [InlineData("dock", "trusted", "untrusted")]
+    [InlineData("layout", "trusted", "untrusted")]
+    [InlineData("many", "declined", "declined")]
+    public async Task An_answer_to_a_question_that_left_something_out_is_asked_once_more(string config, string answered, string trust)
+    {
+        var repo = Repo("kw");
+        WriteConfig(repo, "kw.kdl", config switch
+        {
+            "complete" => KwConfig,
+            "many" => string.Concat(Enumerable.Range(1, 21).Select(i => Exec($"r{i}", "kw"))),
+            "long" => Exec("kw", "kw", new string('a', 120), new string('b', 120)),
+            "words" => Exec("kw", "kw", "a b"),
+            "hidden" => Exec("kw", "kw", "a\u202Eb"),
+            "dock" => KwConfig + "dock \"kw\" \"serve\" view=\"mini\"\n",
+            _ => "layout \"dev\" {\n  terminal \"t\" { command \"kw\"; }\n}\n",
+        });
+        var path = EarlierAnswer(repo, answered);
+        var rig = NewRig(path);
+        Assert.Equal(trust, Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
+        if (trust != "untrusted") { Assert.Empty(Questions(rig)); return; }
+
+        var q = Assert.Single(Questions(rig));
+        Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "trust" }));
+        // Once: the answer to the whole question stands, after a restart too.
+        Assert.Equal("trusted", Result(await ConfigAsync(NewRig(path), repo)).GetProperty("trust").GetString());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_question_an_earlier_daemon_asked_in_other_words_trusts_nothing_and_is_asked_again(bool pressedFirst)
+    {
+        var rig = NewRig();
+        var repo = Repo("kw");
+        var q = await QuestionAsync(rig, repo, Exec("kw", "kw", "a b"));
+        // The same place in the queue, as an earlier daemon left it; this one starts after it.
+        var (earlier, _) = rig.Notices.Store.Add(q with { Body = q.Body!.Replace("`kw 'a b'`", "`kw a b`", StringComparison.Ordinal) });
+        var next = new ProjectConfigService(new ProjectTrustStore(null, _time), rig.Notices.Store, rig.Projects.Registry, _time) { ResolveRepo = rig.Projects.ResolveRepo };
+        rig.Projects.Config = next;
+        rig.Notices.Carries = next.Answer;
+        rig.Projects.Registry.Record(repo, rig.Projects.ResolveRepo(repo), true);
+
+        if (pressedFirst)
+        {
+            var refused = await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = earlier.Id, actionId = "trust" });
+            Assert.Equal("not-done", Reason(refused));
+            Assert.Contains("did not show everything", refused.GetProperty("error").GetProperty("message").GetString());
+        }
+        Assert.Equal("untrusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
+        var asked = Assert.Single(Questions(rig));
+        Assert.Contains("`kw 'a b'`", asked.Body);
+        Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = asked.Id, actionId = "trust" }));
+        Assert.Equal("trusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
+    }
+
     [Fact]
     public async Task A_terminal_cannot_post_or_replace_the_daemons_question()
     {
