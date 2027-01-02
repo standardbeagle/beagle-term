@@ -53,7 +53,7 @@ close_evidence() {   # close_evidence <length of the film in seconds, or null>
 # (small, and a re-render then reuses the approved read).
 drop_takes() {
   find "$out/.work" -mindepth 1 -maxdepth 1 ! -name cache -exec rm -rf {} + 2>/dev/null || true
-  rm -f "$out/$name.webm"
+  rm -f "$out/$name".{webm,mp4} "$out/$name-poster.jpg"
 }
 delivered=""; engine=""; out=""; new=""; sampler=""
 on_exit() {
@@ -130,7 +130,7 @@ fi
 
 echo "[record] $name: engine $engine" >&2
 # What an earlier recording left here must not pass for this one's.
-rm -f "$out/$name.webm" "$out/$name.webm.vtt" "$out/$name.vtt" "$out/$name".timing.*
+rm -f "$out/$name".{webm,mp4,webm.vtt,vtt} "$out/$name-poster.jpg" "$out/$name".timing.*
 # A bound on the whole take: a film of 100 to 130 s needs about 4 minutes on a busy machine; anything near this is a hang, not a slow encode.
 take() { (cd "$engine" && timeout --kill-after=30s "${BEAGLE_DEMO_TAKE_TIMEOUT:-15m}" node engine/demo.mjs "$run_dir" "$@"); }
 stage "start the app"
@@ -151,14 +151,15 @@ cp "$vtt" "$new/$name.vtt"; cp "$out/$name.timing.txt" "$new/"
 stage "write the WebM and MP4"
 "$here/lib/deliver-video.sh" "$out/$name.webm" "$new/$name"
 stage "poster"
-"$here/finish.sh" "$demo_arg" "$new"
+picture="$out/$name-poster.jpg"; [ -f "$picture" ] || picture=""   # filmcut leaves one, the ffmpeg renderer does not
+"$here/finish.sh" "$demo_arg" "$new" "$picture"
 dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$new/$name.webm")
 rm -rf "$deliver"; mv "$new" "$deliver"
 stage "end"
 delivered=1
 
 [ "${KEEP_TAKES:-}" = 1 ] || drop_takes
-rm -f "$out/$name.webm"
+rm -f "$out/$name".{webm,mp4} "$out/$name-poster.jpg"
 close_evidence "${dur%.*}"
 ls -la "$deliver"
 echo "DELIVERED host=$(hostname) dir=$deliver duration=${dur%.*}s"
