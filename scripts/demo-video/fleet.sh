@@ -12,10 +12,11 @@
 # `fleet-run done --name <FLEET_NAME>` when the work is over. Use your own FLEET_NAME when another
 # agent records at the same time.
 #
-# Booking: Chromium + its encoder + ffmpeg + the stack. The stack runs in a docker container,
+# Booking: Chromium + filmcut + ffmpeg (the MP4) + the stack. The stack runs in a docker container,
 # outside the run's cgroup, so it is capped by docker instead (BEAGLE_DEMO_STACK_CPUS, default 3; BEAGLE_DEMO_STACK_MEM, 4g)
-# and counted here. Measured on 31 Dec 2026: the run itself 0.9 to 1.8 cores and 2.2 GB, its containers 0.7 to 0.9 cores
-# (short peaks of 3) and 1.6 GB. FLEET_CORES and FLEET_MEM book another size.
+# and counted here. Measured on 2 Jan 2027 in three recordings: the run itself 1.0 to 1.3 cores on average (up to 2.8 while it writes the MP4)
+# and at most 1.9 GB, in the build; its containers up to 0.5 cores and 1.5 GB while the app is filmed. Never more than 2.1 GB
+# together. FLEET_CORES and FLEET_MEM book another size.
 #
 # FLEET_MAX_TIME limits the run itself, without the wait for room: 45 minutes, and 30 more for each further film of --each.
 # The films come back whole or not at all. One that could not be copied stays on the runner, in ~/bt-demos-out/<FLEET_NAME>, until
@@ -55,16 +56,17 @@ bring() {   # bring <folder on the runner> <folder here>: all of it takes the pl
   else rm -rf "$new"; return 1; fi
 }
 
+# A demo that connects to an SSH/WSL host ("remotePayloads": true) needs the payloads that host is deployed from. record.sh
+# builds them for its own film; where one build serves several demos, it must make them if any of these needs them.
+remote_build() {   # remote_build <demo dir>...: prints the setting for that build, or nothing
+  local d; for d in "$@"; do
+    if grep -qs '"remotePayloads": *true' "$here/$d/demo.json"; then printf 'BEAGLE_DEMO_REMOTE=1 '; return; fi
+  done
+}
 if [ "${1:-}" = --rehearse ]; then
   shift
-  # A segment of a demo that connects to an SSH/WSL host ("remotePayloads": true) needs the payloads
-  # that host is deployed from, as record.sh builds them for a recording.
-  remote=""
-  for seg in "$@"; do
-    spec="$here/$(dirname "$(dirname "$seg")")/demo.json"
-    [ -f "$spec" ] && grep -q '"remotePayloads": *true' "$spec" && remote="BEAGLE_DEMO_REMOTE=1 "
-  done
-  run "${remote}node scripts/demo-video/start-demo-stack.mjs --prepare && rm -rf scripts/demo-video/out/rehearsal && . scripts/demo-video/lib/port.sh && claim_demo_port && node scripts/demo-video/rehearse.mjs$(printf ' %q' "$@")" && failed=0 || failed=1   # the screenshots of a failed one say why
+  demos=(); for seg in "$@"; do demos+=("$(dirname "$(dirname "$seg")")"); done
+  run "$(remote_build "${demos[@]}")node scripts/demo-video/start-demo-stack.mjs --prepare && rm -rf scripts/demo-video/out/rehearsal && . scripts/demo-video/lib/port.sh && claim_demo_port && node scripts/demo-video/rehearse.mjs$(printf ' %q' "$@")" && failed=0 || failed=1   # the screenshots of a failed one say why
   line=$(grep -a '^REHEARSAL ' "$log" | tail -1) || true
   [ -n "$line" ] || { echo "[fleet] rehearsal did not finish" >&2; exit 1; }
   host=$(ran_on); dir=$(sed -E 's/.*dir=([^ ]+).*/\1/' <<<"$line")
@@ -85,7 +87,7 @@ if [ "${1:-}" = --each ]; then
   [ $# -gt 0 ] || { echo "usage: fleet.sh --each <demo-dir...>" >&2; exit 2; }
   for d in "$@"; do speak "${d%/}"; done
   max_time=$((15 + 30 * $#))m
-  run "$(for d in "$@"; do printf '%s %q || echo "[fleet] %s FAILED"; BEAGLE_DEMO_SKIP_PREPARE=1 ' "$rec" "$d" "$d"; done) true" && ended=0 || ended=$?
+  run "$(remote_build "$@"; for d in "$@"; do printf '%s %q || echo "[fleet] %s FAILED"; BEAGLE_DEMO_SKIP_PREPARE=1 ' "$rec" "$d" "$d"; done) true" && ended=0 || ended=$?
 else
   demo="${1:?usage: fleet.sh <demo-dir> [engine flags] | --each <demo-dir...> | --rehearse <segment.mjs...>}"; shift
   speak "${demo%/}"

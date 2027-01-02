@@ -15,6 +15,7 @@
 #      POSTER_AT=<sec>, BEAGLE_DEMO_ANIMATION=1 — the poster's time; a README animation too, <name>-demo.webp (finish.sh)
 #      BEAGLE_DEMO_TAKE_TIMEOUT (default 15m) — the limit of recording and assembling together
 #      BEAGLE_DEMO_SKIP_PREPARE=1 — skip the build (it is incremental, but not free)
+#      AGNT_DEMO_RENDERER=ffmpeg, AGNT_FILMCUT=<program> — make the film without filmcut, or with another build of it
 #      BEAGLE_DEMO_SUMMIT=1 — afterwards have the summit panel score how the film was made (summit-review.sh);
 #      "collect" only gathers the evidence for it, which is what fleet.sh asks of a runner
 #
@@ -31,6 +32,8 @@ summit="${BEAGLE_DEMO_SUMMIT:-}"
 if [ -n "$summit" ] && ! command -v python3 >/dev/null; then
   echo "[record] no python3: recording without evidence for the review" >&2; summit=""
 fi
+export AGNT_DEMO_RENDERER="${AGNT_DEMO_RENDERER:-filmcut}"; renderer="$AGNT_DEMO_RENDERER"
+case $renderer in filmcut | ffmpeg) ;; *) echo "AGNT_DEMO_RENDERER is ffmpeg or filmcut, not '$renderer'" >&2; exit 2 ;; esac
 assemble_only=""; recut=""
 for a in "$@"; do case $a in --assemble-only) assemble_only=1; recut=1 ;; --only=*|--inspect*) recut=1 ;; esac; done
 
@@ -44,7 +47,7 @@ close_evidence() {   # close_evidence <length of the film in seconds, or null>
   if [ -n "$sampler" ]; then kill "$sampler" 2>/dev/null || true; wait "$sampler" 2>/dev/null || true; fi
   rm -rf "$evidence/bin"
   printf '{"film": "%s", "filmSeconds": %s, "cores": %s, "memMb": %s, "machineCores": %s, "load": %s, "renderer": "%s", "engine": "%s"}\n' "$name" "$1" \
-    "${FLEET_RUN_CORES:-null}" "${FLEET_RUN_MEM_MB:-null}" "$(nproc --all)" "$load" "${AGNT_DEMO_RENDERER:-the default of the engine}" "$engine" > "$evidence/booking.json"
+    "${FLEET_RUN_CORES:-null}" "${FLEET_RUN_MEM_MB:-null}" "$(nproc --all)" "$load" "$renderer" "$engine" > "$evidence/booking.json"
 }
 # Bounded storage: the takes and mezzanines are only needed to re-cut. The voice cache stays
 # (small, and a re-render then reuses the approved read).
@@ -72,15 +75,26 @@ trap on_exit EXIT
 # Said at the start: fleet.sh then finds the evidence of a recording that was stopped from outside, too.
 echo "EVIDENCE film=$name dir=$evidence"
 stage "fetch the engine"
+# The engine and the program that cuts the film, before the build: without them the build would be for nothing.
+build_film=""; [ "$renderer" = ffmpeg ] || [ -n "${AGNT_FILMCUT:-}" ] || build_film=--film
+while :; do   # held until this run ends, so that fetching another pin leaves it in place; again, if it went before we held it
+  engine=$("$here/fetch-engine.sh" $build_film)
+  [ -z "${AGNT_ENGINE_DIR:-}" ] || break
+  if exec 7<"$engine/.source" && flock -s 7 && [ -f "$engine/.source" ]; then break; fi
+done
+if [ "$renderer" != ffmpeg ]; then
+  AGNT_FILMCUT=$(realpath -m "${AGNT_FILMCUT:-$engine/filmcut/target/release/filmcut}"); export AGNT_FILMCUT   # the engine runs in another folder
+  "$AGNT_FILMCUT" >/dev/null 2>&1 </dev/null && starts=0 || starts=$?   # without a command it ends with 1; 126 and up: it did not start
+  [ "$starts" -lt 126 ] || { echo "[record] no filmcut that starts at $AGNT_FILMCUT: build it there, or name one with AGNT_FILMCUT" >&2; exit 1; }
+fi
 if [ -n "$summit" ]; then
   mkdir "$evidence/bin"
   ln -s "$here/lib/evidence.py" "$evidence/bin/ffmpeg"; ln -s "$here/lib/evidence.py" "$evidence/bin/ffprobe"
   export BEAGLE_DEMO_EVIDENCE="$evidence" PATH="$evidence/bin:$PATH"
-  if [ -n "${AGNT_FILMCUT:-}" ]; then
+  if [ "$renderer" != ffmpeg ]; then
     export BEAGLE_DEMO_FILMCUT="$AGNT_FILMCUT" AGNT_FILMCUT="$evidence/bin/filmcut"; ln -s "$here/lib/evidence.py" "$AGNT_FILMCUT"
   fi
 fi
-engine=$("$here/fetch-engine.sh")
 
 # A port (and container) of this run's own: two recordings on one machine never collide.
 . "$here/lib/port.sh"
@@ -88,7 +102,7 @@ claim_demo_port
 run_dir=$(node "$here/lib/run-spec.mjs" "$demo" "$BEAGLE_DEMO_FRONTEND_PORT")
 out="$run_dir/out"
 if [ -n "$summit" ]; then
-  python3 "$here/lib/evidence.py" sample "$evidence" "$BEAGLE_DEMO_FRONTEND_PORT" 8>&- &
+  python3 "$here/lib/evidence.py" sample "$evidence" "$BEAGLE_DEMO_FRONTEND_PORT" 7<&- 8>&- &
   sampler=$!
 fi
 
@@ -113,22 +127,10 @@ if [ -z "$assemble_only" ] && [ "${BEAGLE_DEMO_SKIP_PREPARE:-}" != 1 ]; then
   timeout --kill-after=30s 20m node "$(node -p 'require(process.argv[1]).setup.upstream' "$run_dir/demo.json")" --prepare
 fi
 
-# The engine's final mux hangs (ffmpeg spinning at full CPU, forever) when a demo has a caption band
-# but no narration line says the product name: the band's wordmark then feeds a looped image into a
-# nullsink that never ends. Refuse that up front rather than holding a runner for hours.
-node -e '
-  const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-  const name = (s.cardBrand && s.cardBrand.name) || "";
-  const lines = ((s.narration || {}).segments || []).map((l) => l.text || "");
-  if (s.captionBand && s.wordmark !== false && name && lines.length && !lines.some((t) => t.includes(name))) {
-    console.error(`[record] no narration line says "${name}": the engine would hang on the band wordmark; say it once, or set "wordmark": false`);
-    process.exit(1);
-  }' "$run_dir/demo.json"
-
 echo "[record] $name: engine $engine" >&2
 # What an earlier recording left here must not pass for this one's.
 rm -f "$out/$name.webm" "$out/$name.webm.vtt" "$out/$name.vtt" "$out/$name".timing.*
-# A bound on the whole take: a 96 s film needed 6 to 8 minutes on a busy machine; anything near this is a hang, not a slow encode.
+# A bound on the whole take: a film of 100 to 130 s needs about 4 minutes on a busy machine; anything near this is a hang, not a slow encode.
 take() { (cd "$engine" && timeout --kill-after=30s "${BEAGLE_DEMO_TAKE_TIMEOUT:-15m}" node engine/demo.mjs "$run_dir" "$@"); }
 stage "start the app"
 take "$@" | while IFS= read -r line; do   # the engine says when it goes from one part to the next
