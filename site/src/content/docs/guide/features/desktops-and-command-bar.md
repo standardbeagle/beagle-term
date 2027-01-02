@@ -59,11 +59,11 @@ When you want to set a desktop aside or end its work:
 
 ![BeagleTerm opening vim in a pane beside a git log, then htop beside npm run build](film:full-screen-programs)
 
-Full-screen programs like `vim`, `htop`, and `less` run in a console block with plain `Enter`. To open `vim notes.md` or `htop` in a **pane** to the right of the console instead, press `Ctrl+Enter`. A pane opened with `Ctrl+Enter` starts in the folder the command bar shows. In the released 1.2.0 beta 3, it starts in your home folder instead, so give a full path there; this is fixed for the next release. You can also press `Shift+Alt+N` for an empty terminal in a new pane, up to 12 panes on a desktop (counting the console).
+Full-screen programs like `vim`, `htop`, and `less` run in a console block with plain `Enter`. To open `vim notes.md` or `htop` in a **pane** to the right of the console instead, press `Ctrl+Enter`. A pane opened with `Ctrl+Enter` starts in the folder the command bar shows. You can also press `Shift+Alt+N` for an empty terminal in a new pane, up to 12 panes on a desktop (counting the console).
 
 While a program's pane has focus, there's no command bar because your keys go to that program. To get the bar back, click the console, or press `Alt+←` to move to it.
 
-`git status` normally shows a list of changed files you can click instead of plain text, so pressing `Ctrl+Enter` on it—or on any other command with a BeagleTerm view of its own—runs the plain command in the console instead of opening a pane. In the next release, if you want a new pane anyway, press `Ctrl+Shift+Enter`: it always starts the line you typed in a new pane, even for a command with a BeagleTerm view of its own.
+`git status` normally shows a list of changed files you can click instead of plain text, so pressing `Ctrl+Enter` on it—or on any other command with a BeagleTerm view of its own—runs the plain command in the console instead of opening a pane. If you want a new pane anyway, press `Ctrl+Shift+Enter`: it always starts the line you typed in a new pane, even for a command with a BeagleTerm view of its own.
 
 The pane you're in stays wide while the others shrink to narrow strips showing their last line; click any strip to switch. Drag the border between two panes to fix their sizes, or double-click it to let them follow you again.
 
@@ -109,7 +109,7 @@ BeagleTerm also has direct shortcuts you press at once, without the leader key. 
 | Go to desktop 1–9 | `Ctrl+1` … `Ctrl+9` |
 | Next desktop | `Ctrl+Tab` |
 | Run the line in a pane on the right | `Ctrl+Enter` |
-| Always run the line in a new pane (next release) | `Ctrl+Shift+Enter` |
+| Always run the line in a new pane | `Ctrl+Shift+Enter` |
 | New terminal in a pane | `Shift+Alt+N` |
 | Move between panes | `Alt+arrow keys` |
 | Move this terminal to the dock | `Ctrl+Shift+D` |
