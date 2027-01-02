@@ -1,83 +1,5 @@
 <script lang="ts" module>
-  import { hostLabelOf, hostTitleOf, sameComputer } from '$lib/utils/host-name';
-  import type { CheckoutGroup, FolderGroup, ProjectGroup, ProjectMember, ProjectsView, RecentProject } from '$lib/utils/rail-projects';
-  import type { RunLine } from '$lib/utils/project-runs';
-  import type { WorkRow } from '$lib/utils/work-list';
-  import { CUT_OFF_WORDS } from '$lib/utils/run-outcome';
-
-  export type ProjectRow =
-    | { kind: 'project'; key: string; level: 1; tree: 'projects'; group: ProjectGroup; open: boolean; parent: null }
-    | { kind: 'checkout'; key: string; level: 2; tree: 'projects'; group: ProjectGroup; checkout: CheckoutGroup; open: boolean; parent: string }
-    | { kind: 'folder'; key: string; level: 1; tree: 'unknown'; folder: FolderGroup; open: boolean; parent: null }
-    | { kind: 'recent'; key: string; level: 1; tree: 'recent'; recent: RecentProject; open: false; parent: null }
-    | { kind: 'run'; key: string; level: 2; tree: 'projects'; group: ProjectGroup; run: RunLine; last: boolean; parent: string }
-    | { kind: 'work'; key: string; level: 2; tree: 'projects'; group: ProjectGroup; work: WorkRow | null; more: number; parent: string }
-    | { kind: 'other'; key: string; level: 1; tree: 'other'; count: number; open: boolean; parent: null }
-    | { kind: 'leaf'; key: string; level: 2 | 3; tree: 'projects' | 'unknown' | 'other'; member: ProjectMember; parent: string };
-
-  export const OTHER_ROW_KEY = 'other-terminals';
-
-  /** Recent projects listed before "Show all". */
-  export const RECENT_PREVIEW = 12;
-  /** Items of the backlog listed under a project; its page has the rest. */
-  export const WORK_PREVIEW = 5;
-
-  /**
-   * The visible rows, in order (§5.3 roles): a project (L1) > its run info lines (§6.6) > a checkout
-   * (L2, only when it has more than one) > its leaves; then Unknown repository; then Recent (§6.4),
-   * the registry's projects with nothing open, most recently active first; then "Other terminals"
-   * (§6.6), one row folded unless `otherOpen`, over the terminals in no project. Folded rows hide their
-   * children. Pure, so ordering is tested directly.
-   */
-  export function projectRows(view: ProjectsView, isFolded: (key: string) => boolean, recentLimit = RECENT_PREVIEW, otherOpen = false, workOf: (key: string) => WorkRow[] = () => []): ProjectRow[] {
-    const rows: ProjectRow[] = [];
-    for (const group of view.projects) {
-      const work = workOf(group.key);
-      const open = (group.checkouts.length > 0 || group.runs.length > 0 || work.length > 0) && !isFolded(group.key);
-      rows.push({ kind: 'project', key: `project:${group.key}`, level: 1, tree: 'projects', group, open, parent: null });
-      if (!open) continue;
-      const parentKey = `project:${group.key}`;
-      group.runs.forEach((run, i) => rows.push({
-        kind: 'run', key: `${parentKey}/run:${run.id}`, level: 2, tree: 'projects', group, run,
-        last: i === group.runs.length - 1, parent: parentKey
-      }));
-      const shown = work.length > WORK_PREVIEW ? work.slice(0, WORK_PREVIEW - 1) : work;
-      for (const w of shown) rows.push({ kind: 'work', key: `${parentKey}/work:${w.key}`, level: 2, tree: 'projects', group, work: w, more: 0, parent: parentKey });
-      if (shown.length < work.length) rows.push({ kind: 'work', key: `${parentKey}/work-more`, level: 2, tree: 'projects', group, work: null, more: work.length - shown.length, parent: parentKey });
-      if (group.checkouts.length === 0) continue;
-      if (group.checkouts.length === 1) {
-        for (const member of group.checkouts[0].members)
-          rows.push({ kind: 'leaf', key: `${parentKey}/${member.node.key}`, level: 2, tree: 'projects', member, parent: parentKey });
-        continue;
-      }
-      for (const checkout of group.checkouts) {
-        const cKey = `checkout:${checkout.key}`;
-        const cOpen = !isFolded(cKey);
-        rows.push({ kind: 'checkout', key: cKey, level: 2, tree: 'projects', group, checkout, open: cOpen, parent: parentKey });
-        if (!cOpen) continue;
-        for (const member of checkout.members)
-          rows.push({ kind: 'leaf', key: `${cKey}/${member.node.key}`, level: 3, tree: 'projects', member, parent: cKey });
-      }
-    }
-    for (const folder of view.unknown) {
-      const fKey = `folder:unknown:${folder.key}`;
-      const open = !isFolded(fKey);
-      rows.push({ kind: 'folder', key: fKey, level: 1, tree: 'unknown', folder, open, parent: null });
-      if (!open) continue;
-      for (const member of folder.members)
-        rows.push({ kind: 'leaf', key: `${fKey}/${member.node.key}`, level: 2, tree: 'unknown', member, parent: fKey });
-    }
-    // One with work that waits is listed however long ago it was used.
-    for (const recent of view.recent.filter((r, i) => i < recentLimit || workOf(r.key).length > 0))
-      rows.push({ kind: 'recent', key: `recent:${recent.key}`, level: 1, tree: 'recent', recent, open: false, parent: null });
-    if (view.other.length > 0) {
-      rows.push({ kind: 'other', key: OTHER_ROW_KEY, level: 1, tree: 'other', count: view.other.length, open: otherOpen, parent: null });
-      if (otherOpen)
-        for (const member of view.other)
-          rows.push({ kind: 'leaf', key: `${OTHER_ROW_KEY}/${member.node.key}`, level: 2, tree: 'other', member, parent: OTHER_ROW_KEY });
-    }
-    return rows;
-  }
+  export { projectRows } from './project-rows';
 </script>
 
 <script lang="ts">
@@ -101,22 +23,24 @@
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { openNode } from '$lib/utils/rail-open';
   import { workFocusOf } from '$lib/utils/rail-nodes';
+  import { hostLabelOf, hostTitleOf, sameComputer } from '$lib/utils/host-name';
   import { hostUriOf } from '$lib/utils/connection-summary';
   import { backlogStore } from '$lib/stores/backlog.svelte';
-  import { countWords, partOf, workParts, type WorkPart } from '$lib/utils/work-list';
-  import WorkMark from '../plan/WorkMark.svelte';
-  import { isEmptyPinned, pinOf, windowKeyOf, type ProjectPin } from '$lib/utils/rail-projects';
-  import { projectRegistry, type RegistryProject } from '$lib/stores/project-registry.svelte';
+  import { countWords, partOf, workParts, type WorkPart, type WorkRow } from '$lib/utils/work-list';
+  import { isEmptyPinned, windowKeyOf, type ProjectGroup, type ProjectPin, type RecentProject } from '$lib/utils/rail-projects';
   import { cdCommand, startSessionRunning } from '$lib/utils/start-session';
   import type { ContextMenuItem } from '../ContextMenu.svelte';
   import When from '../When.svelte';
   import NodeRow from './NodeRow.svelte';
   import HostTag from './HostTag.svelte';
+  import InfoRow from './InfoRow.svelte';
+  import { projectRows, RECENT_PREVIEW, type ProjectRow } from './project-rows';
+  import { actionPlaceOf, createProjectRowMenu, recentPin } from './project-row-menu';
+  import { agoText, runsPhrase } from './run-line-words';
   import RailIcon from './rail-icons.svelte';
   import ReviewsSection from './ReviewsSection.svelte';
   import ProjectNotices from './ProjectNotices.svelte';
   import { notices } from '$lib/stores/posts.svelte';
-  import { isUnconfirmed } from '$lib/stores/given-list.svelte';
   import { runLineSources } from '$lib/stores/run-line-sources.svelte';
   import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
@@ -125,8 +49,7 @@
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { railStatus } from '$lib/utils/plan-overview';
   import PlanNav from './PlanNav.svelte';
-  import type { ActionPlace } from '$lib/stores/ui-actions.svelte';
-  import { actionRoute, actionsWhenAsked } from '$lib/stores/ui-actions-wiring';
+  import { actionsWhenAsked } from '$lib/stores/ui-actions-wiring';
 
   interface Props {
     onFocusWork?: (opts?: { executionId?: string }) => void;
@@ -251,28 +174,6 @@
     }
   }
 
-  /** A Recent project's New session: where it was most recently active. */
-  function recentPin(r: RecentProject): ProjectPin | undefined {
-    return r.registry[0] ? pinOf(r.registry[0]) : undefined;
-  }
-
-  async function forget(entries: readonly RegistryProject[]) {
-    for (const e of entries) {
-      const refused = await projectRegistry.forget(e);
-      if (refused) railStore.say(`Couldn't forget ${e.name}: ${refused}.`);
-    }
-  }
-
-  function pinMember(member: ProjectMember | undefined) {
-    if (!member?.path) return;
-    void projects.pinPath(member.hostKey, member.path).then((refused) => {
-      // A host that keeps no registry yet: this window keeps the pin, as before.
-      if (refused && member.repo?.state === 'repo')
-        projects.pinRepo(member.repo, member.hostKey, member.hostLabel, member.hostKey ? hostUriOf(member.hostKey) : undefined);
-      else if (refused) railStore.say(`Couldn't pin: ${refused}.`);
-    });
-  }
-
   function activate(row: ProjectRow, stay = false) {
     stopKey = row.key;
     if (row.kind === 'run') {
@@ -315,18 +216,6 @@
     projects.setFolded(key, fold);
   }
 
-  /** A project's notice queue: its row's key is the window's project key, as each notice's is. */
-  function noticeKeyOf(row: ProjectRow): string | null {
-    return row.kind === 'project' ? row.group.key : row.kind === 'recent' ? row.recent.key : null;
-  }
-
-  function noticesItem(key: string): ContextMenuItem | null {
-    const all = notices.forProject(key).length;
-    if (all === 0) return null;
-    const unread = notices.unreadCount(key);
-    return { label: unread ? `Show notices (${unread} unread)` : 'Show notices', action: () => notices.openPanel(key) };
-  }
-
   /** The notice queue shown at the top of the lens, and the name to head it with. */
   const panel = $derived(notices.panel);
   const panelName = $derived.by(() => {
@@ -342,78 +231,7 @@
     return n ? `${n} unread ${n === 1 ? 'notice' : 'notices'}` : null;
   }
 
-  function menuFor(row: ProjectRow): ContextMenuItem[] {
-    const items: ContextMenuItem[] = [];
-    const copy = (text: string) => void navigator.clipboard?.writeText(text);
-    const nk = noticeKeyOf(row);
-    const ni = nk ? noticesItem(nk) : null;
-    if (ni) items.push(ni);
-    if (row.kind === 'project') {
-      const g = row.group;
-      // Its page, under both names (its row key is the window's project key).
-      if (!isEmptyPinned(g)) {
-        items.push({ label: 'Open the project', action: () => openProject(g.key) });
-        items.push({ label: 'Project summary', action: () => openProject(g.key) });
-      }
-      if (isEmptyPinned(g)) items.push({ label: 'New session here', action: () => void newSessionHere(g) });
-      if (g.pinned) items.push({ label: 'Unpin', action: () => projects.unpin(g.key) });
-      else {
-        const first = g.checkouts[0]?.members[0];
-        if (first?.path) items.push({ label: 'Pin project', action: () => pinMember(first) });
-      }
-      if (g.originUrl) items.push({ label: 'Copy remote URL', action: () => copy(g.originUrl!) });
-      if (g.kind === 'folder' && g.checkouts[0]) {
-        const root = g.checkouts[0].root;
-        items.push({ label: 'Copy path', action: () => copy(root) });
-      }
-      if (g.registry.length > 0 && isEmptyPinned(g))
-        items.push({ label: 'Forget project', action: () => void forget(g.registry) });
-    } else if (row.kind === 'recent') {
-      const r = row.recent;
-      const pin = recentPin(r);
-      if (work.has(r.key)) items.push({ label: 'Open the project', action: () => openProject(r.key) });
-      items.push({ label: 'New session here', action: () => void newSessionHere({ key: r.key, pin }) });
-      if (r.registry[0]) {
-        const entry = r.registry[0];
-        items.push({ label: 'Pin project', action: () => void projectRegistry.setPinned(entry, true).then((refused) => { if (refused) railStore.say(`${isUnconfirmed(refused) ? 'Pin not confirmed' : "Couldn't pin"}: ${refused}.`); }) });
-      }
-      if (r.originUrl) items.push({ label: 'Copy remote URL', action: () => copy(r.originUrl!) });
-      if (pin?.path) items.push({ label: 'Copy path', action: () => copy(pin.path) });
-      items.push({ label: 'Forget project', action: () => void forget(r.registry) });
-    } else if (row.kind === 'run') {
-      const run = row.run;
-      items.push({ label: run.openLabel, action: () => run.open() });
-    } else if (row.kind === 'checkout') {
-      items.push({ label: 'Copy path', action: () => copy(row.checkout.root) });
-    } else if (row.kind === 'folder' && row.folder.path) {
-      const path = row.folder.path;
-      items.push({ label: 'Copy path', action: () => copy(path) });
-    }
-    return items;
-  }
-
-  /**
-   * The place a row's actions are for (docs/features/ui-actions.md): a project at its root on its host (the main
-   * working tree's, else the first checkout's, else where it is pinned), a linked worktree at its own root.
-   */
-  function actionPlaceOf(row: ProjectRow): ActionPlace | null {
-    const at = (hostKey: string | null | undefined, target: ActionPlace['target'], path: string | null | undefined): ActionPlace | null => {
-      if (!path) return null;
-      const route = actionRoute(hostKey);
-      return route ? { sessionManagerId: route, target, path } : null;
-    };
-    if (row.kind === 'project') {
-      const g = row.group;
-      const main = g.checkouts.find((c) => !c.isLinkedWorktree) ?? g.checkouts[0];
-      return main ? at(main.hostKey, 'project', main.root) : at(g.pin?.hostKey, 'project', g.pin?.path);
-    }
-    if (row.kind === 'recent') {
-      const pin = recentPin(row.recent);
-      return at(pin?.hostKey, 'project', pin?.path);
-    }
-    if (row.kind === 'checkout' && row.checkout.isLinkedWorktree) return at(row.checkout.hostKey, 'worktree', row.checkout.root);
-    return null;
-  }
+  const menuFor = createProjectRowMenu({ projects, hasWork: (key) => work.has(key), openProject: (key) => openProject(key), newSessionHere });
 
   async function openMenu(row: ProjectRow, x: number, y: number) {
     const place = actionPlaceOf(row);
@@ -497,45 +315,6 @@
       .filter(Boolean).join(', ');
   }
 
-  /** "1 run failing, 2 running" for the project's name: what its info lines say, in a phrase. */
-  function runsPhrase(g: ProjectGroup): string | null {
-    // Failing tests are findings; "failing" is said only of runs the machinery failed.
-    const failed = g.runs.filter((r) => r.state === 'failed' && r.alerts).length;
-    const findings = g.runs.filter((r) => r.state === 'failed' && !r.alerts).length;
-    const live = g.runs.filter((r) => r.state === 'running' || r.state === 'waiting').length;
-    const parts = [failed ? `${failed} ${failed === 1 ? 'run' : 'runs'} failing` : '',
-      findings ? `${findings} with findings` : '', live ? `${live} running` : ''].filter(Boolean);
-    return parts.length ? parts.join(', ') : null;
-  }
-
-  const RUN_STATE_WORD: Record<RunLine['state'], string> = {
-    running: 'running', waiting: 'waiting', passed: 'passed', failed: 'failed', cancelled: 'cancelled', 'cut-off': CUT_OFF_WORDS
-  };
-
-  /** A run line's text after its name: the counts when they say more than the state word. */
-  function runText(run: RunLine): string {
-    if (run.state === 'running' || run.state === 'waiting') return run.detail === 'running' ? RUN_STATE_WORD[run.state] : run.detail;
-    if (run.detail === run.state) return RUN_STATE_WORD[run.state];
-    return run.state === 'failed' || run.state === 'passed' ? run.detail : RUN_STATE_WORD[run.state];
-  }
-
-  function runName(row: Extract<ProjectRow, { kind: 'run' }>): string {
-    const r = row.run;
-    const target = `Enter ${r.openHint}.`;
-    const more = row.last && row.group.moreRuns ? `${row.group.moreRuns} more not shown` : null;
-    return [`${r.kind} ${r.name}`, RUN_STATE_WORD[r.state], r.detail !== r.state && r.detail !== RUN_STATE_WORD[r.state] ? r.detail : null,
-      agoText(new Date(r.endedAt ?? r.startedAt).toISOString()), more, target].filter(Boolean).join(', ');
-  }
-
-  /** "3m", "2h", "4d": the age at the end of a run line, as short as the rail needs. */
-  function shortAgo(ms: number): string {
-    const s = Math.max(0, (railClock.now - ms) / 1000);
-    if (s < 60) return 'now';
-    if (s < 3600) return `${Math.round(s / 60)}m`;
-    if (s < 86400) return `${Math.round(s / 3600)}h`;
-    return `${Math.round(s / 86400)}d`;
-  }
-
   /**
    * Where a Recent project was active, each computer once, by THE host-name rule (Decision 3: `buildhost2`, never the
    * computer's own `uname -n`): two addresses of one machine are one host here. The computer's name and address are in
@@ -565,17 +344,7 @@
     const state = starting[r.key];
     const tail = state === 'connecting' ? 'connecting.' : state ? `${state.failed}. Enter retries.` : 'Enter starts a session here.';
     return [r.name, r.kind === 'folder' ? 'recent folder' : 'recent project', `on ${recentHosts(r)}`,
-      `last active ${agoText(r.lastActive)}`, waitingIn(r.key), unreadPhrase(r.key), tail].filter(Boolean).join(', ');
-  }
-
-  function agoText(iso: string): string {
-    const t = Date.parse(iso);
-    if (Number.isNaN(t)) return 'some time ago';
-    const s = Math.max(0, (railClock.now - t) / 1000);
-    if (s < 90) return 'just now';
-    if (s < 3600) return `${Math.round(s / 60)} min ago`;
-    if (s < 86400 * 1.5) return `${Math.round(s / 3600)} h ago`;
-    return `${Math.round(s / 86400)} days ago`;
+      `last active ${agoText(r.lastActive, railClock.now)}`, waitingIn(r.key), unreadPhrase(r.key), tail].filter(Boolean).join(', ');
   }
 
   // What each project comes to, as the planning pages have it: the same store, so the two never differ.
@@ -644,63 +413,9 @@
       <div role="tree" aria-label={label} data-testid="projects-tree-{tree}">
         {#each treeRows as row (row.key)}
           {@const sib = siblings(row)}
-          {#if row.kind === 'run'}
-            {@const r = row.run}
-            <!-- svelte-ignore a11y_click_events_have_key_events (keys on keydown) -->
-            <div
-              class="run"
-              class:failed={r.state === 'failed' && r.alerts}
-              class:finding={r.state === 'failed' && !r.alerts}
-              class:live={r.state === 'running' || r.state === 'waiting'}
-              role="treeitem"
-              aria-level={2}
-              aria-posinset={sib.pos}
-              aria-setsize={sib.size}
-              aria-selected={false}
-              aria-label={runName(row)}
-              tabindex={row.key === stop ? 0 : -1}
-              data-prow={row.key}
-              data-kind="run"
-              data-state={r.state}
-              data-testid="project-run"
-              title={`${r.kind} ${r.name}: ${r.detail}`}
-              onkeydown={(e) => handleKeydown(e, row)}
-              onfocus={() => { stopKey = row.key; }}
-              onclick={() => activate(row)}
-              oncontextmenu={(e) => { e.preventDefault(); void openMenu(row, e.clientX, e.clientY); }}
-            >
-              <span class="rk" aria-hidden="true"><RailIcon name={r.kind} size={11} /></span>
-              <span class="rn">{r.name}</span>
-              <span class="rs">{runText(r)}</span>
-              <span class="ra" aria-hidden="true"><When at={r.endedAt ?? r.startedAt}>{shortAgo(r.endedAt ?? r.startedAt)}</When></span>
-            </div>
-            {#if row.last && row.group.moreRuns > 0}
-              <div class="run-more" aria-hidden="true">+{row.group.moreRuns} more</div>
-            {/if}
-          {:else if row.kind === 'work'}
-            {@const w = row.work}
-            <!-- svelte-ignore a11y_click_events_have_key_events (keys on keydown) -->
-            <div
-              class="run"
-              role="treeitem"
-              aria-level={2}
-              aria-posinset={sib.pos}
-              aria-setsize={sib.size}
-              aria-selected={false}
-              aria-label={w ? `${w.item.title}, ${w.item.state === 'ready' ? 'ready to run' : w.item.state === 'queued' ? 'in line' : 'entered'}. Enter opens it.` : `${row.more} more in the backlog. Enter opens the project.`}
-              tabindex={row.key === stop ? 0 : -1}
-              data-prow={row.key}
-              data-kind="work"
-              data-state={w?.item.state}
-              data-testid="project-work"
-              title={w?.item.title}
-              onkeydown={(e) => handleKeydown(e, row)}
-              onfocus={() => { stopKey = row.key; }}
-              onclick={() => activate(row)}
-            >
-              <span class="rk" aria-hidden="true">{#if w}<WorkMark part={partOf(w.item)} />{/if}</span>
-              <span class="rn">{w ? w.item.title : `${row.more} more in the backlog`}</span>
-            </div>
+          {#if row.kind === 'run' || row.kind === 'work'}
+            <InfoRow {row} {...sib} tabStop={row.key === stop} now={railClock.now} onkeydown={(e) => handleKeydown(e, row)} onfocus={() => { stopKey = row.key; }}
+              onactivate={() => activate(row)} onmenu={(x, y) => void openMenu(row, x, y)} />
           {:else if row.kind === 'other'}
             <!-- svelte-ignore a11y_click_events_have_key_events (keys on keydown) -->
             <div
@@ -776,8 +491,8 @@
               <span class="tile" aria-hidden="true"><RailIcon name="folder" /></span>
               <span class="tx">
                 <span class="l1"><span class="t">{row.recent.name}</span>{@render unreadBadge(row.recent.key)}</span>
-                <span class="m" title={st ? undefined : `${recentHosts(row.recent)} · ${agoText(row.recent.lastActive)}\n${recentHostsTitle(row.recent)}`}>
-                  {#if st === 'connecting'}connecting…{:else if st}<span class="err">{st.failed}</span>{:else}<span>{recentHosts(row.recent)}</span> · <When at={row.recent.lastActive}>{agoText(row.recent.lastActive)}</When>{/if}
+                <span class="m" title={st ? undefined : `${recentHosts(row.recent)} · ${agoText(row.recent.lastActive, railClock.now)}\n${recentHostsTitle(row.recent)}`}>
+                  {#if st === 'connecting'}connecting…{:else if st}<span class="err">{st.failed}</span>{:else}<span>{recentHosts(row.recent)}</span> · <When at={row.recent.lastActive}>{agoText(row.recent.lastActive, railClock.now)}</When>{/if}
                 </span>
                 {#if work.has(row.recent.key)}<span class="m" data-testid="recent-work">{waitingIn(row.recent.key)}</span>{/if}
               </span>
@@ -1105,79 +820,6 @@
   .leaf-wrap {
     padding-left: var(--indent);
     outline: none;
-  }
-
-  /* An info line: one line, quieter than a leaf. Name elides first; state and age never do. */
-  .run {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-height: 20px;
-    margin: 0 6px 0 0;
-    padding: 1px 6px 1px 18px;
-    border-radius: 4px;
-    font-size: var(--fs-meta);
-    line-height: 1.3;
-    color: var(--text-muted);
-    cursor: pointer;
-    outline: none;
-  }
-
-  .run:hover {
-    background: var(--rail-hover);
-    color: var(--text-primary);
-  }
-
-  .run:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: -2px;
-  }
-
-  .rk {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 12px;
-  }
-
-  .rn {
-    min-width: 0;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-
-  .rs {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-
-  .run.failed .rs,
-  .run.failed .rk {
-    color: var(--tx-error);
-  }
-
-  /* A verdict (failing tests): informative, never the error colour. */
-  .run.finding .rs {
-    color: var(--intent-info);
-  }
-
-  .run.live .rs {
-    color: var(--text-primary);
-  }
-
-  .ra {
-    flex: none;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .run-more {
-    padding: 0 6px 2px 36px;
-    font-size: var(--fs-meta);
-    color: var(--text-muted);
   }
 
   .parent.other {
