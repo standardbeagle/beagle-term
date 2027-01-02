@@ -9,6 +9,8 @@ You can copy files and folders both ways between your computer and local, WSL, o
 
 ## Put files on a host
 
+![A folder dragged from the desktop onto a build-server file listing, and a folder downloaded as "public (2)"](film:drop-folder)
+
 **Uploads merge into folders and replace files of the same name without asking.**
 
 To copy `site-assets` to `demo@build-server`:
@@ -34,7 +36,7 @@ Each upload method works like this:
 
 Dropping elsewhere tells you to drop on a terminal, a chat, or a console.
 
-In the sidebar's file tree (newer builds), you can also drop files or folders over a folder (it's marked) to copy into it, over a file to copy beside it, or anywhere else in the tree to copy into the folder it shows—on this computer or any connected WSL or SSH host. When the tree shows a WSL or SSH host, right-click a folder for **Upload files…** or **Upload folder…** to open the file picker and copy into that folder.
+In the sidebar's file tree, you can also drop files or folders over a folder (it's marked) to copy into it, over a file to copy beside it, or anywhere else in the tree to copy into the folder it shows—on this computer or any connected WSL or SSH host. When the tree shows a WSL or SSH host, right-click a folder for **Upload files…** or **Upload folder…** to open the file picker and copy into that folder.
 
 More about `/upload`:
 
