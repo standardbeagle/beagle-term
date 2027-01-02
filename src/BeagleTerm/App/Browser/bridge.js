@@ -10,6 +10,8 @@
  *   page   -> parent { event: 'start', doc }                                 (a new document takes commands)
  *   page   -> parent { event: 'ready' | 'url' | 'navigate', ... }            (unsolicited)
  *   page   -> parent { event: 'telemetry', events: [...], dropped }        (batched, at most every 100ms)
+ *   page   -> parent { event: 'clipboard', ask, pressed }                    (the page wants to read the clipboard)
+ *   parent -> page   { clipboard: ask, text } | { clipboard: ask, refused: true }   (the window's answer)
  * Telemetry (console, uncaught errors, network, navigations) is what `bctl browser watch` streams; the
  * window forwards it only while the panel is watched. Headers and bodies are captured only after the
  * window sends `telemetry {bodies: true}`; cookies and form values are never read.
@@ -507,6 +509,49 @@
     }
   });
 
+  // ---- reading the clipboard ---------------------------------------------------------------------
+  // The web view refuses it to every page here. This asks the window, which answers for a site the user allowed
+  // (browser-clipboard.svelte.ts). A frame inside the page has no bridge: there the web view's refusal stands.
+  // The text goes to the caller alone: never into the log or the telemetry above.
+  if (typeof Clipboard !== 'undefined' && navigator.clipboard) {
+    var reads = new Map();
+    var readSeq = 0;
+    var readText = function () {
+      return new Promise(function (resolve, reject) {
+        var ask = ++readSeq;
+        reads.set(ask, { resolve: resolve, reject: reject });
+        var press = navigator.userActivation;
+        post({ event: 'clipboard', ask: ask, pressed: !!(press && press.isActive) });
+      });
+    };
+    window.addEventListener('message', function (e) {
+      var m = e.data;
+      if (e.source !== parentWin || !m || m.__bt !== 1 || !reads.has(m.clipboard)) return;
+      var read = reads.get(m.clipboard);
+      reads.delete(m.clipboard);
+      if (typeof m.text === 'string') read.resolve(m.text);
+      else read.reject(new DOMException('Read permission denied.', 'NotAllowedError'));
+    });
+    Clipboard.prototype.readText = function () { return readText(); };
+    Clipboard.prototype.read = function () {
+      return readText().then(function (text) {
+        return [new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }) })];
+      });
+    };
+    // A page that looks first would hear "denied" and never try. Here the answer comes with the try.
+    if (navigator.permissions && navigator.permissions.query) {
+      var origQuery = navigator.permissions.query;
+      navigator.permissions.query = function (what) {
+        var answer = origQuery.apply(navigator.permissions, arguments);
+        if (!what || what.name !== 'clipboard-read') return answer;
+        return answer.then(function (status) {
+          Object.defineProperty(status, 'state', { value: 'prompt' });
+          return status;
+        });
+      };
+    }
+  }
+
   post({ event: 'start', doc: doc });
 
   // ---- keeping the panel's address bar honest and leaving the proxied origin ------------------
@@ -551,9 +596,10 @@
     if (leaves(a.href)) { e.preventDefault(); post({ event: 'navigate', url: new URL(a.href, location.href).href }); }
     else if (a.target === '_blank') { e.preventDefault(); location.href = a.href; }
   }, true);
-  var origOpenWin = window.open;
+  // A page gets no window of its own from a panel: one it opens empty, to fill it later, the panel tells the user about.
   window.open = function (url) {
-    if (url) { post({ event: 'navigate', url: new URL(url, location.href).href }); return null; }
-    return origOpenWin.apply(this, arguments);
+    if (url && String(url) !== 'about:blank') post({ event: 'navigate', url: new URL(url, location.href).href });
+    else post({ event: 'window' });
+    return null;
   };
 })();

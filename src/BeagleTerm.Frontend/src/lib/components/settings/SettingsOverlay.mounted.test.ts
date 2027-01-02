@@ -42,6 +42,8 @@ vi.mock('$lib/stores/rpc', () => ({
         return { ok: true, value: { protection: 'dpapi', osProtected: true, secrets: h.vault.map((s) => ({ ...s })) } };
       case 'browser:profiles':
         return { ok: true, value: { profiles: h.profiles } };
+      case 'ui:pref:list':
+        return { ok: true, value: { prefs: [] } };
       case 'secret:usage':
         return { ok: true, value: { usage: [] } };
       case 'secret:put':

@@ -64,7 +64,8 @@ answers and open questions of an ended agent go to the process that resumes its 
 conversation is the daemon's own record (`ProgramResumeStore.Save` is the one funnel): never link two processes by
 anything a client says, `continueOf` included. One process holds a conversation; a second one gets nothing until it ends.
 Nothing moves before `Settled` (a terminal may still arrive from another daemon) or after `Freeze`. "Its process is gone"
-is no longer a reason to close a question or drop mail: ask `AwaitsResume` first. An answer being saved asks whose the
+is no longer a reason to close a question or drop mail: ask `AwaitsResume` first. What a process had before (`past_conversations`) is for the
+list of open panels' conversations alone (`ConversationList`, `docs/features/conversations.md`): nothing follows it. An answer being saved asks whose the
 question is under `SurfaceStore`'s unheard gate, the same gate the hand-over takes.
 
 **A backlog plan's questions are a round, and BeagleTerm is who asks** (`BacklogPlanQuestions`, `PostRound.BindItem`; statewalk model
