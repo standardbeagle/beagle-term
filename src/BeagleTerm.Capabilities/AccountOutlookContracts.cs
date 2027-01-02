@@ -40,6 +40,7 @@ public sealed record AccountOutlookResponse(
 /// <param name="RefillsAt">When that limit starts anew.</param>
 /// <param name="EmptyFrom">The range in which <paramref name="EmptyLimit"/> runs out at the measured pace; absent when it lasts until that limit's refill or the pace is not known.</param>
 /// <param name="EmptyLimit">The name of the limit the range is of. It need not be the one that has least left now.</param>
+/// <param name="Whose">The first word of the domain it signs in at, which tells two accounts of one name apart across hosts; null when it has no address.</param>
 public sealed record AccountOutlook(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("provider")] string Provider,
@@ -51,7 +52,8 @@ public sealed record AccountOutlook(
     [property: JsonPropertyName("emptyFrom")] long? EmptyFrom,
     [property: JsonPropertyName("emptyUntil")] long? EmptyUntil,
     [property: JsonPropertyName("limits")] IReadOnlyList<AccountLimit> Limits,
-    [property: JsonPropertyName("emptyLimit")] string? EmptyLimit = null);
+    [property: JsonPropertyName("emptyLimit")] string? EmptyLimit = null,
+    [property: JsonPropertyName("whose")] string? Whose = null);
 
 /// <summary>One of an account's limits, for example the one of five hours or of the week.</summary>
 /// <param name="OneModel">It is of one model's share, so the account goes on without it; null when that is not known.</param>

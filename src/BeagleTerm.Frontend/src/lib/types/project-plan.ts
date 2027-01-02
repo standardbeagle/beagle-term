@@ -373,6 +373,8 @@ export interface Account {
   id: string;
   provider: string;
   name: string;
+  /** Whose address it signs in with; null: it has none, or its daemon does not say. */
+  whose: string | null;
   state: Word<'ok' | 'old' | 'unknown'>;
   asOf: number | null;
   leftPct: number | null;

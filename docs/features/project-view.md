@@ -478,7 +478,8 @@ the backlog is on none). When the window cannot, `whyNotShown` says why beside t
 
 **Next days** (`lib/components/plan/NextDays.svelte`, sidebar, Projects) is BeagleTerm's own backlog across projects
 and hosts, with the machines' runs and the AI accounts beside it. A project's page has the same lists for that project.
-An account that two hosts are signed in to is one row, by its newest reading (`mergeAccounts`). Once a limit has filled up again, the
+An account that two hosts are signed in to is one row, by its newest reading (`mergeAccounts`): the same limit refills at the
+same moment, or the name and whose address it is (`whose`) are the same. A name alone joins nothing. Once a limit has filled up again, the
 page says so instead of the old figure. A machine and its Windows side are one row too (`computerRooms`).
 `WorkLists` draws both: what runs, what is ready to run in the order it starts, and what is entered with the reason it is
 not ready, in the daemon's words ([READY.md](../design/backlog/READY.md)). A row offers what applies now: Start now,
@@ -605,7 +606,7 @@ next days needs to know of the machines work runs on. `bctl machines` and the `m
 
 - **Each machine**: what it has and what is free, what runs and waits there, and its maintenance in the next 7 days. One
   that does not answer (`away`) keeps what was last known of it, with the time (`asOf`) and without expected times.
-  One that is switched off says "Off", not how its connection failed. `host` and `os` say which machines are sides of one computer.
+  One that is switched off says "Off", not how its connection failed; one that is there but gave no report says that instead. `host` and `os` say which machines are sides of one computer.
 - **A run's name** is the one tman has, else the one `fleet-run` was given (its label `size.family`, without the run number),
   else its program.
 - **Expected times are estimates.** An end comes from how long the same work took before (`expectedSeconds`, from at least
@@ -628,7 +629,7 @@ left, of every provider the host can read. `bctl accounts` and the `account_outl
   nothing is said.
 - **Names, not addresses.** Every client may ask, agents too, so the answer has the name before the @ of the sign-in and an id
   that says nothing and lasts as long as the daemon. Two accounts of one provider with the same name also get the first part of
-  their address' domain, to tell them apart. The full address and the provider's number of the account stay in the daemon.
+  their address' domain, to tell them apart; `whose` has that part of every account, for a window that reads several hosts. The full address and the provider's number of the account stay in the daemon.
 - **No account is dropped.** One that cannot be read now is `old`, with its last figures and their time (`asOf`). One of which
   nothing was ever read is `unknown` for as long as ai-usage lists it. An account paid from a balance has no limits, so it is `unknown` too.
 - **The providers are asked rarely.** A read happens only when somebody asks, at most every 5 minutes, and everyone who asks

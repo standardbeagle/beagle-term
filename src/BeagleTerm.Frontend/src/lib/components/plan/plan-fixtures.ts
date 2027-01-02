@@ -80,7 +80,7 @@ const machines = (list: Machine[], o: Partial<MachinesResult> = {}): MachinesRes
   ({ at: NOW, daemonInstanceId: 'daemon-a', schedules: true, machines: list, text: null, ...o });
 
 export const account = (id: string, provider: string, name: string, o: Partial<Account> = {}): Account => ({
-  id, provider, name, state: 'ok', asOf: NOW - 4 * MIN, leftPct: 60, refillsAt: NOW + 2 * DAY, emptyFrom: null, emptyUntil: null, emptyLimit: null, limits: [], ...o
+  id, provider, name, whose: null, state: 'ok', asOf: NOW - 4 * MIN, leftPct: 60, refillsAt: NOW + 2 * DAY, emptyFrom: null, emptyUntil: null, emptyLimit: null, limits: [], ...o
 });
 
 const accounts = (list: Account[], o: Partial<AccountsResult> = {}): AccountsResult =>

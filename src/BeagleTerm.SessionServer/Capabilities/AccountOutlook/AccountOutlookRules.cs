@@ -147,7 +147,7 @@ internal static partial class AccountOutlookRules
             var over = a.EmptyUntil <= now || a.Limits.Any(l => l.Name == a.EmptyLimit && l.RefillsAt <= now);
             var seen = a.AsOf < oldBefore ? AsOld(a) : over ? WithoutEnd(a) : a;
             var first = a.Limits.Count > 0 ? EndsFirst(a.Limits, now) : null;
-            return seen with { Id = Opaque(a.Id), Name = names[a.Id], LeftPct = first?.LeftPct, RefillsAt = first?.RefillsAt };
+            return seen with { Id = Opaque(a.Id), Name = names[a.Id], Whose = Whose(a.Name), LeftPct = first?.LeftPct, RefillsAt = first?.RefillsAt };
         })];
     }
 

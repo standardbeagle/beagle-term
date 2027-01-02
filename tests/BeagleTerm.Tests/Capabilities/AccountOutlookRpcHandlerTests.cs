@@ -236,7 +236,9 @@ public sealed class AccountOutlookRpcHandlerTests
     public async Task ANameThatTheIdIsMadeFrom_IsAName(string id, string provider, string label, string shown)
     {
         Says(Row(id, provider, label, Window("week", 5, null)));
-        Assert.Equal(shown, Assert.Single((await Ask()).Accounts).Name);
+        var account = Assert.Single((await Ask()).Accounts);
+        // Whose it is tells two of one name apart on two hosts; the address itself stays here.
+        Assert.Equal((shown, label.Contains('@') ? "example" : null), (account.Name, account.Whose));
     }
 
     [Fact]

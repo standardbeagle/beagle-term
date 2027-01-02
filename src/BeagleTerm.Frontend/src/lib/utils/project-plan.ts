@@ -361,14 +361,17 @@ function refillsApart(a: Account, b: Account): number[] {
 /** What the daemon calls a sign-in that has no name, or puts behind a name it has twice (AccountOutlookRules.Shown): no proof of who it is. */
 const isNameless = (name: string) => /^no name( \d+)?$/.test(name) || / \d+$/.test(name);
 
+/** Without the "(whose)" that a host with two of one name puts behind it. */
+const bareName = (a: Account) => (a.whose && a.name.endsWith(` (${a.whose})`) ? a.name.slice(0, -a.whose.length - 3) : a.name);
+
 /**
- * Whether two hosts' accounts are one. The id is made anew by every daemon (AccountOutlookRules.IdKey), so the name tells, unless the same limit
- * refills at two different moments still ahead. Where there is no name, only equal refills do.
+ * Whether two hosts' accounts are one. The id is made anew by every daemon (AccountOutlookRules.IdKey), so equal refills tell, or the
+ * name together with whose address it is. A name alone does not: two people can have it.
  */
 function isSameAccount(a: Account, b: Account): boolean {
-  if (a.provider !== b.provider || a.name !== b.name) return false;
+  if (a.provider !== b.provider || bareName(a) !== bareName(b) || (a.whose && b.whose && a.whose !== b.whose)) return false;
   const apart = refillsApart(a, b);
-  return apart.every((ms) => ms <= SAME_REFILL_MS) && (apart.length > 0 || !isNameless(a.name));
+  return apart.every((ms) => ms <= SAME_REFILL_MS) && (apart.length > 0 || (!!a.whose && a.whose === b.whose && !isNameless(bareName(a))));
 }
 
 const isBetterRead = (a: Account, than: Account) => (a.leftPct !== null) !== (than.leftPct !== null) ? a.leftPct !== null : (a.asOf ?? -1) > (than.asOf ?? -1);
@@ -388,7 +391,9 @@ export function mergeAccounts(hosts: PlanHost<AccountsResult>[]): PlanAccount[] 
       rows[at] = { ...(isBetterRead(a, prior) ? own : prior), onHosts };
     }
   }
-  return rows;
+  // Two people of one name, each from a host that knows only one of them.
+  const isTwice = (r: PlanAccount) => rows.some((x) => x !== r && x.provider === r.provider && x.name === r.name && x.whose !== r.whose);
+  return rows.map((r) => (r.whose && isTwice(r) ? { ...r, name: `${r.name} (${r.whose})` } : r));
 }
 
 /** A host's line of work. Lines are never merged: each host starts its own. */
