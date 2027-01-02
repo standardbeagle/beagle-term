@@ -157,6 +157,48 @@ func desktopMCPTools() []mcpTool {
 				return out, nil
 			}),
 		},
+		{
+			Name:        "desktop_layouts",
+			Description: "List the desktop layouts a repository ships (.beagleterm/*.layout.kdl): what each would show and start, whether the user trusts them, and the desktop each is open as.",
+			InputSchema: schema(map[string]map[string]any{"path": str("A folder of the repository. Omit for the current directory."), "host": host}),
+			Annotations: readOnly,
+			handler:     run("layouts", layoutArgs(nil, "path")),
+		},
+		{
+			Name:        "desktop_save_layout",
+			Description: "Save a desktop's arrangement (panels, places, folders, hosts, commands) to .beagleterm/<name>.layout.kdl in its repository. Chats, environment values and commands that look like they hold a secret are left out; 'notes' in the reply says what was. The user is asked to trust the changed config again.",
+			InputSchema: schema(map[string]map[string]any{"desktop": desktop, "name": str("The layout's name: letters, digits, - _ . Omit to use the desktop's."),
+				"path": str("A folder of the repository to save to. Omit for the one the desktop works in."), "replace": flag("Write over a layout of that name."), "host": host}, "desktop"),
+			handler: run("save", layoutArgs(need("desktop"), "name", "path", "replace")),
+		},
+		{
+			Name:        "desktop_open_layout",
+			Description: "Make a desktop from a layout of a repository. Nothing opens before the user trusted the file in the window, and its commands wait for the user's Start unless the file says wait=false. A layout that is open already is shown, not doubled.",
+			InputSchema: schema(map[string]map[string]any{"layout": str("The layout's name (desktop_layouts lists them)."), "path": str("A folder of the repository. Omit for the current directory."),
+				"another": flag("Open another copy although one is open."), "host": host}, "layout"),
+			handler: run("open", layoutArgs(need("layout"), "path", "another")),
+		},
+	}
+}
+
+// layoutArgs adds the optional flags of `bctl desktop layouts|save|open` that were given to what first built.
+func layoutArgs(first func(map[string]any) ([]string, error), flags ...string) func(map[string]any) ([]string, error) {
+	return func(a map[string]any) ([]string, error) {
+		var out []string
+		if first != nil {
+			var err error
+			if out, err = first(a); err != nil {
+				return nil, err
+			}
+		}
+		for _, f := range flags {
+			if v := strArg(a, f); v != "" {
+				out = append(out, "--"+f+"="+v)
+			} else if boolArg(a, f) {
+				out = append(out, "--"+f)
+			}
+		}
+		return out, nil
 	}
 }
 
