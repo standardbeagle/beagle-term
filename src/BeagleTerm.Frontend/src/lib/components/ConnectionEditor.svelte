@@ -7,11 +7,13 @@
     buildPsRemoteOptions,
     defaultPsRemoteOptions,
     parsePsRemoteOptions,
-    IDLE_TIMEOUT_CHOICES,
     skipsCertificateChecks,
     type PsRemoteOptions
   } from '$lib/utils/psremote-options';
   import { focusTrap } from '$lib/utils/focus-trap';
+  import ColorSwatches from './connection-editor/ColorSwatches.svelte';
+  import ProfileList from './connection-editor/ProfileList.svelte';
+  import PsRemoteFields from './connection-editor/PsRemoteFields.svelte';
   import PsRemoteSessions from './PsRemoteSessions.svelte';
 
   interface Props {
@@ -74,12 +76,6 @@
   const signsInOverSsh = $derived(formKind === 'ssh' || formKind === 'mosh');
   const psInsecure = $derived(formKind === 'psremote' && psOpts.transport !== 'ssh' && skipsCertificateChecks(psOpts));
 
-  const colorSwatches = [
-    '#569cd6', '#4ec9b0', '#ce9178', '#dcdcaa',
-    '#c586c0', '#d16969', '#6a9955', '#b5cea8',
-    '#9cdcfe', '#d7ba7d', '#f44747', '#608b4e'
-  ];
-
   const kindLabels: Record<TransportKind, string> = {
     ssh: 'SSH',
     wsl: 'WSL',
@@ -89,27 +85,12 @@
     psremote: 'PowerShell Remoting'
   };
 
-  /** Kinds listed in the sidebar — every kind a stored profile can have. */
-  const kindOrder: TransportKind[] = ['ssh', 'mosh', 'wsl', 'psremote', 'docker'];
-
   /**
    * Kinds a profile can be created as. Docker is not one of them: a container has no BeagleTerm
    * session server, so a saved container profile cannot connect (the backend refuses it with
    * the reason). It used to be offered and saved, and every connect then failed.
    */
   const creatableKinds: TransportKind[] = ['ssh', 'mosh', 'wsl', 'psremote'];
-
-  const profilesByKind = $derived(() => {
-    const result: { kind: TransportKind; label: string; profiles: ConnectionProfile[] }[] = [];
-    const byKind = sessionStore.profilesByKind;
-    for (const kind of kindOrder) {
-      const profiles = byKind[kind];
-      if (profiles && profiles.length > 0) {
-        result.push({ kind: kind as TransportKind, label: kindLabels[kind as TransportKind] ?? kind, profiles });
-      }
-    }
-    return result;
-  });
 
   const selectedProfile = $derived(
     selectedId ? sessionStore.profiles.find((p) => p.id === selectedId) ?? null : null
@@ -474,46 +455,8 @@
 
     <div class="editor-body">
       <!-- Left panel: profile list -->
-      <div class="profile-list-panel">
-        <div class="profile-list-actions">
-          <button type="button" class="action-btn" onclick={handleAddNew}>+ Add</button>
-          <button type="button" class="action-btn" onclick={handleImportSsh} disabled={importing}>
-            {importing ? 'Importing...' : 'Import SSH'}
-          </button>
-        </div>
-        <div class="detect-row">
-          <button type="button" class="action-btn small" onclick={handleDetectWsl} disabled={detectingWsl}>
-            {detectingWsl ? '...' : 'Detect WSL'}
-          </button>
-        </div>
-        {#if importError}
-          <div class="test-result err import-error" role="alert">{importError}</div>
-        {/if}
-
-        <div class="profile-list">
-          {#each profilesByKind() as group}
-            <div class="list-section-header">{group.label}</div>
-            {#each group.profiles as profile}
-              <button
-                type="button"
-                class="profile-list-item"
-                class:selected={selectedId === profile.id}
-                title={profile.name}
-                onclick={() => selectProfile(profile.id)}
-              >
-                {#if profile.color}
-                  <span class="color-dot" style:background-color={profile.color}></span>
-                {/if}
-                <span class="profile-name">{profile.name}</span>
-              </button>
-            {/each}
-          {/each}
-
-          {#if sessionStore.profiles.length === 0}
-            <div class="empty-hint">No profiles yet. Add one or import from SSH config.</div>
-          {/if}
-        </div>
-      </div>
+      <ProfileList {kindLabels} {selectedId} {importing} {importError} {detectingWsl}
+        onAdd={handleAddNew} onImportSsh={handleImportSsh} onDetectWsl={handleDetectWsl} onSelect={selectProfile} />
 
       <!-- Right panel: edit form -->
       <div class="edit-panel">
@@ -621,144 +564,7 @@
           {/if}
 
           {#if formKind === 'psremote'}
-            <label class="form-label" for="ce-ps-host">Computer</label>
-            <input
-              id="ce-ps-host"
-              class="form-input"
-              type="text"
-              bind:value={formHostname}
-              oninput={markDirty}
-              placeholder="server01.corp.example.com"
-              required
-            />
-
-            <label class="form-label" for="ce-ps-transport">Transport</label>
-            <select id="ce-ps-transport" class="form-input" bind:value={psOpts.transport} onchange={markDirty}>
-              <option value="auto">Automatic (WinRM on Windows, SSH elsewhere)</option>
-              <option value="wsman">WinRM (WS-Management)</option>
-              <option value="ssh">SSH (pwsh subsystem)</option>
-            </select>
-
-            <label class="form-label" for="ce-ps-port">Port</label>
-            <input
-              id="ce-ps-port"
-              class="form-input"
-              type="number"
-              min="0"
-              max="65535"
-              bind:value={formPort}
-              oninput={markDirty}
-              title="0 uses the default: 5985 (HTTP), 5986 (HTTPS) or 22 (SSH)"
-            />
-
-            <label class="form-label" for="ce-ps-user">Username</label>
-            <input
-              id="ce-ps-user"
-              class="form-input"
-              type="text"
-              bind:value={formUsername}
-              oninput={markDirty}
-              placeholder={psOpts.transport === 'ssh' ? 'user' : 'blank = you (Kerberos/Negotiate)'}
-            />
-
-            {#if psOpts.transport !== 'ssh'}
-              <label class="form-label" for="ce-ps-ssl">HTTPS</label>
-              <label class="form-check">
-                <input id="ce-ps-ssl" type="checkbox" bind:checked={psOpts.ssl} onchange={markDirty} />
-                Use TLS (port 5986)
-              </label>
-
-              <label class="form-label" for="ce-ps-config">Endpoint</label>
-              <input
-                id="ce-ps-config"
-                class="form-input"
-                type="text"
-                bind:value={psOpts.configuration}
-                oninput={markDirty}
-                placeholder="Microsoft.PowerShell (or a JEA endpoint)"
-              />
-
-              <label class="form-label" for="ce-ps-auth">Authentication</label>
-              <select id="ce-ps-auth" class="form-input" bind:value={psOpts.auth} onchange={markDirty}>
-                <option value="default">Default (Negotiate)</option>
-                <option value="negotiate">Negotiate</option>
-                <option value="kerberos">Kerberos</option>
-              </select>
-
-              <label class="form-label" for="ce-ps-cred">Credential</label>
-              <select id="ce-ps-cred" class="form-input" bind:value={psOpts.credential} onchange={markDirty}>
-                <option value="default">Current Windows user</option>
-                <option value="prompt">Ask when connecting</option>
-                <option value="secret">BeagleTerm secret</option>
-              </select>
-
-              {#if psOpts.credential === 'secret'}
-                <label class="form-label" for="ce-ps-secret">Secret</label>
-                <input
-                  id="ce-ps-secret"
-                  class="form-input"
-                  type="text"
-                  bind:value={psOpts.secretName}
-                  oninput={markDirty}
-                  placeholder="OPS_PASSWORD (scoped to host:psremote:<computer>)"
-                />
-              {/if}
-
-              <label class="form-label" for="ce-ps-open">Open timeout (s)</label>
-              <input id="ce-ps-open" class="form-input" type="text" inputmode="numeric"
-                bind:value={psOpts.openTimeout} oninput={markDirty} placeholder="default" />
-
-              <label class="form-label" for="ce-ps-op">Operation timeout (s)</label>
-              <input id="ce-ps-op" class="form-input" type="text" inputmode="numeric"
-                bind:value={psOpts.operationTimeout} oninput={markDirty} placeholder="default" />
-
-              <label class="form-label" for="ce-ps-idle">Keep after a lost connection</label>
-              <select id="ce-ps-idle" class="form-input" bind:value={psOpts.idleTimeout} onchange={markDirty}
-                title="How long the computer keeps the session and what runs in it while you are not connected. Its own maximum wins.">
-                {#each IDLE_TIMEOUT_CHOICES as c (c.value)}<option value={c.value}>{c.label}</option>{/each}
-                {#if !IDLE_TIMEOUT_CHOICES.some((c) => c.value === psOpts.idleTimeout)}
-                  <option value={psOpts.idleTimeout}>{psOpts.idleTimeout} seconds</option>
-                {/if}
-              </select>
-
-              <label class="form-label" for="ce-ps-proxy">Proxy</label>
-              <select id="ce-ps-proxy" class="form-input" bind:value={psOpts.proxy} onchange={markDirty}>
-                <option value="default">Default</option>
-                <option value="none">None</option>
-                <option value="winhttp">WinHTTP</option>
-                <option value="ie">Internet Explorer settings</option>
-                <option value="auto">Auto-detect</option>
-              </select>
-
-              {#if psOpts.ssl}
-                <!-- svelte-ignore a11y_label_has_associated_control -->
-                <label class="form-label">Certificate</label>
-                <div class="ps-insecure-group">
-                  <label class="form-check insecure">
-                    <input type="checkbox" bind:checked={psOpts.skipCa} onchange={markDirty} />
-                    Skip CA check (insecure)
-                  </label>
-                  <label class="form-check insecure">
-                    <input type="checkbox" bind:checked={psOpts.skipCn} onchange={markDirty} />
-                    Skip name check (insecure)
-                  </label>
-                  <label class="form-check insecure">
-                    <input type="checkbox" bind:checked={psOpts.skipRevocation} onchange={markDirty} />
-                    Skip revocation check (insecure)
-                  </label>
-                </div>
-              {/if}
-            {:else}
-              <label class="form-label" for="ce-ps-key">Identity File</label>
-              <input
-                id="ce-ps-key"
-                class="form-input"
-                type="text"
-                bind:value={psOpts.keyFile}
-                oninput={markDirty}
-                placeholder="blank = ssh agent / default keys"
-              />
-            {/if}
+            <PsRemoteFields bind:hostname={formHostname} bind:port={formPort} bind:username={formUsername} bind:options={psOpts} onChange={markDirty} />
           {/if}
 
           {#if formKind === 'wsl'}
@@ -799,25 +605,7 @@
 
           <!-- svelte-ignore a11y_label_has_associated_control -->
           <label class="form-label">Color</label>
-          <div class="color-swatches">
-            <button
-              type="button"
-              class="swatch none"
-              class:selected={!formColor}
-              onclick={() => { formColor = ''; markDirty(); }}
-              aria-label="No color"
-            ></button>
-            {#each colorSwatches as color}
-              <button
-                type="button"
-                class="swatch"
-                class:selected={formColor === color}
-                style:background-color={color}
-                onclick={() => { formColor = color; markDirty(); }}
-                aria-label="Color {color}"
-              ></button>
-            {/each}
-          </div>
+          <ColorSwatches color={formColor} onPick={(color) => { formColor = color; markDirty(); }} />
 
           <label class="form-label" for="ce-icon">Icon</label>
           <input
@@ -959,92 +747,6 @@
     overflow: hidden;
   }
 
-  /* Left panel */
-  .profile-list-panel {
-    width: 200px;
-    flex-shrink: 0;
-    border-right: 1px solid var(--border);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-
-  .profile-list-actions {
-    display: flex;
-    flex-wrap: wrap; /* at a larger text size the second button goes below, not past the edge */
-    gap: 4px;
-    padding: 8px;
-    flex-shrink: 0;
-  }
-
-  .detect-row {
-    display: flex;
-    gap: 4px;
-    padding: 0 8px 8px;
-    flex-shrink: 0;
-  }
-
-  .profile-list {
-    flex: 1;
-    overflow-y: auto;
-    padding-bottom: 8px;
-  }
-
-  .list-section-header {
-    padding: 6px 10px 2px;
-    font-family: var(--font-mono, monospace);
-    font-size: calc(var(--font-size, 13px) * 0.7);
-    color: var(--text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-  }
-
-  .profile-list-item {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
-    padding: 5px 10px;
-    background: transparent;
-    border: none;
-    color: var(--text-primary);
-    font-family: var(--font-mono, monospace);
-    font-size: calc(var(--font-size, 13px) * 0.8);
-    text-align: left;
-    cursor: pointer;
-    white-space: nowrap;
-    overflow: hidden;
-  }
-
-  .profile-list-item:hover {
-    background: var(--surface-hover);
-  }
-
-  .profile-list-item.selected {
-    background: var(--surface-selected);
-    color: var(--accent);
-  }
-
-  .color-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    flex-shrink: 0;
-  }
-
-  .profile-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .empty-hint {
-    padding: 12px 10px;
-    color: var(--text-muted);
-    font-size: calc(var(--font-size, 13px) * 0.8);
-    font-family: var(--font-mono, monospace);
-    text-align: center;
-  }
-
   /* Right panel */
   .edit-panel {
     flex: 1;
@@ -1079,7 +781,8 @@
     overflow-wrap: anywhere;
   }
 
-  .form-label {
+  /* The fields of a kind can be in a component of their own (PsRemoteFields.svelte). */
+  .form-grid :global(.form-label) {
     font-family: var(--font-mono, monospace);
     font-size: calc(var(--font-size, 13px) * 0.85);
     color: var(--text-primary);
@@ -1087,7 +790,7 @@
     white-space: nowrap;
   }
 
-  .form-input {
+  .form-grid :global(.form-input) {
     padding: 5px 8px;
     font-family: var(--font-mono, monospace);
     font-size: calc(var(--font-size, 13px) * 0.9);
@@ -1100,48 +803,12 @@
     width: 100%;
   }
 
-  .form-input:focus {
+  .form-grid :global(.form-input:focus) {
     border-color: var(--accent);
   }
 
-  select.form-input {
+  .form-grid :global(select.form-input) {
     cursor: pointer;
-  }
-
-  .color-swatches {
-    display: flex;
-    gap: 4px;
-    flex-wrap: wrap;
-  }
-
-  .swatch {
-    width: 20px;
-    height: 20px;
-    border-radius: 3px;
-    border: 2px solid transparent;
-    cursor: pointer;
-    padding: 0;
-  }
-
-  .swatch.none {
-    background: var(--surface-base);
-    border-color: var(--border);
-    position: relative;
-  }
-
-  .swatch.none::after {
-    content: '';
-    position: absolute;
-    inset: 2px;
-    background: linear-gradient(135deg, transparent 45%, var(--text-muted) 45%, var(--text-muted) 55%, transparent 55%);
-  }
-
-  .swatch.selected {
-    border-color: var(--text-primary);
-  }
-
-  .swatch:hover {
-    border-color: var(--text-primary);
   }
 
   .test-result {
@@ -1160,12 +827,6 @@
   .test-result.err {
     background-color: color-mix(in srgb, var(--intent-error) 15%, var(--surface-base));
     color: var(--tx-error);
-  }
-
-  .test-result.import-error {
-    margin: 0 8px 8px;
-    flex-shrink: 0;
-    overflow-wrap: anywhere;
   }
 
   .form-actions {
@@ -1203,11 +864,6 @@
     cursor: default;
   }
 
-  .action-btn.small {
-    padding: 3px 8px;
-    font-size: calc(var(--font-size, 13px) * 0.7);
-  }
-
   .action-btn.primary {
     background-color: var(--accent);
     color: var(--text-on-accent);
@@ -1227,7 +883,7 @@
   .delete-btn:hover:not(:disabled) {
     background-color: color-mix(in srgb, var(--intent-error) 15%, var(--surface-base));
   }
-  .form-check {
+  .edit-panel :global(.form-check) {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -1238,16 +894,6 @@
     margin: 10px 0 2px;
   }
 
-  .form-check.insecure {
-    color: var(--tx-error);
-  }
-
-  .ps-insecure-group {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
   .insecure-notice {
     border-color: var(--intent-error);
     color: var(--tx-error);
@@ -1256,8 +902,6 @@
   /* A half-width window: the list above the form. Beside it, its 200 px left the fields too narrow to read a host in. */
   @media (max-width: 620px) {
     .editor-body { flex-direction: column; overflow-y: auto; }
-    .profile-list { flex: none; max-height: 30vh; }
-    .profile-list-panel { flex: none; width: auto; border-right: none; border-bottom: 1px solid var(--border); }
     .edit-panel { flex: none; overflow-y: visible; }
     .form-actions, .form-actions-right { flex-wrap: wrap; gap: 8px; }
   }
