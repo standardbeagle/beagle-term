@@ -3,8 +3,6 @@ import type { Proof, ProofHost } from '$lib/types/proof';
 import { proofActs, type ProofActs } from '$lib/utils/proof';
 import type { MobileTransport } from './transport';
 
-export type MobileProofs = ReturnType<typeof createProofs>;
-
 export function createProofs(transport: Pick<MobileTransport, 'request' | 'on' | 'onLink'>) {
   let hosts = $state.raw<ProofHost[]>([]);
   let error = $state<string | null>(null);
