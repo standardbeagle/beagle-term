@@ -18,7 +18,14 @@ param(
     # What the push saw installed (install-windows.ps1 -ExpectInstalled).
     [string]$ExpectInstalled,
     # The mark this push wrote into -Source (install-windows.ps1 -ExpectSource).
-    [string]$ExpectSource
+    [string]$ExpectSource,
+    # How a running window is warned first (Wait-UpdateAnswer): how long it has to say that it shows the warning, when the
+    # update goes ahead without an answer, how long one delay is, and how long the user can hold it in all. The push has
+    # the machine's lock meanwhile, hence the limit; the push-win alias in .tman.kdl allows for it.
+    [double]$NoticeSeenSec = 10,
+    [double]$NoticeAnswerSec = 60,
+    [double]$NoticeDelaySec = 900,
+    [double]$NoticeLimitSec = 3600
 )
 $ErrorActionPreference = 'Stop'
 foreach ($c in $ExpectInstalled, $ExpectSource) { if ($c -and $c -cnotmatch '^[0-9a-z]+$') { throw "not a commit or a push mark: $c" } }
@@ -49,10 +56,107 @@ function Get-Gui { Get-BeagleTermGui $appDir }
 $run = [guid]::NewGuid().ToString('N')
 $webLaunchesFile = Join-Path $env:TEMP "beagle-push-web-launches-$run.json"
 
+# The warning a running window shows before it is closed. The window's half is src/BeagleTerm/App/Updates/UpdateNotice.cs;
+# tests/Statewalk/models/deploy-update-notice.kdl holds the two to each other, and runs Start-, Step- and
+# Stop-UpdateNotice as they stand here on a clock of its own. Through files in the instance's config folder
+# (BeagleTermPaths.UpdateNoticeDirectory): this script runs in another Windows session than the window. Both sides write
+# in place, so half a file may be read: it does not parse, and the next look reads it again.
+function Write-UpdateNotice($Notice, [DateTime]$Now) {
+    $json = @{
+        id = $Notice.Id; choice = $Notice.Choice; goesAt = $Notice.GoesAt.ToString('o')
+        limitAt = $Notice.LimitAt.ToString('o'); writtenAt = $Now.ToString('o')
+    } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText($Notice.File, $json)
+    $Notice.Written = $Now
+}
+
+function Start-UpdateNotice([string]$Dir, [DateTime]$Now, [double]$SeenSec, [double]$AnswerSec, [double]$DelaySec, [double]$LimitSec) {
+    $notice = @{
+        Id = [guid]::NewGuid().ToString('N'); File = Join-Path $Dir 'update-notice.json'; AnswerFile = Join-Path $Dir 'update-answer.json'
+        SeenBy = $Now.AddSeconds($SeenSec); GoesAt = $Now.AddSeconds([Math]::Min($AnswerSec, $LimitSec)); LimitAt = $Now.AddSeconds($LimitSec)
+        DelaySec = $DelaySec; Seen = $false; Choice = $null; Press = $null; Written = $Now
+    }
+    [void](New-Item -ItemType Directory -Path $Dir -Force)
+    Remove-Item -LiteralPath $notice.AnswerFile -Force -ErrorAction SilentlyContinue
+    Write-UpdateNotice $notice $Now
+    $notice
+}
+
+# One look. Nothing: go on waiting. Else why the update goes ahead: told, unanswered, delay-over, limit, closed (by its
+# user), or not-shown: a window from before this never says that it saw the notice, and is closed as it always was.
+function Step-UpdateNotice($Notice, [DateTime]$Now, [scriptblock]$WindowIsOpen) {
+    $answer = $null
+    try {
+        $stream = [IO.File]::Open($Notice.AnswerFile, 'Open', 'Read', 'ReadWrite, Delete')
+        try { $answer = (New-Object IO.StreamReader $stream).ReadToEnd() | ConvertFrom-Json } finally { $stream.Dispose() }
+    } catch { }   # not there yet, or half written
+    $changed = $false
+    if ($answer -and $answer.id -ceq $Notice.Id) {
+        $Notice.Seen = $true
+        if ($answer.press -and $answer.press -cne $Notice.Press) {
+            $Notice.Press = $answer.press
+            $Notice.Choice = $answer.choice
+            if ($Notice.Choice -eq 'now') { return 'told' }
+            $Notice.GoesAt = if ($Notice.Choice -eq 'delay') { $Now.AddSeconds($Notice.DelaySec) } else { $Notice.LimitAt }
+            if ($Notice.GoesAt -gt $Notice.LimitAt) { $Notice.GoesAt = $Notice.LimitAt }
+            $changed = $true
+            Write-Host "The user chose '$($Notice.Choice)'; the update goes ahead in $([Math]::Ceiling(($Notice.GoesAt - $Now).TotalSeconds))s at the latest"
+        }
+    }
+    if (-not $Notice.Seen -and $Now -ge $Notice.SeenBy) { return 'not-shown' }
+    if ($Now -ge $Notice.GoesAt) {
+        if (-not $Notice.Choice) { return 'unanswered' }
+        if ($Notice.GoesAt -ge $Notice.LimitAt) { return 'limit' }
+        return 'delay-over'
+    }
+    if ($changed -or ($Now - $Notice.Written).TotalSeconds -ge 5) {
+        if (-not (& $WindowIsOpen)) { return 'closed' }
+        try { Write-UpdateNotice $Notice $Now } catch { Write-Warning "The update notice could not be written: $($_.Exception.Message)" }
+    }
+}
+
+function Stop-UpdateNotice($Notice) {
+    Remove-Item -LiteralPath $Notice.File, $Notice.AnswerFile -Force -ErrorAction SilentlyContinue
+}
+
+# Returns when the running window may be closed. Never throws: a window that cannot be warned is closed as before.
+function Wait-UpdateAnswer {
+    $dir = Join-Path $env:USERPROFILE '.config\beagleterm'
+    if ($Instance -ne 'default') { $dir = Join-Path $dir "instances\$Instance" }
+    $notice = $null
+    try {
+        $notice = Start-UpdateNotice $dir ([DateTime]::UtcNow) $NoticeSeenSec $NoticeAnswerSec $NoticeDelaySec $NoticeLimitSec
+        Write-Host 'Warning the user of BeagleTerm that an update is about to close it'
+        $told = [DateTime]::UtcNow
+        while ($true) {
+            $now = [DateTime]::UtcNow
+            $why = Step-UpdateNotice $notice $now { [bool](Get-Gui) }
+            if ($why) { Write-Host "The update goes ahead ($why)"; return }
+            # A push without a word for 10 minutes is taken for stuck (.tman.kdl).
+            if (($now - $told).TotalSeconds -ge 60) {
+                $told = $now
+                Write-Host "Waiting for the user of BeagleTerm, $([Math]::Ceiling(($notice.GoesAt - $now).TotalMinutes)) min at the latest"
+            }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    catch { Write-Warning "The user could not be warned: $($_.Exception.Message)" }
+    finally { if ($notice) { Stop-UpdateNotice $notice } }
+}
+
 # Closed here, at the start, so the window goes when the deploy begins rather than part-way; the
 # install closes it AGAIN right before it swaps files (-CloseGui), because one can be relaunched while
 # the package stages — twice on the tablet, 4-17s after the close, by the shell (parent explorer.exe,
 # the shortcut's command line): someone reopening a window that had just vanished.
+if (Get-Gui) {
+    Wait-UpdateAnswer
+    # The wait can be long, and the push that holds the lock can have ended in it. When another one has the folder by now,
+    # the install would refuse: say so while the window is still open.
+    $mark = Join-Path $Source 'push-mark'
+    if ($ExpectSource -and (-not (Test-Path -LiteralPath $mark) -or (Get-Content -LiteralPath $mark -Raw).Trim() -cne $ExpectSource)) {
+        throw 'Another push replaced the package while this one waited; BeagleTerm was left open and nothing was installed.'
+    }
+}
 if (Get-Gui) {
     Write-Host "Closing BeagleTerm (pid $((Get-Gui).Id -join ', '))"
     [void](Close-BeagleTermGui -AppDir $appDir -Instance $Instance)
