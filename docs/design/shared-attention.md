@@ -76,7 +76,7 @@ state the owner broadcasts. The owner resolves the act: first answer wins, and t
 - `post.list` answers with the `rev` it is current to. The revision is read BEFORE the list, so a change that lands
   between the two is in the list and also arrives as the next revision. It is applied harmlessly, never missed.
 
-The client rule, in `posts.svelte.ts` and `mobile-inbox.svelte.ts`:
+The client rule, in `posts.svelte.ts` and the phone's `inbox-posts.svelte.ts`:
 
 - a frame of the same daemon at `rev = last + 1`: apply it;
 - a frame at `rev <= last`: skip it, because the list or an earlier frame already holds it;
