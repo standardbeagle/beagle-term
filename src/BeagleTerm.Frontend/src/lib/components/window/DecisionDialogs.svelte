@@ -14,6 +14,8 @@
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
   import { desktopShutdowns } from '$lib/stores/desktop-shutdowns.svelte';
+  import DesktopLayoutDialog from '$lib/components/DesktopLayoutDialog.svelte';
+  import { desktopLayouts } from '$lib/stores/desktop-layouts.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { connectionStore, desktopsOnConnection } from '$lib/stores/connection.svelte';
 
@@ -61,6 +63,12 @@
 {#if desktopShutdowns.question}
   {#key desktopShutdowns.question}
     <ShutdownDesktopDialog question={desktopShutdowns.question} onAnswer={(yes) => desktopShutdowns.answer(yes)} />
+  {/key}
+{/if}
+<!-- Saving a desktop as a layout file, or opening one, from its menu. -->
+{#if desktopLayouts.asked}
+  {#key desktopLayouts.asked}
+    <DesktopLayoutDialog {...desktopLayouts.asked} onClose={() => desktopLayouts.close()} />
   {/key}
 {/if}
 <!-- Secrets reaching a host only through hosts:* (SPEC §6.2). Subscribes its own store. -->

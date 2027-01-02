@@ -97,7 +97,7 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "fleet.leaseRows: the desktop window carries the lease table's rows to the panel's daemon; a phone does not"),
         [Ss + "BrowserWatchRpcHandler.cs::if (!client.IsLocalWindow || !_windows.IsLocalWindow(client.Id))"] =
             (Needs.Local, "browser panel telemetry comes from the desktop window that holds the panel"),
-        [Ss + "DesktopRpcHandler.Live.cs::() => client.IsLocalWindow))"] =
+        [Ss + "DesktopRpcHandler.Live.cs::() => client.IsLocalWindow,"] =
             (Needs.Local, "the desktop feed routes window requests (window.call, desktop.forward, focus, split) to local windows only"),
         [Ss + "DesktopRpcHandler.Live.cs::if (!_feed.IsLocalWindow(client.Id))"] =
             (Needs.Local, "desktop.directory: a window reporting other hosts' desktops is the desktop window"),
@@ -176,6 +176,8 @@ public class WindowAuthorityInvariantTests
         [Ss + "DesktopRpcHandler.cs::&& !client.IsWindow"] =
             (Needs.Any, "desktop.shutdown: what another client cannot finish is handed to a window; a window's own request " +
                         "never is, or it would be asked to ask itself. It grants nothing"),
+        [Ss + "DesktopRpcHandler.Layouts.cs::if (!client.IsWindow) throw new LayoutRefused(\"Only the user can start a waiting terminal, in the window\", new { reason = \"window-only\" });"] =
+            (Needs.Any, "desktop.startWaiting: the user's Start on a command from a layout they trusted; a phone may press it as it may type into a terminal"),
         [Ss + "AcpRpcHandler.cs::&& AcpPermissionPolicy.IsSkippingMode(options, optionId, value, _acp.AgentOf(sessionId), bypassOnly: client.IsWindow))"] =
             (Needs.Any, "acp.setConfigOption: an agent's own accept-edits mode does what that level does, so it is any window's to choose"),
         [Ss + "AcpRpcHandler.cs::client.IsWindow ? AcpPermissionAuthority.ModeFromAPhoneMessage : AcpPermissionAuthority.UserOnlyMessage, new { reason = \"user-only\" }, ct);"] =

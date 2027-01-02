@@ -48,7 +48,9 @@ public sealed record DesktopSnapshot(
     bool NeedsCli = false,
     // The desktop's home machine (DesktopHomeHost): `local` or the first terminal's source URI; null for a desktop that
     // has never held a terminal, and from a daemon that predates it (the window then derives it as it used to).
-    string? HomeHostKey = null);
+    string? HomeHostKey = null,
+    // The layout file it was opened from (docs/features/desktop-layouts.md); null for any other desktop.
+    OpenedLayout? OpenedLayout = null);
 
 /// <summary>
 /// Something a desktop displays that is not one of its processes, projected for the wire.
@@ -120,4 +122,6 @@ public sealed record ProcessSnapshot(
     // For a machine shell: the CLI it belongs to.
     string? ConsoleOf = null,
     // For the CLI: its machines (sticky numbers), target and shell. Null until it has any.
-    ConsoleSettings? Console = null);
+    ConsoleSettings? Console = null,
+    // The command a terminal from a layout file waits with until the user starts it, program first. Args is null while it waits.
+    IReadOnlyList<string>? Waiting = null);

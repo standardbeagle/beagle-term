@@ -77,7 +77,16 @@ public sealed record Desktop
     /// set; only the user changes it. Null for a desktop that has never held a terminal.
     /// </summary>
     public string? HomeHostKey { get; init; }
+
+    /// <summary>The layout file this desktop was opened from; null for one that was made any other way.</summary>
+    public OpenedLayout? OpenedLayout { get; init; }
 }
+
+/// <summary>
+/// Which layout file a desktop was opened from: the root of the working tree that holds it and the layout's name
+/// (docs/features/desktop-layouts.md). Opening the same one again finds this desktop instead of starting its programs twice.
+/// </summary>
+public sealed record OpenedLayout(string Root, string Name);
 
 /// <summary>
 /// A process within a desktop.
@@ -138,6 +147,14 @@ public sealed record DesktopProcess
     /// existed); restore then falls back to the command alone.
     /// </summary>
     public IReadOnlyList<string>? Args { get; init; }
+
+    /// <summary>
+    /// For a terminal a layout file named and nobody has started yet: the whole command it waits with, program first.
+    /// Apart from <see cref="Args"/> on purpose: a row with <see cref="Args"/> and no daemon process is started by the
+    /// next window that shows it, and a row with neither is started by nothing, also in a window that predates this field.
+    /// Starting it moves the command to <see cref="Args"/> and clears this, for good.
+    /// </summary>
+    public IReadOnlyList<string>? Waiting { get; init; }
 
     /// <summary>
     /// Where the process is shown on its desktop — a pane, or the drawer (the dock) — and a pinned
@@ -372,6 +389,8 @@ public static class DesktopAttachmentKinds
     /// as gone. One per desktop. Not a session.
     /// </summary>
     public const string Notice = "notice";
+    /// <summary>The desktop's split: its payload is the pane tree (pane-layout.ts). One per desktop. Not a session.</summary>
+    public const string Panes = "panes";
 
     /// <summary>
     /// True for kinds that name a live server-side session, and so must be verified against the

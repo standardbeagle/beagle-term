@@ -69,6 +69,8 @@ export interface DesktopMenuActs {
    * is what the process taskbar's "+" did, and the rail is where processes are managed now.
    */
   newProcess?(desktopId: string): void;
+  /** Saves the desktop's arrangement to a file of its repository, and opens one from there (docs/features/desktop-layouts.md). */
+  layout?(mode: 'save' | 'open', desktopId: string): void;
 }
 
 /**
@@ -105,6 +107,12 @@ export function buildDesktopMenu(facts: DesktopMenuFacts, acts: DesktopMenuActs)
   items.push({ label: 'Rename', action: () => acts.rename(desktopId) });
 
   items.push({ label: 'Duplicate', action: () => acts.create(desktop.name + ' (copy)') });
+
+  if (acts.layout) {
+    const layout = acts.layout;
+    items.push({ label: 'Save Layout…', action: () => layout('save', desktopId) });
+    items.push({ label: 'Open Layout…', action: () => layout('open', desktopId) });
+  }
 
   items.push({
     label: 'Close',

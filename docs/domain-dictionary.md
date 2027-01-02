@@ -104,6 +104,11 @@ A named set of terminals, chats and **panels** with their layout. It belongs to 
 - States: open (a tab), or detached, which the sidebar lists under "Closed here".
 - Avoid: tab (only the strip's button for a desktop), workspace.
 
+**Desktop layout**
+A **desktop**'s arrangement as a file in a repository, from which the desktop can be made again.
+- States of a terminal made from one: waiting (it shows its command and a Start button), then as any other.
+- Avoid: session (Zellij's and tmux's word for a running one), template, profile. The code's `LayoutService` and `DesktopLayout` are about every desktop.
+
 **Close**
 To take a **desktop** or a chat out of view while its work goes on. For a desktop the code also says detach.
 - Avoid: exit, end.

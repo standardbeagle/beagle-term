@@ -79,6 +79,7 @@ internal static class HandoverPolicy
         "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.setHomeHost",
         "desktop.reorder", "desktop.addProcess", "desktop.removeProcess", "desktop.setForeground", "desktop.updateProcess",
         "desktop.recordAttachment", "desktop.forgetAttachment", "desktop.changePaneTabs", "desktop.moveProcess", "desktop.setPlacement", "desktop.setDockColumns",
+        "desktop.saveLayout", "desktop.openLayout", "desktop.startWaiting",
         // What a terminal is called, does and waits for (in the manifest), and its end. Killing one takes a grace, then a wait for the
         // kernel: over 5 s only for a program that cannot be killed, or several stubborn ones in one pane.kill. Waited for all the same, as
         // desktop.shutdown is: what comes after the stop (the check marked cancelled, the desktop's rows forgotten) is handed over.
@@ -203,7 +204,7 @@ internal static class HandoverPolicy
         "msg.waiting", "msg.status", "events.query", "check.list", "check.get", "status.list",
         "action.list", "action.get",
         "notice.list", "notice.get", "notice.owner", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
-        "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.fit", "backlog.files", "backlog.unassigned", "backlog.sources", "backlog.branches",
+        "desktop.list", "desktop.resolve", "desktop.layouts", "backlog.list", "backlog.plan", "backlog.fit", "backlog.files", "backlog.unassigned", "backlog.sources", "backlog.branches",
         "project.identify", "project.list", "project.config", "project.summary", "project.work", "project.attention", "project.overview", "machines.outlook", "accounts.outlook",
         "project.goals", "goal.records", "goal.history", "project.talk.options", "project.talk.launch",
         "provenance.of", "provenance.describe", "provenance.bySocket", "smartcd.lookup",

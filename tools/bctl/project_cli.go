@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"text/tabwriter"
 )
@@ -21,8 +22,8 @@ const projectUsage = `bctl project — this host's projects
                                     The repository's BeagleTerm config (.beagleterm/*.kdl at its root) as
                                     this host's daemon reads it: the files and their hash, whether you trust
                                     them (trusted, untrusted, declined), every error as file:line, the
-                                    recognizers in the order they apply, and the sections stored for later
-                                    (panel, notify). --repo defaults to the current directory.
+                                    recognizers in the order they apply, every command and host its desktop
+                                    layouts name, and the sections stored for later (panel, notify). --repo defaults to the current directory.
                                     An untrusted config is ignored and asks you once, as a notice in the
                                     window's Projects lens (Trust / Ignore). --ask-again forgets this
                                     host's answer for the repository so the notice is posted again.
@@ -85,7 +86,21 @@ type projectConfigFiles struct {
 		Text string `json:"text"`
 	} `json:"errors"`
 	Recognizers []projectRecognizer `json:"recognizers"`
-	Reserved    []struct {
+	Layouts     []struct {
+		Name  string `json:"name"`
+		File  string `json:"file"`
+		Line  int    `json:"line"`
+		Tiles []struct {
+			Kind   string   `json:"kind"`
+			Name   string   `json:"name"`
+			Folder string   `json:"folder"`
+			Host   string   `json:"host"`
+			Argv   []string `json:"argv"`
+			Waits  *bool    `json:"waits"`
+			Shows  string   `json:"shows"`
+		} `json:"tiles"`
+	} `json:"layouts"`
+	Reserved []struct {
 		Section string `json:"section"`
 		Name    string `json:"name"`
 		File    string `json:"file"`
@@ -266,6 +281,7 @@ func printProjectConfig(out io.Writer, r projectConfigReply) {
 				fmt.Fprintf(out, "Project recognizers (not applied: %s)\n", r.Trust)
 				printRecognizers(out, cfg.Recognizers)
 			}
+			printLayouts(out, cfg)
 			if len(cfg.Reserved) > 0 {
 				fmt.Fprintln(out, "Stored for later, not used yet")
 				for _, s := range cfg.Reserved {
@@ -285,6 +301,31 @@ func printProjectConfig(out io.Writer, r projectConfigReply) {
 	if len(r.Effective) > 0 {
 		fmt.Fprintln(out, "Recognizers in effect (first match wins, in this order, before the built-in table)")
 		printRecognizers(out, r.Effective)
+	}
+}
+
+// printLayouts lists every command and host the repository's desktop layouts name: what trusting them allows.
+func printLayouts(out io.Writer, c *projectConfigFiles) {
+	for _, l := range c.Layouts {
+		fmt.Fprintf(out, "Desktop layout %s  %s:%d\n", l.Name, l.File, l.Line)
+		for _, t := range l.Tiles {
+			what := t.Kind
+			switch {
+			case len(t.Argv) > 0 && t.Waits != nil && !*t.Waits:
+				what = "starts at once: " + shownCommand(t.Argv)
+			case len(t.Argv) > 0:
+				what = "waits for Start: " + shownCommand(t.Argv)
+			case t.Shows != "":
+				what += " " + t.Shows
+			}
+			if t.Folder != "" {
+				what += "  in " + t.Folder
+			}
+			if t.Host != "" {
+				what += "  on " + t.Host
+			}
+			fmt.Fprintf(out, "  %s  %s\n", t.Name, what)
+		}
 	}
 }
 
@@ -308,4 +349,17 @@ func printRecognizers(out io.Writer, list []projectRecognizer) {
 		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", rc.Name, rc.matchText(), kind, rc.Tool, rc.parserText(), rc.where())
 	}
 	_ = w.Flush()
+}
+
+var plainWord = regexp.MustCompile(`^[A-Za-z0-9_./:,+=@%-]+$`)
+
+// shownCommand is an argv as one line to read: a word is quoted only when it has to be.
+func shownCommand(argv []string) string {
+	words := make([]string, len(argv))
+	for i, a := range argv {
+		if words[i] = a; !plainWord.MatchString(a) {
+			words[i] = shellQuote(a)
+		}
+	}
+	return strings.Join(words, " ")
 }

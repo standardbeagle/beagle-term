@@ -129,7 +129,7 @@ export function createTerminalTileRestore(deps: RestoreDeps, { work, connects, a
         sessionKey: pr.sessionKey ?? conn.key
       }));
       connecting.bound = true;
-      exec.createDesktopPtyTerminal(processId, { command: current.command, args: current.args }, { sessionManagerId });
+      exec.createDesktopPtyTerminal(processId, { command: current.command, args: current.args }, { sessionManagerId, cwd: current.startCwd });
       drawSafely(() => widgetPanelStore.bindSession(desktopId, processId, sessionManagerId));
       drawSafely(() => taskStore.bindOwner(desktopId, processId, sessionManagerId));
       queueAgentsForProcess(desktopId, processId, sessionManagerId);

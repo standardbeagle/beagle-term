@@ -58,7 +58,7 @@ interface Row {
   detachedAt?: string | null;
   closeSummary?: DesktopCloseSummary | null;
   processes?: Array<{
-    id: string; type?: string | null; name?: string | null; command?: string | null; sessionKey?: string | null;
+    id: string; type?: string | null; name?: string | null; command?: string | null; args?: string[] | null; sessionKey?: string | null;
     placement?: { kind?: string; column?: string | null } | null;
     role?: string | null; console?: unknown; sourceKind?: string | null; sourceUri?: string | null; connectionProfileId?: string | null;
   }>;
@@ -308,6 +308,11 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     }
   }
 
+  /** A layout's waiting terminals that the user started, here or in another window: what the row says now has its arguments. */
+  function startStarted(rows: readonly Row[]) {
+    for (const row of rows) for (const p of row.processes ?? []) if (p.type === 'pty' && p.command && p.args) deps.remote.startWaiting?.(p.id, p.command, p.args);
+  }
+
   /** The panel tiles of the tabs listed: one peeled out of its pane's tabs, or put back, while this window was not told. */
   function matchPanels(rows: readonly Row[]) {
     const listed = new Set(rows.flatMap((r) => (r.processes ?? []).map((p) => p.id)));
@@ -351,6 +356,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
       moveToWhereTheyAre(rows, at);
       // A panel heard of since would be taken for one that is gone, or the other way round.
       if (!outrun.has(listed)) matchPanels(rows);
+      startStarted(rows);
       for (const row of rows) if (isTab(row.id)) matchConsole(row);
       applyPlacements(rows, at);
       for (const row of rows) if (isTab(row.id) && row.attachments) deps.paneTabs?.restore(row.id, row.attachments);
@@ -460,6 +466,9 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
       case 'addProcess':
         for (const r of rows) if (isTab(r.id)) matchConsole(r);
         for (const r of rows) for (const p of r.processes ?? []) if (p.type === 'panel') deps.remote.addPanel?.(r.id, p);
+        break;
+      case 'startWaiting':
+        startStarted(rows);
         break;
       case 'removeProcess':
         if (c.processId) deps.remote.removePanel?.(c.processId);

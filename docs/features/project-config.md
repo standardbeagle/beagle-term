@@ -8,6 +8,8 @@ The config lives in `<repo>/.beagleterm/`, at the root of the git working tree. 
 
 - **recognizers**: which commands are builds, tests or lints, and how to read their output
   (the Checks chip; see [checks.md](checks.md));
+- **desktop layouts**: a desktop's terminals, panels and panes, to open from the repository
+  (see [desktop-layouts.md](desktop-layouts.md));
 - **panels** (reserved): process-fed tool panels;
 - **notification rules** (reserved): how a tool's notices are routed.
 
@@ -142,6 +144,11 @@ Without a matching line the daemon uses, in this order: the agent it found in th
 configured recognizers above, whether the program has taken the whole screen (`htop`), and a short list of well-known
 servers, monitors and script runners (`WorkKindRule`).
 
+### Desktop layouts
+
+`layout "<name>" { … }` is a desktop to open: [desktop-layouts.md](desktop-layouts.md). `bctl desktop save` writes one. Layouts
+are read from the repository only, not from the user's own config.
+
 ### The user's own config and precedence
 
 The same schema in `~/.beagleterm/config/*.kdl` (on each host, beside `~/.beagleterm/plugins`) is the
@@ -168,7 +175,7 @@ The parser is strict on purpose. A misspelt section in a file a repository ships
 skipped. Every error names its file and line:
 
 ```
-kw.kdl:3: unknown section "recogniser" (expected version, recognizer, dock, panel, notify)
+kw.kdl:3: unknown section "recogniser" (expected version, recognizer, dock, layout, panel, notify)
 kw.kdl:7: unknown entry "shell" in recognizer "kw" (expected match, kind, tool, parser)
 kw.kdl:9: match: kind="deploy" is not a kind (build, test or lint)
 kw.kdl:4: recognizer "kw" has no kind (build, test or lint); it is required unless every match line gives kind=
@@ -206,7 +213,8 @@ when a terminal is opened in the repository, when a check runs there, or when a 
   `beagleterm.project-config`;
 - titled "Trust this project's BeagleTerm config?";
 - its body names the repository, the files, the config hash, **every program an `exec` parser would
-  run** with its arguments, the recognizers, the reserved sections and every error;
+  run** with its arguments, every entry of every desktop layout with its command and host, the recognizers,
+  the reserved sections and every error;
 - its buttons are **Trust** and **Ignore**.
 
 It is asked once per root and hash. Looking again does not post it again or mark it unread. A config

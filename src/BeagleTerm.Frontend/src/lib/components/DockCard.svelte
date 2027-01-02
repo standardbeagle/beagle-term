@@ -407,6 +407,8 @@
       {:else if process.type === 'viewer'}
         <!-- A viewer's card: the file's name is the lead; its path is under it. -->
         <span class="dock-detail browser-url" data-testid="dock-viewer-path" title={process.command}>{process.command}</span>
+      {:else if process.waiting}
+        <span class="dock-detail waiting" data-testid="dock-waiting">waits for you to start it</span>
       {:else if process.type === 'agent'}
         {#if !chat}
           <span class="dock-detail">chat not attached</span>

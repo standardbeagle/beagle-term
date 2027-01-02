@@ -136,6 +136,11 @@ export interface DesktopProcess {
    * existed, which restart from `command` alone (see `tileArgv`).
    */
   args?: string[];
+  /**
+   * Desktop-level PTY only: a layout's command, program first, that waits for the user's Start
+   * (docs/features/desktop-layouts.md). `args` is absent until then, so nothing spawns it.
+   */
+  waiting?: string[];
   /** Agent process only: the chat provider it presents. Persisted as the row's `command`. */
   agentKind?: AgentProcessKind;
   /**

@@ -126,7 +126,8 @@ internal sealed class LayoutHandler : IMessageHandler
         // The CLI (docs/features/cli.md): relayed to the daemon that owns the console's desktop, which decides
         // (ConsoleOps). Queued with every other layout write, so an accept is ordered after the add that made its
         // machine.
-        foreach (var op in ConsoleOps.All)
+        // Desktop layouts as files: the daemon on the repository's host reads, writes and opens them.
+        foreach (var op in ConsoleOps.All.Concat(LayoutFileOps.All))
         {
             var method = "desktop:" + op;
             register(method, p => _queues.Run(method, p, () => HandleConsoleOpAsync(method, op, p)));
@@ -136,14 +137,21 @@ internal sealed class LayoutHandler : IMessageHandler
     /// <summary>Allowlisted text for a console op that did not reach its owner.</summary>
     internal const string ConsoleOpFailed = "The console could not be updated";
 
+    /// <summary>The same for a call about a layout file.</summary>
+    internal const string LayoutFileOpFailed = "The layout could not be read or written";
+
     private async Task HandleConsoleOpAsync(string method, string op, JsonElement p)
     {
         var ids = RequestIds.From(p);
-        JsonElement result;
+        Dictionary<string, object?> result;
         try
         {
             DesktopOrigin.RequestId.Value = OriginOf(p) ?? ids.CorrelationId;
-            result = await _layout.ConsoleAsync(op, p).ConfigureAwait(false);
+            result = MessageSenderReplyExtensions.Flatten(await _layout.ConsoleAsync(op, p).ConfigureAwait(false));
+            // The window draws the desktop from this, as it does a reattached one.
+            if (op == "openLayout" && result.GetValueOrDefault("id") is JsonElement { ValueKind: JsonValueKind.String } opened
+                && await _layout.FindDesktopAsync(opened.GetString()!).ConfigureAwait(false) is { } made)
+                result["desktops"] = new[] { LayoutWire.ToDesktop(made, null) };
         }
         catch (ConsoleOpException refused)
         {
@@ -163,10 +171,10 @@ internal sealed class LayoutHandler : IMessageHandler
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[LayoutHandler] {method} failed: {ex}");
-            _sender.ReplyError(method, ids, ConsoleOpFailed);
+            _sender.ReplyError(method, ids, LayoutFileOps.All.Contains(op) ? LayoutFileOpFailed : ConsoleOpFailed);
             return;
         }
-        _sender.Reply(method, ids, MessageSenderReplyExtensions.Flatten(result));
+        _sender.Reply(method, ids, result);
     }
 
     private async Task HandleChangePaneTabsAsync(JsonElement p)
@@ -909,6 +917,7 @@ internal sealed class LayoutHandler : IMessageHandler
         DaemonInstanceId = Str(el, "daemonInstanceId"),
         SessionKey = Str(el, "sessionKey"),
         Args = StrArray(el, "args"),
+        Waiting = StrArray(el, "waiting"),
         NameSource = ProcessNameSources.Normalize(Str(el, "nameSource")),
         Place = ProcessPlaces.Normalize(Str(el, "place")),
     };
@@ -952,4 +961,10 @@ internal sealed class LayoutHandler : IMessageHandler
 
     private static bool Bool(JsonElement el, string name)
         => el.TryGetProperty(name, out var v) && (v.ValueKind == JsonValueKind.True);
+}
+
+/// <summary>The calls about layout files (docs/features/desktop-layouts.md), relayed to the owning daemon as the console's are.</summary>
+internal static class LayoutFileOps
+{
+    public static readonly string[] All = ["layouts", "saveLayout", "openLayout", "startWaiting"];
 }

@@ -216,7 +216,10 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
         var bridge = sub.Bridge;
         try
         {
-            var r = await bridge.SendRequestAsync("desktop.subscribe", Window.Params()).ConfigureAwait(false);
+            var args = Window.Params();
+            // What the host is called here: a desktop it makes itself (from a layout) names it so in its rows.
+            if (host is not null && host != LocalKey) args["hostUri"] = host;
+            var r = await bridge.SendRequestAsync("desktop.subscribe", args).ConfigureAwait(false);
             // An older daemon has no live updates: it keeps working exactly as before, unannounced.
             if (r.IsError) { DiagnosticLog.Log($"[DaemonDesktopBackend] desktop.subscribe refused by {host ?? LocalKey}: {r.Error?.Code}"); return; }
             var at = (Instance: r.Result is { ValueKind: JsonValueKind.Object } o ? Str(o, "daemonInstanceId") : null,
@@ -772,7 +775,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
     {
         id = p.Id, name = p.Name, type = p.Type, command = p.Command, sourceKind = p.SourceKind, sourceUri = p.SourceUri,
         cwd = p.Cwd, state = p.State, daemonProcessId = p.DaemonProcessId, daemonInstanceId = p.DaemonInstanceId,
-        sessionKey = p.SessionKey, args = p.Args, nameSource = p.NameSource, place = p.Place,
+        sessionKey = p.SessionKey, args = p.Args, waiting = p.Waiting, nameSource = p.NameSource, place = p.Place,
     };
 
     public void Dispose()

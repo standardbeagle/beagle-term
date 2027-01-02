@@ -299,6 +299,9 @@ Manage desktops and where terminals sit in panes or the dock, on this host or on
 | `bctl desktop pin <process> [--off] [--size N]` | Pin or unpin a terminal's size on desktop resize. |
 | `bctl desktop focus [--process] <desktop\|process>` | Bring a desktop or terminal forward; switches tab only if the BeagleTerm window has focus (`--process` reads the argument as a terminal). |
 | `bctl desktop split <process> [--beside <process>] [--down] [--off]` | Show a terminal beside or below another in the BeagleTerm window, or close the split. |
+| `bctl desktop layouts [--path DIR]` | List the desktop layouts a repository ships and what each would start. |
+| `bctl desktop save <desktop> [--name L] [--path DIR] [--replace]` | Save a desktop's layout to `.beagleterm/<name>.layout.kdl` in its repository. |
+| `bctl desktop open <layout> [--path DIR] [--another]` | Make a desktop from a layout you trust; one already open is shown instead. Its commands wait for Start. |
 
 ### `dock`
 

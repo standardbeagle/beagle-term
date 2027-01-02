@@ -85,6 +85,8 @@ public sealed partial class LayoutService
         public DesktopCloseSummary? CloseSummary { get; set; }
         /// <summary>The desktop's home machine (<see cref="DesktopHomeHost"/>); null until its first terminal.</summary>
         public string? HomeHostKey { get; set; }
+        /// <summary>The layout file it was opened from (<see cref="OpenDesktop"/>); null for any other.</summary>
+        public OpenedLayout? OpenedLayout { get; init; }
         /// <summary>
         /// The <c>is_active</c> flag as last read from (or written to) the store. Written back
         /// unchanged when this process's active desktop has not moved, so a persist never
@@ -188,6 +190,79 @@ public sealed partial class LayoutService
             _activeDesktopId = id;
             PersistLocked();
             return id;
+        }
+    }
+
+    /// <summary>
+    /// Adds a whole desktop, everything on it included, in one write: it is there complete or not at all. When
+    /// <paramref name="desktop"/> names the layout file it comes from and a desktop opened from that file exists, closed ones
+    /// included, nothing is added and that desktop is the answer, unless <paramref name="another"/> copy was asked for.
+    /// Looked up and added under one lock, so of two that open a file at once one makes the desktop and the other is given it.
+    /// </summary>
+    public (string Id, bool Added) OpenDesktop(Desktop desktop, IReadOnlyList<DesktopProcess> processes,
+        IReadOnlyList<DockColumn>? dockColumns, IReadOnlyList<DesktopAttachment> attachments, bool another)
+    {
+        lock (_lock)
+        {
+            Load();
+            if (!another && desktop.OpenedLayout is { } file
+                && _desktops.Where(d => d.OpenedLayout == file).OrderBy(d => d.DetachedAt is not null).FirstOrDefault() is { } open)
+                return (open.Id, false);
+
+            var before = CaptureLocked();
+            var entry = new DesktopEntry
+            {
+                Id = desktop.Id,
+                Name = desktop.Name,
+                CreatedAt = desktop.CreatedAt,
+                OpenedLayout = desktop.OpenedLayout,
+            };
+            entry.Processes.AddRange(processes.Select(p => p with { DesktopId = entry.Id }));
+            entry.ForegroundProcessId = processes.FirstOrDefault(p => p.IsForeground)?.Id ?? processes.FirstOrDefault()?.Id;
+            entry.HomeHostKey = processes.Select(DesktopHomeHost.KeyOf).FirstOrDefault(k => k is not null);
+            if (dockColumns is { Count: > 0 }) entry.Layout = EnsureLayout(entry) with { DockColumns = [.. dockColumns] };
+            var shown = attachments.Select(a => a with { DesktopId = entry.Id }).ToList();
+            foreach (var a in shown) entry.Attachments[a.AttachmentId] = a;
+            ApplyCliMarksLocked(entry);
+            _desktops.Add(entry);
+            try { PersistLocked(attachmentWrites: shown.Select(a => (a, entry.Id)).ToList()); }
+            catch
+            {
+                RestoreLocked(before);
+                throw;
+            }
+            return (entry.Id, true);
+        }
+    }
+
+    /// <summary>
+    /// The user starts a waiting terminal: its command becomes what the tile runs and no longer waits. The desktop it is on,
+    /// whether it waited, and whether its command, waiting or started, is another than the one <paramref name="shown"/> to the
+    /// user, which starts nothing; null for a process no desktop has.
+    /// </summary>
+    public (string DesktopId, bool Started, bool Changed)? StartWaiting(string processId, IReadOnlyList<string> shown)
+    {
+        lock (_lock)
+        {
+            Load();
+            foreach (var d in _desktops)
+            {
+                var idx = d.Processes.FindIndex(p => p.Id == processId);
+                if (idx < 0) continue;
+                var p = d.Processes[idx];
+                var command = p.Waiting is { Count: > 0 } ? p.Waiting : [p.Command ?? "", .. p.Args ?? []];
+                if (!command.SequenceEqual(shown, StringComparer.Ordinal)) return (d.Id, false, true);
+                if (p.Waiting is not { Count: > 0 } waiting) return (d.Id, false, false);
+                d.Processes[idx] = p with { Command = waiting[0], Args = [.. waiting.Skip(1)], Waiting = null };
+                try { PersistLocked(d.Id); }
+                catch
+                {
+                    d.Processes[idx] = p;
+                    throw;
+                }
+                return (d.Id, true, false);
+            }
+            return null;
         }
     }
 
@@ -501,6 +576,15 @@ public sealed partial class LayoutService
                     movedFromOtherDesktop = true;
             }
 
+            // A waiting command, its folder and its host are the layout's until the user's Start (StartWaiting): a re-add
+            // neither starts nor replaces it.
+            if (prior?.Waiting is not null && process.DaemonProcessId is null)
+                process = process with
+                {
+                    Command = prior.Command, Args = null, Waiting = prior.Waiting,
+                    Cwd = prior.Cwd, SourceKind = prior.SourceKind, SourceUri = prior.SourceUri,
+                };
+
             // A re-add that does not carry the daemon linkage (the frontend re-sends a process
             // for a move or a rename) must not erase it: it is the only evidence restore has for
             // whether a desktop-level PTY still lives. Same rule as RecordAttachment.
@@ -519,6 +603,10 @@ public sealed partial class LayoutService
                         : prior?.DaemonInstanceId),
                 SessionKey = process.SessionKey ?? prior?.SessionKey,
                 Args = process.Args ?? prior?.Args,
+                // One that has a command of its own, or a process, was started: kept beside either, it would offer to
+                // start a second one.
+                Waiting = process.Args is null && process.DaemonProcessId is null && prior is not { Args: not null }
+                    ? process.Waiting ?? prior?.Waiting : null,
                 // A re-add (rename, restore) never says where the process is shown; only
                 // SetPlacement does. Dropping it here would undock a process on every rename.
                 Placement = process.Placement ?? prior?.Placement,
@@ -991,7 +1079,8 @@ public sealed partial class LayoutService
                     NameSource = ProcessNameSources.Normalize(nameSource) ?? p.NameSource,
                     State = state ?? p.State,
                     Pid = pid ?? p.Pid,
-                    Cwd = cwd ?? p.Cwd,
+                    // A command that waits runs nothing that could change folder: it starts in the one it is shown with.
+                    Cwd = p.Waiting is not null && daemonProcessId is not { Length: > 0 } ? p.Cwd : cwd ?? p.Cwd,
                     DaemonProcessId = daemonProcessId ?? p.DaemonProcessId,
                     // A new daemon process id comes from whichever daemon spawned it; an instance
                     // id recorded against the OLD process would claim the wrong owner, so a new
@@ -1001,6 +1090,8 @@ public sealed partial class LayoutService
                             ? null
                             : p.DaemonInstanceId),
                     SessionKey = sessionKey ?? p.SessionKey,
+                    // Something runs in it now: nothing waits.
+                    Waiting = daemonProcessId is { Length: > 0 } ? null : p.Waiting,
                     // What the process shows changes under it only for a view process: a browser
                     // tile's row command is the address it is on, and follows every navigation.
                     Command = string.IsNullOrEmpty(command) ? p.Command : command,
@@ -1120,6 +1211,7 @@ public sealed partial class LayoutService
                     CloseSummary = DesktopCloseSummary.FromJson(d.CloseSummaryJson),
                     StoredIsActive = d.IsActive,
                     HomeHostKey = d.HomeHostKey,
+                    OpenedLayout = d.OpenedLayout,
                 };
                 foreach (var p in rows.Processes[d.Id])
                 {
@@ -1247,7 +1339,7 @@ public sealed partial class LayoutService
                     p.Id == d.ForegroundProcessId, j,
                     p.DaemonProcessId, p.DaemonInstanceId, p.SessionKey, p.Args, p.Placement, p.Tags,
                     p.NameSource, p.Place,
-                    CliRoles.RoleOf(p, cli.CliId), p.ConsoleOf, p.Id == cli.CliId ? p.Console : null));
+                    CliRoles.RoleOf(p, cli.CliId), p.ConsoleOf, p.Id == cli.CliId ? p.Console : null, p.Waiting));
             }
             // One list, ordered by creation. The kind rides along so restore can dispatch; this
             // is the only place the ordering is established, and the frontend relies on it (an
@@ -1264,7 +1356,7 @@ public sealed partial class LayoutService
                 d.Id, d.Name, i, d.Id == _activeDesktopId,
                 d.ForegroundProcessId, d.CreatedAt, procs,
                 EnsureLayout(d), attachments, d.DetachedAt, d.CloseSummary,
-                DockColumns.Resolve(EnsureLayout(d).DockColumns), cli.NeedsCli, d.HomeHostKey));
+                DockColumns.Resolve(EnsureLayout(d).DockColumns), cli.NeedsCli, d.HomeHostKey, d.OpenedLayout));
         }
         return new LayoutSnapshot(desktops, _activeDesktopId);
     }
@@ -1350,6 +1442,7 @@ public sealed partial class LayoutService
                     DetachedAt = d.DetachedAt,
                     CloseSummaryJson = d.CloseSummary?.ToJson(),
                     HomeHostKey = d.HomeHostKey,
+                    OpenedLayout = d.OpenedLayout,
                 });
                 writtenActive.Add((d, isActive));
                 _store.SetDesktopLayoutJson(d.Id, LayoutJson.Serialize(EnsureLayout(d)));

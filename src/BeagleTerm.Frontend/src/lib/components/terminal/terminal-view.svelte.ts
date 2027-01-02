@@ -89,6 +89,9 @@ export function createTerminalView(props: TerminalViewProps) {
   const panelIds = $derived(new Set(
     (desktopForSplit?.processes ?? []).filter((p) => p.type === 'panel').map((p) => p.id)));
   const isPanel = (processId: string | null) => !!processId && panelIds.has(processId);
+  /** A layout's terminal that waits for the user's Start: its pane is WaitingTile. */
+  const waitingProcess = (processId: string | null) => { const p = processId ? processById.get(processId) : undefined; return p?.waiting ? p : undefined; };
+  const waitingInFront = $derived(splitActive ? undefined : waitingProcess(foregroundId));
   const panelInFront = $derived(!splitActive && isPanel(foregroundId));
   /**
    * A shell (console) pane splits from the layout's pane title; a terminal tile, a chat and a page
@@ -214,6 +217,7 @@ export function createTerminalView(props: TerminalViewProps) {
     get agentInFront() { return agentInFront; },
     get browserInFront() { return browserInFront; },
     get viewerInFront() { return viewerInFront; },
+    get waitingInFront() { return waitingInFront; },
     get panelInFront() { return panelInFront; },
     get frontSessionProcess() { return frontSessionProcess; },
     get setupFailure() { return setupFailure; },
@@ -229,7 +233,7 @@ export function createTerminalView(props: TerminalViewProps) {
     set terminalEl(value: HTMLDivElement | undefined) { terminalEl = value; },
     get pressFocus() { return pressFocus; },
     set pressFocus(value: { focus: string | null; inputHidden: boolean } | null) { pressFocus = value; },
-    isAgent, isBrowser, isViewer, isPanel, splitsFromTitle, fillsPane,
+    isAgent, isBrowser, isViewer, isPanel, waitingProcess, splitsFromTitle, fillsPane,
     liveSessionOf, blockElement, newestLivePty, surfaceOwnersOf,
     focusPane, focusGlance
   };
