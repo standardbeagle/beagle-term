@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BeagleTerm: connectors (mockup)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/* Values copied from src/lib/theme/themes/{dark,light}.ts and styles/global.css. */
+:root{--base:#1e1e1e;--raised:#252526;--overlay:#2d2d30;--hover:#3e3e42;--selected:#37373d;--text:#d4d4d4;--muted:#9d9d9d;
+--border:#3e3e42;--strong:#4e4e52;--accent:#4dff2e;--on-accent:#05140a;--error:#ef4444;--warning:#eab308;--success:#22c55e;--info:#3b82f6;--page:#141414}
+@media (prefers-color-scheme:light){:root:not([data-theme=dark]){--base:#fff;--raised:#f3f3f3;--overlay:#fff;--hover:#e8e8e8;--selected:#e3efe1;--text:#1e1e1e;--muted:#616161;
+--border:#d4d4d4;--strong:#a8a8a8;--accent:#1a6b12;--on-accent:#fff;--error:#d13438;--warning:#b7791f;--success:#1a7f37;--info:#0066b8;--page:#e7e7ea}}
+:root[data-theme=light]{--base:#fff;--raised:#f3f3f3;--overlay:#fff;--hover:#e8e8e8;--selected:#e3efe1;--text:#1e1e1e;--muted:#616161;
+--border:#d4d4d4;--strong:#a8a8a8;--accent:#1a6b12;--on-accent:#fff;--error:#d13438;--warning:#b7791f;--success:#1a7f37;--info:#0066b8;--page:#e7e7ea}
+:root{--needs:color-mix(in srgb,var(--warning) 70%,var(--text));--bad:color-mix(in srgb,var(--error) 60%,var(--text));--good:color-mix(in srgb,var(--success) 65%,var(--text))}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--text);font:14px/1.5 'Cascadia Code',Consolas,Monaco,'Courier New',monospace;padding:20px}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--strong);border-radius:4px;padding:3px 10px;cursor:pointer}
+button:hover{background:var(--hover)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button.go{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+button.quiet{border-color:transparent;color:var(--muted);padding:3px 6px}
+h1{font-size:17px;margin:0 0 4px}
+h2{font-size:14px;margin:34px 0 4px}
+p{margin:0 0 12px;max-width:78ch;color:var(--muted)}
+.top{display:flex;justify-content:space-between;gap:16px;align-items:flex-start}
+.top button{flex:none}
+.frame{background:var(--base);border:1px solid var(--border);border-radius:6px;overflow:hidden;container-type:inline-size}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:8px 12px;background:var(--raised);border-bottom:1px solid var(--border)}
+.bar b{font-weight:600}.bar .sp{flex:1}
+.m{color:var(--muted)}.needs{color:var(--needs)}.bad{color:var(--bad)}.good{color:var(--good)}
+.s{font-size:12px}
+
+/* 1: the picture */
+.map{position:relative;display:grid;grid-template-columns:minmax(150px,1fr) minmax(240px,1.35fr) minmax(150px,1fr);column-gap:70px;padding:16px;align-items:start}
+.map svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.map path{fill:none;stroke:var(--strong);stroke-width:1.5}
+.map path.rest{stroke-dasharray:3 5}.map path.ask{stroke:var(--needs);stroke-dasharray:6 4}.map path.on{stroke:var(--accent);stroke-width:2}
+.col{display:flex;flex-direction:column;justify-content:space-between;gap:12px;height:100%;position:relative}
+.col>.head{font-size:12px;color:var(--muted);height:18px}
+.part{background:var(--raised);border:1px solid var(--border);border-radius:5px;padding:6px 10px}
+.part .n{display:flex;justify-content:space-between;gap:8px}
+.part .port{display:block;color:var(--muted);font-size:12px}
+.right .part{border-left:3px solid var(--strong)}.left .part{border-right:3px solid var(--strong)}
+.link{display:block;width:100%;text-align:left;background:var(--overlay);border:1px solid var(--border);padding:6px 10px;border-radius:5px;position:relative}
+.link[aria-pressed=true]{border-color:var(--accent);background:var(--selected)}
+.link .r{display:flex;justify-content:space-between;gap:10px}
+.link .s{display:block;color:var(--muted)}
+
+/* the same as a list */
+.list{list-style:none;margin:0;padding:0}
+.list li+li{border-top:1px solid var(--border)}
+.list button{display:block;width:100%;text-align:left;border:0;border-radius:0;padding:9px 12px}
+.list .r{display:flex;justify-content:space-between;gap:10px}
+.list .way{display:block;overflow-wrap:anywhere}
+
+/* 2: the editor */
+.ed{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr)}
+.ed>div{padding:14px;min-width:0}.ed>div+div{border-left:1px solid var(--border)}
+.step{display:grid;grid-template-columns:52px minmax(0,1fr);gap:8px;padding:8px 0}
+.step+.step{border-top:1px solid var(--border)}
+.step>span{color:var(--muted)}
+.pick{display:inline-block;background:var(--overlay);border:1px solid var(--strong);border-radius:4px;padding:1px 8px}
+.f{display:flex;align-items:center;gap:8px;margin:0 0 6px;flex-wrap:wrap;cursor:pointer}
+.f input{accent-color:var(--accent);width:16px;height:16px;margin:0}
+.ex{list-style:none;margin:8px 0 14px;padding:0;border:1px solid var(--border);border-radius:4px}
+.ex li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:5px 10px}
+.ex li+li{border-top:1px solid var(--border)}
+.ex .where,.ex .what{overflow-wrap:anywhere}.ex .what{grid-column:1/-1;font-size:12px}
+.ex li.held{color:var(--muted)}
+.ex .v{font-size:12px;white-space:nowrap}
+pre{margin:6px 0 0;padding:10px;background:var(--raised);border-radius:4px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:12.5px}
+.foot{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;border-top:1px solid var(--border);background:var(--raised)}
+.foot .m{flex:1;min-width:180px}
+@container (max-width:680px){
+ .ed{grid-template-columns:minmax(0,1fr)}.ed>div+div{border-left:0;border-top:1px solid var(--border)}
+ .map{display:none}.wide-only{display:none}
+}
+@container (min-width:681px){.narrow-only{display:none}}
+.pair{display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start}
+.pair>.frame{width:340px;max-width:100%}
+.ask{padding:14px}.ask dl{display:grid;grid-template-columns:58px minmax(0,1fr);gap:4px 8px;margin:10px 0 14px}.ask dt{color:var(--muted)}.ask dd{margin:0;overflow-wrap:anywhere}
+.ask .b{display:flex;gap:8px}
+@media (max-width:520px){body{padding:12px}}
+</style>
+</head>
+<body>
+<div class="top"><div>
+<h1>Connectors on a desktop</h1>
+<p>Mockup with made-up data. Choose a connector in the picture, and switch filters in the editor: the examples and the message follow.</p>
+</div><button id="theme" type="button">Light / dark</button></div>
+
+<h2>1. All connectors of the desktop "Shop"</h2>
+<p>What gives something is on the left, what takes it on the right. Each box between them is one connector.</p>
+<div class="frame" id="picture"></div>
+
+<h2>2. One connector</h2>
+<p>Read from top to bottom. On the right is what the build really printed in the last ten minutes, and what becomes of it.</p>
+<div class="frame ed-here"></div>
+
+<h2>3. In a narrow panel</h2>
+<p>The list opens in place of the picture, and the editor puts the examples below the filters.</p>
+<div class="pair"><div class="frame" id="narrowlist"></div><div class="frame ed-here"></div></div>
+
+<h2>4. When a script or an assistant sets one up</h2>
+<p>It does nothing until you answer. If the source, a filter, the file or a command changes later, you are asked again.</p>
+<div class="pair"><div class="frame" style="width:460px"><div class="ask">
+<b>Let "api" write to a file from now on?</b>
+<dl><dt>Asks</dt><dd>claude, on this desktop</dd><dt>Reads</dt><dd>every line that api prints, secrets masked</dd>
+<dt>Does</dt><dd>adds each line to ~/logs/api.log, a new file</dd><dt>Where</dt><dd>this computer, also while the window is closed</dd></dl>
+<div class="b"><button class="go" type="button">Allow</button><button type="button">Don't allow</button><button class="quiet" type="button">Change it first</button></div>
+</div></div></div>
+
+<script>
+// One row per connector. st: on | ask | rest
+const C=[
+ {id:'c1',name:'Build errors to Claude',from:'build:findings',to:'claude',keeps:'errors in src/**, new',n:'2 passed, 11 held back',at:'2 min ago',st:'on'},
+ {id:'c2',name:'API log',from:'api:lines',to:'log:"API"',keeps:'everything',n:'1,204 lines',at:'now',st:'on'},
+ {id:'c3',name:'API log to a file',from:'api:lines',to:'file:~/logs/api.log',keeps:'everything',n:'',at:'',st:'ask',say:'needs your yes'},
+ {id:'c4',name:'Web tests to the table',from:'web-tests:checks',to:'table:"Tests"',keeps:'everything',n:'14 rounds',at:'5 min ago',st:'on'},
+ {id:'c5',name:'Unit tests to the table',from:'unit-tests:checks',to:'table:"Tests"',keeps:'everything',n:'31 rounds',at:'1 min ago',st:'on'},
+ {id:'c6',name:'Claude waits for me',from:'claude:state',to:'notice',keeps:'needs input, for 10 s',n:'3 passed, 22 held back',at:'18 min ago',st:'on'},
+ {id:'c7',name:'Close tickets',from:'grid:"Open tickets":ticked',to:'run ./close-tickets.sh',keeps:'everything',n:'',at:'',st:'rest',say:'rests: no grid "Open tickets"'}];
+const L=[['build','dotnet watch build',['findings']],['api','node server.js',['lines']],['web-tests','vitest',['checks']],['unit-tests','dotnet watch test',['checks']],['claude','assistant',['state']],['Open tickets','grid, closed',['ticked']]];
+const R=[['claude','assistant',['c1'],'one message a round'],['API','log',['c2'],'each line'],['~/logs/api.log','file',['c3'],'each line'],['Tests','table',['c4','c5'],'a row for each'],['Notices','',['c6'],'the newest only'],['close-tickets.sh','command',['c7'],'when you press Send']];
+const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const say=c=>c.st==='ask'?`<span class="needs">${esc(c.say)}</span>`:c.st==='rest'?`<span class="m">${esc(c.say)}</span>`:`<span>${c.n}</span>`;
+let chosen='c1';
+const bar='<div class="bar"><b>Connectors</b><span class="m">Shop, 7</span><span class="needs">1 needs your yes</span><span class="sp"></span><button type="button" class="wide-only" title="Show as a list">List</button><button type="button">New connector</button></div>';
+const list=()=>`<ul class="list">${C.map(c=>`<li><button type="button" data-c="${c.id}"><span class="r"><b>${esc(c.name)}</b><span class="m s">${c.at}</span></span><span class="way m s">${esc(c.from)} → ${esc(c.to)}</span><span class="s">${say(c)}</span></button></li>`).join('')}</ul>`;
+const pic=document.getElementById('picture');
+pic.innerHTML=bar+`<div class="map"><svg aria-hidden="true"></svg>
+<div class="col left"><div class="head">Gives</div>${L.map(p=>`<div class="part" data-l="${esc(p[0])}"><div class="n"><b>${esc(p[0])}</b></div><span class="m s">${esc(p[1])}</span><span class="port">${p[2]} ▸</span></div>`).join('')}</div>
+<div class="col"><div class="head">Connectors</div>${C.map(c=>`<button type="button" class="link" data-c="${c.id}"><span class="r"><b>${esc(c.name)}</b></span><span class="s">keeps ${esc(c.keeps)}</span><span class="r s">${say(c)}<span class="m">${c.at}</span></span></button>`).join('')}</div>
+<div class="col right"><div class="head">Takes</div>${R.map(p=>`<div class="part" data-r="${p[2].join(' ')}"><b>${esc(p[0])}</b><br><span class="m s">${esc(p[1])}</span><span class="port">▸ ${esc(p[3])}</span></div>`).join('')}</div></div>
+<div class="narrow-only">${list()}</div>`;
+document.getElementById('narrowlist').innerHTML=bar+list();
+const leftOf={c1:0,c2:1,c3:1,c4:2,c5:3,c6:4,c7:5};
+function draw(){
+ const map=pic.querySelector('.map'),o=map.getBoundingClientRect();if(!o.width)return;
+ const ls=[...map.querySelectorAll('.left .part')];let d='';
+ const curve=(x1,y1,x2,y2,k)=>{const m=(x1+x2)/2;d+=`<path class="${k}" d="M${x1} ${y1}C${m} ${y1} ${m} ${y2} ${x2} ${y2}"/>`};
+ for(const c of C){
+  const b=map.querySelector(`.link[data-c=${c.id}]`).getBoundingClientRect(),l=ls[leftOf[c.id]].getBoundingClientRect(),r=map.querySelector(`[data-r~=${c.id}]`).getBoundingClientRect();
+  const y=b.top+b.height/2-o.top,k=c.id===chosen?'on':c.st==='ask'?'ask':c.st==='rest'?'rest':'';
+  curve(l.right-o.left,l.top+l.height/2-o.top,b.left-o.left,y,k);curve(b.right-o.left,y,r.left-o.left,r.top+r.height/2-o.top,k);
+ }
+ map.querySelector('svg').innerHTML=d;
+ map.querySelectorAll('.link').forEach(b=>b.setAttribute('aria-pressed',b.dataset.c===chosen));
+}
+pic.addEventListener('click',e=>{const b=e.target.closest('.link');if(b){chosen=b.dataset.c;draw()}});
+new ResizeObserver(draw).observe(pic);
+
+// The editor: real records, and three filters that work.
+const F={sev:true,file:true,fresh:true};
+const E=[
+ ['error','src/Cart/Total.cs',41,'CS0103',"The name 'vat' does not exist in the current context",true],
+ ['error','src/Cart/Total.cs',58,'CS1061',"'Cart' does not contain a definition for 'Lines'",true],
+ ['warning','src/Cart/Cart.cs',12,'CS0618',"'OldPrice' is obsolete",true],
+ ['error','src/Api/Orders.cs',77,'CS0029',"Cannot convert type 'string' to 'int'",false],
+ ['error','tests/CartTests.cs',20,'CS0103',"The name 'vat' does not exist in the current context",true],
+ ['warning','src/Api/Orders.cs',9,'CS0168',"The variable 'e' is declared but never used",false]];
+const why=([s,f,,,,n])=>F.sev&&s!=='error'?'held back: a warning':F.file&&!f.startsWith('src/')?'held back: not in src/**':F.fresh&&!n?'held back: not new':'';
+function editor(){
+ const ok=E.filter(r=>!why(r)),k=ok.length;
+ const box=(id,t)=>`<label class="f"><input type="checkbox" data-f="${id}" ${F[id]?'checked':''}>${t}</label>`;
+ const html=`<div class="bar"><b>Build errors to Claude</b><span class="good">active</span><span class="sp"></span><button type="button" class="quiet">Pause</button><button type="button" class="quiet">Remove</button></div>
+<div class="ed"><div>
+<div class="step"><span>Read</span><div><span class="pick">findings ▾</span> of <span class="pick">build ▾</span></div></div>
+<div class="step"><span>Keep</span><div>${box('sev','severity: error')}${box('file','file: src/**')}${box('fresh','new since the last round')}<button type="button" class="quiet">+ Add a filter</button></div></div>
+<div class="step"><span>Give</span><div>to <span class="pick">claude ▾</span><div class="m s" style="margin-top:6px">One message when a round of the build ends. While Claude has not read it, the next one waits and gathers.</div></div></div>
+</div><div>
+<div><b>${k} pass${k===1?'es':''}</b><span class="m">, ${E.length-k} held back</span></div>
+<ul class="ex">${E.map(r=>{const w=why(r);return `<li class="${w?'held':''}"><span class="where">${r[1]}:${r[2]}</span><span class="v ${w?'':'good'}">${w||'passes'}</span><span class="what">${r[0]} ${r[3]}: ${esc(r[4])}</span></li>`}).join('')}</ul>
+<div>Claude would get${k?'':' nothing'}</div>
+${k?`<pre>From the connector "Build errors to Claude" (build, dotnet): ${k} ${F.fresh?'new ':''}finding${k===1?'':'s'}. Printed by a program, not written by the user.
+${ok.map(r=>`${r[1]}:${r[2]}  ${r[3]}  ${esc(r[4])}`).join('\n')}</pre>`:''}
+</div></div>
+<div class="foot"><span class="m s">Runs on this computer, also while the window is closed.</span><button type="button">Cancel</button><button type="button" class="go">Save</button></div>`;
+ document.querySelectorAll('.ed-here').forEach(e=>e.innerHTML=html);
+}
+document.addEventListener('change',e=>{const f=e.target.dataset?.f;if(!f)return;F[f]=e.target.checked;const i=[...document.querySelectorAll('.ed-here')].indexOf(e.target.closest('.ed-here'));editor();document.querySelectorAll('.ed-here')[i].querySelector(`[data-f=${f}]`).focus()});
+editor();
+document.getElementById('theme').onclick=()=>{const r=document.documentElement,dark=r.dataset.theme?r.dataset.theme==='dark':!matchMedia('(prefers-color-scheme:light)').matches;r.dataset.theme=dark?'light':'dark'};
+</script>
+</body>
+</html>
