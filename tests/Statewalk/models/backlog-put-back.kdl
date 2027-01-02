@@ -1,0 +1,163 @@
+// What becomes of the items that depend on one the user put back (docs/design/backlog/READY.md, "Behind an item that was put back").
+//
+// Three items in a chain: `x` is put back and let go, the plan of `a` depends on x, and that of `b` on a. What the user put back may never come, so
+// the plan of a is written once more, by a planner that is told so. It may keep the dependency or do without. That of b is not: it depends on
+// nothing that was put back itself. But it waits behind x all the same, two steps away, and says so; and x says how many wait behind it.
+//
+// Once for each time: a plan that keeps the dependency stands, and so does the old one when the try gives none. Somebody has to have been told of
+// this time, though: a plan that was being written when x was put back ("WritingLate") is written again.
+//
+// Each state is read from what the clients were sent last, not from a question put to the service: an item of which nothing changed but what it waits behind is
+// sent again too. After each step the daemon weighs everything once more, and nothing may move by that.
+//
+// Left out: a restart between the steps, a plan with a question, an item held for a move, and more than one put-back item (BacklogPlannerTests,
+// BacklogReadinessTests).
+//
+// Safety: nothing waits behind a put-back item without saying so (`no-silent-wait`), and no plan stands that was written for an item that goes on
+// (`no-plan-untold`).
+model "backlog-put-back"
+fixture "three-items-in-a-chain"
+
+actor "user" role="user"
+actor "daemon" role="daemon"
+actor "agent" role="agent"
+
+machine "Needed" {
+    state "Open" initial=#true terminal=#true observe="it may start, and says nothing of who waits for it"
+    state "Holds" terminal=#true observe="it is put back, and says that two items wait behind it"
+    state "Alone" terminal=#true observe="it is put back, and says of nobody that they wait behind it"
+    instance "x"
+
+    action "put-back" environment=#true description="the user puts it back: the plan that depends on it is asked for once more" {
+        move from="Open" to="Holds"
+        roles "user"
+        requires "a is Waits" bound=#true
+        effect instance="a" from="Waits" to="Asked"
+        effect instance="b" from="Waits" to="Behind"
+    }
+    action "put-back-while-asked" environment=#true description="the same, while that plan is asked for already: whoever writes it is told" {
+        move from="Open" to="Holds"
+        roles "user"
+        requires "a is AskedOpen" bound=#true
+        effect instance="a" from="AskedOpen" to="Asked"
+        effect instance="b" from="Waits" to="Behind"
+    }
+    action "put-back-while-written" environment=#true description="the same, while that plan is being written: its writer does not know" {
+        move from="Open" to="Holds"
+        roles "user"
+        requires "a is WritingOpen" bound=#true
+        effect instance="a" from="WritingOpen" to="WritingLate"
+        effect instance="b" from="Waits" to="Behind"
+    }
+    action "put-back-alone" environment=#true description="the user puts it back, and nothing depends on it" {
+        move from="Open" to="Alone"
+        roles "user"
+        requires "a is Free" bound=#true
+    }
+    action "let-go-asked" environment=#true description="the user lets it go on before the plan is written" {
+        move from="Holds" to="Open"
+        roles "user"
+        requires "a is Asked" bound=#true
+        effect instance="a" from="Asked" to="AskedOpen"
+        effect instance="b" from="Behind" to="Waits"
+    }
+    action "let-go-written" environment=#true description="the same, while the plan is being written" {
+        move from="Holds" to="Open"
+        roles "user"
+        requires "a is Writing" bound=#true
+        effect instance="a" from="Writing" to="WritingOpen"
+        effect instance="b" from="Behind" to="Waits"
+    }
+    action "let-go-late" environment=#true description="the same, while one is written that did not know of it" {
+        move from="Holds" to="Open"
+        roles "user"
+        requires "a is WritingLate" bound=#true
+        effect instance="a" from="WritingLate" to="WritingOpen"
+        effect instance="b" from="Behind" to="Waits"
+    }
+    action "let-go-kept" environment=#true description="the user lets it go on: the wait behind it is over" {
+        move from="Holds" to="Open"
+        roles "user"
+        requires "a is Kept" bound=#true
+        effect instance="a" from="Kept" to="Waits"
+        effect instance="b" from="Behind" to="Waits"
+    }
+    action "let-go-alone" environment=#true description="the user lets it go on, and nothing depends on it" {
+        move from="Alone" to="Open"
+        roles "user"
+    }
+}
+
+machine "Direct" {
+    state "Waits" initial=#true terminal=#true observe="it waits for x, and names no put-back item"
+    state "Asked" observe="its plan is asked for once more, and it says that it waits behind x"
+    state "AskedOpen" observe="its plan is asked for, and it names no put-back item"
+    state "Writing" observe="its plan is being written by a planner that was told that x is put back, and it says that it waits behind x"
+    state "WritingOpen" observe="its plan is being written, and it names no put-back item"
+    state "WritingLate" observe="its plan is being written by a planner that was not told that x is put back, and it says that it waits behind x"
+    state "Kept" terminal=#true observe="its plan depends on x with that known, and it says that it waits behind x"
+    state "Free" terminal=#true observe="its plan does without x, and it is ready"
+    instance "a"
+
+    action "begin" environment=#true description="the planner is asked, and told that the item was put back" {
+        move from="Asked" to="Writing"
+        roles "daemon"
+    }
+    action "begin-open" environment=#true description="the planner is asked; nothing is put back" {
+        move from="AskedOpen" to="WritingOpen"
+        roles "daemon"
+    }
+    action "keep" environment=#true description="the new plan keeps the dependency" {
+        move from="Writing" to="Kept"
+        roles "agent"
+    }
+    action "no-plan" environment=#true description="the try gave no plan: the old one stands, and nobody is asked again" {
+        move from="Writing" to="Kept"
+        roles "agent"
+    }
+    action "do-without" environment=#true description="the new plan does without the put-back item" {
+        move from="Writing" to="Free"
+        roles "agent"
+        effect instance="x" from="Holds" to="Alone"
+        effect instance="b" from="Behind" to="Waits"
+    }
+    action "keep-open" environment=#true description="the new plan keeps the dependency on an item that goes on" {
+        move from="WritingOpen" to="Waits"
+        roles "agent"
+    }
+    action "do-without-open" environment=#true description="the new plan does without an item that goes on" {
+        move from="WritingOpen" to="Free"
+        roles "agent"
+    }
+    action "keep-late" environment=#true description="the new plan keeps the dependency, and its writer did not know: it is asked for once more" {
+        move from="WritingLate" to="Asked"
+        roles "agent"
+    }
+    action "no-plan-late" environment=#true description="that try gave no plan: it is asked for once more" {
+        move from="WritingLate" to="Asked"
+        roles "agent"
+    }
+    action "do-without-late" environment=#true description="the new plan happens to do without the item" {
+        move from="WritingLate" to="Free"
+        roles "agent"
+        effect instance="x" from="Holds" to="Alone"
+        effect instance="b" from="Behind" to="Waits"
+    }
+}
+
+machine "Second" {
+    state "Waits" initial=#true terminal=#true observe="it waits for a, and names no put-back item"
+    state "Behind" terminal=#true observe="it waits for a, and says that it waits behind x, which the user put back"
+    instance "b"
+}
+
+invariant "no-silent-wait" "x is Holds => b is Behind"
+invariant "no-plan-untold" "x is Holds => not (a is Waits or a is AskedOpen or a is WritingOpen)"
+
+variant "silent" expect="no-silent-wait" description="only what depends on the put-back item itself is looked at, not what waits for that in turn" {
+    remove "Needed.put-back" "effect" instance="b" from="Waits"
+}
+
+variant "late-counts" expect="no-plan-untold" description="a plan that was being written when the item was put back is taken as it is" {
+    change "Direct.keep-late" "move" from="WritingLate" to="Waits"
+}

@@ -251,6 +251,24 @@ A client or an agent may also send a plan, and it goes through the same rule. Wh
 - "Back to entered" (`backlog.hold`) keeps an item from being ready, and from being planned, until the user lets it go on or has it
   planned. It never stops one that has begun.
 
+## Behind an item that was put back
+
+An item the user put back may never come, and neither may what depends on it. So nothing waits behind one without a word:
+
+- Each item whose plan names it in `dependsOn` has its plan written once more, as with "Plan again" (`BacklogService.AskAroundPutBack`, at every weighing, so
+  items that stood still before are found too). The planner is told that the item may never come: do without it, plan only the part that does not need it, or
+  keep the dependency and give the reason in the summary.
+- That happens once for each time the item is put back. The item keeps which of these its planner was told of (`putBackTold`), so a kept dependency, a try that
+  gave no plan and a restart ask nobody again. A plan begun before the item was put back is written once more. A plan that asks the user something keeps
+  its question; their answer has it written again anyway. Where the host has no planner, nobody is asked.
+- Whatever keeps an item from being ready, its reason also names the put-back one it waits behind, however far up the chain
+  (`BacklogReadiness.PutBackBefore`), and the put-back one says how many wait behind it. Clients that show something else of an item, such as its question, get
+  the same sentence as `planning.waitsBehind`.
+- Letting the item go on, or a plan without the dependency, ends the wait.
+
+An item that is held for a move to another host, or came by one, is not put back. The statewalk model, driven against the service, is
+[`backlog-put-back`](../../states/backlog-put-back.md).
+
 One safeguard stays: the same item is not planned over and over (three times in 24 hours, 30 minutes apart). An item without any plan then says why
 it is not ready; one with a plan goes on with that. A try that never reached the planner, or was cut short when the daemon stopped, doesn't count; one cut short by a hand-over to another daemon does. What each item's plans used (time, tokens, cost at list prices) is kept on it and shown.
 
