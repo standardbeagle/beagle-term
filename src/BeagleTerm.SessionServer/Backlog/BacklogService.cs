@@ -308,6 +308,9 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary>Text appended to an item's first prompt as it starts (its source's note about the lease); never stored.</summary>
     public Func<BacklogItem, string?> StartNote { get; set; } = _ => null;
 
+    /// <summary>An item's agent is finished (<see cref="AgentFinished"/>), by its id. Called under the lock: it only takes note.</summary>
+    public Action<string>? AgentIsFinished { get; set; }
+
     /// <summary>
     /// These imports leave the backlog unfinished: the sources as they are to be kept, so that none brings them back. Saved with
     /// the removal, or neither is. Under <c>_gate</c>: it may only read the store.
@@ -2227,6 +2230,7 @@ internal sealed partial class BacklogService : IDisposable
     /// </summary>
     private void AgentFinished(BacklogItem item, DateTime end)
     {
+        AgentIsFinished?.Invoke(item.Id);
         if (item.Reopened || item.StartedAt is not { } start || end <= start) return;
         double? waited = _asked.TryGetValue(item.Id, out var asked)
             ? Math.Clamp((asked.Total + (asked.Since is { } since ? end - since : TimeSpan.Zero)).TotalSeconds, 0, (end - start).TotalSeconds) : null;

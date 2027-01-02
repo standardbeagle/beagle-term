@@ -1,0 +1,108 @@
+// The proof of a finished task, from the start of its agent to the user's yes (Proof/ProofRecord.cs, ProofRule; docs/features/proof.md).
+//
+// The rule: an agent is told as it starts what it has to bring. Once it is finished the user is shown whether all of it is there, accepts it
+// or sends it back. After that only something new is shown to them again.
+//
+// Safety: what the user sent back is never shown as new (`sent-back-waits-for-something-new`); what an earlier agent brought does not
+// stand for the work of a later one (`each-start-brings-its-own`); what came after the user accepted is not taken as accepted
+// (`accepted-is-what-was-seen`).
+//
+// One task that is always to bring a report. That an agent is finished is told twice, as it comes to rest and as its terminal ends, and
+// the second can come long after the first. Each step is asked of a server that has just started from the files.
+//
+// Not modelled: the other kinds of proof, the parts of a file, limits and old videos (ProofServiceTests), and who may ask
+// (ProofRpcHandlerTests).
+model "proof-lifecycle"
+fixture "a-task-that-brings-a-report"
+
+actor "agent" role="agent"
+actor "user" role="user"
+actor "daemon" role="daemon"
+
+machine "Proof" {
+    state "Empty" initial=#true observe="its agent is at work, and the report is not there"
+    state "Brought" observe="its agent is at work, and everything asked for is there"
+    state "Missing" observe="its agent is finished, and the report is not there"
+    state "HandedIn" observe="its agent is finished, and all of it is there: the user's turn"
+    state "Accepted" observe="the user accepted it"
+    state "SentBack" observe="the user sent it back, and nothing has come since"
+    state "ShownAgain" terminal=#true observe="it is the user's turn, and what is there is what they sent back"
+    state "EarlierShown" terminal=#true observe="it is the user's turn, and what is there is an earlier agent's"
+    state "AcceptedUnseen" terminal=#true observe="it counts as accepted, and something came after that"
+    instance "proof"
+
+    action "bring" environment=#true description="its agent hands the report in" {
+        move from="Empty" to="Brought"
+        move from="Brought" to="Brought"
+        move from="Missing" to="HandedIn"
+        move from="HandedIn" to="HandedIn"
+        move from="Accepted" to="HandedIn"
+        move from="SentBack" to="Brought"
+        roles "agent"
+    }
+    action "explain" environment=#true description="its agent says why there is no report, which is always wanted" {
+        move from="Empty" to="Empty"
+        move from="Missing" to="Missing"
+        roles "agent"
+    }
+    action "finish" environment=#true description="its agent is finished" {
+        move from="Empty" to="Missing"
+        move from="Brought" to="HandedIn"
+        roles "daemon"
+    }
+    action "finishToldAgain" environment=#true description="the terminal of an agent that was finished ends, and that is told as well" {
+        move from="Missing" to="Missing"
+        move from="HandedIn" to="HandedIn"
+        move from="Accepted" to="Accepted"
+        move from="SentBack" to="SentBack"
+        roles "daemon"
+    }
+    action "accept" environment=#true description="the user accepts it as it is" {
+        move from="Missing" to="Accepted"
+        move from="HandedIn" to="Accepted"
+        roles "user"
+    }
+    action "sendBack" environment=#true description="the user sends it back with a comment" {
+        move from="Missing" to="SentBack"
+        move from="HandedIn" to="SentBack"
+        move from="Accepted" to="SentBack"
+        roles "user"
+    }
+    action "startAnew" environment=#true description="another agent starts on the task" {
+        move from="Brought" to="Empty"
+        move from="Missing" to="Empty"
+        move from="HandedIn" to="Empty"
+        move from="Accepted" to="Empty"
+        move from="SentBack" to="Empty"
+        roles "daemon"
+    }
+}
+
+invariant "sent-back-waits-for-something-new" "count(Proof, ShownAgain) == 0"
+invariant "each-start-brings-its-own" "count(Proof, EarlierShown) == 0"
+invariant "accepted-is-what-was-seen" "count(Proof, AcceptedUnseen) == 0"
+
+variant "every-finish-counts" expect="sent-back-waits-for-something-new" description="that the agent is finished hands in whatever is there" {
+    add "Proof" {
+        action "finishTaken" environment=#true description="the terminal ends after the user sent it back" {
+            move from="SentBack" to="ShownAgain"
+            roles "daemon"
+        }
+    }
+}
+variant "any-file-counts" expect="each-start-brings-its-own" description="a report counts whoever brought it" {
+    add "Proof" {
+        action "finishWithOld" environment=#true description="another agent is finished and brought nothing" {
+            move from="Empty" to="EarlierShown"
+            roles "daemon"
+        }
+    }
+}
+variant "accepted-for-good" expect="accepted-is-what-was-seen" description="what was accepted stays so, whatever comes" {
+    add "Proof" {
+        action "bringQuietly" environment=#true description="its agent hands in another report" {
+            move from="Accepted" to="AcceptedUnseen"
+            roles "agent"
+        }
+    }
+}

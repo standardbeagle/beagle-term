@@ -314,6 +314,23 @@ internal sealed partial class BacklogService
         static (Outcome, BacklogItem?, string?) Refuse(string why) => (Outcome.Refused, null, why);
     }
 
+    /// <summary>
+    /// The user sent the proof of an item back: its agent is told what should be otherwise, in the terminal it has or in its conversation opened
+    /// again. Null: it has it. Else why not, in the user's words.
+    /// </summary>
+    internal async Task<string?> TellSentBackAsync(Proof.ProofRecord proof, CancellationToken ct)
+    {
+        if (_store.Get(proof.ItemId) is not { } item) return "The task is not in the backlog any more, so its agent can't be told. Add a new task for what is left";
+        if (!item.IsActive)
+        {
+            var (outcome, _, why) = await ReopenAsync(item.Id, ct).ConfigureAwait(false);
+            if (outcome != Outcome.Done) return why ?? "Its conversation could not be opened again";
+        }
+        var text = $"The user looked at the proof of “{item.Title}” ({item.Id}) and sent it back:\n\n{proof.Comment}\n\n"
+            + $"Do what they ask, hand the changed proof in again (`bctl proof add {item.Id} KIND FILE --shows \"…\"`), and then say how it ended: {HandInWays(item.Id)}";
+        return _store.Get(item.Id)?.ProcessId is { } pid && AskAgent is { } ask && await ask(pid, text, ct).ConfigureAwait(false) ? null : "Its agent could not be told";
+    }
+
     /// <summary>Not to be cancelled: half a start would leave an agent that nobody knows. Within <see cref="_tick"/>.</summary>
     private async Task<(Outcome Outcome, BacklogItem? Item, string? Why)> ReopenAsync(BacklogItem ended, Func<BacklogItem, string, string, CancellationToken, Task<BacklogStartResult>> start)
     {

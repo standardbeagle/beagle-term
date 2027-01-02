@@ -336,6 +336,11 @@ One prompt in the **backlog**, which starts a new agent terminal when it is read
 - States: `entered`, `ready`, `starting`, `running`, `finished`, `failed`.
 - Avoid: task (what an outside tracker calls it), job, ticket.
 
+**Proof**
+What the agent of a finished **backlog item** hands in to show its work: a video, a presentation, an executive report, or the facts for a press
+release. It is *missing* while something that was asked for is not there; the user *accepts* it or *sends it back*.
+- Avoid: evidence (what a claim in a text points to), deliverable, attachment.
+
 **Plan**
 What a **backlog item** will change, needs and waits for, written before it may start.
 - Avoid: spec, estimate.

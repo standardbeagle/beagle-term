@@ -108,6 +108,8 @@ internal static class HandoverPolicy
         Leftovers.LeftoverRpcHandler.ModeMethod, Containers.ContainerRpcHandler.SettingMethod, Cleanup.CleanupRpcHandler.SettingMethod, Branches.MergedCleanupRpcHandler.SettingMethod, Shutdown.SavedScreensRpcHandler.SetMethod,
         // A small file each, written before the answer.
         Lifetimes.LifetimeRpcHandler.RecordMethod, Lifetimes.LifetimeRpcHandler.ForgetMethod,
+        // The proof of a task: one file, written before the answer.
+        Proof.ProofRpcHandler.SkipMethod, Proof.ProofRpcHandler.AcceptMethod,
         // Add-ons: a change rewrites addons.kdl and starts or ends one; the successor's supervisor is the one that acts.
         "addon.add", "addon.switch", "addon.remove", "addon.enable", "addon.disable", "addon.restart",
         "service.add", "service.remove", "service.start", "service.stop", "service.restart", "service.attach",
@@ -123,6 +125,8 @@ internal static class HandoverPolicy
         Containers.ContainerRpcHandler.StopIdleMethod, Containers.ContainerRpcHandler.StartMethod,
         // Each step is on disk before it is done, and the successor's next pass finishes it.
         Cleanup.CleanupRpcHandler.RunMethod, Cleanup.CleanupRpcHandler.UndoMethod,
+        // On record first; then it may open the agent's terminal again.
+        Proof.ProofRpcHandler.SendBackMethod,
         // On record before anything is made, and asked for again it goes on where it stopped.
         Branches.MergedCleanupRpcHandler.UndoMethod,
         // Saves the folder, then makes the first backup there, with the user's own command after it.
@@ -179,6 +183,8 @@ internal static class HandoverPolicy
         "status.configure",
         // A page on its way in is its connection's, and is sent again on the next one; a page read is a read.
         "page.begin", "page.part", "page.read",
+        // The same for a file of a task's proof; whole, it is on disk before the answer.
+        Proof.ProofRpcHandler.BeginMethod, Proof.ProofRpcHandler.PartMethod, Proof.ProofRpcHandler.ReadMethod, Proof.ProofRpcHandler.ListMethod,
         // Read from the outbox's file on every call. Who carries mail and who watches the list is known by connection, and a window
         // says so again on the next one; a claim is its connection's, and none is granted once the mailboxes are frozen.
         "delivery.courier", "delivery.pending", "delivery.claim", "delivery.given",
