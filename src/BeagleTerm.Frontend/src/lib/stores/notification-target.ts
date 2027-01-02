@@ -14,7 +14,7 @@
  *
  * Resolved when SHOWN, never when raised: the desktop may have been switched away from, detached
  * or shut down since, and a target captured at raise time would send the user to a tab that is no
- * longer there. Pure — the desktop store supplies the lookups (App.svelte wires them), which keeps
+ * longer there. Pure — the desktop store supplies the lookups (window-start.ts wires them), which keeps
  * this testable without the store and keeps the store's import of the notification store one-way.
  */
 import type { FrontendNotification } from '$lib/types/notification-types';

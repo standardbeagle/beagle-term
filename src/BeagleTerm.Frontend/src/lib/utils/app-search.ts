@@ -1,6 +1,6 @@
 /**
  * The window's own entries in Go to (Ctrl+Alt+G), the command palette: open Settings, and the ways of
- * leaving the window (power-actions.ts). Registered once, at startup (App.svelte), with the acts App owns.
+ * leaving the window (power-actions.ts). Registered once, at startup (window-start.ts), with the acts App owns.
  */
 import { registerSearchSource, type SearchHit } from './search-sources';
 import { POWER_ACTIONS, type PowerActionId } from './power-actions';

@@ -91,7 +91,7 @@ test.describe('OSC 7577 program resume (WSL)', () => {
       wslExec(`pkill -KILL -f '[S]essionServer.dll --daemon'; pkill -KILL -f '[w]orkspace-server --daemon'; true`);
 
       // Reload to '/', never to `url`: a page opened with ?auto-session does not restore the layout
-      // (App.svelte: `initialize({ restore: autoSessionUri === null })`), it opens a fresh session,
+      // (App.svelte: `startWindow({ restore: !autoSession.asked … })`), it opens a fresh session,
       // so no restore runs and no tombstone can ever appear. The WSL tab is still the foreground
       // in the persisted layout, so the restore brings it back in front.
       await page.goto('/');

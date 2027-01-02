@@ -20,7 +20,7 @@
  *  - `dock` — a focused dock card (Ctrl+Shift+F puts the keyboard there): arrows walk the cards,
  *    Enter brings one back, Delete shuts it down, Esc returns. Dispatched by DockSidebar.
  *  - `rail` — the left rail's trees (spec v11 §5.1). Consulted FIRST while focus is on a rail
- *    row: App.svelte's capture listener yields to it, so a destructive global key (Ctrl+W) acts
+ *    row: the window's capture listener (window-keys.ts) yields to it, so a destructive global key (Ctrl+W) acts
  *    on the focused row's own type or does nothing — never on "the active desktop".
  *
  * To add or rebind a command: edit {@link KEYMAP}. The matcher, the help

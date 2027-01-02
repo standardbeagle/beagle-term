@@ -20,23 +20,28 @@ cache="${XDG_CACHE_HOME:-$HOME/.cache}/bt-demo-engine"
 dir="$cache/$ref"
 eng="$dir/site/screenshots"
 
+fetch() {   # fetch <limit> <command>...
+  local limit=$1; shift
+  timeout --kill-after=10s "$limit" "$@" >&2 || { echo "[fetch-engine] failed, or took longer than $limit: $*" >&2; exit 1; }
+}
 if [ ! -f "$eng/$ready" ]; then
   mkdir -p "$cache"
-  exec 9>"$cache/.lock"; flock 9          # two recordings on one host fetch once
+  exec 9>"$cache/.lock"                   # two recordings on one host fetch once
+  flock -w 1800 9 || { echo "[fetch-engine] another recording was still fetching after 30 minutes ($cache/.lock)" >&2; exit 1; }
   if [ ! -f "$eng/.source" ]; then
     rm -rf "$dir"
     echo "[fetch-engine] agnt@${ref:0:10} -> $dir" >&2
-    git clone -q --filter=blob:none --no-checkout https://github.com/standardbeagle/agnt.git "$dir" >&2
-    git -C "$dir" sparse-checkout set --no-cone /site/screenshots/engine/ /site/screenshots/assets/ >&2
-    git -C "$dir" checkout -q "$ref" >&2
+    fetch 5m git clone -q --filter=blob:none --no-checkout https://github.com/standardbeagle/agnt.git "$dir"
+    fetch 5m git -C "$dir" sparse-checkout set --no-cone /site/screenshots/engine/ /site/screenshots/assets/
+    fetch 5m git -C "$dir" checkout -q "$ref"
     touch "$eng/.source"
     # One engine at a time: drop every other cached ref.
     for old in "$cache"/*/; do [ "${old%/}" = "$dir" ] || rm -rf "$old"; done
   fi
   if [ ! -f "$eng/$ready" ]; then
-    (cd "$eng" && echo '{"name":"bt-demo-engine","private":true}' > package.json \
-      && npm install --silent --no-audit --no-fund "playwright@$pw_version" >&2 \
-      && npx --yes playwright install chromium >&2)
+    (cd "$eng"; echo '{"name":"bt-demo-engine","private":true}' > package.json
+      fetch 5m npm install --silent --no-audit --no-fund "playwright@$pw_version"
+      fetch 10m npx --yes playwright install chromium)
     touch "$eng/.ready"
   fi
 fi

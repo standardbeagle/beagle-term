@@ -1,6 +1,6 @@
 # Summit rubric: how films are made
 
-Fixed on 1 January 2027, before the first round was judged. Every round is scored against this text unchanged, so scores compare between rounds.
+Fixed on 1 January 2027, before the first round was judged. Every round is scored against this text, so scores compare between rounds. One change since: the list of deliverables, when one was dropped.
 
 You judge how well one part of our film making is optimized. The artifact says which part, and you score only that one:
 
@@ -24,7 +24,7 @@ Score each attribute 1 to 10. A 10 means:
 ## House rules (do not penalise)
 
 - Films are recorded in real time from the real app, so the takes cannot be shorter than what they show.
-- The deliverables are fixed: WebM (VP9 and Opus), MP4 (H.264 and AAC), captions, a poster and an animated picture for the README, in the limited colour range.
+- The deliverables are fixed: WebM (VP9 and Opus), MP4 (H.264 and AAC), captions, and a poster, in the limited colour range. Until 2 January 2027 (round 1) an animated picture for the README was one of them; now a film has one only on request.
 - The narration is spoken beforehand on the machine that has the key.
 - The runners are shared with other work. Waiting for room is normal; what we do with the room is not.
 - One recording was measured, on a busy machine. Say where that limits a conclusion.

@@ -1,5 +1,5 @@
 <script module lang="ts">
-  /** The file tree switch of the window: one for every desktop, as `showFileTree` in App.svelte. */
+  /** The file tree switch of the window: one for every desktop, as `files` in side-panels.svelte.ts. */
   export const view = $state({ fileTree: true });
 </script>
 

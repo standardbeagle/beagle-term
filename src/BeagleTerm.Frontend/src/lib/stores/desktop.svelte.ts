@@ -564,7 +564,7 @@ function createDesktopStore() {
     // owns desktop existence and guarantees >= 1 desktop; we render whatever it
     // sends. This avoids the frontend/backend desktop-id divergence and the reload
     // snapshot-clobber race that the old optimistic-local approach suffered.
-    // No flushSync: this runs synchronously from initialize() in App.svelte's onMount, not a
+    // No flushSync: this runs synchronously from initialize() in window-start.ts, not a
     // WS on() handler — Svelte flushes lifecycle-driven state itself.
     desktops = [];
     railSources.syncDesktops([]);

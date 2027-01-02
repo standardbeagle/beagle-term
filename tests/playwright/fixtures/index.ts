@@ -421,7 +421,7 @@ export function hostLabelPattern(name: string): RegExp {
 }
 
 /**
- * The status bar's ⋯ menu (App.svelte): the dock, the file tree, modules, environment and
+ * The status bar's ⋯ menu (WindowStatusBar.svelte): the dock, the file tree, modules, environment and
  * New session live there since the bar was pared down. Opens the menu and picks the item.
  */
 export type StatusMenuItem = "new" | "filetree" | "dock" | "modules" | "env" | "background" | "ports";

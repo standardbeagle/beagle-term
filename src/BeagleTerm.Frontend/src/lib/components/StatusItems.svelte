@@ -353,7 +353,7 @@
     position: absolute;
     bottom: calc(100% + 4px);
     right: 0;
-    /* Over the toasts, as the ⋯ menu beside it (App.svelte). */
+    /* Over the toasts, as the ⋯ menu beside it (WindowStatusBar.svelte). */
     z-index: 10001;
     display: flex;
     flex-direction: column;

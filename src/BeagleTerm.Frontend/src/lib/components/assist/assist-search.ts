@@ -1,6 +1,6 @@
 /**
  * The help and assist entries in Go to (Ctrl+Alt+G) — the window's command palette: open a command as a form,
- * switch the pipeline X-ray, open the assist settings. Registered once, at startup (App.svelte).
+ * switch the pipeline X-ray, open the assist settings. Registered once, at startup (window-start.ts).
  */
 import { registerSearchSource, type SearchHit } from '$lib/utils/search-sources';
 import { commandForm } from '$lib/stores/command-form.svelte';

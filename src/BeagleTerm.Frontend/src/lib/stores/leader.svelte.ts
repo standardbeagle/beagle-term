@@ -245,7 +245,7 @@ export function createLeaderStore(preferred: () => LeaderChord = () => leaderKey
     initialize,
     record,
 
-    /** Feed every keydown here first (App.svelte's capture listener). */
+    /** Feed every keydown here first (window-keys.ts, the capture listener). */
     handle(event: KeyboardEvent & KeyFacts): LeaderOutcome {
       return dispatch({ type: 'key', event });
     },

@@ -35,7 +35,7 @@
 {/if}
 
 <style>
-  /* Same look as the status bar's other buttons (those rules are scoped to App.svelte). */
+  /* Same look as the status bar's other buttons (WindowStatusBar). */
   .status-btn {
     padding: 2px 8px;
     background: transparent;
