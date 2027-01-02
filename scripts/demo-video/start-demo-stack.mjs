@@ -70,30 +70,35 @@ function step(name, work) {
   log(`prepare: ${name}: ${((Date.now() - began) / 1000).toFixed(1)} s`);
 }
 
-const versionOf = (cmd, ...args) => spawnSync(cmd, args, {cwd: repo, encoding: 'utf8'}).stdout?.trim();
+const outputOf = (cmd, ...args) => spawnSync(cmd, args, {cwd: repo, encoding: 'utf8'}).stdout?.trim();
+
+// Wider than what the projects name today. Of the frontend only the files at its top: a take is served by Vite.
+const dotnetInputs = ['src', ':(exclude)src/BeagleTerm.Frontend/*/*', 'third_party', 'assets', 'docs/privacy', 'scripts/fleet-cores.props',
+  ':(glob)*.props', ':(glob)*.targets', ':(glob)*.config', ':(glob)*.json', ':(glob).editorconfig', 'NOTICE'];
 
 /** The two .NET builds as one step: both read the same sources, and the second may build the first's project again. */
 function dotnetStep(payloads) {
   const flags = ['-c', 'Debug', '-p:SkipFrontend=true', '--nologo', '-v:q'];
   // The variables our project files and the SDK take a setting of the result from.
-  const env = Object.fromEntries(['IncludeSourceRevisionInInformationalVersion', 'BEAGLE_COMMIT_DATE', 'BEAGLE_BUILD_CHANNEL',
-    'BeaglePrecompile', 'BeaglePrecompilePayload', 'IsolatedBuildRoot', 'DefineConstants', 'Version'].map((k) => [k, process.env[k] ?? null]));
+  const env = Object.fromEntries(['BEAGLE_COMMIT_DATE', 'BEAGLE_BUILD_CHANNEL', 'BeaglePrecompile',
+    'BeaglePrecompilePayload', 'IsolatedBuildRoot', 'DefineConstants', 'Version'].map((k) => [k, process.env[k] ?? null]));
   const server = path.dirname(serverDll);
   return {
     name: 'dotnet', repo, stamps: binDir, flags,
-    // Wider than what the projects name today. Of the frontend only the files at its top: a take is served by Vite.
-    inputs: ['src', ':(exclude)src/BeagleTerm.Frontend/*/*', 'third_party', 'assets', 'docs/privacy', 'scripts/fleet-cores.props',
-      ':(glob)*.props', ':(glob)*.targets', ':(glob)*.config', ':(glob)*.json', ':(glob).editorconfig', 'NOTICE'],
-    settings: {flags, env, payloads, sdk: versionOf('dotnet', '--version')},
+    inputs: dotnetInputs,
+    settings: {flags, env, payloads, sdk: outputOf('dotnet', '--version')},
     outputs: [path.dirname(appDll), server],
-    others: [path.join(server, 'tmux-shim'), path.join(server, 'bctl')],   // copied there below
+    // bctl is copied there below; the other file BeagleTerm's PowerShell logging writes when the app first starts.
+    others: [path.join(server, 'tmux-shim'), path.join(server, 'bctl'),
+      ...[path.dirname(appDll), server].map((bin) => path.join(bin, 'runtimes/unix/lib/net10.0/powershell.config.json'))],
   };
 }
 
 if (process.argv.includes('--prepare')) {
-  // No commit in the version: fleet-run ships each run as a commit of its own, which would compile every project again.
-  // Set in the environment, not as a flag: the payloads are published by a dotnet that the build starts.
-  process.env.IncludeSourceRevisionInInformationalVersion = 'false';
+  // The commit the app shows is the last that changed what it is built from. HEAD would compile every project again:
+  // fleet-run ships each run as a commit of its own. In the environment, not a flag: the payloads are published by a
+  // dotnet that the build starts.
+  process.env.SourceRevisionId = outputOf('git', 'log', '-1', '--format=%H', '--', ...dotnetInputs) ?? '';
   // BEAGLE_DEMO_REMOTE=1: also publish the linux session-server payloads an SSH/WSL host is
   // deployed from (incremental; skipped by default because no demo but a remote one needs them).
   const payloads = process.env.BEAGLE_DEMO_REMOTE === '1';
