@@ -8,6 +8,7 @@
   import { tick } from 'svelte';
   import { boxToward, layoutTasks, linePath, type Layout, type Placement } from '$lib/utils/task-graph-layout';
   import { countsOf, spokenTask, taskLine, type TaskGroup, type TaskNode, type TaskPicture } from '$lib/utils/task-graph';
+  import { inputMode } from '$lib/stores/input-mode.svelte';
   import { plural } from '$lib/utils/plan-words';
   import FinishedFold from './FinishedFold.svelte';
   import GroupName from './GroupName.svelte';
@@ -39,7 +40,7 @@
   const layout = $derived.by((): Layout | null => {
     if (width === 0) return null;
     const of = `${width} ${height} ${named} ${groups.map((g) => g.key).join('|').length > 0}`;
-    const l = layoutTasks(groups, placement, { width: width - SCROLL_BAR, height: height - (named ? 0 : 34) }, { finishedOf, labelLines, size: settled?.of === of ? settled.size : undefined });
+    const l = layoutTasks(groups, placement, { width: width - SCROLL_BAR, height: height - (named ? 0 : 34) }, { finishedOf, labelLines, finishedRow: inputMode.touch ? 46 : undefined, size: settled?.of === of ? settled.size : undefined });
     settled = { of, size: l.size };
     return l;
   });
@@ -172,6 +173,7 @@
     position: absolute; display: flex; align-items: center; gap: 6px; height: 23px; padding: 0 4px; border: 0; border-radius: 4px; background: none;
     color: var(--text-muted); font: inherit; font-size: 0.88em; text-align: left; white-space: nowrap; cursor: pointer;
   }
+  :global([data-input-mode='touch']) .ended { height: 44px; }
   .ended span { overflow: hidden; text-overflow: ellipsis; }
   .ended:hover, .ended[aria-current='true'] { background: var(--surface-hover); color: var(--text-primary); }
 </style>

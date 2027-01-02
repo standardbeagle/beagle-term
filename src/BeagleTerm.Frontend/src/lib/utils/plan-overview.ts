@@ -247,7 +247,7 @@ export function accountRooms(accounts: PlanAccount[], now: number): { rows: Arra
   const withHost = namesRepeat(accounts);
   return {
     rows: sorted.filter((a) => a.leftPct !== null).map((a) => ({ ...accountRoom(a, now, withHost), provider: a.provider })),
-    unread: sorted.filter((a) => a.leftPct === null).map((a) => `${a.provider} ${a.name}`)
+    unread: sorted.filter((a) => a.leftPct === null).map((a) => (a.name.toLowerCase().startsWith(a.provider) ? a.name : `${a.provider} ${a.name}`))
   };
 }
 

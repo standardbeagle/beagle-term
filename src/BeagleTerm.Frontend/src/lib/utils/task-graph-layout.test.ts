@@ -51,6 +51,17 @@ describe('where tasks stand', () => {
     expect(draw(g).l.spots.has(key('b-store'))).toBe(false);
   });
 
+  it('leaves no gap at the left where every first task is waited for', () => {
+    const g = taskGraph();
+    g.tasks = ['a', 'b', 'c', 'd'].flatMap((id) => [graphTask(id, id), graphTask(`${id}2`, id)]);
+    g.waits = ['a', 'b', 'c', 'd'].map((id) => needs(id, `${id}2`));
+    g.chains = [];
+    const { l } = draw(g, null, 'project');
+    const first = [...l.spots.values()].filter((s) => s.column === 0);
+    expect(first).toHaveLength(4);
+    expect(new Set(first.map((s) => s.side))).toEqual(new Set([0]));
+  });
+
   it('adds a new task without moving the columns of the others', () => {
     const first = draw(taskGraph());
     const g = taskGraph();

@@ -195,6 +195,7 @@
           <AttentionList items={o.forAgents} total={o.forAgentsTotal} most={MOST_WAITS} atLeast={o.forAgentsAtLeast} {now} {manyHosts} projects={o.projects} />
         </section>
       {/if}
+      <div class="room">
       {#if accounts.rows.length + accounts.unread.length > 0}
         <section data-testid="plan-accounts"><div class="sec"><h3>AI accounts</h3></div>
           <RoomList rows={accounts.rows} label="AI accounts" />
@@ -209,6 +210,7 @@
           <RoomList rows={machines} label="Machines" />
         </section>
       {/if}
+      </div>
     </div>
 
     <!-- Its own box, so that the sticky column heads end with the list and do not lie over the room below it. -->
@@ -255,6 +257,10 @@
   .all { display: flex; flex-direction: column; min-height: 100%; }
   .head { flex: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(17.5em, 100%), 1fr)); gap: 14px 24px; margin-bottom: 14px; }
   .head section { min-width: 0; }
+  .room { display: grid; gap: 14px; align-content: start; min-width: 0; }
+  .room:empty { display: none; }
+  /* Room for four columns. */
+  @container plan-page (min-width: 76em) { .room { display: contents; } }
   .unread { margin: 4px 0 0; font-size: 0.86em; color: var(--text-muted); overflow-wrap: anywhere; }
   .tasks { flex: 1 0 30em; display: flex; flex-direction: column; margin: 0 -18px -24px; border-top: 1px solid var(--border); }
   .sec { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; margin-bottom: 6px; }

@@ -74,7 +74,6 @@ const SIDE_GAP = 26;
 const LABEL = 136;
 const EDGE = 16;
 const LINE = 17;
-const FINISHED_ROW = 25;
 const FINISHED_WIDTH = 290;
 
 export interface LayoutOptions {
@@ -82,6 +81,8 @@ export interface LayoutOptions {
   finishedOf: (g: TaskGroup) => TaskNode[];
   /** The lines of text at the left of a group's band; 0: the groups have no names. */
   labelLines: (g: TaskGroup) => number;
+  /** The height of a row of finished tasks: more where they are touched. */
+  finishedRow?: number;
   /** The size of the last layout in the same room. */
   size?: number;
 }
@@ -97,6 +98,7 @@ export function layoutTasks(groups: TaskGroup[], p: Placement, room: Box, o: Lay
 }
 
 function layAt(size: number, groups: TaskGroup[], p: Placement, room: Box, o: LayoutOptions): Layout {
+  const finishedRow = o.finishedRow ?? 25;
   const { height: nodeHeight, gap: rowGap, width: least, rich } = SIZES[size];
   const named = groups.some((g) => o.labelLines(g) > 0);
   const left = named ? LABEL : EDGE;
@@ -107,7 +109,10 @@ function layAt(size: number, groups: TaskGroup[], p: Placement, room: Box, o: La
 
   // A long column gets boxes side by side, as long as they stay readable.
   const beside = Array<number>(columns).fill(1);
-  const most = Array.from({ length: columns }, (_, c) => Math.max(0, ...groups.map((g) => g.open.filter((t) => columnOf(t) === c).length)));
+  const leads = (t: TaskNode) => p.leads.has(t.key) && columnOf(t) < columns - 1;
+  // Those that others wait for all stand at the right edge: boxes beside them would only leave a gap.
+  const most = Array.from({ length: columns }, (_, c) => (groups.every((g) => g.open.every((t) => columnOf(t) !== c || leads(t))) ? 0
+    : Math.max(0, ...groups.map((g) => g.open.filter((t) => columnOf(t) === c).length))));
   const widthNow = () => {
     const all = beside.reduce((a, b) => a + b, 0);
     return (room.width - left - 14 - (columns - 1) * GUTTER - (all - columns) * SIDE_GAP) / all;
@@ -142,7 +147,6 @@ function layAt(size: number, groups: TaskGroup[], p: Placement, room: Box, o: La
         taken.add(`${r}:${side}`);
         rows = Math.max(rows, r + 1);
       };
-      const leads = (t: TaskNode) => p.leads.has(t.key) && c < columns - 1;
       for (const t of here.filter(leads)) {
         let r = rowBeside(t);
         while (taken.has(`${r}:${beside[c] - 1}`)) r++;
@@ -159,8 +163,8 @@ function layAt(size: number, groups: TaskGroup[], p: Placement, room: Box, o: La
     const shown = o.finishedOf(group);
     const across = Math.max(1, Math.floor((room.width - left - 14) / FINISHED_WIDTH));
     const each = (room.width - left - 14) / across;
-    const finished = shown.map((task, i) => ({ task, x: left + (i % across) * each, y: y + height + Math.floor(i / across) * FINISHED_ROW, width: each - 10 }));
-    if (shown.length > 0) height += Math.ceil(shown.length / across) * FINISHED_ROW + 6;
+    const finished = shown.map((task, i) => ({ task, x: left + (i % across) * each, y: y + height + Math.floor(i / across) * finishedRow, width: each - 10 }));
+    if (shown.length > 0) height += Math.ceil(shown.length / across) * finishedRow + 6;
     height = Math.max(height, o.labelLines(group) * LINE + 20);
     bands.push({ group, y, height, finished });
     y += height;

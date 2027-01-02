@@ -34,7 +34,8 @@
 
 <style>
   .tabs { flex: none; display: flex; gap: 2px; padding: 0 10px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
-  button { display: flex; align-items: center; gap: 7px; padding: 8px 10px 9px; border: 0; background: none; color: var(--text-muted); font: inherit; white-space: nowrap; cursor: pointer; }
+  .tabs:has(button:first-child .need) { scroll-padding-left: 11em; }
+  button { flex: none; display: flex; align-items: center; gap: 7px; padding: 8px 10px 9px; border: 0; background: none; color: var(--text-muted); font: inherit; white-space: nowrap; cursor: pointer; }
   button:hover { color: var(--text-primary); background: var(--surface-hover); }
   button[aria-selected='true'] { color: var(--text-primary); font-weight: 650; box-shadow: inset 0 -2px 0 var(--accent); }
   .tabs button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -3px; }
@@ -43,5 +44,5 @@
   /* What waits for the user stays in sight while the tabs scroll. */
   button:first-child:has(.need) { position: sticky; left: -10px; z-index: 1; background: var(--surface-base); }
   @container plan (max-width: 700px) { .need + .note { display: none; } }
-  :global([data-input-mode='touch']) button { min-height: 44px; }
+  :global([data-input-mode='touch']) button { min-width: 44px; min-height: 44px; }
 </style>
