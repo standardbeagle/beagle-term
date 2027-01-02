@@ -94,7 +94,7 @@ Nothing of the film is delivered, and a film delivered earlier stays as it is. T
 `KEEP_TAKES=1` was set or the run worked on takes kept earlier (`--only`, `--assemble-only`).
 
 A film that was recorded but could not be copied stays on the runner; `fleet.sh` says where, and the next recording of that
-film replaces it. Every step has a limit: `BEAGLE_DEMO_TAKE_TIMEOUT` (15m) for recording and assembling, and
+film under the same `FLEET_NAME` replaces it. Every step has a limit: `BEAGLE_DEMO_TAKE_TIMEOUT` (15m) for recording and assembling, and
 `FLEET_MAX_TIME` for the run on the runner, without its wait for room (45m, and 30m more for each further film of `--each`).
 
 Shared settings: `house.json` holds them once, and a `demo.json` says only what is its own. A key in

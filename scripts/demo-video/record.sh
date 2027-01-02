@@ -110,7 +110,7 @@ if [ -z "$assemble_only" ] && [ "${BEAGLE_DEMO_SKIP_PREPARE:-}" != 1 ]; then
   # The demo's upstream prepares itself (start-demo-stack.mjs, or lib/ssh-host.mjs around it): slow setup
   # belongs here, because the engine gives a starting upstream only a short wait for the frontend.
   stage "prepare (build)"
-  node "$(node -p 'require(process.argv[1]).setup.upstream' "$run_dir/demo.json")" --prepare
+  timeout --kill-after=30s 20m node "$(node -p 'require(process.argv[1]).setup.upstream' "$run_dir/demo.json")" --prepare
 fi
 
 # The engine's final mux hangs (ffmpeg spinning at full CPU, forever) when a demo has a caption band
@@ -128,7 +128,7 @@ node -e '
 echo "[record] $name: engine $engine" >&2
 # What an earlier recording left here must not pass for this one's.
 rm -f "$out/$name.webm" "$out/$name.webm.vtt" "$out/$name.vtt" "$out/$name".timing.*
-# A bound on the whole take: a 93 s film needs 5 minutes on a busy machine; anything near this is a hang, not a slow encode.
+# A bound on the whole take: a 96 s film needed 6 to 8 minutes on a busy machine; anything near this is a hang, not a slow encode.
 take() { (cd "$engine" && timeout --kill-after=30s "${BEAGLE_DEMO_TAKE_TIMEOUT:-15m}" node engine/demo.mjs "$run_dir" "$@"); }
 stage "start the app"
 take "$@" | while IFS= read -r line; do   # the engine says when it goes from one part to the next

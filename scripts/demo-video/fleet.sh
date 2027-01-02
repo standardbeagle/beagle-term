@@ -18,8 +18,8 @@
 # (short peaks of 3) and 1.6 GB. FLEET_CORES and FLEET_MEM book another size.
 #
 # FLEET_MAX_TIME limits the run itself, without the wait for room: 45 minutes, and 30 more for each further film of --each.
-# The films come back whole or not at all. One that could not be copied stays on the runner, in ~/bt-demos-out, until the
-# next recording of that film replaces it. Of a recording that failed, its stage and what it gathered come back to
+# The films come back whole or not at all. One that could not be copied stays on the runner, in ~/bt-demos-out/<FLEET_NAME>, until
+# the next recording of that film under this name replaces it. Of a recording that failed, its stage and what it gathered come back to
 # out/failed/<name>/, with the log of the run.
 #
 # BEAGLE_DEMO_SUMMIT=1 has the summit panel score how each film was made. The runner gathers the evidence; the judges are
@@ -75,7 +75,7 @@ fi
 
 at speak
 pull_to="${BEAGLE_DEMO_PULL_TO:-$here/out/deliver}"
-rec="${BEAGLE_DEMO_SUMMIT:+BEAGLE_DEMO_SUMMIT=collect }BEAGLE_DEMO_VOICE=$(basename "$ship") BEAGLE_DEMO_DELIVER=\$HOME/bt-demos-out KEEP_TAKES=${KEEP_TAKES:-} POSTER_AT=${POSTER_AT:-} scripts/demo-video/record.sh"
+rec="${BEAGLE_DEMO_SUMMIT:+BEAGLE_DEMO_SUMMIT=collect }BEAGLE_DEMO_VOICE=$(basename "$ship") BEAGLE_DEMO_DELIVER=\$HOME/bt-demos-out/$name KEEP_TAKES=${KEEP_TAKES:-} POSTER_AT=${POSTER_AT:-} scripts/demo-video/record.sh"
 # What was set here for the recording; another engine or renderer than the pinned one (fetch-engine.sh; agnt's site/screenshots/README.md), named for the runner.
 for v in BEAGLE_DEMO_ANIMATION BEAGLE_DEMO_TAKE_TIMEOUT AGNT_ENGINE_REF AGNT_ENGINE_DIR AGNT_DEMO_RENDERER AGNT_FILMCUT; do [ -z "${!v:-}" ] || rec="$v=$(printf %q "${!v}") $rec"; done
 if [ "${1:-}" = --each ]; then
