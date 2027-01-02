@@ -3,6 +3,7 @@
   "capture": {"scale": 1.5},
   "output": {"width": 1920, "height": 1080},
   "fps": 30,
+  "mp4": true,
   "captionBand": 66,
   "lint": {"strict": true, "maxOutro": 4},
   "brand": {"image": "./assets/sb-logo-light.png", "position": "band"},

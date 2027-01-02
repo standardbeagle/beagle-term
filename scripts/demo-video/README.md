@@ -5,7 +5,7 @@ for agnt's scripted demo engine (`site/screenshots/engine` in github.com/standar
 fetched and pinned by `fetch-engine.sh`). The engine renders title cards, records browser segments
 that drive the real UI with Playwright, records terminal segments with VHS, adds narration and
 burned-in captions, puts the Standard Beagle logo on, and writes `out/<name>.webm` + `.vtt`. The film is cut by filmcut, agnt's
-own program, which encodes the picture once; ffmpeg makes the MP4 and the poster from it.
+own program, which encodes the picture once and writes the MP4 and the poster's picture in the same run.
 
 ```
 scripts/demo-video/
@@ -86,6 +86,11 @@ scripts/demo-video/record.sh close-the-window
 
 Both video files are in the limited colour range (`lib/deliver-video.sh`): full-range films stopped at their first picture in a
 viewer's BeagleTerm, although they played on every test machine.
+
+filmcut makes the MP4 (`"mp4": true` in `house.json`) and the picture for the poster while it cuts the film. The poster shows the
+film at `POSTER_AT`, else at the demo's `"poster"`, else at 6 s. With `AGNT_DEMO_RENDERER=ffmpeg` there is neither, and
+`lib/deliver-video.sh` and `finish.sh` make them from the finished WebM, which takes longer and more memory. `finish.sh` run by
+itself also takes the poster from the WebM.
 
 A README animation, `<name>-demo.webp`, is made only on request: `"animation": true` in the `demo.json`, or
 `BEAGLE_DEMO_ANIMATION=1`. It is for a hero of 15 to 18 s; one of 93 s took 49 s to make and 21 MB. For a film already
