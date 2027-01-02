@@ -63,10 +63,13 @@ func TestProjectConfig_TellsArgumentsApartAndMakesHiddenTextVisible(t *testing.T
  "recognizers":[
   {"name":"one","matches":["kw"],"kind":"test","tool":"kw","parser":{"type":"exec","argv":["kw","a b",""]}},
   {"name":"two","matches":["kw"],"kind":"test","tool":"kw","parser":{"type":"exec","argv":["kw","a","b"]}},
-  {"name":"three","matches":["kw"],"kind":"test","tool":"kw","parser":{"type":"exec","argv":["kw","x\u202ey\tz\u00a0\u3164"]}}]}}`
+  {"name":"three","matches":["kw"],"kind":"test","tool":"kw","parser":{"type":"exec","argv":["kw","x\u202ey\tz\u00a0\u3164"]}},
+  {"name":"four","matches":["dotnet test"],"kind":"test","tool":"kw","parser":{"type":"json-lines","fields":{"test":"t","message":"m"}}},
+  {"name":"five","matches":["kw"],"kind":"test","tool":"kw","parser":{"type":"exec","argv":["cp","\u05d0","\u05d1"]}}],
+ "dock":[{"match":"kw serve","kind":"server","view":"mini","file":"a.kdl","line":4}]}}`
 	c := &fakeCaller{answers: map[string][]string{"project.config": {reply, reply}}}
 	_, out, _ := runProjectTest(t, c, false, "config")
-	for _, want := range []string{"exec kw 'a b' ''", "exec kw a b", "exec kw 'x⟨U+202E⟩y⟨U+0009⟩z⟨U+00A0⟩⟨U+3164⟩'", "a⟨U+200B⟩b.kdl", "a.kdl:1: ⟨U+001B⟩[2Jx"} {
+	for _, want := range []string{"exec kw 'a b' ''", "exec kw a b", "json-lines message=m test=t", "exec cp '\u05d0\u200e' '\u05d1\u200e'", "  kw serve  server mini  a.kdl:4\n", "exec kw 'x⟨U+202E⟩y⟨U+0009⟩z⟨U+00A0⟩⟨U+3164⟩'", "a⟨U+200B⟩b.kdl", "a.kdl:1: ⟨U+001B⟩[2Jx"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
