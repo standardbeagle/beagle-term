@@ -24,6 +24,10 @@ Detached desktops move to **Closed here** in the sidebar, showing their age besi
 - `⟳` reattaches the desktop's terminals, chats, and layout.
 - `⏻` shuts it down, stopping every process and removing its layout and saved transcripts. If any stop isn't confirmed, the desktop stays listed.
 
+In this film, killing BeagleTerm's process doesn't stop a 1,500-step demo build or an `htop` tab: the window disappears at step 116, the count keeps going while it's gone (at 127, then 162), and after the app reopens, the label shows 197 with the same `htop` still running. Closing the build tab detaches it under **Closed here**, where clicking `⟳` brings it back further along, though a reboot or stopping the session server still ends what's running.
+
+![BeagleTerm keeping a build (steps 116 to 197) and htop running after killing the app and reattaching a tab](film:close-the-window)
+
 Closing the window with its X leaves the local session server running. To stop everything including the local session server, open the top-left sidebar menu (`≡`) and pick **Close all** (next to **Reload** and **Exit**); BeagleTerm asks first. Idle exit is opt-in under [Environment variables](../../reference/environment/).
 
 ## How the screen comes back
