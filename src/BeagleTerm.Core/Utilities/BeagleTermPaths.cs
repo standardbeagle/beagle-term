@@ -322,6 +322,25 @@ public static class BeagleTermPaths
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
 
     /// <summary>
+    /// Where the web view keeps its HTTP cache. WebView2 has it in its data folder; WebKitGTK (measured with 2.52) and WKWebView take
+    /// no folder from Photino and name one after the program, for all instances together.
+    /// </summary>
+    public static IReadOnlyList<string> WebViewHttpCaches(PathSettings settings)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var profile = Path.Combine(WebViewDataDirectory(settings), "EBWebView", "Default");
+            return [Path.Combine(profile, "Cache"), Path.Combine(profile, "Code Cache")];
+        }
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (OperatingSystem.IsMacOS())
+            return [Path.Combine(home, "Library", "Caches", "BeagleTerm", "WebKit", "NetworkCache"),
+                Path.Combine(home, "Library", "Caches", "com.standardbeagle.beagleterm.launcher", "WebKit", "NetworkCache")];
+        var caches = Environment.GetEnvironmentVariable("XDG_CACHE_HOME") is { Length: > 0 } set && Path.IsPathRooted(set) ? set : Path.Combine(home, ".cache");
+        return [Path.Combine(caches, "BeagleTerm", "WebKitCache")];
+    }
+
+    /// <summary>
     /// <paramref name="root"/> for the default instance, <c>root/instances/&lt;name&gt;</c> for a
     /// named one: the rule every per-instance location follows, defaults and configured roots alike,
     /// so moving a root never makes two instances share a directory.

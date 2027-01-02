@@ -19,6 +19,10 @@ Porta.Pty, https://github.com/tomlm/Patina.NET), MIT License, Copyright Tom Lair
 This product includes Microsoft.Windows.Console.ConPTY (conpty.dll and OpenConsole.exe, bundled for
 Windows through Porta.Pty), MIT License, Copyright (c) Microsoft Corporation.
 
+This product includes the Public Suffix List (src/BeagleTerm/App/Browser/public_suffix_list.dat,
+https://publicsuffix.org/list/), unmodified, under the Mozilla Public License 2.0
+(https://mozilla.org/MPL/2.0/).
+
 This product shows the OpenCode logo (https://opencode.ai/brand) beside chats with the opencode agent.
 OpenCode and the OpenCode logo are trademarks of Anomaly, which does not endorse this product.
 

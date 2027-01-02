@@ -186,6 +186,35 @@ public sealed class BrowserHubTests : IDisposable
         Assert.Equal(ports.Count, ports.Distinct().Count());
     }
 
+    /// <summary>document.cookie of a page at <paramref name="url"/>, after writing to it.</summary>
+    private async Task<string> Cookies(string url, string write = "")
+    {
+        using var http = new HttpClient { Timeout = Bound };
+        var panel = new Uri(_hub.Resolve(url).ProxyUrl).GetLeftPart(UriPartial.Authority);
+        using var request = new HttpRequestMessage(HttpMethod.Post, panel + BrowserProxy.CookiesPath + "?path=/") { Content = new StringContent(write) };
+        request.Headers.Add("Sec-Fetch-Site", "same-origin");
+        using var response = await http.SendAsync(request);
+        return await response.Content.ReadAsStringAsync();
+    }
+
+    [Fact]
+    public async Task PanelsOfOneSite_ShareItsCookies_AndAnotherSitesPanelHasItsOwn()
+    {
+        Assert.Equal("a=1", await Cookies("http://one.test/", "a=1"));
+        Assert.Equal("", await Cookies("http://two.test/"));
+        Assert.Equal("b=2", await Cookies("http://two.test/", "b=2"));
+        Assert.Equal("a=1", await Cookies("http://one.test/"));
+        Assert.Equal("a=1", await Cookies("http://one.test:81/")); // another port is the same host
+    }
+
+    [Fact]
+    public async Task ASitesCookies_OutliveItsProxy()
+    {
+        await Cookies("http://one.test/", "a=1");
+        for (var i = 1; i <= BrowserHub.MaxProxies; i++) _hub.Resolve($"http://127.0.0.1:{i}/");
+        Assert.Equal("a=1", await Cookies("http://one.test/"));
+    }
+
     [Theory]
     [InlineData("file:///etc/passwd")]
     [InlineData("javascript:alert(1)")]
