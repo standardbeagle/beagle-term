@@ -46,6 +46,8 @@ Say you're checking recent deploys from a script. One service failed and another
    Deploy[Seconds > 60] Cell.Seconds { color: black; background: yellow; }
    ```
 
+![BeagleTerm applying CSS to show the failed payments row in bold red and times over 60 seconds in yellow](film:your-own-look)
+
 ## Open a type styled every time
 
 If you don't want to click **Styled** each time you run `./deploys.ps1`, open **Settings** > **Object styles**, go to **View per type**, and add `Deploy` set to **Styled**. Future `Deploy` results will open styled automatically. Above that list, **Show results as** sets the default view for all object results and starts on **Grid** when you install BeagleTerm.

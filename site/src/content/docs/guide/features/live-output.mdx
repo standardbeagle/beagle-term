@@ -23,9 +23,7 @@ Tick only the rows you want to stop. Both servers here are forgotten ones, so ti
 
 Click **Pipe to…** to put `$sel | ` in the command bar. If you'd rather check before stopping anything, finish the line with `Stop-Process -WhatIf` (`$sel | Stop-Process -WhatIf`) and press `Enter`. It prints one line per process, such as `What if: Performing the operation "Stop-Process" on target "python3 (176)".`, and stops nothing. When you're ready to stop them, click **Pipe to…** again, finish the line with `Stop-Process` (`$sel | Stop-Process`), and press `Enter`: it prints nothing, and the processes are gone. Click **Clear** to empty the ticks.
 
-That's how three of four dev servers are stopped in the film below.
-
-![BeagleTerm process grid filtered to four dev servers, with three ticked and piped into Stop-Process](film:tick-and-pipe)
+![BeagleTerm process table filtered to http.server, with both servers ticked and piped into Stop-Process](film:output-you-can-click)
 
 Run `python3 -m http.server 8000` again, and it serves.
 
@@ -82,6 +80,8 @@ Compress-Archive -Path 'photos' -DestinationPath 'photos.zip' -CompressionLevel 
 
 **Run** runs it in the session it was opened from, **Insert** puts it in the command bar for editing, and `Esc` closes the form. Afterward, **Form** on the result reopens the form with those values.
 
+![BeagleTerm's Compress-Archive form used to create photos.zip, then reopened to create hike.zip](film:command-as-a-form)
+
 ## Git panels
 
 Running `git status` in the command bar opens a git panel as a tab instead of printing status text (see [Background and dock](../../features/background-and-dock/)). Inside the panel, you can:
@@ -97,6 +97,8 @@ Each panel stays bound to the working tree it was opened from, not to the sessio
 - **Reconnect** resumes updates on a disconnected panel.
 - **Close** removes the panel.
 
+![BeagleTerm git panel showing a diff, staging two files, committing, and checking the Log tab](film:git-status-you-can-work-in)
+
 ## Build, test, and lint checks
 
 When you run a known build, test, or lint tool (such as `dotnet test`, `npm test`, `pytest`, `cargo build`, `eslint`, or `tsc`), its command block gets a **Checks** chip such as `Checks · 1 failed`. The chip appears on the command's block both in the command bar's output and in terminal tiles.
@@ -109,11 +111,15 @@ Click the chip to open a panel with three parts:
 
 Even when a run hits those caps, the summary counts include every problem and failed test.
 
+![BeagleTerm's Checks panel links a pytest failure to line 4 of ratings.py and shows all three tests passing on rerun](film:test-failed-click-it)
+
 ## Read-only SQLite browser
 
 Type `/db orders.db` in the command bar to open a SQLite file on the session's host in read-only mode. You can open a `.db`, `.sqlite`, or `.sqlite3` file the same way from an `ls` listing: point at its row, click the three dots, and choose **Database**. It opens SQLite files only, with tables and columns on the left beside a query box. Press `Ctrl+Enter` to run a query and `Esc` to close the viewer.
 
 You can run one `SELECT` or `WITH` statement at a time, and any other statement is refused. Queries stop after 2 seconds and return at most 1,000 rows and 256 columns. A text or blob cell over 64 KiB isn't shown whole, and an answer over 4 MiB is cut and says "Results truncated."
+
+![BeagleTerm opening orders.db from ls, running a SQLite query on refunded orders, and refusing DELETE](film:open-a-database)
 
 ## Tables inside a PowerShell terminal
 
@@ -122,6 +128,8 @@ Inside a PowerShell terminal that BeagleTerm started (PowerShell 7 or Windows Po
 Only text leaves the PowerShell session, while the objects themselves stay inside your shell. Add `-PassThru` when you want to pick rows and send those original objects further down a pipeline: run `Get-Service | tbl -PassThru | Stop-Service`, tick the rows you want, and press **Use ticked rows**.
 
 A `tbl` table holds at most 500 rows, 24 columns, 500 characters per cell, and 240 KiB in total. If anything gets cut, the line below the table says how much was left out.
+
+![BeagleTerm tbl -PassThru table beside the prompt, sorting logs by MB and sending two ticked rows to Remove-Item](film:table-from-any-script)
 
 ## View pictures and charts
 
@@ -136,3 +144,5 @@ gnuplot -e "set term sixelgd scroll; plot sin(x)"
 ```
 
 The session server keeps that picture, so it's still there after you reload or close and reopen the window. Only pictures wholly on the screen come back, not ones scrolled out of sight or from before the terminal's width changed. Over 4 MiB, a picture is shown but not kept; see [limitations](../../reference/limitations/) for the rest.
+
+![BeagleTerm showing screenshot previews in tiles, checkout.png in the viewer, and a gnuplot chart in the terminal](film:pictures-in-the-terminal)

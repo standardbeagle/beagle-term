@@ -1,10 +1,9 @@
 // Helpers shared by the PowerShell / Windows demo videos (scripts/demo-video/powershell/*).
 // Builds on the harness's lib/beagle.mjs; everything here is specific to these videos:
-// the last result block, keyboard-chord badges, and the
-// Vite-dev-server preference hooks the E2E specs use to set Strata styles.
-import {ACTIVE, sel, clickOn, glide, runCommand, openApp, installCursor, waitReady} from '../../lib/beagle.mjs';
+// the last result block, Settings, the home machine, and a cleared screen.
+import {ACTIVE, sel, clickOn, runCommand, openApp, installCursor, waitReady} from '../../lib/beagle.mjs';
 
-export {ACTIVE, sel, clickOn, glide, runCommand, openApp, installCursor, waitReady};
+export {ACTIVE, sel, clickOn, runCommand, openApp, installCursor, waitReady};
 
 /**
  * Open Settings the way a user does now: the ≡ app menu at the top left of the rail, then Settings…
@@ -71,68 +70,7 @@ export async function clearScreen(page) {
   await waitReady(page, 30_000);
 }
 
-// --- a key-chord badge ---------------------------------------------------------------------
-// A viewer cannot see a keyboard. Show the chord being pressed as a badge, bottom-centre above
-// the captions, for as long as the beat needs.
-export async function showKeys(page, label, ms = 1600) {
-  await page.evaluate(([text, dur]) => {
-    let b = document.getElementById('__demo_keys');
-    if (!b) {
-      b = document.createElement('div');
-      b.id = '__demo_keys';
-      b.style.cssText = 'position:fixed;left:50%;bottom:150px;transform:translateX(-50%);z-index:2147483646;'
-        + 'padding:10px 18px;border-radius:10px;background:rgba(15,17,23,.92);color:#e6e9ef;'
-        + 'font:600 22px/1.2 system-ui,sans-serif;border:1px solid rgba(255,255,255,.25);'
-        + 'box-shadow:0 6px 24px rgba(0,0,0,.5);pointer-events:none;transition:opacity .2s';
-      document.body.appendChild(b);
-    }
-    b.textContent = text;
-    b.style.opacity = '1';
-    clearTimeout(window.__demoKeysT);
-    window.__demoKeysT = setTimeout(() => { b.style.opacity = '0'; }, dur);
-  }, [label, ms]);
-}
-
-/** Press a chord with its badge on screen. */
-export async function chord(page, keys, label = keys.replace(/\+/g, ' + ')) {
-  await showKeys(page, label);
-  await page.waitForTimeout(250);
-  await page.keyboard.press(keys);
-}
-
-/** Type into the command bar without running (for hints, help, Ctrl+Shift+F). */
-export async function typeLine(page, text, {delay = 60} = {}) {
-  await page.locator(sel.textarea).click();
-  for (const ch of text) {
-    await page.keyboard.type(ch);
-    await page.waitForTimeout(delay + Math.round((Math.random() - 0.5) * 40));
-  }
-}
-
-/** Clear the command bar. */
-export async function clearLine(page) {
-  await page.locator(sel.textarea).fill('');
-}
-
-/** Hover an element with the visible pointer (and leave it there). */
-export async function hoverOn(page, locator) {
-  const loc = typeof locator === 'string' ? page.locator(locator) : locator;
-  await loc.waitFor({state: 'visible', timeout: 15_000});
-  const box = await loc.boundingBox();
-  await glide(page, box.x + box.width / 2, box.y + box.height / 2);
-}
-
 /** Scroll an element into view so the shot frames it. */
 export async function frame(locator) {
   await locator.scrollIntoViewIfNeeded().catch(() => {});
-}
-
-// --- preferences (Vite dev server only) ----------------------------------------------------
-// The same hook ps-assist.spec.ts uses: the dev server serves the store modules by path.
-export async function setObjectPrefs(page, {stylesheet, defaultView} = {}) {
-  await page.evaluate(async ([css, view]) => {
-    const m = await import('/src/lib/stores/object-preferences.svelte.ts');
-    if (css !== undefined) m.objectStylesheet.set(css);
-    if (view !== undefined) m.defaultObjectView.set(view);
-  }, [stylesheet, defaultView]);
 }
