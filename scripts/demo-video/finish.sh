@@ -1,15 +1,32 @@
 #!/usr/bin/env bash
-# Poster still + animated webp (for a README) from an assembled demo.
-#   scripts/demo-video/finish.sh close-the-window   # reads close-the-window/out/<name>.webm, writes beside it
-#   POSTER_AT=12 scripts/demo-video/finish.sh close-the-window   # take the poster at 12s instead of 6s
+# The pictures of a finished film, written beside it: <name>-poster.webp, and on request <name>-demo.webp, an animation
+# that plays by itself in a README. record.sh runs this; by itself it makes them again for a film already delivered.
+#
+#   scripts/demo-video/finish.sh close-the-window [folder]   # the folder with <name>.webm; default out/deliver/<name>
+#   POSTER_AT=12 scripts/demo-video/finish.sh close-the-window
+#   BEAGLE_DEMO_ANIMATION=1 scripts/demo-video/finish.sh close-the-window
+#
+# The poster is taken at POSTER_AT, else at the demo's "poster" key, else at 6 s. "animation": true in the demo.json asks
+# for the animation too: only a short film of 15 to 18 s makes one that a README can carry (93 s came to 21 MB).
 set -euo pipefail
-dir="$(cd "$(dirname "$0")" && pwd)/${1:?usage: finish.sh <demo-dir>}"
-name=$(node -e "console.log(require(process.argv[1]).name)" "$dir/demo.json")
-src="$dir/out/$name.webm"
-[ -f "$src" ] || { echo "no $src - record it first" >&2; exit 1; }
-at="${POSTER_AT:-6}"
-ffmpeg -y -v error -ss "$at" -i "$src" -frames:v 1 -vf scale=960:-1 "$dir/out/$name-poster.webp"
-# Loops forever like a gif; 8 fps at 720 wide keeps it README-sized.
-ffmpeg -y -v error -i "$src" -vf "fps=8,scale=720:-1:flags=lanczos" -loop 0 \
-  -c:v libwebp -quality 70 -compression_level 6 "$dir/out/$name-demo.webp"
-ls -la "$dir/out/$name"*
+here="$(cd "$(dirname "$0")" && pwd)"
+demo="$here/${1:?usage: finish.sh <demo-dir> [folder]}/demo.json"
+[ -f "$demo" ] || { echo "no $demo" >&2; exit 2; }
+key() { node -p 'String(require(process.argv[1])[process.argv[2]] ?? "")' "$demo" "$1"; }
+name=$(key name)
+film="${2:-${BEAGLE_DEMO_DELIVER:-$here/out/deliver}/$name}/$name"
+[ -f "$film.webm" ] || { echo "no $film.webm: record it first" >&2; exit 1; }
+
+picture() {   # picture <file> <ffmpeg arguments>...
+  local file=$1; shift
+  rm -f "$file"
+  # Some versions of ffmpeg call it a success when there was no picture to take, as for a poster after the film's end.
+  timeout --kill-after=10s 10m ffmpeg -nostdin -y -v error "$@" "$file" && [ -s "$file" ] ||
+    { echo "[finish] $file could not be made (arguments: $*); a poster's time must be within the film" >&2; exit 1; }
+}
+at="${POSTER_AT:-$(key poster)}"
+picture "$film-poster.webp" -ss "${at:-6}" -i "$film.webm" -frames:v 1 -vf scale=960:-1
+if [ "${BEAGLE_DEMO_ANIMATION:-}" = 1 ] || [ "$(key animation)" = true ]; then
+  # Loops like a gif; 8 fps at 720 wide.
+  picture "$film-demo.webp" -i "$film.webm" -vf "fps=8,scale=720:-1:flags=lanczos" -loop 0 -c:v libwebp -quality 70 -compression_level 6
+fi
