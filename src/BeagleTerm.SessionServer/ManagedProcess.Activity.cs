@@ -600,6 +600,12 @@ internal sealed partial class ManagedProcess
     /// <summary><see cref="PromptHold.UserPromptAt"/>.</summary>
     internal DateTime? UserPromptAt { get { lock (_activityLock) return _promptHold.UserPromptAt; } }
 
+    // Under _activityLock.
+    private DateTime? _stepRefusedAt;
+
+    /// <summary>When Claude's own permission check last refused a step of the terminal's agent, not of a subagent; null: not that this daemon has heard.</summary>
+    internal DateTime? StepRefusedAt { get { lock (_activityLock) return _stepRefusedAt; } }
+
     /// <summary>The terminal's own agent said, beside <see cref="ReportActivity"/>, what it is doing; not one of its hooks.</summary>
     internal void ReportOwnWord(string state, string? evidence, DateTime now)
     {
@@ -862,7 +868,7 @@ internal sealed partial class ManagedProcess
             // started as `claude --agent x` carries one on every hook of its own.
             var main = !IsSubagentLocked(hook.AgentId);
             // Not UserPromptSubmit: a Claude that is not signed in sends that too, and StopFailure at once after it.
-            if (hook.Event is "PreToolUse" or "PostToolUse" or "PostToolUseFailure" or "SubagentStart" or "PermissionRequest" or "Stop" or "Interrupt")
+            if (hook.Event is "PreToolUse" or "PostToolUse" or "PostToolUseFailure" or "PermissionDenied" or "SubagentStart" or "PermissionRequest" or "Stop" or "Interrupt")
                 _agentWorked = true;
             switch (hook.Event)
             {
@@ -870,9 +876,10 @@ internal sealed partial class ManagedProcess
                     if (main) _work.ToolStarted(hook.ToolUseId, hook.ToolName, hook.At);
                     else _work.Heard(hook.At);
                     break;
-                case "PostToolUse" or "PostToolUseFailure":
+                case "PostToolUse" or "PostToolUseFailure" or "PermissionDenied":
                     if (main) _work.ToolEnded(hook.ToolUseId, hook.At);
                     else _work.Heard(hook.At);
+                    if (main && hook.Event == "PermissionDenied" && !(hook.At <= _stepRefusedAt)) _stepRefusedAt = hook.At;
                     break;
                 case "SubagentStart":
                     _work.SubagentStarted(hook.AgentId, hook.AgentType, hook.At);

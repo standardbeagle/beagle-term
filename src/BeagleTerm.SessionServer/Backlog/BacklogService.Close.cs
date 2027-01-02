@@ -91,7 +91,7 @@ internal sealed partial class BacklogService
         }
         // What git said a moment ago stands: an answer against closing is not asked for again at every tick, nor any while its agent owes a word.
         var isKnown = _workLooks.TryGetValue(id, out var last) && IsWithin(last.At, CloseLookEvery);
-        if (isKnown && !owesWord && last.Keeps is not null) return;
+        if (isKnown && !owesWord && (last.Keeps is not null || BacklogClosingWord.IsStepLeft(first.Item))) return;
         // A reminder is not sent on what git said before.
         if (!isKnown || !owesWord || BacklogClosingWord.IsShownByWork(first.Item, nothingLeft: last.Keeps is null) || MayRemind(first.Item, pid)) _workLooks[id] = last = (Now, await WorkKeepsAsync(first.Item, ct).ConfigureAwait(false));
         var keeps = first.Keeps ?? last.Keeps;
@@ -99,8 +99,10 @@ internal sealed partial class BacklogService
         {
             // What becomes of an open pull request will say how it ended.
             if (last.Keeps is not { By: BacklogKeepsOpen.Request }) await RemindAsync(id, pid, ct).ConfigureAwait(false);
-            keeps ??= new(BacklogKeepsOpen.Word, "its agent has not said how it ended");
+            keeps ??= new(BacklogKeepsOpen.Word, BacklogClosingWord.MissingText(first.Item));
         }
+        // Also when nobody reminds its agent any more.
+        else if (BacklogClosingWord.IsStepLeft(first.Item)) keeps ??= new(BacklogKeepsOpen.Word, BacklogClosingWord.MissingText(first.Item));
         if (keeps is not null)
         {
             Move(id, pid, BacklogCloseEvent.Looked, keeps);
@@ -370,7 +372,7 @@ internal sealed partial class BacklogService
             {
                 State = BacklogStates.Running, Reopened = true, ReopenedAt = Now, Begin = null, ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, Owner = _owner,
                 RanIn = ended.RanIn ?? folder, WorktreeState = i.Worktree is null ? i.WorktreeState : "active",
-                EndedAt = null, ExitCode = null, Reason = null, Close = null, Landing = null, LandingSaid = null, WentOnAfterWord = false, Silence = null, Unsolved = false, ReleasedFiles = null,
+                EndedAt = null, ExitCode = null, Reason = null, Close = null, Landing = null, LandingSaid = null, WentOnAfterWord = false, Silence = null, RefusedStep = null, Unsolved = false, ReleasedFiles = null,
                 StayOpen = new(Now + BacklogStayOpen.Most, Now, UntilTyped: true),
             });
             if (opening is not null) (_startUnderWay, _startedProcess) = (true, opening.ProcessId);
@@ -393,7 +395,7 @@ internal sealed partial class BacklogService
                 : left with
                 {
                     State = ended.State, Reopened = ended.Reopened, ProcessId = ended.ProcessId, DaemonInstanceId = ended.DaemonInstanceId, Owner = ended.Owner, RanIn = ended.RanIn,
-                    EndedAt = ended.EndedAt, ExitCode = ended.ExitCode, Reason = ended.Reason, Close = ended.Close, Landing = ended.Landing, LandingSaid = ended.LandingSaid, WentOnAfterWord = ended.WentOnAfterWord, Silence = ended.Silence,
+                    EndedAt = ended.EndedAt, ExitCode = ended.ExitCode, Reason = ended.Reason, Close = ended.Close, Landing = ended.Landing, LandingSaid = ended.LandingSaid, WentOnAfterWord = ended.WentOnAfterWord, Silence = ended.Silence, RefusedStep = ended.RefusedStep,
                     Unsolved = ended.Unsolved, StayOpen = ended.StayOpen, ReleasedFiles = ended.ReleasedFiles,
                 });
             var said = result.Reason ?? "its terminal could not be opened";

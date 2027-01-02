@@ -39,6 +39,14 @@ internal sealed record BacklogSilence(BacklogSilenceStep Step, int Reminders, Da
 }
 
 /// <summary>
+/// A step of an item's agent that its permission check refused: it may still be to do, and work on main does not say that it is not. Kept once
+/// <paramref name="Settled"/>, because the terminal goes on telling of it.
+/// </summary>
+/// <param name="At">When it was refused, the last one.</param>
+/// <param name="Settled">A closing word was given since, or the user gave its agent more to do.</param>
+internal sealed record BacklogRefusedStep(DateTime At, bool Settled = false);
+
+/// <summary>
 /// The closing word of an item: what its agent or the user said of how it ends (<see cref="BacklogItem.LandingSaid"/>,
 /// <see cref="BacklogItem.Unsolved"/>), what that makes of its work (<see cref="BacklogItem.Landing"/>), and whether its task was solved.
 /// The one place where an ending is judged. Pure: <see cref="BacklogService"/> brings what it knows of the agent's turn and saves the outcome.
@@ -69,11 +77,26 @@ internal static class BacklogClosingWord
 
     /// <summary>
     /// Whether work of the item's own that is on main says that its task is solved, so that no word is needed. One that changed nothing has
-    /// nothing to show, and needs the word; one that settles old branches shows it by their being settled.
+    /// nothing to show, and needs the word; one that settles old branches shows it by their being settled. Nor does it after a refused step.
     /// </summary>
     /// <param name="nothingLeft">Somebody has just seen that nothing of its work is missing from main.</param>
     internal static bool IsShownByWork(BacklogItem i, bool nothingLeft = false) =>
-        i.Worked && i.Landing == BacklogLanding.Landed || nothingLeft && (i.Worked || i.SettlesBranches);
+        !IsStepLeft(i) && (i.Worked && i.Landing == BacklogLanding.Landed || nothingLeft && (i.Worked || i.SettlesBranches));
+
+    /// <summary>A step of its agent's was refused, and nobody has said since how it ended or given it more to do.</summary>
+    internal static bool IsStepLeft(BacklogItem i) => i.RefusedStep is { Settled: false } && !IsGiven(i);
+
+    /// <summary>The item with what its terminal tells of a refused step, and of the user's last prompt; the same one when that is nothing new.</summary>
+    internal static BacklogItem WithRefusedStep(BacklogItem i, DateTime? refusedAt, DateTime? userPromptAt)
+    {
+        var step = refusedAt is { } at && !(at <= i.RefusedStep?.At) ? new BacklogRefusedStep(at) : i.RefusedStep;
+        if (step is { Settled: false } && userPromptAt > step.At) step = step with { Settled = true };
+        return step == i.RefusedStep ? i : i with { RefusedStep = step };
+    }
+
+    /// <summary>Why its agent's silence keeps it open.</summary>
+    internal static string MissingText(BacklogItem i) =>
+        IsStepLeft(i) ? "a step of its was refused and may still be to do, and its agent has not said how it ended" : "its agent has not said how it ended";
 
     /// <summary>
     /// The item as its terminal has ended. One that ended well by its exit code, or was closed by the daemon, and neither has a word nor work on
@@ -114,7 +137,9 @@ internal static class BacklogClosingWord
         if (word == BacklogLanding.GivenUp) said = said.Unsolved || !maySayUnsolved ? said : said with { Unsolved = true };
         // It was solved after all.
         else if (said.Unsolved && (said.Landing == word || said.LandingSaid == word)) said = said with { Unsolved = false };
-        return said.Silence is not null && (IsGiven(said) || said.Landing == word) ? said with { Silence = null } : said;
+        if (!IsGiven(said) && said.Landing != word) return said;
+        if (said.RefusedStep is { Settled: false } step) said = said with { RefusedStep = step with { Settled = true } };
+        return said.Silence is not null ? said with { Silence = null } : said;
     }
 
     /// <summary>Whether <paramref name="word"/> counts for the item as it is after <see cref="Say"/>, now or once its agent's turn is over.</summary>

@@ -465,7 +465,7 @@ What keeps a finished one open is on the item (`close.reason`), and every client
 | Reason | What it is |
 |---|---|
 | `unsolved` | it was said that its task is not solved |
-| `word` | its agent has not said how it ended, and is being reminded |
+| `word` | its agent has not said how it ended, and is being reminded; or a step of its was refused, and nobody has said since how it ended |
 | `stay` | somebody asked for it, until a time |
 | `needsInput` | its agent said that it needs the user to type at its prompt |
 | `mail` | a message it has not read |
@@ -500,12 +500,16 @@ What keeps a finished one open is on the item (`close.reason`), and every client
 - **A worktree kept with "its branch could not be read"** is looked at again, up to five times while the daemon runs, each time a minute later than the last: a git that gave no answer says
   nothing of the worktree.
 - **Silence is not done.** An agent says how its item ended with `bctl backlog done ID`, or `--given-up` (the closing word; its start note says so, with a tracker or without one).
-  An exit code of 0, or a session the daemon closed, says nothing of the task. The one other proof is work of the item's own that is on main, and not while a question of its is open.
+  An exit code of 0, or a session the daemon closed, says nothing of the task. The one other proof is work of the item's own that is on main, and not while a question of its is open or a step of its was refused.
+- **A refused step may still be to do** (`refusedStep` on the item). Merged work used to speak for an agent whose next step, pushing a release's tag, Claude's own permission check had refused: its
+  session closed and its task was told as done. That check's refusal (the `PermissionDenied` hook, of the agent itself and not of a subagent) now takes the word of merged work away, whatever the agent
+  ran afterwards. It is reminded like any other, and its session stays open also after the second reminder, until a closing word or the user's own next prompt. A line the daemon types settles nothing.
+  A refusal by the user at a dialog, or by another hook, is not told of and does not count.
 - **It is reminded** (`BacklogService.Reminders.cs`) once it has finished without a word: a line typed at its idle prompt, as BeagleTerm's notes are, never into what the user is writing.
   Not while something in the table above goes on (a window on it is no reason, an open pull request is), while the backlog is paused, or at its account's usage limit. agy never says whether it
   asked something, so it is reminded after five idle minutes. Twice at most: the second after its next turn, or five minutes. A turn it has by itself, for mail or for the reminder, does not begin
   the count anew; the user's own prompt and a closing word do. The count is on the item (`silence`), on record before the line is typed, so a daemon that takes over repeats nothing.
-- **Then it ended without closing** (`unclosed` on the wire, words to show). The session closes like any other. The task keeps its lease, neither done nor offered to anybody, until its agent or the user
+- **Then it ended without closing** (`unclosed` on the wire, words to show). The session closes like any other, unless a step of its was refused. The task keeps its lease, neither done nor offered to anybody, until its agent or the user
   says how it ended, its work gets to main, or it is reopened. Nothing forgets such an item by itself, and `bctl backlog list` shows it without `--all`.
 - **A closing word outlives a turn the user did not begin.** A message that came after the word used to take it back for good, and the item held its files until somebody said it again. Now it holds
   them for that turn; when that is over and left nothing new in its folder, the word counts again. The user's own prompt takes it back.
