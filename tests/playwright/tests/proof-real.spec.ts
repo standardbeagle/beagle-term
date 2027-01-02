@@ -21,6 +21,9 @@ const ask = <T>(page: Page, type: string, payload: Record<string, unknown> = {})
   return request(type, payload, { timeoutMs: 30_000 });
 }, { type, payload }) as Promise<T>;
 
+/** One act on the page: a hidden or covered button fails there, not when the whole test is over. */
+const STEP = 30_000;
+
 type Item = { id: string; state: string; processId?: string };
 
 /** As the user's own shell, outside every terminal: it may hand in for any item. */
@@ -38,6 +41,7 @@ async function openPhone(browser: Browser, baseURL: string | undefined): Promise
   delete iphone.defaultBrowserType;
   const phone = await (await browser.newContext({ ...iphone, baseURL })).newPage();
   await phone.goto('/m/?scopes=agents');
+  phone.setDefaultTimeout(STEP);
   await expect(phone.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 30_000 });
   return phone;
 }
@@ -58,6 +62,7 @@ test.afterEach(async ({ localPage }) => {
 
 test('finished work is looked at, sent back and accepted, in the window and on the phone', async ({ localPage, browser, baseURL, tempDir }) => {
   test.setTimeout(300_000);
+  localPage.setDefaultTimeout(STEP);
   await resetAppState(localPage);
   const project = CLIP ? 'orchard' : `orchard-${randomUUID().slice(0, 8)}`;
   const repo = tempDir.file(project);
@@ -87,6 +92,7 @@ test('finished work is looked at, sent back and accepted, in the window and on t
     await ask(localPage, 'backlog:finish', { id: item.id, landed: true });
 
     window = (await filmed(browser, baseURL)) ?? localPage;
+    window.setDefaultTimeout(STEP);
     await say(window, 'An agent has finished a task. Its proof is on the project’s page.', 5);
     const frame = await openProject(window, project);
     await frame.getByTestId('work-show-finished').click();
@@ -132,19 +138,23 @@ test('finished work is looked at, sent back and accepted, in the window and on t
     await expect(phone.locator('iframe').contentFrame().getByText('Before', { exact: true })).toBeVisible({ timeout: 30_000 });
     await shot(phone, 'phone-presentation');
     // A page takes the whole phone; Back leaves it.
-    await phone.getByTestId('page-full').tap({ timeout: 30_000 });
+    await phone.getByTestId('page-full').tap();
     await expect(held.getByTestId('proof-open-presentation')).toHaveText('Open');
     expect(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the phone scrolls sideways').toBe(true);
-    await held.getByTestId('proof-accept').tap({ timeout: 30_000 });
+    await held.getByTestId('proof-accept').tap();
     await expect(proof, 'what the phone accepted is accepted in the window').toHaveAttribute('data-stage', 'accepted', { timeout: 30_000 });
     await say(window, 'The presentation came, and it was accepted on the phone.', 6);
 
+    // The detail can lie over the page.
+    await window.getByTestId('plan-detail').getByRole('button', { name: 'Close the detail' }).click();
     const sums = frame.getByTestId('project-summaries');
     await sums.getByTestId('summary-write').first().click();
     await expect(sums.getByTestId('proof-draft')).toHaveAttribute('data-stage', 'unwritten', { timeout: 60_000 });
     await shot(window, 'summary');
     await say(window, 'You can also have a project’s finished work summed up over a time you pick.', 6);
   } catch (error) {
+    // First: what fails in the clean-up would hide it.
+    console.log(`[proof] ${error instanceof Error ? error.stack : error}`);
     console.log(`[proof] window:\n${(await window.getByTestId('plan-frame').innerText({ timeout: 5_000 }).catch(() => 'no Projects page')).slice(-3000)}`);
     if (phone) console.log(`[proof] phone:\n${(await phone.locator('body').innerText().catch(() => '')).slice(-2000)}`);
     throw error;
