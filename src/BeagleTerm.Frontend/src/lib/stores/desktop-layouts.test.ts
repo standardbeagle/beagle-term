@@ -58,10 +58,11 @@ describe('desktop layouts', () => {
 
   it('runs a waiting terminal only with what the daemon answered to Start', async () => {
     refuses('Unknown process');
-    expect(await desktopLayouts.start('srv')).toBe('Unknown process');
+    expect(await desktopLayouts.start('srv', ['npm', 'run', 'dev'])).toBe('Unknown process');
     expect(desktopStore.remote.startWaiting).not.toHaveBeenCalled();
     answers({ started: true, command: 'npm', args: ['run', 'dev'] });
-    expect(await desktopLayouts.start('srv')).toBeNull();
+    expect(await desktopLayouts.start('srv', ['npm', 'run', 'dev'])).toBeNull();
+    expect(tryRequest).toHaveBeenLastCalledWith('desktop:startWaiting', { processId: 'srv', waiting: ['npm', 'run', 'dev'] });
     expect(desktopStore.remote.startWaiting).toHaveBeenCalledWith('srv', 'npm', ['run', 'dev']);
   });
 });

@@ -75,7 +75,7 @@ internal static partial class DesktopLayoutParser
     /// A host's address as a file may give it: a scheme BeagleTerm connects with, a user, a name and a port. No password,
     /// no options, and nothing that starts with a dash, which a program given the name would read as an option.
     /// </summary>
-    [GeneratedRegex(@"^(ssh|workspace|mosh|docker|psremote)://([A-Za-z0-9_][A-Za-z0-9_.\-]*@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_][A-Za-z0-9_.\-]*)(:[0-9]{1,5})?$|^wsl://([A-Za-z0-9_][A-Za-z0-9_.\-]*)?$")]
+    [GeneratedRegex(@"^(ssh|workspace|mosh|docker|psremote)://([A-Za-z0-9_][A-Za-z0-9_.\-]*@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_][A-Za-z0-9_.\-]*)(:[0-9]{1,5})?\z|^wsl://([A-Za-z0-9_][A-Za-z0-9_.\-]*)?\z")]
     private static partial Regex HostAddress();
 
     internal static bool IsHost(string uri) => uri.Length <= 256 && HostAddress().IsMatch(uri);
@@ -276,8 +276,12 @@ internal static partial class DesktopLayoutParser
     /// which would show a command in the trust question as another than it is.
     /// </summary>
     internal static bool IsShown(string s, int max) =>
-        s.Length > 0 && s.Length <= max && !s.Any(c => char.GetUnicodeCategory(c)
+        s.Length > 0 && s.Length <= max && !s.EnumerateRunes().Any(r => r == Rune.ReplacementChar || DrawsNothing(r.Value) || Rune.GetUnicodeCategory(r)
             is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator);
+
+    /// <summary>Letters and marks by their category that draw nothing: joiners, fillers and variation selectors.</summary>
+    private static bool DrawsNothing(int rune) => rune is 0x034F or 0x115F or 0x1160 or 0x17B4 or 0x17B5 or 0x2800 or 0x3164 or 0xFFA0
+        or (>= 0x180B and <= 0x180F) or (>= 0xFE00 and <= 0xFE0F) or (>= 0xE0000 and <= 0xE0FFF);
 
     /// <summary>
     /// A path written from the repository's root, tidied; null when it is absolute or leads out. What is on the disk is

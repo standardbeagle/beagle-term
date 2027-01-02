@@ -97,9 +97,9 @@ function createDesktopLayouts() {
       return null;
     },
 
-    /** The user's Start on a waiting terminal; an error's text when it did not start. */
-    async start(processId: string): Promise<string | null> {
-      const outcome = await call<{ command?: string; args?: string[] }>('desktop:startWaiting', { processId });
+    /** The user's Start on a waiting terminal and the command it `shown`; an error's text when it did not start. */
+    async start(processId: string, shown: string[]): Promise<string | null> {
+      const outcome = await call<{ command?: string; args?: string[] }>('desktop:startWaiting', { processId, waiting: shown });
       if (!outcome.ok) return outcome.error.message;
       const { command, args } = outcome.value;
       if (command && args) desktopStore.remote.startWaiting(processId, command, args);

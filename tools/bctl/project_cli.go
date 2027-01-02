@@ -91,12 +91,13 @@ type projectConfigFiles struct {
 		File  string `json:"file"`
 		Line  int    `json:"line"`
 		Tiles []struct {
-			Kind  string   `json:"kind"`
-			Name  string   `json:"name"`
-			Host  string   `json:"host"`
-			Argv  []string `json:"argv"`
-			Waits *bool    `json:"waits"`
-			Shows string   `json:"shows"`
+			Kind   string   `json:"kind"`
+			Name   string   `json:"name"`
+			Folder string   `json:"folder"`
+			Host   string   `json:"host"`
+			Argv   []string `json:"argv"`
+			Waits  *bool    `json:"waits"`
+			Shows  string   `json:"shows"`
 		} `json:"tiles"`
 	} `json:"layouts"`
 	Reserved    []struct {
@@ -316,6 +317,9 @@ func printLayouts(out io.Writer, c *projectConfigFiles) {
 				what = "waits for Start: " + shownCommand(t.Argv)
 			case t.Shows != "":
 				what += " " + t.Shows
+			}
+			if t.Folder != "" {
+				what += "  in " + t.Folder
 			}
 			if t.Host != "" {
 				what += "  on " + t.Host

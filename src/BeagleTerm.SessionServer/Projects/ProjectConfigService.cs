@@ -307,29 +307,30 @@ internal sealed partial class ProjectConfigService
                   .Append(", for `").Append(Code(string.Join(" or ", r.Matches.Select(m => m.Pattern)))).Append("`)\n");
             sb.Append('\n');
         }
-        // Every command and every host, whole: what is left out of this list would be trusted unseen.
+        // Every command and every host, whole: what is left out of this list would be trusted unseen. A name or a text from the
+        // repository stands only in list items: in a paragraph, a "$$" in it would begin a formula that swallows what follows.
         foreach (var l in view.Parsed.Layouts)
         {
-            sb.Append("**Desktop layout `").Append(Code(l.Name)).Append("`** (").Append(Code(l.File)).Append("), when someone opens it:\n\n");
+            sb.Append("**Desktop layout `").Append(Code(l.Name)).Append("`**, when someone opens it:\n\n- from the file `").Append(Code(l.File)).Append("`\n");
             foreach (var t in l.Tiles)
             {
                 sb.Append("- ");
                 if (t.Kind == LayoutTile.Terminal)
-                    sb.Append(t.Waits ? "waits for Start: `" : "**starts at once**: `").Append(Whole(t.CommandLine)).Append('`');
-                else if (t.Shows is { } shows) sb.Append(t.Kind == LayoutTile.Browser ? "shows the page `" : "shows the file `").Append(Whole(shows)).Append('`');
+                    sb.Append(t.Waits ? "waits for Start: " : "**starts at once**: ").Append(Whole(t.CommandLine));
+                else if (t.Shows is { } shows) sb.Append(t.Kind == LayoutTile.Browser ? "shows the page " : "shows the file ").Append(Whole(shows));
                 else sb.Append("a console");
-                if (t.Host is { } host) sb.Append(" on **another host**, `").Append(Whole(host)).Append('`');
-                else if (t.Folder is { } folder) sb.Append(" in `").Append(Whole(folder)).Append('`');
+                if (t.Host is { } host) sb.Append(" on **another host**, ").Append(Whole(host));
+                else if (t.Folder is { } folder) sb.Append(" in ").Append(Whole(folder));
                 sb.Append('\n');
             }
             sb.Append('\n');
         }
         var others = view.Parsed.Recognizers.Where(r => r.Parser.Type != RecognizerParser.Exec).ToList();
         if (others.Count > 0)
-            sb.Append("Recognizers: ").Append(string.Join(", ", others.Take(MaxListed).Select(r => Code(r.Name)))).Append(".\n\n");
+            sb.Append("- Recognizers: ").Append(string.Join(", ", others.Take(MaxListed).Select(r => Code(r.Name)))).Append("\n\n");
         if (view.Parsed.Reserved.Count > 0)
-            sb.Append("Stored for a later version, not used yet: ")
-              .Append(string.Join(", ", view.Parsed.Reserved.Take(MaxListed).Select(s => s.Section + (s.Name is null ? "" : " " + Code(s.Name))))).Append(".\n\n");
+            sb.Append("- Stored for a later version, not used yet: ")
+              .Append(string.Join(", ", view.Parsed.Reserved.Take(MaxListed).Select(s => s.Section + (s.Name is null ? "" : " " + Code(s.Name))))).Append("\n\n");
         var errors = view.Errors.ToList();
         if (errors.Count > 0)
         {
@@ -345,13 +346,26 @@ internal sealed partial class ProjectConfigService
     /// <summary>Text from a repository, made safe inside a markdown code span: one line, no backticks, bounded.</summary>
     private static string Code(string s)
     {
-        var t = Whole(s);
+        var t = OneLine(s).Replace('`', '\'');
         return t.Length <= 200 ? t : t[..199] + "…";
     }
 
-    /// <summary><see cref="Code"/> without the bound, for what the user must see all of; its length is bounded where it is parsed.</summary>
-    private static string Whole(string s) =>
-        new(s.Select(c => char.IsControl(c) ? ' ' : c == '`' ? '\'' : c).ToArray());
+    /// <summary>
+    /// What the user must see all of, as it is, in a code span of its own: no bound (its length is bounded where it is parsed), and a
+    /// backtick stays one, since in a command it runs something. The span's fence is longer than any run of them inside.
+    /// </summary>
+    private static string Whole(string s)
+    {
+        var text = OneLine(s);
+        var fence = new string('`', Backticks().Matches(text).Select(m => m.Length).DefaultIfEmpty(0).Max() + 1);
+        var pad = text.StartsWith('`') || text.EndsWith('`') ? " " : "";
+        return fence + pad + text + pad + fence;
+    }
+
+    [GeneratedRegex("`+")]
+    private static partial Regex Backticks();
+
+    private static string OneLine(string s) => new(s.Select(c => char.IsControl(c) ? ' ' : c).ToArray());
 
     /// <summary>
     /// The user pressed a button on a notice (<c>notice.action</c>, a window's act). Null when it is not this service's question.

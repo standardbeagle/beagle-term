@@ -237,9 +237,10 @@ public sealed partial class LayoutService
 
     /// <summary>
     /// The user starts a waiting terminal: its command becomes what the tile runs and no longer waits. The desktop it is on,
-    /// and whether it waited; null for a process no desktop has.
+    /// whether it waited, and whether it waits with another command than the one <paramref name="shown"/> to the user, which
+    /// starts nothing; null for a process no desktop has.
     /// </summary>
-    public (string DesktopId, bool Started)? StartWaiting(string processId)
+    public (string DesktopId, bool Started, bool Changed)? StartWaiting(string processId, IReadOnlyList<string> shown)
     {
         lock (_lock)
         {
@@ -248,7 +249,8 @@ public sealed partial class LayoutService
             {
                 var idx = d.Processes.FindIndex(p => p.Id == processId);
                 if (idx < 0) continue;
-                if (d.Processes[idx] is not { Waiting: { Count: > 0 } waiting } p) return (d.Id, false);
+                if (d.Processes[idx] is not { Waiting: { Count: > 0 } waiting } p) return (d.Id, false, false);
+                if (!waiting.SequenceEqual(shown, StringComparer.Ordinal)) return (d.Id, false, true);
                 d.Processes[idx] = p with { Command = waiting[0], Args = [.. waiting.Skip(1)], Waiting = null };
                 try { PersistLocked(d.Id); }
                 catch
@@ -256,7 +258,7 @@ public sealed partial class LayoutService
                     d.Processes[idx] = p;
                     throw;
                 }
-                return (d.Id, true);
+                return (d.Id, true, false);
             }
             return null;
         }
@@ -575,6 +577,9 @@ public sealed partial class LayoutService
             // A re-add that does not carry the daemon linkage (the frontend re-sends a process
             // for a move or a rename) must not erase it: it is the only evidence restore has for
             // whether a desktop-level PTY still lives. Same rule as RecordAttachment.
+            // A waiting command is the layout's until the user's Start (StartWaiting): a re-add neither starts nor replaces it.
+            if (prior?.Waiting is not null && process.DaemonProcessId is null)
+                process = process with { Command = prior.Command, Args = null, Waiting = prior.Waiting };
             var stored = process with
             {
                 DesktopId = desktopId,
@@ -590,8 +595,8 @@ public sealed partial class LayoutService
                         : prior?.DaemonInstanceId),
                 SessionKey = process.SessionKey ?? prior?.SessionKey,
                 Args = process.Args ?? prior?.Args,
-                // A re-add that says nothing keeps a waiting command waiting; one that has a command of its own, or a
-                // process, was started. Kept beside either, it would offer to start a second one.
+                // One that has a command of its own, or a process, was started: kept beside either, it would offer to
+                // start a second one.
                 Waiting = process.Args is null && process.DaemonProcessId is null && prior is not { Args: not null }
                     ? process.Waiting ?? prior?.Waiting : null,
                 // A re-add (rename, restore) never says where the process is shown; only

@@ -107,7 +107,7 @@ internal sealed partial class DesktopLayoutSaver(string root, Func<ProcessSnapsh
     /// <summary>A name to read and to refer to: the row's own, once each, and never one that carries a secret of its command line.</summary>
     private string NameFor(ProcessSnapshot p)
     {
-        var name = new string([.. p.Name.Where(c => DesktopLayoutParser.IsShown(c.ToString(), 1))]).Trim();
+        var name = string.Concat(p.Name.EnumerateRunes().Where(r => DesktopLayoutParser.IsShown(r.ToString(), 2))).Trim();
         if (name.Length == 0 || LooksSecret(name.Split(' ')))
             name = p.Type == "pty" && p.Command is { Length: > 0 } c && !LooksSecret([c]) ? c.Split('/', '\\')[^1] : p.Type == "pty" ? LayoutTile.Terminal : p.Type;
         if (name.Length > DesktopLayoutParser.MaxTileNameChars - 8) name = name[..(DesktopLayoutParser.MaxTileNameChars - 8)].TrimEnd();

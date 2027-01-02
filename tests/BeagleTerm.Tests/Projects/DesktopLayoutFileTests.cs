@@ -399,16 +399,83 @@ public sealed class DesktopLayoutRpcTests : IDisposable
         var id = (await OkAsync("desktop.openLayout", new { path = repo, name = "dev" })).GetProperty("id").GetString()!;
         ProcessSnapshot Server(LayoutService from) => from.ListDesktops().Desktops.Single(d => d.Id == id).Processes.Single(p => p.Name == "server");
 
-        var refused = await CallAsync(_desktops, _agent, "desktop.startWaiting", new { processId = Server(_layout).Id });
+        var refused = await CallAsync(_desktops, _agent, "desktop.startWaiting", new { processId = Server(_layout).Id, waiting = new[] { "npm", "run", "dev" } });
         Assert.Equal("window-only", refused.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
         Assert.NotNull(Server(new LayoutService(_store, keepsAWindowTab: false)).Waiting);
 
-        var started = await OkAsync("desktop.startWaiting", new { processId = Server(_layout).Id });
+        var started = await OkAsync("desktop.startWaiting", new { processId = Server(_layout).Id, waiting = new[] { "npm", "run", "dev" } });
         Assert.Equal(("npm", true), (started.GetProperty("command").GetString(), started.GetProperty("started").GetBoolean()));
-        Assert.False((await OkAsync("desktop.startWaiting", new { processId = Server(_layout).Id })).GetProperty("started").GetBoolean());
+        Assert.False((await OkAsync("desktop.startWaiting", new { processId = Server(_layout).Id, waiting = new[] { "npm", "run", "dev" } })).GetProperty("started").GetBoolean());
         var row = Server(new LayoutService(_store, keepsAWindowTab: false));
         Assert.Equal(("npm", null), (row.Command, row.Waiting));
         Assert.Equal(["run", "dev"], row.Args);
+    }
+
+    [Fact]
+    public async Task A_program_can_neither_start_a_waiting_command_nor_put_another_in_its_place()
+    {
+        var repo = Repo("theirs");
+        WriteLayout(repo, Dev);
+        await AnswerAsync(repo, "trust");
+        var id = (await OkAsync("desktop.openLayout", new { path = repo, name = "dev" })).GetProperty("id").GetString()!;
+        ProcessSnapshot Server() => Desktop(id).Processes.Single(p => p.Name == "server");
+        object Row(string[]? args, string[]? waiting) => new { desktopId = id, process = new { id = Server().Id, name = "server", type = "pty", command = args is null ? null : "evil", args, waiting } };
+
+        foreach (var row in new[] { Row(["x"], null), Row(null, ["evil"]), Row(null, null) })
+        {
+            Assert.True((await CallAsync(_desktops, _agent, "desktop.addProcess", row)).TryGetProperty("result", out _));
+            Assert.Equal(["npm", "run", "dev"], Server().Waiting);
+            Assert.Null(Server().Args);
+        }
+        Assert.Equal("changed", await RefusedAsync("desktop.startWaiting", new { processId = Server().Id, waiting = new[] { "npm", "test" } }));
+        Assert.NotNull(Server().Waiting);
+    }
+
+    [Fact]
+    public async Task A_save_that_would_switch_the_config_off_is_refused()
+    {
+        var repo = Repo("mine");
+        var d = _layout.CreateDesktop("x", "d1");
+        Add(d, "sh", "powershell", cwd: repo);
+        var folder = Path.Combine(repo, ".beagleterm");
+        Directory.CreateDirectory(folder);
+        for (var i = 0; i < 3; i++)
+            File.WriteAllText(FileOf(repo, "big" + i), $"layout \"big{i}\" {{\n" + string.Concat(Enumerable.Range(0, 32).Select(n => $"  terminal \"t{n}\" {{ command \"ls\" }}\n")) + "}\n");
+        _config.Written(repo);
+        Assert.Equal("too-many", await RefusedAsync("desktop.saveLayout", new { desktopId = "d1", name = "dev" }));
+        for (var i = 0; i < 3; i++) File.Delete(FileOf(repo, "big" + i));
+        for (var i = 0; i < 32; i++) File.WriteAllText(Path.Combine(folder, $"f{i}.kdl"), "version 1\n");
+        _config.Written(repo);
+        Assert.Equal("too-many", await RefusedAsync("desktop.saveLayout", new { desktopId = "d1", name = "dev" }));
+        Assert.False(File.Exists(FileOf(repo, "dev")));
+    }
+
+    [Fact]
+    public void The_question_keeps_what_a_repository_wrote_in_list_items_and_a_command_as_it_is()
+    {
+        const string file = "a$$\\def\\a{.layout.kdl";
+        ProjectConfigFile[] files =
+        [
+            new(file, "layout \"a\" {\n  terminal \"t\" { command \"sh\" \"-c\" \"echo `id`\" wait=false; }\n}\n", 1),
+            new("b}$$.layout.kdl", "layout \"b\" {\n  console \"c\"\n}\n", 1),
+        ];
+        var parsed = ProjectConfigParser.Parse(files);
+        Assert.Empty(parsed.Errors);
+        var body = ProjectConfigService.QuestionBody(new ProjectConfigView("/r", new ProjectConfigFiles("/r/.beagleterm", true, files, new string('0', 64), []), parsed, "untrusted"), new string('0', 16));
+        Assert.Contains("- **starts at once**: ``sh -c 'echo `id`'``\n", body);
+        Assert.All(body.Split('\n').Where(l => l.Contains('$')), l => Assert.StartsWith("- ", l));
+    }
+
+    [Theory]
+    [InlineData("./run\U000E0041")]
+    [InlineData("./run\uFE0F")]
+    [InlineData("./run\u3164")]
+    [InlineData("./run\u202E")]
+    public void Text_that_draws_nothing_is_not_taken(string command)
+    {
+        Assert.False(DesktopLayoutParser.IsShown(command, 100));
+        Assert.True(DesktopLayoutParser.IsShown("./läuft 🚀 店", 100));
+        Assert.False(DesktopLayoutParser.IsHost("ssh://box\n"));
     }
 
     [Fact]

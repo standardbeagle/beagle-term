@@ -15,7 +15,7 @@
   async function start() {
     if (starting) return;
     starting = true;
-    error = await desktopLayouts.start(process.id);
+    error = await desktopLayouts.start(process.id, process.waiting ?? []);
     starting = false;
   }
 </script>

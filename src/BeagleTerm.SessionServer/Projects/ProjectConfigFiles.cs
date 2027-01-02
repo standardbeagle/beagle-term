@@ -131,6 +131,8 @@ internal sealed record ProjectConfigFiles(
         if (incomplete) return new(directory, true, files, null, errors) { Incomplete = true };
         // A file that is refused or forbidden is part of what the user would be trusting: it changes the hash too.
         foreach (var e in errors) { sha.AppendData(Encoding.UTF8.GetBytes("!" + e.File + "\0" + e.Message)); }
+        // A version before desktop layouts asked about these bytes without listing a layout's commands: its answer is not one to them.
+        if (files.Any(f => f.Text.Contains("layout", StringComparison.Ordinal))) sha.AppendData("!layouts are listed"u8);
         var hash = files.Count == 0 && errors.Count == 0 ? null : Convert.ToHexStringLower(sha.GetHashAndReset());
         return new(directory, true, files, hash, errors);
     }

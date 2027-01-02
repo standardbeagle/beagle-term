@@ -124,7 +124,7 @@ sealed class DesktopLayoutOpenDriver : IScenarioDriver
                 try { return await FailsAsync("broken"); }
                 finally { Directory.Move(Path.Combine(_repo, "web-away"), Path.Combine(_repo, "web")); }
             case "start":
-                return Rpc.Refusal(await Rpc.CallAsync(_desktops, Who(r), "desktop.startWaiting", new JsonObject { ["processId"] = _process ?? "none" })) ?? Reply.Done();
+                return Rpc.Refusal(await Rpc.CallAsync(_desktops, Who(r), "desktop.startWaiting", new JsonObject { ["processId"] = _process ?? "none", ["waiting"] = new JsonArray("npm", "run", "dev") })) ?? Reply.Done();
         }
         return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
     }

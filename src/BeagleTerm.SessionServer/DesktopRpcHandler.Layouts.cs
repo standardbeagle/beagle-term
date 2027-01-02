@@ -141,6 +141,12 @@ internal sealed partial class DesktopRpcHandler
                 throw new LayoutRefused($"{relative} exists already", new { reason = "exists", file = relative });
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             GitRpcHandler.ResolveContainedChild(view.Root, relative);
+            // With this file in it the config must still be read, or saving would switch off every layout, or all of the config.
+            var tooMany = !File.Exists(target) && Directory.EnumerateFiles(Path.GetDirectoryName(target)!, "*.kdl").Take(ProjectConfigFiles.MaxFiles).Count() == ProjectConfigFiles.MaxFiles
+                ? $"{ProjectConfigFiles.DirectoryName}/ has {ProjectConfigFiles.MaxFiles} files already, and no more are read"
+                : ProjectConfigParser.Parse([.. view.Files.Files.Where(f => f.Name != file), new ProjectConfigFile(file, text, text.Length)]).Layouts.All(l => l.File != file)
+                    ? $"the layouts of a repository have at most {DesktopLayoutParser.MaxTilesInAll} entries in all" : null;
+            if (tooMany is not null) throw new LayoutRefused($"Nothing was saved: {tooMany}", new { reason = "too-many" });
             AtomicFile.WriteAsync(target, async (stream, token) =>
             {
                 if (stream is FileStream opened) GitRpcHandler.EnsureHandleRemainsContained(view.Root, opened.SafeFileHandle);
@@ -188,7 +194,8 @@ internal sealed partial class DesktopRpcHandler
                 new { reason = "no-window" });
 
         var another = request.GetParam("another") is { ValueKind: System.Text.Json.JsonValueKind.True };
-        if (_layout.ListDesktops().Desktops.Count >= MaxDesktops) throw new Invalid("Desktop limit reached", "too-many-desktops");
+        var desktops = _layout.ListDesktops().Desktops;
+        if (desktops.Count >= MaxDesktops && (another || desktops.All(d => d.OpenedLayout != new Store.OpenedLayout(view.Root, name)))) throw new Invalid("Desktop limit reached", "too-many-desktops");
         var rows = DesktopLayoutRows.Of(layout, view.Root, hereUri, DateTime.UtcNow);
         var (id, added) = _layout.OpenDesktop(rows.Desktop, rows.Processes, layout.Columns, rows.Attachments, another);
         var shownAgain = !added && _layout.ReattachDesktop(id);
@@ -199,7 +206,8 @@ internal sealed partial class DesktopRpcHandler
     }, ct);
 
     /// <summary>
-    /// <c>desktop.startWaiting {processId}</c> → <c>{started, command, args}</c>: the user pressed Start. A window's act only, as trusting is: a
+    /// <c>desktop.startWaiting {processId, waiting}</c> → <c>{started, command, args}</c>: the user pressed Start on the command they
+    /// were shown (<c>waiting</c>); one that is no longer the row's is not started. A window's act only, as trusting is: a
     /// program that could start it would make the waiting worth nothing. Every window that shows the tile then runs its one start.
     /// </summary>
     private Task HandleStartWaiting(ServerClient client, JsonRpcRequest request, CancellationToken ct) => AnswerAsync(client, request, () =>
@@ -207,7 +215,10 @@ internal sealed partial class DesktopRpcHandler
         client.TryDeclareWindow(request);
         if (!client.IsWindow) throw new LayoutRefused("Only the user can start a waiting terminal, in the window", new { reason = "window-only" });
         var processId = Id(request, "processId");
-        if (_layout.StartWaiting(processId) is not { } at) throw new LayoutRefused("Unknown process", new { reason = "not-found" });
+        var shown = request.Params is { ValueKind: System.Text.Json.JsonValueKind.Object } p ? JsonArgs(p, "waiting") : null;
+        if (shown is null) throw new Invalid("Missing 'waiting'");
+        if (_layout.StartWaiting(processId, shown) is not { } at) throw new LayoutRefused("Unknown process", new { reason = "not-found" });
+        if (at.Changed) throw new LayoutRefused("Nothing was started: the command is no longer the one shown here. Reload the window to see it", new { reason = "changed" });
         if (at.Started) Publish("startWaiting", client.Id, OriginRequestId(request), ForDesktop(at.DesktopId, ProcessField(processId)));
         var row = _layout.ListDesktops().Desktops.SelectMany(d => d.Processes).FirstOrDefault(p => p.Id == processId);
         return new { started = at.Started, command = row?.Command, args = row?.Args };

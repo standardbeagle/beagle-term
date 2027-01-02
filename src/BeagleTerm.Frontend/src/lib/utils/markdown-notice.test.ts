@@ -23,6 +23,16 @@ describe('renderNoticeMarkdown', () => {
     expect(el.querySelector('.math-display .katex')).not.toBeNull();
   });
 
+  // The trust question for a repository's config (ProjectConfigService.QuestionBody): what it does not show would be trusted unseen.
+  it('shows a whole list item, whatever formula signs and backticks a repository puts in it', () => {
+    const items = ['from the file `a$$\\def\\a{.layout.kdl`', '**starts at once**: ``sh -c \'echo `id` $$; x $$\'``', 'from the file `b}$$.layout.kdl`'];
+    const el = dom(renderNoticeMarkdown(`**Desktop layout \`a\`**, when someone opens it:\n\n${items.map((i) => `- ${i}`).join('\n')}\n\nTrust it only if you trust it.`));
+    expect([...el.querySelectorAll('li')].map((li) => li.textContent?.trim())).toEqual([
+      'from the file a$$\\def\\a{.layout.kdl', "starts at once: sh -c 'echo `id` $$; x $$'", 'from the file b}$$.layout.kdl'
+    ]);
+    expect(el.querySelector('.math-display')).toBeNull();
+  });
+
   it('leaves mermaid and chart blocks as placeholders holding their source', () => {
     const el = dom(renderNoticeMarkdown('```mermaid\ngraph TD; A-->B\n```\n\n```chart\n{"type":"bar","series":[]}\n```'));
     const blocks = [...el.querySelectorAll<HTMLElement>('.md-rich')];
