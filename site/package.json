@@ -11,6 +11,7 @@
     "build": "node scripts/fetch-films.mjs && astro build",
     "preview": "astro preview",
     "check": "astro check",
+    "test": "node --test \"plugins/*.test.mjs\"",
     "check:old-urls": "node scripts/check-old-urls.mjs",
     "audit": "bash scripts/audit.sh"
   },
