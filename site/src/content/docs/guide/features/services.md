@@ -37,7 +37,7 @@ The list prints five columns: `NAME`, `STATE`, `RESTART`, `PROCESS`, and `COMMAN
 - `ended`: it exited and its restart rule doesn't start it again.
 - `crash-loop`: it crashed three times in 10 minutes, so BeagleTerm stopped trying.
 - `missing`: its command isn't on this host.
-- `waiting`: only on a host where `tman` restarts programs, when `tman` can't be reached (see [hosts with tman](#upgrades-stops-and-hosts-with-tman)).
+- `waiting`: the service can't start yet, and the line under the list says why. For example, the host doesn't have a secret the service needs until the BeagleTerm window connects, or `tman` can't be reached on a host where it restarts programs (see [hosts with tman](#upgrades-stops-and-hosts-with-tman)).
 - `stopping`: only on a host where `tman` restarts programs, while a stop is still finishing (see [hosts with tman](#upgrades-stops-and-hosts-with-tman)).
 
 When you want a service to stay down, stop it:
