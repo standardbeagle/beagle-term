@@ -1,5 +1,5 @@
 // "Dismiss all": every listed notice that only wants to be read goes with one press, in the window (dismiss-all.svelte.ts) and on the
-// phone (mobile-inbox.svelte.ts, dismissAll). A host deletes such a notice for good, so it is off the lists at once and sent a
+// phone (inbox-clears.svelte.ts, dismissAll). A host deletes such a notice for good, so it is off the lists at once and sent a
 // moment later: until then the press can be undone and nothing has left the page. Meanwhile the notice can be posted again or redrawn
 // under its id, and says something the user never saw.
 //
