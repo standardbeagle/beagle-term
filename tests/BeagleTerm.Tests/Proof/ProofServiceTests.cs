@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Proof;
 using Microsoft.Extensions.Time.Testing;
