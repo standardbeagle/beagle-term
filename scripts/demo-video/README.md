@@ -20,6 +20,7 @@ scripts/demo-video/
   finish.sh              the poster of a finished film, and on request a README animation (record.sh runs it)
   lib/spec.mjs           loadSpec(demoDir): house.json with the video's demo.json over it
   lib/voice.mjs          speaks a video's narration where the key is; the runner gets only the sound
+  lib/stamp.mjs          skips a build step when nothing it reads or made has changed
   lib/evidence.py        what a recording cost: stages, cores, memory and every ffmpeg call, for the review
   lib/beagle.mjs         segment helpers: cursor dot, human-paced typing, readiness waits, desktops
   lib/ssh-host.mjs       setup.upstream of a video with an SSH host: the stack plus a container named build-server
@@ -54,8 +55,9 @@ also builds filmcut there, once per pinned engine. What filmcut lacks is named b
 stops. Rehearsals and the voice need none of it. The fleet runners have all of these (`deploy-build-deps.sh` in dev-setup
 installs the three libraries); the agent hub records nothing (it builds nothing), so use `fleet.sh` from there.
 
-`fleet.sh` books 3 cores and 4 GB. Three recordings on 2 January 2027 used 1.0 to 1.3 cores on average, up to 2.8 while the
-MP4 is written, and at most 2.1 GB with the app's container. filmcut itself needs under 300 MB.
+`fleet.sh` books 3 cores and 3 GB, and 4 cores and 3.5 GB for a film with SSH hosts. That has room for the recording and for
+all its containers at their caps. Twelve recordings on 2 January 2027 used 1.3 to 1.8 cores on average and at most 2.2 GB, containers
+included; the MP4 takes 4 to 6 cores for 20 s where the runner has them. filmcut itself needs under 300 MB.
 
 A recording holds its engine until it ends: one that fetches another pin removes the older engines, but not one in use.
 
@@ -77,8 +79,8 @@ beaglectl secret run MINIMAX_AUTH_TOKEN -- node scripts/demo-video/lib/voice.mjs
 scripts/demo-video/record.sh close-the-window
 ```
 
-`record.sh` runs `start-demo-stack.mjs --prepare` (incremental .NET build, frontend deps, a static
-`bctl`, the stack image), records and assembles with the engine, then writes
+`record.sh` runs `start-demo-stack.mjs --prepare` (the .NET build, frontend deps, a static
+`bctl`, the stack image; each step is a stage of its own in the evidence), records and assembles with the engine, then writes
 `<name>.webm`, `<name>.mp4`, `<name>.vtt`, `<name>-poster.webp` and
 `<name>.timing.txt` to `BEAGLE_DEMO_DELIVER/<name>/`, all of them or none, and deletes the raw takes and mezzanines
 (`KEEP_TAKES=1` keeps them for `--only` / `--assemble-only`). The engine's own flags pass through:
@@ -92,8 +94,15 @@ A README animation, `<name>-demo.webp`, is made only on request: `"animation": t
 delivered, `BEAGLE_DEMO_ANIMATION=1 scripts/demo-video/finish.sh <demo-dir>` makes it without recording again.
 
 Two recordings on one machine each take a frontend port of their own (a lock per port). `fleet.sh` keeps its
-fleet-run worktree (`FLEET_NAME`, default `bt-demo-videos`) so the next build is incremental; use
+fleet-run worktree (`FLEET_NAME`, default `bt-demo-videos`) so the next recording needs no build; use
 your own `FLEET_NAME` when another agent is recording, and `fleet-run done --name <it>` at the end.
+
+The .NET build takes about 80 to 110 s of a recording, and is skipped when nothing has changed (`lib/stamp.mjs`): the contents of what it
+reads, uncommitted and untracked files included, its flags, the SDK, and the files it made. In doubt it builds. To force it,
+delete `scripts/demo-video/.bin/dotnet.stamp`. The app shows the last commit that changed what it is built from, not HEAD.
+
+`fleet.sh --each <demo> <demo>` records several films in one run. It builds once, before the first, for what all of them need; if
+that fails, no film is recorded.
 
 ### When a recording fails
 
@@ -169,7 +178,7 @@ By default it runs inside the `stack/Dockerfile` image: it starts `docker run` o
 checkout mounted at `/opt/beagleterm`, hostname `devbox`, the user `demo` (the host's uid, so files
 it writes in the checkout stay yours) and HOME `/home/demo`, publishes only the frontend port, and
 turns the engine's SIGTERM into `docker stop`. The container is capped at `BEAGLE_DEMO_STACK_CPUS`
-(3) and `BEAGLE_DEMO_STACK_MEM` (4g), because docker runs it outside the caller's cgroup. The box
+(2) and `BEAGLE_DEMO_STACK_MEM` (2g), because docker runs it outside the caller's cgroup; `fleet.sh` passes both on. The box
 has git, htop, vim, less, man, tmux and python3-pil for the terminals to use. Inside it:
 
 - one root (`$TMPDIR/beagleterm-demo`, or a fresh `mkdtemp` one if that is taken) holds TMPDIR

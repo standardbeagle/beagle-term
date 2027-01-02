@@ -82,7 +82,7 @@ const labels = ['--label', 'owner=bt-demo-video', '--label', `tman.run=${process
 must(docker('network', 'create', ...labels, '--subnet', `10.213.${port % 256}.0/24`, net), 'docker network create');
 for (const h of hosts) {
   must(docker('run', '-d', '--rm', ...labels, '--name', container(h), '--hostname', h, '--network', net,
-    '--network-alias', h, '--memory', '768m', '-e', 'SSH_AUTH_MODE=keyauth', image), 'docker run ssh host');
+    '--network-alias', h, '--cpus', '0.65', '--memory', '256m', '-e', 'SSH_AUTH_MODE=keyauth', image), 'docker run ssh host');
 }
 log(`${hosts.join(' and ')} up on ${net}`);
 
