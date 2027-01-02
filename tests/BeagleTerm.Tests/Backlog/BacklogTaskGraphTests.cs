@@ -56,6 +56,9 @@ public sealed class BacklogTaskGraphTests
         var a = new PlannedItem("a", "r", null, Holds: false, [], Landed: false, Needs: ["b", "gone"]);
         var b = new PlannedItem("b", "r", Plan(["src"]), Holds: true, [], Landed: false);
         Assert.Equal([Needs("b", "a")], WaitsOf(a, true, b));
+        // The user asked for its plan now: the rule keeps it waiting for that only, and so does the picture.
+        Assert.Empty(WaitsOf(a with { PlanAsked = true }, true, b));
+        Assert.Empty(WaitsOf(a, false, b));
     }
 
     [Fact]
@@ -98,6 +101,8 @@ public sealed class BacklogTaskGraphTests
     [InlineData(BacklogStates.Running, null, false, false, false, TaskStates.Running)]
     [InlineData(BacklogStates.Running, null, false, true, false, TaskStates.NeedsYou)]
     [InlineData(BacklogStates.Running, null, false, false, true, TaskStates.Landing)]
+    // What its agent still asks goes before what it brought to main.
+    [InlineData(BacklogStates.Running, BacklogLanding.Landed, false, true, true, TaskStates.NeedsYou)]
     // Its work is on main, and its terminal is still open.
     [InlineData(BacklogStates.Running, BacklogLanding.Landed, false, false, true, TaskStates.Finished)]
     [InlineData(BacklogStates.Finished, BacklogLanding.Waiting, false, false, false, TaskStates.Landing)]
@@ -105,7 +110,14 @@ public sealed class BacklogTaskGraphTests
     [InlineData(BacklogStates.Finished, BacklogLanding.GivenUp, false, false, false, TaskStates.Finished)]
     [InlineData(BacklogStates.Failed, null, false, false, false, TaskStates.NeedsYou)]
     public void Each_task_stands_in_one_of_six_places(string state, string? landing, bool planAsks, bool agentAsks, bool rests, string expected) =>
-        Assert.Equal(expected, TaskStates.Of(Item(state, landing), planAsks, agentAsks, rests));
+        Assert.Equal(expected, TaskStates.Of(Item(state, landing), planAsks, agentAsks, rests, onMain: landing == BacklogLanding.Landed));
+
+    [Fact]
+    public void A_task_that_gave_only_its_files_up_goes_on_and_one_without_a_host_waits()
+    {
+        Assert.Equal(TaskStates.Running, TaskStates.Of(Item(BacklogStates.Running, BacklogLanding.Landed), false, false, false, onMain: false));
+        Assert.Equal(TaskStates.Waits, TaskStates.Of(Item(BacklogStates.Queued) with { UnassignedHost = true }, false, false, false, onMain: false));
+    }
 
     [Theory]
     [InlineData("fix(chat): the cursor jumps", TaskKinds.Fix)]
@@ -184,6 +196,13 @@ public sealed class BacklogTaskGraphTests
             tasks[0].GetProperty("run").GetProperty("machine").GetString(), tasks[0].GetProperty("run").GetProperty("label").GetString()));
         Assert.Contains("“feat: first”", tasks[1].GetProperty("reason").GetString());
         Assert.Equal([first, second, third], all.GetProperty("chains").EnumerateArray().Single().GetProperty("ids").EnumerateArray().Select(i => i.GetString()));
+
+        // Its agent ended its turn on a question: the card says so, though the terminal itself is only ready.
+        service.FactsOf = _ => new BacklogAgentFacts("ready", OwnWord: true, TurnEnded: true, WakeUps: 0, OpenQuestion: true);
+        await service.TickAsync(CancellationToken.None);
+        var asking = (await AskAsync("backlog.graph", new { })).GetProperty("tasks")[0];
+        Assert.Equal("needs-you", asking.GetProperty("state").GetString());
+        Assert.NotEqual(JsonValueKind.Null, asking.GetProperty("reason").ValueKind);
 
         // One project, with the task of another that it waits for.
         var web = await AskAsync("backlog.graph", new { project = "web" });

@@ -19,14 +19,17 @@ internal static class TaskStates
     /// <param name="planAsks">Its plan has an open question for the user.</param>
     /// <param name="agentAsks">Its agent waits for the user.</param>
     /// <param name="agentRests">Its agent is done with its turn and has nothing left to run.</param>
-    public static string Of(BacklogItem i, bool planAsks, bool agentAsks, bool agentRests) => i switch
+    /// <param name="onMain">Its work is on main, and not only its files given up (<see cref="BacklogService.WorkIsOnMain"/>).</param>
+    public static string Of(BacklogItem i, bool planAsks, bool agentAsks, bool agentRests, bool onMain) => i switch
     {
         { State: BacklogStates.Failed } or { IsUnclosed: true } => NeedsYou,
         { State: BacklogStates.Entered } => planAsks ? NeedsYou : Waits,
-        { IsWaiting: true } => Ready,
-        { Landing: BacklogLanding.Landed or BacklogLanding.GivenUp } => Finished,
+        { IsWaiting: true } => i.UnassignedHost ? Waits : Ready,
+        // Before its work: what reached main does not answer the question its agent still asks.
+        { State: BacklogStates.Running } when agentAsks || i.NotBegun is not null => NeedsYou,
+        { Landing: BacklogLanding.GivenUp } => Finished,
+        _ when onMain => Finished,
         { State: BacklogStates.Finished } => i.Landing == BacklogLanding.Waiting ? Landing : Finished,
-        _ when agentAsks || i.NotBegun is not null => NeedsYou,
         _ => agentRests ? Landing : Running,
     };
 }
@@ -94,7 +97,8 @@ internal static class BacklogTaskGraph
     /// <param name="waits">It has not started. One that has waits for nothing any more.</param>
     public static IEnumerable<TaskWait> WaitsOf(PlannedItem item, bool waits, IReadOnlyDictionary<string, PlannedItem> all, SharedFiles shared)
     {
-        var needs = item.Plan is { } plan ? plan.DependsOn : BacklogReadiness.NeededBeforePlan(item, all);
+        // The overview's word counts only until someone asks for the plan, as in the rule.
+        var needs = item.Plan is { } plan ? plan.DependsOn : item.PlanAsked || !waits ? [] : BacklogReadiness.NeededBeforePlan(item, all);
         foreach (var id in needs.Distinct(StringComparer.Ordinal))
             if (id != item.Id && all.TryGetValue(id, out var needed)) yield return new(id, item.Id, OnFiles: false, Open: waits && !needed.Landed);
         if (!waits) yield break;
@@ -159,11 +163,11 @@ internal static class BacklogTaskGraph
 
 internal sealed partial class BacklogService
 {
-    /// <summary>What each of <paramref name="items"/> stands behind, by the rule that starts them.</summary>
-    internal IReadOnlyList<TaskWait> TaskWaits(IReadOnlyList<BacklogItem> items)
+    /// <summary>What each of <paramref name="items"/> stands behind, by the rule that starts them. Where items start without a plan, none waits for another.</summary>
+    internal IReadOnlyList<TaskWait> TaskWaits(IReadOnlyList<BacklogItem> items, ReadySight sight)
     {
-        var facts = Facts(items).ToDictionary(f => f.Id, StringComparer.Ordinal);
+        var facts = sight.Facts.ToDictionary(f => f.Id, StringComparer.Ordinal);
         return BacklogTaskGraph.WithoutImplied([.. items.Where(i => !i.IsBranchSettler)
-            .SelectMany(i => BacklogTaskGraph.WaitsOf(facts[i.Id], i.IsWaiting, facts, SharedIn(RepositoryOf(i))))]);
+            .SelectMany(i => BacklogTaskGraph.WaitsOf(facts[i.Id], PlansFirst && i.IsWaiting, facts, SharedIn(RepositoryOf(i))))]);
     }
 }

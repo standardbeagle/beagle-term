@@ -22,7 +22,8 @@ internal sealed partial class BacklogRpcHandler
     private object GraphWire(string? project)
     {
         var all = Service.List().OrderBy(i => i.CreatedAt).ThenBy(i => i.Id, StringComparer.Ordinal).ToList();
-        var waits = Service.TaskWaits(all);
+        var sight = Service.LookAt(all);
+        var waits = Service.TaskWaits(all, sight);
         var holds = BacklogTaskGraph.Holds(waits);
         var runs = RunsByTerminal();
         // What a project's task waits for in another project is shown with it: its reason would be missing.
@@ -33,7 +34,7 @@ internal sealed partial class BacklogRpcHandler
         return new
         {
             at = Ms(DateTime.UtcNow),
-            tasks = shown.Select(i => TaskWire(i, holds.GetValueOrDefault(i.Id), i.ProcessId is { } pid ? runs.GetValueOrDefault(pid) : default)).ToArray(),
+            tasks = shown.Select(i => TaskWire(i, sight, holds.GetValueOrDefault(i.Id), i.ProcessId is { } pid ? runs.GetValueOrDefault(pid) : default)).ToArray(),
             waits = waits.Where(w => ids.Contains(w.From) && ids.Contains(w.To))
                 .Select(w => new { from = w.From, to = w.To, kind = w.OnFiles ? "files" : "result", open = w.Open, files = w.Files > 0 ? w.Files : (int?)null }).ToArray(),
             chains = all.GroupBy(i => i.Project, StringComparer.Ordinal).Where(g => project is null || g.Key == project)
@@ -43,11 +44,11 @@ internal sealed partial class BacklogRpcHandler
         };
     }
 
-    private object TaskWire(BacklogItem i, int holds, (string Machine, OutlookRun Run) at)
+    private object TaskWire(BacklogItem i, BacklogService.ReadySight sight, int holds, (string Machine, OutlookRun Run) at)
     {
         var slot = Service.SlotOf(i);
-        var asks = i is { State: BacklogStates.Running, ProcessId: { } pid } && Service.ActivityOf(pid) == "needs-input";
-        var state = TaskStates.Of(i, Service.AsksUser(i), asks, slot is { Finished: true });
+        var asks = i is { State: BacklogStates.Running, ProcessId: { } pid } && (slot is { Asks: true } || Service.ActivityOf(pid) == "needs-input");
+        var state = TaskStates.Of(i, Service.AsksUser(i), asks, slot is { Finished: true }, Service.WorkIsOnMain(i));
         var run = i.State == BacklogStates.Running && state != TaskStates.Finished ? at.Run : null;
         return new
         {
@@ -59,7 +60,7 @@ internal sealed partial class BacklogRpcHandler
             state,
             // Of a finished one: whether its work is on main.
             solved = state == TaskStates.Finished ? i.Landing is { } landing ? landing == BacklogLanding.Landed : i.Succeeded : (bool?)null,
-            reason = Cut(ReasonOf(i, state, slot)),
+            reason = Cut(ReasonOf(i, state, slot, sight)),
             holds,
             agent = i.Agent,
             model = i.Model,
@@ -77,10 +78,10 @@ internal sealed partial class BacklogRpcHandler
     }
 
     /// <summary>Why it is not further, in the words its row in the backlog shows.</summary>
-    private string? ReasonOf(BacklogItem i, string state, BacklogSlot? slot) => state switch
+    private string? ReasonOf(BacklogItem i, string state, BacklogSlot? slot, BacklogService.ReadySight sight) => state switch
     {
-        TaskStates.Waits or TaskStates.Ready => WhyWaits(i),
-        TaskStates.NeedsYou when i.IsWaiting => WhyWaits(i),
+        TaskStates.Waits or TaskStates.Ready => WhyWaits(i, sight),
+        TaskStates.NeedsYou when i.IsWaiting => WhyWaits(i, sight),
         TaskStates.NeedsYou => Service.UnclosedText(i) ?? i.NotBegun?.Screen?.Text ?? slot?.Text ?? i.Reason,
         _ => null,
     };

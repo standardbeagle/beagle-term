@@ -175,6 +175,16 @@ internal sealed partial class BacklogService
     public ReadyVerdict? NotReadyBecause(BacklogItem item, IReadOnlyList<BacklogItem>? all = null) =>
         item.State != BacklogStates.Entered ? null : Weigh(item, Facts(all ?? _store.List()));
 
+    /// <summary>The whole backlog as the rule sees it at one moment: many items are weighed by one look, not by one each.</summary>
+    internal sealed record ReadySight(IReadOnlyCollection<PlannedItem> Facts, IReadOnlyDictionary<string, PutBackWait> PutBack)
+    {
+        public PutBackWait PutBackOf(string id) => PutBack.GetValueOrDefault(id, NoPutBack);
+    }
+
+    internal ReadySight LookAt(IReadOnlyList<BacklogItem> items) => new(Facts(items), PutBackWaits());
+
+    internal ReadyVerdict? NotReadyBecause(BacklogItem item, ReadySight sight) => item.State != BacklogStates.Entered ? null : Weigh(item, sight.Facts);
+
     /// <summary>
     /// Whether its plan's questions wait for the user (<see cref="BacklogPlanQuestions"/> puts them to them). Not of an item that is held back, nor of one that
     /// is planned again: that plan may ask something else, or nothing. Where nobody is left to do that, the questions stand. What was answered is never asked again.

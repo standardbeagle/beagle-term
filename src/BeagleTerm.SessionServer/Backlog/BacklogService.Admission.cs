@@ -134,8 +134,8 @@ internal sealed partial class BacklogService
     }
 
     /// <summary>Why nobody plans an item that waits for its plan; null: the processor is not the reason.</summary>
-    internal string? CpuWaitOfPlan(BacklogItem i) => PlansFirst && PlanWriter is not null && PlanSettings.OnItsOwn && i is { State: BacklogStates.Entered, HeldAt: null, IsPlanDue: false }
-        && _cpuRoom.For(i) is { } cpu && NotReadyBecause(i)?.Why is NotReady.NoPlan or NotReady.PlannedAgain or NotReady.CodeChanged ? cpu : null;
+    internal string? CpuWaitOfPlan(BacklogItem i, ReadyVerdict? known = null) => PlansFirst && PlanWriter is not null && PlanSettings.OnItsOwn && i is { State: BacklogStates.Entered, HeldAt: null, IsPlanDue: false }
+        && _cpuRoom.For(i) is { } cpu && (known ?? NotReadyBecause(i))?.Why is NotReady.NoPlan or NotReady.PlannedAgain or NotReady.CodeChanged ? cpu : null;
 
     /// <summary>Agents that started so lately that the processor does not show yet what they will use. Under <c>_gate</c>.</summary>
     private int YoungAgents()
