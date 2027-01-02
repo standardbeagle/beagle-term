@@ -726,6 +726,7 @@ internal sealed partial class BacklogService
             var (read, rested, compared, left) = (0, 0, 0, 0);
             var refs = new GitRefs();
             var terminals = workEvery > TimeSpan.Zero ? Terminals() : [];
+            var untold = new HashSet<string>(StringComparer.Ordinal);
             foreach (var item in concerned.Where(i => i.IsActive || i.Landing == BacklogLanding.Waiting || IsLeftOnRecord(i)))
             {
                 var at = Now;
@@ -737,14 +738,19 @@ internal sealed partial class BacklogService
                 {
                     read++;
                     if (reading.Phase == FolderPhase.Stale) rested++;
-                    if (IsTold(item, await LookAtWorkAsync(item.Id, refs, ct).ConfigureAwait(false))) _readings[item.Id] = reading.Taken(at, said);
+                    if (IsTold(item, await LookAtWorkAsync(item.Id, refs, ct).ConfigureAwait(false))) _readings[item.Id] = reading.Taken(at, said, item.Worktree is { } wt ? main.Files.Newest(wt.Path) : null);
+                    else _readings[item.Id] = reading with { UntoldAt = at };
                 }
-                else if (reading.Phase == FolderPhase.Read && (said is null || said != reading.Refs))
+                else if (reading.Phase == FolderPhase.Read && (said is null || said != reading.Refs || files is not null && !ReferenceEquals(files, reading.Files)))
                 {
                     compared++;
-                    if (IsTold(item, await LookAtWorkAsync(item.Id, refs, ct, files).ConfigureAwait(false))) _readings[item.Id] = reading with { Refs = said };
+                    if (IsTold(item, await LookAtWorkAsync(item.Id, refs, ct, files).ConfigureAwait(false))) _readings[item.Id] = reading with { Refs = said, Files = files, OpenElsewhere = false };
                 }
-                else left++;
+                else
+                {
+                    left++;
+                    if (reading.Phase == FolderPhase.Stale) untold.Add(item.Id);
+                }
             }
             foreach (var repository in concerned.GroupBy(i => (Name: RepositoryOf(i), BaseBranch: BaseBranchOf(i))))
             {
@@ -753,7 +759,7 @@ internal sealed partial class BacklogService
                 if (now.Head is not { } head || IsFrozen) continue;
                 // Main may just have been fetched.
                 var seen = new GitRefs();
-                foreach (var item in repository.Where(MayHaveLanded))
+                foreach (var item in repository.Where(i => MayHaveLanded(i) && !untold.Contains(i.Id)))
                     await LookAtLandingAsync(folder, item.Id, seen, ct).ConfigureAwait(false);
                 var changed = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
                 foreach (var since in repository.Where(i => i.IsWaiting).Select(i => i.Plan!.CheckedCommit).Distinct(StringComparer.Ordinal).Where(c => c != head))
@@ -779,8 +785,10 @@ internal sealed partial class BacklogService
         if (item.Worktree is { Path: var folder } && Directory.Exists(folder))
         {
             there = true;
-            if (await BacklogMain.StandsAtAsync(folder, refs, ct).ConfigureAwait(false) is { } at) files = Main!.Files.Last(folder, at.Branch, at.Head);
-            moved = files is null;
+            var stands = await BacklogMain.StandsAtAsync(folder, refs, ct).ConfigureAwait(false);
+            if (stands is { } at) files = Main!.Files.Last(folder, at.Branch, at.Head);
+            // Where that can't be told without git, only the time says when to read it again.
+            moved = stands is not null && (files is null || _readings.GetValueOrDefault(item.Id)?.Files is { } told && (told.Branch, told.Head) != (files.Branch, files.Head));
             // Its own agent's rest says more than the output of its terminal.
             activeAt = terminals.Where(t => t.ProcessId != item.ProcessId && Projects.ProjectRegistry.Within(t.Folder, folder)).Max(t => (DateTime?)t.At);
         }
@@ -878,16 +886,28 @@ internal sealed partial class BacklogService
             item = kept;
             Settle();
         }
-        if (unknown || !await main.HasLandedAsync(folder, tip, ct, baseBranch, b => b == item.Worktree?.Branch || tips.GetValueOrDefault(b) == tip, refs, filesOnly: true).ConfigureAwait(false) || await HasOpenWorkAsync(item, ct).ConfigureAwait(false)) return;
+        if (unknown || !await main.HasLandedAsync(folder, tip, ct, baseBranch, b => b == item.Worktree?.Branch || tips.GetValueOrDefault(b) == tip, refs, filesOnly: true).ConfigureAwait(false)) return;
         foreach (var (branch, last) in tips)
             if (!await main.HasLandedAsync(folder, last, ct, baseBranch, b => b == branch, refs, filesOnly: true).ConfigureAwait(false)) return;
         var worked = item.Worked;
         if (item.IsActive)
         {
             worked = await HasOwnWorkAsync(folder, item, [tip, .. tips.Values], ct).ConfigureAwait(false);
-            if (!worked && rest is { Kind: BacklogSlotKind.Unsure, Free: false } || await HasOpenFilesElsewhereAsync(item, ct).ConfigureAwait(false)) return;
-            ReadSlots();
+            if (!worked && rest is { Kind: BacklogSlotKind.Unsure, Free: false }) return;
         }
+        // Git reads whole folders for these, so they come last.
+        if (await HasOpenWorkAsync(item, ct).ConfigureAwait(false))
+        {
+            // The last reading did not know of it: the next look reads the folder, and the item holds what is there.
+            _readings.Remove(id);
+            return;
+        }
+        if (item.IsActive && await HasOpenFilesElsewhereAsync(item, ct).ConfigureAwait(false))
+        {
+            if (_readings.GetValueOrDefault(id) is { } last) _readings[id] = last with { OpenElsewhere = true };
+            return;
+        }
+        if (item.IsActive) ReadSlots();
         if (IsFrozen) return;
         // Its agent, or somebody after it, may have gone on while this was read.
         var after = Touch(id, i => i.Landing == item.Landing && i.State == item.State && i.Tip == tip && ReferenceEquals(i.BranchTips, item.BranchTips)
@@ -897,13 +917,13 @@ internal sealed partial class BacklogService
         Settle();
     }
 
-    /// <summary>Whether it is worth reading anew for an item: a branch of its moved, its last commit is on main, and no file is known to be open in its folder.</summary>
+    /// <summary>Whether it is worth reading anew for an item: a branch of its moved, its last commit is on main, and no file is known to be open in its folders.</summary>
     private async Task<bool> MayBeOnMainAsync(string folder, BacklogItem item, string tip, GitRefs seen, CancellationToken ct)
     {
         foreach (var branch in BranchesToRead(item))
             if (await Main!.BranchAsync(folder, branch, ct, BaseBranchOf(item), seen).ConfigureAwait(false) is { } work && (work.Tip is null || work.Tip != item.BranchTips?.GetValueOrDefault(branch))) return true;
-        if (item.Worktree is { Path: var own } && _readings.GetValueOrDefault(item.Id) is { Phase: FolderPhase.Read }
-            && await BacklogMain.StandsAtAsync(own, seen, ct).ConfigureAwait(false) is { } at && Main!.Files.Last(own, at.Branch, at.Head) is { Open: not { Count: 0 } }) return false;
+        if (item.Worktree is { Path: var own } && _readings.GetValueOrDefault(item.Id) is { Phase: FolderPhase.Read } reading
+            && (reading.OpenElsewhere || await BacklogMain.StandsAtAsync(own, seen, ct).ConfigureAwait(false) is { } at && Main!.Files.Last(own, at.Branch, at.Head) is { Open: not { Count: 0 } })) return false;
         return await Main!.HasLandedAsync(folder, tip, ct, BaseBranchOf(item), b => b == item.Worktree?.Branch || item.BranchTips?.GetValueOrDefault(b) == tip, seen, filesOnly: true).ConfigureAwait(false);
     }
 
@@ -998,11 +1018,15 @@ internal sealed partial class BacklogService
         }
         if (IsFrozen) return null;
         if (work is null) return null;
+        // An old reading may add to what the item holds. That something is free again is for a new one to say: the file may have been changed since.
+        if (files is not null && (before.ChangedPaths ?? []).Except(work.Paths, StringComparer.Ordinal).Any()) return await LookAtWorkAsync(id, shared, ct).ConfigureAwait(false);
         bool SameTips(IReadOnlyDictionary<string, string>? was) =>
             (was?.Count ?? 0) == (tips?.Count ?? 0) && (tips ?? []).All(t => was!.GetValueOrDefault(t.Key) == t.Value);
         Touch(id, i =>
         {
             if (i.Worktree?.Path != wt.Path || !(i.HoldsFiles || i.IsActive || IsLeftOnRecord(i))) return i;
+            // A word given meanwhile is measured from a new reading.
+            if (files is not null && (i.Tip != before.Tip || i.Landing != before.Landing || i.LandingSaid != before.LandingSaid)) return i;
             var same = i.Tip == work.Tip && SameTips(i.BranchTips);
             // Git did not say which files: no sign that a freed agent did anything.
             var unread = work.Paths.Contains(BacklogMain.Everything[0]);

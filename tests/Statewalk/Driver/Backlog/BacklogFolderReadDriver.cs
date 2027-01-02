@@ -15,7 +15,7 @@ namespace BeagleTerm.Statewalk;
 ///   tenMinutesPass              FolderReading.GoodFor passes
 ///   otherTerminalActs           BacklogService.Terminals has one in the folder, which did something after the reading
 ///   commitMoves                 git commits in the folder
-///   look…                       BacklogService.WatchAsync, as the timer asks for it
+///   look…                       BacklogService.WatchAsync, as the timer asks for it; git must read the folder, or must not
 ///   changedByHand               the file is written; nothing is told
 ///   letsGo / refused…           BacklogService.ReleaseFilesAsync, for the user
 /// Observed: BacklogService.PhaseOfAsync, the item's changed and released files, and what is in the folder.
@@ -33,6 +33,7 @@ sealed class BacklogFolderReadDriver : IScenarioDriver
     private IReadOnlyList<(string, string, DateTime)> _terminals = [];
     private string _id = "", _folder = "";
     private bool _changed, _openAtRelease;
+    private int _reads;
 
     private string Checkout => Path.Combine(_root, "app");
 
@@ -70,8 +71,17 @@ sealed class BacklogFolderReadDriver : IScenarioDriver
         _backlog.SetPlan(_id, new WorkPlan { Revision = 0, Summary = "x", Touches = ["src"], CheckedCommit = await GitAsync(Checkout, "rev-parse", "HEAD"), CheckedAt = DateTime.UnixEpoch, WrittenBy = WorkPlan.Client, WrittenAt = DateTime.UnixEpoch }, 0);
         for (var i = 0; i < 4 && _folder.Length == 0; i++) await TickAsync();
         if (_folder.Length == 0) return Reply.Fault("the item did not start");
+        // Work that waits for its merge: with nothing to show, the item would be over at the first look.
+        await File.WriteAllTextAsync(Path.Combine(_folder, "done.cs"), "done\n");
+        await GitAsync(_folder, "add", "done.cs");
+        await GitAsync(_folder, "commit", "-q", "-m", "work");
         await LookAsync();
         return null;
+    }
+
+    private void Note(string folder, IReadOnlyList<string> args)
+    {
+        if (folder == _folder && args.Contains("status")) Interlocked.Increment(ref _reads);
     }
 
     private Task TickAsync() => _backlog.TickAsync(CancellationToken.None).WaitAsync(Bound);
@@ -106,7 +116,14 @@ sealed class BacklogFolderReadDriver : IScenarioDriver
                 await GitAsync(_folder, "commit", "-q", "--allow-empty", "-m", "more");
                 break;
             case "lookReads" or "lookFinds" or "lookLeaves":
-                await LookAsync();
+                // A look does what the folder's phase asks for, so a step that names another kind is not one it can take.
+                var phase = await _backlog.PhaseOfAsync(_id, CancellationToken.None).WaitAsync(Bound);
+                if (phase != (r.Action == "lookLeaves" ? FolderPhase.Read : FolderPhase.Stale)) return Reply.Refused("another-look", $"the folder is {phase}");
+                _reads = 0;
+                RepositoryGit.Asked += Note;
+                try { await LookAsync(); }
+                finally { RepositoryGit.Asked -= Note; }
+                if (_reads > 0 != (r.Action != "lookLeaves")) return Reply.Fault($"git read the folder {_reads} times");
                 break;
             case "changedByHand":
                 await File.WriteAllTextAsync(Path.Combine(_folder, TheFile), "changed\n");

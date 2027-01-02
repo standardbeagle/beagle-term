@@ -110,8 +110,8 @@ per item (three times in 24 hours, 30 minutes apart, the first plan included), a
 behind its references changed (`RefsReading`); a look goes by the one that held when it began (`GitRefs`), and each item that may have landed begins anew. The folder of an agent at work is read at most every 30 seconds. That of one that
 rests or has ended is read once, and then only when something was said of the item, its commit, branch or index moved, another terminal in the folder did something, or after ten
 minutes, because nobody says that a person changed a file by hand (`FolderReading.Next`; model [backlog-folder-read](../../states/backlog-folder-read.md)). When only references of the
-repository moved, what was read is compared with main again and git does not read the folder. A reading from before says what an item holds, and never that it is over: a word, a
-landing and letting go of files read the folder then. Looks asked for during one, or within ten seconds of one, are one look (`WatchSoonAsync`). Its line in the server's log says who asked, and how many folders were read, of agents at rest, only compared, and left alone.
+repository moved, what was read is compared with main again and git does not read the folder. A reading from before may say that an item holds more, and never that it holds less or is over: then, and
+for a word, a landing and letting go of files, the folder is read. Where git cannot say what is in a folder, it is asked again after 30 seconds. Looks asked for during one, or within ten seconds of one, are one look (`WatchSoonAsync`). Its line in the server's log says who asked, and how many folders were read, of agents at rest, only compared, and left alone.
 
 **No item waits for that limit.** While an agent may not look again, planning is turned off, the AI account is short, or a look gave no plan, the item is ready all the same: it starts on main
 as it is then, and its agent is told which paths changed since the plan, to compare the two before it edits. Overlaps are still checked. While an item

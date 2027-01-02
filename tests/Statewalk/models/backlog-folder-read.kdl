@@ -84,8 +84,9 @@ machine "Release" {
     state "ReleasedOpen" terminal=#true observe="the item let go of it while a change to it was in the folder"
     instance "release"
 
-    action "letsGo" description="the user lets go of the file: the folder is read, and it is clean" {
+    action "letsGo" description="the user lets go of the file: the folder is read, and it is clean. Once more changes nothing" {
         move from="Held" to="Released"
+        move from="Released" to="Released"
         roles "daemon"
         requires "file is Clean" bound=#true
     }

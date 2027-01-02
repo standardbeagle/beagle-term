@@ -87,9 +87,15 @@ public sealed class BacklogRestingReadTests : IDisposable
         return ids;
     }
 
-    /// <summary>Their turns end, and the time is over in which one may still go on by itself.</summary>
+    /// <summary>They have committed something that is not on main, their turns end, and the time is over in which one may still go on by itself.</summary>
     private async Task Rest(params IEnumerable<string> ids)
     {
+        foreach (var id in ids)
+        {
+            await File.WriteAllTextAsync(Path.Combine(_folders[id], "done.cs"), id);
+            await Git(_folders[id], "add", "done.cs");
+            await Git(_folders[id], "commit", "-q", "-m", "work");
+        }
         foreach (var id in ids) _facts["p-" + id] = new("ready", OwnWord: true, TurnEnded: true, WakeUps: 0, Asked: false, IdleSince: _time.GetUtcNow().UtcDateTime);
         await _service.TickAsync(CancellationToken.None);
         _time.Advance(BacklogService.IdleGrace);
@@ -144,10 +150,10 @@ public sealed class BacklogRestingReadTests : IDisposable
 
         _time.Advance(FolderReading.GoodFor - TimeSpan.FromSeconds(1));
         await Look();
-        Assert.Empty(Get(id).ChangedPaths ?? []);
+        Assert.Equal(["done.cs"], Get(id).ChangedPaths);
         _time.Advance(TimeSpan.FromSeconds(1));
         await Look();
-        Assert.Equal([FileOf(0)], Get(id).ChangedPaths);
+        Assert.Equal(["done.cs", FileOf(0)], Get(id).ChangedPaths);
     }
 
     [Fact]
@@ -158,7 +164,7 @@ public sealed class BacklogRestingReadTests : IDisposable
         await Look();
         await Change(id, FileOf(0));
 
-        var (outcome, _, problem) = await _service.ReleaseFilesAsync(id, ["src/n0"], null, byUser: true, CancellationToken.None);
+        var (outcome, _, problem) = await _service.ReleaseFilesAsync(id, [FileOf(0)], null, byUser: true, CancellationToken.None);
 
         Assert.Equal(BacklogService.Outcome.Refused, outcome);
         Assert.Contains(FileOf(0), problem);
@@ -168,8 +174,6 @@ public sealed class BacklogRestingReadTests : IDisposable
     public async Task Work_that_came_to_main_has_not_landed_while_a_file_changed_by_hand_is_open()
     {
         var id = (await Started(1))[0];
-        await Change(id, FileOf(0));
-        await Git(_folders[id], "commit", "-q", "-a", "-m", "work");
         await Rest(id);
         await Look();
         await File.WriteAllTextAsync(Path.Combine(_folders[id], "by-hand.cs"), "x");
@@ -197,7 +201,7 @@ public sealed class BacklogRestingReadTests : IDisposable
             _service.NudgeOnChange = true;
             Assert.Equal(BacklogService.Outcome.Done, _service.SetLanding(ids[0], BacklogLanding.Landed));
             for (var until = DateTime.UtcNow + TestTimeouts.Hang; Get(ids[0]).ChangedPaths?.Contains(FileOf(0)) != true && DateTime.UtcNow < until;) await Task.Delay(20);
-            Assert.Equal([FileOf(0)], Get(ids[0]).ChangedPaths);
+            Assert.Equal(["done.cs", FileOf(0)], Get(ids[0]).ChangedPaths);
             _service.NudgeOnChange = false;
         });
 
@@ -228,14 +232,38 @@ public sealed class BacklogRestingReadTests : IDisposable
         await Change(ids[0], FileOf(0));
         await Rest(ids);
         await Look();
-        Assert.Equal([FileOf(0)], Get(ids[0]).ChangedPaths);
+        Assert.Equal(["done.cs", FileOf(0)], Get(ids[0]).ChangedPaths);
 
-        // Somebody brings the very same change to main.
-        await File.WriteAllTextAsync(Path.Combine(Checkout, FileOf(0)), "changed\n");
-        await Git(Checkout, "commit", "-q", "-a", "-m", "the same");
+        // Somebody else's work comes to main.
+        await File.WriteAllTextAsync(Path.Combine(Checkout, "other.cs"), "x");
+        await Git(Checkout, "add", "other.cs");
+        await Git(Checkout, "commit", "-q", "-m", "other");
+        _time.Advance(BacklogService.WorkLookEvery);
+        Assert.Empty((await During(Look)).Read);
+        Assert.Equal(["done.cs", FileOf(0)], Get(ids[0]).ChangedPaths);
+
+        // Its own does, and was changed by hand since: that it is free again is not said by what was read before.
+        await File.WriteAllTextAsync(Path.Combine(_folders[ids[0]], "done.cs"), "newer");
+        await Git(Checkout, "merge", "-q", "--no-edit", await Git(_folders[ids[0]], "rev-parse", "HEAD"));
         _time.Advance(BacklogService.WorkLookEvery);
 
-        Assert.Empty((await During(Look)).Read);
+        Assert.Equal([_folders[ids[0]]], (await During(Look)).Read);
+        Assert.Equal(["done.cs", FileOf(0)], Get(ids[0]).ChangedPaths);
+    }
+
+    [Fact]
+    public async Task A_commit_that_another_reader_of_the_folder_saw_first_is_still_told_to_the_item()
+    {
+        var id = (await Started(1))[0];
+        await Rest(id);
+        await Look();
+        await Change(id, FileOf(0));
+        await Git(_folders[id], "commit", "-q", "-a", "-m", "more");
+
+        await _main.Files.ReadAsync(_folders[id], CancellationToken.None);
+        await Look();
+
+        Assert.Equal(["done.cs", FileOf(0)], Get(id).ChangedPaths);
     }
 
     [Fact]

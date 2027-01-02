@@ -19,13 +19,16 @@ internal sealed record FolderFiles(string? Branch, string? Head, IReadOnlyList<F
 internal sealed class WorktreeFiles(TimeProvider time)
 {
     private const int MaxKept = 20_000;
-    private readonly ConcurrentDictionary<string, (FolderFiles Files, (DateTime WrittenAt, long Length) Index)> _last = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (FolderFiles Files, (DateTime WrittenAt, long Length)? Index)> _last = new(StringComparer.Ordinal);
 
     /// <summary>What was last read of a folder; null: nothing, or its commit, its branch or its index moved since.</summary>
     /// <param name="branch">The branch it stands on now; null: none.</param>
     /// <param name="head">The commit it stands on now.</param>
     public FolderFiles? Last(string folder, string? branch, string head) =>
         _last.TryGetValue(folder, out var last) && last.Files.Branch == branch && last.Files.Head == head && IndexOf(folder) == last.Index ? last.Files : null;
+
+    /// <summary>What was last read of a folder, whatever became of it since.</summary>
+    public FolderFiles? Newest(string folder) => _last.TryGetValue(folder, out var last) ? last.Files : null;
 
     /// <summary>The files as they are now; null when git can't tell.</summary>
     public async Task<FolderFiles?> ReadAsync(string folder, CancellationToken ct)
@@ -36,8 +39,9 @@ internal sealed class WorktreeFiles(TimeProvider time)
         var r = await RepositoryGit.ReadAsync(folder, ["-c", "diff.ignoreSubmodules=none", "status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all"], ct).ConfigureAwait(false);
         var files = r is { ExitCode: 0, TimedOut: false, Truncated: false } ? Parse(folder, r.Stdout, at) : null;
         if (_last.Count > MaxKept) _last.Clear();
-        if (files is not null && index is { } then) _last[folder] = (files, then);
-        else _last.TryRemove(folder, out _);
+        if (files is null) _last.TryRemove(folder, out _);
+        // Of two that read at once, the one that began later knows more.
+        else _last.AddOrUpdate(folder, (files, index), (_, had) => had.Files.At > at ? had : (files, index));
         return files;
     }
 
