@@ -90,7 +90,7 @@
   }
 
   .health-badge.unhealthy {
-    background-color: color-mix(in srgb, var(--intent-error) 15%, var(--bg-tertiary));
+    background-color: color-mix(in srgb, var(--intent-error) 12%, var(--bg-tertiary));
     color: var(--tx-error);
   }
 

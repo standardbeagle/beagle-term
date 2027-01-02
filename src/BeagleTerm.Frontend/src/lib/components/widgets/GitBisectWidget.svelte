@@ -546,7 +546,7 @@
   }
 
   .log-bad {
-    background-color: color-mix(in srgb, var(--intent-error) 15%, var(--bg-tertiary));
+    background-color: color-mix(in srgb, var(--intent-error) 12%, var(--bg-tertiary));
     color: var(--tx-error);
   }
 
@@ -583,7 +583,7 @@
   }
 
   .reset-btn:hover:not(:disabled) {
-    background-color: color-mix(in srgb, var(--intent-error) 15%, var(--bg-tertiary));
+    background-color: color-mix(in srgb, var(--intent-error) 12%, var(--bg-tertiary));
     border-color: var(--intent-error);
     color: var(--tx-error);
   }
