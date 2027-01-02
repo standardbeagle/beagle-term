@@ -166,7 +166,7 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
         if (!await model.HasRestrictedAsync(ct).ConfigureAwait(false)) return (null, "The claude on this host can't be kept to reading the project; update it", null, false);
         // With an API key it is on no account.
         var (account, none) = accounts is null || model.HasKey ? (null, null) : await accounts.PickAsync(ct).ConfigureAwait(false);
-        if (none is not null) return (null, none, null, false);
+        if ((none ?? ClaudeCliStateModel.WhyNotOn(account, folder)) is { } why) return (null, why, null, false);
         var answer = await model.AskInAsync(folder, "Read,Grep,Glob", system, question, ct, "json", restricted: true, account, alsoReads: pictures).ConfigureAwait(false);
         var (text, use) = answer is null ? (null, null) : Opened(answer);
         return (text, text is null ? "The planning agent gave no answer" : null, use, true);
