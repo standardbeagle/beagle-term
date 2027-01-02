@@ -77,13 +77,7 @@ h2 { font-size: clamp(1.6rem, 3vw, 2.1rem); letter-spacing: -0.01em; margin: 0 0
   position: relative; border-radius: 14px; overflow: hidden; border: 1px solid var(--brand-border);
   aspect-ratio: 16 / 9; background: var(--brand-surface); box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
 }
-.demo-frame img, .demo-frame video { display: block; width: 100%; height: 100%; object-fit: cover; }
-/* Bottom right, over the poster's empty terminal area, where it covers nothing it shows. */
-.demo-badge {
-  position: absolute; right: 0.85rem; bottom: 0.85rem; z-index: 1;
-  background: rgba(5, 9, 10, 0.9); border: 1px solid var(--brand-accent); color: var(--brand-accent-high);
-  padding: 0.4rem 0.9rem; border-radius: 999px; font-size: 0.9rem; font-weight: 600; white-space: nowrap;
-}
+.demo-frame video { display: block; width: 100%; height: 100%; object-fit: cover; }
 .demo figcaption { color: var(--brand-muted); font-size: 0.95rem; margin-top: 0.75rem; }
 .demo figcaption a { color: var(--brand-accent); }
 
@@ -132,10 +126,6 @@ h2 { font-size: clamp(1.6rem, 3vw, 2.1rem); letter-spacing: -0.01em; margin: 0 0
   .nav-links { flex-wrap: nowrap; gap: 0.75rem; font-size: 0.9rem; }
   .btn.btn-sm { padding: 0.3rem 0.7rem; min-height: 2.25rem; }
   .footer-row { flex-direction: column; align-items: flex-start; }
-  /* A square crop of the poster (posterNarrow) keeps its text legible at phone width. */
-  .demo-placeholder .demo-frame { aspect-ratio: 1 / 1; }
-  /* The square poster keeps its top band empty for the badge. */
-  .demo-badge { font-size: 0.8rem; top: 0.6rem; bottom: auto; right: 50%; transform: translateX(50%); }
 }
 @media (max-width: 400px) {
   /* The link keeps its name (aria-label); the logo alone stands for it on the narrowest phones. */

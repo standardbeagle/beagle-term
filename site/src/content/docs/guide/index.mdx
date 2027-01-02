@@ -10,6 +10,10 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 
 BeagleTerm is a desktop terminal in beta for Windows and Linux, with a macOS preview. Close the window during a build or agent chat and it keeps going: a separate session server owns your terminals, coding-agent chats, desktop layout, and command history, so the window just attaches and detaches. Start with [Install](install/) and [Quick start](first-session/), or browse below.
 
+In this film, `npm run build` gets its own terminal so it doesn't take your prompt: the command bar underneath stays free to pipe `ls -la` into `Select-Object -Last 5` and sort the file table by size, and the Dock icon moves the build into the dock on the right as a live picture. On a second desktop, a scripted coding assistant (not a real model) adds retries to a payments client, and reloading the window brings both desktops back with the build still counting and the assistant's tab flagging a question about running the tests.
+
+![BeagleTerm running npm run build alongside a file table, a scripted coding assistant, and a window reload](film:more-than-one-prompt)
+
 ## What BeagleTerm does
 
 ### Your work outlives the window

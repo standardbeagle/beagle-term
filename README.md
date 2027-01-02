@@ -10,7 +10,9 @@
 
 BeagleTerm is a desktop terminal for Windows and Linux (with a macOS preview) whose sessions run in a background session server, not in the window. Close a tab or the window and your shells, commands, and coding agents keep running, locally or on WSL and SSH hosts. Rebooting the machine the session server runs on, or stopping that server, ends them.
 
-<!-- FILM -->
+[![Play the film: BeagleTerm window with npm run build counting in its own terminal above a file table and a free command bar below](https://raw.githubusercontent.com/standardbeagle/beagle-term-media/629240db5bd35ed2d7600c154a5d934964a0691e/more-than-one-prompt/more-than-one-prompt-poster.webp)](https://dev.standardbeagle.com/beagle-term/#demo-heading)
+
+[Watch the 1:17 film with sound and captions](https://dev.standardbeagle.com/beagle-term/#demo-heading): `npm run build` keeps counting without taking your prompt while you sort a file table, answer a scripted coding assistant, and reload the window.
 
 ## Quick start
 

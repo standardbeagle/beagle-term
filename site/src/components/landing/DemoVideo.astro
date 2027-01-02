@@ -1,37 +1,27 @@
 ---
-// The demo video slot. With `src` it is a native <video> that loads nothing until played (preload="none");
-// without one it shows the poster with a "coming soon" label, at the same size, so swapping the video in
-// changes no layout.
+// A film on the landing page, as the guide plays one (plugins/remark-films.mjs): only the poster and the film's length
+// load until it is started, and a film that is not in the pinned commit (films.json) fails the build.
+import { fileURLToPath } from 'node:url';
+import { publicDir } from 'astro:config/server';
+import { filmFiles } from '../../../plugins/remark-films.mjs';
+
 interface Props {
-  src?: string;
-  poster: string;
-  /** A taller crop of the poster for narrow screens, so its text stays legible on a phone. */
-  posterNarrow?: string;
-  /** What the poster shows, for the placeholder image's alt text. */
-  posterAlt?: string;
+  /** The film's folder in the films' repository. */
+  film: string;
   title: string;
-  caption?: string;
+  caption: string;
 }
-const { src, poster, posterNarrow, posterAlt, title, caption } = Astro.props;
-const type = src?.endsWith('.webm') ? 'video/webm' : 'video/mp4';
+const { film, title, caption } = Astro.props;
+const filmsDir = fileURLToPath(new URL('films', publicDir));
+const files = filmFiles({ filmsDir, base: import.meta.env.BASE_URL }, film);
 ---
-<figure class:list={['demo', { 'demo-placeholder': !src }]}>
+<figure class="demo">
   <div class="demo-frame">
-    {
-      src ? (
-        <video controls preload="none" playsinline poster={poster} width="1280" height="720" aria-label={title}>
-          <source src={src} type={type} />
-        </video>
-      ) : (
-        <>
-          <span class="demo-badge">Illustration · video coming soon</span>
-          <picture>
-            {posterNarrow && <source media="(max-width: 760px)" srcset={posterNarrow} width="720" height="720" />}
-            <img src={poster} width="1280" height="720" alt={posterAlt ?? title} loading="lazy" decoding="async" />
-          </picture>
-        </>
-      )
-    }
+    <video controls preload="metadata" playsinline poster={files.poster} width="1920" height="1080" aria-label={title}>
+      <source src={files.mp4} type="video/mp4" />
+      <source src={files.webm} type="video/webm" />
+      <track kind="captions" src={files.captions} srclang="en" label="English" />
+    </video>
   </div>
-  {caption && <figcaption set:html={caption} />}
+  <figcaption set:html={caption} />
 </figure>
