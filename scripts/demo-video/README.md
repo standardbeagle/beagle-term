@@ -15,9 +15,11 @@ scripts/demo-video/
   start-demo-stack.mjs   the app under demo: an isolated backend + daemon + Vite (setup.upstream)
   stack/Dockerfile       the box the stack runs in: hostname devbox, user demo
   rehearse.mjs           run segments without recording; a screenshot at every d.mark()
+  summit-review.sh       have the summit panel score how a film was made (BEAGLE_DEMO_SUMMIT=1)
   finish.sh              poster still + animated webp from an assembled video (record.sh does this)
   lib/spec.mjs           loadSpec(demoDir): house.json with the video's demo.json over it
   lib/voice.mjs          speaks a video's narration where the key is; the runner gets only the sound
+  lib/evidence.py        what a recording cost: stages, cores, memory and every ffmpeg call, for the review
   lib/beagle.mjs         segment helpers: cursor dot, human-paced typing, readiness waits, desktops
   lib/ssh-host.mjs       setup.upstream of a video with an SSH host: the stack plus a container named build-server
   lib/stack.mjs          act inside the running stack from a segment: stackSh, bctl
@@ -115,6 +117,26 @@ script, not the lint.
 
 Pace a take on its narration: leave `at` off a line and call `say(d, 'n3')` (lib/beagle.mjs) where
 it should be spoken. The take holds for the line, so lines never talk over each other.
+
+## Review how a film was made
+
+```bash
+BEAGLE_DEMO_SUMMIT=1 scripts/demo-video/fleet.sh close-the-window    # record, then ask the panel
+scripts/demo-video/summit-review.sh scripts/demo-video/out/summit/close-the-window filmcut   # ask again, one subject
+```
+
+With `BEAGLE_DEMO_SUMMIT=1` the recording also writes down when each stage began, the cores and memory it used, and every
+ffmpeg call. Then the summit panel scores two subjects by
+[docs/content/summit-rubric-optimization.md](../../docs/content/summit-rubric-optimization.md): **fleet**, recording on a
+runner, and **filmcut**, agnt's replacement for ffmpeg. `out/summit/<name>/` gets `evidence.md` and, per subject, `scores.md`
+with the problems and improvements. The review files no tasks: check a judge's claim against the code first. The first round
+and its tasks are in [docs/design/film-pipeline-summit/round-1.md](../../docs/design/film-pipeline-summit/round-1.md).
+
+Without the setting nothing changes. The delivered files are the same either way, and a missing panel, judge or evidence
+never fails a recording. The judges run where `fleet.sh` runs, because their accounts are there.
+
+The pinned engine makes films with ffmpeg. To record one with filmcut, put an engine and a built filmcut on the runner and
+name both: `AGNT_ENGINE_DIR`, `AGNT_FILMCUT` and, with an older engine, `AGNT_DEMO_RENDERER=filmcut`. `fleet.sh` passes them on.
 
 ## The stack under demo
 
