@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
-   * One project: what comes next, what waits, its pieces of work with their stage and time, and then everything its sources
-   * tell. Each source is optional and says in one line that it is not there. A piece's detail opens beside the page.
+   * One project in tabs, each about one thing and as large as the page: it opens on what goes on now. Each source is optional and says in one
+   * line that it is not there. The detail of a piece or a task opens beside the page.
    */
   import { onMount, tick } from 'svelte';
   import { cautions, isAway, isLeast, onHost, projectsKnown, waitingTerminalsAsItems } from '$lib/utils/plan-overview';
@@ -9,7 +9,8 @@
   import { rangeText, silentHosts, summarySourceOf, tileState } from '$lib/utils/project-plan';
   import { windowKeyOf } from '$lib/utils/rail-projects';
   import { allRows, countWords, workParts } from '$lib/utils/work-list';
-  import { capitalized, plural } from '$lib/utils/plan-words';
+  import { capitalized, least, plural } from '$lib/utils/plan-words';
+  import { count } from '$lib/utils/formats.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import ProjectTalk from './ProjectTalk.svelte';
   import { planShell } from '$lib/stores/plan-shell';
@@ -40,7 +41,15 @@
   import ProjectMore from './ProjectMore.svelte';
   import ProjectTile from './ProjectTile.svelte';
   import WorkDetail from './WorkDetail.svelte';
+  import PlanTabs from './PlanTabs.svelte';
+  import TaskView from './graph/TaskView.svelte';
+  import { PROJECT_TABS, tabOf, type ProjectTab } from '$lib/stores/project-tabs';
+  import { taskGraphStore } from '$lib/stores/task-graph.svelte';
+  import { taskView } from '$lib/stores/task-view.svelte';
+  import { hasTerminal } from '$lib/utils/backlog';
   import BacklogArea from './tabs/BacklogArea.svelte';
+  import NothingStarts from './tabs/NothingStarts.svelte';
+  import NowTab from './tabs/NowTab.svelte';
   import NeedsArea from './tabs/NeedsArea.svelte';
   import PiecesArea from './tabs/PiecesArea.svelte';
   import PlacesArea from './tabs/PlacesArea.svelte';
@@ -56,8 +65,9 @@
   $effect(() => projectSummaryStore.start());
   $effect(() => projectGoalsStore.start());
   $effect(() => proofStore.start());
+  $effect(() => taskGraphStore.start());
   /** The terminals and checks are of the summary: a "Read again" without it kept a project on screen that no host had any more. */
-  const readAgain = async () => { await Promise.all([projectPlanStore.refresh(), projectSummaryStore.refresh(), backlogStore.refreshAll(), projectGoalsStore.refresh()]); };
+  const readAgain = async () => { await Promise.all([projectPlanStore.refresh(), projectSummaryStore.refresh(), backlogStore.refreshAll(), projectGoalsStore.refresh(), taskGraphStore.refresh()]); };
   onMount(planShell.watchTerminals);
   const { UntakenAnswers } = planShell;
 
@@ -121,14 +131,38 @@
   }));
   /** A backlog can hold work of a project that no terminal is open in, and that is not read. */
   const name = $derived(project?.name ?? view?.name ?? queues[0]?.name ?? (rows[0]?.item.projectName || 'Project'));
+  const isHere = $derived(project !== null || view !== null || rows.length > 0 || queues.length > 0);
   const paused = $derived(queues.length > 0 && queues.every((q) => q.paused));
   function togglePause() { for (const q of queues) if (q.paused === paused) void workActs.pause(q.hostKey, paused, q.project, name); }
 
   const others = $derived(projectsKnown(o?.projects ?? [], projectSummaryStore.projects));
 
-  /** A part that is behind the fold opens it. */
+  // ---- the tabs: what goes on now comes first each time, unless a link asks for a section of another ----
+  const picture = $derived(taskGraphStore.picture(key));
+  const ownTasks = $derived(picture.tasks.filter((t) => t.projectKey === key));
   const startAt = planView.takeSection();
-  let more = $state(startAt?.startsWith('more-') ?? false);
+  let tab = $state<ProjectTab>(tabOf(startAt));
+  const failing = $derived(view ? failingChecks(view) : 0);
+  const has = $derived<Record<ProjectTab, boolean>>({
+    now: true, tasks: queues.length > 0 || rows.length > 0 || ownTasks.length > 0, pieces: project !== null, checks: true,
+    folders: view !== null || queues.length > 0, time: view !== null || proofStore.summariesOf(key).length > 0, prompts: view !== null
+  });
+  const tabs = $derived.by(() => {
+    const openTasks = ownTasks.filter((t) => t.state !== 'finished');
+    const asking = openTasks.filter((t) => t.state === 'needs-you').length;
+    const note: Partial<Record<ProjectTab, string | null>> = {
+      now: project?.counts.running ? `${least(project.counts.running, isLeast(project, 'running'))} running` : null,
+      tasks: openTasks.length > 0 ? count(openTasks.length) : null, pieces: piecesTotal > 0 ? count(piecesTotal) : null, checks: failing > 0 ? `${count(failing)} failed` : null
+    };
+    const need: Partial<Record<ProjectTab, string | null>> = { now: needsYouTotal > 0 ? `${count(needsYouTotal)} ${needsYouTotal === 1 ? 'needs' : 'need'} you` : null, tasks: asking > 0 ? count(asking) : null };
+    return PROJECT_TABS.filter((t) => has[t.id]).map((t) => ({ ...t, note: note[t.id], need: need[t.id] }));
+  });
+  /** A tab can go with its last content, or its link be from before. */
+  const shown = $derived(has[tab] ? tab : 'now');
+  const sectionsOf = (id: ProjectTab) => PROJECT_TABS.find((t) => t.id === id)!.sections;
+  const PANEL = 'project-tab';
+  /** Tasks run in terminals of their own: those are not listed once more. */
+  const asTasks = $derived(new Set(rows.filter((r) => hasTerminal(r.item) && ownTasks.some((t) => t.id === r.item.id && t.state === 'running')).flatMap((r) => (r.item.processId ? [r.item.processId] : []))));
   let refused = $state<string | null>(null);
   function openPiece(p: PieceOf) {
     if (p.project.key === key) planView.pick(p.piece.id);
@@ -156,7 +190,6 @@
 
   // ---- what its computers told, and which did not ----
   const on = $derived([...new Map([...(project?.parts ?? []), ...(view?.parts ?? [])].map((p) => [p.hostKey, hostLabelOf(p.hostKey, p.hostLabel)])).values()]);
-  const failing = $derived(view ? failingChecks(view) : 0);
   const sentence = (text: string) => `${text.replace(/\.$/, '')}.`;
   const summaryFaults = $derived(projectSummaryStore.hosts.flatMap((h) => (h.error ? [{ key: h.hostKey, label: hostLabelOf(h.hostKey, h.label), text: h.error }] : [])));
   /** Its own hosts whose agents, notices and checks are missing from what is counted here. */
@@ -168,21 +201,37 @@
 
   // ---- the leader's project commands (rail/leader-entry.ts) ----
   let frame = $state<HTMLElement>();
-  /** What next and previous section stop at, in the order of the page. */
+  /** What next and previous section stop at, in the order of the open tab. */
   const sections = (): HTMLElement[] => [...(frame?.querySelectorAll<HTMLElement>('[data-plan-section]') ?? [])];
   function goTo(section: HTMLElement | undefined) {
     section?.focus({ preventScroll: true });
     section?.scrollIntoView({ block: 'nearest' });
   }
-  const goToSection = (id: string) => goTo(sections().find((s) => s.dataset.planSection === id));
+  async function goToSection(id: string) {
+    tab = tabOf(id);
+    if (id === 'project-backlog') taskView.look = 'line';
+    await tick();
+    const section = sections().find((s) => s.dataset.planSection === id);
+    goTo(section);
+    return section !== undefined;
+  }
   const sectionNow = () => sections().find((s) => s.contains(document.activeElement));
 
-  function stepSection(step: 1 | -1): NavAnswer {
+  /** On past the last section of a tab to the first of the next one that has any. */
+  async function stepSection(step: 1 | -1): Promise<NavAnswer> {
     const all = sections();
-    if (all.length === 0) return 'This project has nothing to show yet';
     const to = stepIndex(all.findIndex((s) => s.contains(document.activeElement)), step, all.length);
-    if (to === null) return step === 1 ? 'This is the last section' : 'This is the first section';
-    goTo(all[to]);
+    if (all.length > 0 && to !== null) return goTo(all[to]);
+    const [from, kept] = [shown, document.activeElement as HTMLElement | null];
+    for (let i = tabs.findIndex((t) => t.id === shown) + step; i >= 0 && i < tabs.length; i += step) {
+      tab = tabs[i].id;
+      await tick();
+      const there = sections();
+      if (there.length > 0) return goTo(there.at(step === 1 ? 0 : -1));
+    }
+    if (tab !== from) { tab = from; await tick(); }
+    if (kept?.isConnected) kept.focus({ preventScroll: true }); else goTo(sections().at(step === 1 ? -1 : 0));
+    return step === 1 ? 'This is the last section' : 'This is the first section';
   }
 
   /** In the order of the lists of projects; the keyboard stays on the part of the page it is on. */
@@ -211,7 +260,15 @@
     nextProject: () => stepProject(1), prevProject: () => stepProject(-1)
   }));
   // After the frame has put the keyboard on the title, where it stays when this project has no such part.
-  onMount(() => { if (startAt) void tick().then(() => goToSection(startAt)); });
+  // Its part may be read only later: then the keyboard goes there once it is, unless it has gone elsewhere by then.
+  let wanted = startAt;
+  $effect(() => {
+    void [shown, project, view, work, rows, picture];
+    if (!wanted) return;
+    const at = document.activeElement;
+    if (at && at !== document.body && !at.matches('.title')) wanted = null;
+    else void goToSection(wanted).then((found) => { if (found) wanted = null; });
+  });
 </script>
 
 {#snippet actions()}
@@ -258,10 +315,25 @@
   {/if}
 {/snippet}
 
+{#snippet tabBar()}<PlanTabs label="Parts of the project" {tabs} value={shown} panel={PANEL} onPick={(id) => { tab = id; }} />{/snippet}
+{#snippet needs()}
+  {#if project || needsYou.length > 0}
+    <NeedsArea {project} {view} {needsYou} total={needsYouTotal} {forAgents} {now} {manyHosts} />
+  {/if}
+  {#if UntakenAnswers}<UntakenAnswers windowKey={key} {now} {manyHosts} />{/if}
+{/snippet}
+{#snippet lists()}<ProjectLists {name} {project} {work} {view} {pieces} {now} {manyHosts} show={['project-terminals']} shownAsTasks={asTasks} />{/snippet}
+{#snippet merged()}<ProjectLists {name} {project} {work} {view} {pieces} {now} {manyHosts} show={['project-merged']} />{/snippet}
+{#snippet line()}
+  <MoveTop {move} />
+  <BacklogArea {queues} {name} {parts} {paused} {move} {now} {manyHosts} onEdit={(id) => { planView.pick(id); editing = id; }} />
+  <MoveUndo {move} />
+{/snippet}
+
 <PlanFrame bind:frame title={name} {sources} {actions} back={{ label: 'All projects', go: () => planView.open('overview') }}
-  onRefresh={readAgain} detail={goal || (picked && project) || pickedWork ? detail : undefined}>
+  onRefresh={readAgain} tabs={isHere ? tabBar : undefined} panel={isHere ? { id: PANEL, tab: `${PANEL}-${shown}` } : undefined} fill={isHere && shown === 'tasks'} detail={goal || (picked && project) || pickedWork ? detail : undefined}>
   {#if refused}<p class="refused" role="alert">{refused}</p>{/if}
-  {#if !project && !view && rows.length === 0 && queues.length === 0}
+  {#if !isHere}
     {@const failed = projectPlanStore.error('overview')}
     <div class="lone" data-testid="project-not-here">
       {#if !failed && (!projectPlanStore.loaded('overview') || (o?.reading ?? 0) > 0 || !(projectSummaryStore.loaded || projectSummaryStore.error))}
@@ -282,53 +354,53 @@
       {/if}
     </div>
   {:else}
-    <div class="lead">
-      <ProjectTile {name} state={project ? tileState(project.counts, away) : 'quiet'} />
-      <div>
-        <p class="next" data-testid="project-next">
-          {#if next}<b data-tone={next.tone}>{next.lead}:</b> {next.what}
-          {:else if project && project.counts.running > 0}<b>Nothing waits.</b> {capitalized(plural(project.counts.running, 'piece is', 'pieces are', isLeast(project, 'running')))} being worked on.
-          {:else if !project && countWords(parts)}<b>In its backlog:</b> {countWords(parts)}.
-          {:else}<b>Nothing waits, and nothing runs.</b>{/if}
-        </p>
-        {#if finish}<p>Next to finish: {finish.title}, {finish.when}.</p>{/if}
-        {#if project?.counts.late}<p data-tone="trouble" data-testid="project-late">{capitalized(plural(project.counts.late, 'piece is', 'pieces are', isLeast(project, 'late')))} late.</p>{/if}
-        {#if view}<ProjectCounts {view} onChecks={view.checks.trends.length > 0 ? () => goToSection('project-checks') : undefined} />{/if}
-        {#if on.length > 0}<p class="hosts" data-testid="project-hosts">{capitalized(onHost(on))}</p>{/if}
+    {#if shown === 'now'}
+      <div class="lead">
+        <ProjectTile {name} state={project ? tileState(project.counts, away) : 'quiet'} />
+        <div>
+          <p class="next" data-testid="project-next">
+            {#if next}<b data-tone={next.tone}>{next.lead}:</b> {next.what}
+            {:else if project && project.counts.running > 0}<b>Nothing waits.</b> {capitalized(plural(project.counts.running, 'piece is', 'pieces are', isLeast(project, 'running')))} being worked on.
+            {:else if !project && countWords(parts)}<b>In its backlog:</b> {countWords(parts)}.
+            {:else}<b>Nothing waits, and nothing runs.</b>{/if}
+          </p>
+          {#if finish}<p>Next to finish: {finish.title}, {finish.when}.</p>{/if}
+          {#if project?.counts.late}<p data-tone="trouble" data-testid="project-late">{capitalized(plural(project.counts.late, 'piece is', 'pieces are', isLeast(project, 'late')))} late.</p>{/if}
+          {#if view}<ProjectCounts {view} onChecks={view.checks.trends.length > 0 ? () => goToSection('project-checks') : undefined} />{/if}
+          {#if on.length > 0}<p class="hosts" data-testid="project-hosts">{capitalized(onHost(on))}</p>{/if}
+        </div>
       </div>
-    </div>
-    {#if projectPlanStore.error('overview')}<p class="plan-caution" role="status">This could not be read again: {projectPlanStore.error('overview')}</p>{/if}
-    {#if project && o}{#each cautions({ ...o, projects: [project], reading: 0, terminalsNotPlaced: work?.terminalsNotPlaced ?? 0 }, sources) as c (c)}<p class="plan-caution" data-testid="plan-caution">{c}</p>{/each}{/if}
-    {#each unread as h (h.hostKey)}<p class="plan-caution" data-testid="project-unread">What {h.hostLabel} knows of this project could not be read: {h.text}.</p>{/each}
-    {#each notCounted as f (f.key)}<p class="plan-caution" data-testid="project-not-counted">The agents, notices and checks of {f.label} are not known now: {sentence(f.text)}</p>{/each}
-    {#if projectSummaryStore.error}<p class="plan-caution" data-testid="project-not-counted">Its agents, notices and checks could not be read{view ? ' again' : ''}: {sentence(projectSummaryStore.error)}</p>{/if}
-    {#if !project}<p class="plan-caution" data-testid="project-little">{view ? 'This is a folder without a repository, or it is not read yet, so only its terminals and checks are known.' : 'No terminal is open in it and it is not read yet, so only its backlog is known.'}</p>{/if}
+      {#if projectPlanStore.error('overview')}<p class="plan-caution" role="status">This could not be read again: {projectPlanStore.error('overview')}</p>{/if}
+      {#if project && o}{#each cautions({ ...o, projects: [project], reading: 0, terminalsNotPlaced: work?.terminalsNotPlaced ?? 0 }, sources) as c (c)}<p class="plan-caution" data-testid="plan-caution">{c}</p>{/each}{/if}
+      {#each unread as h (h.hostKey)}<p class="plan-caution" data-testid="project-unread">What {h.hostLabel} knows of this project could not be read: {h.text}.</p>{/each}
+      {#each notCounted as f (f.key)}<p class="plan-caution" data-testid="project-not-counted">The agents, notices and checks of {f.label} are not known now: {sentence(f.text)}</p>{/each}
+      {#if projectSummaryStore.error}<p class="plan-caution" data-testid="project-not-counted">Its agents, notices and checks could not be read{view ? ' again' : ''}: {sentence(projectSummaryStore.error)}</p>{/if}
+      {#if !project}<p class="plan-caution" data-testid="project-little">{view ? 'This is a folder without a repository, or it is not read yet, so only its terminals and checks are known.' : 'No terminal is open in it and it is not read yet, so only its backlog is known.'}</p>{/if}
 
-    {#if project || needsYou.length > 0}
-      <NeedsArea {project} {view} {needsYou} total={needsYouTotal} {forAgents} {now} {manyHosts} />
-    {/if}
-
-    {#if project}
+      <NothingStarts {queues} {paused} {now} {manyHosts} />
+      <NowTab project={key} {picture} {now} {needs} terminals={lists} {merged} onTasks={() => { tab = 'tasks'; }} />
+    {:else if shown === 'tasks'}
+      <TaskView project={key} {now} picked={planView.pieceId} onPick={(t) => planView.pick(planView.pieceId === t.id ? null : t.id)} line={queues.length > 0 || rows.length > 0 ? line : undefined} />
+    {:else if shown === 'pieces' && project}
       <PiecesArea {project} {work} {pieces} total={piecesTotal} goals={goalsHere} beside={picked !== null || goal !== null} {now} {manyHosts} />
-    {/if}
-
-    {#if UntakenAnswers}<UntakenAnswers windowKey={key} {now} {manyHosts} />{/if}
-    <LeftoverBranches {queues} {now} {manyHosts} />
-    <MoveTop {move} />
-    <BacklogArea {queues} {name} {parts} {paused} {move} {now} {manyHosts} onEdit={(id) => { planView.pick(id); editing = id; }} />
-    <ProjectSummaries project={key} {manyHosts} />
-    <MoveUndo {move} />
-    <GoalUndo />
-
-    <ProjectLists {name} {project} {work} {view} {pieces} {now} {manyHosts} />
-
-    <PlacesArea {view} />
-    {#if view}
-      <div class="fold">
-        <button type="button" class="plan-btn" aria-expanded={more} data-testid="project-more" data-plan-section="project-more" onclick={() => { more = !more; }}>{more ? 'Hide prompts, folders, time and resources' : 'Prompts, folders, time and resources'}</button>
-        {#if !more && failing > 0}<span data-tone="trouble" data-testid="project-failing">{plural(failing, 'check', 'checks')} failed</span>{/if}
-        {#if more}<ProjectMore {view} {now} />{/if}
+      <GoalUndo />
+      <div class="below"><ProjectLists {name} {project} {work} {view} {pieces} {now} {manyHosts} show={sectionsOf('pieces')} /></div>
+    {:else if shown === 'checks'}
+      <ProjectLists {name} {project} {work} {view} {pieces} {now} {manyHosts} show={sectionsOf('checks')} />
+      {#if view}<div class="below"><ProjectMore {view} {now} show={sectionsOf('checks')} /></div>{/if}
+    {:else if shown === 'folders'}
+      <div class="stack">
+        <LeftoverBranches {queues} {now} {manyHosts} />
+        <PlacesArea {view} />
+        {#if view}<ProjectMore {view} {now} show={sectionsOf('folders')} />{/if}
       </div>
+    {:else if shown === 'time'}
+      <div class="stack">
+        {#if view}<ProjectMore {view} {now} show={sectionsOf('time')} />{/if}
+        <ProjectSummaries project={key} {manyHosts} />
+      </div>
+    {:else if view}
+      <ProjectMore {view} {now} show={sectionsOf('prompts')} />
     {/if}
   {/if}
 </PlanFrame>
@@ -345,9 +417,8 @@
   .lead .next { font-size: 1.08em; }
   .hosts { font-size: 0.88em; color: var(--text-muted); overflow-wrap: anywhere; }
 
-  .fold { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--border); }
-  /* By its class too: the frame's own rule for buttons keeps their words on one line. */
-  .fold > button.plan-btn { white-space: normal; text-align: left; margin-right: 10px; }
+  .below { margin-top: 24px; }
+  .stack { display: grid; gap: 24px; }
 
   .lone { max-width: 60ch; margin: 9vh auto 0; line-height: 1.6; }
   .lone h3 { font-size: 1.2em; margin-bottom: 6px; }

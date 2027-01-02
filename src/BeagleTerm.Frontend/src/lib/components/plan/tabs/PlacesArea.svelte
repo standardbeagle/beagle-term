@@ -20,5 +20,5 @@
 {/if}
 
 <style>
-  .places { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 22px; }
+  .places { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 </style>

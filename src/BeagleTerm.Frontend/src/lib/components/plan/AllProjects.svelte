@@ -1,13 +1,12 @@
 <script lang="ts">
   /**
-   * "All projects": what needs the user first, then what an agent should pick up, then every project with its
-   * open pieces, those with something going on first (or the goals). The room on machines and accounts comes last, so that it
-   * never pushes the projects down. What waits for whom, the stages and the times are the daemon's.
+   * "All projects": what needs the user and what an agent should pick up beside the room on machines and accounts, then the tasks of every
+   * project as a picture, or the pieces of work by project or goal. What waits for whom, the stages and the times are the daemon's.
    */
   import { onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { count } from '$lib/utils/formats.svelte';
-  import { accountRoom, namesRepeat, cautions, isAway, leadSentence, machineRoom, morePieces, moreWords, projectGroups, shownOf } from '$lib/utils/plan-overview';
+  import { accountRooms, cautions, computerRooms, isAway, leadSentence, morePieces, moreWords, projectGroups, shownOf } from '$lib/utils/plan-overview';
   import { capitalized, least, notListed } from '$lib/utils/plan-words';
   import { tileState, type PlanPiece, type PlanProject } from '$lib/utils/project-plan';
   import type { PlanAxis } from '$lib/utils/plan-time';
@@ -20,6 +19,12 @@
   import { planAccess } from '$lib/stores/plan-access.svelte';
   import { NEW_GOAL_PICK, pickedGoal, type PieceOf } from '$lib/utils/plan-goals';
   import { planShell } from '$lib/stores/plan-shell';
+  import { taskGraphStore } from '$lib/stores/task-graph.svelte';
+  import { createWorkMove } from '$lib/stores/work-move.svelte';
+  import { hostLabelOf } from '$lib/utils/host-name';
+  import { allRows, workParts } from '$lib/utils/work-list';
+  import TaskView from './graph/TaskView.svelte';
+  import WorkDetail from './WorkDetail.svelte';
   import AttentionList from './AttentionList.svelte';
   import GoalPanel from './GoalPanel.svelte';
   import GoalsView from './GoalsView.svelte';
@@ -40,10 +45,11 @@
   const STAGES = 'task, branch, pull request, checks, merge';
   const axis = $derived<PlanAxis>({ now, spanMs: 12 * HOUR });
 
-  $effect(() => projectPlanStore.start('overview', 'machines', 'accounts'));
+  $effect(() => projectPlanStore.start('overview', 'machines', 'accounts', 'backlog'));
+  $effect(() => taskGraphStore.start());
   $effect(() => projectGoalsStore.start());
   planGroup.load();
-  const readAgain = async () => { await Promise.all([projectPlanStore.refresh(), projectGoalsStore.refresh()]); };
+  const readAgain = async () => { await Promise.all([projectPlanStore.refresh(), projectGoalsStore.refresh(), backlogStore.refreshAll(), taskGraphStore.refresh()]); };
   // A terminal on no desktop is opened from here too (planShell.openTerminal).
   onMount(planShell.watchTerminals);
 
@@ -59,8 +65,8 @@
   const leftOver = $derived(backlogStore.hosts.flatMap((h) => (h.branches ?? []).filter((b) => b.leftovers > 0)
     .map((b) => ({ key: windowKeyOf(b.project, h.hostKey), name: b.name, count: b.leftovers }))));
 
-  const machines = $derived(projectPlanStore.machines.map((m) => machineRoom(m, now)));
-  const accounts = $derived(projectPlanStore.accounts.map((a, _, all) => accountRoom(a, now, namesRepeat(all))));
+  const machines = $derived(computerRooms(projectPlanStore.machines, now));
+  const accounts = $derived(accountRooms(projectPlanStore.accounts, now));
 
   /** Projects whose every piece is shown, and resting ones whose pieces are. */
   const whole = new SvelteSet<string>();
@@ -72,7 +78,13 @@
     for (const p of projectGoalsStore.projects) for (const x of p.pieces) if (pickOf(p, x) === planView.pieceId) return { project: p, piece: x };
     return null;
   });
-  const BY: ReadonlyArray<{ id: PlanGroupBy; name: string }> = [{ id: 'project', name: 'By project' }, { id: 'goal', name: 'By goal' }];
+  const BY: ReadonlyArray<{ id: PlanGroupBy; name: string }> = [{ id: 'task', name: 'Tasks' }, { id: 'project', name: 'Pieces' }, { id: 'goal', name: 'Goals' }];
+  const anyTask = $derived(taskGraphStore.picture().tasks.length > 0);
+  /** Without a backlog there are no tasks to draw, and the pieces are what is known. */
+  const by = $derived<PlanGroupBy>(planGroup.by === 'task' && taskGraphStore.loaded && !anyTask ? 'project' : planGroup.by);
+  const choices = $derived(taskGraphStore.loaded && !anyTask ? BY.filter((b) => b.id !== 'task') : BY);
+  const move = createWorkMove(() => now);
+  const pickedWork = $derived(allRows(workParts(backlogStore.hosts, projectPlanStore.lines, (h) => hostLabelOf(h))).find((r) => r.item.id === planView.pieceId) ?? null);
   const goals = $derived(projectGoalsStore.groupsOf());
   const anyGoal = $derived(goals.open.length + goals.done.length > 0);
   /** Named only where there are goals: before the first one it would stand on every row. */
@@ -114,8 +126,8 @@
 {/snippet}
 
 {#snippet actions()}
-  {#if planGroup.by === 'goal' && anyGoal && planAccess.mayManage}<button type="button" class="plan-btn" data-testid="goals-set" onclick={() => planView.pick(NEW_GOAL_PICK)}>Set a goal</button>{/if}
-  <PlanSwitch label="How the pieces are listed" options={BY} value={planGroup.by} onPick={(by) => planGroup.set(by)} />
+  {#if by === 'goal' && anyGoal && planAccess.mayManage}<button type="button" class="plan-btn" data-testid="goals-set" onclick={() => planView.pick(NEW_GOAL_PICK)}>Set a goal</button>{/if}
+  <PlanSwitch label="What is listed" options={choices} value={by} onPick={(by) => planGroup.set(by)} />
 {/snippet}
 
 {#snippet detail()}
@@ -127,10 +139,12 @@
     {#key planView.pieceId}
       <PieceDetail piece={picked.piece} project={picked.project} overview={o!} accounts={projectPlanStore.accounts} {now} {manyHosts} onClose={() => planView.pick(null)} />
     {/key}
+  {:else if pickedWork}
+    {#key pickedWork.key}<WorkDetail row={pickedWork} {now} {manyHosts} plans={backlogStore.host(pickedWork.hostKey)?.plans} {move} onClose={() => planView.pick(null)} />{/key}
   {/if}
 {/snippet}
 
-<PlanFrame title="All projects" {sources} {actions} onRefresh={readAgain} detail={picked || goalOpen ? detail : undefined}>
+<PlanFrame title="All projects" {sources} {actions} onRefresh={readAgain} detail={picked || goalOpen || pickedWork ? detail : undefined}>
   {#if !o}
     {@const failed = projectPlanStore.error('overview')}
     <div class="lone" data-testid="plan-no-answer">
@@ -155,6 +169,7 @@
       {#each silent as h (h.hostKey)}<p><b>{h.hostLabel}</b>: {h.text}.</p>{/each}
     </div>
   {:else}
+    <div class="all">
     <p class="say" data-testid="plan-say">{#each leadSentence(o, silent, now) as s, i (i)}{#if s.strong}<b data-tone={s.tone}>{s.text}</b>{:else}{s.text}{/if}{/each}</p>
     {#if projectPlanStore.error('overview')}<p class="caution" role="status">This could not be read again: {projectPlanStore.error('overview')}</p>{/if}
     {#each cautions(o, sources) as c (c)}<p class="caution" data-testid="plan-caution">{c}</p>{/each}
@@ -165,25 +180,40 @@
       </p>
     {/if}
 
-    <div class="waiting">
-      <section aria-labelledby="plan-needs">
-        <div class="sec">
-          <h3 id="plan-needs">Needs you</h3>
-          <span>{o.needsYouTotal === 0 ? '0. No question, permission or sign-in waits for you' : o.needsYouTotal === 1 ? '1' : `${count(o.needsYouTotal)}, the longest wait first`}</span>
-        </div>
-        {#if o.needsYou.length > 0}<AttentionList items={o.needsYou} total={o.needsYouTotal} {now} {manyHosts} projects={o.projects} forUser />{/if}
-      </section>
+    <div class="head" data-testid="plan-head">
+      {#if o.needsYouTotal > 0}
+        <section aria-labelledby="plan-needs">
+          <div class="sec"><h3 id="plan-needs">Needs you</h3><span>{o.needsYouTotal === 1 ? '1' : `${count(o.needsYouTotal)}, the longest wait first`}</span></div>
+          {#if o.needsYou.length > 0}<AttentionList items={o.needsYou} total={o.needsYouTotal} {now} {manyHosts} projects={o.projects} forUser />{/if}
+        </section>
+      {/if}
       {#if o.forAgents.length > 0}
         <section aria-labelledby="plan-agents">
           <div class="sec"><h3 id="plan-agents">An agent should pick this up</h3><span>{capitalized(least(o.forAgentsTotal, o.forAgentsAtLeast))}. Nothing for you to do</span></div>
           <AttentionList items={o.forAgents} total={o.forAgentsTotal} atLeast={o.forAgentsAtLeast} {now} {manyHosts} projects={o.projects} />
         </section>
       {/if}
+      {#if accounts.rows.length + accounts.unread.length > 0}
+        <section data-testid="plan-accounts"><div class="sec"><h3>AI accounts</h3></div>
+          <RoomList rows={accounts.rows} label="AI accounts" />
+          {#if accounts.unread.length > 0}<p class="unread">Limit not known: {accounts.unread.join(', ')}</p>{/if}</section>
+      {/if}
+      {#if machines.length > 0}
+        <section data-testid="plan-machines">
+          <div class="sec">
+            <h3>{machines.every((m) => m.old) ? 'Machines, when last read' : 'Machines, room free right now'}</h3>
+            {#if hasPlanPage('days')}<button type="button" class="plan-link" onclick={() => planView.open('days')}>Plan the next days</button>{/if}
+          </div>
+          <RoomList rows={machines} label="Machines" />
+        </section>
+      {/if}
     </div>
 
     <!-- Its own box, so that the sticky column heads end with the list and do not lie over the room below it. -->
-    <div data-testid="plan-list">
-      {#if planGroup.by === 'goal'}
+    <div class:tasks={by === 'task'} data-testid="plan-list">
+      {#if by === 'task'}
+        <TaskView project={null} {now} picked={planView.pieceId} onPick={(t) => pick(t.id)} />
+      {:else if by === 'goal'}
         <GoalsView {axis} {now} {manyHosts} pickOf={(p: PieceOf) => pickOf(p.project, p.piece)} />
       {:else}
         {#if groups.busy.length > 0 || unfolded.size > 0}
@@ -209,23 +239,7 @@
       {/if}
       {#if o.projectsTotal > o.projects.length}<p class="rest">{count(o.projectsTotal - o.projects.length)} more projects are not listed here.</p>{/if}
     </div>
-
-    {#if machines.length + accounts.length > 0}
-      <div class="room">
-        {#if machines.length > 0}
-          <section>
-            <div class="sec">
-              <h3>{machines.every((m) => m.old) ? 'Room when last read' : 'Room free right now'}</h3>
-              {#if hasPlanPage('days')}<button type="button" class="plan-link" onclick={() => planView.open('days')}>Plan the next days</button>{/if}
-            </div>
-            <RoomList rows={machines} label="Machines" />
-          </section>
-        {/if}
-        {#if accounts.length > 0}
-          <section><div class="sec"><h3>AI accounts</h3></div><RoomList rows={accounts} label="AI accounts" /></section>
-        {/if}
-      </div>
-    {/if}
+    </div>
   {/if}
   <GoalUndo />
 </PlanFrame>
@@ -235,9 +249,12 @@
   .say { margin: 0 0 12px; max-width: 78ch; font-size: 1.04em; line-height: 1.5; overflow-wrap: anywhere; }
   .caution { margin: -6px 0 12px; max-width: 78ch; font-size: 0.9em; color: var(--text-muted); }
 
-  .waiting { margin-bottom: 20px; }
-  .waiting section + section { margin-top: 14px; }
-  .room { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22em, 100%), 1fr)); gap: 14px 30px; margin-top: 24px; }
+  /* The picture takes what is left of the page, and never so little that it cannot be read: then the page scrolls. */
+  .all { display: flex; flex-direction: column; min-height: 100%; }
+  .head { flex: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22em, 100%), 1fr)); gap: 14px 30px; margin-bottom: 14px; }
+  .head section { min-width: 0; }
+  .unread { margin: 4px 0 0; font-size: 0.86em; color: var(--text-muted); overflow-wrap: anywhere; }
+  .tasks { flex: 1 0 30em; display: flex; flex-direction: column; margin: 0 -18px -24px; border-top: 1px solid var(--border); }
   .sec { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; margin-bottom: 6px; }
   .sec span, .sec button { font-size: 0.86em; }
   .sec span { color: var(--text-muted); }
@@ -274,6 +291,7 @@
     .cols { --col-gap: 10px; --name-col: 9.4em; --piece-cols: minmax(9em, 1.4fr) 13.6em minmax(6em, 0.8fr) 11.4em; }
   }
   @container plan-page (max-width: 53em) {
+    .tasks { display: block; flex: none; margin-inline: -12px; }
     .cols { grid-template-columns: minmax(0, 1fr); }
     .heads, .legend { display: none; }
     .squares-key { display: block; }

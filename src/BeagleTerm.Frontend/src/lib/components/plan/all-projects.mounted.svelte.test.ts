@@ -50,6 +50,9 @@ import { LOCAL, NOW, ORCHARD, PAPERKITE, answerPlan, scenes, type PlanScene, typ
 import '$lib/stores/host-links.svelte';
 import '$lib/stores/plan-shell-window';
 import { backlogStore } from '$lib/stores/backlog.svelte';
+import { planGroup } from '$lib/stores/plan-group.svelte';
+import { taskView } from '$lib/stores/task-view.svelte';
+import { taskGraphStore } from '$lib/stores/task-graph.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
@@ -84,6 +87,9 @@ afterEach(async () => {
   planView.close();
   projectPlanStore.reset();
   projectGoalsStore.reset();
+  planGroup.reset();
+  taskView.reset();
+  taskGraphStore.reset();
   host.remove();
   useFormats(resolveFormats());
 });
@@ -91,25 +97,39 @@ afterEach(async () => {
 describe('All projects', () => {
   it('has what needs the user before what an agent should pick up, then the projects', async () => {
     await show('normal');
-    expect(all('h3').map(words)).toEqual(['Needs you', 'An agent should pick this up', 'Room free right now', 'AI accounts']);
+    expect(all('h3').map(words)).toEqual(['Needs you', 'An agent should pick this up', 'AI accounts', 'Machines, room free right now']);
     expect(all('[data-testid="plan-waits"] .t').map(words)).toEqual([
       'orchard-api Keep password sign-in for old accounts?', 'tidepool Delete the old index on the test copy', 'orchard-api Faster first sign-in', 'tidepool Upgrade the map library']);
     expect(all('[data-testid="plan-project"]').map((p) => p.getAttribute('aria-label'))).toEqual(['orchard-api', 'tidepool']);
     expect(all(`[data-project="${ORCHARD}"] .title`).map(words)).toEqual(['Move sign-in to passkeys', 'Rate limits per customer', 'Load test the new sign-in', 'Faster first sign-in']);
   });
 
-  it('has the room below the projects, so that it never pushes them down', async () => {
+  it('has the room on accounts and machines above what it lists', async () => {
+    await show('tasks');
+    const order = all('[aria-labelledby="plan-needs"], [data-testid="plan-list"], [aria-label="Machines"], [aria-label="AI accounts"]')
+      .map((e) => e.getAttribute('aria-labelledby') ?? e.getAttribute('aria-label') ?? 'list');
+    expect(order).toEqual(['plan-needs', 'AI accounts', 'Machines', 'list']);
+  });
+
+  it('lists the tasks of every project by project, and the pieces where no backlog has any', async () => {
+    taskView.look = 'list';
+    await show('tasks');
+    expect(all('[data-testid="task-group"]').map((g) => g.dataset.group)).toEqual(['orchard-api', 'tidepool']);
+    press(button('Pieces'));
+    await settle();
+    expect(all('[data-testid="plan-project"]').length).toBeGreaterThan(0);
+    expect(one('[data-testid="tasks"]')).toBeNull();
+    await unmount(page!);
+    planGroup.reset();
+    taskGraphStore.reset();
     await show('normal');
-    const order = all('[aria-labelledby="plan-needs"], [data-testid="plan-project"], .rest, [aria-label="Machines"], [aria-label="AI accounts"]')
-      .map((e) => e.getAttribute('aria-labelledby') ?? e.getAttribute('aria-label') ?? 'rest');
-    expect(order.filter((x) => x !== 'rest')).toEqual(['plan-needs', 'orchard-api', 'tidepool', 'Machines', 'AI accounts']);
-    expect(order.lastIndexOf('rest')).toBeLessThan(order.indexOf('Machines'));
-    expect(order).toContain('rest');
+    expect(button('Tasks')).toBeUndefined();
+    expect(all('[data-testid="plan-project"]').length).toBeGreaterThan(0);
   });
 
   it('asks for no source that it does not show', async () => {
     await show('normal');
-    expect([...new Set(world.asked)].sort()).toEqual(['goal:list', 'plan:accounts', 'plan:machines', 'plan:overview', 'ui:pref:get']);
+    expect([...new Set(world.asked)].sort()).toEqual(['goal:list', 'plan:accounts', 'plan:backlog', 'plan:machines', 'plan:overview', 'plan:tasks', 'ui:pref:get']);
   });
 
   it('folds a project nobody is on, and opens it in place', async () => {
@@ -208,23 +228,24 @@ describe('its states', () => {
     expect(all('[data-testid="plan-waits"]')).toEqual([]);
   });
 
-  it('says zero when nothing waits', async () => {
+  it('has no list of what needs the user when nothing does, and says so', async () => {
     await show('nothingWaits');
-    expect(words(one('[aria-labelledby="plan-needs"]'))).toBe('Needs you 0. No question, permission or sign-in waits for you');
+    expect(one('[aria-labelledby="plan-needs"]')).toBeNull();
+    expect(words(one('[data-testid="plan-say"]'))).toContain('Nothing needs you');
   });
 
   it('is whole without any source, and no missing one is a fault', async () => {
     await show('noSources');
     expect(all('[data-state="error"]')).toEqual([]);
     expect(all('[data-testid="plan-caution"]')).toEqual([]);
-    expect(all('h3').map(words)).toEqual(['Needs you', 'Room free right now']);
+    expect(all('h3').map(words)).toEqual(['Machines, room free right now']);
     expect(words(one('[aria-label="Machines"]'))).toBe('laptop 5 of 8 cores, 9 of 16 GB free');
   });
 
   it('says beside the answer that it is old', async () => {
     await show('oldData');
     expect(words(one('[data-testid="plan-caution"]'))).toContain('last read 1.1 days ago');
-    expect(all('h3').map(words)).toContain('Room when last read');
+    expect(all('h3').map(words)).toContain('Machines, when last read');
   });
 
   it('shows the work of a host that is gone as last known, in the row and in its detail', async () => {
@@ -283,8 +304,8 @@ describe('its states', () => {
 
   it('says where work was left on branches, and opens that list', async () => {
     const hosts = vi.spyOn(backlogStore, 'hosts', 'get').mockReturnValue([
-      { hostKey: LOCAL, branches: [{ project: ORCHARD, name: 'orchard-api', notOnMain: 5, leftovers: 3 }, { project: PAPERKITE, name: 'paperkite', notOnMain: 1, leftovers: 0 }] },
-      { hostKey: 'old' }
+      { hostKey: LOCAL, items: {}, branches: [{ project: ORCHARD, name: 'orchard-api', notOnMain: 5, leftovers: 3 }, { project: PAPERKITE, name: 'paperkite', notOnMain: 1, leftovers: 0 }] },
+      { hostKey: 'old', items: {} }
     ] as unknown as typeof backlogStore.hosts);
     await show('normal');
     expect(words(one('[data-testid="plan-left-over"]'))).toContain('orchard-api (3)');

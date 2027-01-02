@@ -416,6 +416,7 @@ describe('what belongs to a piece, corrected', () => {
 
   it('is only shown on a paired device', async () => {
     planAccess.ofDevice(true, true);
+    planGroup.set('project');
     await show(withCorrection());
     await openPiece('Rate limits per customer');
     expect(words(at('piece-said'))).toBe('“limits”: you said it does not belong here.');

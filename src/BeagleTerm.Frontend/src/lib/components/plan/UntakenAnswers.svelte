@@ -32,7 +32,7 @@
 {/if}
 
 <style>
-  .answers { max-width: 62em; margin-top: 24px; }
+  .answers { max-width: 62em; }
   .sec { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; margin-bottom: 6px; }
   .sec span { font-size: 0.86em; color: var(--text-muted); }
   h3 { margin: 0; font-size: 1em; font-weight: 650; }

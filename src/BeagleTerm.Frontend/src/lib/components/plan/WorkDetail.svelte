@@ -24,6 +24,7 @@
   import WhenDone from './WhenDone.svelte';
   import WorkMark from './WorkMark.svelte';
   import WorkRefused from './WorkRefused.svelte';
+  import WorkResult from './WorkResult.svelte';
 
   interface Props { row: WorkRow; now: number; manyHosts: boolean; plans?: BacklogHostState['plans']; move: WorkMove; onClose: () => void;
     /** What was asked is being changed here. Without `onEdit` the page has no way to. */
@@ -34,6 +35,8 @@
   const item = $derived(row.item);
   const part = $derived(partOf(item));
   const planning = $derived(item.planning);
+  /** Ended, so what was asked and planned stands beside what came of it. */
+  const ended = $derived(part === 'finished' || part === 'failed');
   const plan = $derived(planning?.plan ?? null);
   const origin = $derived(sourceBadge(item));
   const note = $derived(rowNote(row, now, manyHosts, plans));
@@ -94,10 +97,13 @@
 </script>
 
 {#snippet files(list: string[], total: number)}
-  <dd><ul class="files">{#each list as f (f)}<li><code>{f}</code></li>{/each}</ul>{#if total > list.length}<small>and {count(total - list.length)} more</small>{/if}</dd>
+  <dd><details open={!ended && total <= 8}><summary>{plural(total, 'file', 'files')}</summary>
+    <ul class="files">{#each list as f (f)}<li><code>{f}</code></li>{/each}</ul>{#if total > list.length}<small>and {count(total - list.length)} more</small>{/if}</details></dd>
 {/snippet}
 
-<PlanDetail title={item.title} {onClose}>
+{#snippet shown()}{#if proof}<ProofView {proof} acts={proofActs} draft={proofStore.draftOf(row.hostKey, item.id)} mayAnswer={may.manage} mayWrite={may.manage} />{/if}{/snippet}
+
+<PlanDetail title={item.title} {onClose} wide={ended}>
   <div data-testid="work-detail" data-item={item.id}>
     <WorkRefused />
     <p class="project">{item.projectName}</p>
@@ -113,7 +119,7 @@
       </div>
     {/if}
 
-    {#if proof}<ProofView {proof} acts={proofActs} draft={proofStore.draftOf(row.hostKey, item.id)} mayAnswer={may.manage} mayWrite={may.manage} />{/if}
+    {#if !ended}{@render shown()}{/if}
 
     <div class="acts">
       {#if may.start && part === 'ready' && planning && !planning.startAsked}<button type="button" class="plan-btn primary" disabled={busy} onclick={() => workActs.start(row)}>Start now</button>{/if}
@@ -170,7 +176,9 @@
       {:else}<div class="acts"><button type="button" class="plan-btn" data-testid="work-end-unsolved" disabled={busy} title={`Its task is not marked done. The terminal goes on${planning?.changesNoFile ? '' : ', and its files are held until the agent has stopped'}`} onclick={() => workActs.settle(row, false)}>Ends, not solved</button></div>{/if}
     {/if}
 
-    {#if item.lastMessage}<h4>What its agent said last</h4><p class="asked" data-testid="work-last-message">{item.lastMessage}</p>{/if}
+    <div class:sides={ended}>
+    <section aria-label={ended ? 'Design' : undefined} data-testid="work-design">
+    {#if ended}<h3>Design</h3>{:else if item.lastMessage}<h4>What its agent said last</h4><p class="asked" data-testid="work-last-message">{item.lastMessage}</p>{/if}
     {#if onEdit && editing && may.manage && isWaiting}<WorkEdit {row} {busy} onDone={() => onEdit(false)} />
     {:else if item.prompt}<h4>What was asked</h4><p class="asked">{item.prompt}</p>{/if}
     {#if item.files}
@@ -212,12 +220,19 @@
       {#if item.attempts > 1}<dt>Started</dt><dd>{count(item.attempts)} times</dd>{/if}
       {#if planning?.used}<dt>Planning used</dt><dd>{usageWords(planning.used, count, dollars)}</dd>{/if}
     </dl>
+    </section>
+    {#if ended}<section aria-label="Result"><h3>Result</h3><WorkResult {row} {now} proof={proof ? shown : undefined} /></section>{/if}
+    </div>
   </div>
 </PlanDetail>
 
 <style>
   p { margin: 0 0 8px; line-height: 1.45; overflow-wrap: anywhere; }
   h4 { margin: 16px 0 4px; font-size: 1em; font-weight: 650; }
+  h3 { margin: 0; padding-bottom: 4px; border-bottom: 1px solid var(--border-strong); font-size: 1.05em; font-weight: 650; }
+  .sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(26em, 100%), 1fr)); gap: 20px 28px; margin-top: 16px; }
+  .sides > section { min-width: 0; }
+  summary { cursor: pointer; }
   .project { color: var(--text-muted); }
   .state { display: flex; align-items: center; gap: 8px; margin: 0; }
   .asked { white-space: pre-wrap; }
