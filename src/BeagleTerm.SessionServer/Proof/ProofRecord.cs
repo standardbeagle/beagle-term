@@ -98,7 +98,7 @@ internal static class ProofRule
 
     /// <summary>Null: there is nothing to accept yet.</summary>
     internal static ProofRecord? Accept(ProofRecord r, DateTime now) =>
-        r.Stage is ProofStage.HandedIn or ProofStage.Missing ? r with { Stage = ProofStage.Accepted, ChangedAt = now } : null;
+        r.Stage is ProofStage.HandedIn or ProofStage.Missing ? r with { Stage = ProofStage.Accepted, Comment = null, ChangedAt = now } : null;
 
     /// <summary>Null: its agent is still at work on it.</summary>
     internal static ProofRecord? SendBack(ProofRecord r, string comment, DateTime now) =>

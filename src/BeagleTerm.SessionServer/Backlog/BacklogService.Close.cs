@@ -326,10 +326,16 @@ internal sealed partial class BacklogService
             var (outcome, _, why) = await ReopenAsync(item.Id, ct).ConfigureAwait(false);
             if (outcome != Outcome.Done) return why ?? "Its conversation could not be opened again";
         }
-        var text = $"The user looked at the proof of “{item.Title}” ({item.Id}) and sent it back:\n\n{proof.Comment}\n\n"
-            + $"Do what they ask, hand the changed proof in again (`bctl proof add {item.Id} KIND FILE --shows \"…\"`), and then say how it ended: {HandInWays(item.Id)}";
-        return _store.Get(item.Id)?.ProcessId is { } pid && AskAgent is { } ask && await ask(pid, text, ct).ConfigureAwait(false) ? null : "Its agent could not be told";
+        return _store.Get(item.Id)?.ProcessId is { } pid && TellAgent is { } tell && await tell(pid, SentBackText(item, proof.Comment), ct).ConfigureAwait(false) ? null : "Its agent could not be told";
     }
+
+    /// <summary>A terminal's own way to be told something that must reach it, also one that was opened a moment ago or is at work.</summary>
+    public Func<string, string, CancellationToken, Task<bool>>? TellAgent { get; set; }
+
+    /// <summary>One typed line (<see cref="MessageRpcHandler.MaxTypedChars"/>), whatever the user wrote: what to do stands first.</summary>
+    internal static string SentBackText(BacklogItem item, string? comment) =>
+        $"The user looked at the proof of “{item.Title}” ({item.Id}) and sent it back. Do what they ask, hand the changed proof in again "
+        + $"(`bctl proof add {item.Id} KIND FILE --shows \"…\"`), and then say how it ended: {HandInWays(item.Id)}\n\nThey said: {comment}";
 
     /// <summary>Not to be cancelled: half a start would leave an agent that nobody knows. Within <see cref="_tick"/>.</summary>
     private async Task<(Outcome Outcome, BacklogItem? Item, string? Why)> ReopenAsync(BacklogItem ended, Func<BacklogItem, string, string, CancellationToken, Task<BacklogStartResult>> start)

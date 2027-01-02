@@ -81,6 +81,21 @@ describe('ProofView', () => {
     expect(revoked).toHaveBeenCalledOnce();
   });
 
+  it('closes what is open when the agent replaced it, so that a yes is on what was seen', async () => {
+    const { proof: first } = { proof: proof() };
+    const state = $state({ proof: first });
+    const acts = { file: vi.fn<ProofActs['file']>(async () => ({ blob: new Blob(['film']) })), accept: vi.fn<ProofActs['accept']>(async () => ({ done: true, say: null })), sendBack: vi.fn<ProofActs['sendBack']>() };
+    view = mount(ProofView, { target: document.body, props: { get proof() { return state.proof; }, acts } });
+    flushSync();
+    await press('proof-open-video');
+    expect(q('proof-video')).not.toBeNull();
+    state.proof = proof({ changedAt: '2027-01-01T09:05:00Z', pieces: [{ ...first.pieces[0], file: 'video-2.mp4' }] });
+    flushSync();
+    expect(q('proof-video')).toBeNull();
+    await press('proof-accept');
+    expect(acts.accept).toHaveBeenCalledWith('2027-01-01T09:05:00Z');
+  });
+
   it('sends it back with a comment, and keeps what was written when the host refuses', async () => {
     const acts = show();
     acts.sendBack.mockResolvedValueOnce({ done: false, say: 'Its agent is still at work on it' });
@@ -91,7 +106,7 @@ describe('ProofView', () => {
     box.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
     await press('proof-send');
-    expect(acts.sendBack).toHaveBeenCalledWith('say for whom');
+    expect(acts.sendBack).toHaveBeenCalledWith(at, 'say for whom');
     expect(q('proof-said')!.textContent).toBe('Its agent is still at work on it');
     expect(q<HTMLTextAreaElement>('proof-comment')!.value).toBe(' say for whom ');
     await press('proof-send');

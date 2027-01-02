@@ -31,12 +31,16 @@ export function createHostDutyStore<Host>(listType: string) {
     return inFlight;
   }
 
+  /** After something changed: an ask that was on its way already may have the state from before. */
+  async function refreshChanged(): Promise<void> {
+    if (inFlight) await inFlight;
+    await refresh();
+  }
+
   /** Asks one host for something, then all of them how it stands. The refusal, or null. */
   async function act(type: string, hostKey: string, fields: Record<string, unknown> = {}): Promise<string | null> {
     const outcome = await tryRequest(type, { hostKey, ...fields }, { timeoutMs: ACT_TIMEOUT_MS });
-    // An ask that was on its way already has the state from before.
-    if (inFlight) await inFlight;
-    await refresh();
+    await refreshChanged();
     return outcome.ok ? null : outcome.error.message;
   }
 
@@ -60,6 +64,7 @@ export function createHostDutyStore<Host>(listType: string) {
     get hosts() { return hosts; },
     start,
     refresh,
+    refreshChanged,
     act,
     /** Tests: forget the last answer. */
     resetForTests() { hosts = []; }

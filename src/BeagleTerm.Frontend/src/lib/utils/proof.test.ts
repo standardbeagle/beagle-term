@@ -19,6 +19,9 @@ describe('proofWords', () => {
   it('says what is missing, and nothing of work that brought nothing yet', () => {
     expect(proofWords(proof({ stage: 'missing', missing: ['presentation', 'report'] }))).toBe('Finished, proof missing: presentation and executive report');
     expect(proofWords(proof({}))).toBeNull();
+    // What an agent before this one brought is not its own.
+    expect(proofWords(proof({ pieces: [piece()], beganAt: '2027-01-01T10:00:00Z' }))).toBeNull();
+    expect(proofWords(proof({ pieces: [piece()], beganAt: '2027-01-01T08:00:00Z' }))).toContain('handed in so far');
   });
 });
 
@@ -46,13 +49,14 @@ describe('fetchProof', () => {
 
 describe('proofActs', () => {
   it('tells a refusal from a comment that is kept while the agent was not told', async () => {
+    const at = '2027-01-01T09:00:00.1234567Z';
     const after = vi.fn(noWait);
     const { ask, request } = host(no('backend', 'It is accepted already'), ok({ untold: 'Its folder is gone' }), ok({ untold: null }));
     const acts = proofActs(request, 'local', 'bl_1', after);
-    expect(await acts.accept()).toEqual({ done: false, say: 'It is accepted already' });
-    expect(await acts.sendBack('shorter')).toEqual({ done: true, say: 'Your comment is kept, but its agent was not told: Its folder is gone.' });
-    expect(await acts.sendBack('shorter')).toEqual({ done: true, say: null });
-    expect(ask.mock.calls[1]).toEqual(['proof:sendBack', { hostKey: 'local', id: 'bl_1', comment: 'shorter' }, { timeoutMs: 60_000 }]);
+    expect(await acts.accept(at)).toEqual({ done: false, say: 'It is accepted already' });
+    expect(await acts.sendBack(at, 'shorter')).toEqual({ done: true, say: 'Your comment is kept, but its agent was not told: Its folder is gone.' });
+    expect(await acts.sendBack(at, 'shorter')).toEqual({ done: true, say: null });
+    expect(ask.mock.calls[1]).toEqual(['proof:sendBack', { hostKey: 'local', id: 'bl_1', seen: at, comment: 'shorter' }, { timeoutMs: 60_000 }]);
     expect(after).toHaveBeenCalledTimes(3);
   });
 });

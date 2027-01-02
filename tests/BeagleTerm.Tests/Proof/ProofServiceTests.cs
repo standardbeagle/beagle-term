@@ -181,15 +181,32 @@ public sealed class ProofServiceTests : IDisposable
         var proof = Service($"host-gb \"1\"\nold-videos \"{rule}\"");
         Holds("bl_01", 400L << 20, ProofStage.HandedIn, "video-1.mp4");
         Holds("bl_02", 400L << 20, ProofStage.Accepted, "video-2.mp4");
-        Holds("bl_03", 200L << 20, ProofStage.Accepted, "video-3.mp4");
-        string Begin() => proof.BeginFile("c", Item(Other), Other, ProofKinds.Video, "a.mp4", "x", null, 100 << 20, new string('a', 64));
-        if (!makesRoom) Assert.Equal("full", Reason(() => Begin()));
-        else Begin();
+        Holds("bl_03", 224L << 20, ProofStage.Accepted, "video-3.mp4");
+        string Begin(long bytes) => proof.BeginFile("c", Item(Other), Other, ProofKinds.Video, "a.mp4", "x", null, bytes, new string('a', 64));
+        if (!makesRoom) Assert.Equal("full", Reason(() => Begin(100 << 20)));
+        else
+        {
+            // One that is only begun costs no video.
+            Begin(100 << 20);
+            Assert.Contains("video-2.mp4", Files("bl_02"));
+            proof.ClientGone("c");
+            Bring(proof, ProofKinds.Video, Mp4, "a.mp4", Other);
+        }
         // The oldest that the user has accepted, and no more than is needed. Never a report.
         Assert.Equal(makesRoom ? ["proof.json", "report-1.html"] : ["proof.json", "report-1.html", "video-2.mp4"], Files("bl_02"));
         Assert.Contains("video-1.mp4", Files("bl_01"));
         Assert.Contains("video-3.mp4", Files("bl_03"));
         if (makesRoom) Assert.Equal("gone", Reason(() => proof.Read("bl_02", ProofKinds.Video, 0)));
+    }
+
+    [Fact]
+    public void No_video_goes_for_a_file_that_would_not_fit_all_the_same()
+    {
+        var proof = Service("host-gb \"1\"\nold-videos \"when-full\"");
+        foreach (var id in new[] { "bl_01", "bl_02", "bl_03" }) Holds(id, 330L << 20, ProofStage.HandedIn, "video-1.mp4");
+        Holds("bl_04", 10L << 20, ProofStage.Accepted, "video-4.mp4");
+        Assert.Equal("full", Reason(() => proof.BeginFile("c", Item(Other), Other, ProofKinds.Video, "a.mp4", "x", null, 100 << 20, new string('a', 64))));
+        Assert.Contains("video-4.mp4", Files("bl_04"));
     }
 
     [Fact]
@@ -226,13 +243,57 @@ public sealed class ProofServiceTests : IDisposable
     public void Nothing_is_accepted_or_sent_back_while_its_agent_is_at_work()
     {
         _proof.Begin(Item());
-        Assert.Equal("not-now", Reason(() => _proof.Accept(Id)));
-        Assert.Equal("not-now", Reason(() => _proof.SendBack(Id, "no")));
-        Assert.Equal("not-found", Reason(() => _proof.Accept("../x")));
+        Assert.Equal("not-now", Reason(() => _proof.Accept(Id, Seen)));
+        Assert.Equal("not-now", Reason(() => _proof.SendBack(Id, Seen, "no")));
+        Assert.Equal("not-found", Reason(() => _proof.Accept("../x", default)));
         _proof.Finished(Id);
-        Assert.Equal("bad-request", Reason(() => _proof.SendBack(Id, " ")));
-        Assert.Equal(ProofStage.Accepted, _proof.Accept(Id).Stage);
-        Assert.Equal("not-now", Reason(() => _proof.Accept(Id)));
+        Assert.Equal("bad-request", Reason(() => _proof.SendBack(Id, Seen, " ")));
+        Assert.Equal(ProofStage.Accepted, _proof.Accept(Id, Seen).Stage);
+        Assert.Equal("not-now", Reason(() => _proof.Accept(Id, Seen)));
+    }
+
+    private DateTime Seen => _proof.Store.Get(Id)!.ChangedAt;
+
+    [Fact]
+    public void A_word_on_something_that_changed_meanwhile_does_not_count()
+    {
+        _proof.Begin(Item());
+        _proof.Finished(Id);
+        var before = Seen;
+        Bring(_proof, ProofKinds.Report, Text("another"), "r.html");
+        Assert.Contains("changed since you looked", Assert.Throws<ProofService.Refusal>(() => _proof.Accept(Id, before)).Message);
+        Assert.Equal("not-now", Reason(() => _proof.SendBack(Id, before, "no")));
+        Assert.Equal(ProofStage.Accepted, _proof.Accept(Id, Seen).Stage);
+    }
+
+    [Fact]
+    public void Another_agent_of_the_task_reads_why_it_was_sent_back_until_the_user_accepts()
+    {
+        Assert.DoesNotContain("sent back", _proof.Begin(Item()));
+        _proof.Finished(Id);
+        _proof.SendBack(Id, Seen, "Say who it is for");
+        Assert.Contains("They said: Say who it is for", _proof.Begin(Item()));
+        _proof.Finished(Id);
+        _proof.Accept(Id, Seen);
+        Assert.DoesNotContain("sent back", _proof.Begin(Item()));
+    }
+
+    [Fact]
+    public void The_end_of_an_earlier_agent_does_not_finish_the_next_one()
+    {
+        var ended = Item() with { State = BacklogStates.Finished, ExitCode = 0, EndedAt = _time.GetUtcNow().UtcDateTime };
+        _time.Advance(TimeSpan.FromMinutes(1));
+        _proof.Begin(Item());
+        _proof.Look([ended]);
+        Assert.Equal(ProofStage.Open, _proof.Store.Get(Id)!.Stage);
+    }
+
+    [Fact]
+    public void What_an_agent_is_typed_holds_the_longest_comment_whole()
+    {
+        var text = BacklogService.SentBackText(Item() with { Title = new string('t', BacklogNames.MaxTitleChars) }, new string('c', ProofService.MaxCommentChars - 1) + "!");
+        Assert.InRange(text.Length, ProofService.MaxCommentChars, MessageRpcHandler.MaxTypedChars - 100); // and its signature
+        Assert.EndsWith("c!", text);
     }
 
     [Fact]

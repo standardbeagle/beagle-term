@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.Terminal;
@@ -162,7 +163,7 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
     private object HandleAccept(ServerClient client, JsonRpcRequest request)
     {
         OnlyTheUser(client, request);
-        return new { proof = Wire(Service.Accept(Named(request, "id"))) };
+        return new { proof = Wire(Service.Accept(Named(request, "id"), Seen(request))) };
     }
 
     /// <summary><c>proof.write {id}</c>: that text again; <c>proof.write {project, from, to}</c>: a summary of it. The user's: it uses their accounts.</summary>
@@ -176,7 +177,7 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
         if (to <= from) throw new ProofService.Refusal("bad-request", "The time ends before it begins");
         return new { draft = Wire(drafts.Summarize(Named(request, "project", BacklogRpcHandler.MaxKeyChars), from, to) ?? throw new ProofService.Refusal("not-found", "No work of this project was finished with proof in that time")) };
 
-        DateTime Day(string name) => DateTimeOffset.TryParse(Named(request, name), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var at)
+        DateTime Day(string name) => DateTimeOffset.TryParse(Named(request, name), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at)
             ? at.UtcDateTime : throw new ProofService.Refusal("bad-request", $"'{name}' is no time");
     }
 
@@ -201,7 +202,7 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
         var lines = new List<(string, string)>();
         foreach (var (field, setting) in new[] { ("taskMb", "task-mb"), ("hostGb", "host-gb"), ("oldVideos", "old-videos"), ("writer", "writer"), ("reviewer", "reviewer") })
             if (Given(request, field) is { } value) lines.Add((setting, value.ValueKind is JsonValueKind.Number or JsonValueKind.String ? value.ToString() : throw Malformed()));
-        if (lines.Count > 0 || names is not null) OnlyTheUser(client, request, "changes that");
+        if (lines.Count > 0 || names is not null) OnlyTheUser(client, request, "changes that", window: false);
         if (Given(request, "wishes") is { } wishes) lines.AddRange(WishesIn(wishes).Select(w => (w.Key, ProofSettings.Word(w.Value))));
         if (names is not null && own is not null) throw Malformed();
 
@@ -241,7 +242,7 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
         try
         {
             OnlyTheUser(client, request);
-            record = Service.SendBack(Named(request, "id"), Named(request, "comment", ProofService.MaxCommentChars));
+            record = Service.SendBack(Named(request, "id"), Seen(request), Named(request, "comment", ProofService.MaxCommentChars));
         }
         catch (Exception ex) when (ex is ProofService.Refusal or IOException or UnauthorizedAccessException or JsonException) { await RefuseAsync(client, request, ex, ct); return; }
         // On record first; that the agent could not be told does not take it back.
@@ -266,8 +267,14 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
         return id;
     }
 
-    private static void OnlyTheUser(ServerClient client, JsonRpcRequest request, string does = "accepts proof or sends it back")
+    private static DateTime Seen(JsonRpcRequest request) =>
+        DateTimeOffset.TryParse(Named(request, "seen", 40), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) ? at.UtcDateTime
+            : throw new ProofService.Refusal("bad-request", "'seen' is the changedAt of the proof that was looked at");
+
+    /// <param name="window">Only from a window: a program that shows no token is not enough.</param>
+    private static void OnlyTheUser(ServerClient client, JsonRpcRequest request, string does = "accepts proof or sends it back", bool window = true)
     {
-        if (CallerIdentity.IsTerminal(client, request)) throw new ProofService.Refusal("terminal-refused", $"Only the user {does}");
+        client.TryDeclareWindow(request);
+        if (CallerIdentity.IsTerminal(client, request) || (window && !client.IsWindow)) throw new ProofService.Refusal("terminal-refused", $"Only the user {does}");
     }
 }
