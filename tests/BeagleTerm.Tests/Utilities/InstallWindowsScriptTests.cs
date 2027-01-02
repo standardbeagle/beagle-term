@@ -923,3 +923,106 @@ public sealed class InstallDaemonAndDeployTests : InstallWindowsScriptTestBase
         Assert.Single(InstallCalls(count, output));
     }
 }
+
+/// <summary>
+/// The warning push-windows-apply.ps1 gives before it closes a running window, with its waits shortened. The window's side
+/// is the real <see cref="BeagleTerm.App.Updates.UpdateNotice"/> on the same folder; what is closed is the stand-in GUI.
+/// </summary>
+public sealed class InstallUpdateNoticeTests : InstallWindowsScriptTestBase
+{
+    /// <summary>Runs the push against a running stand-in GUI. <paramref name="choices"/> are pressed one after another, each on the notice that took up the one before; null: no window shows the warning.</summary>
+    private (string Output, string Dir, string[] Calls) Push(string[]? choices, params string[] waits)
+    {
+        var (home, app, source) = Lay();
+        StartStandInGui(app);
+        var (count, fake) = FakeInstall(refusals: 0);
+        var dir = Path.Combine(home, ".config", "beagleterm");
+        using var window = new BeagleTerm.App.Updates.UpdateNotice(dir);
+        if (choices is not null)
+        {
+            var left = new Queue<string>(choices);
+            string? last = null;
+            window.Changed += (n, notSaved) =>
+            {
+                if (n is null || n.Choice != last || !left.TryDequeue(out var next)) return;
+                last = next;
+                // Not from inside the event: that is the look which found the notice.
+                _ = Task.Run(() => window.Answer(n.Id, next));
+            };
+            window.PageAsks();
+        }
+        var (code, output) = Run("powershell.exe", FindScript("push-windows-apply.ps1"), home,
+            new[] { "-Source", source, "-InstallScript", fake, "-NoRelaunch" }.Concat(waits).ToArray());
+        Assert.True(code == 0, output);
+        Assert.False(File.Exists(Path.Combine(dir, "update-notice.json")), "the notice was left behind");
+        Assert.False(File.Exists(Path.Combine(dir, "update-answer.json")), "the answer was left behind");
+        Assert.All(_guis, g => Assert.True(g.WaitForExit(TestTimeouts.Hang), "the window was not closed"));
+        return (output, dir, InstallCalls(count, output));
+    }
+
+    [SkippableFact]
+    public void AWindowThatDoesNotShowTheWarningIsClosedAsBefore()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the deploy script is Windows-only");
+        var (output, _, calls) = Push(null, "-NoticeSeenSec", "1", "-NoticeAnswerSec", "3600");
+        Assert.Contains("goes ahead (not-shown)", output);
+        Assert.Single(calls);
+    }
+
+    [SkippableFact]
+    public void WithoutAnAnswerTheUpdateGoesAhead()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the deploy script is Windows-only");
+        var (output, _, calls) = Push([], "-NoticeSeenSec", "60", "-NoticeAnswerSec", "8");
+        Assert.Contains("goes ahead (unanswered)", output);
+        Assert.Single(calls);
+    }
+
+    [SkippableFact]
+    public void ADelayHoldsTheUpdateForItsTime()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the deploy script is Windows-only");
+        var (output, _, _) = Push(["delay"], "-NoticeSeenSec", "60", "-NoticeAnswerSec", "60", "-NoticeDelaySec", "3");
+        Assert.Contains("The user chose 'delay'", output);
+        Assert.Contains("goes ahead (delay-over)", output);
+    }
+
+    [SkippableFact]
+    public void WaitUntilDoneHoldsTheUpdateUntilTheUserSaysNow()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the deploy script is Windows-only");
+        var (output, _, _) = Push(["wait", "now"], "-NoticeSeenSec", "60", "-NoticeAnswerSec", "60");
+        Assert.Contains("The user chose 'wait'", output);
+        Assert.Contains("goes ahead (told)", output);
+    }
+
+    [SkippableTheory]
+    [InlineData("wait")]
+    [InlineData("delay")]
+    public void TheLimitEndsTheWaitWhateverWasChosen(string choice)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the deploy script is Windows-only");
+        var (output, _, _) = Push([choice], "-NoticeSeenSec", "60", "-NoticeAnswerSec", "60", "-NoticeLimitSec", "12");
+        Assert.Contains($"The user chose '{choice}'", output);
+        Assert.Contains("goes ahead (limit)", output);
+    }
+
+    /// <summary>A push that lost its lock while it waited would be refused by the install, after the window was closed for nothing.</summary>
+    [SkippableFact]
+    public void APackageReplacedDuringTheWaitLeavesTheWindowOpen()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the deploy script is Windows-only");
+        var (home, app, source) = Lay();
+        StartStandInGui(app);
+        var (count, fake) = FakeInstall(refusals: 0);
+        File.WriteAllText(Path.Combine(source, "push-mark"), new string('3', 32));
+
+        var (code, output) = Run("powershell.exe", FindScript("push-windows-apply.ps1"), home, "-Source", source,
+            "-InstallScript", fake, "-NoRelaunch", "-NoticeSeenSec", "1", "-ExpectSource", new string('2', 32));
+
+        Assert.NotEqual(0, code);
+        Assert.Contains("Another push replaced the package", output);
+        Assert.False(File.Exists(count));
+        Assert.All(_guis, g => Assert.False(g.HasExited));
+    }
+}

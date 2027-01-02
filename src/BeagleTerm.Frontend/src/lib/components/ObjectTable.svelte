@@ -1,24 +1,23 @@
 <script lang="ts">
-  import { count } from '$lib/utils/formats.svelte';
   import { flushSync, onMount } from 'svelte';
   import type { ObjectData, ChildrenResultPayload, ColumnDef } from '$lib/types';
-  import { send, on } from '$lib/stores/messages';
   import { tryRequest } from '$lib/stores/rpc';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
-  import { formatBytes } from '$lib/stores/transfer.svelte';
-  import { processIdOf } from '$lib/utils/object-actions';
   import { ObjectRowActions } from './object-row-actions.svelte';
   import FileListing from './file-listing/FileListing.svelte';
   import FileTransferStatus from './file-listing/FileTransferStatus.svelte';
   import { isFileKind } from './file-listing/file-entry';
-  import { inputMode } from '$lib/stores/input-mode.svelte';
-  import { VIRTUAL_MIN_ROWS, covers, keepInPlace, scrollParentOf, windowAround, windowFor, type RowWindow } from './file-listing/row-window';
   import {
-    EMPTY_VIEW, MAX_GROUPED_ROWS, applyView, cellText as gridCellText, cellTitle, detailValue, groupRows, isDefaultView, tableColumns,
+    EMPTY_VIEW, MAX_GROUPED_ROWS, applyView, cellText as gridCellText, cellTitle, groupRows, isDefaultView, tableColumns,
     nextSort, type GridView
   } from './object-grid/grid-view';
-  import { editableCells, planEdit, prefillInput, runOnProducer, selectRows, type EditableCell } from './object-grid/grid-client';
-  import RowDetails from './object-grid/RowDetails.svelte';
+  import RowInfo from './object-grid/RowInfo.svelte';
+  import CellEditor from './object-grid/CellEditor.svelte';
+  import LiveControls from './object-grid/LiveControls.svelte';
+  import { createCellEdits } from './object-grid/cell-edits.svelte';
+  import { createLiveProcesses } from './object-grid/live-processes.svelte';
+  import { createRowWindow } from './object-grid/row-window.svelte';
+  import { createGridSelection } from './object-grid/selection.svelte';
   import GridToolbar from './object-grid/GridToolbar.svelte';
   import EditConfirmCard from './object-grid/EditConfirmCard.svelte';
   import { gridEditing } from '$lib/stores/object-preferences.svelte';
@@ -60,43 +59,7 @@
   // @ts-ignore bound via bind:this in template
   let gridEl = $state<HTMLDivElement>(undefined!);
 
-  // Live process updates. The watch is THIS table's: its id is on every message, so two tables
-  // watching at once neither read each other's numbers nor end each other's watch.
-  const watchId = crypto.randomUUID();
-  let processUpdates = $state<Map<number, ProcessUpdateData>>(new Map());
-  // One poll's `process:updated` messages, applied together (see the handler). Plain: not rendered.
-  const pendingProcessUpdates = new Map<number, ProcessUpdateData>();
-  let processUpdateTimer: ReturnType<typeof setTimeout> | null = null;
-  const PROCESS_UPDATE_BATCH_MS = 50;
-  let watchedPids = $state<Set<number>>(new Set());
-  let isWatching = $state(false);
-  let watchError = $state<string | null>(null);
-  // Plain, not $state: read in the unmount teardown, where signals show pre-batch values.
-  let watchRequested = false;
-
-  interface ProcessUpdateData {
-    /** Null when the host will not disclose the process's CPU time. */
-    cpuPercent: number | null;
-    workingSet: number;
-    threadCount: number;
-    handleCount: number;
-    lastUpdate: number;
-  }
-
-  function isProcessKind(kind: string): boolean {
-    return kind === 'process' || kind === 'processEntry';
-  }
-
-  // Check if we have process objects
-  const hasProcesses = $derived(objects.some(obj => isProcessKind(obj.kind)));
-
-  // Get PIDs from process objects
-  function getProcessPids(): number[] {
-    return objects
-      .filter(obj => isProcessKind(obj.kind))
-      .map(processIdOf)
-      .filter((pid): pid is number => pid !== null);
-  }
+  const live = createLiveProcesses({ get objects() { return objects; }, producingSessionManagerId });
 
   /** A directory listing — every row a file-system entry — renders as a FileListing. */
   const isFileListing = $derived(objects.length > 0 && objects.every((o) => isFileKind(o.kind)));
@@ -114,130 +77,13 @@
   const interactive = $derived(!readOnly && gridEditing.value && !!sessionManagerId);
   let collapsedGroups = $state<Set<string>>(new Set());
 
-  let selectedIds = $state<Set<string>>(new Set());
-  let selectionNote = $state<string | null>(null);
-  let selectionTimer: ReturnType<typeof setTimeout> | null = null;
-
-  function toggleSelected(obj: ObjectData) {
-    const next = new Set(selectedIds);
-    if (next.has(obj.id)) next.delete(obj.id);
-    else next.add(obj.id);
-    selectedIds = next;
-    scheduleSelectionSync();
-  }
-
-  function toggleAllSelected() {
-    const visible = viewObjects.map(o => o.id);
-    const all = visible.length > 0 && visible.every(id => selectedIds.has(id));
-    selectedIds = all ? new Set() : new Set(visible);
-    scheduleSelectionSync();
-  }
-
-  function clearSelection() {
-    selectedIds = new Set();
-    scheduleSelectionSync();
-  }
-
-  function scheduleSelectionSync() {
-    if (selectionTimer !== null) clearTimeout(selectionTimer);
-    selectionNote = null;
-    selectionTimer = setTimeout(() => { selectionTimer = null; void syncSelection(); }, 150);
-  }
-
-  /** The daemon makes the selection's live objects `$sel`, in the order the grid shows them. */
-  async function syncSelection() {
-    const ids = viewObjects.filter(o => selectedIds.has(o.id)).map(o => o.id);
-    const outcome = await selectRows(producingSessionManagerId(), ids);
-    if (ids.length === 0) { selectionNote = null; flushSync(); return; }
-    if (!outcome.ok) selectionNote = `$sel not set: ${outcome.error}`;
-    else if (outcome.value.missing.length > 0) {
-      selectionNote = `${outcome.value.count} in $${outcome.value.variable}; ${outcome.value.missing.length} no longer held (run the command again)`;
-    } else selectionNote = `${outcome.value.count} in $${outcome.value.variable}`;
-    flushSync();
-  }
-
-  async function pipeSelection() {
-    if (await prefillInput(producingSessionManagerId(), '$sel | ')) return;
-    selectionNote = 'The session these rows came from is not connected';
-    flushSync();
-  }
-
-  // Which cells can be edited, by row type: the daemon is asked once per type, with a row of that type — and
-  // only once the user reaches for the grid (pointer or focus), so a listing nobody touches costs no request.
-  let editableByType = $state<Record<string, EditableCell[]>>({});
-  const askedTypes = new Set<string>();
-
-  async function ensureEditableKnown(): Promise<void> {
-    if (!interactive || !hasColumns) return;
-    const ask: string[] = [];
-    const typeOfRow = new Map<string, string>();
-    for (const o of objects) {
-      if (askedTypes.has(o.typeName)) continue;
-      askedTypes.add(o.typeName);
-      ask.push(o.id);
-      typeOfRow.set(o.id, o.typeName);
-      if (ask.length >= 8) break;
-    }
-    if (ask.length === 0) return;
-    const cells = await editableCells(producingSessionManagerId(), ask);
-    const next = { ...editableByType };
-    let changed = false;
-    for (const [rowId, list] of Object.entries(cells)) {
-      const typeName = typeOfRow.get(rowId);
-      if (typeName && list.length > 0) { next[typeName] = list; changed = true; }
-    }
-    if (changed) { editableByType = next; flushSync(); }
-  }
-
-  function editableFor(obj: ObjectData, col: ColumnDef): EditableCell | undefined {
-    if (!interactive) return undefined;
-    return editableByType[obj.typeName]?.find(c => c.property === col.name);
-  }
-
-  let editing = $state<{ rowId: string; column: string; value: string; cell: EditableCell } | null>(null);
-  let confirmEdit = $state<{ command: string; running: boolean; error: string | null } | null>(null);
-  let editError = $state<string | null>(null);
-
-  function rawValue(obj: ObjectData, col: ColumnDef): string {
-    const prop = obj.properties?.[col.name];
-    if (prop === null || prop === undefined) return cellValue(obj, col);
-    if (typeof prop === 'object') return cellValue(obj, col);
-    return String(prop);
-  }
-
-  function startEdit(obj: ObjectData, col: ColumnDef, cell: EditableCell) {
-    editError = null;
-    const value = rawValue(obj, col);
-    editing = { rowId: obj.id, column: col.name, value: cell.kind === 'bool' ? value.toLowerCase() : value, cell };
-  }
-
-  async function commitEdit() {
-    const e = editing;
-    editing = null;
-    if (!e) return;
-    const plan = await planEdit(producingSessionManagerId(), e.rowId, e.cell.property, e.value);
-    if (!plan.editable || !plan.command) {
-      editError = plan.reason ?? 'That cell cannot be edited';
-      flushSync();
-      return;
-    }
-    confirmEdit = { command: plan.command, running: false, error: null };
-    flushSync();
-  }
-
-  async function runConfirmedEdit() {
-    const c = confirmEdit;
-    if (!c) return;
-    confirmEdit = { ...c, running: true };
-    const sent = await runOnProducer(producingSessionManagerId(), c.command);
-    confirmEdit = sent ? null : { ...c, running: false, error: 'The command could not be sent: its session is not connected' };
-    flushSync();
-  }
-
-  function editKeydown(event: KeyboardEvent) {
-    if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void commitEdit(); }
-    else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); editing = null; }
-  }
+  const selection = createGridSelection({ get viewObjects() { return viewObjects; }, producingSessionManagerId });
+  const edits = createCellEdits({
+    get objects() { return objects; },
+    get interactive() { return interactive; },
+    get hasColumns() { return hasColumns; },
+    producingSessionManagerId
+  });
 
   function sortBy(column: string) {
     view = { ...view, ...nextSort(view, column) };
@@ -251,79 +97,17 @@
   }
 
   onMount(() => {
-    const unsubs: (() => void)[] = [];
-    // Delayed work (the process-update batch); cleared on unmount.
-    const cleanupTimers = new Set<ReturnType<typeof setTimeout>>();
     const stopRowActions = rowActions.start();
+    const stopLive = live.start();
 
     // `children:result` is awaited by toggleTreeExpand through the shared RPC layer — no
     // broadcast subscription needed, and a request that never answers now clears its spinner
     // instead of leaving the row loading forever.
 
-    // Process metrics for THIS table's watch. Anything without our watchId is another table's,
-    // or a PTY's `process:exited` (same message name, keyed by processId) — not ours.
-    unsubs.push(on<{
-      watchId?: string;
-      pid: number;
-      processName: string;
-      cpuPercent: number | null;
-      workingSet: number;
-      threadCount: number;
-      handleCount: number;
-    }>('process:updated', (payload) => {
-      if (payload.watchId !== watchId) return;
-      // The host sends one message per watched pid per poll. Copying the whole map and flushing
-      // the table for each was O(n) per message — O(n²) work every second for a listing of n
-      // processes, for as long as Live was on. One poll's updates are applied together.
-      pendingProcessUpdates.set(payload.pid, {
-        cpuPercent: payload.cpuPercent,
-        workingSet: payload.workingSet,
-        threadCount: payload.threadCount,
-        handleCount: payload.handleCount,
-        lastUpdate: Date.now()
-      });
-      if (processUpdateTimer !== null) return;
-      processUpdateTimer = setTimeout(() => {
-        if (processUpdateTimer !== null) cleanupTimers.delete(processUpdateTimer);
-        processUpdateTimer = null;
-        if (pendingProcessUpdates.size === 0) return;
-        const next = new Map(processUpdates);
-        for (const [pid, update] of pendingProcessUpdates) next.set(pid, update);
-        pendingProcessUpdates.clear();
-        processUpdates = next;
-        flushSync();
-      }, PROCESS_UPDATE_BATCH_MS);
-      cleanupTimers.add(processUpdateTimer);
-    }));
-
-    unsubs.push(on<{ watchId?: string; pid: number }>('process:exited', (payload) => {
-      if (payload.watchId !== watchId) return;
-      pendingProcessUpdates.delete(payload.pid);
-      processUpdates = new Map([...processUpdates].filter(([pid]) => pid !== payload.pid));
-      watchedPids = new Set([...watchedPids].filter(p => p !== payload.pid));
-      if (watchedPids.size === 0) isWatching = false; // the backend ends a watch with nothing left
-      flushSync();
-    }));
-
-    // The host stopped answering, or cannot sample at all: say so instead of a frozen "Live".
-    unsubs.push(on<{ watchId?: string; error: string }>('process:watchError', (payload) => {
-      if (payload.watchId !== watchId) return;
-      stopWatchingLocally();
-      watchError = payload.error;
-      flushSync();
-    }));
-
     return () => {
-      unsubs.forEach(u => u());
+      stopLive();
       stopRowActions();
-      cleanupTimers.forEach(id => clearTimeout(id));
-      cleanupTimers.clear();
-      processUpdateTimer = null;
-      pendingProcessUpdates.clear();
-      if (selectionTimer !== null) clearTimeout(selectionTimer);
-      selectionTimer = null;
-      // End this table's watch — and only this table's.
-      if (watchRequested) send('process:unwatch', { watchId });
+      selection.stop();
     };
   });
 
@@ -453,62 +237,12 @@
     return acc;
   });
 
-  // A big table keeps only the rows near the viewport in the DOM, between two spacers sized at the measured row
-  // height (row-window.ts, as the file listing does). 5,000 generic objects were 5,000 live subgrid rows that Svelte
-  // walked on every streamed flush: seconds of long tasks before the prompt came back.
   // Grouped rows are drawn whole (MAX_GROUPED_ROWS bounds them): a group header is not a row the window counts.
-  const virtual = $derived(!grouped && visibleRows.length > VIRTUAL_MIN_ROWS);
-  let win = $state<RowWindow>({ start: 0, end: 160 });
-  let rowH = $state(0);
-  /** The input mode `rowH` was measured in: rows are taller for a finger. */
-  let rowTouch = false;
-  // @ts-ignore bound via bind:this in template
-  let topSpacer = $state<HTMLDivElement>(undefined!);
-  const winStart = $derived(virtual ? Math.min(win.start, visibleRows.length) : 0);
-  const winEnd = $derived(virtual ? Math.min(win.end, visibleRows.length) : visibleRows.length);
-  const windowRows = $derived(virtual ? visibleRows.slice(winStart, winEnd) : []);
-
-  /** Moves the window to what the scroller shows, when it has scrolled past the rendered part. */
-  function placeWindow() {
-    if (!virtual || !topSpacer || !gridEl) return;
-    if (!rowH || rowTouch !== inputMode.touch) {
-      const r = gridEl.querySelector<HTMLElement>('.row[data-tree-row], .fallback-row');
-      const h = r?.getBoundingClientRect().height ?? 0;
-      if (r && h > 0) {
-        rowTouch = inputMode.touch;
-        // The spacer above is sized with it: without the scroll the view would land hundreds of rows away.
-        if (rowH && h !== rowH) keepInPlace(r, () => flushSync(() => { rowH = h; }));
-        else rowH = h;
-      }
-    }
-    const scroller = scrollParentOf(gridEl);
-    const view = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
-    const total = visibleRows.length;
-    const wanted = windowFor(total, rowH, topSpacer.getBoundingClientRect().top, view.top, view.bottom);
-    if (!covers(win, wanted, total)) win = wanted;
-  }
-
-  let placeQueued = false;
-  function queuePlace() {
-    if (placeQueued) return;
-    placeQueued = true;
-    requestAnimationFrame(() => { placeQueued = false; placeWindow(); });
-  }
-
-  $effect(() => {
-    if (!virtual || !gridEl) return;
-    const scroller = scrollParentOf(gridEl);
-    const target: HTMLElement | Window = scroller ?? window;
-    target.addEventListener('scroll', queuePlace, { passive: true });
-    window.addEventListener('resize', queuePlace);
-    queuePlace();
-    return () => {
-      target.removeEventListener('scroll', queuePlace);
-      window.removeEventListener('resize', queuePlace);
-    };
+  const rowWindow = createRowWindow({
+    get visibleRows() { return visibleRows; },
+    get windowed() { return !grouped; },
+    get gridEl() { return gridEl; }
   });
-  // The table grew (it streams) or a row expanded: the terminal may have followed it without a scroll event here.
-  $effect(() => { if (virtual) { void visibleRows; void inputMode.touch; queuePlace(); } });
 
   // Row that owns the single tab stop (roving tabindex). Falls back to the
   // first row so the tree is reachable via Tab before anything is focused.
@@ -524,12 +258,9 @@
   function focusRow(id: string | null) {
     focusedId = id;
     if (!id || !gridEl) return;
-    if (virtual) {
+    if (rowWindow.virtual) {
       const idx = visibleRows.findIndex((r) => r.obj.id === id);
-      if (idx >= 0 && (idx < winStart || idx >= winEnd)) {
-        win = windowAround(idx, visibleRows.length);
-        flushSync();
-      }
+      rowWindow.reveal(idx);
     }
     requestAnimationFrame(() => {
       const el = gridEl?.querySelector<HTMLElement>(`[data-tree-row="${CSS.escape(id)}"]`);
@@ -610,56 +341,6 @@
         break;
     }
   }
-
-  function stopWatchingLocally() {
-    watchRequested = false;
-    isWatching = false;
-    watchedPids = new Set();
-    processUpdates = new Map();
-  }
-
-  // Toggle live process watching
-  function toggleWatching() {
-    watchError = null;
-    if (isWatching) {
-      send('process:unwatch', { watchId });
-      stopWatchingLocally();
-    } else {
-      const pids = getProcessPids();
-      if (pids.length > 0) {
-        // Sampled on the host that listed these pids: the same number names a different
-        // process — or none — on any other machine, this one included.
-        send('process:watch', { watchId, pids, sessionManagerId: producingSessionManagerId() });
-        watchRequested = true;
-        isWatching = true;
-        watchedPids = new Set(pids);
-      }
-    }
-  }
-
-  function liveUpdate(obj: ObjectData): ProcessUpdateData | undefined {
-    if (!isProcessKind(obj.kind)) return undefined;
-    const pid = processIdOf(obj);
-    return pid === null ? undefined : processUpdates.get(pid);
-  }
-
-  // Get live CPU value for a process
-  function getLiveCpu(obj: ObjectData): string | null {
-    const cpu = liveUpdate(obj)?.cpuPercent;
-    return cpu == null ? null : count(cpu, 1);
-  }
-
-  function getLiveMemory(obj: ObjectData): string | null {
-    const update = liveUpdate(obj);
-    return update ? formatBytes(update.workingSet) : null;
-  }
-
-  // Check if a value was recently updated (within last 2 seconds)
-  function isRecentlyUpdated(obj: ObjectData): boolean {
-    const update = liveUpdate(obj);
-    return update ? Date.now() - update.lastUpdate < 2000 : false;
-  }
-
 </script>
 
 {#snippet objectRow(obj: ObjectData, depth: number, nest = true)}
@@ -669,9 +350,9 @@
   {@const children = getChildren(obj)}
   {@const actions = rowActions.actionsFor(obj, isRemoteSession)}
   {@const hasProperties = obj.properties && Object.keys(obj.properties).length > 0}
-  {@const liveCpu = getLiveCpu(obj)}
-  {@const liveMemory = getLiveMemory(obj)}
-  {@const recentlyUpdated = isRecentlyUpdated(obj)}
+  {@const liveCpu = live.getLiveCpu(obj)}
+  {@const liveMemory = live.getLiveMemory(obj)}
+  {@const recentlyUpdated = live.isRecentlyUpdated(obj)}
 
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
@@ -680,7 +361,7 @@
     class:nested={depth > 0}
     class:live-updated={recentlyUpdated}
     class:focused={focusedId === obj.id}
-    class:selected={selectedIds.has(obj.id)}
+    class:selected={selection.selectedIds.has(obj.id)}
     class:marked={markedIds?.has(obj.id) ?? false}
     title={markedIds?.has(obj.id) ? markedLabel : undefined}
     role="treeitem"
@@ -704,8 +385,8 @@
         <input
           type="checkbox"
           class="row-select"
-          checked={selectedIds.has(obj.id)}
-          onchange={() => toggleSelected(obj)}
+          checked={selection.selectedIds.has(obj.id)}
+          onchange={() => selection.toggleSelected(obj)}
           aria-label="Select row for $sel"
         />
       {/if}
@@ -744,45 +425,19 @@
         <div class="cell {getAlignClass(col.align)} live-value">{liveCpu}</div>
       {:else if col.name === 'MemoryResident' && liveMemory !== null}
         <div class="cell {getAlignClass(col.align)} live-value">{liveMemory}</div>
-      {:else if editing && editing.rowId === obj.id && editing.column === col.name}
-        {@const edit = editing}
+      {:else if edits.editing && edits.editing.rowId === obj.id && edits.editing.column === col.name}
+        {@const edit = edits.editing}
         <div class="cell editing">
-          {#if edit.cell.kind === 'enum' || edit.cell.kind === 'bool'}
-            <!-- svelte-ignore a11y_autofocus -->
-            <select
-              class="cell-editor"
-              aria-label={`New ${col.label}`}
-              autofocus
-              value={edit.value}
-              onchange={(e) => { edit.value = (e.currentTarget as HTMLSelectElement).value; }}
-              onkeydown={editKeydown}
-              onblur={() => { if (editing === edit) void commitEdit(); }}
-            >
-              {#each (edit.cell.kind === 'bool' ? ['true', 'false'] : (edit.cell.values ?? [])) as choice (choice)}
-                <option value={choice}>{choice}</option>
-              {/each}
-            </select>
-          {:else}
-            <!-- svelte-ignore a11y_autofocus -->
-            <input
-              class="cell-editor"
-              aria-label={`New ${col.label}`}
-              autofocus
-              value={edit.value}
-              oninput={(e) => { edit.value = (e.currentTarget as HTMLInputElement).value; }}
-              onkeydown={editKeydown}
-              onblur={() => { editing = null; }}
-            />
-          {/if}
+          <CellEditor {edit} {edits} label={col.label} />
         </div>
       {:else}
-        {@const editCell = editableFor(obj, col)}
+        {@const editCell = edits.editableFor(obj, col)}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
           class="cell {getAlignClass(col.align)}"
           class:editable={!!editCell}
           title={editCell ? 'Double-click to edit' : cellTitle(obj, col)}
-          ondblclick={editCell ? () => startEdit(obj, col, editCell) : undefined}
+          ondblclick={editCell ? () => edits.startEdit(obj, col, editCell) : undefined}
         >{cellValue(obj, col)}</div>
       {/if}
     {/each}
@@ -805,38 +460,7 @@
   {/if}
 
   {#if isInfoExpanded && hasProperties}
-    <div class="info-panel" style="margin-left: {depth * 16 + 32}px">
-      <div class="info-header">
-        <span class="info-type">{obj.typeName}</span>
-      </div>
-      {#if actions.length > 0}
-        <div class="info-actions">
-          {#each actions as action}
-            <button
-              type="button"
-              class="info-action-btn"
-              onclick={() => rowActions.dispatch(action, obj)}
-              title={action.title}
-            >
-              <span class="info-action-icon">{action.icon}</span>
-              <span class="info-action-label">{action.label}</span>
-            </button>
-          {/each}
-        </div>
-      {/if}
-      <RowDetails {obj} sessionManagerId={producingSessionManagerId()}>
-        {#snippet children(properties)}
-          <div class="info-properties">
-            {#each Object.entries(properties) as [key, value]}
-              <div class="property-row">
-                <span class="property-key">{key}</span>
-                <span class="property-value">{detailValue(value)}</span>
-              </div>
-            {/each}
-          </div>
-        {/snippet}
-      </RowDetails>
-    </div>
+    <RowInfo {obj} {actions} {rowActions} indent={depth * 16 + 32} />
   {/if}
 
   {#if childErrors.has(obj.id) && !isLoading}
@@ -888,38 +512,7 @@
     </span>
   </div>
   {#if isInfoExpanded && hasProperties}
-    <div class="info-panel" style="margin-left: 32px">
-      <div class="info-header">
-        <span class="info-type">{obj.typeName}</span>
-      </div>
-      {#if actions.length > 0}
-        <div class="info-actions">
-          {#each actions as action}
-            <button
-              type="button"
-              class="info-action-btn"
-              onclick={() => rowActions.dispatch(action, obj)}
-              title={action.title}
-            >
-              <span class="info-action-icon">{action.icon}</span>
-              <span class="info-action-label">{action.label}</span>
-            </button>
-          {/each}
-        </div>
-      {/if}
-      <RowDetails {obj} sessionManagerId={producingSessionManagerId()}>
-        {#snippet children(properties)}
-          <div class="info-properties">
-            {#each Object.entries(properties) as [key, value]}
-              <div class="property-row">
-                <span class="property-key">{key}</span>
-                <span class="property-value">{detailValue(value)}</span>
-              </div>
-            {/each}
-          </div>
-        {/snippet}
-      </RowDetails>
-    </div>
+    <RowInfo {obj} {actions} {rowActions} indent={32} />
   {/if}
 {/snippet}
 
@@ -927,25 +520,7 @@
   <FileListing {objects} {sessionManagerId} {viewKey} {markedIds} {markedLabel} />
 {:else if hasColumns}
   <div class="object-table-wrapper">
-    {#if hasProcesses}
-      <div class="live-controls">
-        <button
-          type="button"
-          class="live-toggle"
-          class:active={isWatching}
-          onclick={toggleWatching}
-          title={isWatching ? 'Stop live updates' : 'Start live updates'}
-        >
-          <span class="live-dot" class:pulsing={isWatching}></span>
-          {isWatching ? 'Live' : 'Fixed'}
-        </button>
-        {#if isWatching}
-          <span class="watching-count">{watchedPids.size} processes</span>
-        {:else if watchError}
-          <span class="watching-count watch-error" role="status">Live updates stopped: {watchError}</span>
-        {/if}
-      </div>
-    {/if}
+    {#if live.hasProcesses}<LiveControls {live} />{/if}
     {#if objects.length > 1 || interactive}
       <GridToolbar
         {columns}
@@ -954,32 +529,32 @@
         shown={viewObjects.length}
         total={objects.length}
         selectable={interactive}
-        selectedCount={selectedIds.size}
-        {selectionNote}
-        onPipe={pipeSelection}
-        onClearSelection={clearSelection}
+        selectedCount={selection.selectedIds.size}
+        selectionNote={selection.selectionNote}
+        onPipe={selection.pipeSelection}
+        onClearSelection={selection.clearSelection}
         {groupTooLarge}
       />
     {/if}
-    {#if editError}
+    {#if edits.editError}
       <div class="edit-error" role="alert" data-testid="edit-error">
-        {editError}
-        <button type="button" class="icon-btn" onclick={() => { editError = null; }} title="Dismiss">✕</button>
+        {edits.editError}
+        <button type="button" class="icon-btn" onclick={() => { edits.dismissError(); }} title="Dismiss">✕</button>
       </div>
     {/if}
-    {#if confirmEdit}
+    {#if edits.confirmEdit}
       <EditConfirmCard
-        command={confirmEdit.command}
-        running={confirmEdit.running}
-        error={confirmEdit.error}
-        onRun={runConfirmedEdit}
-        onCancel={() => { confirmEdit = null; }}
+        command={edits.confirmEdit.command}
+        running={edits.confirmEdit.running}
+        error={edits.confirmEdit.error}
+        onRun={edits.runConfirmedEdit}
+        onCancel={() => { edits.cancelConfirm(); }}
       />
     {/if}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
-      onpointerenter={() => { void ensureEditableKnown(); }}
-      onfocusin={() => { void ensureEditableKnown(); }}
+      onpointerenter={() => { void edits.ensureEditableKnown(); }}
+      onfocusin={() => { void edits.ensureEditableKnown(); }}
       class="object-grid"
       style="--cols: {columns.length + 2}"
       bind:this={gridEl}
@@ -995,8 +570,8 @@
             <input
               type="checkbox"
               class="row-select"
-              checked={viewObjects.length > 0 && viewObjects.every(o => selectedIds.has(o.id))}
-              onchange={toggleAllSelected}
+              checked={viewObjects.length > 0 && viewObjects.every(o => selection.selectedIds.has(o.id))}
+              onchange={selection.toggleAllSelected}
               aria-label="Select every shown row for $sel"
             />
           {/if}
@@ -1016,12 +591,12 @@
       </div>
 
       <!-- Data rows: a big table renders the flattened rows near the viewport, a small one the tree. -->
-      {#if virtual}
-        <div class="grid-spacer" bind:this={topSpacer} style:height="{winStart * (rowH || 22)}px" aria-hidden="true"></div>
-        {#each windowRows as r (r.obj.id)}
+      {#if rowWindow.virtual}
+        <div class="grid-spacer" bind:this={rowWindow.topSpacer} style:height="{rowWindow.above}px" aria-hidden="true"></div>
+        {#each rowWindow.windowRows as r (r.obj.id)}
           {@render objectRow(r.obj, r.depth, false)}
         {/each}
-        <div class="grid-spacer" style:height="{(visibleRows.length - winEnd) * (rowH || 22)}px" aria-hidden="true"></div>
+        <div class="grid-spacer" style:height="{rowWindow.below}px" aria-hidden="true"></div>
       {:else if grouped}
         {#each grouped as group (group.key)}
           <div class="row group-header" data-testid="grid-group">
@@ -1047,12 +622,12 @@
 {:else}
   <!-- Rows with no columns: one line each. A big list renders the rows near the viewport, like the grid. -->
   <div class="fallback-list" bind:this={gridEl}>
-    {#if virtual}
-      <div class="grid-spacer" bind:this={topSpacer} style:height="{winStart * (rowH || 22)}px" aria-hidden="true"></div>
-      {#each windowRows as r (r.obj.id)}
+    {#if rowWindow.virtual}
+      <div class="grid-spacer" bind:this={rowWindow.topSpacer} style:height="{rowWindow.above}px" aria-hidden="true"></div>
+      {#each rowWindow.windowRows as r (r.obj.id)}
         {@render fallbackRow(r.obj)}
       {/each}
-      <div class="grid-spacer" style:height="{(visibleRows.length - winEnd) * (rowH || 22)}px" aria-hidden="true"></div>
+      <div class="grid-spacer" style:height="{rowWindow.below}px" aria-hidden="true"></div>
     {:else}
       {#each objects as obj (obj.id)}
         {@render fallbackRow(obj)}
@@ -1071,71 +646,6 @@
     border-radius: 8px;
     background: var(--surface-raised);
     overflow: clip;
-  }
-
-  .live-controls {
-    display: flex;
-    align-items: center;
-    gap: var(--spacing-sm);
-    padding: var(--spacing-xs) var(--spacing-sm);
-    background: var(--bg-tertiary);
-    border-bottom: 1px solid var(--border-color);
-  }
-
-  .live-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    color: var(--fg-secondary);
-    font-size: 0.85em;
-    font-family: var(--font-mono);
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-
-  .live-toggle:hover {
-    background: var(--bg-hover);
-    color: var(--fg-primary);
-  }
-
-  .live-toggle.active {
-    background: color-mix(in srgb, var(--accent-green) 15%, var(--bg-secondary));
-    border-color: var(--accent-green);
-    color: var(--accent-green);
-  }
-
-  .live-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--fg-muted);
-    transition: background-color 0.15s;
-  }
-
-  .live-toggle.active .live-dot {
-    background: var(--accent-green);
-  }
-
-  .live-dot.pulsing {
-    animation: pulse-dot 1.5s ease-in-out infinite;
-  }
-
-  @keyframes pulse-dot {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.6; transform: scale(0.85); }
-  }
-
-  .watching-count {
-    font-size: 0.8em;
-    color: var(--fg-muted);
-  }
-
-  .watch-error {
-    color: var(--intent-error);
   }
 
   .object-grid {
@@ -1223,15 +733,6 @@
 
   .cell.editing {
     padding: 0 var(--spacing-xs);
-  }
-
-  .cell-editor {
-    width: 100%;
-    background: var(--bg-primary);
-    color: var(--fg-primary);
-    border: 1px solid var(--accent-blue);
-    border-radius: 2px;
-    font: inherit;
   }
 
   .edit-error {
@@ -1388,88 +889,6 @@
     color: var(--intent-error);
     font-size: 0.85em;
     padding: 2px var(--spacing-sm);
-  }
-
-  .info-panel {
-    grid-column: 1 / -1;
-    background-color: var(--bg-secondary);
-    border-left: 2px solid var(--accent-blue);
-    padding: var(--spacing-sm);
-    margin: var(--spacing-xs) 0;
-  }
-
-  .info-header {
-    margin-bottom: var(--spacing-xs);
-    padding-bottom: var(--spacing-xs);
-    border-bottom: 1px solid var(--border-color);
-  }
-
-  .info-type {
-    font-size: 0.85em;
-    color: var(--fg-secondary);
-    font-style: italic;
-  }
-
-  .info-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--spacing-xs);
-    margin-bottom: var(--spacing-sm);
-    padding-bottom: var(--spacing-sm);
-    border-bottom: 1px solid var(--border-color);
-  }
-
-  .info-action-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--spacing-xs);
-    padding: var(--spacing-xs) var(--spacing-sm);
-    background: var(--bg-tertiary);
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    color: var(--fg-primary);
-    font-size: 0.85em;
-    font-family: var(--font-mono);
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-
-  .info-action-btn:hover {
-    background: var(--bg-hover);
-    border-color: var(--accent-blue);
-  }
-
-  .info-action-icon {
-    font-size: 1em;
-  }
-
-  .info-action-label {
-    color: var(--fg-secondary);
-  }
-
-  .info-action-btn:hover .info-action-label {
-    color: var(--fg-primary);
-  }
-
-  .info-properties {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 2px var(--spacing-md);
-    font-size: 0.9em;
-  }
-
-  .property-row {
-    display: contents;
-  }
-
-  .property-key {
-    color: var(--accent-cyan);
-    white-space: nowrap;
-  }
-
-  .property-value {
-    color: var(--fg-primary);
-    word-break: break-word;
   }
 
   .align-right {
