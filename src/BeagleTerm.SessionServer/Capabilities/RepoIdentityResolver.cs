@@ -105,6 +105,18 @@ internal static class RepoIdentityResolver
         return Directory.Exists(commonDir) ? commonDir : null;
     }
 
+    /// <summary>What the checkout holding a folder stands on, as its HEAD says: a branch's full name, or a commit. Null: neither, or it can't be read.</summary>
+    internal static string? HeadOf(string folder)
+    {
+        try
+        {
+            if (Locate(folder) is not { GitDir: { } own } || ReadCapped(Path.Combine(own, "HEAD"), MaxSmallFileBytes)?.Trim() is not { } head) return null;
+            return !head.StartsWith("ref:", StringComparison.Ordinal) ? IsObjectId(head) ? head : null
+                : head["ref:".Length..].Trim() is var name && name.StartsWith("refs/heads/", StringComparison.Ordinal) ? name : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+    }
+
     private static RepoIdentity FromGitDir(string root, string gitDir, RepoFiles? files, out string? why)
     {
         why = null;

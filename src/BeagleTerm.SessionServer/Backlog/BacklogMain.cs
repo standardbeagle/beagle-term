@@ -37,6 +37,8 @@ internal sealed class BacklogMain
     public MergedBranches Merged { get; }
     /// <summary>What brings main here from its remote.</summary>
     public BacklogFetch Fetching { get; }
+    /// <summary>What is not committed in the worktrees.</summary>
+    public WorktreeFiles Files { get; }
     /// <summary>What git calls the shared folder of a repository, which is what its merges are on record under, by <see cref="RepositoryGit.PlaceOf"/>.</summary>
     private readonly ConcurrentDictionary<string, string> _names = new(StringComparer.Ordinal);
     /// <summary>When a repository was last seen to have a merged commit. Git throws away what no branch has, so it is asked again after <see cref="HadFor"/>.</summary>
@@ -47,6 +49,7 @@ internal sealed class BacklogMain
     {
         _time = time ?? TimeProvider.System;
         Merged = merged ?? new(null, time);
+        Files = new(_time);
         Fetching = fetching ?? new(_time, place => Merged.LastIn(_names.GetValueOrDefault(place) ?? place));
     }
 
@@ -115,11 +118,13 @@ internal sealed class BacklogMain
     /// <summary>What was changed in an item's folder and is not on main. Null when it cannot be read.</summary>
     /// <param name="of">The branches it is the work of (<see cref="MergedBranches.HeadsOf"/>).</param>
     /// <param name="refs">What this look has read of main; null: it is read now.</param>
-    public async Task<WorkDone?> WorkAsync(string folder, CancellationToken ct, string? baseBranch = null, GitRefs? refs = null, Func<string, bool>? of = null)
+    /// <param name="files">The files there that are not committed, as they were read before; null: they are read now.</param>
+    public async Task<WorkDone?> WorkAsync(string folder, CancellationToken ct, string? baseBranch = null, GitRefs? refs = null, Func<string, bool>? of = null, FolderFiles? files = null)
     {
         if (!Directory.Exists(folder)) return null;
-        var (head, open) = await UncommittedAsync(folder, ct).ConfigureAwait(false);
-        if ((head ?? await ShaAsync(folder, "HEAD", ct).ConfigureAwait(false)) is not { } tip) return null;
+        files ??= await Files.ReadAsync(folder, ct).ConfigureAwait(false);
+        var open = files?.Open;
+        if ((files?.Head ?? await ShaAsync(folder, "HEAD", ct).ConfigureAwait(false)) is not { } tip) return null;
         if ((await (refs ?? new()).MainAsync(folder, ct, baseBranch).ConfigureAwait(false)).Sha is not { } main) return null;
         if (await RepositoryGit.ForkAsync(folder, tip, main, ct).ConfigureAwait(false) is not { } fork) return null;
         var changed = (await OpenAsync(folder, tip, main, of, ct).ConfigureAwait(false))?.Paths;
@@ -127,39 +132,6 @@ internal sealed class BacklogMain
         var held = (await NeverOnMainAsync(folder, fork, main, open, ct).ConfigureAwait(false) ?? open).Select(f => f.Path);
         // An open merge that holds no file is uncommitted work all the same.
         return new WorkDone(tip, [.. changed.Concat(held).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)], open.Count > 0, OffMain: fork != tip);
-    }
-
-    /// <summary>The commit a folder stands on and the files there that are not committed, new ones too, as they are now. No files: they could not be read, or are too many.</summary>
-    private static async Task<(string? Head, IReadOnlyList<FileVersion>? Files)> UncommittedAsync(string folder, CancellationToken ct)
-    {
-        // Files a submodule does not know are its own matter, as for git diff.
-        var r = await RepositoryGit.ReadAsync(folder, ["-c", "diff.ignoreSubmodules=untracked", "status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all"], ct).ConfigureAwait(false);
-        if (r is not { ExitCode: 0, TimedOut: false, Truncated: false }) return (null, null);
-        const string Oid = "# branch.oid ";
-        string? head = null;
-        Dictionary<string, FileVersion> files = new(StringComparer.Ordinal);
-        foreach (var line in r.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (line.StartsWith(Oid, StringComparison.Ordinal)) head = line[Oid.Length..];
-            if (line[0] == '#') continue;
-            // The path is the last of a fixed number of fields, and may hold blanks itself.
-            var fields = line[0] switch { '?' => 2, '1' => 9, 'u' => 11, _ => 0 };
-            if (fields == 0 || line.Split(' ', fields) is not { } parts || parts.Length != fields) return (null, null);
-            // One that was only taken out of the index is named twice, last as the new file that it is in the folder.
-            files[parts[^1]] = new(parts[^1], line[0] switch { '?' => FileVersion.InFolder, '1' => VersionOf(parts), _ => FileVersion.Untold });
-        }
-        // Before the first commit there is none.
-        return head is null or "(initial)" ? (null, null) : (head, files.Count > RepositoryGit.MaxPaths ? null : [.. files.Values]);
-
-        // "1 XY submodule mode-in-HEAD mode-in-index mode-in-folder content-in-HEAD content-in-index path"; Y is a dot where the folder has what the index has.
-        static string VersionOf(string[] parts) => parts switch
-        {
-            [_, _, not "N...", ..] => FileVersion.Untold,
-            [_, _, _, _, _, "000000", _, var content, _] => "000000 " + new string('0', content.Length),
-            [_, [_, '.'], _, _, var mode, _, _, var content, _] => mode + " " + content,
-            [_, _, _, _, _, "100644" or "100755", ..] => FileVersion.InFolder,
-            _ => FileVersion.Untold,
-        };
     }
 
     /// <summary>
@@ -270,6 +242,37 @@ internal sealed class BacklogMain
         var own = await RepositoryGit.AboutCommitsAsync(folder, [.. tips, .. held], ["rev-list", "--count", .. tips, "--not", .. held, "--"], ct).ConfigureAwait(false);
         return own is { ExitCode: 0, TimedOut: false } && int.TryParse(own.Stdout.Trim(), out var count) ? count : null;
     }
+
+    /// <summary>
+    /// Everything that the references of a repository say of some work, as one text: main, the default too, where each of its branches is, and what was merged of it.
+    /// While it is the same, and so are its files, what the work changed is the same. Null: git did not say.
+    /// </summary>
+    /// <param name="branches">The branches that were seen to hold work of its own.</param>
+    /// <param name="of">The branches it is the work of (<see cref="MergedBranches.HeadsOf"/>).</param>
+    public async Task<string?> RefsOfAsync(string folder, string? baseBranch, IEnumerable<string> branches, Func<string, bool> of, GitRefs refs, CancellationToken ct)
+    {
+        var said = new System.Text.StringBuilder();
+        foreach (var name in new[] { baseBranch, null }.Distinct())
+        {
+            var (reference, _, sha) = await refs.MainAsync(folder, ct, name).ConfigureAwait(false);
+            if (reference is null && name == baseBranch) return null;
+            said.Append(reference).Append(' ').Append(sha).Append('\n');
+        }
+        foreach (var branch in branches.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+            foreach (var where in new[] { Heads, Origin })
+            {
+                var (tip, told) = await refs.TipAsync(folder, where + branch, ct).ConfigureAwait(false);
+                if (!told) return null;
+                said.Append(where).Append(branch).Append(' ').Append(tip).Append('\n');
+            }
+        return said.AppendJoin('\n', (await MergedHeadsAsync(folder, "", of, ct).ConfigureAwait(false)).Order(StringComparer.Ordinal)).ToString();
+    }
+
+    /// <summary>The branch and the commit a folder stands on, without asking git; null: that can't be told so.</summary>
+    public static async Task<(string? Branch, string Head)?> StandsAtAsync(string folder, GitRefs refs, CancellationToken ct) =>
+        RepoIdentityResolver.HeadOf(folder) is not { } head ? null
+        : !head.StartsWith(Heads, StringComparison.Ordinal) ? (null, head)
+        : (await refs.TipAsync(folder, head, ct).ConfigureAwait(false)).Sha is { } tip ? (head[Heads.Length..], tip) : null;
 
     /// <summary>The merged commits of these branches that the repository has; one it lacks (others pushed to the request too) is fetched, and left out when it can't be had.</summary>
     public async Task<IReadOnlyList<string>> MergedHeadsAsync(string folder, string tip, Func<string, bool>? of, CancellationToken ct)

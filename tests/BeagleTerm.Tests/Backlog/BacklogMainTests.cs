@@ -1484,7 +1484,7 @@ public sealed class BacklogMainTests : IDisposable
     }
 
     [Fact]
-    public async Task An_agent_at_work_is_read_at_a_rate_and_one_that_rests_each_time()
+    public async Task An_agent_at_work_is_read_at_a_rate_and_once_its_turn_is_over_at_once()
     {
         var first = await NewRepos();
         BacklogAgentFacts? facts = new("working", OwnWord: true);
