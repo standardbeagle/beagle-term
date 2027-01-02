@@ -56,6 +56,15 @@ export function readNote(s: Read, now: number): string | null {
   return `As read ${ageText(s.readAt, now)}${s.state !== 'ok' && s.text ? `. ${s.text}${goesOn(s, now)}` : ''}`;
 }
 
+// ---- who asks -----------------------------------------------------------------------------------------------------------------
+
+/** The terminal an item is about, as the project's summary has it. */
+export const askerOf = (view: Pick<ProjectView, 'terminals'> | null, i: PlanAttentionItem) =>
+  (i.owner ? view?.terminals.find((t) => t.processId === i.owner!.processId && t.hostKey === i.hostKey) : undefined);
+/** The question that a terminal's own screen asks. A notice or a card of the same terminal is another one. */
+export const asksOnScreen = (i: PlanAttentionItem) => i.noticeId === null && i.surfaceId === null && i.itemId === null;
+export const promptOf = (view: Pick<ProjectView, 'terminals'> | null, i: PlanAttentionItem) => (asksOnScreen(i) ? (askerOf(view, i)?.prompt ?? null) : null);
+
 // ---- the next step ------------------------------------------------------------------------------------------------------------
 
 /** The first thing that moves this project on: what the daemon lists first for the user, else for an agent, else what is in line. */
