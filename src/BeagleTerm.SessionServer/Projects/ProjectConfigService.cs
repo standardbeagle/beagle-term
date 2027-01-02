@@ -35,6 +35,7 @@ internal sealed record ProjectConfigView(string Root, ProjectConfigFiles Files, 
         errors = Errors.Select(e => new { file = e.File, line = e.Line, message = e.Message, text = e.ToString() }).ToArray(),
         recognizers = Parsed.Recognizers.Select(r => r.Wire(IsUser ? "user" : "project")).ToArray(),
         dock = Parsed.Dock.Select(d => d.Wire(IsUser ? "user" : "project")).ToArray(),
+        layouts = Parsed.Layouts.Select(l => l.Wire()).ToArray(),
         reserved = Parsed.Reserved.Select(s => s.Wire()).ToArray(),
     };
 }
@@ -182,6 +183,13 @@ internal sealed partial class ProjectConfigService
         return list;
     }
 
+    /// <summary>The config at <paramref name="root"/> was just written here: the next look reads it, however recent the last one was.</summary>
+    public void Written(string root)
+    {
+        lock (_lock)
+            if (_cache.TryGetValue(root, out var cached)) { cached.CheckedAt = _time.GetTimestamp() - (long)(RecheckInterval.TotalSeconds * 2 * _time.TimestampFrequency); cached.Fingerprint = null; }
+    }
+
     private Entry Cached(string key, string dir, string? projectKey)
     {
         lock (_lock)
@@ -299,6 +307,25 @@ internal sealed partial class ProjectConfigService
                   .Append(", for `").Append(Code(string.Join(" or ", r.Matches.Select(m => m.Pattern)))).Append("`)\n");
             sb.Append('\n');
         }
+        // Every command and every host, whole: what is left out of this list would be trusted unseen. Text from the
+        // repository that is no plain name (ProjectConfigParser.IsName) stands only in list items: in a paragraph, a "$$" in it
+        // would begin a formula that swallows what follows.
+        foreach (var l in view.Parsed.Layouts)
+        {
+            sb.Append("**Desktop layout `").Append(Code(l.Name)).Append("`**, when someone opens it:\n\n- from the file `").Append(Code(l.File)).Append("`\n");
+            foreach (var t in l.Tiles)
+            {
+                sb.Append("- ");
+                if (t.Kind == LayoutTile.Terminal)
+                    sb.Append(t.Waits ? "waits for Start: " : "**starts at once**: ").Append(Whole(t.CommandLine));
+                else if (t.Shows is { } shows) sb.Append(t.Kind == LayoutTile.Browser ? "shows the page " : "shows the file ").Append(Whole(shows));
+                else sb.Append("a console");
+                if (t.Host is { } host) sb.Append(" on **another host**, ").Append(Whole(host));
+                else if (t.Folder is { } folder) sb.Append(" in ").Append(Whole(folder));
+                sb.Append('\n');
+            }
+            sb.Append('\n');
+        }
         var others = view.Parsed.Recognizers.Where(r => r.Parser.Type != RecognizerParser.Exec).ToList();
         if (others.Count > 0)
             sb.Append("Recognizers: ").Append(string.Join(", ", others.Take(MaxListed).Select(r => Code(r.Name)))).Append(".\n\n");
@@ -320,9 +347,26 @@ internal sealed partial class ProjectConfigService
     /// <summary>Text from a repository, made safe inside a markdown code span: one line, no backticks, bounded.</summary>
     private static string Code(string s)
     {
-        var t = new string(s.Select(c => char.IsControl(c) ? ' ' : c == '`' ? '\'' : c).ToArray());
+        var t = OneLine(s).Replace('`', '\'');
         return t.Length <= 200 ? t : t[..199] + "…";
     }
+
+    /// <summary>
+    /// What the user must see all of, as it is, in a code span of its own: no bound (its length is bounded where it is parsed), and a
+    /// backtick stays one, since in a command it runs something. The span's fence is longer than any run of them inside.
+    /// </summary>
+    private static string Whole(string s)
+    {
+        var text = OneLine(s);
+        var fence = new string('`', Backticks().Matches(text).Select(m => m.Length).DefaultIfEmpty(0).Max() + 1);
+        var pad = text.StartsWith('`') || text.EndsWith('`') ? " " : "";
+        return fence + pad + text + pad + fence;
+    }
+
+    [GeneratedRegex("`+")]
+    private static partial Regex Backticks();
+
+    private static string OneLine(string s) => new(s.Select(c => char.IsControl(c) ? ' ' : c).ToArray());
 
     /// <summary>
     /// The user pressed a button on a notice (<c>notice.action</c>, a window's act). Null when it is not this service's question.
@@ -349,6 +393,7 @@ internal sealed partial class ProjectConfigService
         var answered = false;
         var saved = true;
         var recognizes = false;
+        var opens = false;
         foreach (var root in roots)
         {
             var view = ForRoot(root);
@@ -357,6 +402,7 @@ internal sealed partial class ProjectConfigService
             ServerLog.Log($"project config: {root} {decision} by the user (hash {short16})");
             answered = true;
             recognizes |= view.Parsed.Recognizers.Count > 0;
+            opens |= view.Parsed.Layouts.Count > 0;
         }
         var trusted = decision == ProjectTrustStore.Trusted;
         if (!answered)
@@ -382,6 +428,7 @@ internal sealed partial class ProjectConfigService
                 + "If the session server restarts before it is, you are asked again.");
         return PressOutcome.Done(!trusted ? $"Not trusted: {n.ProjectName}. This is saved, and its config stays ignored until its files change."
             : recognizes ? $"Trusted: {n.ProjectName}. This is saved, and its results now show in Checks."
+            : opens ? $"Trusted: {n.ProjectName}. This is saved, and its desktop layouts can be opened."
             : $"Trusted: {n.ProjectName}. This is saved.");
     }
 }

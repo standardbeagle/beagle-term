@@ -45,6 +45,16 @@ function item(items: DesktopMenuItem[] | null, label: string): DesktopMenuItem {
 const SIX = ['Rename', 'Duplicate', 'Close', 'Close All Others', 'Move to Top', 'Move to Bottom'];
 
 describe('buildDesktopMenu', () => {
+  it('offers the layout files of the desktop it was opened on', () => {
+    const { acts, calls } = recorder();
+    acts.layout = (...a) => { calls.push(['layout', ...a]); };
+    const f = facts();
+    const items = buildDesktopMenu(f, acts);
+    item(items, 'Save Layout…').action();
+    item(items, 'Open Layout…').action();
+    expect(calls).toEqual([['layout', 'save', f.desktopId], ['layout', 'open', f.desktopId]]);
+  });
+
   it('opens no menu for a desktop that is not open here', () => {
     expect(buildDesktopMenu(facts({ desktopId: 'gone' }), recorder().acts)).toBeNull();
   });

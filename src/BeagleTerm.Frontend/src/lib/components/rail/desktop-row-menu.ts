@@ -2,6 +2,7 @@ import { desktopStore } from '$lib/stores/desktop.svelte';
 import { messagesMenuItem, terminalIdsOf } from '$lib/stores/terminal-marks';
 import { railGraph } from '$lib/stores/rail.svelte';
 import type { ContextMenuItem } from '../ContextMenu.svelte';
+import { desktopLayouts } from '$lib/stores/desktop-layouts.svelte';
 import { desktopShutdowns } from '$lib/stores/desktop-shutdowns.svelte';
 import { buildDesktopMenu } from '$lib/utils/desktop-menu';
 import { connectionStore, processConnectionKey } from '$lib/stores/connection.svelte';
@@ -49,6 +50,7 @@ export function desktopRowMenu(
       create: (name) => { desktopStore.createDesktop(name); },
       close: (id) => desktopStore.closeDesktop(id),
       shutdown: (id) => void desktopShutdowns.one({ id, name: desktop.name }),
+      layout: (mode, id) => desktopLayouts.ask(mode, id),
       reorder: (from, to) => desktopStore.reorderDesktops(from, to),
       setHomeHost: (id, key) => desktopStore.setHomeHost(id, key),
       disconnectHost: (key, label) => performHostAct('disconnect', key, { label, confirm: (m) => confirm(m) }),

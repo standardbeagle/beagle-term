@@ -107,6 +107,20 @@ describe('desktop-sync', () => {
     expect(calls.rename).toEqual([['main', 'Work']]);
   });
 
+  it('runs a layout\'s waiting terminal when the user started it in another window, and never one that still waits', async () => {
+    const { sync, deps } = make([desktop('main', 'main', ['srv', 'logs'])]);
+    const started = vi.fn();
+    (deps.remote as any).startWaiting = started;
+    await sync.onChanged(change(1, {
+      op: 'startWaiting', processId: 'srv',
+      desktops: [{ id: 'main', name: 'main', processes: [
+        { id: 'srv', type: 'pty', command: 'npm', args: ['run', 'dev'] },
+        { id: 'logs', type: 'pty', waiting: ['tail', '-f', 'x'] }
+      ] }] as any
+    }));
+    expect(started.mock.calls).toEqual([['srv', 'npm', ['run', 'dev']]]);
+  });
+
   it('does not apply this window\'s own edit a second time', async () => {
     const { sync, calls } = make([desktop('main')]);
     sendLayoutCommand('desktop:rename', { id: 'main', name: 'Mine' });

@@ -679,6 +679,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _follow = WireConversationFollow();
         WireAcpLastAgents();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
+        _desktopHandler.ProjectConfig = _projectHandler.Config;
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts,
             own: new OwnHostProof(Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, OwnHostProof.LedgerFile), _transcripts,
                 byAddress: OwnHostProof.AnswersSshHere(_localMode)), startOf: _processHandler.TileStarts.Of,
@@ -819,6 +820,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _follow = WireConversationFollow();
         WireAcpLastAgents();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
+        _desktopHandler.ProjectConfig = _projectHandler.Config;
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts,
             own: new OwnHostProof(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, OwnHostProof.LedgerFile), _transcripts,
                 byAddress: OwnHostProof.AnswersSshHere(_localMode)), startOf: _processHandler.TileStarts.Of,

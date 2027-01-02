@@ -130,6 +130,29 @@ public sealed class DaemonDesktopBackendTests
         Assert.DoesNotContain(local.Calls, c => c.Method is "desktop.addProcess" or "desktop.updateProcess" or "desktop.forgetAttachment");
     }
 
+    /// <summary>A layout is opened by the daemon that keeps the desktop it was asked from, and the window is given the new desktop to draw.</summary>
+    [Fact]
+    public async Task AnOpenedLayout_IsMadeWhereItWasAskedFor_AndComesBackToBeDrawn()
+    {
+        var (send, local, remote, back, page, _) = await AsleepHost();
+        back.SetResult();
+        remote.DesktopsJson = $"[{Desktop("far")},{Desktop("made").Replace("\"type\":\"pty\"", "\"type\":\"pty\",\"waiting\":[\"npm\",\"run\",\"dev\"]")}]";
+        remote.Reply = m => m == "desktop.openLayout" ? new JsonRpcResponse(1, J("""{"id":"made","name":"made","opened":true,"waiting":1}"""), null) : null;
+
+        await send("desktop:openLayout", """{ "correlationId": "c1", "desktopId": "far", "name": "dev" }""").WaitAsync(TestTimeouts.Hang);
+
+        Assert.DoesNotContain(local.Calls, c => c.Method == "desktop.openLayout");
+        var reply = J(page.Snapshot()[^1]).GetProperty("payload");
+        var drawn = reply.GetProperty("desktops")[0];
+        Assert.Equal("made", drawn.GetProperty("id").GetString());
+        Assert.Equal(["npm", "run", "dev"], drawn.GetProperty("processes")[0].GetProperty("waiting").EnumerateArray().Select(w => w.GetString()!));
+
+        // Start on what was opened goes to the same host.
+        await send("desktop:startWaiting", """{ "correlationId": "c2", "processId": "p-made" }""").WaitAsync(TestTimeouts.Hang);
+        Assert.Contains(remote.Calls, c => c.Method == "desktop.startWaiting");
+        Assert.DoesNotContain(local.Calls, c => c.Method == "desktop.startWaiting");
+    }
+
     /// <summary>
     /// A refused change says why, in this app's own words: the owner's text is for the log and never reaches the page.
     /// </summary>

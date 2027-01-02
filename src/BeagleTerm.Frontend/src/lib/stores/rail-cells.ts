@@ -32,6 +32,8 @@ export interface ProcessCell {
   /** The backend's label for that host; null for local or a host not yet connected. */
   hostLabel: string | null;
   connectionStatus: string | null;
+  /** A layout's terminal that waits for the user's Start: nothing runs in it yet. */
+  waiting?: true;
   /** The id `processActivity` keys this process by: the daemon's process id for a tile. */
   activityId: string;
   daemonProcessId: string | null;
@@ -128,6 +130,7 @@ export interface DesktopLike {
     state: ProcessState;
     connectionStatus?: string;
     daemonProcessId?: string;
+    waiting?: string[];
     cliRole?: 'cli';
   }>;
 }
@@ -162,6 +165,7 @@ export function projectStructure(
         hostKey: host.key,
         hostLabel: host.label,
         connectionStatus: p.connectionStatus ?? null,
+        ...(p.waiting ? { waiting: true as const } : {}),
         activityId: p.daemonProcessId ?? p.id,
         daemonProcessId: p.daemonProcessId ?? null
       };

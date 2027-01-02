@@ -96,6 +96,7 @@ internal sealed record ParsedConfig(
     IReadOnlyList<ProjectConfigError> Errors)
 {
     public IReadOnlyList<DockLine> Dock { get; init; } = [];
+    public IReadOnlyList<DesktopLayoutFile> Layouts { get; init; } = [];
 
     public static ParsedConfig Empty { get; } = new([], [], []);
 }
@@ -118,7 +119,7 @@ internal static class ProjectConfigParser
     internal const int MaxDockLines = 128;
 
     /// <summary>The top-level sections. <see cref="ReservedSections"/> are stored and not acted on yet.</summary>
-    internal static readonly string[] Sections = ["version", "recognizer", "dock", "panel", "notify"];
+    internal static readonly string[] Sections = ["version", "recognizer", "dock", "layout", "panel", "notify"];
     internal static readonly string[] ReservedSections = ["panel", "notify"];
 
     internal static readonly IReadOnlyDictionary<string, Checks.CheckParserFamilies> FamilyNames =
@@ -142,6 +143,7 @@ internal static class ProjectConfigParser
         var recognizers = new List<RecognizerSpec>();
         var reserved = new List<ReservedSection>();
         var dock = new List<DockLine>();
+        var layouts = new List<DesktopLayoutFile>();
         var errors = new List<ProjectConfigError>();
         foreach (var f in files)
         {
@@ -150,6 +152,7 @@ internal static class ProjectConfigParser
             recognizers.AddRange(one.Recognizers);
             reserved.AddRange(one.Reserved);
             dock.AddRange(one.Dock);
+            layouts.AddRange(one.Layouts);
         }
         if (dock.Count > MaxDockLines)
         {
@@ -161,11 +164,21 @@ internal static class ProjectConfigParser
             errors.Add(new(null, null, $"{recognizers.Count} recognizers; the limit is {MaxRecognizers}, the first {MaxRecognizers} apply"));
             recognizers.RemoveRange(MaxRecognizers, recognizers.Count - MaxRecognizers);
         }
+        foreach (var twice in layouts.GroupBy(l => l.Name).Where(g => g.Count() > 1))
+            foreach (var l in twice.Skip(1))
+                errors.Add(new(l.File, l.Line, $"layout \"{l.Name}\" is also defined at {twice.First().File}:{twice.First().Line}; the first one applies"));
+        layouts = layouts.DistinctBy(l => l.Name).ToList();
+        // None of them then: the trust question lists every command, and one it left out would be trusted unseen.
+        if (layouts.Sum(l => l.Tiles.Count) is var tiles && tiles > DesktopLayoutParser.MaxTilesInAll)
+        {
+            errors.Add(new(null, null, $"the layouts have {tiles} entries in all; the limit is {DesktopLayoutParser.MaxTilesInAll}, and no layout applies"));
+            layouts.Clear();
+        }
         var seen = new Dictionary<string, RecognizerSpec>(StringComparer.Ordinal);
         foreach (var r in recognizers)
             if (!seen.TryAdd(r.Name, r))
                 errors.Add(new(r.File, r.Line, $"recognizer \"{r.Name}\" is also defined at {seen[r.Name].File}:{seen[r.Name].Line}; the first one applies"));
-        return new(recognizers.DistinctBy(r => r.Name).ToList(), reserved, errors) { Dock = dock };
+        return new(recognizers.DistinctBy(r => r.Name).ToList(), reserved, errors) { Dock = dock, Layouts = layouts };
     }
 
     public static ParsedConfig ParseFile(string file, string text)
@@ -181,6 +194,7 @@ internal static class ProjectConfigParser
         var recognizers = new List<RecognizerSpec>();
         var reserved = new List<ReservedSection>();
         var dock = new List<DockLine>();
+        var layouts = new List<DesktopLayoutFile>();
         var errors = new List<ProjectConfigError>();
         void Err(KdlNode n, string message) => errors.Add(new(file, n.Line, message));
 
@@ -205,6 +219,9 @@ internal static class ProjectConfigParser
                 case "dock":
                     if (ParseDockLine(file, n, errors) is { } d) dock.Add(d);
                     break;
+                case "layout":
+                    if (DesktopLayoutParser.Parse(file, n, errors) is { } l) layouts.Add(l);
+                    break;
                 case "panel" or "notify":
                     if (ParseReserved(file, n, errors) is { } s) reserved.Add(s);
                     break;
@@ -213,7 +230,7 @@ internal static class ProjectConfigParser
                     break;
             }
         }
-        return new(recognizers, reserved, errors) { Dock = dock };
+        return new(recognizers, reserved, errors) { Dock = dock, Layouts = layouts };
     }
 
     /// <summary><c>dock "k9s" kind="monitor" view="mini"</c>: a command's icon, its first view, or both.</summary>
@@ -423,7 +440,7 @@ internal static class ProjectConfigParser
     private static bool IsJsonPath(string s) =>
         s.Length <= MaxWordChars && s.Split('.').All(p => p.Length > 0 && !p.Any(char.IsControl));
 
-    private static string Clip(string s) => s.Length <= 40 ? s : s[..39] + "…";
+    internal static string Clip(string s) => s.Length <= 40 ? s : s[..39] + "…";
 
     /// <summary>A <see cref="KdlTreeReader"/> error (<c>unclosed '{' on line 7</c>) as its line and its words.</summary>
     private static (int? Line, string What) SplitLine(string message)

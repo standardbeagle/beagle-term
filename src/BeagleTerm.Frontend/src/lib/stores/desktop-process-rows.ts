@@ -59,6 +59,7 @@ function backendProcessPayload(p: DesktopProcess) {
       : p.type === 'panel' ? p.panelHostProcessId : p.sessionKey,
     // A desktop-level PTY's argv, so a restart relaunches it with the same arguments.
     args: p.args,
+    waiting: p.waiting,
     // Where the name came from; omitted (an older process) leaves what the row holds.
     nameSource: p.nameSource,
     // Where it was last seen working; omitted leaves what the row holds.
