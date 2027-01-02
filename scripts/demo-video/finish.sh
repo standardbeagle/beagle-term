@@ -25,7 +25,9 @@ picture() {   # picture <file> <ffmpeg arguments>...
     { echo "[finish] $file could not be made (arguments: $*); a poster's time must be within the film" >&2; exit 1; }
 }
 at="${POSTER_AT:-$(key poster)}"
-picture "$film-poster.webp" -ss "${at:-6}" -i "$film.webm" -frames:v 1 -vf scale=960:-1
+# The picture on screen at that time. In the film a picture that stays is one long frame, and -ss would give the one after it,
+# up to a second later: so the gaps are filled first, at the films' 30 pictures a second.
+picture "$film-poster.webp" -i "$film.webm" -vf "fps=30,trim=start=${at:-6},scale=960:-1" -frames:v 1
 if [ "${BEAGLE_DEMO_ANIMATION:-}" = 1 ] || [ "$(key animation)" = true ]; then
   # Loops like a gif; 8 fps at 720 wide.
   picture "$film-demo.webp" -i "$film.webm" -vf "fps=8,scale=720:-1:flags=lanczos" -loop 0 -c:v libwebp -quality 70 -compression_level 6
