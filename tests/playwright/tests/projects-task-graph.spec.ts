@@ -110,6 +110,8 @@ test('the lines tell the two kinds of waiting apart, and the tasks are grouped a
     expect(Number(await box(w, 'b-store').evaluate((e) => getComputedStyle(e).opacity))).toBeLessThan(0.5);
     await w.frame().getByTestId('task-search').fill('');
 
+    // An arrow goes to the nearest box that way: in its project that is the one that waits for it.
+    await by.selectOption('project');
     await box(w, 'b-store').focus();
     await w.page.keyboard.press('ArrowRight');
     await expect(box(w, 'b-passkeys')).toBeFocused();
