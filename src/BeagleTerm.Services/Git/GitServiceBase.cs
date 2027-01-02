@@ -101,6 +101,9 @@ public abstract partial class GitServiceBase
         // Git goes back to the start of the line for each new state: only the last one is a line.
         => string.Join('\n', stderr.Split('\n').Select(l => l.TrimEnd('\r')).Select(l => l[(l.LastIndexOf('\r') + 1)..]).Where(l => !ProgressLine().IsMatch(l)));
 
+    /// <summary>Test seam: told the arguments of every git that is started from here on in this flow of calls.</summary>
+    internal static readonly AsyncLocal<Action<IReadOnlyList<string>>?> Started = new();
+
     private readonly ProcessRunnerDelegate? _processRunner;
 
     protected GitServiceBase() { }
@@ -165,6 +168,7 @@ public abstract partial class GitServiceBase
             var began = Stopwatch.GetTimestamp();
             try
             {
+                Started.Value?.Invoke(args);
                 outcome = await ProcessRunner.RunCappedAsync("git", args, ct, new ProcessRunner.Options
                 {
                     WorkingDirectory = workDir,
