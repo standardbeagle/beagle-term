@@ -65,7 +65,7 @@ const ALLOWED: Record<string, string> = {
     'already the rule: rail-nodes computes hostLabel with hostLabelOf',
   'lib/components/rail/DesktopRow.svelte::host.label':
     'already the rule: DesktopTree.connectionInfo builds it with hostLabelOf',
-  'lib/components/rail/InboxLens.svelte::entry.card.host':
+  'lib/components/rail/InboxItem.svelte::entry.card.host':
     'already the rule: inbox-items cardOf builds it with hostLabelOf, and hostWorthShowing decides whether it shows',
   'mobile/components/CardHeader.svelte::identity.host':
     'already the rule: card-facts builds the chip with hostLabelOf, and hostWorthShowing decides whether it shows',
@@ -102,7 +102,7 @@ const PRODUCERS: Record<string, { file: string; uses: RegExp[] }> = {
     file: 'lib/components/rail/DesktopTree.svelte',
     uses: [/\bhostLabelOf\(/, /\bhostTitleOf\(/, /\bquiet\b/, /\bisThisComputer\(/]
   },
-  'lib/components/rail/InboxLens.svelte::entry.card.host': { file: 'lib/utils/inbox-items.ts', uses: [/\bhostLabelOf\(/, /\bhostWorthShowing\(/] },
+  'lib/components/rail/InboxItem.svelte::entry.card.host': { file: 'lib/utils/inbox-items.ts', uses: [/\bhostLabelOf\(/, /\bhostWorthShowing\(/] },
   'mobile/components/CardHeader.svelte::identity.host': { file: 'mobile/card-facts.ts', uses: [/\bhostWorthShowing\(/] },
   'lib/components/plan/AllProjects.svelte::h.hostLabel': { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
   'lib/components/plan/ProjectPage.svelte::h.hostLabel': { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
