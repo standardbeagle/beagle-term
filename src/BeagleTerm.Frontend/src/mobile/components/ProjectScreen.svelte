@@ -15,6 +15,7 @@
   import SwipeTabs from './SwipeTabs.svelte';
   import TerminalCard from './TerminalCard.svelte';
   import ProjectMessages from './ProjectMessages.svelte';
+  import MobileProof from './MobileProof.svelte';
   import ProjectSummary from './ProjectSummary.svelte';
   import StartAgent from './StartAgent.svelte';
   import RunCommand from './RunCommand.svelte';
@@ -137,6 +138,7 @@
         <ProjectSummary load={(p) => store.projectSummary(p)} project={{ hostKey: group.hostKey, key: group.key }}
           active={shown} onjump={jump}
           onanswer={scopes.includes('respond') ? (at, promptId, choice) => store.pressChoice(at, promptId, choice) : undefined} />
+        {#if shown}<MobileProof {store} hostKey={group.hostKey} project={group.key} />{/if}
       {:else}
         <p class="muted" data-testid="mobile-project-summary-none">These terminals are in no project, so there is no summary.</p>
       {/if}

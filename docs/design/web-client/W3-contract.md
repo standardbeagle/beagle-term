@@ -460,6 +460,7 @@ Sent to every connected device socket (all devices share one router in v1; a pus
 | `desktop:changed` | a desktop on this computer was renamed, added or closed (names and processes only) |
 | `config:trace` | the reply to `config:trace:subscribe` |
 | `backlog:changed` `{ item }` / `backlog:removed` `{ id }` / `backlog:state` | a host's backlog changed, once the web host has listed it (`backlog:list`) |
+| `proof:changed` `{ proof }` | what a finished backlog item shows for itself changed; its files are read with `proof:read`, by kind |
 | `hosts:changed` `{ hosts }` | a remote host came online, went offline, or the watched list changed (the whole list, as `hosts:list` answers it; §3.3.1) |
 | `screen:event` `{ watchId, event }` | W5: a watched terminal's screen changed — to the socket that holds the watch only (§3.6) |
 

@@ -244,7 +244,7 @@ describe('a project', () => {
     expect(waits[1].querySelector('[data-testid="prompt-choice"]')).toBeNull();
     // The choices are the way to answer: the way to the terminal is the quieter one.
     expect(waits[0].querySelector('.plan-btn.primary')).toBeNull();
-    expect([...new Set(world.asked)].filter((t) => !t.startsWith('plan:') && t !== 'goal:list')).toEqual(['project:summary']);
+    expect([...new Set(world.asked)].filter((t) => !t.startsWith('plan:') && t !== 'goal:list').sort()).toEqual(['project:summary', 'proof:list']);
   });
 
   it('shows a question it may not answer with its choices to read, one sentence why, and the filled way to the terminal', async () => {

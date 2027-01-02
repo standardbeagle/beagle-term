@@ -28,6 +28,7 @@ public sealed class HostDutyMessageHandlerTests
         new ContainerMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_local), resolver).Register((t, h) => _routes[t] = h);
         new CleanupMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_local), resolver).Register((t, h) => _routes[t] = h);
         new MergedCleanupMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_local), resolver).Register((t, h) => _routes[t] = h);
+        new ProofMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_local), resolver).Register((t, h) => _routes[t] = h);
         new CommandPolicyMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_local), resolver) { Window = WindowDeclaration.Local }.Register((t, h) => _routes[t] = h);
     }
 
@@ -113,6 +114,17 @@ public sealed class HostDutyMessageHandlerTests
         _local.Refuse("cleanup.undo", "It was not put back: its thread runs or has a panel", "in-use");
         var (_, payload) = await SendAsync("cleanup:undo", """{"hostKey":"local","name":"r1"}""");
         Assert.Contains("its thread runs", payload.GetProperty("error").GetString());
+    }
+
+    [Theory]
+    [InlineData("proof:read", "proof.read", """{"id":"bl_1","kind":"report","offset":5}""")]
+    [InlineData("proof:accept", "proof.accept", """{"id":"bl_1"}""")]
+    [InlineData("proof:sendBack", "proof.sendBack", """{"id":"bl_1","comment":"shorter"}""")]
+    public async Task Proof_IsAskedOfItsHost_WithNothingElseThePageSent(string type, string method, string sent)
+    {
+        _remote.On(method, "{}");
+        Assert.Equal(type + ":result", (await SendAsync(type, $$"""{"hostKey":"{{_remoteKey}}","id":"bl_1","kind":"report","offset":5,"comment":"shorter","path":"/etc/passwd"}""")).Type);
+        Assert.Equal((method, sent), Assert.Single(_remote.Requests));
     }
 
     private sealed class ScriptBridge : ISessionBridge

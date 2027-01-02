@@ -30,6 +30,8 @@
   import { postPageKey } from '$lib/stores/pages';
   import { saveText } from '../save-text';
   import { openOnPhone, openUrlOnPhone } from '../open-link';
+  import { PROOF_NOTICE } from '$lib/utils/proof';
+  import MobileProof from './MobileProof.svelte';
   import { ago, clearsByReading, dismissible, postHeadline, postIsToReview, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { swipeToDismiss } from '../swipe-dismiss';
@@ -422,6 +424,7 @@
       {/if}
     {/if}
 
+    {#if post.category === PROOF_NOTICE && post.itemId}<MobileProof {store} hostKey={post.hostKey} itemId={post.itemId} />{/if}
     {#if ended}<GivenNote item={ended} hostKey={post.hostKey} list={store.given} />{/if}
     {#if toAnswer}
       {#if markdown && markdown.trim() !== postHeadline(post)}
