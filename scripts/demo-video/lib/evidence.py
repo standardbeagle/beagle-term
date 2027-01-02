@@ -155,7 +155,9 @@ def report(out):
     figure = lambda v, unit='': '-' if v is None else f'{v:.1f}{unit}'
 
     print(f"# What recording \"{booking.get('film', '?')}\" cost\n")
-    print(f"Film: {booking.get('filmSeconds', '?')} s. Booked: {booking.get('cores') or '?'} cores, {booking.get('memMb') or '?'} MB. "
+    if stages and stages[-1][1] != 'end':   # "failed" closes the stage it failed in; a run that was killed has no such line
+        print(f"**The recording failed in the stage \"{next((n for _, n in reversed(stages) if n != 'failed'), '?')}\".**\n")
+    print(f"Film: {booking.get('filmSeconds') or '?'} s. Booked: {booking.get('cores') or '?'} cores, {booking.get('memMb') or '?'} MB. "
           f"The machine has {booking.get('machineCores', '?')} cores and its load was {booking.get('load', '?')} at the start. Renderer: {booking.get('renderer', '?')}, {os.path.basename(booking.get('engine', '?').removesuffix('/site/screenshots'))[:12]}.\n")
     if fleet:
         print('## Around the recording (fleet.sh)\n\n| Step | Seconds |\n|---|---|')

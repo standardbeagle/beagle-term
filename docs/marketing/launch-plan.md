@@ -66,7 +66,7 @@ The README gets one silent autoplaying hero loop and four click-to-play clips. E
 **Formats**
 
 - **Hero:** animated WebP, 15 to 18 s, silent, burned-in captions, under about 5 MB (check after compression and on GitHub mobile). It links to the full narrated mp4.
-- **Feature clips:** mp4 uploaded through the GitHub web editor (stored as user-attachments, not in git), each under 60 s, with its poster WebP. The harness already produces the poster and README WebP for each video.
+- **Feature clips:** mp4 uploaded through the GitHub web editor (stored as user-attachments, not in git), each under 60 s, with its poster WebP. The harness produces the poster for each video, and a README WebP for one that asks for it (`"animation": true` in its `demo.json`): only the hero needs it.
 - **Disclosure:** the line "agents in these demos are scripted stand-ins" goes into the on-screen captions and into the README text, not only into the narration, because README video plays muted.
 
 **README order:** hero text, status line, hero loop, Quick start (in flight), then "See it work" with the four clips, then limits.

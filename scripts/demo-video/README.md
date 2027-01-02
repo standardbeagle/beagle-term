@@ -16,7 +16,7 @@ scripts/demo-video/
   stack/Dockerfile       the box the stack runs in: hostname devbox, user demo
   rehearse.mjs           run segments without recording; a screenshot at every d.mark()
   summit-review.sh       have the summit panel score how a film was made (BEAGLE_DEMO_SUMMIT=1)
-  finish.sh              poster still + animated webp from an assembled video (record.sh does this)
+  finish.sh              the poster of a finished film, and on request a README animation (record.sh runs it)
   lib/spec.mjs           loadSpec(demoDir): house.json with the video's demo.json over it
   lib/voice.mjs          speaks a video's narration where the key is; the runner gets only the sound
   lib/evidence.py        what a recording cost: stages, cores, memory and every ffmpeg call, for the review
@@ -70,17 +70,32 @@ scripts/demo-video/record.sh close-the-window
 
 `record.sh` runs `start-demo-stack.mjs --prepare` (incremental .NET build, frontend deps, a static
 `bctl`, the stack image), records and assembles with the engine, then writes
-`<name>.webm`, `<name>.mp4`, `<name>.vtt`, `<name>-poster.webp`, `<name>-demo.webp` (README animation) and
-`<name>.timing.txt` to `BEAGLE_DEMO_DELIVER/<name>/` and deletes the raw takes and mezzanines
+`<name>.webm`, `<name>.mp4`, `<name>.vtt`, `<name>-poster.webp` and
+`<name>.timing.txt` to `BEAGLE_DEMO_DELIVER/<name>/`, all of them or none, and deletes the raw takes and mezzanines
 (`KEEP_TAKES=1` keeps them for `--only` / `--assemble-only`). The engine's own flags pass through:
 `--inspect` renders contact sheets for choosing `keep` cuts.
 
 Both video files are in the limited colour range (`lib/deliver-video.sh`): full-range films stopped at their first picture in a
 viewer's BeagleTerm, although they played on every test machine.
 
-Two recordings on one machine wait for each other (a lock per frontend port). `fleet.sh` keeps its
+A README animation, `<name>-demo.webp`, is made only on request: `"animation": true` in the `demo.json`, or
+`BEAGLE_DEMO_ANIMATION=1`. It is for a hero of 15 to 18 s; one of 93 s took 49 s to make and 21 MB. For a film already
+delivered, `BEAGLE_DEMO_ANIMATION=1 scripts/demo-video/finish.sh <demo-dir>` makes it without recording again.
+
+Two recordings on one machine each take a frontend port of their own (a lock per port). `fleet.sh` keeps its
 fleet-run worktree (`FLEET_NAME`, default `bt-demo-videos`) so the next build is incremental; use
 your own `FLEET_NAME` when another agent is recording, and `fleet-run done --name <it>` at the end.
+
+### When a recording fails
+
+`record.sh` and `fleet.sh` name the stage it failed in and end with an error. What was gathered, at least the stages and
+their times, is in `out/failed/<name>/`; `fleet.sh` brings it back from the runner and adds `evidence.md` and the run's log.
+Nothing of the film is delivered, and a film delivered earlier stays as it is. The raw takes are deleted, unless
+`KEEP_TAKES=1` was set or the run worked on takes kept earlier (`--only`, `--assemble-only`).
+
+A film that was recorded but could not be copied stays on the runner; `fleet.sh` says where, and the next recording of that
+film under the same `FLEET_NAME` replaces it. Every step has a limit: `BEAGLE_DEMO_TAKE_TIMEOUT` (15m) for recording and assembling, and
+`FLEET_MAX_TIME` for the run on the runner, without its wait for room (45m, and 30m more for each further film of `--each`).
 
 Shared settings: `house.json` holds them once, and a `demo.json` says only what is its own. A key in
 `demo.json` wins over the house's (`"captionBand": 100`), objects merge key by key (`"setup":
@@ -92,7 +107,7 @@ so it sits in the caption strip for the whole video and never over the app. With
 engine shows it on cards only, which is not enough for a delivered video.
 Say "BeagleTerm" in at least one narration line: the band's wordmark lights up when the name is
 spoken, and with no line saying it the engine's final mux hangs at full CPU instead of finishing
-(`record.sh` refuses such a spec, and bounds every take at `BEAGLE_DEMO_TAKE_TIMEOUT`, 35m).
+(`record.sh` refuses such a spec, and bounds every take at `BEAGLE_DEMO_TAKE_TIMEOUT`, 15m).
 
 ## Voice and picture
 
