@@ -27,13 +27,14 @@ internal sealed partial class LinuxCleanupHost : ICleanupHost
     public OpenFiles Open()
     {
         var paths = new List<string>();
+        var opened = new HashSet<FileIdentity>();
         foreach (var pid in Pids())
         {
             var dir = Dir(pid);
-            foreach (var link in (string[])["cwd", "root", "exe"]) Add(Target(Path.Combine(dir, link)));
+            foreach (var link in (string[])["cwd", "root", "exe"]) AddOpened(Path.Combine(dir, link));
             try
             {
-                foreach (var fd in Directory.EnumerateFileSystemEntries(Path.Combine(dir, "fd"))) Add(Target(fd));
+                foreach (var fd in Directory.EnumerateFileSystemEntries(Path.Combine(dir, "fd"))) AddOpened(fd);
                 foreach (var line in File.ReadLines(Path.Combine(dir, "maps")))
                     if (line.IndexOf('/') is var at and >= 0) Add(line[at..]);
             }
@@ -51,7 +52,16 @@ internal sealed partial class LinuxCleanupHost : ICleanupHost
                 if (Lock().Match(line) is { Success: true } m && ulong.TryParse(m.Groups[1].Value, out var inode)) locked.Add(inode);
         }
         catch (UnauthorizedAccessException ex) { throw new IOException("the sockets and locks can't be read", ex); }
-        return new OpenFiles(paths, locked);
+        return new OpenFiles(paths, locked, opened);
+
+        // The link of /proc leads to the open file itself, also where its path means another one here.
+        void AddOpened(string link)
+        {
+            if (Target(link) is not ['/', ..] target) return;
+            Add(target);
+            try { if (FileFacts.Of(link, follow: true) is { } facts) opened.Add(facts.Identity); }
+            catch (IOException) { } // another user's
+        }
 
         void Add(string? path)
         {
