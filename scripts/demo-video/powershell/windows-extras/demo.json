@@ -9,8 +9,8 @@
       "type": "card",
       "dur": 3.4,
       "kicker": "BeagleTerm",
-      "title": "Files, hosts and images",
-      "sub": "Work on SSH hosts beside local ones, and keep inline images across a reload."
+      "title": "Files on local and SSH hosts",
+      "sub": "Work with files on an SSH host right beside your local machine."
     },
     {
       "id": "card-remote",
@@ -38,31 +38,6 @@
       ]
     },
     {
-      "id": "card-images",
-      "type": "card",
-      "dur": 2.2,
-      "kicker": "Inline images",
-      "title": "Sixel and iTerm2, kept by the server",
-      "sub": ""
-    },
-    {
-      "id": "images",
-      "type": "browser",
-      "raw": true,
-      "url": "http://127.0.0.1:5373/",
-      "script": "./segments/images.mjs",
-      "keep": [
-        [
-          "mark:ready-0.3",
-          "mark:reloading+0.8"
-        ],
-        [
-          "mark:restored-0.6",
-          "end"
-        ]
-      ]
-    },
-    {
       "id": "card-outro",
       "type": "card",
       "dur": 3.2,
@@ -80,14 +55,6 @@
       {
         "id": "n4",
         "text": "Drop on a remote listing, and the folder streams over the session's own SSH connection."
-      },
-      {
-        "id": "n5",
-        "text": "Sixel and iTerm2 images draw right in the terminal."
-      },
-      {
-        "id": "n6",
-        "text": "Reload, and they're still there. The server keeps the screen."
       }
     ]
   }
