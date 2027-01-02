@@ -13,6 +13,7 @@
 //   3. a link without a scheme, [x](//host/y), goes there too and does not move the window
 //   4. a message without the page's key, and what a page in a frame posts, is refused; a frame cannot read the key
 //   5. the page survives a reload: it connects again and its links still work
+//   6. the window closes in order, and no web process outlives it (not looked for on macOS)
 //
 // How: a copy of the package gets one script in its index.html, which acts in the page and reports by clicking links
 // to http://smoke.invalid/...; the system's opener is replaced by curl, whose proxy is this process. So every report
@@ -168,12 +169,12 @@ try {
 } finally {
   if (results.includes(false)) {
     console.log('--- opened:', JSON.stringify(opened));
-    console.log(app.printed().slice(-2000));
     console.log(app.debugLog().split('\n').slice(-40).map((l) => l.slice(0, 240)).join('\n'));
   }
   server.close();
   server.closeAllConnections();
-  await app.stop();
+  const wrong = await app.stop();
+  check('the window closes in order, its web processes with it', wrong === null, wrong ?? '');
 }
 const passed = results.filter(Boolean).length;
 console.log(`RESULT ${passed}/${results.length}`);

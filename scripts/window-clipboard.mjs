@@ -9,6 +9,7 @@
 //   2. copy by script works in the window after a key, and on Linux a program's own copy long after the last one
 //   3. only the window's own page reads the clipboard by script: a framed page of another origin gets nothing on a click,
 //      and has its own copy and Ctrl+V
+//   4. the window closes in order, and no web process outlives it
 //
 // On Linux it must not reach a desktop: it refuses to start unless it has the X display of xvfb-run and no Wayland one.
 import fs from 'node:fs';
@@ -335,10 +336,10 @@ try {
 } catch (err) {
   check('the steps ran to their end', false, err.stack);
 } finally {
-  if (results.includes(false)) console.log(app.printed().slice(-1500));
   server.close();
   server.closeAllConnections();
-  await app.stop();
+  const wrong = await app.stop();
+  check('the window closes in order, its web processes with it', wrong === null, wrong);
 }
 const passed = results.filter(Boolean).length;
 console.log(`RESULT ${passed}/${results.length}`);
