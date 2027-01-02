@@ -378,7 +378,7 @@ claude code running, persistent terminal WSL SSH.
   payload needs .NET 10 there) · PowerShell objects as grids · Where it stands (channel from `release.mjs`, platforms,
   dated link to limitations) · Choose something else if… (links to `/compare/`) · Read more (the
   published `/use/` articles).
-- Media: hero = the film "More than one prompt in one window" (`scripts/demo-video/more-than-one-prompt`); clip 2 = the `talk` agent clip; clip 3 = the
+- Media: hero = the film "More than one prompt in one window" (`scripts/demo-video/more-than-one-prompt`); clip 2 = the film `asks-with-buttons`; clip 3 = the
   unscripted "remote in one command" take (`/workspace user@host`, close, reopen, still running; LP
   item 5). Still: desktops in the sidebar and background work in the dock. Wire through `site/src/components/landing/DemoVideo.astro`
   (`demo.src` is `undefined` today).

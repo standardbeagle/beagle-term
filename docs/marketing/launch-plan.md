@@ -21,7 +21,7 @@ BeagleTerm's strongest claim is one most people can check in ten seconds: close 
 1. **Fix the stale guide pages first.** The index, compare overview and limitations pages contradict the README on platforms, Sixel and table sorting. A Show HN reader who finds that will stop trusting the rest. Effort: half a day.
 2. **Post Show HN on Tue 2027-01-12, not with stable.** Ship stable quietly the week of Dec 15 and keep Dec 19 to Jan 4 free of launch posts. Effort: none; it is a scheduling choice.
 3. **Lead with persistence; the agent inbox comes second.** One line: "The terminal where your shells and coding agents keep running after you close it." Effort: README, repo description and topics, about an hour.
-4. **Replace the README hero with one continuous survival take.** 15-18 s, silent, captioned, cut from the existing `survival/` segments in the #109 harness. The agent half goes in clip 2 (`talk`). Effort: 1 day.
+4. **Replace the README hero with one continuous survival take.** 15-18 s, silent, captioned, cut from the existing `survival/` segments in the #109 harness. The agent half goes in clip 2 (`asks-with-buttons`). Effort: 1 day.
 5. **Record one unscripted clip: remote in one command.** `/workspace user@host` deploys, close, reopen, still running. It is the only end-to-end proof with no scripted agent. Effort: 1 day in the container stack.
 6. **Publish the top three articles on our own site as the canonical copy.** The Claude Code how-to goes up before Show HN so it can be indexed; the inbox and phone piece goes up in launch week for r/ClaudeAI; the architecture deep dive follows a week later as a regular HN story. Drafts are written. Effort: 1-2 days to edit and publish.
 7. **Publish dated, honest comparison pages.** Warp, tmux/Zellij, Windows Terminal, Wave, Claude Code Remote Control, each with "choose X instead if...". Re-verify Warp monthly. Effort: 2-3 days.
@@ -77,7 +77,7 @@ The README gets one silent autoplaying hero loop and four click-to-play clips. E
 | --- | --- | --- | --- | --- |
 | **hero-proof** (new) | new `hero/` `a silent cut of the survival``/` segments (#109) | README hero loop | 15-18 s | Kill the window mid-build, reopen with build and htop intact, detach a desktop and bring it back. One continuous take, no splice |
 | session-survival | `survival/` (#109) | README clip 1 | 40-45 s | Kill the app process, reopen, build and htop repainted; detach and reattach a desktop |
-| talk | `talk/` (#109) | README clip 2 | 45-50 s | Option card with a recommendation, interview page, plan approval, live table and chart, teammate pane |
+| asks-with-buttons | `asks-with-buttons/` (#1802, replaces `talk/`) | README clip 2 | 93 s | Questions buried in a report become cards: an option card with a recommendation, two details, plan approval |
 | phone-terminals | `phone-terminals/` | README clip 3 | 70 s | A build and an assistant on the phone, a question answered with a tap, the answer at the desk |
 | tick-and-pipe | `tick-and-pipe/` | Live output page; README clip 4, inside a collapsed "PowerShell" block | 69 s | Filter a grid, tick rows into `$sel`, Pipe to |
 | **remote-in-one-command** (new) | new `remote/` | Feature page, YouTube, Show HN comment | 40-50 s | `/workspace` to a fresh container host, server deploys itself, a real (unscripted) `claude` starts, window closed and reopened, port offered in the Ports drawer |
@@ -100,7 +100,7 @@ The README gets one silent autoplaying hero loop and four click-to-play clips. E
 4. 10-14 s. Ctrl+W on the second desktop; it moves to the Detached list, still running. Caption: "Close a tab. It keeps running."
 5. 14-18 s. Reattach it; htop is where it was. Caption: "Your terminal, kept. Windows, Linux, WSL, SSH."
 
-The agent half of the pitch is README clip 2 (`talk`), placed directly under the Quick start. The council rejected a hero stitched from several videos: at 15 s it is unreadable, and a splice can read as one real session that never happened.
+The agent half of the pitch is README clip 2 (`asks-with-buttons`), placed directly under the Quick start. The council rejected a hero stitched from several videos: at 15 s it is unreadable, and a splice can read as one real session that never happened.
 
 **remote-in-one-command (40-50 s, narrated)**
 
@@ -272,7 +272,7 @@ Bluesky gets the same text; every post fits in 300 characters.
 - **Tagline (60 max; this is 56):** The terminal where your coding agents outlive the window
 - **Description (260 max; this is 240):** A desktop terminal whose shells and AI coding agents keep running after you close it, on your machine, WSL or SSH hosts. Every agent's questions land in one Inbox, on desktop or phone. Claude Code, Codex, Gemini, Copilot. Free, open source.
 - **Topics:** Developer Tools, Open Source, Artificial Intelligence, Terminal.
-- **Gallery:** session-survival, agent-fleet, phone-terminals, talk and tick-and-pipe posters; the 45 s survival cut as the video.
+- **Gallery:** session-survival, agent-fleet, phone-terminals, asks-with-buttons and tick-and-pipe posters; the 45 s survival cut as the video.
 - **Maker comment:** the Show HN first comment, shortened, with the same limits list.
 - **Do not:** ask for upvotes anywhere, send "support us" DMs, or schedule while SmartScreen still warns.
 
