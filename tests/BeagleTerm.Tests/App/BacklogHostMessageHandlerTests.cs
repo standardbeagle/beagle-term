@@ -275,6 +275,23 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         Assert.Equal((null, "opus"), (item.HeldAt, item.Model));
     }
 
+    /// <summary>A session server from before proof would ask its agent for none.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheProofChosenForIt_GoesAlong_OrTheItemStays(bool tooOld)
+    {
+        var id = await _here.AddAsync("Fix the login");
+        var service = _here.Backlog.Service;
+        service.Store.Put(service.Store.Get(id)! with { Proof = "video=never" });
+        if (tooOld) _there.Drops = "proof";
+        var (type, said) = await RehostAsync(id);
+        Assert.Equal(tooOld ? "plan:rehost:error" : "plan:rehost:result", type);
+        if (tooOld) Assert.Equal("unsupported", said.GetProperty("code").GetString());
+        Assert.Empty((tooOld ? _there : _here).Items);
+        Assert.Equal("video=never", Assert.Single((tooOld ? _here : _there).Items).Proof);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
