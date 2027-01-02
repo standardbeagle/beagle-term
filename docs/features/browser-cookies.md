@@ -17,6 +17,7 @@ connections and in its pages' `document.cookie`.
   web view's, by the web view's own rules for such frames.
 - A `SameSite=Strict` cookie is not sent when a link on another site led to the page, nor on the redirects after it at the same
   address.
+- On Linux, a script inside an `iframe srcdoc` sees no cookies while that frame loads. Once it has loaded, it does.
 - `Partitioned` is ignored.
 
 ## How it works
