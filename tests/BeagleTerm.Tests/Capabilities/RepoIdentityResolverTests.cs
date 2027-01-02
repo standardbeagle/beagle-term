@@ -336,6 +336,103 @@ public sealed class RepoIdentityResolverTests : IDisposable
         Assert.Equal(4, reads);
     }
 
+    /// <summary>A cache over the disk that counts what it reads there, on a clock an hour ahead: the files written by the test are old to it.</summary>
+    private static (RepoIdentityCache Cache, FakeTimeProvider Clock, Func<int> Reads) Counted(TimeSpan? ahead = null)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow + (ahead ?? TimeSpan.FromHours(1)));
+        var reads = 0;
+        return (new RepoIdentityCache(clock) { Observed = (_, _) => reads++ }, clock, () => reads);
+    }
+
+    [Fact]
+    public void What_is_current_is_read_again_only_after_a_change_and_after_the_ttl()
+    {
+        var repo = Path.Combine(_root, "kept");
+        MakeGitDir(Path.Combine(repo, ".git"), "ref: refs/heads/main", "https://github.com/acme/one.git");
+        var (cache, clock, reads) = Counted();
+        for (var i = 0; i < 3; i++) Assert.Equal("main", cache.GetCurrent(repo).Branch);
+        Assert.Equal(1, reads());
+
+        File.WriteAllText(Path.Combine(repo, ".git", "HEAD"), "ref: refs/heads/topic\n");
+        Assert.Equal("topic", cache.GetCurrent(repo).Branch);
+        MakeGitDir(Path.Combine(repo, ".git"), "ref: refs/heads/topic", "https://github.com/acme/another.git");
+        Assert.Equal("github.com/acme/another", cache.GetCurrent(repo).OriginUrl);
+        Assert.Equal(3, reads());
+
+        // What else git writes there says nothing about it.
+        File.WriteAllText(Path.Combine(repo, ".git", "index"), "x");
+        cache.GetCurrent(repo);
+        Assert.Equal(3, reads());
+        clock.Advance(RepoIdentityCache.Ttl);
+        cache.GetCurrent(repo);
+        Assert.Equal(4, reads());
+    }
+
+    [Fact]
+    public void What_is_current_knows_a_folder_that_was_made_a_repository_moved_or_deleted()
+    {
+        var outer = Path.Combine(_root, "outer");
+        var deep = Path.Combine(outer, "a", "b");
+        Directory.CreateDirectory(deep);
+        var (cache, _, _) = Counted();
+        Assert.Equal(RepoIdentityStates.None, cache.GetCurrent(deep).State);
+        MakeGitDir(Path.Combine(outer, ".git"), "ref: refs/heads/outer");
+        Assert.Equal("outer", cache.GetCurrent(deep).Branch);
+        // Nearer than the one it is in.
+        MakeGitDir(Path.Combine(outer, "a", ".git"), "ref: refs/heads/inner");
+        Assert.Equal("inner", cache.GetCurrent(deep).Branch);
+        Directory.Move(Path.Combine(outer, "a", ".git"), Path.Combine(outer, "a", "git-away"));
+        Assert.Equal("outer", cache.GetCurrent(deep).Branch);
+
+        Directory.Move(outer, outer + "-moved");
+        Assert.Equal(RepoIdentityStates.None, cache.GetCurrent(deep).State);
+        Directory.Move(outer + "-moved", outer);
+        Assert.Equal("outer", cache.GetCurrent(deep).Branch);
+        Directory.Delete(outer, recursive: true);
+        Assert.Equal(RepoIdentityStates.None, cache.GetCurrent(deep).State);
+    }
+
+    [Fact]
+    public void What_is_current_of_a_linked_worktree_follows_its_own_head_and_its_git_file()
+    {
+        var common = Path.Combine(_root, "main", ".git");
+        MakeGitDir(common, "ref: refs/heads/main");
+        var tree = Path.Combine(_root, "tree");
+        Directory.CreateDirectory(tree);
+        foreach (var name in new[] { "one", "other" })
+        {
+            var own = Path.Combine(common, "worktrees", name);
+            Directory.CreateDirectory(own);
+            File.WriteAllText(Path.Combine(own, "HEAD"), $"ref: refs/heads/{name}\n");
+            File.WriteAllText(Path.Combine(own, "commondir"), "../..\n");
+        }
+        void PointTo(string name) => File.WriteAllText(Path.Combine(tree, ".git"), $"gitdir: {Path.Combine(common, "worktrees", name)}\n");
+        PointTo("one");
+        var (cache, _, reads) = Counted();
+        Assert.Equal("one", cache.GetCurrent(tree).Branch);
+        File.WriteAllText(Path.Combine(common, "HEAD"), "ref: refs/heads/elsewhere\n");
+        Assert.Equal(("one", 1), (cache.GetCurrent(tree).Branch, reads()));
+        File.WriteAllText(Path.Combine(common, "worktrees", "one", "HEAD"), "ref: refs/heads/next\n");
+        Assert.Equal("next", cache.GetCurrent(tree).Branch);
+        PointTo("other");
+        Assert.Equal("other", cache.GetCurrent(tree).Branch);
+    }
+
+    [Fact]
+    public void What_was_written_just_now_is_not_taken_for_unchanged()
+    {
+        // A second write can have the time and the length of the first.
+        var repo = Path.Combine(_root, "young");
+        MakeGitDir(Path.Combine(repo, ".git"), "ref: refs/heads/one");
+        var head = Path.Combine(repo, ".git", "HEAD");
+        var at = File.GetLastWriteTimeUtc(head);
+        var (cache, _, _) = Counted(TimeSpan.Zero);
+        Assert.Equal("one", cache.GetCurrent(repo).Branch);
+        File.WriteAllText(head, "ref: refs/heads/two\n");
+        File.SetLastWriteTimeUtc(head, at);
+        Assert.Equal("two", cache.GetCurrent(repo).Branch);
+    }
+
     [Theory]
     [InlineData("git checkout -b x", true)]
     [InlineData("  git", true)]

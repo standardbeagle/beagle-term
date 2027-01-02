@@ -873,7 +873,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     {
         var processId = Id(r, "processId");
         var desktopId = DesktopOfProcess(processId);
-        if (ClosedByUser(r) && DaemonProcessOfTile(processId) is { } tile) LostClosedByUser?.Invoke(tile.ProcessId);
+        if (ClosedByUser(r) && DaemonProcessOfTile(processId) is { } tile) LostClosedByUser?.Invoke(tile.ProcessId, false);
         _layout.RemoveProcess(processId);
         return new Outcome(Ok, ForDesktop(desktopId, ProcessField(processId)), desktopId is null ? null : [desktopId]);
     }
@@ -1067,7 +1067,8 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     }
 
     /// <summary>The user closed a terminal or chat a desktop showed; it may be a lost one. Told before the desktop forgets it: after that nothing leads to it.</summary>
-    internal Action<string>? LostClosedByUser { get; set; }
+    /// <remarks>With whether it is a chat.</remarks>
+    internal Action<string, bool>? LostClosedByUser { get; set; }
 
     /// <summary>Not when the row goes for another reason the caller names: it moved to another host's desktop, or its terminal was reopened.</summary>
     private static bool ClosedByUser(JsonRpcRequest r) => r.GetStringParam("reason") is not ("moved" or "continued");
@@ -1075,9 +1076,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     private Outcome HandleForgetAttachment(JsonRpcRequest r)
     {
         var id = Id(r, "id");
-        var desktopId = _layout.ListDesktops().Desktops
-            .FirstOrDefault(d => d.Attachments?.Any(a => a.Id == id) == true)?.Id;
-        if (desktopId is not null && ClosedByUser(r)) LostClosedByUser?.Invoke(id);
+        var (desktopId, kind) = _layout.ListDesktops().Desktops
+            .SelectMany(d => d.Attachments ?? [], (d, a) => (d.Id, a)).Where(x => x.a.Id == id).Select(x => (x.Id, x.a.Kind)).FirstOrDefault();
+        if (desktopId is not null && ClosedByUser(r)) LostClosedByUser?.Invoke(id, kind != DesktopAttachmentKinds.Pty);
         _layout.ForgetAttachment(id);
         return Done(ForDesktop(desktopId, new Dictionary<string, object?> { ["attachmentId"] = id }));
     }

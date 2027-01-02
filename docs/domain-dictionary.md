@@ -148,6 +148,11 @@ The right side of the **window**, with a card or icon for each terminal moved th
 A page of the **window** beside the terminals, such as git status, checks, a browser or a file. It is bound to what it was opened for.
 - Avoid: widget (what draws a command's structured output; the code also uses it for git panels), overlay.
 
+**Allowed site**
+A site (scheme, host and port) that the user lets read the clipboard in a browser **panel**. It is the page's real address, never that
+of the panel's proxy. The user takes it back in Settings.
+- Avoid: trusted site (it says nothing else about the site), clipboard permission (the web view's own, which no site gets).
+
 **Widget**
 A drawing of structured output, such as a table, list or chart, in place of plain text.
 - Avoid: panel, component.
@@ -163,6 +168,10 @@ One short entry in the status bar, put there by a program or by a command the **
 **Action**
 A command that a program or a person adds to the **window**'s menus and palette, run on the **host** that offered it.
 - Avoid: plugin command, macro.
+
+**What's new**
+The list of recent changes a build of BeagleTerm carries, made from the titles of its merged pull requests. In the code: `changelog`.
+- Avoid: release notes (written for a public release), update (the newer build itself).
 
 ## What needs a person
 
@@ -231,6 +240,12 @@ A coding program that works from prompts, such as Claude Code or Copilot CLI, in
 **Chat**
 A conversation with an **agent** in its own **pane**, owned by the **session server**.
 - Avoid: session (the agent's own conversation id is one), overlay.
+
+**Conversation**
+What an **agent** and the user said, under an id of the agent's own. It outlives the program: another terminal can resume it. Its id can change as it goes
+on (Claude's `/clear`); those before are its *earlier ids*.
+- An **open panel** has it while its terminal or chat runs, a desktop has that, or BeagleTerm can bring it back.
+- Avoid: session, thread (in BeagleTerm's own texts).
 
 **Draft**
 What the user has written in a **chat**'s message box and not sent. It is kept until it is sent or deleted, or the chat is closed.

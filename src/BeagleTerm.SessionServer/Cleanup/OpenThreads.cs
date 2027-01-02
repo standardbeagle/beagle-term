@@ -96,7 +96,7 @@ internal sealed class OpenThreads(Func<IReadOnlyList<RecordsPlace>> places, Func
             use.Ids.UnionWith(p.Ids);
             if (!p.Named && p.Cwd is { } cwd) use.AddFolder(cwd);
         }
-        foreach (var record in places().SelectMany(_records.Read).Where(r => r.MayBeClaude)) use.Add(record.Ids, record.Folders);
+        foreach (var record in places().SelectMany(p => _records.Read(p)).Where(r => r.MayBeClaude)) use.Add(record.Ids, record.Folders);
         return use;
     }
 }
