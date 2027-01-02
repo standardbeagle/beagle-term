@@ -28,6 +28,8 @@ Click **Add secret**. **Settings** never shows the value again, and there is no 
 
 ## Use a secret
 
+![Adding a weather key in BeagleTerm Secrets as Only when asked, running a script with bctl, and showing its name when printed](film:secrets)
+
 [`bctl`](../../reference/bctl/) is BeagleTerm's command-line tool, and every BeagleTerm terminal has it.
 
 Without a script, check on Linux, macOS, or WSL that `WEATHER_API_KEY` arrives without printing it:
@@ -66,6 +68,8 @@ You can also run:
 A **session server** is the background program that keeps your terminals running. When a WSL or SSH host runs a session server and is under **Allowed on**, the same `bctl` commands work on that host; see [Remoting](../../features/remoting/). BeagleTerm lends values for 12 hours, renews them while your window stays connected, and doesn't write them to disk on that host.
 
 ## Set up once so backups run on their own
+
+![Backing up two BeagleTerm secrets with a recovery key, then using Open backup and Restore 2 secrets on an empty vault](film:secrets-restore)
 
 Setup takes about a minute. You need both the encrypted backup file and your recovery key; without the key, you can't open the file. If you later use **Make a new recovery key…**, backups written before that still need the old key, so keep it if you might restore from them.
 
