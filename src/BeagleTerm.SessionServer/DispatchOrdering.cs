@@ -251,8 +251,8 @@ internal static class DispatchOrdering
         Add(Unordered, Branches.MergedCleanupRpcHandler.ListMethod);
         Add((_, _) => "mergedCleanup", Branches.MergedCleanupRpcHandler.UndoMethod, Branches.MergedCleanupRpcHandler.SettingMethod);
         // Proof of finished work: a list and a read go through small files; the parts of a file, and what is done to one task's proof, keep their order.
-        Add(Unordered, Proof.ProofRpcHandler.ListMethod, Proof.ProofRpcHandler.ReadMethod);
-        Add((_, _) => "proof", Proof.ProofRpcHandler.BeginMethod, Proof.ProofRpcHandler.PartMethod, Proof.ProofRpcHandler.SkipMethod, Proof.ProofRpcHandler.AcceptMethod);
+        Add(Unordered, Proof.ProofRpcHandler.ListMethod, Proof.ProofRpcHandler.ReadMethod, Proof.ProofRpcHandler.SettingsMethod);
+        Add((_, _) => "proof", Proof.ProofRpcHandler.BeginMethod, Proof.ProofRpcHandler.PartMethod, Proof.ProofRpcHandler.SkipMethod, Proof.ProofRpcHandler.AcceptMethod, Proof.ProofRpcHandler.SetMethod, Proof.ProofRpcHandler.WriteMethod);
         // May wait until the agent's terminal is open again.
         Add(Unordered, Proof.ProofRpcHandler.SendBackMethod);
         // Whether terminals' screens are saved: the changes keep the order they were made in.

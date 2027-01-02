@@ -1,0 +1,117 @@
+// A text that a model writes from proof: a task's press release or a project's summary (Proof/ProofDraft.cs, DraftRule; docs/features/proof.md).
+//
+// The rule: what is asked for is on disk before anybody writes. One model writes it and another reads it; where one of them is not there, the
+// text is shown as unwritten or unreviewed, with the reason.
+//
+// A text that is there stays when the same facts could not be written up again.
+//
+// Safety: a text written from earlier facts is never shown as the one for these (`a-text-is-of-its-facts`); one that was asked for is always at
+// work or settled, also after a restart (`nothing-waits-for-nobody`); one that is there is
+// never given up for an attempt that brought none (`a-text-stays`).
+//
+// One press release. New facts can come while the earlier ones are being written up. Not modelled: what the review finds, the evidence and the
+// private names (ProofDraftsTests), and who may ask (ProofRpcHandlerTests).
+model "proof-draft"
+fixture "a-press-release-from-facts"
+
+actor "agent" role="agent"
+actor "user" role="user"
+actor "models" role="models"
+actor "daemon" role="daemon"
+
+machine "Draft" {
+    state "None" initial=#true observe="no facts were handed in, so there is no text"
+    state "Writing" observe="a model is at work on the facts that are there"
+    state "AgainUnreviewed" observe="a model is at work, and the unreviewed text from the same facts is still there"
+    state "AgainReviewed" observe="a model is at work, and the reviewed text from the same facts is still there"
+    state "Unwritten" observe="there is no text, and it says why"
+    state "Unreviewed" observe="there is a text from these facts that no other model read, and it says why"
+    state "Reviewed" observe="there is a text from these facts, and another model read it"
+    state "Stale" terminal=#true observe="it counts as settled, and is from earlier facts"
+    state "Forgotten" terminal=#true observe="it is asked for, and nobody is at work on it"
+    state "Lost" terminal=#true observe="it counts as unwritten, and the text from these facts was there"
+    instance "draft"
+
+    action "facts" environment=#true description="the task's agent hands facts in, or others in their place" {
+        move from="None" to="Writing"
+        move from="Writing" to="Writing"
+        move from="Unwritten" to="Writing"
+        move from="Unreviewed" to="Writing"
+        move from="Reviewed" to="Writing"
+        move from="AgainUnreviewed" to="Writing"
+        move from="AgainReviewed" to="Writing"
+        roles "agent"
+    }
+    action "writeAgain" environment=#true description="the user wants it written again" {
+        move from="Writing" to="Writing"
+        move from="Unwritten" to="Writing"
+        move from="Unreviewed" to="AgainUnreviewed"
+        move from="Reviewed" to="AgainReviewed"
+        move from="AgainUnreviewed" to="AgainUnreviewed"
+        move from="AgainReviewed" to="AgainReviewed"
+        roles "user"
+    }
+    action "bothAnswer" environment=#true description="one model writes it and the other reads it" {
+        move from="Writing" to="Reviewed"
+        move from="AgainUnreviewed" to="Reviewed"
+        move from="AgainReviewed" to="Reviewed"
+        roles "models"
+    }
+    action "noReviewer" environment=#true description="it is written, and the other model can't be asked" {
+        move from="Writing" to="Unreviewed"
+        move from="AgainUnreviewed" to="Unreviewed"
+        move from="AgainReviewed" to="Unreviewed"
+        roles "models"
+    }
+    action "noWriter" environment=#true description="the writing model can't be asked: a text from the same facts stays as it was" {
+        move from="Writing" to="Unwritten"
+        move from="AgainUnreviewed" to="Unreviewed"
+        move from="AgainReviewed" to="Reviewed"
+        roles "models"
+    }
+    action "restart" environment=#true description="the server ends, and another starts from the files" {
+        move from="None" to="None"
+        move from="Writing" to="Writing"
+        move from="Unwritten" to="Unwritten"
+        move from="Unreviewed" to="Unreviewed"
+        move from="Reviewed" to="Reviewed"
+        move from="AgainUnreviewed" to="AgainUnreviewed"
+        move from="AgainReviewed" to="AgainReviewed"
+        roles "daemon"
+    }
+    action "handoverCalledOff" environment=#true description="the server stops for another that then does not take over, and goes on" {
+        move from="Writing" to="Writing"
+        move from="AgainUnreviewed" to="AgainUnreviewed"
+        move from="AgainReviewed" to="AgainReviewed"
+        roles "daemon"
+    }
+}
+
+invariant "a-text-is-of-its-facts" "count(Draft, Stale) == 0"
+invariant "nothing-waits-for-nobody" "count(Draft, Forgotten) == 0"
+invariant "a-text-stays" "count(Draft, Lost) == 0"
+
+variant "every-answer-counts" expect="a-text-is-of-its-facts" description="the answer to the facts before these settles it" {
+    add "Draft" {
+        action "lateAnswer" environment=#true description="the model answers what it was asked before the facts changed" {
+            move from="Writing" to="Stale"
+            roles "models"
+        }
+    }
+}
+variant "asked-in-memory" expect="nothing-waits-for-nobody" description="what is asked for is known only to the server that was asked" {
+    add "Draft" {
+        action "restartForgets" environment=#true description="the server ends while a model is at work" {
+            move from="Writing" to="Forgotten"
+            roles "daemon"
+        }
+    }
+}
+variant "the-old-text-goes-first" expect="a-text-stays" description="a text is given up as soon as it is to be written again" {
+    add "Draft" {
+        action "noWriterAnyMore" environment=#true description="the writing model can't be asked" {
+            move from="AgainReviewed" to="Lost"
+            roles "models"
+        }
+    }
+}

@@ -113,7 +113,7 @@
       </div>
     {/if}
 
-    {#if proof}<ProofView {proof} acts={proofActs} mayAnswer={may.manage} />{/if}
+    {#if proof}<ProofView {proof} acts={proofActs} draft={proofStore.draftOf(row.hostKey, item.id)} mayAnswer={may.manage} mayWrite={may.manage} />{/if}
 
     <div class="acts">
       {#if may.start && part === 'ready' && planning && !planning.startAsked}<button type="button" class="plan-btn primary" disabled={busy} onclick={() => workActs.start(row)}>Start now</button>{/if}

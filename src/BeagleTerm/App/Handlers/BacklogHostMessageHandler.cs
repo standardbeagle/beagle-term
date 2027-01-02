@@ -189,7 +189,9 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
         // One from before base branches would start its work from the repository's default.
         var otherModel = new[] { "model", "effort" }.Any(name => Str(item, name, MaxModelChars) is { } chosen && Str(copy, name, MaxModelChars) != chosen);
         var unable = picks ? "pick an agent for it" : otherModel ? "start its agent on the model chosen for it"
-            : baseBranch is not null && Str(copy, "baseBranch", MaxBranchChars) != baseBranch ? "start its work from another branch than the default" : null;
+            : baseBranch is not null && Str(copy, "baseBranch", MaxBranchChars) != baseBranch ? "start its work from another branch than the default"
+            // One from before proof would ask its agent for none.
+            : Str(item, "proof", 200) is not null && Str(copy, "proof", 200) is null ? "keep what proof was chosen for it" : null;
         if (unable is not null)
         {
             var back = await AskAsync(there, "backlog.remove", new { id = newId, ifHeld = true, move }, ct).ConfigureAwait(false);
@@ -250,7 +252,7 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
     private static Dictionary<string, object?> AddArgs(JsonElement item, string? baseBranch, bool agentsHold, string move, BacklogFileMove files)
     {
         var args = new Dictionary<string, object?> { ["held"] = true, ["moved"] = true, ["move"] = move, ["heldByUser"] = !agentsHold };
-        foreach (var name in new[] { "project", "agent", "model", "effort", "prompt", "title", "priority", "estimate", "source" })
+        foreach (var name in new[] { "project", "agent", "model", "effort", "prompt", "title", "priority", "estimate", "source", "proof" })
             if (Prop(item, name) is { } v) args[name] = v;
         if (baseBranch is not null) args["baseBranch"] = baseBranch;
         if (Prop(item, "planning") is { } planning && Prop(planning, "answers") is { ValueKind: JsonValueKind.Array } answers && answers.GetArrayLength() > 0)

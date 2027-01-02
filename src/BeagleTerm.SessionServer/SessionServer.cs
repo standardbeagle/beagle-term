@@ -2006,6 +2006,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // What finished work shows for itself: asked of each agent as it starts, before how it says that it is done.
         var proof = new Proof.ProofService(new Proof.ProofStore(Path.Combine(dir, "proof")), _proofSettings = Proof.ProofSettings.In(dir, m => ServerLog.Log(m, "proof")));
         _proofHandler = new Proof.ProofRpcHandler(proof, service.Store.Get, _processHandler.WindowClients) { TellAgent = service.TellSentBackAsync };
+        var drafts = _proofHandler.Drafts = new Proof.ProofDrafts(Path.Combine(dir, "proof", "texts"), proof.Store, _proofSettings, Proof.ProofModelName.Of);
         service.AgentIsFinished = id => _ = Task.Run(() => { if (service.Store.Get(id) is { } item && Proof.ProofService.IsFinished(item)) proof.Finished(id); });
         FindPlanWriters();
         // Read by every count of agents: the backlog's, the chat threads' and the one behind the capacity provider.
@@ -2029,7 +2030,12 @@ public sealed partial class SessionServer : IAsyncDisposable
                 Move: m => service.MoveProject(m.From, m.To, m.ToName)),
             new("dropped branches", Move: m => ledger.Drops.MoveProject(m.From, m.To)),
             new("branches told", Move: m => told.MoveProject(m.From, m.To)),
-            new("proof", Move: m => proof.MoveProject(m.From, m.To, m.ToName)),
+            new("proof", Move: m =>
+            {
+                if (Proof.ProofSettings.MoveProject(_proofSettings, m.From, m.To) is { } problem) ServerLog.Log($"proof: what a moved project wants could not be kept: {problem}");
+                proof.MoveProject(m.From, m.To, m.ToName);
+                drafts.MoveProject(m.From, m.To, m.ToName);
+            }),
             new("running terminals", Folders: () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly)
                 .Select(p => _processHandler.CurrentCwdOf(p) ?? p.LaunchCwd).OfType<string>()),
             new("running chats", Folders: _acpHandler.AgentFolders),
@@ -2044,7 +2050,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         var (closingNote, questions) = (service.StartNote, new Backlog.BacklogPlanQuestions(service, _noticeHandler.Store));
         service.StartNote = item => proof.Begin(item) + closingNote(item);
         _proofHandler.Notices = new Proof.ProofNotices(proof.Store, _noticeHandler.Store);
-        proof.Looked = _proofHandler.Notices.CatchUp;
+        // Apart: a look at the backlog does not wait for the texts' files.
+        proof.Looked = now => { _proofHandler.Notices.CatchUp(now); _ = Task.Run(drafts.CatchUp); };
         _noticeHandler.AnswerItemRound = questions.Answer;
         _backlogHandler = new Backlog.BacklogRpcHandler(service, _projectHandler.Registry, sources)
         {
@@ -3607,6 +3614,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         StopHostWatches();
         _backlogHandler?.Sources?.Dispose();
         _backlogHandler?.Service.Dispose();
+        // Its models end with this daemon; whoever starts next has the texts written.
+        _proofHandler?.Drafts?.HoldAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
         _pqService?.Dispose();
         if (_pqListener is { } questions)
             await (_displaced || (_boundSocket && SomeoneElseClaimsEndpoint()) ? questions.LeaveAsync() : questions.DisposeAsync());

@@ -28,6 +28,12 @@ const proofUsage = `bctl proof — the video, presentation, report and press rel
         Say why a kind does not apply or can't be made.
   bctl proof [list] [ID] [--project KEY] [--json]
         What was handed in, what is missing, and whether the user accepted it.
+  bctl proof settings [--json]
+        What this host asks for, what projects want otherwise, and how much is kept.
+  bctl proof set [--project KEY] KIND=WHEN ... [--json]
+        Change what is asked for. WHEN: always, when-it-applies or never. With --project these are all the project wants otherwise;
+        none: it has the host's. It counts for items that start afterwards. Limits, the rule for old videos and the names that are
+        taken out of texts are the user's, in Settings, Finished work.
 An item's agent hands in for its own item only. Accepting it or sending it back is the user's, in the window or on the phone.
 Every command takes --host.`
 
@@ -257,8 +263,86 @@ func runProof(c caller, sub string, args []string, asJSON bool, out, errOut io.W
 			return fail("%s", proofRefusalText(err))
 		}
 		return show(raw)
+	case "settings":
+		if len(args) != 0 {
+			return fail("usage: bctl proof settings")
+		}
+		return proofSettings(c, "proof.settings", nil, asJSON, out, errOut)
+	case "set":
+		project, rest := takeStringFlag(args, "--project")
+		wishes := map[string]string{}
+		for _, a := range rest {
+			kind, when, ok := strings.Cut(a, "=")
+			if !ok || !slices.Contains(proofKinds, kind) {
+				return fail("%q: give KIND=WHEN, the kind one of %s", a, strings.Join(proofKinds, ", "))
+			}
+			wishes[kind] = when
+		}
+		if project == "" && len(wishes) == 0 {
+			return fail("usage: bctl proof set [--project KEY] KIND=WHEN ...")
+		}
+		params := map[string]any{"wishes": wishes}
+		if project != "" {
+			params = map[string]any{"project": map[string]any{"key": project, "wishes": wishes}}
+		}
+		return proofSettings(c, "proof.set", params, asJSON, out, errOut)
 	}
 	return fail("proof: unknown subcommand %q (bctl proof --help)", sub)
+}
+
+func proofSettings(c caller, method string, params map[string]any, asJSON bool, out, errOut io.Writer) int {
+	raw, err := c.Call(method, params)
+	if err != nil {
+		return failSaid(errOut, "bctl: ", "%s", proofRefusalText(err))
+	}
+	if asJSON {
+		fmt.Fprintln(out, string(raw))
+		return 0
+	}
+	var s struct {
+		Wishes   map[string]string `json:"wishes"`
+		Projects []struct {
+			Key    string            `json:"key"`
+			Wishes map[string]string `json:"wishes"`
+		} `json:"projects"`
+		PrivateCount int    `json:"privateCount"`
+		TaskMb       int    `json:"taskMb"`
+		HostGb       int    `json:"hostGb"`
+		OldVideos    string `json:"oldVideos"`
+		Writer       string `json:"writer"`
+		Reviewer     string `json:"reviewer"`
+		UsedBytes    uint64 `json:"usedBytes"`
+		Problem      string `json:"problem"`
+	}
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return failSaid(errOut, "bctl: ", "proof: the session server's answer can't be read: %v", err)
+	}
+	words := func(wishes map[string]string) string {
+		var all []string
+		for _, kind := range proofKinds {
+			if when := wishes[kind]; when != "" {
+				all = append(all, kind+"="+when)
+			}
+		}
+		return strings.Join(all, " ")
+	}
+	fmt.Fprintf(out, "asked for: %s\n", words(s.Wishes))
+	for _, p := range s.Projects {
+		fmt.Fprintf(out, "  %s: %s\n", p.Key, words(p.Wishes))
+	}
+	old := map[string]string{"keep": "kept", "when-full": "deleted, the oldest first, when it is full"}[s.OldVideos]
+	if old == "" {
+		old = "deleted after " + s.OldVideos + " days"
+	}
+	fmt.Fprintf(out, "kept: %s of %d GB, up to %d MB for a task; videos of accepted work are %s\n", formatBytes(s.UsedBytes), s.HostGb, s.TaskMb, old)
+	if s.Writer != "" {
+		fmt.Fprintf(out, "press releases and summaries: written by %s, reviewed by %s\n", s.Writer, s.Reviewer)
+	}
+	fmt.Fprintf(out, "names taken out of texts: %d\n", s.PrivateCount)
+	if s.Problem != "" {
+		fmt.Fprintln(out, s.Problem)
+	}
+	return 0
 }
 
 func cmdProof(args []string) {

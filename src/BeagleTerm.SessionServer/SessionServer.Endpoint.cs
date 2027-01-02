@@ -274,6 +274,7 @@ public sealed partial class SessionServer
     {
         _backlogHandler.Sources?.GiveUp();
         _backlogHandler.Service.GiveUp();
+        _ = _proofHandler.Drafts?.HoldAsync(TimeSpan.FromSeconds(5));
         foreach (var participant in HandoverParticipants())
         {
             try { participant.OnPathTaken(); }
