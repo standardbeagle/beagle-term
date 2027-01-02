@@ -293,7 +293,7 @@
   }
 
   .stat-error {
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-weight: 500;
   }
 
@@ -384,7 +384,7 @@
   }
 
   .timed-out {
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-weight: 600;
   }
 

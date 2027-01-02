@@ -64,7 +64,7 @@
   }
 
   .error-boundary-title {
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-weight: 600;
   }
 

@@ -159,7 +159,7 @@
   .task-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .task-chip { font-size: calc(10 * var(--px)); opacity: 0.8; }
   .task-chip[data-state='dirty'] { color: var(--intent-warning, #d9a400); }
-  .task-chip[data-state='missing'] { color: var(--intent-error, #d9534f); }
+  .task-chip[data-state='missing'] { color: var(--tx-error); }
   .task-branch, .task-note { font-size: calc(10 * var(--px)); opacity: 0.65; overflow: hidden; text-overflow: ellipsis; }
   .task-refusal { font-size: calc(11 * var(--px)); margin-top: 4px; }
   .task-actions { display: flex; gap: 4px; margin-top: 4px; }

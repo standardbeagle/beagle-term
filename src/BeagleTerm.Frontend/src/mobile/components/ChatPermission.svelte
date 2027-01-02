@@ -44,5 +44,5 @@
   .chat-permission { display: flex; flex-direction: column; gap: 6px; }
   .label, .note { font-size: 14px; color: var(--text-muted); }
   .note, .error { margin: 0; }
-  .error { font-size: 14px; color: var(--intent-error, #dc2626); }
+  .error { font-size: 14px; color: var(--tx-error); }
 </style>

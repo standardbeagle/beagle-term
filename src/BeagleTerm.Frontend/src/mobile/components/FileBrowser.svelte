@@ -350,7 +350,7 @@
     margin: 4px 0 0;
   }
   .error {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
   .banner {
     margin: 0;
@@ -363,7 +363,7 @@
     color: var(--intent-success, var(--text-primary));
   }
   .banner[data-kind='error'] {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
   .banner.conflict {
     background: var(--intent-warning-bg, var(--surface-raised));

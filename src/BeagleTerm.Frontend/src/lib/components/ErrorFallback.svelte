@@ -22,7 +22,7 @@
     justify-content: center;
     height: 100%;
     gap: 8px;
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-size: 0.9em;
   }
 
@@ -31,7 +31,7 @@
     background: transparent;
     border: 1px solid var(--intent-error);
     border-radius: 3px;
-    color: var(--intent-error);
+    color: var(--tx-error);
     cursor: pointer;
   }
 </style>
