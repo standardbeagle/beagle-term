@@ -27,17 +27,23 @@ A plugin plan opens with **Approve** and **Request changes** (a `/claude` chat u
 
 A **notice** shows a title and one-line summary. Open it in the question panel from the **Inbox** (beta) sidebar list, or with `Ctrl+Alt+J` when it needs you. Ordinary updates stay quiet, while one asking for action lights up its **desktop** tab—a sidebar tab with its console, terminals, and chats. The tab doesn't light while that desktop is in front in a focused window. Unfocused windows get an OS notification (sound is off by default). The **status bar** counts waiting items, and `Ctrl+Alt+J` jumps to the next one.
 
+![Three questions buried in a long report become question cards to click](film:asks-with-buttons)
+
 ### Tables, charts, and pinned notes
 
 Display-only output—a table, chart, list, progress bar, or HTML page—opens as a **surface**, a tab in front of the agent's terminal in the same **pane** (tile). The terminal stays on the tab next to it; to see both side by side, click **Move ▾** on the tab and pick **New pane right**.
 
 For status that shouldn't scroll away, it can place a **pinned note** (one line above output) or a **live widget** (a block above the terminal). All three update in place and survive closing the window because the **session server** (the background program holding your work) owns them, though a server restart clears them.
 
+![A claim about a faster search is measured in a live chart beside the terminal](film:show-me)
+
 ### Web pages and dev servers
 
 Starting a dev server opens nothing by itself. When the agent opens a URL, BeagleTerm checks **Settings > General > Browser > Open web pages in**: your **System browser** (default) or the **BeagleTerm browser**, a panel beside your terminal. Ask for the BeagleTerm browser by name to show the app it's building there, or run `bctl browser open` to open a panel either way.
 
 On WSL or SSH hosts, BeagleTerm forwards `localhost` automatically so you don't need a tunnel. Sign-in pages always open in your system browser.
+
+![A page is built, tried and fixed in a browser panel beside the terminal](film:app-in-a-panel)
 
 ### Files, diffs, and build checks
 
@@ -62,6 +68,8 @@ Click **Dismiss** to cancel a request and notify the agent. An answered panel cl
 Buttons on a card or surface do nothing until clicked. When one offers a command, the card shows `Type into the terminal (you press Enter):` and a **Type it** button, which types it without pressing Enter. That applies only to buttons; the agent still runs its own commands under its own permissions.
 
 By default you can answer plugin questions and notices from a phone paired over Tailscale. Permission prompts for `/acp` and `/claude` chats follow separate rules; see [Coding agents](../coding-agents/).
+
+![A question card is answered with the web page in view beside the chat](film:answer-beside-the-page)
 
 ## When an agent still prints
 
