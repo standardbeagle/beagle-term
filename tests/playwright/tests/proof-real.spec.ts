@@ -21,7 +21,7 @@ const ask = <T>(page: Page, type: string, payload: Record<string, unknown> = {})
   return request(type, payload, { timeoutMs: 30_000 });
 }, { type, payload }) as Promise<T>;
 
-type Item = { id: string; state: string; project: string };
+type Item = { id: string; state: string; processId?: string; planning?: { revision?: number } };
 
 /** As the user's own shell, outside every terminal: it may hand in for any item. */
 function bctl(...args: string[]): string {
@@ -65,15 +65,24 @@ test('finished work is looked at, sent back and accepted, in the window and on t
   const file = (name: string, data: string | Buffer) => { const at = tempDir.file(name); fs.writeFileSync(at, data); return at; };
 
   const { item } = await ask<{ item: Item }>(localPage, 'backlog:add', { cwd: repo, agent: 'agy', prompt: 'Make the search find a file in a second' });
-  const now = async () => (await ask<{ items: Item[] }>(localPage, 'backlog:list')).items.find((i) => i.id === item.id)?.state;
+  const read = async () => (await ask<{ items: Item[] }>(localPage, 'backlog:list')).items.find((i) => i.id === item.id);
+  const state = async () => (await read())?.state;
   let window = localPage;
   let phone: Page | null = null;
   try {
-    await ask(localPage, 'backlog:start', { id: item.id });
-    await expect.poll(now, { timeout: 60_000, message: 'the stand-in agent never ran' }).toBe('running');
+    const commit = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    bctl('backlog', 'set-plan', item.id, '--file', file('plan.json', JSON.stringify({ commit, summary: 'Look files up in an index', changesNothing: true, touches: [], reliesOn: [], testedBy: 'its tests', needs: { cores: 1, memMb: 100, kind: 'test' }, dependsOn: [], questions: [] })));
+    await expect.poll(async () => {
+      const held = await read();
+      // Ready: started before whatever else waits. It may have begun by itself meanwhile.
+      if (held?.state === 'ready') await ask(localPage, 'backlog:start', { id: item.id, revision: held.planning?.revision }).catch(() => {});
+      return held?.state;
+    }, { timeout: 90_000, message: 'the stand-in agent never ran' }).toBe('running');
     bctl('proof', 'add', item.id, 'video', file('demo.webm', Buffer.from(TINY_FILM.split(',')[1], 'base64')), '--shows', 'The new search finds a file in a second');
     bctl('proof', 'add', item.id, 'report', file('report.html', page('Search answers in a second', '<p>Anyone who looks for a file waits one second instead of four. Measured on 20 searches in a made-up project.</p>')), '--shows', 'What is better, and for whom');
     bctl('proof', 'add', item.id, 'press-release', file('facts.md', 'A search took 4 seconds and takes 1 second now (20 searches, made-up project).\n'), '--shows', 'The facts');
+    bctl('term', 'kill', (await read())!.processId!);
+    await expect.poll(state, { timeout: 60_000, message: 'its session never ended' }).toBe('finished');
     await ask(localPage, 'backlog:finish', { id: item.id, landed: true });
 
     window = (await filmed(browser, baseURL)) ?? localPage;
@@ -111,7 +120,6 @@ test('finished work is looked at, sent back and accepted, in the window and on t
     await expect(proof.locator('blockquote')).toHaveText('Please add the presentation.');
 
     bctl('proof', 'add', item.id, 'presentation', file('slides.html', page('Search, before and after', '<table><tr><th>Before</th><td>4 s</td></tr><tr><th>After</th><td>1 s</td></tr></table>')), '--shows', 'Before and after, with figures');
-    if ((await now()) !== 'finished') await ask(localPage, 'backlog:finish', { id: item.id, landed: true });
     await expect(proof).toHaveAttribute('data-stage', 'handedIn', { timeout: 60_000 });
 
     phone = await openPhone(browser, baseURL);
