@@ -976,7 +976,7 @@ Decisions 1 to 5 were settled with the user before P1 was built; 3 to 5 are word
    creates: it opens as a tab without being activated.
 5. **No webhooks.** A connector can start a script that calls out, after the user's yes.
 
-Settled with the user on 2027-01-02, with [the mockup](connectors-mockup.html), which is approved as shown:
+Settled with the user on 2027-01-01, with [the mockup](connectors-mockup.html), which is approved as shown:
 
 6. **Reading the lines or findings of another terminal for good needs one yes for each connector** (4.7).
 7. **A busy assistant has one unread message from a connector at a time**; the rest gathers, and what is fixed meanwhile is
