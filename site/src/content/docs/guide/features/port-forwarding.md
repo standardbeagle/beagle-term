@@ -11,6 +11,8 @@ Instead, BeagleTerm's **session server**—the background program on that host t
 
 ## Forwarding a dev server
 
+![BeagleTerm forwarding a dev server detected on build-server port 5173, with the shop page opening beside the terminal](film:port-forwarding)
+
 1. In that connected session, start your dev server, such as `npm run dev`.
 2. Within a couple of seconds, **port 5173 wants forwarding** appears in the status bar (with `+N` if others are waiting). Click it to open the **Ports** drawer.
 3. In the drawer, you'll see a prompt like "node is listening on :5173" (or "A service is listening on :5173" when unnamed) with the host name below; click **Forward**.
