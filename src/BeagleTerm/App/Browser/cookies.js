@@ -77,7 +77,7 @@
     });
     var coverFrames = function () { for (var i = 0; i < win.length; i++) cover(win[i]); };
     new win.MutationObserver(coverFrames).observe(win.document, { childList: true, subtree: true });
-    win.addEventListener('load', coverFrames, true);
+    win.document.addEventListener('load', coverFrames, true); // a frame's load does not reach the window
   }
 
   cover(window);
