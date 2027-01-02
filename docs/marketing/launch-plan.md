@@ -79,14 +79,16 @@ The README gets one silent autoplaying hero loop and four click-to-play clips. E
 | session-survival | `survival/` (#109) | README clip 1 | 40-45 s | Kill the app process, reopen, build and htop repainted; detach and reattach a desktop |
 | talk | `talk/` (#109) | README clip 2 | 45-50 s | Option card with a recommendation, interview page, plan approval, live table and chart, teammate pane |
 | phone-terminals | `phone-terminals/` | README clip 3 | 70 s | A build and an assistant on the phone, a question answered with a tap, the answer at the desk |
-| tick-and-pipe | `tick-and-pipe/` | Live output page; README clip 4, inside a collapsed "PowerShell" block | 69 s | Filter a grid, tick rows into `$sel`, Pipe to |
+| tick-and-pipe | `tick-and-pipe/` | README clip 4, inside a collapsed "PowerShell" block | 69 s | Filter a grid, tick rows into `$sel`, Pipe to |
 | **remote-in-one-command** (new) | new `remote/` | Feature page, YouTube, Show HN comment | 40-50 s | `/workspace` to a fresh container host, server deploys itself, a real (unscripted) `claude` starts, window closed and reopened, port offered in the Ports drawer |
 | agent-fleet | `fleet/` (#109) | Agents feature page, r/ClaudeAI post | 50 s | Four agent cards with one set of states, attention follows you, server restart mid-work |
 | server-upgraded | `server-upgraded/` | Persistence page, engineering article, r/commandline | 66 s | Upgrade the server; the shell keeps its pid, htop and a counter never stop. Labelled "Linux" |
 | project-view | `project/` (#109) | Projects feature page | 40 s | Agent work and wait time, test history, prompts linked to files and runs |
 | tour | `tour/` (#109) | YouTube overview, Product Hunt gallery | 60 s | Objects, htop inline, Sixel surviving reload, bctl driving the window |
 | pipeline-lost-rows | `pipeline-lost-rows/` | Live output page, r/PowerShell | 62 s | X-ray shows which pipeline stage dropped which rows |
-| ps-objects, ps-forms, ps-assist, ps-strata, windows-extras | `powershell/*` (#115) | PowerShell feature pages, r/PowerShell, YouTube | 30-40 s each | As titled |
+| output-you-can-click, command-as-a-form, git-status-you-can-work-in, test-failed-click-it, open-a-database, table-from-any-script, pictures-in-the-terminal | `<name>/` | Live output page, r/PowerShell, YouTube | 55-73 s each | As titled |
+| your-own-look | `your-own-look/` | Styling your output page, r/PowerShell | 71 s | A stylesheet for your own objects |
+| windows-extras | `powershell/windows-extras/` (#115) | YouTube | 30-40 s | Files on an SSH host beside the local machine |
 | latest, latest-tail | `latest*/` (#109) | Release notes and changelog only | as is | UI changes in this release |
 | **install-quickstart** (new, after one-line installers land) | new `install/` | Download page, YouTube | 60 s | One-line install on a clean Windows VM, SmartScreen shown honestly if still unsigned, first session |
 
