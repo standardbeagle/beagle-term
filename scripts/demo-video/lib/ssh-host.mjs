@@ -27,7 +27,7 @@ const hosts = ['build-server', 'staging'];
 const container = (host) => `bt-demo-ssh-${port}${host === 'build-server' ? '' : `-${host}`}`;
 const fixtureImage = 'bt-demo-ssh-host:keyauth';
 const hostDir = path.resolve(here, '..', 'stack', 'ssh-host');
-const image = `bt-demo-ssh-host:${hashOf(hostDir)}`;
+const image = `bt-demo-ssh-host:${hashOf(fixture, hostDir)}`;   // the host is built from the fixture
 const log = (...a) => console.log('[ssh-host]', ...a);
 const docker = (...a) => spawnSync('docker', a, {encoding: 'utf8'});
 
@@ -36,10 +36,10 @@ function must(r, what) {
   return r.stdout;
 }
 
-/** Every file under `dir`, names and contents, as one short hash: the image of an unchanged folder is reused. */
-function hashOf(dir) {
+/** Every file under `dirs`, names and contents, as one short hash: the image of unchanged folders is reused. */
+function hashOf(...dirs) {
   const hash = crypto.createHash('sha256');
-  for (const f of fs.readdirSync(dir, {recursive: true}).sort()) {
+  for (const dir of dirs) for (const f of fs.readdirSync(dir, {recursive: true}).sort()) {
     const file = path.join(dir, f);
     if (fs.statSync(file).isFile()) hash.update(f).update(fs.readFileSync(file));
   }
