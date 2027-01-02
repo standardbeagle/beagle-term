@@ -23,6 +23,7 @@ public class TerminalInputBoundaryInvariantTests
     {
         "src/BeagleTerm.SessionServer/TerminalInputWriter.cs",
         "src/BeagleTerm.SessionServer/ManagedProcess.cs",
+        "src/BeagleTerm.SessionServer/ManagedProcess.Input.cs",
         "src/BeagleTerm.SessionServer/ManagedSession.cs",
     };
 
