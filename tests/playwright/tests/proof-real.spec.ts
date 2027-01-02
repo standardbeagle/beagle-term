@@ -64,6 +64,9 @@ test('finished work is looked at, sent back and accepted, in the window and on t
   execFileSync('git', ['-C', repo, '-c', 'user.name=Sam', '-c', 'user.email=sam@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Start']);
   const file = (name: string, data: string | Buffer) => { const at = tempDir.file(name); fs.writeFileSync(at, data); return at; };
 
+  buildBctl();
+  // Nothing starts until the item has its plan.
+  await ask(localPage, 'backlog:pause');
   const { item } = await ask<{ item: Item }>(localPage, 'backlog:add', { cwd: repo, agent: 'agy', prompt: 'Make the search find a file in a second' });
   const read = async () => (await ask<{ items: Item[] }>(localPage, 'backlog:list')).items.find((i) => i.id === item.id);
   const state = async () => (await read())?.state;
@@ -71,11 +74,9 @@ test('finished work is looked at, sent back and accepted, in the window and on t
   let phone: Page | null = null;
   try {
     const commit = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-    const plan = file('plan.json', JSON.stringify({ commit, summary: 'Look files up in an index', changesNothing: true, touches: [], reliesOn: [], testedBy: 'its tests', needs: { cores: 1, memMb: 100, kind: 'test' }, dependsOn: [], questions: [] }));
-    try { bctl('backlog', 'set-plan', item.id, '--file', plan); } catch (error) {
-      // It may have begun by itself already, and then needs none.
-      if (!String(error).includes('has already started')) throw error;
-    }
+    const plan = file('plan.json', JSON.stringify({ commit, summary: 'Look files up in an index', touches: ['src/search.ts'], reliesOn: [], testedBy: 'its tests', needs: { cores: 1, memMb: 100, kind: 'test' }, dependsOn: [], questions: [] }));
+    bctl('backlog', 'set-plan', item.id, '--file', plan);
+    await ask(localPage, 'backlog:resume');
     await expect.poll(async () => {
       const held = await read();
       // Ready: started before whatever else waits. It may have begun by itself meanwhile.
@@ -151,6 +152,7 @@ test('finished work is looked at, sent back and accepted, in the window and on t
   } finally {
     await phone?.context().close();
     if (window !== localPage) await window.context().close();
+    await ask(localPage, 'backlog:resume').catch(() => {});
     await ask(localPage, 'backlog:remove', { id: item.id }).catch(() => {});
   }
 });
