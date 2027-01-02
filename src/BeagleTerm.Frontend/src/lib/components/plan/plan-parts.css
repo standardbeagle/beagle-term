@@ -24,6 +24,11 @@
   /* The quiet text is 4.35:1 on that ground in the dark theme. */
   --text-muted: color-mix(in srgb, var(--text-primary) 82%, var(--surface-selected));
 }
+/* A line that says what is missing or held back. */
+.plan-parts.plan-parts .plan-caution { margin: -4px 0 12px; max-width: 78ch; font-size: 0.9em; color: var(--text-muted); overflow-wrap: anywhere; }
+/* A section's title with its number beside it. */
+.plan-parts.plan-parts .plan-sec { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; margin-bottom: 6px; }
+.plan-parts.plan-parts .plan-sec span { font-size: 0.86em; color: var(--text-muted); }
 .plan-parts.plan-parts [data-tone='need'] { color: var(--tx-needs); }
 .plan-parts.plan-parts [data-tone='trouble'] { color: var(--tx-trouble); }
 .plan-parts.plan-parts [data-tone='quiet'] { color: var(--text-muted); }
