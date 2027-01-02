@@ -116,8 +116,11 @@ export default async (d, {slate: words, labels}) => {
   const copy = page.getByTestId('transfers-tray-item').filter({hasText: 'index.html'}).first();
   await copy.waitFor({timeout: 20_000});
   await spotlight(page, copy, {ms: 2200});
-  const home = await stackSh('find ~/Downloads -name index.html -exec grep -l "30% off mugs" {} +');
-  if (!home.includes(`/${HOST}/index.html`)) throw new Error(`the changed page is not in Downloads, in a folder named for the server: ${home}`);
+  // The tray names a download when it begins, so the file may still be on its way.
+  for (let i = 0; !(await stackSh('grep -rl "30% off mugs" ~/Downloads 2>/dev/null || true')).includes(`/${HOST}/index.html`); i++) {
+    if (i > 40) throw new Error('the changed page is not in Downloads, in a folder named for the server');
+    await d.sleep(250);
+  }
   d.mark('downloaded');
   await f4;
 

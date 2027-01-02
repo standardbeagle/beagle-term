@@ -41,6 +41,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {stackPointer} from './lib/stack.mjs';
+import {ensure, isUpToDate} from './lib/stamp.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..', '..');
@@ -61,18 +62,59 @@ const run = (cmd, args, opts = {}) => {
 };
 
 // --- --prepare: everything slow, done once before recording ---------------------------------
+/** One step of --prepare: its time goes to the log, and its name to the recording's stages (BEAGLE_DEMO_STAGES, record.sh). */
+function step(name, work) {
+  const began = Date.now();
+  if (process.env.BEAGLE_DEMO_STAGES) fs.appendFileSync(process.env.BEAGLE_DEMO_STAGES, `${began / 1000}\tprepare: ${name}\n`);
+  work();
+  log(`prepare: ${name}: ${((Date.now() - began) / 1000).toFixed(1)} s`);
+}
+
+const outputOf = (cmd, ...args) => spawnSync(cmd, args, {cwd: repo, encoding: 'utf8'}).stdout?.trim();
+
+// Wider than what the projects name today. Of the frontend only the files at its top: a take is served by Vite.
+const dotnetInputs = ['src', ':(exclude)src/BeagleTerm.Frontend/*/*', 'third_party', 'assets', 'docs/privacy', 'scripts/fleet-cores.props',
+  ':(glob)*.props', ':(glob)*.targets', ':(glob)*.config', ':(glob)*.json', ':(glob).editorconfig', 'NOTICE'];
+
+/** The two .NET builds as one step: both read the same sources, and the second may build the first's project again. */
+function dotnetStep(payloads) {
+  const flags = ['-c', 'Debug', '-p:SkipFrontend=true', '--nologo', '-v:q'];
+  // The variables our project files and the SDK take a setting of the result from.
+  const env = Object.fromEntries(['BEAGLE_COMMIT_DATE', 'BEAGLE_BUILD_CHANNEL', 'BeaglePrecompile',
+    'BeaglePrecompilePayload', 'IsolatedBuildRoot', 'DefineConstants', 'Version'].map((k) => [k, process.env[k] ?? null]));
+  const server = path.dirname(serverDll);
+  return {
+    name: 'dotnet', repo, stamps: binDir, flags,
+    inputs: dotnetInputs,
+    settings: {flags, env, payloads, sdk: outputOf('dotnet', '--version')},
+    outputs: [path.dirname(appDll), server],
+    // bctl is copied there below; the other file BeagleTerm's PowerShell logging writes when the app first starts.
+    others: [path.join(server, 'tmux-shim'), path.join(server, 'bctl'),
+      ...[path.dirname(appDll), server].map((bin) => path.join(bin, 'runtimes/unix/lib/net10.0/powershell.config.json'))],
+  };
+}
+
 if (process.argv.includes('--prepare')) {
-  const dotnetFlags = ['-c', 'Debug', '-p:SkipFrontend=true', '-p:SkipSessionServer=true', '--nologo', '-v:q'];
-  run('dotnet', ['build', 'src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj', ...dotnetFlags]);
+  // The commit the app shows is the last that changed what it is built from. HEAD would compile every project again:
+  // fleet-run ships each run as a commit of its own. In the environment, not a flag: the payloads are published by a
+  // dotnet that the build starts.
+  process.env.SourceRevisionId = outputOf('git', 'log', '-1', '--format=%H', '--', ...dotnetInputs) ?? '';
   // BEAGLE_DEMO_REMOTE=1: also publish the linux session-server payloads an SSH/WSL host is
   // deployed from (incremental; skipped by default because no demo but a remote one needs them).
-  const appFlags = process.env.BEAGLE_DEMO_REMOTE === '1' ? dotnetFlags.filter((f) => f !== '-p:SkipSessionServer=true') : dotnetFlags;
-  run('dotnet', ['build', 'src/BeagleTerm/BeagleTerm.csproj', ...appFlags]);
-  run('pnpm', ['install', '--frozen-lockfile'], {cwd: frontendDir});
+  const payloads = process.env.BEAGLE_DEMO_REMOTE === '1';
+  const dotnet = dotnetStep(payloads);
+  const build = (name, project, ...more) => step(name, () => run('dotnet', ['build', project, ...dotnet.flags, ...more]));
+  // A build with the payloads is good for a film without them, too.
+  const built = !(!payloads && isUpToDate(dotnetStep(true))) && ensure(dotnet, () => {
+    build('session server', 'src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj', '-p:SkipSessionServer=true');
+    build('app', 'src/BeagleTerm/BeagleTerm.csproj', ...(payloads ? [] : ['-p:SkipSessionServer=true']));
+  });
+  if (!built) log('prepare: session server and app: unchanged');
+  step('frontend packages', () => run('pnpm', ['install', '--frozen-lockfile'], {cwd: frontendDir}));
   fs.mkdirSync(binDir, {recursive: true});
   // Static: the same binary runs on the host and in the stack container.
-  run('go', ['build', '-o', path.join(binDir, 'bctl'), '.'],
-    {cwd: path.join(repo, 'tools/bctl'), env: {...process.env, CGO_ENABLED: '0'}});
+  step('bctl', () => run('go', ['build', '-o', path.join(binDir, 'bctl'), '.'],
+    {cwd: path.join(repo, 'tools/bctl'), env: {...process.env, CGO_ENABLED: '0'}}));
   // The daemon answers `tmux split-window` & co. through bctl installed as tmux-shim/tmux beside
   // it (the published payload ships it; a Linux dev build does not), so a terminal can open panes.
   const shim = path.join(path.dirname(serverDll), 'tmux-shim');
@@ -83,7 +125,7 @@ if (process.argv.includes('--prepare')) {
   // The `tbl` command of a PowerShell terminal runs the bctl beside the session server.
   fs.copyFileSync(path.join(binDir, 'bctl'), path.join(path.dirname(serverDll), 'bctl'));
   fs.chmodSync(path.join(path.dirname(serverDll), 'bctl'), 0o755);
-  if (containerWanted()) ensureImage();
+  step('stack image', () => { if (containerWanted()) ensureImage(); });
   const py = findPillowPython();
   log(py ? `inline images: ${py} has Pillow` : 'inline images: no python3 with Pillow — the pure-python fallback card will be drawn');
   log('prepared');
@@ -127,12 +169,13 @@ if (!process.argv.includes('--prepare') && containerWanted()) {
   spawnSync('docker', ['rm', '-f', containerName], {stdio: 'ignore'});
   const pass = ['BEAGLE_DEMO_BACKEND_PORT', 'BEAGLE_DEMO_FRONTEND_PORT', 'BEAGLE_DEMO_KEEP', 'BEAGLE_DEMO_SSH_DIR']
     .filter((k) => process.env[k]).flatMap((k) => ['-e', `${k}=${process.env[k]}`]);
-  // Docker runs the container outside the caller's cgroup (a fleet-run booking), so cap it here.
+  // Docker runs the container outside the caller's cgroup (a fleet-run booking), so cap it here. What fleet.sh books has
+  // room for this, the SSH hosts (lib/ssh-host.mjs) and the recording beside them: change them together.
   // Labelled with its owner and the tman run it belongs to (as the E2E fixtures are), so a container a
   // killed run leaves behind can be told apart and reaped by its owner only.
   const args = ['create', '--rm', '--init', '--name', containerName, '--hostname', 'devbox',
     '--label', 'owner=bt-demo-video', '--label', `tman.run=${process.env.TMAN_RUN_ID || ''}`,
-    '--cpus', process.env.BEAGLE_DEMO_STACK_CPUS || '3', '--memory', process.env.BEAGLE_DEMO_STACK_MEM || '4g',
+    '--cpus', process.env.BEAGLE_DEMO_STACK_CPUS || '2', '--memory', process.env.BEAGLE_DEMO_STACK_MEM || '2g',
     '-p', `127.0.0.1:${frontendPort}:${frontendPort}`, '-v', `${repo}:${mount}`,
     '-e', 'BEAGLE_DEMO_IN_CONTAINER=1', ...pass, image,
     'node', `${mount}/scripts/demo-video/start-demo-stack.mjs`];

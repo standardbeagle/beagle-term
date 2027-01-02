@@ -12,11 +12,11 @@
 # `fleet-run done --name <FLEET_NAME>` when the work is over. Use your own FLEET_NAME when another
 # agent records at the same time.
 #
-# Booking: Chromium + filmcut + ffmpeg (the MP4) + the stack. The stack runs in a docker container,
-# outside the run's cgroup, so it is capped by docker instead (BEAGLE_DEMO_STACK_CPUS, default 3; BEAGLE_DEMO_STACK_MEM, 4g)
-# and counted here. Measured on 2 Jan 2027 in three recordings: the run itself 1.0 to 1.3 cores on average (up to 2.8 while it writes the MP4)
-# and at most 1.9 GB, in the build; its containers up to 0.5 cores and 1.5 GB while the app is filmed. Never more than 2.1 GB
-# together. FLEET_CORES and FLEET_MEM book another size.
+# Booking: 3 cores and 3 GB, for a film with SSH hosts 4 cores and 3.5 GB. The app runs in a docker container, outside the run's
+# cgroup, so docker caps it: 2 cores and 2 GB (BEAGLE_DEMO_STACK_CPUS, _MEM), and each SSH host 0.65 and 256 MB. The booking
+# has room for these caps and what the recording uses beside them, 0.7 cores and 0.7 GB. Measured on 2 Jan 2027 in 15 recordings
+# of four films: run and containers together 1.3 to 1.8 cores on average and at most 2.2 GB. Only the cut, when the containers
+# are gone, goes past it for a few seconds where the runner has room: 5 cores, 2.9 on average. FLEET_CORES and FLEET_MEM book another size.
 #
 # FLEET_MAX_TIME limits the run itself, without the wait for room: 45 minutes, and 30 more for each further film of --each.
 # The films come back whole or not at all. One that could not be copied stays on the runner, in ~/bt-demos-out/<FLEET_NAME>, until
@@ -46,8 +46,8 @@ ssh_opts=(-o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyCheck
 declare -A began; at() { began[$1]=$EPOCHREALTIME; }
 # The runner as ssh knows it, from fleet-run's own last line: what a machine calls itself need not resolve here.
 ran_on() { grep -aoE '^fleet-run: .* on [^ ]+: exit ' "$log" | tail -1 | sed -E 's/.* on ([^ ]+): exit $/\1/' || true; }
-max_time=45m
-run() { at ran; fleet-run --dirty ${FLEET_HOST:+--host "$FLEET_HOST"} --name "$name" --kind e2e --cores "${FLEET_CORES:-3}" --mem "${FLEET_MEM:-4G}" --max-time "${FLEET_MAX_TIME:-$max_time}" -- "$1" 2>&1 | tee "$log"; }
+max_time=45m; cores=3; mem=3G
+run() { at ran; fleet-run --dirty ${FLEET_HOST:+--host "$FLEET_HOST"} --name "$name" --kind e2e --cores "${FLEET_CORES:-$cores}" --mem "${FLEET_MEM:-$mem}" --max-time "${FLEET_MAX_TIME:-$max_time}" -- "$1" 2>&1 | tee "$log"; }
 bring() {   # bring <folder on the runner> <folder here>: all of it takes the place of what was here, or nothing does
   local new; new="$(dirname "$2")/.$(basename "$2").new-$name"
   [ -n "$host" ] || { echo "[fleet] fleet-run did not say which runner it used" >&2; return 1; }
@@ -56,17 +56,21 @@ bring() {   # bring <folder on the runner> <folder here>: all of it takes the pl
   else rm -rf "$new"; return 1; fi
 }
 
-# A demo that connects to an SSH/WSL host ("remotePayloads": true) needs the payloads that host is deployed from. record.sh
-# builds them for its own film; where one build serves several demos, it must make them if any of these needs them.
-remote_build() {   # remote_build <demo dir>...: prints the setting for that build, or nothing
-  local d; for d in "$@"; do
-    if grep -qs '"remotePayloads": *true' "$here/$d/demo.json"; then printf 'BEAGLE_DEMO_REMOTE=1 '; return; fi
+# What these demos need together: one build, with the payloads and the SSH host's image if any of them connects to a host,
+# and the booking, which then has room for the hosts too. Sets prepare, cores and mem.
+plan() {   # plan <demo dir>...
+  local d upstream=start-demo-stack.mjs remote=""
+  for d in "$@"; do
+    ! grep -qs '"remotePayloads": *true' "$here/$d/demo.json" || remote="BEAGLE_DEMO_REMOTE=1 "
+    ! grep -qs '"upstream": *"[^"]*ssh-host.mjs"' "$here/$d/demo.json" || { upstream=lib/ssh-host.mjs; cores=4; mem=3584M; }
   done
+  prepare="${remote}timeout --kill-after=30s 20m node scripts/demo-video/$upstream --prepare"
 }
 if [ "${1:-}" = --rehearse ]; then
   shift
   demos=(); for seg in "$@"; do demos+=("$(dirname "$(dirname "$seg")")"); done
-  run "$(remote_build "${demos[@]}")node scripts/demo-video/start-demo-stack.mjs --prepare && rm -rf scripts/demo-video/out/rehearsal && . scripts/demo-video/lib/port.sh && claim_demo_port && node scripts/demo-video/rehearse.mjs$(printf ' %q' "$@")" && failed=0 || failed=1   # the screenshots of a failed one say why
+  plan "${demos[@]}"
+  run "$prepare && rm -rf scripts/demo-video/out/rehearsal && . scripts/demo-video/lib/port.sh && claim_demo_port && node scripts/demo-video/rehearse.mjs$(printf ' %q' "$@")" && failed=0 || failed=1   # the screenshots of a failed one say why
   line=$(grep -a '^REHEARSAL ' "$log" | tail -1) || true
   [ -n "$line" ] || { echo "[fleet] rehearsal did not finish" >&2; exit 1; }
   host=$(ran_on); dir=$(sed -E 's/.*dir=([^ ]+).*/\1/' <<<"$line")
@@ -79,18 +83,20 @@ at speak
 pull_to="${BEAGLE_DEMO_PULL_TO:-$here/out/deliver}"
 rec="${BEAGLE_DEMO_SUMMIT:+BEAGLE_DEMO_SUMMIT=collect }BEAGLE_DEMO_VOICE=$(basename "$ship") BEAGLE_DEMO_DELIVER=\$HOME/bt-demos-out/$name KEEP_TAKES=${KEEP_TAKES:-} POSTER_AT=${POSTER_AT:-} scripts/demo-video/record.sh"
 # What was set here for the recording; another engine or renderer than the pinned one (fetch-engine.sh; agnt's site/screenshots/README.md), named for the runner.
-for v in BEAGLE_DEMO_ANIMATION BEAGLE_DEMO_TAKE_TIMEOUT AGNT_ENGINE_REF AGNT_ENGINE_DIR AGNT_DEMO_RENDERER AGNT_FILMCUT; do [ -z "${!v:-}" ] || rec="$v=$(printf %q "${!v}") $rec"; done
+for v in BEAGLE_DEMO_ANIMATION BEAGLE_DEMO_TAKE_TIMEOUT BEAGLE_DEMO_STACK_CPUS BEAGLE_DEMO_STACK_MEM AGNT_ENGINE_REF AGNT_ENGINE_DIR AGNT_DEMO_RENDERER AGNT_FILMCUT; do [ -z "${!v:-}" ] || rec="$v=$(printf %q "${!v}") $rec"; done
 if [ "${1:-}" = --each ]; then
   # Several demos, one after another in ONE fleet run (one booking, one build): a shared runner is
-  # not asked for a slot per video. A demo that fails does not stop the ones after it.
+  # not asked for a slot per video. A demo that fails does not stop the ones after it; a build that fails does.
   shift
   [ $# -gt 0 ] || { echo "usage: fleet.sh --each <demo-dir...>" >&2; exit 2; }
   for d in "$@"; do speak "${d%/}"; done
   max_time=$((15 + 30 * $#))m
-  run "$(remote_build "$@"; for d in "$@"; do printf '%s %q || echo "[fleet] %s FAILED"; BEAGLE_DEMO_SKIP_PREPARE=1 ' "$rec" "$d" "$d"; done) true" && ended=0 || ended=$?
+  plan "$@"
+  run "$prepare || { echo '[fleet] the build FAILED: no film was recorded'; exit 1; }; $(for d in "$@"; do printf 'BEAGLE_DEMO_SKIP_PREPARE=1 %s %q || echo "[fleet] %s FAILED"; ' "$rec" "$d" "$d"; done)" && ended=0 || ended=$?
 else
   demo="${1:?usage: fleet.sh <demo-dir> [engine flags] | --each <demo-dir...> | --rehearse <segment.mjs...>}"; shift
   speak "${demo%/}"
+  plan "$demo"   # record.sh builds for its one film itself
   run "$rec $demo$(printf ' %q' "$@")" && ended=0 || ended=$?
 fi
 at copy
