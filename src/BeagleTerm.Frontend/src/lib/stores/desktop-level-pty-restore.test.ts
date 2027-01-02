@@ -126,6 +126,8 @@ function restoreDesktopWithPtyTile(linkage: {
   sessionKey?: string;
   command?: string;
   args?: string[];
+  /** A layout's command that waits for the user. */
+  waiting?: string[];
   /** The directory the tile was started in, as persisted on the row. */
   cwd?: string | null;
   /** The tags the daemon mirrored onto the row (`beagle:readonly` marks a read-only terminal). */
@@ -661,6 +663,25 @@ describe('desktop-level PTY restore', () => {
     expect(sent('desktop:removeProcess')).toHaveLength(0);
     expect(tile()).toMatchObject({ state: 'detached' });
     expect(tile()?.sessionManagerId).toBeUndefined();
+  });
+
+  it('a layout\'s waiting tile connects to nothing and runs nothing until Start, then runs its command once in its folder', async () => {
+    restoreDesktopWithPtyTile({ sessionKey: 'tile', command: undefined, args: undefined, cwd: '/work/shop/web', waiting: ['npm', 'run', 'dev'] });
+    await settle();
+    expect(tile()).toMatchObject({ waiting: ['npm', 'run', 'dev'], startCwd: '/work/shop/web' });
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('tile');
+    expect(ptyBlocks()).toHaveLength(0);
+    expect(mockCreateSessionManager).not.toHaveBeenCalled();
+
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-A' });
+    // The answer to this window's Start, and the daemon's word to every window.
+    desktopStore.remote.startWaiting('tile', 'npm', ['run', 'dev']);
+    desktopStore.remote.startWaiting('tile', 'npm', ['run', 'dev']);
+    await settle();
+    await settle();
+    expect(tile()).not.toHaveProperty('waiting');
+    expect(ptyBlocks()).toHaveLength(1);
+    expect(ptyBlocks()[0].outputs[0]).toMatchObject({ type: 'pty', command: 'npm', args: ['run', 'dev'] });
   });
 
   it('a tile created but never spawned (args recorded, no daemon process) spawns on restore', async () => {

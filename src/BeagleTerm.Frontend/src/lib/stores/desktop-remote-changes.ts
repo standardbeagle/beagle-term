@@ -19,7 +19,7 @@ export interface DesktopRemoteChangesDeps {
   panes: Pick<DesktopPanes, 'forgetProcess'>;
   core: DesktopCore;
   proc: Pick<ProcessActions, 'foregroundProcess'>;
-  restore: Pick<DesktopRestore, 'noteChangedElsewhere' | 'movedOffTabs'>;
+  restore: Pick<DesktopRestore, 'noteChangedElsewhere' | 'movedOffTabs' | 'bringBackDesktopPty'>;
   /** The tabs as another client left them. Unlike `ctx.setDesktops`, the rail's graph is not synced. */
   replaceDesktops(desktops: Desktop[]): void;
   dockedOn(desktopId: string): (processId: string) => boolean;
@@ -39,6 +39,16 @@ export function createDesktopRemoteChanges(deps: DesktopRemoteChangesDeps) {
     /** The desktop's home machine as its daemon stored it (set by its first terminal, or by the user). */
     setHomeHost(id: string, homeHostKey: string) {
       updateDesktop(id, (d) => (d.homeHostKey === homeHostKey ? d : { ...d, homeHostKey }));
+    },
+    /**
+     * The user pressed Start on a waiting terminal, here or in another window: each window that shows it runs its one start,
+     * and the daemon gives them all the same process. Nothing when it is not waiting here (any more).
+     */
+    startWaiting(processId: string, command: string, args: string[]) {
+      const on = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId && p.waiting));
+      if (!on) return;
+      flushSync(() => ctx.updateProcess(on.id, processId, ({ waiting: _, ...p }) => ({ ...p, command, args })));
+      void restore.bringBackDesktopPty(on.id, processId);
     },
     /** Opens a daemon's desktop as a tab, without activating it. */
     open(id: string, records: unknown[]) {

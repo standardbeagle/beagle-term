@@ -217,6 +217,7 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
     { layout.SetDockColumns(desktopId, columns); return Task.CompletedTask; }
     public Task ClearAsync() { layout.Clear(); return Task.CompletedTask; }
     public Task<JsonElement> ConsoleAsync(string op, JsonElement payload) =>
+        LayoutFileOps.All.Contains(op) ? throw new DesktopHostException("This store reads no layout files", unsupported: true) :
         Task.FromResult(JsonSerializer.SerializeToElement(ConsoleOps.Invoke(layout, op, payload).Result, ConsoleJson));
     private static readonly JsonSerializerOptions ConsoleJson = new(JsonSerializerDefaults.Web);
     public Task<JsonElement> UnplacedAsync(string? host, IReadOnlyCollection<string> placed) =>
@@ -686,12 +687,14 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     public async Task<JsonElement> ConsoleAsync(string op, JsonElement payload)
     {
         var routeId = Str(payload, "consoleId") ?? Str(payload, "processId");
-        var host = routeId is not null && _processHost.TryGetValue(routeId, out var h) ? h : null;
+        var host = routeId is not null ? _processHost.GetValueOrDefault(routeId)
+            : Str(payload, "desktopId") is { } desktopId ? _desktopHost.GetValueOrDefault(desktopId) : null;
         var args = new JsonObject();
         foreach (var property in payload.EnumerateObject())
             if (property.Name is not ("correlationId" or "requestId" or "type" or "originRequestId"))
                 args[property.Name] = JsonNode.Parse(property.Value.GetRawText());
         var reply = await CallAsync(host, "desktop." + op, args).ConfigureAwait(false);
+        if (op == "openLayout" && reply.ValueKind == JsonValueKind.Object && Str(reply, "id") is { } opened) _desktopHost[opened] = host;
         return reply.ValueKind == JsonValueKind.Object && reply.TryGetProperty("result", out var r) ? r.Clone() : reply;
     }
 

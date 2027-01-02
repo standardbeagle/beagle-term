@@ -346,7 +346,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         sessionManagerStore.getSessionManager(result.sessionManagerId)?.daemonInstanceId);
       // A tile whose terminal never started (its first connect failed): it gets that terminal, not a console.
       if (p.type === 'pty' && !p.daemonProcessId && Array.isArray(p.args) && !hasTileTerminal(p.id)) {
-        exec.createDesktopPtyTerminal(p.id, { command: p.command, args: p.args }, { sessionManagerId: result.sessionManagerId });
+        exec.createDesktopPtyTerminal(p.id, { command: p.command, args: p.args }, { sessionManagerId: result.sessionManagerId, cwd: p.startCwd });
         flushSync();
         return result.sessionManagerId;
       }

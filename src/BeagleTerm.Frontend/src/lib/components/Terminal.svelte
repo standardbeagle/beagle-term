@@ -68,6 +68,7 @@
   import StateRing from './StateRing.svelte';
   import TileHeader from './TileHeader.svelte';
   import TileMoveButton from './TileMoveButton.svelte';
+  import WaitingTile from './WaitingTile.svelte';
   import ViewerHost from './ViewerHost.svelte';
   import ChatAttachmentList from './ai/ChatAttachmentList.svelte';
   import EmptyStateTip from './assist/EmptyStateTip.svelte';
@@ -772,6 +773,7 @@
               {#if term.isBrowser(processId)}<BrowserHost {processId} {desktopId} />{/if}
               {#if term.isViewer(processId)}<ViewerHost {processId} />{/if}
               {#if term.isPanel(processId)}<PanelHost {processId} />{/if}
+              {#if term.waitingProcess(processId)}<WaitingTile process={term.waitingProcess(processId)!} />{/if}
               {#each list as execution (execution.id)}{@render execSlot(execution, false, fills, processId)}{/each}
             </div>
             </PaneTabs>
@@ -796,6 +798,7 @@
       {#if term.agentInFront}<AgentHost processId={term.foregroundId!} {desktopId} {overlay} />{/if}
       {#if term.browserInFront}<BrowserHost processId={term.foregroundId!} {desktopId} />{/if}
       {#if term.viewerInFront}<ViewerHost processId={term.foregroundId!} />{/if}
+      {#if term.waitingInFront}<WaitingTile process={term.waitingInFront} />{/if}
       {#if term.panelInFront}<PanelHost processId={term.foregroundId!} />{/if}
       {#if rows.cliPlan && rows.cliPlan.earlier.length > 0 && !rows.listAtTop}{@render earlierFold(rows.cliPlan.earlierCommands)}{/if}
       <!-- A terminal tile with panels beside it has the pane, as in a split: its tab is not a card in a transcript. -->
@@ -803,7 +806,7 @@
         !parked && rows.cliRowsShown.length === 1 && !!desktopId && paneTabs.hasTabs(desktopId, processId) && term.fillsPane(processId, execution), processId)}{/each}
       {#if rows.cliPlan && rows.cliPlan.earlier.length > 0 && rows.listAtTop}{@render earlierFold(rows.cliPlan.earlierCommands)}{/if}
       {#if rows.listAtTop}{@render paneNotices()}{/if}
-      {#if !term.agentInFront && !term.browserInFront && !term.viewerInFront && !term.panelInFront && term.renderedExecutions.length === 0}
+      {#if !term.agentInFront && !term.browserInFront && !term.viewerInFront && !term.panelInFront && !term.waitingInFront && term.renderedExecutions.length === 0}
         {#if startPageShown}
           <StartPage bind:this={startPageRef} onTake={(entry) => commandInputRef?.runLine(lineFor(entry), null)} onLeave={() => commandInputRef?.focus()} />
         {/if}

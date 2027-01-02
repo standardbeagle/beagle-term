@@ -237,7 +237,7 @@ export function createLayoutRestore(deps: RestoreDeps, { recordedByDesktop, deta
             // to be verified and, if alive, reattached in place. So does one created but never
             // spawned (args recorded, no daemon process yet): it is about to be spawned. Only an
             // inert legacy tile yields the foreground to a process that will actually connect.
-            if (p.isForeground && (!isPty || p.daemonProcessId || Array.isArray(p.args))) foregroundId = p.id;
+            if (p.isForeground && (!isPty || p.daemonProcessId || Array.isArray(p.args) || Array.isArray(p.waiting))) foregroundId = p.id;
             return {
               id: p.id, sessionId: undefined, type: p.type,
               ...(p.role === 'cli' ? { cliRole: 'cli' as const } : {}),
@@ -253,6 +253,8 @@ export function createLayoutRestore(deps: RestoreDeps, { recordedByDesktop, deta
               // Its presence (even `[]`) is also what marks a tile created by this build: a legacy
               // pre-linkage row has null args, and nothing to spawn or verify.
               ...(isPty && Array.isArray(p.args) ? { args: p.args as string[] } : {}),
+              // A layout's command that waits for the user's Start (WaitingTile): without args nothing spawns it.
+              ...(isPty && !Array.isArray(p.args) && Array.isArray(p.waiting) ? { waiting: p.waiting as string[] } : {}),
               // Where the tile was started (persisted as the row's cwd), for a restart to spawn in.
               ...(isPty && typeof p.cwd === 'string' && p.cwd ? { startCwd: p.cwd as string } : {}),
               // The session-manager key the process connects under, when it is not the process's
