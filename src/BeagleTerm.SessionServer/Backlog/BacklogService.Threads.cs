@@ -112,6 +112,7 @@ internal sealed partial class BacklogService : IThreadSlots
             if (heldBack is not { Wait: BacklogWaits.RunningCap }) _threadWaits.RemoveAt(turn);
             if (heldBack is { } why) return why.Text;
             _threads[key] = false;
+            _threadsSince[key] = now;
         }
         Nudge();
         return null;
@@ -134,6 +135,7 @@ internal sealed partial class BacklogService : IThreadSlots
         {
             _threads.Remove(key);
             _threads[processId] = true;
+            if (_threadsSince.Remove(key, out var since)) _threadsSince[processId] = since;
         }
     }
 
@@ -142,6 +144,7 @@ internal sealed partial class BacklogService : IThreadSlots
         lock (_gate)
         {
             var waited = _threadWaits.RemoveAll(w => w.Key == key) > 0;
+            _threadsSince.Remove(key);
             if (!_threads.Remove(key) && !waited) return;
         }
         // Whoever waits asks first: the backlog's next start would else take the slot every time.

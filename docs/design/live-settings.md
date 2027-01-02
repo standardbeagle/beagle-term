@@ -25,6 +25,8 @@ afterwards has the new ones.
 | `plans` | `BEAGLE_BACKLOG_PLANS` | `off` | On: what waits in line needs a plan first. Off: it is in line again, except what is held back. |
 | `max-running` | `BEAGLE_BACKLOG_MAX_RUNNING` | none: the machine's room and the AI accounts decide | Fewer ends no agent; none starts until there is room. |
 | `free-waits` | none | `at-once` | `when-quiet`: an agent that only waits keeps its slot until all behind it was quiet for a minute (backlog DESIGN.md §5.2). Counts from the next look. |
+| `cpu-stop-at` | `BEAGLE_BACKLOG_CPU_STOP_AT` (only `off`) | 40 | The CPU pressure in per cent at which nothing starts by itself any more (backlog DESIGN.md §4.1); `off`: the processor holds nothing back. From the next look. |
+| `cpu-go-on-under` | none | 25 | Starts go on under it. From the next look. |
 
 `server.kdl`:
 

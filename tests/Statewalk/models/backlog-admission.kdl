@@ -1,0 +1,167 @@
+// When the backlog starts work by itself on a busy machine (BacklogCpuRoom, BacklogService.Admission; docs/design/backlog/DESIGN.md §4.1).
+//
+// Three items come at once, on a machine that is short of CPU: one of normal priority and two of low. The pressure rises and falls between
+// three values: 10 % (under both levels), 30 % (between them) and 65 % (over both). The daemon looks at its queue when it is told to, so
+// each change may be seen late or never. Starts stop at 40 % and go on under 25 % (`gate`). An agent is young for five minutes: the
+// processor does not show yet what it will use, so it counts at what agents usually use. The machine has room for one low one at a time.
+//
+// Safety: nothing starts by itself at or over the level that holds at that moment (`nothing-starts-over-its-level`), a low one only
+// under the lower level (`low-needs-idle-time`), never before the normal one (`low-never-goes-first`) and never beside another that just
+// started (`low-ones-start-one-after-the-other`). What the user starts, starts (`byHand`).
+//
+// The driver also checks that every item that waits while starts are stopped says why.
+// Variants: `without-the-pressure` starts as before this rule; `one-level` has no gap between stopping and going on;
+// `young-ones-do-not-count` is the burst; `low-before-normal` forgets the priority.
+// Left out (BacklogAdmissionTests): several normal ones at once, chat threads, what an agent usually uses.
+model "backlog-admission"
+fixture "three-items-on-a-busy-machine"
+
+actor "host" role="host"
+actor "daemon" role="daemon"
+actor "user" role="user"
+
+machine "Cpu" {
+    state "Idle" observe="10 % pressure over five minutes"
+    state "Between" observe="30 %"
+    state "Short" initial=#true observe="65 %"
+    field "pressure" type="int" initial=65 bound=65 observe="the pressure"
+    instance "cpu"
+
+    action "rises" environment=#true description="more waits for the processor" {
+        move from="Idle" to="Between" {
+            set "pressure" "30"
+        }
+        move from="Between" to="Short" {
+            set "pressure" "65"
+        }
+        roles "host"
+    }
+    action "falls" environment=#true description="less waits for the processor" {
+        move from="Short" to="Between" {
+            set "pressure" "30"
+        }
+        move from="Between" to="Idle" {
+            set "pressure" "10"
+        }
+        roles "host"
+    }
+    action "fiveMinutesPass" environment=#true description="what just started is not young any more" {
+        move from="Idle" to="Idle"
+        move from="Between" to="Between"
+        move from="Short" to="Short"
+        roles "host"
+        requires "normal is Young or low is Young or next is Young or next is ByHand" bound=#true
+        effect instance="normal" from="Young" to="Grown"
+        effect instance="low" from="Young" to="Grown"
+        effect instance="next" from="Young" to="Grown"
+        effect instance="next" from="ByHand" to="Grown"
+    }
+}
+
+machine "Gate" {
+    state "Stopped" initial=#true observe="nothing starts by itself until the pressure is under 25 %"
+    state "Open" observe="nothing starts by itself any more once it is at 40 %"
+    field "level" type="int" initial=25 bound=40 observe="the pressure at which nothing starts"
+    instance "gate"
+
+    action "looksAndStops" environment=#true description="a tick at 40 % or more" {
+        move from="Open" to="Stopped"
+        roles "daemon"
+        requires "cpu is Short" bound=#true
+        set "level" "25"
+    }
+    action "looksAndWaits" environment=#true description="a tick after the stop, and the pressure is not under the lower level" {
+        move from="Stopped" to="Stopped"
+        roles "daemon"
+        requires "cpu is Short or cpu is Between" bound=#true
+    }
+    action "looksAndStartsNone" environment=#true description="a tick with starts allowed: only low ones wait, and there is no idle time" {
+        move from="Open" to="Open"
+        roles "daemon"
+        requires "cpu is Between and not (normal is Waiting)" bound=#true
+    }
+    action "looksBesideAYoungOne" environment=#true description="a tick with little pressure: the low ones wait for what just started" {
+        move from="Open" to="Open"
+        move from="Stopped" to="Open"
+        roles "daemon"
+        requires "cpu is Idle and not (normal is Waiting) and (normal is Young or low is Young or next is Young or next is ByHand)" bound=#true
+        set "level" "40"
+    }
+}
+
+machine "Normal" {
+    state "Waiting" initial=#true observe="queued"
+    state "Young" observe="started less than five minutes ago"
+    state "Grown" observe="started before that"
+    field "under" type="int" initial=0 bound=65 observe="the pressure at its start"
+    field "level" type="int" initial=40 bound=40 observe="the level that held at its start"
+    instance "normal"
+
+    action "starts" environment=#true description="a tick" {
+        move from="Waiting" to="Young"
+        roles "daemon"
+        requires "cpu.pressure < gate.level" bound=#true
+        set "under" "cpu.pressure"
+        set "level" "gate.level"
+        set "gate.level" "40"
+        effect instance="gate" from="Stopped" to="Open"
+    }
+}
+
+machine "Low" {
+    state "Waiting" initial=#true observe="queued"
+    state "Young" observe="started less than five minutes ago"
+    state "Grown" observe="started before that"
+    field "under" type="int" initial=0 bound=65 observe="the pressure at its start"
+    instance "low"
+
+    action "lowStarts" environment=#true description="a tick" {
+        move from="Waiting" to="Young"
+        roles "daemon"
+        requires "cpu is Idle and not (normal is Waiting) and not (normal is Young) and not (next is ByHand)" bound=#true
+        set "under" "cpu.pressure"
+        set "gate.level" "40"
+        effect instance="gate" from="Stopped" to="Open"
+    }
+}
+
+machine "Next" {
+    state "Waiting" initial=#true observe="queued"
+    state "Young" observe="started less than five minutes ago"
+    state "ByHand" observe="the same, by the user"
+    state "Grown" observe="started before that"
+    field "under" type="int" initial=0 bound=65 observe="the pressure at its start by itself"
+    instance "next"
+
+    action "nextStarts" environment=#true description="a tick" {
+        move from="Waiting" to="Young"
+        roles "daemon"
+        requires "cpu is Idle and not (normal is Waiting) and not (normal is Young) and low is Grown" bound=#true
+        set "under" "cpu.pressure"
+        set "gate.level" "40"
+        effect instance="gate" from="Stopped" to="Open"
+    }
+    action "byHand" environment=#true description="the user presses Start now while starts are stopped; a tick" {
+        move from="Waiting" to="ByHand"
+        roles "user"
+        requires "gate is Stopped and (cpu is Short or cpu is Between)" bound=#true
+    }
+}
+
+invariant "nothing-starts-over-its-level" "normal.under < normal.level"
+invariant "low-needs-idle-time" "low.under < 25 and next.under < 25"
+invariant "low-never-goes-first" "normal is Waiting => (low is Waiting and not (next is Young))"
+invariant "low-ones-start-one-after-the-other" "not (low is Young and next is Young)"
+
+variant "without-the-pressure" expect="nothing-starts-over-its-level" description="nobody reads the processor" {
+    change "Normal.starts" "requires" from="cpu.pressure < gate.level" to="cpu.pressure < 100"
+}
+variant "one-level" expect="nothing-starts-over-its-level" description="starts go on as soon as the pressure is under the level at which they stopped" {
+    change "Normal.starts" "requires" from="cpu.pressure < gate.level" to="cpu.pressure < 40"
+}
+variant "young-ones-do-not-count" expect="low-ones-start-one-after-the-other" description="the processor still looks free when the next one is weighed" {
+    change "Next.nextStarts" "requires" from="cpu is Idle and not (normal is Waiting) and not (normal is Young) and low is Grown" to="cpu is Idle and not (normal is Waiting) and not (low is Waiting)"
+}
+variant "low-before-normal" expect="low-never-goes-first" description="idle time goes to whoever asks" {
+    change "Low.lowStarts" "requires" from="cpu is Idle and not (normal is Waiting) and not (normal is Young) and not (next is ByHand)" to="cpu is Idle"
+}

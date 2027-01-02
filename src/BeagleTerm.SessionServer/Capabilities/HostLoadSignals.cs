@@ -52,22 +52,25 @@ internal sealed partial class HostLoadSignals : IDisposable
 
     // ---- Linux ----------------------------------------------------------------------------------
 
-    private static (double? Some, double? Full) Psi(string resource)
+    /// <summary>The share of the last five minutes, in per cent, in which something waited for a core; null where the host does not say.</summary>
+    internal static double? CpuPressure() => OperatingSystem.IsLinux() ? Psi("cpu", "avg300").Some : null;
+
+    private static (double? Some, double? Full) Psi(string resource, string average = "avg60")
     {
-        try { return ParsePsi(File.ReadAllText($"/proc/pressure/{resource}")); }
+        try { return ParsePsi(File.ReadAllText($"/proc/pressure/{resource}"), average); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (null, null); }
     }
 
-    /// <summary>The <c>avg60</c> of the <c>some</c> and <c>full</c> lines of a PSI file.</summary>
-    internal static (double? Some, double? Full) ParsePsi(string text)
+    /// <summary>One average of the <c>some</c> and <c>full</c> lines of a PSI file.</summary>
+    internal static (double? Some, double? Full) ParsePsi(string text, string average = "avg60")
     {
         double? some = null, full = null;
         foreach (var line in text.Split('\n'))
         {
             var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length < 2) continue;
-            var avg = parts.FirstOrDefault(x => x.StartsWith("avg60=", StringComparison.Ordinal));
-            if (avg is null || !double.TryParse(avg.AsSpan(6), NumberStyles.Float, CultureInfo.InvariantCulture, out var v)) continue;
+            var avg = parts.FirstOrDefault(x => x.StartsWith(average + "=", StringComparison.Ordinal));
+            if (avg is null || !double.TryParse(avg.AsSpan(average.Length + 1), NumberStyles.Float, CultureInfo.InvariantCulture, out var v)) continue;
             if (parts[0] == "some") some = v;
             else if (parts[0] == "full") full = v;
         }

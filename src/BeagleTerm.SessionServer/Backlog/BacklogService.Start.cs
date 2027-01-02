@@ -45,6 +45,7 @@ internal sealed partial class BacklogService
         {
             var items = _store.List();
             // A thread that waits asked before this start: the user is waiting for it.
+            WeighCpu();
             var admission = new Admission(this, items, ahead: ThreadsWaiting(now));
             // Not one whose last worktree is still being removed: the new one would go where that one is.
             HashSet<string> cleaning;
@@ -57,7 +58,10 @@ internal sealed partial class BacklogService
             var candidate = BacklogOrder.Next(rested.Where(i => HeldBackBy(i) is null), HeldNow, _lastStart, now);
             // At the limit it is said also when nothing waits: an item added next reads why it does.
             var heldBack = candidate is null ? BacklogOrder.Next(rested, HeldNow, _lastStart, now) : null;
-            if (candidate is null && (heldBack is not null ? HeldBackBy(heldBack) : admission.IsAtLimit ? HeldBackBy(ThreadRequest) : null) is { } why)
+            // One of low priority that waits for idle time says so itself (WaitOf): any other could start.
+            if (_cpuRoom.Any is null && heldBack is not null && CpuWaitOf(heldBack) is not null) heldBack = null;
+            if (candidate is null && (heldBack is not null ? HeldBackBy(heldBack) : admission.IsAtLimit ? HeldBackBy(ThreadRequest)
+                    : _cpuRoom.Any is { } cpu ? ((string Wait, string Text)?)(BacklogWaits.Capacity, cpu) : null) is { } why)
             {
                 SetBlocked(why.Wait, why.Text);
                 return false;
@@ -388,7 +392,8 @@ internal sealed partial class BacklogService
             {
                 after = current with
                 {
-                    State = BackInLine(current), Reason = result.Reason,
+                    // The user's word holds for the tries that follow.
+                    State = BackInLine(current), Reason = result.Reason, StartAskedAt = mayPassLimit ? asked : null,
                     NotBefore = Now + RetryBackoff * current.Attempts,
                 };
             }

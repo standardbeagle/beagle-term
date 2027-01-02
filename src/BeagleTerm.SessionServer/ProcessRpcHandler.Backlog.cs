@@ -175,6 +175,10 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>Test seam: what the processes behind a resting agent have used of this host so far.</summary>
     internal Func<IReadOnlyList<int>, TimeSpan?>? HostCpuOverride { set => _hostUse.CpuOverride = value; }
 
+    /// <summary>The CPU a terminal's program and all it started have used so far; null when this host can't tell. Windows forgets what ended, and so all builds.</summary>
+    internal TimeSpan? CpuUsedBy(string processId) => OperatingSystem.IsLinux() && TryGetLiveProcess(processId, out var p) && (p.Model.Pid ?? p.Connection.Pid) is > 0 and var pid
+        ? Capabilities.ProjectView.ProcessTreeProbe.CpuOf([pid], Capabilities.ProjectView.ProcessTreeProbe.CpuSnapshot()) : null;
+
     private static bool Rests(ActivityClassifier.Verdict? v) =>
         v is { State: ActivityClassifier.Idle or ActivityClassifier.NeedsInput } or { InBackground: true };
 

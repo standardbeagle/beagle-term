@@ -327,6 +327,7 @@ internal sealed partial class BacklogService
         if (!PlansFirst || PlanWriter is not { } usual || IsFrozen || ServerEnds() || _store.SaveError is not null) return false;
         await LookAtAccountAsync(ct).ConfigureAwait(false);
         var writer = _spareWrites && SparePlanWriter is { } spare ? spare : usual;
+        LookAtCpu();
         BacklogItem item;
         bool lookFirst;
         lock (_gate)
@@ -335,7 +336,8 @@ internal sealed partial class BacklogService
             var items = _store.List();
             var facts = Facts(items);
             bool IsBeingPlanned(BacklogItem i) => _planning.Contains(i.Id);
-            bool MayPlan(BacklogItem i) => (!_planAgain.TryGetValue(i.Id, out var at) || at <= Now) && !(_lookedOver.Contains(RepositoryOf(i)) && WantsOverview(i, items));
+            // A planner is an agent too. What the user asked for is planned whatever the processor says: PlanTurn does not ask this of it.
+            bool MayPlan(BacklogItem i) => _cpuRoom.For(i) is null && (!_planAgain.TryGetValue(i.Id, out var at) || at <= Now) && !(_lookedOver.Contains(RepositoryOf(i)) && WantsOverview(i, items));
             var room = items.FirstOrDefault(i => i.State == BacklogStates.Entered && !IsBeingPlanned(i) && (i.IsPlanDue || MayPlan(i))) is { } some && RoomToPlan(some);
             if (PlanTurn.Next(items, i => Weigh(i, facts), i => ChangedSince(i).Count > 0, _store.Pause, PlanSettings, PlanChecks, _accountShort, room, MaxRunning - SlotsHeld(items),
                     IsBeingPlanned, MayPlan, Now, IsPutBackNews) is not { } next) return false;

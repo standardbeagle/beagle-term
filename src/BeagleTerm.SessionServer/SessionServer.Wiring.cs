@@ -984,6 +984,11 @@ public sealed partial class SessionServer
         {
             SettingsFile = settings,
             Files = new Backlog.BacklogFiles(Path.Combine(dir, "backlog-files")),
+            // A test's server does not wait for the other tests on its computer.
+            ReadCpu = _isolatedStateRoot is null ? new Capabilities.HostCpu().Read : null,
+            CpuUsedBy = _processHandler.CpuUsedBy,
+            CpuLimits = settings.Now.CpuLimits,
+            AgentUse = new Backlog.BacklogAgentUse(Path.Combine(dir, "backlog-agent-use.json")),
             Main = main,
             BranchesOf = item => item.ProcessId is { } pid
                 ? [.. _projectWorkHandler.Host.Sightings.Of(item.Project).Where(s => s.ProcessId == pid).Select(s => s.Branch).Distinct(StringComparer.Ordinal)] : [],
