@@ -220,6 +220,37 @@ export function machineRoom(m: PlanMachine, now: number): RoomWords {
   return { name: m.name, pct: (cores / m.cores) * 100, text: `${upTo(cores, 1)} of ${upTo(m.cores, 1)} cores${memory} free${as ? `, as of ${as}` : ''}`, old: as !== null, warn: null };
 }
 
+/** A computer once: its Linux and the Windows beside it are two machines to the scheduler and one thing to the user. */
+export function computerRooms(machines: PlanMachine[], now: number): RoomWords[] {
+  const sides = new Map<string, PlanMachine[]>();
+  for (const m of machines) sides.set((m.host ?? m.name).toLowerCase(), [...(sides.get((m.host ?? m.name).toLowerCase()) ?? []), m]);
+  return [...sides.values()].map((all) => {
+    if (all.length === 1) return machineRoom(all[0], now);
+    // The side that can take work speaks for the computer, the larger one first.
+    const [first, ...others] = [...all].sort((a, b) => Number(b.state === 'ok') - Number(a.state === 'ok') || (b.cores ?? 0) - (a.cores ?? 0) || compareNames(a.name, b.name));
+    const room = { ...machineRoom(first, now), name: first.host ?? first.name };
+    if (others.every((m) => m.state !== 'ok' && first.state !== 'ok' && m.text === first.text)) return room;
+    const said = others.map((m) => {
+      const r = machineRoom(m, now);
+      return `${SIDE[m.os ?? ''] ?? m.name}: ${r.text.charAt(0).toLowerCase()}${r.text.slice(1)}`;
+    });
+    return { ...room, text: [`${room.text}`, ...said].join('. ') };
+  });
+}
+const SIDE: Record<string, string> = { linux: 'Linux', windows: 'Windows' };
+
+/** The accounts of the agents most used first, each with its name; those whose limit nobody can read are only named. */
+const PROVIDERS = ['claude', 'codex', 'agy'];
+const placeOf = (provider: string) => (PROVIDERS.indexOf(provider) + PROVIDERS.length + 1) % (PROVIDERS.length + 1);
+export function accountRooms(accounts: PlanAccount[], now: number): { rows: Array<RoomWords & { provider: string }>; unread: string[] } {
+  const sorted = [...accounts].sort((a, b) => placeOf(a.provider) - placeOf(b.provider) || compareNames(a.provider, b.provider) || compareNames(a.name, b.name));
+  const withHost = namesRepeat(accounts);
+  return {
+    rows: sorted.filter((a) => a.leftPct !== null).map((a) => ({ ...accountRoom(a, now, withHost), provider: a.provider })),
+    unread: sorted.filter((a) => a.leftPct === null).map((a) => `${a.provider} ${a.name}`)
+  };
+}
+
 /** Whether two accounts have one name, so each is to be told with its host: nothing shows that they are the same (`mergeAccounts`). */
 export const namesRepeat = (accounts: PlanAccount[]) => accounts.some((a, i) => accounts.findIndex((b) => b.provider === a.provider && b.name === a.name) !== i);
 
@@ -240,6 +271,10 @@ export function accountRoom(a: PlanAccount, now: number, withHost = false): Room
   const as = a.asOf !== null && now - a.asOf > OLD_AFTER_MS ? ageText(a.asOf, now) : null;
   if (a.leftPct === null) return { name: a.name, pct: null, text: on ? `${on}limit not known` : 'Limit not known', old: false, warn: null };
   const refillsAt = refillOf(a, now);
+  // What was left before it filled up again says nothing of now.
+  if (refillsAt !== null && refillsAt <= now && (a.asOf ?? 0) < refillsAt) {
+    return { name: a.name, pct: null, text: `${on}${on ? 'refilled' : 'Refilled'} ${whenText(refillsAt, now)}, not read since`, old: true, warn: null };
+  }
   const refills = refillsAt !== null && refillsAt > now ? `, refills ${whenText(refillsAt, now)}` : '';
   return {
     name: a.name, pct: Math.max(0, Math.min(100, a.leftPct)), text: `${on}${count(Math.round(a.leftPct))}% left${refills}${as ? `, as of ${as}` : ''}`, old: as !== null,

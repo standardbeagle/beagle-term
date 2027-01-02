@@ -51,7 +51,7 @@
 
 <div class="project-lines" data-testid="dock-projects">
   <div class="head">
-    <span class="title">Projects</span>
+    <span class="title">At work elsewhere</span>
   </div>
   {#if projects.length === 0}
     <p class="empty">No project has anything running.</p>

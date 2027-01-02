@@ -108,7 +108,8 @@ describe('several hosts, one window', () => {
     expect(there(() => {})).toBe(1);
     expect(there((a) => { a.limits[0].refillsAt! += MIN; })).toBe(1);
     expect(there((a) => { a.limits[1].refillsAt! += HOUR; })).toBe(2);
-    expect(there((a) => { a.limits = []; })).toBe(2);
+    // Without a limit to compare, the same name is the same account.
+    expect(there((a) => { a.limits = []; })).toBe(1);
     expect(there((a) => { a.name = 'Claude, other'; })).toBe(2);
     // A day that was over before the later reading says nothing; the week still does.
     expect(there((a) => { a.limits[0].refillsAt = NOW - HOUR; })).toBe(1);

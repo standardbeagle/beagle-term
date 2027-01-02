@@ -26,7 +26,7 @@
   import { hostLabelOf, hostTitleOf, sameComputer } from '$lib/utils/host-name';
   import { hostUriOf } from '$lib/utils/connection-summary';
   import { backlogStore } from '$lib/stores/backlog.svelte';
-  import { countWords, partOf, workParts, type WorkPart, type WorkRow } from '$lib/utils/work-list';
+  import { workParts } from '$lib/utils/work-list';
   import { isEmptyPinned, windowKeyOf, type ProjectGroup, type ProjectPin, type RecentProject } from '$lib/utils/rail-projects';
   import { cdCommand, startSessionRunning } from '$lib/utils/start-session';
   import type { ContextMenuItem } from '../ContextMenu.svelte';
@@ -64,17 +64,12 @@
   const projects = projectsStore();
   const view = $derived(projects.view);
   let showAllRecent = $state(false);
-  /** Per project, what waits in the backlog. What runs is its terminal, listed below it. */
+  /** The projects with work that waits in a backlog: their page tells it, and the way there stays listed. */
   const work = $derived.by(() => {
     const p = workParts(backlogStore.hosts, [], (h) => hostLabelOf(h));
-    const by = new Map<string, WorkRow[]>();
-    for (const r of [...p.ready, ...p.queued, ...p.entered]) {
-      const key = windowKeyOf(r.item.project, r.hostKey);
-      by.set(key, [...(by.get(key) ?? []), r]);
-    }
-    return by;
+    return new Set([...p.ready, ...p.queued, ...p.entered].map((r) => windowKeyOf(r.item.project, r.hostKey)));
   });
-  const rows = $derived(projectRows(view, (k) => projects.isFolded(k), showAllRecent ? Infinity : RECENT_PREVIEW, projects.otherOpen, (k) => work.get(k) ?? []));
+  const rows = $derived(projectRows(view, (k) => projects.isFolded(k), showAllRecent ? Infinity : RECENT_PREVIEW, projects.otherOpen, (k) => work.has(k)));
   const empty = $derived(!rows.some((r) => r.tree !== 'other'));
 
   $effect(() => {
@@ -181,10 +176,6 @@
       if (!stay && row.run.opensWork) onFocusWork?.();
       return;
     }
-    if (row.kind === 'work') {
-      openProject(row.group.key, row.work?.item.id ?? null);
-      return;
-    }
     if (row.kind === 'other') {
       projects.setOtherOpen(!row.open);
       return;
@@ -206,7 +197,7 @@
   }
 
   function toggle(row: ProjectRow, value?: boolean) {
-    if (row.kind === 'leaf' || row.kind === 'recent' || row.kind === 'run' || row.kind === 'work') return;
+    if (row.kind === 'leaf' || row.kind === 'recent' || row.kind === 'run') return;
     if (row.kind === 'other') {
       projects.setOtherOpen(value ?? !row.open);
       return;
@@ -251,13 +242,13 @@
       case 'Home': next = rows[0]; break;
       case 'End': next = rows[rows.length - 1]; break;
       case 'ArrowRight':
-        if (row.kind !== 'leaf' && row.kind !== 'recent' && row.kind !== 'run' && row.kind !== 'work') {
+        if (row.kind !== 'leaf' && row.kind !== 'recent' && row.kind !== 'run') {
           if (!row.open && !(row.kind === 'project' && isEmptyPinned(row.group))) toggle(row, true);
           else next = rows[at + 1]?.parent === row.key ? rows[at + 1] : undefined;
         }
         break;
       case 'ArrowLeft':
-        if (row.kind !== 'leaf' && row.kind !== 'recent' && row.kind !== 'run' && row.kind !== 'work' && row.open) toggle(row, false);
+        if (row.kind !== 'leaf' && row.kind !== 'recent' && row.kind !== 'run' && row.open) toggle(row, false);
         else if (row.parent) next = rows.find((r) => r.key === row.parent);
         break;
       case 'Enter':
@@ -334,17 +325,11 @@
     return recentHostKeys(r).map((k) => hostTitleOf(k)).join('\n');
   }
 
-  /** What of its backlog waits: "1 ready to run, 2 entered". */
-  function waitingIn(key: string): string {
-    const of = (part: WorkPart) => (work.get(key) ?? []).filter((r) => partOf(r.item) === part);
-    return countWords({ running: [], ready: of('ready'), queued: of('queued'), entered: of('entered'), finished: [], failed: [] });
-  }
-
   function recentName(r: RecentProject): string {
     const state = starting[r.key];
     const tail = state === 'connecting' ? 'connecting.' : state ? `${state.failed}. Enter retries.` : 'Enter starts a session here.';
     return [r.name, r.kind === 'folder' ? 'recent folder' : 'recent project', `on ${recentHosts(r)}`,
-      `last active ${agoText(r.lastActive, railClock.now)}`, waitingIn(r.key), unreadPhrase(r.key), tail].filter(Boolean).join(', ');
+      `last active ${agoText(r.lastActive, railClock.now)}`, unreadPhrase(r.key), tail].filter(Boolean).join(', ');
   }
 
   // What each project comes to, as the planning pages have it: the same store, so the two never differ.
@@ -352,8 +337,8 @@
   $effect(() => minuteClock.acquire());
   const silentHostKeys = $derived(new Set(projectPlanStore.silent('overview').map((h) => h.hostKey)));
   /** A project's page, over the desktop. */
-  function openProject(key: string, itemId: string | null = null) {
-    planView.open('project', { projectKey: key, pieceId: itemId });
+  function openProject(key: string) {
+    planView.open('project', { projectKey: key });
     onPlanOpen?.();
   }
 
@@ -364,19 +349,18 @@
     return p ? railStatus(p, o, silentHostKeys, minuteClock.now) : null;
   }
 
-  // The live gauges' source: each viewer counts (projectSummaryStore.start), the dock's icons included.
+  // Each viewer counts (projectSummaryStore.start), the dock's icons included.
   $effect(() => projectSummaryStore.start());
-  const summaryProjects = $derived(projectSummaryStore.projects);
+  /** At work, and with no terminal in this window: in none of the trees below, so the way to them is here. */
+  const elsewhere = $derived(projectSummaryStore.projects.filter((p) => !view.projects.some((g) => g.key === p.key)));
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions (focusable only while empty, by a command, so Esc can leave it) -->
 <div class="projects" bind:this={rootEl} data-testid="projects-lens" tabindex="-1" onkeydown={handleEmptyKeydown}>
   <PlanNav onOpen={onPlanOpen} {onLeave} />
-  <!-- The live per-project gauges (what used to sit at the foot of the dock): each host's
-       project.summary, merged; a line opens the project's page. -->
-  {#if summaryProjects.length > 0}
-    <section class="live" aria-label="Projects at a glance" data-testid="dock-projects-summary">
-      <ProjectDockLines projects={summaryProjects} onOpen={openProject} limit={6} />
+  {#if elsewhere.length > 0}
+    <section class="live" aria-label="Projects at work elsewhere" data-testid="dock-projects-summary">
+      <ProjectDockLines projects={elsewhere} onOpen={openProject} limit={6} />
     </section>
   {/if}
   {#if empty}
@@ -413,7 +397,7 @@
       <div role="tree" aria-label={label} data-testid="projects-tree-{tree}">
         {#each treeRows as row (row.key)}
           {@const sib = siblings(row)}
-          {#if row.kind === 'run' || row.kind === 'work'}
+          {#if row.kind === 'run'}
             <InfoRow {row} {...sib} tabStop={row.key === stop} now={railClock.now} onkeydown={(e) => handleKeydown(e, row)} onfocus={() => { stopKey = row.key; }}
               onactivate={() => activate(row)} onmenu={(x, y) => void openMenu(row, x, y)} />
           {:else if row.kind === 'other'}
@@ -494,7 +478,6 @@
                 <span class="m" title={st ? undefined : `${recentHosts(row.recent)} · ${agoText(row.recent.lastActive, railClock.now)}\n${recentHostsTitle(row.recent)}`}>
                   {#if st === 'connecting'}connecting…{:else if st}<span class="err">{st.failed}</span>{:else}<span>{recentHosts(row.recent)}</span> · <When at={row.recent.lastActive}>{agoText(row.recent.lastActive, railClock.now)}</When>{/if}
                 </span>
-                {#if work.has(row.recent.key)}<span class="m" data-testid="recent-work">{waitingIn(row.recent.key)}</span>{/if}
               </span>
               {#if st !== 'connecting'}
                 <span class="new" aria-hidden="true">{st ? 'Retry' : 'New session'}{#if row.key === stop}<kbd title="Enter">↵</kbd>{/if}</span>
