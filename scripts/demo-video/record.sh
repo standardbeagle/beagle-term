@@ -102,6 +102,7 @@ fi
 claim_demo_port
 run_dir=$(node "$here/lib/run-spec.mjs" "$demo" "$BEAGLE_DEMO_FRONTEND_PORT")
 out="$run_dir/out"
+rm -f "$out/.work/whole-report.json"   # an earlier cut's; a run that fails before its own has none
 if [ -n "$summit" ]; then
   python3 "$here/lib/evidence.py" sample "$evidence" "$BEAGLE_DEMO_FRONTEND_PORT" 7<&- 8>&- &
   sampler=$!
@@ -131,7 +132,7 @@ fi
 
 echo "[record] $name: engine $engine" >&2
 # What an earlier recording left here must not pass for this one's.
-rm -f "$out/$name".{webm,mp4,webm.vtt,vtt} "$out/$name-poster.jpg" "$out/$name".timing.* "$out/.work/whole-report.json"
+rm -f "$out/$name".{webm,mp4,webm.vtt,vtt} "$out/$name-poster.jpg" "$out/$name".timing.*
 # A bound on the whole take: a film of 100 to 130 s needs about 4 minutes on a busy machine; anything near this is a hang, not a slow encode.
 take() { (cd "$engine" && timeout --kill-after=30s "${BEAGLE_DEMO_TAKE_TIMEOUT:-15m}" node engine/demo.mjs "$run_dir" "$@"); }
 if [ -n "$assemble_only" ]; then stage "assemble"; else stage "start the app"; fi
