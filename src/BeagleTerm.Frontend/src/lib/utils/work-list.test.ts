@@ -72,6 +72,14 @@ describe('what a row says', () => {
     expect(rowNote(row(i), NOW, false)).toEqual({ text, tone });
   });
 
+  it('of one behind an item that was put back: that, whatever else the row says', () => {
+    const behind = { waitsBehind: 'You put back “X”, which it waits behind, so its turn may never come' };
+    const say = (code: string, text: string, planning: Record<string, unknown>) => rowNote(row(entered(code, text, { ...behind, ...planning })), NOW, false).text;
+    expect(say('waits-for', `Waits for it. ${behind.waitsBehind}`, {})).toBe(`Waits for it. ${behind.waitsBehind}`);
+    expect(say('planned-again', 'x', { now: true })).toBe(`An agent is writing its plan. ${behind.waitsBehind}`);
+    expect(say('question', 'x', { plan: { ...PLAN, questions: ['Keep it?'] } })).toBe(`Question for you: Keep it? ${behind.waitsBehind}`);
+  });
+
   it('of one without a plan: what its host does about plans', () => {
     const say = (plans: Record<string, unknown>) => rowNote(row(entered('no-plan', 'x')), NOW, false, { onItsOwn: true, writer: true, accountShort: false, used: null, usedItems: 0, ...plans } as never).text;
     expect(say({})).toBe('No plan yet. An agent writes it when there is room');
