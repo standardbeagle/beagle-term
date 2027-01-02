@@ -348,7 +348,7 @@ internal sealed partial class ProjectConfigService
             sb.Append("**Commands it would run (").Append(execs.Count).Append(")** after a matching check ends — as you, on this host, never through a shell:\n\n");
             foreach (var r in execs)
                 sb.Append("- ").Append(Whole(r.Parser.CommandLine)).Append(" (recognizer ").Append(Whole(r.Name))
-                  .Append(", for ").Append(string.Join(" or ", r.Matches.Select(m => Whole(m.Pattern)))).Append(")\n");
+                  .Append(", for ").Append(ChecksOf(r)).Append(")\n");
             sb.Append('\n');
         }
         // Text from the repository that is no plain name (ProjectConfigParser.IsName) stands only in list items: in a paragraph,
@@ -378,7 +378,15 @@ internal sealed partial class ProjectConfigService
         }
         var others = view.Parsed.Recognizers.Where(r => r.Parser.Type != RecognizerParser.Exec).ToList();
         if (others.Count > 0)
-            sb.Append("Recognizers that run nothing: ").Append(string.Join(", ", others.Select(r => Whole(r.Name)))).Append(".\n\n");
+        {
+            sb.Append("**Checks it would read its own way (").Append(others.Count).Append(")**, before your own recognizers and BeagleTerm's (this runs nothing):\n\n");
+            foreach (var r in others)
+                sb.Append("- ").Append(ChecksOf(r)).Append(", read as ").Append(r.Parser.Type == RecognizerParser.Builtin
+                        ? string.Join(", ", r.Parser.Families)
+                        : "json-lines with " + string.Join(", ", r.Parser.Fields.Select(f => f.Key + " from " + Whole(f.Value))))
+                  .Append(" (recognizer ").Append(Whole(r.Name)).Append(")\n");
+            sb.Append('\n');
+        }
         if (view.Parsed.Reserved.Count > 0)
             sb.Append("Stored for a later version, not used yet: ")
               .Append(string.Join(", ", view.Parsed.Reserved.Select(s => s.Section + (s.Name is null ? "" : " " + Whole(s.Name))))).Append(".\n\n");
@@ -394,6 +402,10 @@ internal sealed partial class ProjectConfigService
           .Append("`bctl project config` shows the details.");
         return sb.ToString();
     }
+
+    /// <summary>The runs a recognizer takes, each with the kind it files them under, and the tool it names them when that is not its own name.</summary>
+    private static string ChecksOf(RecognizerSpec r) =>
+        string.Join(" or ", r.Matches.Select(m => $"{Whole(m.Pattern)} as {m.Kind}")) + (r.Tool == r.Name ? "" : $" of {Whole(r.Tool)}");
 
     /// <summary>
     /// Text from a repository that the user must see all of, as it is, in a code span of its own: never cut, what is invisible or turns
@@ -424,8 +436,8 @@ internal sealed partial class ProjectConfigService
 
     /// <summary>
     /// Whether the question as it was before <see cref="ProjectTrustStore.CompleteQuestion"/> left out or changed something this config
-    /// asks for. It listed 20 of each thing, cut a text at 200 characters, joined arguments with a space, showed no dock lines, and
-    /// before layouts were known it called them an error. A "trusted" given to it then does not stand.
+    /// asks for. It listed 20 of each thing, cut a text at 200 characters, joined arguments with a space, showed no dock lines, only the
+    /// name of a recognizer that runs nothing, and before layouts were known it called them an error. A "trusted" given to it then does not stand.
     /// </summary>
     private static bool EarlierQuestionLeftOut(ProjectConfigFiles files, ParsedConfig parsed)
     {
@@ -433,7 +445,7 @@ internal sealed partial class ProjectConfigService
         static bool Changed(string s) => s.Contains('`') || !DesktopLayoutParser.IsShown(s, Shown);
         static bool Unclear(IEnumerable<string> words) => words.Any(w => w.Any(c => char.IsWhiteSpace(c) || c is '\'' or '"'));
         var execs = parsed.Recognizers.Where(r => r.Parser.Type == RecognizerParser.Exec).ToList();
-        return files.Files.Count > Listed || execs.Count > Listed || parsed.Recognizers.Count - execs.Count > Listed || parsed.Reserved.Count > Listed
+        return files.Files.Count > Listed || execs.Count > Listed || parsed.Recognizers.Count > execs.Count || parsed.Reserved.Count > Listed
             || parsed.Dock.Count > 0 || parsed.Layouts.Count > 0
             || files.Files.Any(f => Changed(f.Name))
             || execs.Any(r => Unclear(r.Parser.Argv) || Changed(string.Join(' ', r.Parser.Argv))

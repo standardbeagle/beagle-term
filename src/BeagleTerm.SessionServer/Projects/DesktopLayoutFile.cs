@@ -284,21 +284,32 @@ internal static partial class DesktopLayoutParser
 
     /// <summary>
     /// The text with every character the user would not see as it is (<see cref="IsShown(string, int)"/>), and every space that is not
-    /// the plain one, written as its code: <c>⟨U+202E⟩</c>. <c>bctl</c> writes them the same way (<c>visible</c>, project_cli.go).
+    /// the plain one, written as its code: <c>⟨U+202E⟩</c>. A word written from right to left ends with a left-to-right mark, so that it
+    /// reads as it should and what follows still stands after it. <c>bctl</c> writes them the same way (<c>visible</c>, project_cli.go).
     /// </summary>
     internal static string Visible(string s)
     {
+        const char LeftToRight = '\u200E';
         var sb = new StringBuilder(s.Length);
+        var turned = false;
         foreach (var r in s.EnumerateRunes())
         {
+            var turns = IsRightToLeft(r.Value) || (turned && Rune.GetUnicodeCategory(r) == UnicodeCategory.NonSpacingMark);
+            if (turned && !turns) sb.Append(LeftToRight);
+            turned = turns;
             if (r.Value == ' ' || (IsShown(r) && !Rune.IsWhiteSpace(r))) sb.Append(r);
             else sb.Append(CultureInfo.InvariantCulture, $"⟨U+{r.Value:X4}⟩");
         }
+        if (turned) sb.Append(LeftToRight);
         return sb.ToString();
     }
 
-    /// <summary>Letters and marks by their category that draw nothing: joiners, fillers and variation selectors.</summary>
-    private static bool DrawsNothing(int rune) => rune is 0x034F or 0x115F or 0x1160 or 0x17B4 or 0x17B5 or 0x2800 or 0x3164 or 0xFFA0
+    /// <summary>The blocks of the scripts written from right to left (Hebrew, Arabic and their like), digits included.</summary>
+    private static bool IsRightToLeft(int rune) => rune is (>= 0x0590 and <= 0x08FF) or (>= 0xFB1D and <= 0xFDFF) or (>= 0xFE70 and <= 0xFEFE)
+        or (>= 0x10800 and <= 0x10FFF) or (>= 0x1E800 and <= 0x1EFFF);
+
+    /// <summary>Letters, marks and signs by their category that draw nothing: joiners, fillers, blanks and variation selectors.</summary>
+    private static bool DrawsNothing(int rune) => rune is 0x034F or 0x115F or 0x1160 or 0x17B4 or 0x17B5 or 0x2800 or 0x3164 or 0xFFA0 or 0x13441 or 0x13442 or 0x16FE4 or 0x1D159
         or (>= 0x180B and <= 0x180F) or (>= 0xFE00 and <= 0xFE0F) or (>= 0xE0000 and <= 0xE0FFF);
 
     /// <summary>

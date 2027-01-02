@@ -718,7 +718,7 @@ public sealed class ProjectConfigTrustTests : IDisposable
     {
         var q = await QuestionAsync(NewRig(), Repo("kw"), string.Concat(Enumerable.Range(1, 64).Select(i => Exec($"r{i}", "./tools/adapter", $"--number={i}"))));
         Assert.Contains("(64)", q.Body);
-        Assert.All(Enumerable.Range(1, 64), i => Assert.Contains($"- `./tools/adapter --number={i}` (recognizer `r{i}`, for `r{i} check`)\n", q.Body));
+        Assert.All(Enumerable.Range(1, 64), i => Assert.Contains($"- `./tools/adapter --number={i}` (recognizer `r{i}`, for `r{i} check` as test)\n", q.Body));
         Assert.Equal(["trust", "ignore"], q.Actions.Select(a => a.Id));
     }
 
@@ -738,7 +738,7 @@ public sealed class ProjectConfigTrustTests : IDisposable
             + "recognizer \"three\" {\n  match \"kw\" \"x y\"\n  kind \"test\"\n  parser \"exec\" \"kw\"\n}\n")).Body;
         Assert.Contains("- `kw 'a b'` (", body);
         Assert.Contains("- `kw a b` (", body);
-        Assert.Contains("for `kw 'x y'`)", body);
+        Assert.Contains("for `kw 'x y'` as test)", body);
     }
 
     [Theory]
@@ -750,11 +750,26 @@ public sealed class ProjectConfigTrustTests : IDisposable
     [InlineData("\u001B", "001B")]
     [InlineData("\r", "000D")]
     [InlineData("\U000E0041", "E0041")]
+    [InlineData("\U00013441", "13441")]
     public async Task The_question_shows_text_that_is_invisible_or_turns_the_line_around_as_its_code(string hidden, string code)
     {
         var body = (await QuestionAsync(NewRig(), Repo("kw"), Exec("kw", "kw", $"a{hidden}b"))).Body!;
         Assert.Contains($"- `kw 'a⟨U+{code}⟩b'` (", body);
         Assert.DoesNotContain(hidden, body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_question_keeps_the_order_of_words_written_from_right_to_left()
+    {
+        // U+200E after each such word: what follows it is drawn after it.
+        Assert.Contains("- `cp '\u05D0\u05B8\u200E' '\u05D1\u200E/1'` (", (await QuestionAsync(NewRig(), Repo("kw"), Exec("kw", "cp", "\u05D0\u05B8", "\u05D1/1"))).Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_question_says_which_checks_a_recognizer_that_runs_nothing_takes_over()
+    {
+        var q = await QuestionAsync(NewRig(), Repo("kw"), "recognizer \"fmt\" {\n  match \"dotnet\" \"test\"\n  kind \"lint\"\n  tool \"other\"\n  parser \"json-lines\" { message \"a.b\"; }\n}\n");
+        Assert.Contains("- `dotnet test` as lint of `other`, read as json-lines with message from `a.b` (recognizer `fmt`)\n", q.Body);
     }
 
     [Fact]
@@ -767,7 +782,7 @@ public sealed class ProjectConfigTrustTests : IDisposable
             + string.Concat(Enumerable.Range(1, 30).Select(i => $"panel \"p{i}\"\n"))
             + string.Concat(Enumerable.Range(1, 30).Select(i => $"recognizer \"g{i}\" {{\n  match \"g\" \"{i}\"\n  kind \"test\"\n  parser \"go\"\n}}\n")))).Body!;
         Assert.Contains("- `kw serve` as server, mini\n", body);
-        Assert.All(Enumerable.Range(1, 30), i => { Assert.Contains($"panel `p{i}`", body); Assert.Contains($"`g{i}`", body); });
+        Assert.All(Enumerable.Range(1, 30), i => { Assert.Contains($"panel `p{i}`", body); Assert.Contains($"- `g {i}` as test, read as go (recognizer `g{i}`)\n", body); });
         Assert.Contains("- and 5 more\n", body);
     }
 
@@ -810,6 +825,7 @@ public sealed class ProjectConfigTrustTests : IDisposable
     [InlineData("hidden", "trusted", "untrusted")]
     [InlineData("dock", "trusted", "untrusted")]
     [InlineData("layout", "trusted", "untrusted")]
+    [InlineData("reads", "trusted", "untrusted")]
     [InlineData("many", "declined", "declined")]
     public async Task An_answer_to_a_question_that_left_something_out_is_asked_once_more(string config, string answered, string trust)
     {
@@ -822,6 +838,7 @@ public sealed class ProjectConfigTrustTests : IDisposable
             "words" => Exec("kw", "kw", "a b"),
             "hidden" => Exec("kw", "kw", "a\u202Eb"),
             "dock" => KwConfig + "dock \"kw\" \"serve\" view=\"mini\"\n",
+            "reads" => "recognizer \"g\" {\n  match \"dotnet\" \"test\"\n  kind \"test\"\n  parser \"go\"\n}\n",
             _ => "layout \"dev\" {\n  terminal \"t\" { command \"kw\"; }\n}\n",
         });
         var path = EarlierAnswer(repo, answered);
