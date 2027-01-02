@@ -366,6 +366,11 @@ The one download a **host** runs in a repository to bring the remote's branches 
 ("still being fetched"), and waits longer after each failure. In the code: `BacklogFetch`; a branch that failed more than once in a row is a `FetchTrouble`.
 - Avoid: sync, pull (that changes a worktree), poll.
 
+**Folder reading**
+What git last said of the files in a **backlog item**'s folder that are not committed, and when. It is *stale* once there is a reason to read the folder again. In
+the code: `FolderReading`, kept by `WorktreeFiles`.
+- Avoid: snapshot, scan, cache.
+
 **Agent slot**
 Room for one working **agent** on a **host**. An agent that only waits can give it up and keep its terminal.
 - Avoid: seat, worker.
