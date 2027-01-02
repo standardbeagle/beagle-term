@@ -107,13 +107,10 @@ internal sealed partial class BacklogService : IThreadSlots
                 _threadWaits.Add(new ThreadWait(key));
             }
             _threadWaits[turn].AskedAt = now;
-            var items = _store.List();
-            var held = SlotsHeld(items);
-            if (NoPlaceFor(ThreadRequest.Agent!, held + turn, held, items) is { } full) return full;
-            // From here nothing but the provider holds it back, and that holds the backlog back just the same.
-            _threadWaits.RemoveAt(turn);
-            var room = RoomFor(ThreadRequest);
-            if (room.State == BacklogRoom.Full) return room.Text ?? "Waiting for capacity";
+            var heldBack = new Admission(this, _store.List(), ahead: turn).HeldBack(ThreadRequest, ThreadRequest.Agent, isNext: true);
+            // It keeps its turn while it waits for a place. What the provider holds back, it holds back in the backlog just the same.
+            if (heldBack is not { Wait: BacklogWaits.RunningCap }) _threadWaits.RemoveAt(turn);
+            if (heldBack is { } why) return why.Text;
             _threads[key] = false;
         }
         Nudge();

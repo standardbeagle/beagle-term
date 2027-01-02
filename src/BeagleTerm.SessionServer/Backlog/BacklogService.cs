@@ -1301,12 +1301,6 @@ internal sealed partial class BacklogService : IDisposable
         }
     }
 
-    /// <summary>
-    /// Why the machine has no room for the next item, as its capacity provider last said; null when it did not say so. Unlike
-    /// <see cref="CapacityNow"/>, never the running cap, which the plan counts by itself.
-    /// </summary>
-    public string? NoRoom => _blocked is { Wait: BacklogWaits.Capacity } b ? b.Text ?? "the machine is full" : null;
-
     /// <summary>The capacity answer now (for the window's header): that nothing can be saved, else the provider's, else the running cap's.</summary>
     public (string? Provider, string State, string? Text) CapacityNow()
     {

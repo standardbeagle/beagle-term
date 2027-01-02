@@ -44,10 +44,8 @@ internal sealed partial class BacklogService
         lock (_gate)
         {
             var items = _store.List();
-            var running = SlotsHeld(items);
             // A thread that waits asked before this start: the user is waiting for it.
-            var taken = running + ThreadsWaiting(now);
-            var noPlace = BacklogAgents.All.ToDictionary(a => a, a => NoPlaceFor(a, taken, running, items));
+            var admission = new Admission(this, items, ahead: ThreadsWaiting(now));
             // Not one whose last worktree is still being removed: the new one would go where that one is.
             HashSet<string> cleaning;
             lock (_cleanups) cleaning = [.. _cleaning];
@@ -55,12 +53,11 @@ internal sealed partial class BacklogService
             var pick = PickAgent();
             // Who starts it, and why not now.
             string? AgentOf(BacklogItem i) => i.Agent ?? pick;
-            (string Wait, string Text)? HeldBackBy(BacklogItem i) => AgentOf(i) is not { } its ? (BacklogWaits.NoAgent, NoAgentText)
-                : (NoAccountFor(its) ?? (i.MayPassLimit ? null : noPlace.GetValueOrDefault(its))) is { } full ? (BacklogWaits.RunningCap, full) : null;
+            (string Wait, string Text)? HeldBackBy(BacklogItem i) => admission.HeldBack(i, AgentOf(i), isNext: false);
             var candidate = BacklogOrder.Next(rested.Where(i => HeldBackBy(i) is null), HeldNow, _lastStart, now);
             // At the limit it is said also when nothing waits: an item added next reads why it does.
             var heldBack = candidate is null ? BacklogOrder.Next(rested, HeldNow, _lastStart, now) : null;
-            if (candidate is null && (heldBack is not null ? HeldBackBy(heldBack) : taken >= MaxRunning ? HeldBackBy(ThreadRequest) : null) is { } why)
+            if (candidate is null && (heldBack is not null ? HeldBackBy(heldBack) : admission.IsAtLimit ? HeldBackBy(ThreadRequest) : null) is { } why)
             {
                 SetBlocked(why.Wait, why.Text);
                 return false;
@@ -83,10 +80,9 @@ internal sealed partial class BacklogService
                 return false;
             }
             agent = AgentOf(candidate);
-            var room = RoomFor(candidate);
-            if (room.State == BacklogRoom.Full)
+            if (admission.HeldBack(candidate, agent, isNext: true) is { } full)
             {
-                SetBlocked(BacklogWaits.Capacity, room.Text ?? "Waiting for capacity");
+                SetBlocked(full.Wait, full.Text);
                 return false;
             }
             // It could start. Main is read for it outside the lock, and all of this is asked again with what that said.
@@ -434,16 +430,6 @@ internal sealed partial class BacklogService
 
     /// <summary>A wait that came up while an item was starting and says nothing about the others.</summary>
     private static bool OnlyItsOwn(string wait) => wait is BacklogWaits.Paused or BacklogWaits.ProjectPaused or BacklogWaits.Leftovers or BacklogWaits.Behind;
-
-    private BacklogRoom RoomFor(BacklogItem item)
-    {
-        try { return Capacity?.Check(item) ?? BacklogRoom.Unlimited; }
-        catch (Exception ex)
-        {
-            ServerLog.Log($"backlog: capacity check failed ({ex.GetType().Name}); deciding by the running cap alone");
-            return BacklogRoom.Unlimited;
-        }
-    }
 
     /// <summary>
     /// Where an item starts: the folder it names, else the project's checkout. An item is often added by an agent in its own
