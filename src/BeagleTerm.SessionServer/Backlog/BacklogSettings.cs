@@ -5,7 +5,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>
 /// The backlog's settings on this host, from <c>backlog.kdl</c> beside <c>backlog.db</c>: <c>plans "on"</c>
-/// (docs/design/backlog/READY.md) and <c>max-running "3"</c> (DESIGN.md §4), <c>free-waits "when-quiet"</c> (§5.2). A file, and it wins over the variables, because a variable
+/// (docs/design/backlog/READY.md) and <c>max-running "3"</c> (DESIGN.md §4), <c>free-waits "when-quiet"</c> (§5.2), <c>cpu-stop-at "40"</c> (§4.1). A file, and it wins over the variables, because a variable
 /// does not hold: a live upgrade's daemon has the environment of the daemon before it, whatever the deploy sets, and one started by a
 /// connect after a crash has none of it. A changed file counts at once (<see cref="SettingsFile{T}"/>).
 /// </summary>
@@ -23,6 +23,18 @@ internal sealed record BacklogSettings(bool PlansFirst, int? MaxRunning)
     public bool FreeWaitsAtOnce { get; init; } = true;
     internal const string FreeWaitsName = "free-waits";
 
+    /// <summary>
+    /// The CPU pressure over five minutes, in per cent, at which nothing starts by itself any more (<c>cpu-stop-at "40"</c>), and under which
+    /// it goes on (<c>cpu-go-on-under "25"</c>). <c>cpu-stop-at "off"</c>, here null: the processor holds nothing back.
+    /// </summary>
+    public double? CpuStopAt { get; init; } = BacklogCpuLimits.Default.StopAt;
+    public double CpuGoOnUnder { get; init; } = BacklogCpuLimits.Default.GoOnUnder;
+    public BacklogCpuLimits? CpuLimits => CpuStopAt is { } stop ? new(stop, CpuGoOnUnder) : null;
+    internal const string CpuStopAtName = "cpu-stop-at";
+    internal const string CpuGoOnUnderName = "cpu-go-on-under";
+    /// <summary>For a test's server, whose host is busy with other tests.</summary>
+    internal const string CpuStopAtVariable = "BEAGLE_BACKLOG_CPU_STOP_AT";
+
     internal const string LeftoverAfterName = "leftover-after";
     internal const int MostLeftoverHours = 24 * 30;
     internal const string FileName = "backlog.kdl";
@@ -39,6 +51,7 @@ internal sealed record BacklogSettings(bool PlansFirst, int? MaxRunning)
     {
         int? max = int.TryParse(variable(MaxRunningVariable), out var n) && n > 0 ? Math.Min(n, MostRunning) : null;
         var without = new BacklogSettings(variable(PlansVariable) == "on", max);
+        if (variable(CpuStopAtVariable) == "off") without = without with { CpuStopAt = null };
         return new(Path.Combine(directory, FileName), () => without, Set, log, s => s with { PlansFirst = true, FreeWaitsAtOnce = false, MaxRunning = s.MaxRunning ?? BacklogService.DefaultMaxRunning });
     }
 
@@ -59,6 +72,12 @@ internal sealed record BacklogSettings(bool PlansFirst, int? MaxRunning)
         {
             FreeWaitsAtOnce = value switch { "at-once" => true, "when-quiet" => false, _ => throw new FormatException($"{FreeWaitsName} is \"at-once\" or \"when-quiet\", in quotes") },
         },
+        CpuStopAtName => settings with { CpuStopAt = value == "off" ? null : Percent(name, value, ", or \"off\"") },
+        CpuGoOnUnderName => settings with { CpuGoOnUnder = Percent(name, value) },
         _ => settings,
     };
+
+    private static double Percent(string name, string? value, string orElse = "") =>
+        int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n is > 0 and <= 100
+            ? n : throw new FormatException($"{name} is a per cent from 1 to 100{orElse}, in quotes");
 }

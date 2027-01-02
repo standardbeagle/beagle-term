@@ -59,11 +59,27 @@ public sealed class BacklogSettingsTests : IDisposable
     [InlineData("leftover-after \"1000\"")]
     [InlineData("max-running 3")]
     [InlineData("free-waits \"never\"")]
+    [InlineData("cpu-stop-at \"0\"")]
+    [InlineData("cpu-go-on-under \"off\"")]
     [InlineData("max-running \"-1\"\nplans \"off\"")]
     public void AFileNobodyUnderstandsStartsNothingWithoutAPlan(string file)
     {
         Assert.Equal(new BacklogSettings(true, 2) { FreeWaitsAtOnce = false }, Read(file));
         Assert.Contains(BacklogSettings.FileName, Assert.Single(_log));
+    }
+
+    [Theory]
+    [InlineData(null, 40, 25)]
+    [InlineData("cpu-stop-at \"60\"\ncpu-go-on-under \"50\"", 60, 50)]
+    [InlineData("cpu-go-on-under \"10\"", 40, 10)]
+    public void TheProcessorsLevelsAreTheFiles(string? file, double stopAt, double goOnUnder) =>
+        Assert.Equal(new BacklogCpuLimits(stopAt, goOnUnder), Read(file).CpuLimits);
+
+    [Fact]
+    public void TheProcessorDecidesNothingWhereItIsSwitchedOff()
+    {
+        Assert.Null(Read("cpu-stop-at \"off\"").CpuLimits);
+        Assert.Null(BacklogSettings.In(_temp.Path, name => name == BacklogSettings.CpuStopAtVariable ? "off" : null, _log.Add).Now.CpuLimits);
     }
 
     [Fact]

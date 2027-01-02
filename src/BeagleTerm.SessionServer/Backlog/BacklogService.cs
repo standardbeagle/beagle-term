@@ -233,7 +233,7 @@ internal sealed partial class BacklogService : IDisposable
     /// </summary>
     internal void Configure(BacklogSettings settings)
     {
-        lock (_gate) (PlansFirst, _limitSet) = (settings.PlansFirst, settings.MaxRunning);
+        lock (_gate) (PlansFirst, _limitSet, CpuLimits) = (settings.PlansFirst, settings.MaxRunning, settings.CpuLimits);
         if (Branches is { } ledger) ledger.Quiet = settings.LeftoverAfter;
         // While another daemon takes over, that one weighs what it finds in the file.
         if (!IsFrozen && !_unread) Settle();
@@ -435,13 +435,18 @@ internal sealed partial class BacklogService : IDisposable
             {
                 Settle();
                 await LookAtAccountsAsync(ct).ConfigureAwait(false);
+                await LearnUseAsync().ConfigureAwait(false);
+                var wasHeld = _cpuRoom.Any is not null;
                 // Read again before every start: an agent that went back to work meanwhile holds its slot again.
                 do
                 {
                     RefreshSlots();
+                    LookAtCpu();
                     await LookAtAgentsAsync(ct).ConfigureAwait(false);
                 }
                 while (!ct.IsCancellationRequested && !IsFrozen && await TryStartNextAsync(ct).ConfigureAwait(false));
+                // Plans waited for the processor too.
+                if (wasHeld && _cpuRoom.Any is null) LookSoon();
             }
             BroadcastWaits();
             Looked?.Invoke();
@@ -1323,6 +1328,8 @@ internal sealed partial class BacklogService : IDisposable
         var now = Now;
         if (item.NotBefore is { } nb && nb > now)
             return (BacklogWaits.RetryLater, $"Trying again in {Math.Max(1, (int)Math.Ceiling((nb - now).TotalSeconds))}s");
+        // Said on every one that it holds back, not only on the next: no place in line helps them.
+        if (_cpuRoom.For(item) is { } cpu) return (BacklogWaits.Capacity, cpu);
         var items = all ?? _store.List();
         var head = BacklogOrder.Next(items, pause, _lastStart, now);
         if (head is not null && head.Id != item.Id) return (BacklogWaits.Behind, "Queued");
@@ -1540,7 +1547,7 @@ internal sealed partial class BacklogService : IDisposable
     {
         if (i.State == BacklogStates.Running) return SlotFor(i) is { } s ? $"{s.Finished}|{s.Since:O}|{s.Text}" : "";
         var (wait, text) = WaitOf(i, items);
-        return wait is BacklogWaits.RunningCap or BacklogWaits.NotSaved ? wait + "|" + text : wait ?? "";
+        return wait is BacklogWaits.RunningCap or BacklogWaits.NotSaved || wait == BacklogWaits.Capacity && _cpuRoom.For(i) is not null ? wait + "|" + text : wait ?? "";
     }
 
     internal static string NewId() => "bl_" + Guid.NewGuid().ToString("N")[..10];

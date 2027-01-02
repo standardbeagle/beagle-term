@@ -47,9 +47,7 @@ internal sealed class HostResourceMeter
         var elapsed = sw.Elapsed;
 
         var cores = Environment.ProcessorCount;
-        double? busy = cpu0 is { } a && cpu1 is { } b && b.Total > a.Total
-            ? Math.Clamp((double)((b.Total - a.Total) - (b.Idle - a.Idle)) / (b.Total - a.Total), 0, 1) * cores
-            : null;
+        var busy = BusyCores(cpu0, cpu1, cores);
         var (total, used) = Memory();
         var top = TopOf(procs0, procs1, elapsed);
         var thresholds = _given ?? Settings.ServerSettings.Current.Health;
@@ -80,7 +78,12 @@ internal sealed class HostResourceMeter
 
     internal readonly record struct CpuSample(ulong Total, ulong Idle);
 
-    private static CpuSample? CpuTimes()
+    /// <summary>How many of the cores were busy between two samples; null when that can't be told.</summary>
+    internal static double? BusyCores(CpuSample? before, CpuSample? after, int cores) => before is { } a && after is { } b && b.Total > a.Total
+        ? Math.Clamp(((double)(b.Total - a.Total) - ((double)b.Idle - a.Idle)) / (b.Total - a.Total), 0, 1) * cores
+        : null;
+
+    internal static CpuSample? CpuTimes()
     {
         try
         {

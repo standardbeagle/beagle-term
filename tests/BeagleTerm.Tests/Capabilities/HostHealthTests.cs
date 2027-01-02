@@ -92,6 +92,18 @@ public sealed class HostHealthTests
     }
 
     [Fact]
+    public void Psi_ReadsTheAverageItIsAskedFor() =>
+        Assert.Equal((3.5, null), HostLoadSignals.ParsePsi("some avg10=1.00 avg60=57.25 avg300=3.50 total=123\n", "avg300"));
+
+    [Fact]
+    public void BusyCores_AreTheShareOfTheTimeBetweenTwoSamples()
+    {
+        Assert.Equal(6.0, HostResourceMeter.BusyCores(new(1000, 500), new(1400, 600), 8));
+        Assert.Null(HostResourceMeter.BusyCores(new(1000, 500), new(1000, 500), 8));
+        Assert.Null(HostResourceMeter.BusyCores(null, new(1000, 500), 8));
+    }
+
+    [Fact]
     public void Diskstats_KeepsWholeDisks_AndTheirBusyShareOfTheWindow()
     {
         const string a = """
