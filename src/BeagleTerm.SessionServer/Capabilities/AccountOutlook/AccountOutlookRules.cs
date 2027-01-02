@@ -147,13 +147,20 @@ internal static partial class AccountOutlookRules
             var over = a.EmptyUntil <= now || a.Limits.Any(l => l.Name == a.EmptyLimit && l.RefillsAt <= now);
             var seen = a.AsOf < oldBefore ? AsOld(a) : over ? WithoutEnd(a) : a;
             var first = a.Limits.Count > 0 ? EndsFirst(a.Limits, now) : null;
-            return seen with { Id = Opaque(a.Id), Name = names[a.Id], LeftPct = first?.LeftPct, RefillsAt = first?.RefillsAt };
+            return seen with { Id = Opaque(a.Id), Name = names[a.Id], Whose = Whose(a.Name), LeftPct = first?.LeftPct, RefillsAt = first?.RefillsAt };
         })];
     }
 
-    /// <summary>A sign-in without an address has the start of the account's number as its label, which is no name.</summary>
+    /// <summary>
+    /// A sign-in without an address has the start of the account's number as its label, which is no name. An id can also be made from the address or
+    /// the name itself (agy, opencode), so being the start of the id does not show that it is a number.
+    /// </summary>
     private static string Short(Account a) =>
-        a.Name.Split('@')[0].Trim() is { Length: > 0 } name && (name.Length < 8 || !a.Id.StartsWith($"{a.Provider}:{name}", StringComparison.Ordinal)) ? name : "no name";
+        a.Name.Split('@')[0].Trim() is { Length: > 0 } name && (a.Name.Contains('@') || !(AccountNumber().IsMatch(name) && a.Id.StartsWith($"{a.Provider}:{name}", StringComparison.Ordinal)))
+            ? name : "no name";
+
+    [GeneratedRegex("^[0-9a-fA-F][0-9a-fA-F-]{7,}$")]
+    private static partial Regex AccountNumber();
 
     private static string? Whose(string label) =>
         label.Split('@') is [_, var domain, ..] && domain.Split('.')[0].Trim() is { Length: > 0 } whose ? whose : null;

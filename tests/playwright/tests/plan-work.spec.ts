@@ -35,7 +35,7 @@ const openProject = (page: Page, key: string) => page.evaluate(async (key) => {
   const { planView } = (await import('/src/lib/stores/plan-view.svelte.ts' as string)) as any;
   const { backlogStore } = (await import('/src/lib/stores/backlog.svelte.ts' as string)) as any;
   const { windowKeyOf } = (await import('/src/lib/utils/rail-projects.ts' as string)) as any;
-  planView.open('project', { projectKey: windowKeyOf(key, backlogStore.hosts[0].hostKey) });
+  planView.open('project', { projectKey: windowKeyOf(key, backlogStore.hosts[0].hostKey), section: 'project-backlog' });
 }, key);
 
 let home = '';

@@ -14,7 +14,8 @@ internal sealed record BacklogSource(string Kind, string? Ref, string? Url, stri
 /// What an item's source last said of its task. A field of the item that still equals it follows the source; one that differs was
 /// changed here, and stays.
 /// </summary>
-internal sealed record SourceText(string Title, string Prompt, string Priority);
+/// <param name="Kind">What kind of work its tags say it is (<see cref="TaskKinds"/>); null when they say none.</param>
+internal sealed record SourceText(string Title, string Prompt, string Priority, string? Kind = null);
 
 /// <summary>
 /// The lease an item holds in its source while it runs (DESIGN.md §8): taken just before its terminal starts, renewed

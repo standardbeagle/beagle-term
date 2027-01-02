@@ -349,35 +349,51 @@ export interface PlanAccount extends Account, FromHost { onHosts: FromHost[] }
 /** The provider's own times, read by two hosts: a refill is the same moment within this. */
 const SAME_REFILL_MS = 5 * 60_000;
 
-/**
- * Whether two hosts' accounts are one. The id is made anew by every daemon (AccountOutlookRules.IdKey) and an equal name proves
- * nothing, but the limits of one account refill at the same moments. A refill that was over by the later reading tells nothing.
- */
-function sameRefills(a: Account, b: Account): boolean {
+/** How far apart the two readings have the refills of the same limits. One that was over by the later reading tells nothing. */
+function refillsApart(a: Account, b: Account): number[] {
   const read = Math.max(a.asOf ?? 0, b.asOf ?? 0);
-  const apart = a.limits.flatMap((x) => {
+  return a.limits.flatMap((x) => {
     const y = b.limits.find((l) => l.name === x.name);
     return x.refillsAt !== null && y && y.refillsAt !== null && Math.min(x.refillsAt, y.refillsAt) > read ? [Math.abs(x.refillsAt - y.refillsAt)] : [];
   });
-  return apart.length > 0 && apart.every((ms) => ms <= SAME_REFILL_MS);
 }
 
-/** Each account once, as it was read last, with every host that is signed in to it. Where nothing shows that two are one, both stay. */
+/** What the daemon calls a sign-in that has no name, or puts behind a name it has twice (AccountOutlookRules.Shown): no proof of who it is. */
+const isNameless = (name: string) => /^no name( \d+)?$/.test(name) || / \d+$/.test(name);
+
+/** Without the "(whose)" that a host with two of one name puts behind it. */
+const bareName = (a: Account) => (a.whose && a.name.endsWith(` (${a.whose})`) ? a.name.slice(0, -a.whose.length - 3) : a.name);
+
+/**
+ * Whether two hosts' accounts are one. The id is made anew by every daemon (AccountOutlookRules.IdKey), so equal refills tell, or the
+ * name together with whose address it is. A name alone does not: two people can have it.
+ */
+function isSameAccount(a: Account, b: Account): boolean {
+  if (a.provider !== b.provider || bareName(a) !== bareName(b) || (a.whose && b.whose && a.whose !== b.whose)) return false;
+  const apart = refillsApart(a, b);
+  return apart.every((ms) => ms <= SAME_REFILL_MS) && (apart.length > 0 || (!!a.whose && a.whose === b.whose && !isNameless(bareName(a))));
+}
+
+const isBetterRead = (a: Account, than: Account) => (a.leftPct !== null) !== (than.leftPct !== null) ? a.leftPct !== null : (a.asOf ?? -1) > (than.asOf ?? -1);
+
+/** Each account once, as it was read last, with every host that is signed in to it. */
 export function mergeAccounts(hosts: PlanHost<AccountsResult>[]): PlanAccount[] {
   const rows: PlanAccount[] = [];
   for (const h of answered(hosts)) {
     for (const a of h.result.accounts) {
       const own: PlanAccount = { ...a, ...from(h), onHosts: [from(h)] };
       const byId = rows.findIndex((r) => r.provider === a.provider && r.id === a.id);
-      const at = byId >= 0 ? byId
-        : rows.findIndex((r) => r.provider === a.provider && r.name === a.name && !r.onHosts.some((x) => x.hostKey === h.hostKey) && sameRefills(r, a));
+      // One host never names two accounts alike, so what it told already is another one.
+      const at = byId >= 0 ? byId : rows.findIndex((r) => !r.onHosts.some((x) => x.hostKey === h.hostKey) && isSameAccount(r, a));
       if (at < 0) { rows.push(own); continue; }
       const prior = rows[at];
       const onHosts = prior.onHosts.some((x) => x.hostKey === h.hostKey) ? prior.onHosts : [...prior.onHosts, from(h)];
-      rows[at] = { ...((a.asOf ?? -1) > (prior.asOf ?? -1) ? own : prior), onHosts };
+      rows[at] = { ...(isBetterRead(a, prior) ? own : prior), onHosts };
     }
   }
-  return rows;
+  // Two people of one name, each from a host that knows only one of them.
+  const isTwice = (r: PlanAccount) => rows.some((x) => x !== r && x.provider === r.provider && x.name === r.name && x.whose !== r.whose);
+  return rows.map((r) => (r.whose && isTwice(r) ? { ...r, name: `${r.name} (${r.whose})` } : r));
 }
 
 /** A host's line of work. Lines are never merged: each host starts its own. */

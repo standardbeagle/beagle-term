@@ -21,6 +21,12 @@
     back?: { label: string; go: () => void };
     /** "Read again" at the end of the sources. */
     onRefresh?: () => Promise<void> | void;
+    /** A PlanTabs, under the title. */
+    tabs?: Snippet;
+    /** The id of the element the open tab fills, and of the tab that names it. */
+    panel?: { id: string; tab: string };
+    /** The page has the whole of the room without an edge, and scrolls its own parts. A detail then lies over it, so that nothing in it moves. */
+    fill?: boolean;
     /** A PlanDetail; undefined while none is open. */
     detail?: Snippet;
     onClose?: () => void;
@@ -28,7 +34,7 @@
     frame?: HTMLElement;
     children: Snippet;
   }
-  let { title, sources = [], actions, back, onRefresh, detail, onClose = planShell.leave, frame = $bindable(), children }: Props = $props();
+  let { title, sources = [], actions, back, onRefresh, tabs, panel, fill = false, detail, onClose = planShell.leave, frame = $bindable(), children }: Props = $props();
 
   const SOURCE_STATE: Record<PlanSource['state'], string> = { ok: '', old: 'Old: ', off: 'Not there: ', error: 'Problem: ' };
   /** A text that starts its own sentence gets a colon before it. Not in the markup: Svelte reads `{/` as a closing block. */
@@ -83,8 +89,9 @@
     <button type="button" class="x" aria-label="Close" title="Close (Esc)" data-panel-close onclick={onClose}>×</button>
   </header>
   {#if !narrow}{@render from()}{/if}
-  <div class="body">
-    <div class="page">{#if narrow}{@render from()}{/if}{@render children()}</div>
+  {@render tabs?.()}
+  <div class="body" class:over={fill}>
+    <div class="page" class:fill id={panel?.id} role={panel ? 'tabpanel' : undefined} aria-labelledby={panel?.tab}>{#if narrow}{@render from()}{/if}{@render children()}</div>
     {#if detail}{@render detail()}{/if}
   </div>
 </section>
@@ -130,6 +137,8 @@
   .body { position: relative; flex: 1; min-height: 0; display: flex; }
   .page { container: plan-page / inline-size; flex: 1; min-width: 0; overflow: auto; padding: 14px 18px 28px; }
 
+  .page.fill { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+
   :global([data-input-mode='touch']) .x { width: 44px; height: 44px; }
 
   @container plan (max-width: 700px) {
@@ -141,6 +150,7 @@
     .actions { grid-column: 1 / 4; justify-content: flex-start; }
     .actions > :global(.plan-switch) { flex: 1; }
     .sources { margin: -12px -12px 12px; padding: 7px 12px; gap: 3px 12px; }
-    .page { padding: 12px 12px 24px; }
+    .page:not(.fill) { padding: 12px 12px 24px; }
+    .page.fill .sources { margin: 0; }
   }
 </style>

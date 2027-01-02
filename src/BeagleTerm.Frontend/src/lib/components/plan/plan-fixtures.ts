@@ -5,6 +5,8 @@
  *
  * A fixture spells out the nulls that the daemon leaves out; `asSent` drops them, which is what goes over the wire.
  */
+import { taskGraph } from './graph-fixtures';
+import type { TaskGraphResult } from '$lib/types/task-graph';
 import type {
   Account, AccountsResult, Attention, AttentionItem, BacklogPlan, BacklogUndo, GitHubWork, LikelyRange, Machine, MachineRun, MachinesResult,
   MergedPullRequest,
@@ -71,14 +73,14 @@ export const run = (id: string, label: string, o: Partial<MachineRun> = {}): Mac
 });
 
 export const machine = (name: string, runs: MachineRun[], o: Partial<Machine> = {}): Machine => ({
-  name, state: 'ok', text: null, asOf: NOW - 10_000, cores: 16, memMb: 49_152, freeCores: 6, freeMemMb: 20_480, runs, runsTotal: runs.length, maintenance: [], ...o
+  name, state: 'ok', text: null, asOf: NOW - 10_000, cores: 16, memMb: 49_152, freeCores: 6, freeMemMb: 20_480, runs, runsTotal: runs.length, maintenance: [], host: null, os: null, ...o
 });
 
 const machines = (list: Machine[], o: Partial<MachinesResult> = {}): MachinesResult =>
   ({ at: NOW, daemonInstanceId: 'daemon-a', schedules: true, machines: list, text: null, ...o });
 
 export const account = (id: string, provider: string, name: string, o: Partial<Account> = {}): Account => ({
-  id, provider, name, state: 'ok', asOf: NOW - 4 * MIN, leftPct: 60, refillsAt: NOW + 2 * DAY, emptyFrom: null, emptyUntil: null, emptyLimit: null, limits: [], ...o
+  id, provider, name, whose: null, state: 'ok', asOf: NOW - 4 * MIN, leftPct: 60, refillsAt: NOW + 2 * DAY, emptyFrom: null, emptyUntil: null, emptyLimit: null, limits: [], ...o
 });
 
 const accounts = (list: Account[], o: Partial<AccountsResult> = {}): AccountsResult =>
@@ -246,6 +248,8 @@ export interface PlanScene {
   work: Record<string, WorkResult>;
   /** What this computer's `backlog:list` answers, where a scene needs more of the items than their plan says. */
   listed?: Record<string, unknown>;
+  /** What each host's `backlog.graph` answers; absent: no task is in any backlog. */
+  graph?: PlanHost<TaskGraphResult>[];
   /** What this computer's `project:list` answers: a project its registry holds is one that work can be added to. */
   registered?: { projects: Array<Record<string, unknown>> };
   /** What this computer's `post:list` answers. */
@@ -606,7 +610,22 @@ function heldBack(): PlanScene {
 }
 
 /** Every world a screen has to look right in. */
-export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, hostGone, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, standsStill, heldBack, busyLine, readyWork } as const;
+/** Tasks in every state, some waiting for others. */
+function withTasks(): PlanScene {
+  const s = readyWork();
+  const at = (ago: number) => new Date(NOW - ago).toISOString();
+  const done = {
+    id: 'b-done', project: ORCHARD, projectName: 'orchard-api', agent: 'claude', priority: 'normal', rank: 900, attempts: 1, state: 'finished', title: 'Shorter links in mails',
+    prompt: 'Links in our mails break over two lines in some programs. Make them shorter.', createdAt: at(8 * HOUR), startedAt: at(5 * HOUR), endedAt: at(2 * HOUR), processId: null,
+    lastMessage: 'Links in mails are 32 characters now. Old links still open.', worktree: { path: '/home/mira/orchard-wt/35', branch: 'feat/35', state: 'removed' },
+    planning: { revision: 2, plan: { summary: 'Short codes that lead to the long address.', touches: ['src/mail/links.ts', 'docs/mails.md'], touchesTotal: 2, reliesOn: [], reliesOnTotal: 0, checkedAt: NOW - 7 * HOUR, testedBy: 'A mail with a long address is sent and its link opened.' } }
+  };
+  s.listed = { ...s.listed, items: [...(s.listed!.items as unknown[]), done] };
+  s.graph = [host(taskGraph())];
+  return s;
+}
+
+export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, hostGone, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, standsStill, heldBack, busyLine, readyWork, tasks: withTasks } as const;
 export type SceneName = keyof typeof scenes;
 
 // ---- goals ----------------------------------------------------------------------------------------------------------
@@ -739,6 +758,7 @@ export function answerPlan(scene: PlanScene, type: string, payload: Record<strin
       const result = scene.work[workAt(String(payload.hostKey), String(payload.project))] ?? null;
       return asSent({ hosts: [host(result, { hostKey: String(payload.hostKey), label: at?.label, kind: at?.kind, error: result ? null : 'The project is not on this host' })] });
     }
+    case 'plan:tasks': return asSent(only(scene.graph ?? [host<TaskGraphResult>({ at: NOW, tasks: [], waits: [], chains: [] })]));
     case 'plan:talkOptions': return asSent({ hosts: [host(TALK, { hostKey: String(payload.hostKey) })] });
     case 'backlog:list':
       if (!scene.listed) throw new Error(`No such question: ${type}`);

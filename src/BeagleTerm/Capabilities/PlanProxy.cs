@@ -32,6 +32,9 @@ internal sealed class PlanProxy(ISessionBridge bridge)
     public Task<(object? Result, string? Error, bool Unsupported)> BacklogAsync(IReadOnlyDictionary<string, object?>? move, CancellationToken ct) =>
         AskAsync("backlog.plan", move is null ? null : new { move }, ct);
 
+    /// <summary>Every task of the host's backlog with its state and what it waits for: the task picture.</summary>
+    public Task<(object? Result, string? Error, bool Unsupported)> TasksAsync(CancellationToken ct) => AskAsync("backlog.graph", null, ct);
+
     /// <summary>
     /// The user's goals as this host has them, with their pieces and what agents suggest. Deleted ones too: another host that has not
     /// heard of the deletion still lists the goal, and only the newer record says that it is gone.

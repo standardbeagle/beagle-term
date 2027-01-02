@@ -1204,12 +1204,13 @@ describe('the page of a project that only a backlog knows', () => {
   it('has its name and its items', async () => {
     const gone = 'origin:github.com/acme/gone';
     await seed([entered('g1', 'no-plan', 'No plan yet', {}, { project: gone, projectName: 'orchard' })]);
-    planView.open('project', { projectKey: gone });
+    planView.open('project', { projectKey: gone, section: 'project-backlog' });
     mounted.push(mount(ProjectPage, { target: host, props: { now: NOW } }) as Record<string, unknown>);
     await settle();
     expect(one('project-not-here')).toBeNull();
     expect(words(host.querySelector('.title'))).toBe('orchard');
     expect(ids('entered')).toEqual(['g1']);
+    await click(host.querySelector('[data-tab="now"]'));
     expect(words(one('project-next'))).toBe('In its backlog: 1 entered.');
     expect(words(one('project-little'))).toContain('only its backlog is known');
   });
@@ -1219,7 +1220,7 @@ describe('a branch that can not be fetched', () => {
   const trouble = { project: APP, branch: 'main', since: NOW - 3_600_000, failures: 4, nextAt: NOW + 480_000 };
   async function open(fetchTroubles: unknown) {
     await seed([wire('a')], { fetchTroubles });
-    planView.open('project', { projectKey: APP });
+    planView.open('project', { projectKey: APP, section: 'project-backlog' });
     mounted.push(mount(ProjectPage, { target: host, props: { now: NOW } }) as Record<string, unknown>);
     await settle();
   }
@@ -1245,7 +1246,7 @@ describe('changing work on the page of its project', () => {
   const planned = (id: string, over: Record<string, unknown> = {}) => entered(id, 'overlaps', 'It needs the same files', { plan: PLAN }, over);
   async function open(...items: unknown[]) {
     await seed(items);
-    planView.open('project', { projectKey: `${APP}` });
+    planView.open('project', { projectKey: `${APP}`, section: 'project-backlog' });
     mounted.push(mount(ProjectPage, { target: host, props: { now: NOW } }) as Record<string, unknown>);
     await settle();
   }

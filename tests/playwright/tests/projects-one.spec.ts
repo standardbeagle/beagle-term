@@ -45,6 +45,7 @@ if (SCENE_FILE) {
         await w.page.emulateMedia({ colorScheme: scheme });
         await openProject(w, scene.overview.find((h) => h.result)!.result!.projects[0].name);
         await wholePage(w, `scene-project-${size.name}-${scheme}`);
+        await w.openTab('pieces');
         await w.press(w.frame().getByTestId('plan-piece').first());
         await expect(w.page.getByTestId('plan-detail')).toBeVisible();
         await picture(w.page, `scene-piece-${size.name}-${scheme}`);
@@ -52,16 +53,16 @@ if (SCENE_FILE) {
     });
   }
 } else {
-  const SIGNS: Array<[SceneName, (f: Locator) => Locator]> = [
-    ['lateWork', (f) => f.getByTestId('project-late')],
-    ['lateUnread', (f) => f.getByTestId('project-late').getByText('At least 2')],
-    ['cutShort', (f) => f.getByText('At least 12.')],
-    ['heldBack', (f) => f.getByTestId('project-pull-requests').getByText('read again from')],
-    ['nothingWaits', (f) => f.getByText('No question, permission or sign-in waits for you')],
-    ['hostAway', (f) => f.getByText('did not answer in time').first()],
-    ['olderHost', (f) => f.getByText('needs a newer BeagleTerm').first()],
-    ['oldData', (f) => f.getByTestId('project-pull-requests').getByText('As read')],
-    ['longTitles', (f) => f.getByTestId('plan-piece').first().getByText('Keep every customer')]
+  const SIGNS: Array<[SceneName, string, (f: Locator) => Locator]> = [
+    ['lateWork', 'now', (f) => f.getByTestId('project-late')],
+    ['lateUnread', 'now', (f) => f.getByTestId('project-late').getByText('At least 2')],
+    ['cutShort', 'now', (f) => f.getByText('At least 12.')],
+    ['heldBack', 'checks', (f) => f.getByTestId('project-pull-requests').getByText('read again from')],
+    ['nothingWaits', 'now', (f) => f.getByTestId('project-terminals')],
+    ['hostAway', 'now', (f) => f.getByText('did not answer in time').first()],
+    ['olderHost', 'now', (f) => f.getByText('needs a newer BeagleTerm').first()],
+    ['oldData', 'checks', (f) => f.getByTestId('project-pull-requests').getByText('As read')],
+    ['longTitles', 'pieces', (f) => f.getByTestId('plan-piece').first().getByText('Keep every customer')]
   ];
 
   for (const size of SIZES) {
@@ -73,16 +74,23 @@ if (SCENE_FILE) {
         };
         await w.page.emulateMedia({ colorScheme: 'dark' });
         await openProject(w, 'orchard-api');
-        await expect(w.frame().getByTestId('project-pull-requests').getByText('#41')).toBeVisible();
         for (const scheme of ['dark', 'light'] as const) {
           await w.page.emulateMedia({ colorScheme: scheme });
           await check(`normal, ${scheme}`);
           expect(await faults(w.page), scheme).toEqual([]);
           await wholePage(w, `project-${size.name}-${scheme}`);
+          for (const tab of ['tasks', 'pieces', 'checks', 'folders', 'time', 'prompts']) {
+            await w.openTab(tab);
+            await check(`${tab}, ${scheme}`);
+            expect(await faults(w.page), `${tab}, ${scheme}`).toEqual([]);
+            await wholePage(w, `project-${tab}-${size.name}-${scheme}`);
+          }
+          await w.openTab('now');
         }
 
         await w.page.emulateMedia({ colorScheme: 'dark' });
         await w.change(scenes.lateWork(), w.frame().getByTestId('project-late'));
+        await w.openTab('pieces');
         const row = w.frame().getByTestId('plan-piece').nth(1);
         await w.press(row);
         const detail = w.page.getByTestId('plan-detail');
@@ -99,17 +107,17 @@ if (SCENE_FILE) {
         await picture(w.page, `piece-${size.name}`);
         await w.press(w.page.getByRole('button', { name: 'Close the detail' }));
 
-        const more = w.frame().getByTestId('project-more');
-        await w.press(more);
-        await expect(more).toHaveAttribute('aria-expanded', 'true');
-        await check('prompts, folders, time and resources');
-        await w.press(more);
-
-        for (const [name, sign] of SIGNS) {
+        for (const [name, tab, sign] of SIGNS) {
+          await w.openTab(tab);
           await w.change(scenes[name](), sign(w.frame()));
           await check(name);
           await picture(w.page, `project-${name}-${size.name}`);
         }
+        // Whichever tab is open, what needs the user is in sight.
+        await w.change(scenes.normal(), w.frame().getByRole('tab').first());
+        await w.openTab('prompts');
+        await expect(w.frame().locator('[data-tab="prompts"]')).toBeInViewport();
+        await expect(w.frame().locator('[data-tab="now"]').getByText('needs you')).toBeInViewport({ ratio: 1 });
         // It went away while its page was open.
         await w.change(scenes.empty(), w.frame().getByTestId('project-not-here'));
         await check('not here');
@@ -152,6 +160,7 @@ if (SCENE_FILE) {
     test(`one laptop without GitHub, tracker or scheduler: ${size.name}`, async ({ browser, baseURL }) => {
       await open(browser, baseURL, size, scenes.noSources(), async (w) => {
         await openProject(w, 'paperkite');
+        await w.openTab('checks');
         await expect(w.frame().getByTestId('project-pull-requests')).toBeVisible();
         await expect(w.frame().getByRole('alert')).toHaveCount(0);
         expect(await overflowing(w.frame())).toEqual([]);
@@ -185,6 +194,14 @@ if (SCENE_FILE) {
       await expect(w.frame()).toBeVisible();
       await expect(menu).toBeFocused();
 
+      // One stop for all tabs, and the arrow keys go between them.
+      const tabs = w.frame().getByRole('tab');
+      await tabTo(tabs.first());
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowRight');
+      await expect(w.frame().locator('[data-tab="pieces"]')).toBeFocused();
+      await expect(w.frame().locator('[data-tab="pieces"]')).toHaveAttribute('aria-selected', 'true');
+
       const piece = w.frame().getByTestId('plan-piece').first();
       await tabTo(piece);
       await page.keyboard.press('Enter');
@@ -202,6 +219,7 @@ if (SCENE_FILE) {
       await openProject(w, 'orchard-api');
       await expect(w.frame().getByTestId('project-late')).toBeVisible();
       expect(await overflowing(w.frame())).toEqual([]);
+      await w.openTab('pieces');
       await w.press(w.frame().getByTestId('plan-piece').nth(1));
       await expect(w.page.getByTestId('plan-detail')).toBeVisible();
       expect(await overflowing(w.frame())).toEqual([]);

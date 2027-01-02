@@ -696,31 +696,15 @@ describe('the backlog in the Projects list', () => {
     await render();
     await settle();
   }
-  const work = () => [...host!.querySelectorAll<HTMLElement>('[data-testid="project-work"]')];
-
-  it('lists what waits under its project, what may start first, and opens the item on the project\'s page', async () => {
+  it('leaves what waits to the project\'s page, and says only how much waits in all', async () => {
     await withWork(['entered', 'running', 'ready', 'finished']);
-    expect(work().map((r) => r.getAttribute('aria-label'))).toEqual(['Task 2, ready to run. Enter opens it.', 'Task 0, entered. Enter opens it.']);
+    expect(host!.querySelector('[data-testid="projects-tree-projects"]')!.textContent).not.toContain('Task ');
     expect(host!.querySelector('[data-page="days"]')!.textContent).toContain('1 ready to run, 1 entered');
-    work()[0].click();
-    await settle();
-    expect([planView.page, planView.projectKey, planView.pieceId]).toEqual(['project', DOCS, 'i2']);
   });
 
-  it('says on the row of a project with nothing open what waits in it', async () => {
+  it('keeps the way to a project with nothing open while work waits in it', async () => {
     await withWork(['ready', 'entered', 'entered'], false);
-    const recent = host!.querySelector('[data-testid="project-recent"]')!;
-    expect(recent.querySelector('[data-testid="recent-work"]')!.textContent).toBe('1 ready to run, 2 entered');
-    expect(recent.getAttribute('aria-label')).toContain('1 ready to run, 2 entered');
-  });
-
-  it('stops at a few, and the last row opens the project with all of them', async () => {
-    await withWork(Array.from({ length: 8 }, () => 'ready'));
-    expect(work()).toHaveLength(5);
-    expect(work()[4].textContent).toContain('4 more in the backlog');
-    work()[4].click();
-    await settle();
-    expect([planView.page, planView.pieceId]).toEqual(['project', null]);
+    expect(host!.querySelector('[data-testid="project-recent"]')!.textContent).toContain('docs');
   });
 
   it('has Add work at the top once a host has a backlog', async () => {

@@ -446,7 +446,25 @@ remembered, across a live upgrade too. Until the pointer moves, or the program h
 every press is refused: an Enter typed behind that arrow would take another choice (`docs/states/prompt-late-arrow.md`).
 
 On the page a question also says which program asks, on which branch, in which folder, and on which desktop its terminal is
-or opens. The prompts, folders, times, resources and full checks are behind one line, which still says how many checks failed.
+or opens.
+
+**A project's page is in tabs** (`stores/project-tabs.ts`, `PlanTabs`): Now, Tasks, Goals and pieces, Checks, Folders and branches,
+Time and resources, Prompts. Each fills the panel, and one that has nothing is not there. The page always opens on Now, unless a link
+names a section: `tabOf` knows the tab of every section, so a link needs to know only the section. The tabs say what waits for the user
+and how many checks failed, whichever is open. Left and right, Home and End go between tabs, and next and previous section go on
+into the next tab. A host is asked for a project in detail only while a tab shows it.
+
+**The task picture** (`components/plan/graph/`) shows the tasks of one project, or of all on the page All projects. The daemon answers
+`plan:tasks` (`backlog.graph`) with each task's state, its kind, the computer and agent it has or will have, what it waits for, and the chain that holds up the most. The window
+works out none of that. A solid line is a wait for a result, a dashed one for files that both change. `task-graph-layout.ts` gives
+each task a place from left to right and remembers it while the picture is open, so a change of state, or a finished task, moves
+nothing. Grouped by state or machine, a task does move to its new group. The list has the same groups and says each wait in words;
+a page narrower than 700 px has only the list. Finished tasks are folded under their group, and a search finds them too.
+
+- **The kind** is the tracker's, else the word before the colon of the title ("fix: …"). Many titles have neither: those are "Other".
+- **A task that ended** opens wide: its design (what was asked, the plan) beside its result (what its agent said last, how the files it
+  changed differ from the plan, its pull requests, its proof). Pull requests are found by the branch of its folder; the code is one link further.
+- **"Backlog"**, the third look on a project's page, is the line of work in its order, where it is moved and changed.
 
 **What else goes on** stands under the page's next step: unread notices, checks and operations running, operations that failed
 or found something. What is 0 is left out. Notices lead to the project's queue and checks to the page's list; no view lists
@@ -460,8 +478,9 @@ the backlog is on none). When the window cannot, `whyNotShown` says why beside t
 
 **Next days** (`lib/components/plan/NextDays.svelte`, sidebar, Projects) is BeagleTerm's own backlog across projects
 and hosts, with the machines' runs and the AI accounts beside it. A project's page has the same lists for that project.
-An account that two hosts are signed in to is one row, by its newest reading: same provider, same name, and limits that refill at the
-same moments. Where that is not shown, both stay and each names its host (`mergeAccounts`).
+An account that two hosts are signed in to is one row, by its newest reading (`mergeAccounts`): the same limit refills at the
+same moment, or the name and whose address it is (`whose`) are the same. A name alone joins nothing. Once a limit has filled up again, the
+page says so instead of the old figure. A machine and its Windows side are one row too (`computerRooms`).
 `WorkLists` draws both: what runs, what is ready to run in the order it starts, and what is entered with the reason it is
 not ready, in the daemon's words ([READY.md](../design/backlog/READY.md)). A row offers what applies now: Start now,
 Answer, Plan now, Terminal, Try again. The detail beside it has the plan, its questions, what planning used, the lease
@@ -495,7 +514,7 @@ prompt, title or priority changes meanwhile keeps the change and stays. One cut 
 host may list it too. An item that waits for another of its host, or that one there waits for, stays. An
 item that names a folder of its host, or was imported by a source there, stays.
 
-**The user's goals** are on three pages. All projects lists its pieces of work by project or by goal; the window remembers
+**The user's goals** are on three pages. All projects lists the tasks, or the pieces of work by project or by goal; the window remembers
 which. By goal the open goals come by their day, then those without one, and what is under no goal comes last. One project has
 its pieces under the same goals, and is one plain list before the first goal. A piece's detail names its goal, changes it or
 takes it off, and shows what an agent suggests; a suggestion is counted nowhere. A goal opens from its name. Deleting one and
@@ -517,7 +536,7 @@ that it is gone. A change made by another computer's window reaches this one's o
 connect. A paired device reads all of it and is refused every change, so its pages say why and have no buttons for it.
 
 Components (`lib/components/project/`): `ProjectDockLines`, `ProjectRunSparkline`, and one component
-per section behind the page's fold (`ProjectMore`): `ProjectTimingSection`,
+per section that needs the detail (`ProjectMore`): `ProjectTimingSection`,
 `ProjectResourcesSection`, `ProjectChecksSection`, `ProjectFeaturesSection`,
 `ProjectPromptsSection`. Each takes a merged `ProjectView` so another client can reuse them.
 
@@ -587,6 +606,7 @@ next days needs to know of the machines work runs on. `bctl machines` and the `m
 
 - **Each machine**: what it has and what is free, what runs and waits there, and its maintenance in the next 7 days. One
   that does not answer (`away`) keeps what was last known of it, with the time (`asOf`) and without expected times.
+  One that is switched off says "Off", not how its connection failed; one that is there but gave no report says that instead. `host` and `os` say which machines are sides of one computer.
 - **A run's name** is the one tman has, else the one `fleet-run` was given (its label `size.family`, without the run number),
   else its program.
 - **Expected times are estimates.** An end comes from how long the same work took before (`expectedSeconds`, from at least
@@ -609,7 +629,7 @@ left, of every provider the host can read. `bctl accounts` and the `account_outl
   nothing is said.
 - **Names, not addresses.** Every client may ask, agents too, so the answer has the name before the @ of the sign-in and an id
   that says nothing and lasts as long as the daemon. Two accounts of one provider with the same name also get the first part of
-  their address' domain, to tell them apart. The full address and the provider's number of the account stay in the daemon.
+  their address' domain, to tell them apart; `whose` has that part of every account, for a window that reads several hosts. The full address and the provider's number of the account stay in the daemon.
 - **No account is dropped.** One that cannot be read now is `old`, with its last figures and their time (`asOf`). One of which
   nothing was ever read is `unknown` for as long as ai-usage lists it. An account paid from a balance has no limits, so it is `unknown` too.
 - **The providers are asked rarely.** A read happens only when somebody asks, at most every 5 minutes, and everyone who asks

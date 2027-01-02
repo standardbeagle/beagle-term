@@ -38,7 +38,7 @@ internal sealed partial class BacklogService
     /// Whether the items that need its work may go by it. One freed with nothing to show, while it waits for an answer or for something it
     /// started, only gives its files up: the work they need is still to come.
     /// </summary>
-    private bool WorkIsOnMain(BacklogItem item) => item.Landing == BacklogLanding.Landed
+    internal bool WorkIsOnMain(BacklogItem item) => item.Landing == BacklogLanding.Landed
         && !(item is { IsFreed: true, Worked: false, LandingSaid: null } && RestOf(item) is { Kind: BacklogSlotKind.Waiting });
 
     /// <summary>

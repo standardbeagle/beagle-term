@@ -23,6 +23,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <c>files</c>: uploads begun for <see cref="BacklogFiles.UploadKey"/>, which <c>backlog.files {id}</c> then tells of) → <c>{item}</c>.</item>
 /// <item><c>backlog.list {project?, subscribe?, window?}</c> → <c>{items, paused, maxRunning, limitSet, running, capacity, …}</c>;
 /// a subscriber then hears <c>backlog.changed {item}</c>, <c>backlog.removed {id}</c> and <c>backlog.state</c>.</item>
+/// <item><c>backlog.graph {project?}</c> → every task with its state, kind, place, and what it waits for (<see cref="BacklogTaskGraph"/>);</item>
 /// <item><c>backlog.plan {project?, move?: {id, beforeId? | position?, priority?}}</c> → when each item is likely to start and
 /// end, and with a move what it would make earlier and later; changes nothing (DESIGN.md §9.1).</item>
 /// <item><c>backlog.fit {project, agent?}</c> → how well this host could take one more agent for it (<see cref="BacklogFit"/>); no <c>agent</c>: any that is installed.</item>
@@ -128,6 +129,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         On("backlog.add", HandleAdd);
         On("backlog.list", HandleList);
         On("backlog.plan", HandlePlan);
+        On("backlog.graph", HandleGraph);
         On("backlog.fit", HandleFit);
         On("backlog.files", HandleFiles);
         On("backlog.unassigned", HandleUnassigned);

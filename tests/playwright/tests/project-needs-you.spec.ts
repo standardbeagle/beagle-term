@@ -123,15 +123,15 @@ test('the project page leads with the question and opens the terminal that asks 
   // The daemon lists a terminal as unplaced after a grace period; the page then says where a press puts it.
   await expect(row.getByTestId('asked-where')).toContainText(/Opens on /, { timeout: 45_000 });
   await expect(row.locator('.primary')).toHaveCount(1);
-  // The figures are behind one line; one press shows them.
-  const details = panel.getByTestId('project-more');
-  await expect(details).toHaveAttribute('aria-expanded', 'false');
-  await expect(panel.locator('#more-prompts')).toBeHidden();
-  await details.click();
-  await expect(panel.locator('#more-prompts')).toBeVisible();
-  await shoot(page, info, 'panel-light-details-open');
-  await details.click();
-  await expect(panel.locator('#more-prompts')).toBeHidden();
+  // The figures have tabs of their own, and the tab with the question says so from every one of them.
+  const now = panel.locator('[data-tab="now"]');
+  await expect(now).toHaveAttribute('aria-selected', 'true');
+  await expect(panel.getByTestId('project-runs')).toBeHidden();
+  await panel.locator('[data-tab="checks"]').click();
+  await expect(row).toBeHidden();
+  await expect(now).toContainText('1');
+  await shoot(page, info, 'panel-light-checks');
+  await now.click();
   await shoot(page, info, 'panel-light-wide');
   await page.emulateMedia({ colorScheme: 'dark' });
   await shoot(page, info, 'panel-dark-wide');

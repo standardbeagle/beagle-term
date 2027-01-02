@@ -18,7 +18,7 @@ export const num = (v: unknown, d = 0): number => (typeof v === 'number' && Numb
 export const numOrNull = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 export const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d);
 export const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
-const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []);
+export const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []);
 /** Every entry `one` can make something of. */
 export const list = <T>(v: unknown, one: (o: Fields) => T | null): T[] =>
   (Array.isArray(v) ? v : []).flatMap((e) => { const t = isObj(e) ? one(e) : null; return t === null ? [] : [t]; });
@@ -256,7 +256,8 @@ function parseMachine(m: Fields): Machine | null {
   return {
     name: m.name, state: str(m.state, 'unknown'), text: strOrNull(m.text), asOf: numOrNull(m.asOf), cores: numOrNull(m.cores), memMb: numOrNull(m.memMb),
     freeCores: numOrNull(m.freeCores), freeMemMb: numOrNull(m.freeMemMb), runs, runsTotal: Math.max(num(m.runsTotal), runs.length),
-    maintenance: list(m.maintenance, (x) => (typeof x.from !== 'number' || typeof x.until !== 'number' ? null : { from: x.from, until: x.until, what: strOrNull(x.what) }))
+    maintenance: list(m.maintenance, (x) => (typeof x.from !== 'number' || typeof x.until !== 'number' ? null : { from: x.from, until: x.until, what: strOrNull(x.what) })),
+    host: strOrNull(m.host), os: strOrNull(m.os)
   };
 }
 
@@ -270,7 +271,7 @@ export function parseMachines(v: unknown): MachinesResult {
 // ---- accounts.outlook ------------------------------------------------------------------------------------------------
 
 const parseAccount = (a: Fields): Account | null => (typeof a.id !== 'string' ? null : {
-  id: a.id, provider: str(a.provider), name: str(a.name) || str(a.provider) || a.id, state: str(a.state, 'unknown'), asOf: numOrNull(a.asOf),
+  id: a.id, provider: str(a.provider), name: str(a.name) || str(a.provider) || a.id, whose: strOrNull(a.whose), state: str(a.state, 'unknown'), asOf: numOrNull(a.asOf),
   leftPct: numOrNull(a.leftPct), refillsAt: numOrNull(a.refillsAt), emptyFrom: numOrNull(a.emptyFrom), emptyUntil: numOrNull(a.emptyUntil),
   emptyLimit: strOrNull(a.emptyLimit),
   limits: list(a.limits, (l) => (typeof l.leftPct !== 'number' ? null : { name: str(l.name), leftPct: l.leftPct, refillsAt: numOrNull(l.refillsAt), oneModel: typeof l.oneModel === 'boolean' ? l.oneModel : null }))

@@ -5,8 +5,8 @@
    */
   import { onMount, tick, untrack, type Snippet } from 'svelte';
 
-  interface Props { title: string; onClose: () => void; children: Snippet }
-  let { title, onClose, children }: Props = $props();
+  interface Props { title: string; onClose: () => void; /** It has two columns to show, and lies over the page where that is narrow for it. */ wide?: boolean; children: Snippet }
+  let { title, onClose, wide = false, children }: Props = $props();
 
   let heading: HTMLHeadingElement;
   let panel: HTMLElement;
@@ -37,7 +37,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<aside class="detail" aria-label={title} data-testid="plan-detail" bind:this={panel}>
+<aside class="detail" class:wide aria-label={title} data-testid="plan-detail" bind:this={panel}>
   <header>
     <h3 tabindex="-1" bind:this={heading}>{title}</h3>
     <button type="button" class="plan-x" aria-label="Close the detail" title="Close (Esc)" data-panel-close onclick={onClose}>×</button>
@@ -58,8 +58,9 @@
 
   /* Beside the page wherever the page keeps more than half of the width; its rows then stand in the room that is left. */
   @container plan (min-width: 62em) {
-    .detail { position: static; flex: none; box-shadow: none; }
+    :global(.body:not(.over)) > .detail:not(.wide) { position: static; flex: none; box-shadow: none; }
   }
+  .wide { width: min(calc(var(--font-size) * 72), 100%); }
   @container plan (max-width: 700px) {
     header { padding: 8px 12px; }
     .inside { padding: 12px 12px 24px; }

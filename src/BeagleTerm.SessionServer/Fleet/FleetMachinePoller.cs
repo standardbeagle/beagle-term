@@ -19,7 +19,9 @@ internal sealed record MachinePoll(
     DateTimeOffset? DownSince = null,
     DateTimeOffset? AnsweredAt = null,
     // How far the machine's clock is ahead of ours (behind: negative); zero within ClockTolerance. The times above are corrected by it.
-    TimeSpan ClockAhead = default)
+    TimeSpan ClockAhead = default,
+    // No report came, though the machine is there: it turned the sign-in away, or what it sent is not a report.
+    bool Answers = false)
 {
     /// <summary>
     /// Whether tman lists a run there that has not ended, running or waiting. A hold is not one: a standing hold (a container's)
@@ -253,7 +255,7 @@ internal sealed class FleetMachinePoller : IDisposable
         var verdict = queue.Verdict(_transport.ViaSsh);
         // A poll that got a report is one; what one that got none makes of the machine is decided against its last state, under the gate.
         MachinePoll? got = null;
-        (string State, string? Error) none = default;
+        (string State, string? Error, bool Answers) none = default;
         if (verdict != "ok" || queue.ExitCode != 0)
         {
             var state = verdict == "ok" ? "unreachable" : verdict;
@@ -266,7 +268,7 @@ internal sealed class FleetMachinePoller : IDisposable
             };
             if (state == "no-tman") got = new MachinePoll(state, error, now, null, null, TmanCaps.NoTman);
             else if (!modeRead && await AsleepAsync(now, ct).ConfigureAwait(false) is { } gone) got = gone;
-            else none = (state, error);
+            else none = (state, error, queue.IsFromTheMachine(_transport.ViaSsh));
         }
         else
         {
@@ -274,7 +276,7 @@ internal sealed class FleetMachinePoller : IDisposable
             if (report is null)
             {
                 // Cut off or garbled (an ssh line dropped mid-answer): as good as no answer, and treated as one.
-                none = ("unreachable", queue.TooLarge ? "its queue report is too large to read" : "tman answered something that is not its queue report");
+                none = ("unreachable", queue.TooLarge ? "its queue report is too large to read" : "tman answered something that is not its queue report", true);
             }
             else
             {
@@ -318,13 +320,13 @@ internal sealed class FleetMachinePoller : IDisposable
     }
 
     /// <summary>Takes a poll's outcome as the machine's state, unless one that started later already is: a report (or a state of its own), else what no report makes of it.</summary>
-    private async Task<MachinePoll> LandAsync(long seq, MachinePoll? got, (string State, string? Error) none, DateTimeOffset now, CancellationToken ct)
+    private async Task<MachinePoll> LandAsync(long seq, MachinePoll? got, (string State, string? Error, bool Answers) none, DateTimeOffset now, CancellationToken ct)
     {
         bool changed;
         MachinePoll next;
         lock (_gate)
         {
-            next = got ?? NoReport(none.State, none.Error, now);
+            next = got ?? NoReport(none.State, none.Error, none.Answers, now);
             // A poll that started before the one already applied says less than it: dropped.
             if (seq < _lastSeq) return next;
             _lastSeq = seq;
@@ -355,15 +357,15 @@ internal sealed class FleetMachinePoller : IDisposable
     /// that the machine is what the poll says, however long the wait between the two was. Under the gate. Model:
     /// tests/Statewalk/models/checked/fleet-machine-contact.kdl.
     /// </summary>
-    private MachinePoll NoReport(string state, string? error, DateTimeOffset now)
+    private MachinePoll NoReport(string state, string? error, bool answers, DateTimeOffset now)
     {
         var prev = _last;
         var since = prev.DownSince ?? now;
         var answered = prev.State is "ok" or "no-tman" ? prev.PolledAt : prev.AnsweredAt;
         var keep = prev.State == "ok" ? Math.Max(_interval.Ticks, Interlocked.Read(ref _reportedWaitTicks)) * 3 : _interval.Ticks * 2;
         return state == "unreachable" && prev.State is "ok" or "stale" && prev.PolledAt is { } at && now - at < TimeSpan.FromTicks(keep)
-            ? prev with { State = "stale", Error = error, DownSince = since, AnsweredAt = answered }
-            : new MachinePoll(state, error, now, null, null, prev.Caps with { State = state }, DownSince: since, AnsweredAt: answered);
+            ? prev with { State = "stale", Error = error, Answers = answers, DownSince = since, AnsweredAt = answered }
+            : new MachinePoll(state, error, now, null, null, prev.Caps with { State = state }, DownSince: since, AnsweredAt: answered, Answers: answers);
     }
 
     /// <summary>

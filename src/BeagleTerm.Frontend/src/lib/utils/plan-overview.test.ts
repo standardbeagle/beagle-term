@@ -3,7 +3,7 @@ import { DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, PAPERKITE, SECOND, TIDEPOOL, WEEK_
 import { PLAN_PAGES_HERE } from '$lib/stores/plan-view.svelte';
 import { resolveFormats, useFormats, viewerFormats } from './formats.svelte';
 import { windowKeyOf } from './rail-projects';
-import { accountRisks, accountRoom, attentionAct, attentionWords, cautions, isAway, leadSentence, machineRoom, moreWords, onHost, pieceWho, projectGroups, railStatus, namesRepeat, shownOf, waitsOn } from './plan-overview';
+import { accountRisks, accountRoom, accountRooms, attentionAct, attentionWords, cautions, computerRooms, isAway, leadSentence, machineRoom, moreWords, onHost, pieceWho, projectGroups, railStatus, namesRepeat, shownOf, waitsOn } from './plan-overview';
 import { mergeAccounts, mergeOverviews, silentHosts, sourcesOf, type PlanOverview, type PlanProject } from './project-plan';
 
 const before = viewerFormats();
@@ -195,7 +195,7 @@ describe('the room', () => {
   it('names the host of an account only where another has the same name', () => {
     const s = scenes.normal();
     expect(namesRepeat(mergeAccounts(s.accounts))).toBe(false);
-    s.accounts[1].result!.accounts = [{ ...s.accounts[1].result!.accounts[0], limits: [] }];
+    s.accounts[1].result!.accounts = s.accounts[1].result!.accounts.slice(0, 1).map((x) => ({ ...x, limits: x.limits.map((l) => ({ ...l, refillsAt: l.refillsAt! + HOUR })) }));
     const all = mergeAccounts(s.accounts);
     expect(namesRepeat(all)).toBe(true);
     expect(accountRoom(all[0], NOW, true).text).toMatch(/^This PC: 23% left/);
@@ -252,3 +252,36 @@ describe('the sidebar\'s line', () => {
 });
 
 it('offers the pages that there are', () => { expect(PLAN_PAGES_HERE).toContain('overview'); });
+
+describe('accounts and computers, each once', () => {
+  const MACHINE = { hostKey: LOCAL, hostLabel: 'This PC' };
+  const at = (m: ReturnType<typeof machine>) => ({ ...m, ...MACHINE }) as unknown as Parameters<typeof computerRooms>[0][number];
+  const mine = (a: ReturnType<typeof account>) => ({ ...a, ...MACHINE, onHosts: [MACHINE] }) as unknown as Parameters<typeof accountRooms>[0][number];
+
+  it('has one row for a computer and its Windows side, led by the one that takes work', () => {
+    const rows = computerRooms([
+      at(machine('cellar-win', [], { host: 'cellar', os: 'windows', state: 'away', text: 'Off' })), at(machine('cellar', [], { host: 'cellar', os: 'linux' })), at(machine('attic', []))], NOW);
+    expect(rows.map((r) => r.name)).toEqual(['cellar', 'attic']);
+    expect(rows[0].text).toMatch(/free\. Windows: off/);
+  });
+
+  it('says "off" once of a computer that is switched off, and no connection error', () => {
+    const off = { state: 'away', text: 'Off' } as const;
+    const [room, ...more] = computerRooms([at(machine('garage', [], { host: 'garage', os: 'linux', ...off })), at(machine('garage-win', [], { host: 'garage', os: 'windows', ...off }))], NOW);
+    expect(more).toEqual([]);
+    expect(room.text).toMatch(/^Off/);
+    expect(room.text).not.toContain('Windows');
+  });
+
+  it('has Claude first, then Codex and Antigravity, and only names those nobody can read', () => {
+    const { rows, unread } = accountRooms([mine(account('1', 'agy', 'two')), mine(account('2', 'codex', 'one')), mine(account('3', 'claude', 'spare', { leftPct: null })), mine(account('4', 'claude', 'main'))], NOW);
+    expect(rows.map((r) => r.provider)).toEqual(['claude', 'codex', 'agy']);
+    expect(unread).toEqual(['claude spare']);
+  });
+
+  it('does not show what was left before a limit filled up again', () => {
+    const room = accountRoom(mine(account('1', 'claude', 'main', { leftPct: 3, asOf: NOW - 3 * HOUR, refillsAt: NOW - HOUR })), NOW);
+    expect(room).toMatchObject({ pct: null, old: true });
+    expect(room.text).toMatch(/^Refilled .*, not read since$/);
+  });
+});

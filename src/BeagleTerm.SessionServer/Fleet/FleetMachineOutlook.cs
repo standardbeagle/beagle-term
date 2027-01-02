@@ -54,15 +54,28 @@ internal sealed class FleetMachineOutlook(FleetAllocations allocations, TimeProv
                 .ToList();
             var (cores, mem, full) = state == OutlookMachineStates.Ok ? Free(m) : (null, null, null);
             var spec = specs.GetValueOrDefault(m.Name);
-            return new OutlookMachine(m.Name, state, Join(m.Error ?? m.NoCoresWhy, full, spec?.MaintenanceProblem), state == OutlookMachineStates.Ok ? m.PolledAt : m.AnsweredAt,
+            return new OutlookMachine(m.Name, state, Join(WhyAway(m) ?? m.Error ?? m.NoCoresWhy, full, spec?.MaintenanceProblem), state == OutlookMachineStates.Ok ? m.PolledAt : m.AnsweredAt,
                 m.Capacity?.Cores, m.Capacity?.MemMb, cores, mem, listed.Take(MaxRuns).ToList(), listed.Count,
                 (spec?.Maintenance ?? []).SelectMany(w => w.Next(now, Ahead).Select(t =>
                         new OutlookMaintenance(t.From.ToUnixTimeMilliseconds(), t.Until.ToUnixTimeMilliseconds(), w.What)))
-                    .OrderBy(w => w.From).ToList());
+                    .OrderBy(w => w.From).ToList(), m.Host, m.Os);
         }).ToList();
         var text = Join(snap.InventoryProblem, snap.AllocationsOmitted is { } n ? $"{n} more runs are not listed" : null);
         return new MachineOutlookReading(machines, text);
     }
+
+    /// <summary>
+    /// In words for the user: what ssh said of it names addresses and says no more than that it is off. One that nobody here can ask, which was never
+    /// polled, keeps its own reason.
+    /// </summary>
+    private static string? WhyAway(FleetMachineWire m) => m.State switch
+    {
+        "unreachable" when m.PolledAt is null => null,
+        "unreachable" or "stale" when m.Answers == true => "It is on, but what it does could not be read",
+        "unreachable" or "asleep" => "Off",
+        "stale" => "Does not answer now",
+        _ => null,
+    };
 
     private static string? Join(params string?[] texts) => string.Join("; ", texts.Where(t => !string.IsNullOrEmpty(t))) is { Length: > 0 } text ? text : null;
 

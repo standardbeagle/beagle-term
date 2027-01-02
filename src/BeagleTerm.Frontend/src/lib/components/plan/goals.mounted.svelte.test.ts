@@ -111,10 +111,10 @@ describe('All projects by goal', () => {
     expect(all(`${id('goal-group')} h3`).map(words)).toContain('The first page in under a second');
   });
 
-  it('has the room below the goals', async () => {
+  it('has the room above the goals', async () => {
     await show(withGoals());
     const order = all(`${id('goal-group')}, ${id('goal-none')}, [aria-label="Machines"], [aria-label="AI accounts"]`).map((e) => e.getAttribute('aria-label'));
-    expect(order).toEqual(['Spring release', 'Sign-in without passwords', 'Work without a connection', 'No goal set', 'Machines', 'AI accounts']);
+    expect(order).toEqual(['AI accounts', 'Machines', 'Spring release', 'Sign-in without passwords', 'Work without a connection', 'No goal set']);
   });
 
   it('says what goals are for where there are none, and sets the first', async () => {
@@ -146,7 +146,7 @@ describe('All projects by goal', () => {
     expect(one(id('goal-group'))).toBeNull();
     // Each row names its goal there.
     expect(words(one(id('piece-under')))).toBe('Sign-in without passwords');
-    press(button('By goal'));
+    press(button('Goals'));
     await settle();
     expect(send).toHaveBeenCalledWith('ui:pref:set', { key: 'plan.groupBy', value: 'goal' });
     expect(at('goal-group')).not.toBeNull();
@@ -313,7 +313,7 @@ describe('a goal', () => {
   it('is read on a phone with one sentence why, and no button that would be refused', async () => {
     planAccess.ofDevice(true);
     await show(withGoals(), 'project');
-    press(button('By goal'));
+    press(button('Goals'));
     await settle();
     expect(one(id('goals-set'))).toBeNull();
     await openGoal('Sign-in without passwords');

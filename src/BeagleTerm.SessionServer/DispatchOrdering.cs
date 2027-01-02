@@ -437,7 +437,7 @@ internal static class DispatchOrdering
         // project.*: the registry locks for itself; an identify reads files through the shared cache. No stream.
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
         // backlog.*: the service locks for itself and a start runs on its own loop, never on the request (backlog.reopen: under the loop's lock). No stream.
-        Add(Unordered, "backlog.add", "backlog.list", "backlog.plan", "backlog.remove", "backlog.reorder", "backlog.update",
+        Add(Unordered, "backlog.add", "backlog.list", "backlog.plan", "backlog.graph", "backlog.remove", "backlog.reorder", "backlog.update",
             "backlog.pause", "backlog.resume", "backlog.limit", "backlog.retry", "backlog.clear", "backlog.choseHost", "backlog.fit", "backlog.files", "backlog.unassigned", "backlog.takeHere",
             "backlog.setPlan", "backlog.releaseFiles", "backlog.planNow", "backlog.start", "backlog.hold", "backlog.finish", "backlog.stayOpen", "backlog.reopen", "backlog.planSettings",
             "backlog.sources", "backlog.addSource", "backlog.updateSource", "backlog.removeSource",

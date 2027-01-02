@@ -51,6 +51,12 @@ export class World {
     await this.press(this.page.getByTestId('plan-nav').getByRole('button', { name: /All projects/ }));
     await expect(this.frame()).toBeVisible({ timeout: 30_000 });
   }
+  /** A tab of the project page. */
+  async openTab(id: string) {
+    const tab = this.frame().locator(`[role="tab"][data-tab="${id}"]`);
+    await this.press(tab);
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+  }
   /** Another answer from the hosts, read by the page's own "Read again". */
   async change(scene: PlanScene, sign: Locator) {
     this.scene = scene;
@@ -85,7 +91,8 @@ export const overflowing = (frame: Locator) => frame.evaluate((el) => {
     // A bar may go on past the edge of its lane, which cuts it.
     let clipped = false;
     for (let a = e.parentElement; a && a !== el; a = a.parentElement) if (getComputedStyle(a).overflowX !== 'visible') { clipped = true; break; }
-    const scrolls = e.scrollWidth > e.clientWidth + 1 && ['auto', 'scroll'].includes(getComputedStyle(e).overflowX);
+    // More tabs than fit scroll; the one that is open, and what needs the user, stay in sight.
+    const scrolls = e.getAttribute('role') !== 'tablist' && e.scrollWidth > e.clientWidth + 1 && ['auto', 'scroll'].includes(getComputedStyle(e).overflowX);
     // Buttons kept at the right of their column run out of it at the left.
     const covers = e.parentElement?.classList.contains('acts') && r.left < e.parentElement.getBoundingClientRect().left - 1;
     return scrolls || covers || (!clipped && r.right > right);

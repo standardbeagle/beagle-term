@@ -1081,6 +1081,7 @@ public sealed partial class SessionServer
         _noticeHandler.AnswerItemRound = questions.Answer;
         _backlogHandler = new Backlog.BacklogRpcHandler(service, _projectHandler.Registry, sources)
         {
+            MachinesNow = () => _machineOutlookHandler.Source?.Read()?.Machines ?? [],
             ResolveRepo = cwd => _smHandler.Repos.Get(cwd),
             Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
             NameOfTerminal = _processHandler.NameOf,

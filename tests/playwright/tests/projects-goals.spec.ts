@@ -72,8 +72,10 @@ for (const size of SIZES) {
       await expect(goalNamed(w, 'Autumn conference')).toBeVisible();
 
       // One project has its own pieces under the same goals.
-      await w.press(w.frame().getByRole('button', { name: 'By project', exact: true }));
+      await w.press(w.frame().getByRole('button', { name: 'Pieces', exact: true }));
       await w.press(w.frame().getByTestId('plan-project-name').filter({ hasText: 'orchard-api' }).first());
+      await expect(w.frame().getByTestId('project-next')).toBeVisible({ timeout: 30_000 });
+      await w.openTab('pieces');
       await expect(w.frame().getByTestId('goal-none')).toBeVisible({ timeout: 30_000 });
       await check('one project');
       expect(await faults(w.page), 'one project').toEqual([]);
@@ -130,7 +132,7 @@ test('a paired phone reads the goals, and says why it cannot change them', async
   await open(browser, baseURL, SIZES[2], withGoals(), async (w) => {
     await expect(w.page.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 60_000 });
     await w.page.getByTestId('mobile-tab-projects').tap();
-    await w.frame().getByRole('button', { name: 'By goal', exact: true }).tap();
+    await w.frame().getByRole('button', { name: 'Goals', exact: true }).tap();
     await expect(w.frame().getByTestId('goal-group').first()).toBeVisible({ timeout: 30_000 });
     await expect(w.frame().getByTestId('goals-set')).toHaveCount(0);
     for (const scheme of ['dark', 'light'] as const) {

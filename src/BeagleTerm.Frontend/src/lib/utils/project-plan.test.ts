@@ -108,12 +108,24 @@ describe('several hosts, one window', () => {
     expect(there(() => {})).toBe(1);
     expect(there((a) => { a.limits[0].refillsAt! += MIN; })).toBe(1);
     expect(there((a) => { a.limits[1].refillsAt! += HOUR; })).toBe(2);
+    // Without a limit to compare, a name alone proves nothing.
     expect(there((a) => { a.limits = []; })).toBe(2);
     expect(there((a) => { a.name = 'Claude, other'; })).toBe(2);
     // A day that was over before the later reading says nothing; the week still does.
     expect(there((a) => { a.limits[0].refillsAt = NOW - HOUR; })).toBe(1);
     const both = mergeAccounts([host({ at: NOW, daemonInstanceId: 'a', available: true, text: null, accounts: [account('x', 'one', 'X'), account('x', 'two', 'X')] })]);
     expect(both).toHaveLength(2);
+  });
+
+  it('knows an account without figures by its name and whose address it is', () => {
+    const on = (hostKey: string, ...list: Array<[string, string | null]>) => host({ at: NOW, daemonInstanceId: hostKey, available: true, text: null,
+      accounts: list.map(([name, whose], i) => account(`${hostKey}-${i}`, 'claude', name, { whose })) }, { hostKey, label: hostKey });
+    const names = (...hosts: Array<ReturnType<typeof on>>) => mergeAccounts(hosts).map((a) => a.name);
+    expect(names(on('a', ['mira', 'acme']), on('b', ['mira', 'acme']))).toEqual(['mira']);
+    expect(names(on('a', ['mira', 'acme']), on('b', ['mira', 'orchard']))).toEqual(['mira (acme)', 'mira (orchard)']);
+    // One host has both, the other only one of them.
+    expect(names(on('a', ['mira (acme)', 'acme'], ['mira (orchard)', 'orchard']), on('b', ['mira', 'orchard']))).toHaveLength(2);
+    expect(names(on('a', ['mira', null]), on('b', ['mira', null]))).toHaveLength(2);
   });
 
   it('keeps each host\'s line of work, and says which hosts are silent', () => {

@@ -61,6 +61,7 @@ test('a goal set in the window is kept by the host, with its piece of work', asy
 
 async function goalSetKeptAndDeleted(page: Page, projectName: string, piece: string, title: string) {
   await openAllProjects(page);
+  await frame(page).getByRole('button', { name: 'Pieces', exact: true }).click();
   const project = frame(page).getByTestId('plan-project').filter({ hasText: projectName });
   await expect(project.getByTestId('plan-piece').first()).toBeVisible({ timeout: 60_000 });
 
@@ -76,7 +77,7 @@ async function goalSetKeptAndDeleted(page: Page, projectName: string, piece: str
 
   await page.reload();
   await openAllProjects(page);
-  await frame(page).getByRole('button', { name: 'By goal', exact: true }).click();
+  await frame(page).getByRole('button', { name: 'Goals', exact: true }).click();
   const group = frame(page).getByTestId('goal-group').filter({ hasText: title });
   await expect(group.getByTestId('plan-piece')).toHaveCount(1, { timeout: 60_000 });
   expect(await goalOnHost(page, piece)).toBe(`${title}, 2031-05-06`);
@@ -85,5 +86,5 @@ async function goalSetKeptAndDeleted(page: Page, projectName: string, piece: str
   await detail.getByTestId('goal-delete').click();
   await expect(group).toHaveCount(0);
   await expect.poll(() => goalOnHost(page, piece), { timeout: 30_000 }).toBeNull();
-  await frame(page).getByRole('button', { name: 'By project', exact: true }).click();
+  await frame(page).getByRole('button', { name: 'Pieces', exact: true }).click();
 }

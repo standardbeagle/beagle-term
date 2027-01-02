@@ -133,9 +133,8 @@ describe('ProjectMore', () => {
     expect(asked.filter((a) => a.type === 'project:summary').map((a) => [a.payload.hostKey, a.payload.key])).toEqual([
       ['local', 'origin:github.com/acme/web'], ['wsl:Ubuntu', 'origin:github.com/acme/web']
     ]);
-    expect(all('section h3').map((h) => h.textContent)).toEqual(['Prompts', 'Each check in full', 'Folders and branches', 'Time', 'Resources']);
+    expect(all('section h3').map((h) => h.textContent)).toEqual(['Prompts', 'Runs in full', 'Folders and branches', 'Time', 'Resources']);
     expect(all('[data-testid="project-resource-row"]')).toHaveLength(3);
-    expect(q('[data-testid="project-trend"]').dataset.direction).toBe('improving');
     expect(q('[data-testid="project-flaky"]').textContent).toContain('Login.retries');
     expect(all('[data-testid="project-feature"]').map((f) => f.textContent)).toEqual(
       [expect.stringContaining('fix login'), expect.stringContaining('worktree')]);
@@ -147,7 +146,6 @@ describe('ProjectMore', () => {
     const { recent, trends, flaky } = reply.hosts[0].summary!.projects[0].checks;
     Object.assign(reply.hosts[1].summary!.projects[0].checks, { recent: recent.slice(1, 2), trends, flaky });
     await open(reply);
-    expect(all('[data-testid="project-trend"] .what').map((t) => t.textContent!.replace(/\s+/g, ' ').trim())).toEqual(['test (vitest)', expect.stringMatching(/^test \(vitest\) .*Ubuntu/)]);
     expect(all('[data-testid="project-flaky"]').map((f) => f.textContent!.includes('Ubuntu'))).toEqual([false, true]);
     expect(all('[data-testid="project-run"]').filter((r) => r.dataset.runId === 'r2').map((r) => r.textContent!.includes('Ubuntu'))).toEqual([false, true]);
   });

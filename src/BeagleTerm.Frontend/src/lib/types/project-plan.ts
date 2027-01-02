@@ -345,6 +345,9 @@ export interface Machine {
   runs: MachineRun[];
   runsTotal: number;
   maintenance: Array<{ from: number; until: number; what: string | null }>;
+  /** The computer it is a side of: a Linux and the Windows beside it have the same. */
+  host: string | null;
+  os: Word<'linux' | 'windows'> | null;
 }
 
 export interface MachinesResult {
@@ -370,6 +373,8 @@ export interface Account {
   id: string;
   provider: string;
   name: string;
+  /** Whose address it signs in with; null: it has none, or its daemon does not say. */
+  whose: string | null;
   state: Word<'ok' | 'old' | 'unknown'>;
   asOf: number | null;
   leftPct: number | null;

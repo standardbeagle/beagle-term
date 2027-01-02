@@ -66,6 +66,6 @@
 <style>
   h3 { margin: 0; font-size: 1em; font-weight: 650; }
   .asker { margin: 0; font-size: 0.88em; color: var(--text-muted); overflow-wrap: anywhere; }
-  .waiting { max-width: 62em; margin-bottom: 20px; }
+  .waiting { max-width: 62em; }
   .waiting section + section { margin-top: 14px; }
 </style>

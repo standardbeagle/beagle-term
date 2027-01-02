@@ -73,8 +73,12 @@ internal sealed partial class BacklogRpcHandler
     }
 
     /// <summary>Why an item that waits has not started, in the words its row shows; null when nothing holds it.</summary>
-    internal string? WhyWaits(BacklogItem i) =>
-        (Service.PlansFirst && Service.NotReadyBecause(i) is { Why: not null } why ? NotReadyText(why, i) + (Service.CpuWaitOfPlan(i) is { } cpu ? $"; {cpu}" : "") : null) ?? Service.WaitOf(i).Text;
+    /// <param name="sight">One look at the whole backlog, for whoever asks of many items at once.</param>
+    internal string? WhyWaits(BacklogItem i, BacklogService.ReadySight? sight = null)
+    {
+        if (!Service.PlansFirst || (sight is null ? Service.NotReadyBecause(i) : Service.NotReadyBecause(i, sight)) is not { Why: not null } why) return Service.WaitOf(i).Text;
+        return NotReadyText(why, i, sight?.PutBackOf(i.Id)) + (Service.CpuWaitOfPlan(i, why) is { } cpu ? $"; {cpu}" : "");
+    }
 
     /// <summary>Why "Start now" does nothing for it, and so what would help.</summary>
     private string NotReadyText(BacklogItem? item) =>
@@ -86,10 +90,10 @@ internal sealed partial class BacklogRpcHandler
 
     private static string ReleaseCommand(string id) => $"bctl backlog release-files {id} PATH…";
 
-    private string NotReadyText(ReadyVerdict why, BacklogItem i)
+    private string NotReadyText(ReadyVerdict why, BacklogItem i, BacklogService.PutBackWait? putBack = null)
     {
         var text = why.Why == NotReady.Held ? BacklogService.HeldText(i) : WhyText(why, i);
-        return WaitsBehindText(Service.PutBackWaitOf(i)) is { } behind ? $"{text}. {behind}" : text;
+        return WaitsBehindText(putBack ?? Service.PutBackWaitOf(i)) is { } behind ? $"{text}. {behind}" : text;
     }
 
     /// <summary>How many wait behind a put-back item, and which put-back one it waits behind itself; null when neither. Whatever else is said of the item, this is said too.</summary>

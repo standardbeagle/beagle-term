@@ -48,6 +48,7 @@ public sealed class ProjectPlanMessageHandlerTests
     [InlineData("plan:machines", "machines.outlook")]
     [InlineData("plan:accounts", "accounts.outlook")]
     [InlineData("plan:backlog", "backlog.plan")]
+    [InlineData("plan:tasks", "backlog.graph")]
     public async Task ARead_AsksEveryConnectedHostOnce_AndCarriesItsAnswerAsItCame(string type, string method)
     {
         var rig = new Rig();

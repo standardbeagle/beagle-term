@@ -58,7 +58,9 @@ internal sealed record FleetMachineWire(
     // While it does not answer: what was started from here and ran or waited there when it last did (FleetAwayRuns). Absent when nothing was.
     FleetAwayWire? Away = null,
     // True when the inventory says its disk is not to be read: `volumes` is absent because nobody measured, not because a read failed.
-    bool? DiskNotMeasured = null);
+    bool? DiskNotMeasured = null,
+    // While there is no report of it: true when the machine is there all the same (MachinePoll.Answers).
+    bool? Answers = null);
 
 internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
     FleetHostRunsWire? Runs = null, FleetSplitWire? Split = null);
@@ -243,7 +245,7 @@ internal static class FleetAggregator
                 onHost.Count > 1 ? FleetPairs.FromPeers(onHost.FindIndex(m => ReferenceEquals(m.Spec, spec)), onHost) : null,
                 poll.DownSince?.ToUnixTimeMilliseconds(), poll.AnsweredAt?.ToUnixTimeMilliseconds(),
                 poll.ClockAhead == TimeSpan.Zero ? null : (long)poll.ClockAhead.TotalSeconds,
-                NoCoresWhyOf(q, spec, onHost), DiskNotMeasured: spec.ReadsDisk ? null : true));
+                NoCoresWhyOf(q, spec, onHost), DiskNotMeasured: spec.ReadsDisk ? null : true, Answers: poll.Answers ? true : null));
 
             // tman's runs and holds on this machine, the queue report joined with ls (which has the session and pid).
             var byId = new Dictionary<string, TmanEntry>(StringComparer.Ordinal);
