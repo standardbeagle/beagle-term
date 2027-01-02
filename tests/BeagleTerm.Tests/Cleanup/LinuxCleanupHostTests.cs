@@ -53,9 +53,9 @@ public sealed class LinuxCleanupHostTests
         var (shared, account) = (Directory.CreateDirectory(dir.File("shared")).FullName, Directory.CreateDirectory(dir.File("account")).FullName);
         var transcript = Path.Combine(shared, "t.jsonl");
         File.WriteAllText(transcript, "");
-        using var child = Process.Start(new ProcessStartInfo("unshare",
+        using var child = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("unshare"),
             ["--user", "--map-root-user", "--mount", "sh", "-c", "mount --bind \"$1\" \"$2\" && exec 3<\"$2/t.jsonl\" && echo ready && read -r _", "sh", shared, account])
-            { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true })!;
+            { WorkingDirectory = AppContext.BaseDirectory, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true })!;
         try
         {
             var said = await child.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
