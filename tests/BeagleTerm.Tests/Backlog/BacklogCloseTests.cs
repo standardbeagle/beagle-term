@@ -923,6 +923,129 @@ public sealed class BacklogCloseTests : IDisposable
         await s.CleanupsSettled();
     }
 
+    /// <summary>
+    /// A release whose pull request was merged, and whose next step, pushing the tag, was refused by Claude's own permission check (2 Jan 2027). Its
+    /// session was closed and its task told as done, while the user was to type a line there.
+    /// </summary>
+    [Theory]
+    [InlineData("typed")]
+    [InlineData("done")]
+    [InlineData("exit")]
+    public async Task Merged_work_does_not_speak_for_one_whose_step_was_refused(string then)
+    {
+        using var s = await NewService();
+        using var agent = new AgentTerminal(_time);
+        var (item, reminders) = await Refused(s, agent);
+
+        var now = await Look(s, item);
+        KeptFor(BacklogKeepsOpen.Word, now);
+        Assert.Contains("a step of its was refused", now.Close!.Text);
+        if (then == "exit")
+        {
+            _live.Remove(item.ProcessId!);
+            s.OnExited(item.ProcessId!, 0);
+            now = s.Store.Get(item.Id)!;
+            Assert.Equal((false, true), (now.Succeeded, now.IsUnclosed));
+            Assert.Contains("a step of its was refused", s.UnclosedText(now));
+            await s.CleanupsSettled();
+            Assert.Empty(_leases);
+            return;
+        }
+
+        for (var i = 0; i < 20; i++) now = await Look(s, item);
+        KeptFor(BacklogKeepsOpen.Word, now);
+        Assert.Contains("a step of its was refused", now.Close!.Text);
+        Assert.Contains("a step of its was refused", s.UnclosedText(now));
+        Assert.Equal(2, reminders.Count);
+
+        // A line the daemon types begins a turn too, and settles nothing.
+        agent.Type("The user answered your card\r", fromUser: false);
+        await agent.HookAsync("UserPromptSubmit", ActivityClassifier.Working);
+        await agent.HookAsync("Stop", ActivityClassifier.Idle);
+        await Look(s, item);
+        KeptFor(BacklogKeepsOpen.Word, await Look(s, item));
+        Assert.Empty(_leases);
+
+        if (then == "done") Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(item.Id, BacklogLanding.Landed));
+        else
+        {
+            agent.Type("git push origin v1\r", fromUser: true);
+            await agent.HookAsync("UserPromptSubmit", ActivityClassifier.Working);
+            await agent.HookAsync("Stop", ActivityClassifier.Idle);
+            await Look(s, item);
+        }
+        now = await Look(s, item);
+        await s.CleanupsSettled();
+        Assert.Equal((BacklogStates.Finished, true), (now.State, now.Succeeded));
+        Assert.True(Assert.Single(_leases).Done);
+    }
+
+    [Fact]
+    public async Task A_refused_step_is_still_known_to_the_server_that_takes_over()
+    {
+        var db = Path.Combine(_temp.Path, "backlog.db");
+        BacklogItem item;
+        using (var s = await NewService(db))
+        using (var agent = new AgentTerminal(_time))
+        {
+            (item, _) = await Refused(s, agent);
+            KeptFor(BacklogKeepsOpen.Word, await Look(s, item));
+        }
+        // Its terminal says nothing of it any more.
+        using var next = await NewService(db);
+        next.AskAgent = (_, _, _) => Task.FromResult(true);
+        await Look(next, item);
+        KeptFor(BacklogKeepsOpen.Word, await Look(next, item));
+    }
+
+    [Theory]
+    [InlineData("nothing")]
+    [InlineData("a subagent's step")]
+    [InlineData("before the user's prompt")]
+    [InlineData("after its word")]
+    public async Task Merged_work_still_closes_one_with_no_refused_step_of_its_own_left(string refused)
+    {
+        using var s = await NewService();
+        using var agent = new AgentTerminal(_time);
+        var (item, reminders) = await Refused(s, agent, refused);
+        var now = await Look(s, item);
+        await s.CleanupsSettled();
+        Assert.Equal((BacklogStates.Finished, true), (now.State, now.Succeeded));
+        Assert.Empty(reminders);
+    }
+
+    /// <summary>An item whose work is on main, and whose agent ended its turn after a step of its was refused, without a word.</summary>
+    private async Task<(BacklogItem Item, List<string> Reminders)> Refused(BacklogService s, AgentTerminal agent, string how = "its last step")
+    {
+        var reminders = new List<string>();
+        s.AskAgent = (_, text, _) => { reminders.Add(text); return Task.FromResult(true); };
+        var processes = agent.Processes;
+        s.FactsOf = pid => _live.Contains(pid) ? processes.BacklogFactsOf(agent.Id) : null;
+        s.CloseFactsOf = pid => _live.Contains(pid) ? processes.CloseFactsOf(agent.Id) : null;
+        await agent.HookAsync("UserPromptSubmit", ActivityClassifier.Working);
+        var item = await Finished(s, commit: true);
+        await s.CloseFinishedAsync(CancellationToken.None);
+        item = s.Store.Get(item.Id)! with { Worked = true };
+        s.Store.Put(item);
+        await Git(Checkout, "merge", "-q", "--ff-only", item.Worktree!.Branch);
+        if (how == "a subagent's step") await agent.HookAsync("SubagentStart", ActivityClassifier.Working, "a-1");
+        if (how == "after its word") Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(item.Id, BacklogLanding.Landed, item.ProcessId));
+        if (how != "nothing")
+        {
+            await agent.HookAsync("PreToolUse", ActivityClassifier.Working);
+            await agent.HookAsync("PermissionDenied", ActivityClassifier.Working, how == "a subagent's step" ? "a-1" : null);
+        }
+        if (how == "a subagent's step") await agent.HookAsync("SubagentStop", ActivityClassifier.Working, "a-1");
+        if (how == "before the user's prompt")
+        {
+            agent.Type("leave it\r", fromUser: true);
+            await agent.HookAsync("UserPromptSubmit", ActivityClassifier.Working);
+        }
+        await agent.HookAsync("Stop", ActivityClassifier.Idle);
+        await s.TickAsync(CancellationToken.None);
+        return (s.Store.Get(item.Id)!, reminders);
+    }
+
     /// <summary>A claude terminal in the daemon's own handler, whose hooks report as bctl sends them.</summary>
     private sealed class AgentTerminal : IDisposable
     {
@@ -954,9 +1077,9 @@ public sealed class BacklogCloseTests : IDisposable
             await Processes.HandleAsync("process.reportActivity", _client, request, CancellationToken.None);
         }
 
-        public Task HookAsync(string hook, string state) => ReportAsync(new
+        public Task HookAsync(string hook, string state, string? agentId = null) => ReportAsync(new
         {
-            processId = Id, callerToken = Token, hook = ClaudeHookScope.Agent, @event = hook, state, lifecycle = "hook:" + hook,
+            processId = Id, callerToken = Token, hook = ClaudeHookScope.Agent, @event = hook, state, agentId, lifecycle = "hook:" + hook,
             at = _time.GetUtcNow().AddMilliseconds(10).ToUnixTimeMilliseconds(),
             background = hook == "Stop" ? new { tasks = Array.Empty<object>(), wakeups = 0, said = "Released." } : null,
         });
