@@ -54,11 +54,6 @@ internal sealed class BranchReader(BacklogMain main, TimeProvider? time = null)
     /// <param name="Asked">Its pull request says <paramref name="Name"/>: its commits are counted against that one, however near another is.</param>
     private sealed record Ending(IReadOnlyList<End> Ends, bool All, string? Name, bool Asked = false);
 
-    /// <summary>What git last said of the files in a worktree, and what that worktree was at then.</summary>
-    private sealed record Files(GitWorktree Tree, (DateTime WrittenAt, long Length) Index, int Count, DateTime? Changed, DateTime At);
-
-    /// <summary>By the worktree's folder.</summary>
-    private readonly ConcurrentDictionary<string, Files> _files = new(StringComparer.Ordinal);
     /// <summary>How many commits of a tip are not on a main, nor on what else was merged; for the same commits that never changes.</summary>
     private readonly ConcurrentDictionary<(string Tip, string Main), int> _counted = new();
     /// <summary>Whether the branch at a tip only keeps pictures; for one pair of commits that never changes either.</summary>
@@ -196,7 +191,7 @@ internal sealed class BranchReader(BacklogMain main, TimeProvider? time = null)
     /// <param name="bases">Other branches than main that work ends on: they are no leftovers, and neither is work that is on the one it ends on.</param>
     /// <param name="filesOf">The branches whose worktrees are asked for files that are not committed; of the others that is not told. Null: all.</param>
     /// <param name="mayKeep">Whether what was last said of a worktree's files will do (<see cref="BranchFacts.FilesAt"/> says when that was), where neither
-    /// its commit nor its index moved since. Null: each is asked now, and nothing is kept.</param>
+    /// its commit nor its index moved since. Null: each is asked now.</param>
     public async Task<Read> ReadAsync(string folder, CancellationToken ct, Func<string, bool>? only = null, BaseBranches? bases = null,
         Func<BranchFacts, bool>? filesOf = null, Func<BranchFacts, bool>? mayKeep = null)
     {
@@ -363,48 +358,13 @@ internal sealed class BranchReader(BacklogMain main, TimeProvider? time = null)
     /// <summary>The branch with the files that are not committed in its worktree: as they are now, or as last read where that will do.</summary>
     private async Task<BranchFacts> WithFilesAsync(BranchFacts facts, GitWorktree tree, Func<BranchFacts, bool>? mayKeep, CancellationToken ct)
     {
-        // Before git is asked: what is staged from here on is another index.
-        var index = mayKeep is null ? null : IndexOf(tree.Path);
-        if (index is not null && _files.TryGetValue(tree.Path, out var known) && known.Tree == tree && known.Index == index && With(known.Count, known.Changed, known.At) is var kept && mayKeep!(kept)) return kept;
-        var at = _time.GetUtcNow().UtcDateTime;
-        var (count, changed) = await UncommittedAsync(tree.Path, ct).ConfigureAwait(false);
-        if (_files.Count > MaxKept) _files.Clear();
-        if (index is { } then && count is { } files) _files[tree.Path] = new(tree, then, files, changed, at);
-        else if (mayKeep is not null) _files.TryRemove(tree.Path, out _);
-        return With(count, changed, at);
-
-        BranchFacts With(int? count, DateTime? changed, DateTime at) =>
-            facts with { Uncommitted = count, ChangedAt = changed > facts.ChangedAt ? changed.Value : facts.ChangedAt, FilesAt = at };
-    }
-
-    /// <summary>When a worktree's index was last written, and its size; null: it has none, or that can't be read.</summary>
-    private static (DateTime WrittenAt, long Length)? IndexOf(string folder)
-    {
-        try
-        {
-            return RepoIdentityResolver.Locate(folder) is { GitDir: { } own } && new FileInfo(Path.Combine(own, "index")) is { Exists: true } index ? (index.LastWriteTimeUtc, index.Length) : null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
-    }
-
-    /// <summary>The files not committed in a worktree now and when the last of them changed; no count when that cannot be told.</summary>
-    internal static async Task<(int? Files, DateTime? Changed)> UncommittedAsync(string path, CancellationToken ct)
-    {
+        if (mayKeep is not null && main.Files.Last(tree.Path, tree.Branch, tree.Tip) is { } last && With(last) is var kept && mayKeep(kept)) return kept;
         // A folder that was deleted by hand has no files left to lose; its branch still has the commits.
-        if (!Directory.Exists(path)) return (0, null);
-        var r = await RepositoryGit.ReadAsync(path, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"], ct).ConfigureAwait(false);
-        if (!Whole(r)) return (null, null);
-        var files = r.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries).Where(f => f.Length > 3).Select(f => f[3..]).ToList();
-        DateTime? last = null;
-        foreach (var f in files.Take(RepositoryGit.MaxPaths))
-        {
-            try
-            {
-                if (new FileInfo(Path.Combine(path, f)) is { Exists: true } info && !(info.LastWriteTimeUtc <= last)) last = info.LastWriteTimeUtc;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
-        }
-        return (files.Count, last);
+        if (!Directory.Exists(tree.Path)) return facts with { Uncommitted = 0, FilesAt = _time.GetUtcNow().UtcDateTime };
+        return await main.Files.ReadAsync(tree.Path, ct).ConfigureAwait(false) is { } now ? With(now) : facts with { Uncommitted = null, FilesAt = _time.GetUtcNow().UtcDateTime };
+
+        BranchFacts With(FolderFiles files) =>
+            facts with { Uncommitted = files.Count, ChangedAt = files.Changed > facts.ChangedAt ? files.Changed.Value : facts.ChangedAt, FilesAt = files.At };
     }
 
     /// <summary>The names of the branches that are here or were fetched, without their remote; null: git did not say.</summary>

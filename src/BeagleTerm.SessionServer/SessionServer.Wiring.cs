@@ -987,6 +987,8 @@ public sealed partial class SessionServer
             Main = main,
             BranchesOf = item => item.ProcessId is { } pid
                 ? [.. _projectWorkHandler.Host.Sightings.Of(item.Project).Where(s => s.ProcessId == pid).Select(s => s.Branch).Distinct(StringComparer.Ordinal)] : [],
+            Terminals = () => [.. _processHandler.LiveProcesses().Where(p => !p.IsReadOnly)
+                .Select(p => (p.Id, Folder: _processHandler.CurrentCwdOf(p) ?? p.LaunchCwd, At: p.LastOutputAt ?? p.Model.StartedAt)).Where(t => t.Folder is not null).Select(t => (t.Id, t.Folder!, t.At))],
             PlanFolders = new Backlog.GitBacklogWorktrees(Backlog.GitBacklogWorktrees.PlanPrefix) { Lifetimes = _lifetimes },
             AskAccountShort = ct => _accountOutlookHandler.ShortageAsync(Backlog.BacklogAgents.Claude, ct),
             AskShortage = _accountOutlookHandler.ShortageAsync,
