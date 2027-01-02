@@ -94,7 +94,7 @@ internal sealed partial class DesktopLayoutSaver(string root, Func<ProcessSnapsh
         var tile = Made(LayoutTile.Terminal, folder, host, argv);
         if (argv.Count > ProjectConfigParser.MaxArgv || tile.CommandLine.Length > DesktopLayoutParser.MaxCommandChars
             || argv.Any(a => a.Length > 0 && !DesktopLayoutParser.IsShown(a, DesktopLayoutParser.MaxCommandChars)))
-            return Out($"its command is longer than {DesktopLayoutParser.MaxCommandChars} characters, or has more than one line; put it in a script");
+            return Out($"its command is longer than {DesktopLayoutParser.MaxCommandChars} characters, has more than one line, or has a character that cannot be shown; put it in a script");
         if (here && argv.Any(a => a.Contains(root, PathComparison) || (Home is { Length: > 1 } home && a.Contains(home, PathComparison))))
             Leave(label, "its command names a folder of this computer, which another computer does not have");
         return tile;

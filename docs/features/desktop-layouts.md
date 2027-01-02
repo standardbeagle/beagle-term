@@ -70,7 +70,8 @@ also of the person who saved.** Until it is answered, the repository's recognize
 Every command waits unless the file says `wait=false`, also in a layout you saved yourself. A waiting terminal shows its command,
 its folder and its computer, and a **Start** button. Nothing runs, and no connection is made for it, before that. It goes on
 waiting after a restart of BeagleTerm. Only the window can press Start: `bctl` and agents cannot, as they cannot press Trust.
-Start starts the command the tile shows, or nothing: a program that changes the row meanwhile changes neither.
+Start starts the command the tile shows, or nothing, also when a program changed the desktop meanwhile. This guards what a
+repository brings, not against a program you run yourself: that one can open a terminal with any command as it is.
 
 A terminal with `wait=false` starts when a window shows the desktop, like any other.
 
