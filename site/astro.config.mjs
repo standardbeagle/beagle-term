@@ -8,6 +8,7 @@ import starlightLinksValidator from 'starlight-links-validator';
 import remarkRepoDocs from './plugins/remark-repo-docs.mjs';
 import remarkFilms from './plugins/remark-films.mjs';
 import brandAssets from './plugins/brand-assets.mjs';
+import publishedFilms from './plugins/published-films.mjs';
 import { redirects } from './redirects.mjs';
 import { brand } from './src/brand/brand.mjs';
 
@@ -197,5 +198,7 @@ export default defineConfig({
       },
     }),
     legacySitemap,
+    // Last: it weighs what the others have written.
+    publishedFilms(),
   ],
 });
