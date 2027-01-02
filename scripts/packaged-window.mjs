@@ -34,6 +34,15 @@ function processes() {
   });
 }
 
+/**
+ * Linux says so while a crashed process's memory is written down, which takes seconds; elsewhere a crash is not seen. A
+ * "corrupted double-linked list" here, now and then on a busy machine, is WebKitGTK's own: its GPU painting threads end while
+ * the process is in exit() (https://bugs.webkit.org/show_bug.cgi?id=303336).
+ */
+function isCrashing(pid) {
+  try { return /^CoreDumping:\s*1/m.test(fs.readFileSync(`/proc/${pid}/status`, 'utf8')); } catch { return false; }
+}
+
 /** The web processes below the process `root`. */
 function webProcessesOf(root) {
   const all = processes();
@@ -93,13 +102,14 @@ export function startPackagedWindow(source, instance, script, prepare) {
       .map((f) => fs.readFileSync(path.join(f.parentPath ?? f.path, f.name), 'utf8')).join('\n'),
     /**
      * Closes the window in order, waits up to `within` ms for it and its web processes to end, ends what is left, and logs all
-     * of that with what they wrote.
+     * of that with what they wrote. A web process that crashes at the end is noticed where the system writes core dumps.
      * @returns {Promise<string | null>} what was not in order: a failure of the test
      */
     async stop(within = 20000) {
       const at = new Date();
       const wrong = [];
       let web = [];
+      const crashed = new Set();
       if (ended !== null) wrong.push(`the app had ended before: ${ended}`);
       else {
         try {
@@ -108,9 +118,13 @@ export function startPackagedWindow(source, instance, script, prepare) {
           else child.kill('SIGTERM');
           const left = () => { const now = processes(); return web.filter((p) => now.some((n) => n.pid === p.pid && n.started === p.started)); };
           let outlived = left();
-          for (const end = at.getTime() + within; (ended === null || outlived.length) && Date.now() < end; outlived = left()) await sleep(100);
+          for (const end = at.getTime() + within; (ended === null || outlived.length) && Date.now() < end; outlived = left()) {
+            for (const p of outlived) if (isCrashing(p.pid)) crashed.add(`${p.name} ${p.pid}`);
+            await sleep(50);
+          }
           if (ended === null) wrong.push(`the window did not close within ${within} ms`);
           else if (ended !== 'exit 0') wrong.push(`the app did not close in order: ${ended}`);
+          if (crashed.size) wrong.push(`web process crashed at the end: ${[...crashed].join(', ')}`);
           if (outlived.length) wrong.push(`web process outlived the window: ${outlived.map((p) => `${p.name} ${p.pid}`).join(', ')}`);
           for (const p of outlived) try { process.kill(p.pid, 'SIGKILL'); } catch { /* it has gone by now */ }
         } catch (err) { wrong.push(`its end could not be followed: ${err.message}`); }
