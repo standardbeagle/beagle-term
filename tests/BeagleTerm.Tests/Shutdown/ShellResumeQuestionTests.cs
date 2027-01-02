@@ -57,6 +57,34 @@ public sealed class ShellResumeQuestionTests
         Assert.Null(rig.Shell.HeldResume);
     }
 
+    /// <summary>The shell's account lost its mount: claude would begin an empty history. The line waits, also at a press, and is typed once it is back.</summary>
+    [SkippableFact]
+    public async Task TheLine_IsHeldWhileTheAccountsConversationsAreNotMounted()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "the mounts are Linux's");
+        using var home = TestTempDir.Create("resume-account");
+        var shared = Directory.CreateDirectory(Path.Combine(home, ".claude", "projects")).FullName;
+        var account = Path.Combine(home, ".claude-accounts", "ai");
+        var projects = Directory.CreateDirectory(Path.Combine(account, "projects")).FullName;
+        await using var rig = new Rig { Tty = AtPrompt };
+        rig.Shell.Model.Pid = 99_999_998; // above any real one
+        rig.Processes.ShellEnvironment = _ => new Dictionary<string, string> { ["HOME"] = home, ["CLAUDE_CONFIG_DIR"] = account };
+        rig.Pty.Draw("user@host:~$ ");
+        var resume = rig.Resume();
+        await Until(() => rig.Note is not null);
+        Assert.Contains("the projects folder of the account ai is not ~/.claude/projects", rig.NoteText);
+        Assert.Contains(Line, rig.NoteText);
+        Assert.True(rig.Press());
+        await rig.LooksAgain();
+        Assert.Equal("", rig.Pty.Typed);
+
+        Directory.Delete(projects);
+        Directory.CreateSymbolicLink(projects, shared);
+        await resume.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(Line + "\r", rig.Pty.Typed);
+        Assert.Null(rig.Note);
+    }
+
     /// <summary>"Run again" (<see cref="InputPolicy.CommandAtPrompt"/>): its Enter would run whatever stands before it.</summary>
     [Fact]
     public async Task ACommandAtAPress_IsTypedOnlyAtAnEmptyProvenPrompt()

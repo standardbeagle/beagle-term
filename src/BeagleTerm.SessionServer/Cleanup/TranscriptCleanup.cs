@@ -35,7 +35,8 @@ internal sealed class TranscriptCleanup(OpenThreads threads, CleanupLog log, str
     private sealed record Seen(FileFacts At, long Gain, IReadOnlySet<string> CameFrom);
 
     /// <summary>As the last look at all of them found them: following the links again for each transcript would cost more than the rest of it.</summary>
-    private IReadOnlyList<string>? _roots;
+    private IReadOnlyList<ProjectsFolder>? _folders;
+    private IReadOnlyList<ProjectsFolder> Folders => _folders ??= threads.ProjectsFolders;
     private readonly Dictionary<string, Seen> _seen = new(StringComparer.Ordinal);
 
     /// <summary>The bytes free on the disk of a path; null when it does not say.</summary>
@@ -50,11 +51,11 @@ internal sealed class TranscriptCleanup(OpenThreads threads, CleanupLog log, str
     public (IReadOnlyList<CleanupItem> Items, int Unread) Judge(CleanupSurroundings around, TimeSpan limit)
     {
         if (!around.Settings.Transcripts) return ([], 0);
-        var roots = _roots = threads.ProjectRoots;
-        if (around.ThreadsUnknown is { } unknown) return ([.. roots.Select(r => new CleanupItem(CleanupKind.Transcript, r, CleanupVerdict.Unproven, unknown))], 0);
+        var folders = _folders = threads.ProjectsFolders;
+        if (around.ThreadsUnknown is { } unknown) return ([.. folders.Select(f => new CleanupItem(CleanupKind.Transcript, f.Path, CleanupVerdict.Unproven, unknown))], 0);
         var (items, unread, began) = (new List<CleanupItem>(), 0, Stopwatch.GetTimestamp());
         var found = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var path in roots.SelectMany(FilesIn))
+        foreach (var path in folders.SelectMany(f => FilesIn(f.Path)))
         {
             found.Add(path);
             CleanupItem? item;
@@ -86,7 +87,7 @@ internal sealed class TranscriptCleanup(OpenThreads threads, CleanupLog log, str
         var ids = IdsOf(path);
         if (log.All.LastOrDefault(r => r.Path == path && r.Id != own && (r.Open || r.State == CleanupState.PutBack)) is { } record)
             return record.State == CleanupState.PutBack ? Says(CleanupVerdict.Stays, "a person put it back") : Says(CleanupVerdict.Early, "its original is still kept from the last time");
-        if (around.Settings.KeepsPath(path) is { } keep) return Says(CleanupVerdict.Stays, keep);
+        if (PathsOf(path).Select(around.Settings.KeepsPath).FirstOrDefault(k => k is not null) is { } keep) return Says(CleanupVerdict.Stays, keep);
         if (around.Settings.Keep.FirstOrDefault(k => ids.Contains(k.What, StringComparer.OrdinalIgnoreCase)) is { } kept) return Says(CleanupVerdict.Stays, $"the keep list: {kept.Why}");
         var idle = around.Now - DateTimeOffset.UnixEpoch.AddTicks(facts.ModifiedNs / 100);
         if (idle < around.Settings.TranscriptIdle) return Says(CleanupVerdict.Early, "it was written to lately");
@@ -116,9 +117,12 @@ internal sealed class TranscriptCleanup(OpenThreads threads, CleanupLog log, str
     /// <summary>The thread of a transcript, and the one whose helper it is.</summary>
     private string[] IdsOf(string path) => [.. TranscriptTrim.Uuid().Matches(InProjects(path)).Select(m => m.Value)];
     private string ProjectOf(string path) => InProjects(path).Split('/')[0];
+    private ProjectsFolder? FolderOf(string path) => Folders.FirstOrDefault(f => path.StartsWith(f.Path + "/", StringComparison.Ordinal));
+    /// <summary>The path itself, and those by which the other accounts have the same file: the keep list may name any.</summary>
+    private IEnumerable<string> PathsOf(string path) => FolderOf(path) is { } folder ? [path, .. folder.OtherPaths.Select(o => o + path[folder.Path.Length..])] : [path];
     /// <summary>The path in the folder of the projects, whatever that folder is called. Of a folder that is gone by now, by its usual name.</summary>
-    private string InProjects(string path) => (_roots ??= threads.ProjectRoots).FirstOrDefault(r => path.StartsWith(r + "/", StringComparison.Ordinal)) is { } root
-        ? path[(root.Length + 1)..] : path[(path.LastIndexOf("/projects/", StringComparison.Ordinal) is var at and >= 0 ? at + "/projects/".Length : 0)..];
+    private string InProjects(string path) => FolderOf(path) is { } folder
+        ? path[(folder.Path.Length + 1)..] : path[(path.LastIndexOf("/projects/", StringComparison.Ordinal) is var at and >= 0 ? at + "/projects/".Length : 0)..];
 
     private Seen Look(string path, FileFacts facts)
     {
@@ -137,7 +141,7 @@ internal sealed class TranscriptCleanup(OpenThreads threads, CleanupLog log, str
         {
             if (!known.Add(id)) continue;
             if (use.HasId([id]) || known.Count > MostAncestors) return true;
-            foreach (var file in (_roots ??= threads.ProjectRoots).Select(r => Capabilities.ClaudeSessionDirectory.Find(r, id)?.FullName).OfType<string>())
+            foreach (var file in Folders.Select(f => Capabilities.ClaudeSessionDirectory.Find(f.Path, id)?.FullName).OfType<string>())
                 if (FileFacts.Of(file) is { } facts)
                     foreach (var next in (_seen.TryGetValue(file, out var seen) && seen.At.SameAs(facts) ? seen : Look(file, facts)).CameFrom) open.Enqueue(next);
         }

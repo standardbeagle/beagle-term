@@ -131,6 +131,34 @@ public sealed class OpenThreadsTests : IDisposable
         await NothingIsTrimmedAsync(path);
     }
 
+    /// <summary>A mount has a real path of its own, so the real path alone took one folder for as many as there are accounts.</summary>
+    [SkippableFact]
+    public async Task AFolderMountedForOtherAccounts_IsOneFolder_AndEachTranscriptIsJudgedOnce()
+    {
+        var path = _rig.Transcript(_thread);
+        _rig.MountProjects("one");
+        _rig.MountProjects("two");
+        var item = Assert.Single((await _rig.Duty.LookAsync(fresh: true, CancellationToken.None)).Items);
+        Assert.Equal((path, CleanupVerdict.Due), (item.Path, item.Verdict));
+        Assert.Equal(path, Assert.Single(await _rig.PassAsync()).Path);
+    }
+
+    [SkippableFact]
+    public async Task ATranscriptOpenThroughTheMountOfAnotherAccount()
+    {
+        var path = _rig.Transcript(_thread);
+        _rig.Opened.Add(Path.Combine(_rig.MountProjects("one"), "-work-app", _thread + ".jsonl"));
+        await StaysAsync(path, "a process has it open");
+    }
+
+    [SkippableFact]
+    public async Task ATranscriptOnTheKeepListByThePathOfAnotherAccount()
+    {
+        var path = _rig.Transcript(_thread);
+        _rig.Settings = _rig.Settings with { Keep = [new(Path.Combine(_rig.MountProjects("one"), "-work-app"), "mine")] };
+        await StaysAsync(path, "the keep list: mine");
+    }
+
     [SkippableFact]
     public void AnInstanceWithoutTranscripts_KeepsEveryThread() =>
         Assert.Throws<ThreadsUnknownException>(() => new OpenThreads(() => [new(_rig.Data, null)], () => [_rig.Config]).Read([]));

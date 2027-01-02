@@ -42,7 +42,9 @@ A folder that was removed can't be put back.
 A transcript is trimmed, never deleted. Tool output and pictures of more than 4 KB are replaced by a marker that says how much was there. What you
 and Claude wrote, every call, every error, the reports of helpers and your answers stay, so the conversation can still be read and resumed.
 
-Accounts that share their transcripts by links share them here too: each transcript is one, by its real path.
+Accounts that share their transcripts, by links or by mounts ([claude-accounts](claude-accounts.md#accounts-that-share-their-conversations)), share
+them here too. Folders are told apart by device and inode, since a mounted one has a real path of its own. So each transcript is judged once, by its
+path in the first of them (`~/.claude`), and it stays when a process has it open, or the keep list names it, by the path of any account.
 
 It is trimmed when nobody wrote to it for 20 hours and at least 16 KB would go. It stays when its thread runs, has a chat or a terminal in any
 window or one that can be brought back, when it goes on from a thread that has one, when a process has it open, and when it is on the keep list.
@@ -99,7 +101,7 @@ many things went by their age alone. Each of those is one whose maker has no han
 What can't be proven (`unproven`: files of another user, a folder that can't be read) stays. That is a gap in this duty and not a question for
 you: it is put on the list for whatever reviews the state of your machines ([fleet-allocation](fleet-allocation.md), `unproven-leftover`).
 
-**What it can't see:** files that another user's processes have open, that a container has open by another path, or that a program of yours keeps secret
+**What it can't see:** files that another user's processes have open (a container's, often), or that a program of yours keeps secret
 (one that may not be traced, such as `ssh-agent`). A folder that only such a process uses counts as unused when nothing in it changes. Put it on the
 keep list.
 

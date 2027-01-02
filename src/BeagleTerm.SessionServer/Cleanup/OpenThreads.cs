@@ -41,14 +41,21 @@ internal sealed class ThreadsInUse
 /// <summary>Where one instance of BeagleTerm on this host keeps its records.</summary>
 internal sealed record RecordsPlace(string Data, string? Transcripts);
 
+/// <summary>A folder that holds transcripts.</summary>
+/// <param name="Path">Its real path: the one its transcripts are judged, kept and put back by.</param>
+/// <param name="OtherPaths">The real paths that lead to the same folder: where it is mounted for the other accounts.</param>
+internal sealed record ProjectsFolder(string Path, IReadOnlyList<string> OtherPaths);
+
 /// <summary>
 /// Finds the threads in use (<see cref="ThreadsInUse"/>) from what runs, from Claude Code's session files, and from what BeagleTerm
 /// keeps on disk of its panels: a thread whose process is gone is still in use while its chat or terminal stands in a window or can be
 /// brought back. Of every instance on this host, since each can show the same threads. What is unknown here is
 /// <see cref="ThreadsUnknownException"/>, never "not in use".
 /// </summary>
-internal sealed class OpenThreads(Func<IReadOnlyList<RecordsPlace>> places, Func<IReadOnlyList<string>> configFolders)
+/// <param name="identify">What a folder is; null when nothing is there. A test names another.</param>
+internal sealed class OpenThreads(Func<IReadOnlyList<RecordsPlace>> places, Func<IReadOnlyList<string>> configFolders, Func<string, FileIdentity?>? identify = null)
 {
+    private readonly Func<string, FileIdentity?> _identify = identify ?? (static path => FileFacts.Of(path, follow: true)?.Identity);
     private readonly PanelRecords _records = new();
 
     /// <summary>Of every instance on this host (<see cref="PanelRecords.PlacesOfThisHost"/>).</summary>
@@ -59,10 +66,23 @@ internal sealed class OpenThreads(Func<IReadOnlyList<RecordsPlace>> places, Func
     public IReadOnlyList<string> ConfigFolders => configFolders();
 
     /// <summary>
-    /// The folders that hold their transcripts, each once and by its real path: the folders of several accounts may lead to one place,
-    /// and a transcript must not be judged, kept or put back by one of its names alone.
+    /// The folders that hold their transcripts, each once: the folders of several accounts may lead to one place, by a link or a mount, and a
+    /// transcript must not be judged, kept or put back by one of its names alone. The real path tells links apart, a mount's is its own. Of
+    /// several the first counts, and the default folder is the first.
     /// </summary>
-    public IReadOnlyList<string> ProjectRoots => [.. ConfigFolders.Select(ClaudeSessionDirectory.ProjectsRootIn).Where(Directory.Exists).Select(RepoPaths.RealPath).Distinct(StringComparer.Ordinal)];
+    public IReadOnlyList<ProjectsFolder> ProjectsFolders =>
+        [.. ConfigFolders.Select(ClaudeSessionDirectory.ProjectsRootIn).Where(Directory.Exists).Select(RepoPaths.RealPath).Distinct(StringComparer.Ordinal)
+            .GroupBy(WhatIs).Select(same => new ProjectsFolder(same.First(), [.. same.Skip(1)]))];
+
+    /// <summary>One that can't be told is taken for a folder of its own.</summary>
+    private object WhatIs(string path)
+    {
+        try { return _identify(path) is { } it ? it : path; }
+        catch (IOException) { return path; }
+    }
+
+    /// <summary>The <see cref="ProjectsFolders"/> by their paths.</summary>
+    public IReadOnlyList<string> ProjectRoots => [.. ProjectsFolders.Select(f => f.Path)];
 
     /// <summary>The Claude processes, with the thread each one's session file says it has now.</summary>
     public static IReadOnlyList<ClaudeProcess> Named(IReadOnlyList<ClaudeProcess> processes, IReadOnlyList<(int Pid, string Id)> sessions) =>
