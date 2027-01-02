@@ -49,9 +49,34 @@ internal sealed class CleanupRig : ICleanupHost, IDisposable
         Directory.CreateSymbolicLink(link, folder);
         return link;
     }
+    /// <summary>
+    /// Mounts the projects folder for another account, as a bind mount does: another real path to the same folder and files. Making one needs
+    /// root, so this is a second folder with the same files in it, whose paths are told to be the first one's. Returns its path.
+    /// </summary>
+    public string MountProjects(string account)
+    {
+        var (from, to) = (Path.Combine(Config, "projects"), Path.Combine(_dir.File(account), "projects"));
+        foreach (var file in Directory.GetFiles(from, "*", SearchOption.AllDirectories))
+        {
+            var there = Path.Combine(to, Path.GetRelativePath(from, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(there)!);
+            File.Copy(file, there);
+            File.SetLastWriteTimeUtc(there, File.GetLastWriteTimeUtc(file));
+        }
+        _mounts[to] = from;
+        OtherConfigs.Add(Path.GetDirectoryName(to)!);
+        return to;
+    }
+    private readonly Dictionary<string, string> _mounts = [];
+    private FileIdentity? WhatIs(string path)
+    {
+        foreach (var (to, from) in _mounts)
+            if (path == to || path.StartsWith(to + "/", StringComparison.Ordinal)) path = from + path[to.Length..];
+        return FileFacts.Of(path, follow: true)?.Identity;
+    }
     public string Originals => _dir.File("originals");
 
-    public DiskCleanup Server(string? mode = "auto") => new(this, () => Settings, new OpenThreads(() => [new(Data, Path.Combine(Data, "transcripts"))], () => [Config, .. OtherConfigs]),
+    public DiskCleanup Server(string? mode = "auto") => new(this, () => Settings, new OpenThreads(() => [new(Data, Path.Combine(Data, "transcripts"))], () => [Config, .. OtherConfigs], WhatIs),
         new CleanupPlaces(_dir.File("disk-cleanup.json"), _dir.File("cleanups.json"), Originals), new LifetimeKeeper(Lifetimes, Time), Time, mode, () => Settled, _ => Free)
     { Unproven = (path, why) => Flags.Add((path, why)) };
 
@@ -154,7 +179,7 @@ internal sealed class CleanupRig : ICleanupHost, IDisposable
     public OpenFiles Open()
     {
         Asked?.Invoke();
-        return new OpenFiles(Opened, Locked);
+        return new OpenFiles(Opened, Locked, Opened.Select(WhatIs).OfType<FileIdentity>().ToHashSet(), WhatIs);
     }
     public IReadOnlyList<ClaudeProcess> Claudes() => Running;
     public ProcessBirth? Process(int pid) => Processes.GetValueOrDefault(pid);
