@@ -1,3 +1,4 @@
+import { PROOF_NOTICE } from '$lib/utils/proof';
 import { describe, it, expect } from 'vitest';
 import { asRead, parsePost, type Post } from '$lib/stores/post-model';
 import { askingPostsOf } from '$lib/utils/post-placement';
@@ -428,6 +429,14 @@ describe('To review: messages that ask nothing', () => {
     expect(lists([post()]).review).toEqual([]);
     expect(lists([post({ projectKey: 'host:', readAt: iso(1) })]).review).toEqual([]);
     expect(lists([post({ projectKey: 'host:', demand: 'ambient' })]).review).toEqual([]);
+  });
+
+  it('lists the proof of finished work, read or not, until the user answered it or put it away', () => {
+    const proof = (over: Record<string, unknown> = {}) => lists([post({ category: PROOF_NOTICE, demand: 'outcome', ...over })]).review;
+    expect(proof()).toEqual(['post:n-1']);
+    expect(proof({ readAt: iso(1) })).toEqual(['post:n-1']);
+    expect(proof({ resolved: { reason: 'proof-settled', at: iso(1) } })).toEqual([]);
+    expect(proof({ dismissedAt: iso(1) })).toEqual([]);
   });
 
   it('leaves a question where it was: under Needs you, and off the inbox once put away', () => {
