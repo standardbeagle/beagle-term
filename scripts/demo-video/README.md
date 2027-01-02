@@ -54,8 +54,8 @@ also builds filmcut there, once per pinned engine. What filmcut lacks is named b
 stops. Rehearsals and the voice need none of it. The fleet runners have all of these (`deploy-build-deps.sh` in dev-setup
 installs the three libraries); the agent hub records nothing (it builds nothing), so use `fleet.sh` from there.
 
-`fleet.sh` books 3 cores and 4 GB. Two films measured on 2 January 2027 used 1.0 to 1.1 cores on average, 2.8 while the MP4 is
-written, and at most 2.1 GB with the app's container. filmcut itself needs under 300 MB.
+`fleet.sh` books 3 cores and 4 GB. Three recordings on 2 January 2027 used 1.0 to 1.3 cores on average, up to 2.8 while the
+MP4 is written, and at most 2.1 GB with the app's container. filmcut itself needs under 300 MB.
 
 A recording holds its engine until it ends: one that fetches another pin removes the older engines, but not one in use.
 
@@ -151,8 +151,8 @@ With `BEAGLE_DEMO_SUMMIT=1` the recording also writes down when each stage began
 ffmpeg call. Then the summit panel scores two subjects by
 [docs/content/summit-rubric-optimization.md](../../docs/content/summit-rubric-optimization.md): **fleet**, recording on a
 runner, and **filmcut**, agnt's replacement for ffmpeg. `out/summit/<name>/` gets `evidence.md` and, per subject, `scores.md`
-with the problems and improvements. The review files no tasks: check a judge's claim against the code first. The first round
-and its tasks are in [docs/design/film-pipeline-summit/round-1.md](../../docs/design/film-pipeline-summit/round-1.md).
+with the problems and improvements. The review files no tasks: check a judge's claim against the code first. The rounds so
+far and their tasks are in [docs/design/film-pipeline-summit/](../../docs/design/film-pipeline-summit/), the latest in `round-2.md`.
 
 Without the setting nothing changes. The delivered files are the same either way, and a missing panel, judge or evidence
 never fails a recording. The judges run where `fleet.sh` runs, because their accounts are there.
