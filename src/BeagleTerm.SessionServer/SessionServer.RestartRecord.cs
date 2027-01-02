@@ -52,6 +52,8 @@ public sealed partial class SessionServer
         _processHandler.RestartFactsChanged = RestartFactsChanged;
         _processHandler.ClosedByUser = ForgetForRestart;
         _desktopHandler.LostClosedByUser = ForgetLostForRestart;
+        _acpHandler.ClosedByUser = id => ForgetForRestart(LedgerKinds.ChatId(LedgerKinds.Acp, id));
+        _processHandler.Reopened = (lost, by) => _follow?.Reopened(lost, by);
     }
 
     /// <summary>Also a test's, whose key nothing protects.</summary>
@@ -109,6 +111,8 @@ public sealed partial class SessionServer
     {
         if (RestartRecordStands) return;
         var screenOf = _restartRecord.Forget(id);
+        _restartLedger?.Forget(id);
+        ForgetPlacesTaken(id, ProgramResumeStore.Forget);
         _restartScreens.Delete(id);
         if (screenOf is not null) _restartScreens.Delete(screenOf);
     }
@@ -117,12 +121,29 @@ public sealed partial class SessionServer
     /// The user closed something a desktop showed. Only a terminal that is lost, and that nobody is reopening right now, is
     /// forgotten here: once it is reopened, its saved screen stands for the new terminal's (statewalk model restart-screen).
     /// </summary>
-    private void ForgetLostForRestart(string id)
+    /// <param name="isChat">A chat's row also goes when the window could not reattach it. Its own close says that the user closed it, and drops what resumes it.</param>
+    private void ForgetLostForRestart(string id, bool isChat)
     {
         if (RestartRecordStands || _processHandler.TileStarts.IsContinuing(id)) return;
-        foreach (var gone in _restartRecord.ForgetLost(id)) _restartScreens.Delete(gone);
+        var lost = _restartRecord.ForgetLost(id);
+        foreach (var gone in lost) _restartScreens.Delete(gone);
         // One that an update ended may be in the ledger alone.
-        if (!_processHandler.TryGetLiveProcess(id, out _) && _restartLedger?.Peek(id) is not null) _restartScreens.Delete(id);
+        var cutOff = _restartLedger?.Peek(id) is not null;
+        if (!_processHandler.TryGetLiveProcess(id, out _) && cutOff) _restartScreens.Delete(id);
+        if (isChat || _processHandler.HasProcess(id) || !KnowsWhatRuns) return;
+        // Nothing leads to it any more, so nothing may say that it can be resumed. One that is not known as lost may have
+        // ended just now, in a stop of the computer: its record has the time every exit gives it.
+        _restartLedger?.Forget(id);
+        Action<TranscriptStore, string> forget = lost.Count > 0 || cutOff ? ProgramResumeStore.Forget : (store, process) => ProgramResumeStore.ForgetAfterGrace(store, process);
+        if (_transcripts is { } records) forget(records, id);
+        ForgetPlacesTaken(id, forget);
+    }
+
+    /// <summary>The user closed a terminal that took a lost one's place: that one's agent can't be resumed from a panel any more either.</summary>
+    private void ForgetPlacesTaken(string id, Action<TranscriptStore, string> forget)
+    {
+        foreach (var lost in _follow?.Closed(id) ?? [])
+            if (_transcripts is { } store && !_processHandler.HasProcess(lost)) forget(store, lost);
     }
 
     /// <summary>One pass over what runs here. Never throws, and never logs what it read.</summary>

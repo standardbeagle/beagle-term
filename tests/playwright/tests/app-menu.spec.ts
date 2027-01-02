@@ -27,7 +27,7 @@ test('≡ in the rail opens the app menu; the status bar no longer carries Setti
   const menu = page.getByTestId('app-menu-list');
   await expect(menu).toBeVisible();
   for (const id of ['app-menu-settings', 'app-menu-shortcuts', 'app-menu-help', 'app-menu-desktop-close',
-    'app-menu-desktop-shutdown', 'app-menu-report', 'app-menu-feedback', 'app-reload', 'app-exit', 'app-close-all']) {
+    'app-menu-desktop-shutdown', 'app-menu-changelog', 'app-menu-report', 'app-menu-feedback', 'app-reload', 'app-exit', 'app-close-all']) {
     await expect(menu.getByTestId(id)).toBeVisible();
   }
   await expect(menu.getByTestId('app-reload')).toContainText('nothing stops');
@@ -79,6 +79,20 @@ test('Settings still opens from Ctrl+, and the keyboard help from F1 and the men
   await expect(help).toBeVisible({ timeout: 5_000 });
   await page.keyboard.press('Escape');
   await expect(help).toHaveCount(0, { timeout: 5_000 });
+});
+
+test("What's new… lists the changes the dev server serves, and Escape closes it", async ({ localPage: page }) => {
+  const served = (await (await page.request.get('/changelog.json')).json()) as { entries: { t: string | null }[] };
+  const titled = served.entries.filter((e) => e.t).length;
+  expect(titled, 'the dev server read no history from git').toBeGreaterThan(0);
+
+  await appMenu(page, 'changelog');
+  const dialog = page.getByRole('dialog', { name: "What's new" });
+  await expect(dialog).toBeVisible({ timeout: 5_000 });
+  await expect(dialog.locator('li')).toHaveCount(titled, { timeout: 10_000 });
+  await page.screenshot({ path: test.info().outputPath('whats-new.png') });
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0, { timeout: 5_000 });
 });
 
 test('Close desktop from the menu detaches the desktop on screen', async ({ localPage: page }) => {

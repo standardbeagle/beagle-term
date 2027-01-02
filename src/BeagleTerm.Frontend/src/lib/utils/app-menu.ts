@@ -1,6 +1,6 @@
 /**
  * The app menu (≡, top-left of the rail): the window-level acts in one list. It holds Settings, help,
- * the active desktop's Close and Shut down, the update status, reporting a problem, and the ways of
+ * the active desktop's Close and Shut down, the update status, what's new, reporting a problem, and the ways of
  * leaving. Before this they were spread over the status bar (⚙ Settings, ⏻ Exit…), the ⋯ menu,
  * Settings › General (Report a problem) and each rail row's own menu.
  *
@@ -18,6 +18,7 @@ export type AppMenuActId =
   | 'desktop-shutdown'
   | 'update'
   | 'build'
+  | 'changelog'
   | 'report'
   | 'feedback'
   | PowerActionId;
@@ -132,6 +133,7 @@ export function buildAppMenu(ctx: AppMenuContext): AppMenuSection[] {
       // The status bar chip's panel: the running build, its update state and, when a pipeline says so, what is coming.
       { id: 'build', label: 'Build and updates…', detail: ctx.channel ?? 'what is running and what is coming', testId: 'app-menu-build' },
       ...(update ? [update] : []),
+      { id: 'changelog', label: "What's new…", detail: 'recent changes in this build', testId: 'app-menu-changelog' },
       { id: 'report', label: 'Report a problem…', testId: 'app-menu-report' },
       { id: 'feedback', label: 'Send feedback…', testId: 'app-menu-feedback' }
     ]

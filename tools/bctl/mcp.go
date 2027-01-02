@@ -412,7 +412,7 @@ var destructive = map[string]any{"destructiveHint": true}
 var toTheUser = map[string]any{"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
 
 func mcpTools() []mcpTool {
-	return append(append(append(append(append(append(baseMCPTools(), noticeMCPTools()...), append(backlogMCPTools(), branchesMCPTools()...)...), shutdownMCPTools()...), append(append(procsMCPTools(), containersMCPTools()...), cleanupMCPTools()...)...), append(append(provenanceMCPTools(), serviceMCPTools()...), formatsMCPTool())...), append(append(append(statusMCPTools(), serveMCPTools()...), append(append(actionMCPTools(), historyMCPTools()...), append(append(projectMCPTools(), machinesMCPTools()...), accountsMCPTools()...)...)...), capabilitiesMCPTool())...)
+	return append(append(append(append(append(append(baseMCPTools(), noticeMCPTools()...), append(backlogMCPTools(), branchesMCPTools()...)...), shutdownMCPTools()...), append(append(procsMCPTools(), containersMCPTools()...), append(cleanupMCPTools(), conversationMCPTools()...)...)...), append(append(provenanceMCPTools(), serviceMCPTools()...), formatsMCPTool())...), append(append(append(statusMCPTools(), serveMCPTools()...), append(append(actionMCPTools(), historyMCPTools()...), append(append(projectMCPTools(), machinesMCPTools()...), accountsMCPTools()...)...)...), capabilitiesMCPTool())...)
 }
 
 func baseMCPTools() []mcpTool {

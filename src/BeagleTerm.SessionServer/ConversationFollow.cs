@@ -303,6 +303,30 @@ internal sealed partial class ConversationFollow : IDisposable
         }
     }
 
+    /// <summary>Writes what is known now. False when the file did not take it, or another daemon writes it by now. Never beside a pass: the older of two writes could land last.</summary>
+    internal bool Save()
+    {
+        lock (_run) return !_frozen && !_disposed && _rows.Save();
+    }
+
+    /// <summary>A lost terminal was reopened. Kept for the list of open panels' conversations alone: nothing that waits follows it, for only a client says so.</summary>
+    internal void Reopened(string lost, string by)
+    {
+        _rows.TakesPlaceOf(lost, by);
+        Schedule();
+    }
+
+    /// <summary><see cref="AgentConversations.Closed"/>.</summary>
+    internal IReadOnlyList<string> Closed(string process)
+    {
+        var gone = _rows.Closed(process);
+        if (gone.Count > 0) Schedule();
+        return gone;
+    }
+
+    /// <summary><see cref="AgentConversations.ForgetPast"/>.</summary>
+    internal void ForgetPast(IEnumerable<(string Process, string Conversation)> gone, DateTime before) => _rows.ForgetPast(gone, before);
+
     /// <summary>This daemon is handing over: the successor follows from here. Returns once a running pass has ended.</summary>
     internal void Freeze()
     {
