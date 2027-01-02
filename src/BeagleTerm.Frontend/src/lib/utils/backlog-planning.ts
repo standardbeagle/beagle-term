@@ -63,6 +63,8 @@ export interface ItemPlanning {
   asks: boolean;
   /** Why the last try gave none. */
   problem: string | null;
+  /** The item the user put back that this one waits behind, in the daemon's words; `why` says it too. */
+  waitsBehind: string | null;
   /** It starts as soon as there is a place. */
   startAsked: boolean;
   /** Null once nothing keeps it from being ready. */
@@ -151,6 +153,7 @@ export function parsePlanning(raw: unknown): ItemPlanning | null {
     // A daemon from before it said so asks until it says that the answer waits for a plan.
     asks: typeof r.asks === 'boolean' ? r.asks : code === 'question' && r.waits !== true,
     problem: str(r.problem),
+    waitsBehind: str(r.waitsBehind),
     startAsked: r.startAsked === true,
     why: why && code ? { code, itemId: str(why.itemId), about: str(why.about), text: str(why.text) ?? 'Not ready' } : null,
     plan: parsePlan(r.plan),

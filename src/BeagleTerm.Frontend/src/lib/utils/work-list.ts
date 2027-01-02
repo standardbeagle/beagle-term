@@ -109,7 +109,12 @@ export function rowNote({ item, hostLabel }: WorkRow, now: number, manyHosts: bo
       return quiet([[agent, needsWords(plan?.needs ?? null)].filter(Boolean).join(', '), started ?? fits].filter(Boolean).join('. '));
     }
     case 'queued': return quiet([agent, backlogDetail(item)].filter(Boolean).map((s) => capitalized(s!)).join('. '));
-    case 'entered': return enteredNote(item, now, plans);
+    case 'entered': {
+      const note = enteredNote(item, now, plans);
+      const behind = p?.waitsBehind;
+      // Nothing that is said in place of the daemon's reason may hide it.
+      return behind && !note.text.includes(behind) ? { ...note, text: `${note.text}${/[.?!]$/.test(note.text) ? '' : '.'} ${behind}` } : note;
+    }
     case 'failed': return { text: item.reason ?? 'No reason given', tone: 'trouble' };
     case 'finished': return item.unclosed ? { text: capitalized(item.unclosed), tone: 'need' } : quiet(item.unsolved ? `${agent}. Ended, not solved` : p?.landing === 'waiting' && !p.changesNoFile ? `${agent}. Its work is not on main yet, so others wait for the same files` : item.close ? `${agent}, ${closeText(item.close, now)}` : agent);
   }
