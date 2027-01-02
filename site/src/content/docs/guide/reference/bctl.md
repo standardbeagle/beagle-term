@@ -413,6 +413,12 @@ Tell the session server how to restart an interactive program after a session-se
 | `bctl resume clear [--pid N] [--strict]` | Withdraw a previously registered resume command. |
 | `bctl resume claude-hook [--debug]` | Claude Code `SessionStart` hook that records `claude ... --resume <session>`. |
 
+### `conversations`
+
+In the next beta, `bctl conversations [--json] [--host H]` lists every agent conversation that an open terminal or chat of the host shows or can resume, whether or not the agent runs (alias: `conversation`). Each has its agent, id, terminal or chat, desktop and state: `running`, `process-gone`, or `ended-by-user` in a terminal that is still open. `--json` also has the ids a conversation had before, such as before `/clear`.
+
+The command exits with 1 and says why when the list can't be complete, and still prints what it found. Panels that run on another computer are listed apart, under `unseen`. Treat a conversation as closed only when the list is complete and it can't be one of the unseen.
+
 ## Messaging, questions, notices, surfaces, and widgets
 
 ### `msg`

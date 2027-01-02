@@ -1,0 +1,157 @@
+// Whether a site shown in a browser panel may read the clipboard (browser-clipboard.svelte.ts). It asks the window, which looks up
+// the user's yes, reads, looks it up again and only then answers. Meanwhile the panel can move on to another site, and the yes can be
+// taken back, in this window or another.
+//
+// Safety: a site has the clipboard only while the user's yes for it stands and the panel still shows it
+// (`only-an-allowed-site-on-screen-reads`), and another site has nothing from that yes (`a-yes-is-for-one-site`).
+// The user can answer the bar after the panel moved on: the yes is then for the site the bar names.
+//
+// variant `looked-up-once` gives what was read without looking again: statewalk check finds the yes taken back while the clipboard is read;
+// variant `for-the-panel` lets a yes count for whatever the panel shows.
+//
+// Not in here: that the answer goes only to the origin that asked, that a frame inside the page gets none, that the user has to be in the
+// page, and that no command gives the permission. Those are the browser's and the panel's: browser-panel-clipboard.spec.ts and
+// browser-clipboard.test.ts.
+model "panel-clipboard-permission"
+fixture "one-panel-two-sites"
+
+actor "user" role="user"
+actor "page" role="page"
+actor "window" role="window"
+
+machine "Yes" {
+    state "Blocked" initial=#true terminal=#true observe="the first site was never allowed"
+    state "Allowed" terminal=#true observe="the user's yes for the first site is stored"
+    state "TakenBack" terminal=#true observe="the yes was removed"
+    instance "yes"
+
+    action "allow" environment=#true description="the user presses Allow in the bar that names the first site" {
+        move from="Blocked" to="Allowed"
+        move from="TakenBack" to="Allowed"
+        roles "user"
+        requires "bar is AsksFirst" bound=#true
+        effect instance="bar" from="AsksFirst" to="SaysAllowed"
+    }
+    action "takeBack" environment=#true description="the site is removed in Settings, in this window or another" {
+        move from="Allowed" to="TakenBack"
+        roles "user"
+        requires "not (read is Given)" bound=#true
+    }
+}
+
+machine "Panel" {
+    state "First" initial=#true terminal=#true observe="the panel shows the first site"
+    state "Second" terminal=#true observe="the panel shows the second site"
+    instance "panel"
+
+    action "moveOn" environment=#true description="the panel goes to another site" {
+        move from="First" to="Second"
+        roles "user"
+        requires "not (read is Given)" bound=#true
+    }
+}
+
+machine "Bar" {
+    state "Nothing" initial=#true terminal=#true observe="the panel says nothing"
+    state "AsksFirst" terminal=#true observe="the first site tried to read; Allow for this site"
+    state "SaysAllowed" terminal=#true observe="the first site may read now"
+    state "AsksSecond" terminal=#true observe="the second site tried to read; Allow for this site"
+    instance "bar"
+
+    action "dismiss" environment=#true description="the user closes the bar" {
+        move from="AsksFirst" to="Nothing"
+        move from="SaysAllowed" to="Nothing"
+        move from="AsksSecond" to="Nothing"
+        roles "user"
+    }
+}
+
+machine "Read" {
+    state "None" initial=#true terminal=#true observe="the first site has not tried"
+    state "LookingUp" observe="it tried, and the window looks for the user's yes"
+    state "Reading" observe="there is one, and the window reads the clipboard"
+    state "Checking" observe="the window has the text and looks for the yes again"
+    state "Refused" terminal=#true observe="the site was refused"
+    state "Given" terminal=#true observe="the site has the text"
+    instance "read"
+
+    action "try" environment=#true description="the first site's page reads the clipboard" {
+        move from="None" to="LookingUp"
+        move from="Refused" to="LookingUp"
+        roles "page"
+        requires "panel is First" bound=#true
+    }
+    action "findNone" environment=#true description="no yes is stored: the site is refused, and the panel says so" {
+        move from="LookingUp" to="Refused"
+        roles "window"
+        requires "not (yes is Allowed) and panel is First" bound=#true
+        effect instance="bar" from="Nothing" to="AsksFirst"
+        effect instance="bar" from="SaysAllowed" to="AsksFirst"
+    }
+    action "findNoneGone" environment=#true description="no yes is stored, and the panel has moved on: the site is refused" {
+        move from="LookingUp" to="Refused"
+        roles "window"
+        requires "not (yes is Allowed) and panel is Second" bound=#true
+    }
+    action "findYes" environment=#true description="the yes is stored" {
+        move from="LookingUp" to="Reading"
+        roles "window"
+        requires "yes is Allowed" bound=#true
+    }
+    action "haveText" environment=#true description="the clipboard is read" {
+        move from="Reading" to="Checking"
+        roles "window"
+        requires "panel is First" bound=#true
+    }
+    action "haveTextGone" environment=#true description="the clipboard is read, and the panel has moved on: the text is dropped" {
+        move from="Reading" to="Refused"
+        roles "window"
+        requires "panel is Second" bound=#true
+    }
+    action "give" environment=#true description="the yes still stands: the page has the text" {
+        move from="Checking" to="Given"
+        roles "window"
+        requires "yes is Allowed and panel is First" bound=#true
+        effect instance="bar" from="AsksFirst" to="Nothing"
+        effect instance="bar" from="SaysAllowed" to="Nothing"
+    }
+    action "drop" environment=#true description="the yes is gone, or the panel has moved on: the text is dropped" {
+        move from="Checking" to="Refused"
+        roles "window"
+        requires "not (yes is Allowed) or panel is Second" bound=#true
+    }
+}
+
+machine "SecondRead" {
+    state "None" initial=#true terminal=#true observe="the second site has not tried"
+    state "Refused" terminal=#true observe="the second site was refused"
+    instance "second"
+
+    action "trySecond" environment=#true description="the second site's page reads the clipboard: refused, and the panel says so" {
+        move from="None" to="Refused"
+        roles "page"
+        requires "panel is Second" bound=#true
+        effect instance="bar" from="Nothing" to="AsksSecond"
+        effect instance="bar" from="AsksFirst" to="AsksSecond"
+        effect instance="bar" from="SaysAllowed" to="AsksSecond"
+    }
+}
+
+invariant "only-an-allowed-site-on-screen-reads" "not (read is Given and not (yes is Allowed and panel is First))"
+invariant "a-yes-is-for-one-site" "second in (None, Refused)"
+
+variant "looked-up-once" expect="only-an-allowed-site-on-screen-reads" description="what was read is given without looking for the yes again" {
+    remove "Read.give" "requires" from="yes is Allowed and panel is First"
+    remove "Read.drop"
+}
+
+variant "for-the-panel" expect="a-yes-is-for-one-site" description="a yes counts for whatever the panel shows" {
+    add "SecondRead" {
+        state "Given" terminal=#true observe="the second site has the text"
+        action "trySecondAllowed" environment=#true description="the second site's page reads the clipboard, on the first one's yes" {
+            move from="None" to="Given"
+            roles "page"
+            requires "panel is Second and yes is Allowed" bound=#true
+        }
+    }
+}

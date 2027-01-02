@@ -1112,6 +1112,9 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         _surface.EndWatchesOfSession(sessionId);
     }
 
+    /// <summary>The user closed the chat of this session id: nothing brings it back.</summary>
+    internal Action<string>? ClosedByUser { get; set; }
+
     private async Task CloseCoreAsync(string sessionId, CancellationToken ct)
     {
         await StopAgentAsync(sessionId, ct);
@@ -1121,6 +1124,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         catch (Exception ex) when (ex is not OperationCanceledException) { RpcErrorScrub.LogFault("acp queue forget", ex); }
         try { await _journal.ForgetAsync(sessionId, ct); }
         finally { _surface.ForgetPending(sessionId); }
+        ClosedByUser?.Invoke(sessionId);
         ServerLog.Log($"ACP session closed: id={sessionId}");
     }
 

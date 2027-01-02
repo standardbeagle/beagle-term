@@ -11,7 +11,7 @@ describe('buildAppMenu', () => {
     expect(ids).toEqual([
       'settings', 'shortcuts', 'help',
       'desktop-close', 'desktop-shutdown',
-      'build', 'update', 'report', 'feedback',
+      'build', 'update', 'changelog', 'report', 'feedback',
       'reload', 'exit', 'close-all'
     ]);
   });
@@ -51,6 +51,14 @@ describe('the build item', () => {
       buildAppMenu({ update: idle, channel }).flatMap((s) => s.items).find((i) => i.id === 'build')?.detail;
     expect(detail('Development build, today 11:20 AM')).toBe('Development build, today 11:20 AM');
     expect(detail()).toBe('what is running and what is coming');
+  });
+});
+
+describe("the what's new item", () => {
+  it('is there whether or not this install updates itself', () => {
+    const about = (update: UpdateState) => buildAppMenu({ update }).find((s) => s.id === 'about')!.items;
+    for (const update of [idle, { phase: 'disabled', currentVersion: '' } as UpdateState])
+      expect(about(update).find((i) => i.id === 'changelog')).toMatchObject({ label: "What's new…", testId: 'app-menu-changelog' });
   });
 });
 

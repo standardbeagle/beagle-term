@@ -2,7 +2,8 @@
 /**
  * The bridge in a browser panel's page (BrowserProxy.cs, bridge.js) answers the window that shows the panel, and nobody
  * else. What the page and its user do through it still works: a link and `window.open` to another site open in the panel
- * with the real address in its bar, and a sign-in in a frame or in a window of its own hands its answer back to the page.
+ * with the real address in its bar, and a sign-in in a frame hands its answer back to the page. A window of its own it does
+ * not get: neither the bridge nor the rules for the panel's frame would reach it.
  */
 import { test, expect, type Page } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
@@ -12,14 +13,14 @@ import { drive, openPanel, panelOf } from '../fixtures/browser-panel';
 
 const sitePage = (name: string, other: string) => `<!doctype html><title>${name}</title><h1>${name}</h1>
 <a id="link" href="${other}/there?q=1">To the other site</a><button id="open">Open the other site</button>
-<button id="signin">Sign in</button><output id="answer"></output><iframe id="frame" src="${other}/signin"></iframe>
+<button id="window">Open a window</button><output id="answer"></output><iframe id="frame" src="${other}/signin"></iframe>
 <script>
   document.getElementById('open').onclick = () => window.open('${other}/opened');
-  document.getElementById('signin').onclick = () => { window.open('').location = '${other}/signin'; };
+  document.getElementById('window').onclick = () => { document.getElementById('answer').textContent += window.open('') ? 'a window;' : 'no window;'; };
   addEventListener('message', (e) => { if (e.data && e.data.code) document.getElementById('answer').textContent += e.data.code + ' from ' + e.origin + ';'; });
 </script>`;
 const signInPage = `<!doctype html><title>Sign in</title><button id="yes">Yes, it is me</button><script>
-  document.getElementById('yes').onclick = () => (opener || parent).postMessage({ code: opener ? 'window' : 'frame' }, '*');
+  document.getElementById('yes').onclick = () => parent.postMessage({ code: 'frame' }, '*');
 </script>`;
 
 test.describe("a browser panel's bridge", () => {
@@ -89,10 +90,12 @@ test.describe("a browser panel's bridge", () => {
 
     await site.frameLocator('#frame').getByRole('button', { name: 'Yes, it is me' }).click();
     await expect(site.locator('#answer')).toHaveText(`frame from ${second};`);
-    const [popup] = await Promise.all([page.waitForEvent('popup'), site.getByRole('button', { name: 'Sign in' }).click()]);
-    await popup.getByRole('button', { name: 'Yes, it is me' }).click();
-    await expect(site.locator('#answer')).toHaveText(`frame from ${second};window from ${second};`);
-    await popup.close();
+    await site.getByRole('button', { name: 'Open a window' }).click();
+    await expect(site.locator('#answer')).toHaveText(`frame from ${second};no window;`);
+    const said = panel.getByTestId('browser-window-bar');
+    await expect(said.getByRole('button', { name: 'Open in system browser' })).toBeVisible();
+    await said.getByRole('button', { name: 'Close' }).click();
+    await expect(said).toHaveCount(0);
 
     await site.getByRole('link', { name: 'To the other site' }).click();
     await expect(site.getByRole('heading', { name: 'second' })).toBeVisible({ timeout: 30_000 });

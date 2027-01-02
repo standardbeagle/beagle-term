@@ -121,7 +121,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _projectTalkHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _processHandler.Conversations, _startHandler, _firstTaskHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _lifetimeHandler, _containerHandler, _cleanupHandler, _mergedCleanupHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler, _promptCacheHandler, _commandPolicyHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _lifetimeHandler, _containerHandler, _cleanupHandler, _conversationHandler, _mergedCleanupHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler, _promptCacheHandler, _commandPolicyHandler,
     ];
 
     /// <summary>
@@ -306,6 +306,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Settings.SettingsFile<Cleanup.CleanupSettings>? _cleanupSettings;
     private Cleanup.DiskCleanup? _diskCleanup;
     private Cleanup.CleanupRpcHandler _cleanupHandler = null!;
+    private Conversations.ConversationRpcHandler _conversationHandler = null!;
+    private Conversations.ConversationList _conversations = null!;
     private Branches.MergedCleanup? _mergedCleanup;
     private Branches.MergedCleanupRpcHandler _mergedCleanupHandler = null!;
     private Addons.AddonSupervisor? _addons;
@@ -635,6 +637,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             // What the user put off until a time that passed while no daemon ran.
             _noticeHandler.Store.WakeDue();
             _errands.Start();
+            _ = Task.Run(ForgetPastConversations);
         };
         void PosterGone(string pid)
         {
@@ -1285,6 +1288,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireLeftovers();
         WireContainers();
         WireCleanup();
+        WireConversations();
         WireAddons();
         WireServices();
         WireHistoryTests();
@@ -1437,6 +1441,52 @@ public sealed partial class SessionServer : IAsyncDisposable
             };
         }
         _cleanupHandler = new Cleanup.CleanupRpcHandler(_diskCleanup);
+    }
+
+    /// <summary>The conversations open panels have (docs/features/conversations.md). A test daemon reads its own folder only.</summary>
+    private void WireConversations()
+    {
+        var own = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
+        _conversations = new(() => _isolatedStateRoot is { } root ? [new(root, Path.Combine(root, "transcripts"))] : Conversations.PanelRecords.PlacesOfThisHost(),
+            own, LivePanels, WriteConversations, () => KnowsWhatRuns);
+        _conversationHandler = new(_conversations);
+    }
+
+    /// <summary>What the list reads from disk is there: the conversations, and the records that are queued to be written or deleted.</summary>
+    private bool WriteConversations()
+    {
+        try { if (_transcripts?.WrittenAsync().Wait(TranscriptsWritten) == false) return false; }
+        catch (AggregateException) { return false; }
+        return _follow.Save();
+    }
+
+    /// <summary>How long the list waits for the transcripts' writer, which a full disk can hold up.</summary>
+    private static readonly TimeSpan TranscriptsWritten = TimeSpan.FromSeconds(10);
+
+    private IReadOnlyList<Conversations.LivePanel> LivePanels() =>
+    [
+        .. _processHandler.LiveProcesses().Where(p => !IsOnAnotherComputer(p)).Select(p =>
+        {
+            var (agent, conversation) = p.CurrentResume is { } resume ? Conversations.PanelRecords.AgentOf(resume) : default;
+            return new Conversations.LivePanel(p.Id, p.DetectedAgent ?? agent ?? Conversations.PanelRecords.ProgramOf(p.Model.Command),
+                conversation ?? ConversationIn(p).Conversation, _processHandler.WorkCwdOf(p));
+        }),
+        .. _processHandler.LiveProcesses().Where(IsOnAnotherComputer).Select(p => new Conversations.LivePanel(p.Id, null, null, null,
+            _managerRegistry.TryGet(p.Model.SessionManagerId, out var m) && m.HostLabelElsewhere is { } host ? host : "another computer")),
+        .. _acpHandler.LiveChats().Select(c => new Conversations.LivePanel(c.ProcessId, AgentCatalog.AcpChat.Program, c.ConversationKey, c.Folder)),
+    ];
+
+    /// <summary>How long a past conversation is kept at least: what leads to it may be on its way from another server.</summary>
+    private static readonly TimeSpan PastConversationsKept = TimeSpan.FromDays(30);
+
+    /// <summary>Once per server: past conversations that no panel leads to any more go. None when that can't be told.</summary>
+    internal void ForgetPastConversations()
+    {
+        try
+        {
+            if (_conversations.Look() is { Complete: true, Forgotten.Count: > 0 } look) _follow.ForgetPast(look.Forgotten, DateTime.UtcNow - PastConversationsKept);
+        }
+        catch (Exception ex) { ServerLog.Log($"past conversations: not looked through ({ex.GetType().Name})"); }
     }
 
     /// <summary>Starts the passes that clean up the disk (<see cref="Cleanup.DiskCleanup"/>). Called by Program for the real daemon only.</summary>
@@ -1628,7 +1678,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Live = () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly).Select(_processHandler.ProjectTerminalOf),
             ResolveProject = (dir, fresh) =>
             {
-                var id = repos.Get(dir, refresh: fresh);
+                var id = fresh ? repos.GetCurrent(dir) : repos.Get(dir);
                 if (Projects.ProjectRegistry.KeyOf(id, dir) is not { } key) return null;
                 var entry = registry.Get(key);
                 // A folder counts only where the registry keeps it: a shell in the home directory is in no project.
