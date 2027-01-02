@@ -45,7 +45,7 @@ gets it as soon as it takes a line; until then it lies in its mailbox. Another a
 A yes or no is on what was on the screen. If something came since, the user is asked to look again.
 
 A notice tells the user what a finished task brought, or what is missing and why. It is one notice for a task, and it goes once they
-accepted the proof or sent it back.
+accepted the proof or sent it back. The phone lists it in its Inbox under "To review", with the proof in it.
 
 ## Private things
 
