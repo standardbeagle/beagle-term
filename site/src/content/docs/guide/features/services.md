@@ -32,8 +32,11 @@ bctl service list
 The list prints five columns: `NAME`, `STATE`, `RESTART`, `PROCESS`, and `COMMAND`. The number in `PROCESS` is BeagleTerm's own number for the terminal a service runs in, not the system's process ID, so you can't pass it to `kill`; use the commands on this page to stop or restart a service. If no services are declared on the host, it tells you to declare one with `bctl service add`. States you may see in `STATE` include:
 
 - `running`: the service is up.
-- `waiting to restart`: after a crash, with the time it will try again.
-- `stopped`: the service isn't running—you stopped it, its restart rule kept it down, or it hit a crash loop.
+- `waiting to restart (at <time>)`: after a crash, with the time it will try again.
+- `stopped`: you stopped it.
+- `ended`: it exited and its restart rule doesn't start it again.
+- `crash-loop`: it crashed three times in 10 minutes, so BeagleTerm stopped trying.
+- `missing`: its command isn't on this host.
 - `waiting`: only on a host where `tman` restarts programs, when `tman` can't be reached (see [hosts with tman](#upgrades-stops-and-hosts-with-tman)).
 - `stopping`: only on a host where `tman` restarts programs, while a stop is still finishing (see [hosts with tman](#upgrades-stops-and-hosts-with-tman)).
 
@@ -105,7 +108,7 @@ To stop and restart a leaking or stuck service cleanly before it crashes, add re
 bctl service add feed --recycle-mem 1g --recycle-after 24h --recycle-window 02:00-05:00 -- feed --watch
 ```
 
-Recycling needs a `tman` with `recycle` and a service running under `tman`. A service never runs under `tman` if its entry tells `tman` not to reserve cores and memory for it (`booking #false`), if its command books its own work (`fleet-run` or `tman`), or if it's a coding agent such as `claude`. When `tman` is missing, lacks `recycle`, or doesn't run the service, BeagleTerm keeps your rules in `services.kdl` without recycling it, and `bctl service list` notes `"not recycled: needs tman"`.
+Recycling needs a `tman` with `recycle` and a service running under `tman`. A service never runs under `tman` if its entry tells `tman` not to reserve cores and memory for it (`booking #false`), if its command books its own work (`fleet-run` or `tman`), or if it's a coding agent such as `claude`. When `tman` is missing, lacks `recycle`, or doesn't run the service, BeagleTerm keeps your rules in `services.kdl` without recycling it; the window's list notes `not recycled: needs tman`, and `bctl service list` says the same in a longer sentence.
 
 You can trigger a recycle on any combination of these conditions:
 
@@ -135,7 +138,7 @@ service "web" {
 }
 ```
 
-Manual edits apply within a few seconds. If an entry has a mistake, BeagleTerm leaves that entry as it was and `bctl service list` names the line. When another program writes an entry directly into `services.kdl` without asking the server, the **Inbox** (beta) posts one notice because the server will now run its command; entries with `supervised-by "outside"` don't trigger that notice unless the server ran them before or runs them now.
+Manual edits apply within a few seconds. If an entry has a mistake, BeagleTerm leaves that entry as it was and `bctl service list` names the line. Until you fix it, `bctl service add`, `stop`, `start`, and `remove` refuse to act because BeagleTerm won't rewrite a file with a mistake in it. When another program writes an entry directly into `services.kdl` without asking the server, the **Inbox** (beta) posts one notice because the server will now run its command; entries with `supervised-by "outside"` don't trigger that notice unless the server ran them before or runs them now.
 
 A host holds at most 64 services, with names of 1 to 40 letters, digits, `.`, `_`, or `-`. Set `supervised-by "outside"` when another supervisor restarts the program so BeagleTerm never starts, stops, or takes it over and only shows the terminal attached with `bctl service attach`.
 
