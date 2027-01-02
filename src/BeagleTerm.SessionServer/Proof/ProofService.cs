@@ -142,7 +142,7 @@ internal sealed class ProofService(ProofStore store, SettingsFile<ProofSettings>
             {
                 u.File.Write(part, 0, length);
                 u.Hash.AppendData(part, 0, length);
-                u.Received += length;
+                u.Received = offset + length;
                 u.At = Now;
                 if (u.Received < u.Bytes) return (u.Received, null);
                 if (Convert.ToHexStringLower(u.Hash.GetHashAndReset()) != u.Sha256) throw new Refusal("bad-file", "The file changed on the way (its SHA-256 differs); send it again");
