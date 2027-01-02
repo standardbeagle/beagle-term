@@ -125,7 +125,7 @@ public class WindowAuthorityInvariantTests
 
         [Ss + "Capabilities/UiActions/UiActionRpcHandler.cs::var userApproved = client.IsLocalWindow;"] =
             (Needs.Local, "action.remove of an installed or bundled action as the user: the local window is the user; a terminal asks them (UserConsent), a phone may not"),
-        [Ss + "SessionServer.cs::LocalWindows = () => _clients.Values.Where(c => c.IsLocalWindow),"] =
+        [Ss + "SessionServer.Wiring.cs::LocalWindows = () => _clients.Values.Where(c => c.IsLocalWindow),"] =
             (Needs.Local, "action.resulted for a terminal's run with no window showing that terminal: the desktop window opens its terminal"),
         [Ss + "Capabilities/ClaudeAccounts/ClaudeAccountsRpcHandler.cs::if (client.IsLocalWindow) return true;"] =
             (Needs.Local, "claudeacct.login/loginCancel/resume/announce: a sign-in replaces a folder's account and its page opens in a browser at the computer"),
@@ -217,7 +217,7 @@ public class WindowAuthorityInvariantTests
         [Ss + "Capabilities/UiActions/UiActionRpcHandler.cs::else if (client.IsWindow) by = \"window\";"] =
             (Needs.Any, "action.run: choosing an action from a menu or the palette is the user's on any device, like status.run; " +
                         "what it runs is an action a terminal or the user already put there, and its result opens only in the window that ran it"),
-        [Ss + "SessionServer.cs::WindowHolding = pid => _processHandler.TryGetOwnerClient(pid, out var c) && c.IsWindow ? c : null,"] =
+        [Ss + "SessionServer.Wiring.cs::WindowHolding = pid => _processHandler.TryGetOwnerClient(pid, out var c) && c.IsWindow ? c : null,"] =
             (Needs.Any, "action.resulted for a run a terminal started: told to the window showing that terminal; it grants nothing"),
         [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "status.run: clicking a status-bar item re-runs a command the desktop window already configured; it adds nothing"),
@@ -328,8 +328,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "telemetry.drain: only the desktop window's backend, the one process that sends, reads and empties the " +
                           "daemon's counts; a terminal's agent or a phone cannot"),
         // ---- definitions ------------------------------------------------------------------------
-        [Ss + "SessionServer.cs::public bool IsWindow => Volatile.Read(ref _window) == 1 && Volatile.Read(ref _processCaller) == 0;"] = (Needs.Definition, ""),
-        [Ss + "SessionServer.cs::public bool IsLocalWindow => IsWindow && Volatile.Read(ref _remoteWindow) == 0;"] = (Needs.Definition, ""),
+        [Ss + "ServerClient.cs::public bool IsWindow => Volatile.Read(ref _window) == 1 && Volatile.Read(ref _processCaller) == 0;"] = (Needs.Definition, ""),
+        [Ss + "ServerClient.cs::public bool IsLocalWindow => IsWindow && Volatile.Read(ref _remoteWindow) == 0;"] = (Needs.Definition, ""),
         [Ss + "CallerIdentity.cs::internal readonly record struct Caller(string? ProcessId, bool IsWindow, WindowOrigin Origin = WindowOrigin.Local)"] = (Needs.Definition, ""),
         [Ss + "CallerIdentity.cs::public bool IsLocalWindow => IsWindow && Origin == WindowOrigin.Local;"] = (Needs.Definition, ""),
         [Ss + "CallerIdentity.cs::return new Caller(processId, client.IsWindow, client.WindowOrigin);"] = (Needs.Definition, ""),

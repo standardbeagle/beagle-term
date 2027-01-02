@@ -66,28 +66,28 @@ src/BeagleTerm.SessionServer/Fleet::**  # phase 4: fleet daemon code becomes the
 src/BeagleTerm.SessionServer/ProcessRpcHandler.cs::fleet = admission.Wire,  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/ProcessRpcHandler.cs::var admission = await AdmitThroughFleetAsync(client, request, sessionManagerId, command, args, extraEnv, cancellationToken);  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/ProcessRpcHandler.Fleet.cs::*  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::Agents = _processHandler.FleetAgentFacts,  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::allocations = new Fleet.FleetAllocations(aggregates: _localMode, BeagleTermPaths.FleetMachinesPath)  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::? BeagleTermPaths.FleetResourcesPath  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::file = new Fleet.FleetResourceFile(_isolatedStateRoot is null  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::Fleet.FleetAllocations? allocations = null;  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::Fleet.FleetLeaseTable? table = null;  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::Fleet.FleetResourceFile? file = null;  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::_fleetHandler = new Fleet.FleetRpcHandler(table, file, _desktopHandler.Feed,  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::Agents = _processHandler.FleetAgentFacts,  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::allocations = new Fleet.FleetAllocations(aggregates: _localMode, BeagleTermPaths.FleetMachinesPath)  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::? BeagleTermPaths.FleetResourcesPath  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::file = new Fleet.FleetResourceFile(_isolatedStateRoot is null  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::Fleet.FleetAllocations? allocations = null;  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::Fleet.FleetLeaseTable? table = null;  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::Fleet.FleetResourceFile? file = null;  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::_fleetHandler = new Fleet.FleetRpcHandler(table, file, _desktopHandler.Feed,  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::_fleetHandler?.Dispose();  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::_fleetHandler?.OnProcessGone(pid);  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::if (_isolatedStateRoot is null && !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_FLEET"), "off", StringComparison.OrdinalIgnoreCase))  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::: Path.Combine(_isolatedStateRoot, "fleet-resources.json"), _unsavedChoices);  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::if (_isolatedStateRoot is null && !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_FLEET"), "off", StringComparison.OrdinalIgnoreCase))  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::: Path.Combine(_isolatedStateRoot, "fleet-resources.json"), _unsavedChoices);  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::private Fleet.FleetRpcHandler _fleetHandler = null!;  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::private void WireFleet()  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::private void WireFleet()  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::_processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _cop  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::RunCleanupStep("fleet", () => _fleetHandler.CleanupClient(client.Id));  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::table = new Fleet.FleetLeaseTable(resources: file.Load());  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::var home = _isolatedStateRoot is null ? Fleet.FleetHome.FromInventory(_localMode, BeagleTermPaths.FleetMachinesPath) : Fleet.FleetHome.Fixed(_localMode || _hubF  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::WireFleet();  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::_containerStop.LiveRuns = Fleet.TmanLiveRuns.ReadAsync;  # phase 4: fleet registers on the container duty's generic seam; moves with the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::if (allocations is not null) _backlogHandler.Service.Capacity = new Fleet.FleetBacklogCapacity(allocations);  # phase 4: fleet registers on the backlog's generic capacity seam; moves with the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::if (allocations is not null) _machineOutlookHandler.Source = new Fleet.FleetMachineOutlook(allocations);  # phase 4: fleet registers on the machine outlook's generic seam; moves with the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Clients.cs::RunCleanupStep("fleet", () => _fleetHandler.CleanupClient(client.Id));  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::table = new Fleet.FleetLeaseTable(resources: file.Load());  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::var home = _isolatedStateRoot is null ? Fleet.FleetHome.FromInventory(_localMode, BeagleTermPaths.FleetMachinesPath) : Fleet.FleetHome.Fixed(_localMode || _hubF  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::WireFleet();  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::_containerStop.LiveRuns = Fleet.TmanLiveRuns.ReadAsync;  # phase 4: fleet registers on the container duty's generic seam; moves with the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::if (allocations is not null) _backlogHandler.Service.Capacity = new Fleet.FleetBacklogCapacity(allocations);  # phase 4: fleet registers on the backlog's generic capacity seam; moves with the plugin process
+src/BeagleTerm.SessionServer/SessionServer.Wiring.cs::if (allocations is not null) _machineOutlookHandler.Source = new Fleet.FleetMachineOutlook(allocations);  # phase 4: fleet registers on the machine outlook's generic seam; moves with the plugin process
 tools/bctl/agent-plugin/beagleterm/hooks/hooks.json::{ "type": "command", "command": "bctl fleet hook pre-agent", "timeout": 900 }  # phase 2: bctl verbs, MCP tools and skills become the plugin's
 tools/bctl/agent-plugin/beagleterm/hooks/hooks.json::{ "type": "command", "command": "bctl fleet hook subagent-stop", "timeout": 30 },  # phase 2: bctl verbs, MCP tools and skills become the plugin's
 tools/bctl/agent-plugin/beagleterm/skills/beagleterm-fleet::**  # phase 2: bctl verbs, MCP tools and skills become the plugin's
