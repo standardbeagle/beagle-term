@@ -18,7 +18,7 @@ public sealed class GitHistoryApplyServiceTests
     public async Task Fold_MovesTheBranch_AndTouchesNothingElse()
     {
         using var repo = Feature();
-        var old = repo.Git("rev-parse", "feature");
+        var old = repo.HashOf("c");
         // Every kind of work git could lose: staged, edited, untracked.
         repo.Write("staged.txt", "staged\n");
         repo.Git("add", "staged.txt");
@@ -44,7 +44,7 @@ public sealed class GitHistoryApplyServiceTests
     {
         using var repo = Feature();
         repo.Git("commit", "-q", "--amend", "--author", "Zoë <zoe@example.com>", "--date", "2001-02-03T04:05:06+0700", "-m", "c\n\nbody");
-        var plan = Plan(repo, "b a c");
+        var plan = new HistoryPlan([.. Plan(repo, "b a").Steps, [repo.Git("rev-parse", "HEAD")]], []);
         plan = plan with { Messages = [new(plan.Steps[0][0], "b, said better\n\nWith a reason: 🦴")] };
 
         var applied = await Apply(repo, plan);
@@ -69,7 +69,7 @@ public sealed class GitHistoryApplyServiceTests
     public async Task TheRestorePoint_KeepsTheOldCommitsThroughGc()
     {
         using var repo = Feature();
-        var old = repo.Git("rev-parse", "feature");
+        var old = repo.HashOf("c");
         var applied = await Apply(repo, "a+b+c");
 
         repo.Git("reflog", "expire", "--expire=now", "--all");
@@ -92,15 +92,14 @@ public sealed class GitHistoryApplyServiceTests
         var applied = await Apply(repo, "a+b c", after: at => { if (at == step) theirs = repo.Commit("Theirs", ("t.txt", "t\n")); });
 
         Assert.Equal(HistoryApplyRefusal.BranchMoved, applied.Refusal);
-        Assert.Equal(theirs, repo.Git("rev-parse", "feature"));
-        Assert.Empty(Refs(repo, "refs/beagle/"));
+        AssertOnlyTheBranch(repo, theirs);
     }
 
     [SkippableFact]
     public async Task ARestorePointThatIsGone_StopsTheMove()
     {
         using var repo = Feature();
-        var old = repo.Git("rev-parse", "feature");
+        var old = repo.HashOf("c");
 
         var applied = await Apply(repo, "a+b c", after: at =>
         {
@@ -108,28 +107,26 @@ public sealed class GitHistoryApplyServiceTests
         });
 
         Assert.NotNull(applied.Refusal);
-        Assert.Equal(old, repo.Git("rev-parse", "feature"));
-        Assert.Empty(Refs(repo, "refs/beagle/"));
+        AssertOnlyTheBranch(repo, old);
     }
 
     [SkippableFact]
     public async Task GcBeforeOurRefHoldsTheNewCommits_MovesNothing()
     {
         using var repo = Feature();
-        var old = repo.Git("rev-parse", "feature");
+        var old = repo.HashOf("c");
 
         var applied = await Apply(repo, "a+b c", after: at => { if (at == "stored") repo.Git("gc", "-q", "--prune=now"); });
 
         Assert.Equal(HistoryPreviewRefusal.Failed, applied.Refusal);
-        Assert.Equal(old, repo.Git("rev-parse", "feature"));
-        Assert.Empty(Refs(repo, "refs/beagle/"));
+        AssertOnlyTheBranch(repo, old);
     }
 
     [SkippableFact]
     public async Task ARebaseStartedMeanwhile_StopsTheMove()
     {
         using var repo = Feature();
-        var old = repo.Git("rev-parse", "feature");
+        var old = repo.HashOf("c");
 
         var applied = await Apply(repo, "a+b c", after: at =>
         {
@@ -137,8 +134,7 @@ public sealed class GitHistoryApplyServiceTests
         });
 
         Assert.Equal(HistoryPreviewRefusal.InProgress, applied.Refusal);
-        Assert.Equal(old, repo.Git("rev-parse", "feature"));
-        Assert.Empty(Refs(repo, "refs/beagle/"));
+        AssertOnlyTheBranch(repo, old);
     }
 
     [SkippableTheory]
@@ -148,7 +144,7 @@ public sealed class GitHistoryApplyServiceTests
     public async Task AnythingOtherThanWhatTheUserSaw_IsRefused(string what, string refusal)
     {
         using var repo = Feature();
-        var old = repo.Git("rev-parse", "feature");
+        var old = repo.HashOf("c");
         var other = new string('1', old.Length);
 
         var applied = await Apply(repo, "a+b c", seen: s => what switch
@@ -159,8 +155,7 @@ public sealed class GitHistoryApplyServiceTests
         });
 
         Assert.Equal(refusal, applied.Refusal);
-        Assert.Equal(old, repo.Git("rev-parse", "feature"));
-        Assert.Empty(Refs(repo, "refs/beagle/"));
+        AssertOnlyTheBranch(repo, old);
     }
 
     [SkippableFact]
@@ -174,7 +169,7 @@ public sealed class GitHistoryApplyServiceTests
     public async Task FilesThatChange_AreChangedByGit_AndTheUsersOwnWorkStays()
     {
         using var repo = Feature();
-        var old = repo.Git("rev-parse", "feature");
+        var old = repo.HashOf("c");
         repo.Write("staged.txt", "staged\n");
         repo.Git("add", "staged.txt");
         repo.Write("a.txt", "edited\n");
@@ -204,22 +199,19 @@ public sealed class GitHistoryApplyServiceTests
     [InlineData("ignored")]
     public async Task WorkThatIsInTheWay_StopsGitBeforeAnythingChanges(string how)
     {
-        using var repo = Feature();
-        repo.Git("checkout", "-q", "main");
-        repo.Commit("New on main", ("n.txt", "theirs\n"), ("shared.txt", "theirs\n"));
-        repo.Git("checkout", "-q", "feature");
+        using var repo = Feature(new PreparedCommit("main", "New on main", ("n.txt", "theirs\n"), ("shared.txt", "theirs\n")));
         var file = how is "edited" or "staged" ? "shared.txt" : "n.txt";
         repo.Write(file, "mine\n");
         if (how == "staged") repo.Git("add", file);
         if (how == "ignored") File.WriteAllText(Path.Combine(repo.Path, ".git", "info", "exclude"), "n.txt\n");
-        var (old, before) = (repo.Git("rev-parse", "feature"), Files(repo));
+        var (old, before) = (repo.HashOf("c"), Files(repo));
 
         var applied = await Apply(repo, "a b c");
 
         Assert.Equal(HistoryApplyRefusal.GitRefused, applied.Refusal);
         Assert.Contains(file, applied.Message);
-        Assert.Equal((old, before), (repo.Git("rev-parse", "feature"), Files(repo)));
-        Assert.Empty(Refs(repo, "refs/beagle/"));
+        Assert.Equal(before, Files(repo));
+        AssertOnlyTheBranch(repo, old);
         Assert.Null(await Service().UnfinishedAsync(repo.Path));
     }
 
@@ -235,9 +227,7 @@ public sealed class GitHistoryApplyServiceTests
     [SkippableFact]
     public async Task AFolderTheNewVersionDoesNotHave_CanBeTheOneAskedFrom()
     {
-        using var repo = Feature();
-        Directory.CreateDirectory(Path.Combine(repo.Path, "sub"));
-        repo.Commit("d", ("sub/d.txt", "d\n"));
+        using var repo = Feature(new PreparedCommit("feature", "d", ("sub/d.txt", "d\n")));
 
         var applied = await Apply(repo, Plan(repo, "a b c", "d"), from: "sub");
 
@@ -248,7 +238,7 @@ public sealed class GitHistoryApplyServiceTests
     [SkippableFact]
     public async Task AFileThatGitWroteAndNowIgnores_IsNotCalledUnchanged()
     {
-        using var repo = Feature();
+        using var repo = Feature(NewOnMain());
         WhileFilesChange(repo, repo.KillsTheApply());
         File.WriteAllText(Path.Combine(repo.Path, ".git", "info", "exclude"), "n.txt\n");
 
@@ -269,12 +259,12 @@ public sealed class GitHistoryApplyServiceTests
     public async Task WhenOnlyTheIndexChanged_ItIsNotCalledUnchanged()
     {
         using var repo = Feature();
-        var (one, two) = (repo.Git("rev-parse", "main"), repo.Git("rev-parse", "feature"));
+        var (one, two) = (repo.HashOf("Base"), repo.HashOf("c"));
         Directory.CreateDirectory(Path.Combine(repo.Path, "sub"));
         foreach (var (subject, at) in new[] { ("d", one), ("e", two) })
         {
             repo.Git("update-index", "--add", "--cacheinfo", $"160000,{at},sub");
-            repo.Git("commit", "-q", "-m", subject);
+            repo.Commit(subject);
         }
         repo.Hook("reference-transaction", "[ \"$1\" = prepared ] || exit 0; while read o n r; do [ \"$r\" = refs/heads/feature ] && exit 1; done; exit 0");
 
@@ -290,10 +280,8 @@ public sealed class GitHistoryApplyServiceTests
     public async Task AFolderThatBecomesALink_IsNoFileLeftBehind()
     {
         Skip.If(OperatingSystem.IsWindows(), "a link there needs a privilege");
-        using var repo = Feature();
-        var (d, e) = (Path.Combine(repo.Path, "d"), Path.Combine(repo.Path, "e"));
-        Directory.CreateDirectory(e);
-        repo.Commit("d", ("e/f.txt", "f\n"));
+        using var repo = Feature(new PreparedCommit("feature", "d", ("e/f.txt", "f\n")));
+        var d = Path.Combine(repo.Path, "d");
         File.CreateSymbolicLink(d, "e");
         repo.Git("add", "d");
         repo.Git("commit", "-q", "-m", "e");
@@ -314,28 +302,24 @@ public sealed class GitHistoryApplyServiceTests
     [SkippableFact]
     public async Task ADeletionThatIsNotCommitted_IsNotUndone()
     {
-        using var repo = Feature();
-        repo.Git("checkout", "-q", "main");
-        repo.Commit("New on main", ("shared.txt", "theirs\n"));
-        repo.Git("checkout", "-q", "feature");
+        using var repo = Feature(new PreparedCommit("main", "New on main", ("shared.txt", "theirs\n")));
         File.Delete(Path.Combine(repo.Path, "shared.txt"));
-        var old = repo.Git("rev-parse", "feature");
+        var old = repo.HashOf("c");
 
         var applied = await Apply(repo, "a b c");
 
         Assert.Equal((HistoryApplyRefusal.BringsBack, "shared.txt"), (applied.Refusal, applied.Message));
         Assert.False(File.Exists(Path.Combine(repo.Path, "shared.txt")));
-        Assert.Equal(old, repo.Git("rev-parse", "feature"));
-        Assert.Empty(Refs(repo, "refs/beagle/"));
+        AssertOnlyTheBranch(repo, old);
     }
 
     [SkippableFact]
     public async Task ASubmoduleThatWouldGo_StopsApply()
     {
         using var repo = Feature();
-        repo.Git("update-index", "--add", "--cacheinfo", "160000," + repo.Git("rev-parse", "main") + ",sub");
+        repo.Git("update-index", "--add", "--cacheinfo", "160000," + repo.HashOf("Base") + ",sub");
         Directory.CreateDirectory(Path.Combine(repo.Path, "sub"));
-        repo.Git("commit", "-q", "-m", "d");
+        repo.Commit("d");
         repo.Write(Path.Combine("sub", "mine.txt"), "mine\n");
 
         var applied = await Apply(repo, Plan(repo, "a b c", "d"));
@@ -349,11 +333,8 @@ public sealed class GitHistoryApplyServiceTests
     public async Task AFileThatGitCouldNotWrite_IsNamed()
     {
         Skip.If(OperatingSystem.IsWindows() || Environment.UserName == "root", "needs a folder this user may not write in");
-        using var repo = Feature();
+        using var repo = Feature(new("feature", "d", ("d/f.txt", "one\n")), new("feature", "e", ("d/f.txt", "two\n"), ("d/g.txt", "new\n")));
         var folder = Path.Combine(repo.Path, "d");
-        Directory.CreateDirectory(folder);
-        repo.Commit("d", ("d/f.txt", "one\n"));
-        repo.Commit("e", ("d/f.txt", "two\n"), ("d/g.txt", "new\n"));
         File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         try
         {
@@ -372,7 +353,7 @@ public sealed class GitHistoryApplyServiceTests
     [SkippableFact]
     public async Task ACommitMadeWhileGitChangesFiles_IsNamed()
     {
-        using var repo = Feature();
+        using var repo = Feature(NewOnMain());
         var theirs = repo.Git("commit-tree", "-p", "feature", "-m", "theirs", "feature^{tree}");
         WhileFilesChange(repo, "git update-ref refs/heads/feature " + theirs);
 
@@ -385,9 +366,9 @@ public sealed class GitHistoryApplyServiceTests
     [SkippableFact]
     public async Task GitKilledHalfway_IsExplained_AndTheCommandsShownPutItRight()
     {
-        using var repo = Feature();
-        var old = repo.Git("rev-parse", "feature");
-        WhileFilesChange(repo, repo.KillsTheApply(), ("shared.txt", "theirs\n"));
+        using var repo = Feature(NewOnMain(("shared.txt", "theirs\n")));
+        var old = repo.HashOf("c");
+        WhileFilesChange(repo, repo.KillsTheApply());
         repo.Write("a.txt", "mine\n");
         repo.Write("new.txt", "mine too\n");
 
@@ -432,9 +413,7 @@ public sealed class GitHistoryApplyServiceTests
     [SkippableFact]
     public async Task AConflictWithoutAnAnswer_IsRefused()
     {
-        using var repo = new ScratchRepo("history-apply");
-        repo.Commit("a", ("a.txt", "1\n"));
-        repo.Commit("b", ("a.txt", "2\n"));
+        using var repo = Prepared(new("feature", "a", ("a.txt", "1\n")), new("feature", "b", ("a.txt", "2\n")));
 
         Assert.Equal(HistoryApplyRefusal.OpenQuestion, (await Apply(repo, "b a")).Refusal);
     }
@@ -443,9 +422,7 @@ public sealed class GitHistoryApplyServiceTests
     [SkippableFact]
     public async Task FoldingTwoCommitsOnOneLineTheOtherWayRound_NeedsNoAnswer_AndChangesNoFile()
     {
-        using var repo = new ScratchRepo("history-apply");
-        repo.Commit("a", ("a.txt", "1\n"));
-        repo.Commit("b", ("a.txt", "2\n"));
+        using var repo = Prepared(new("feature", "a", ("a.txt", "1\n")), new("feature", "b", ("a.txt", "2\n")));
         var files = Files(repo);
         var tree = repo.Git("rev-parse", "feature^{tree}");
 
@@ -482,14 +459,13 @@ public sealed class GitHistoryApplyServiceTests
     {
         using var repo = Feature();
         repo.Hook(hook, "exit 1");
-        var old = repo.Git("rev-parse", "feature");
+        var old = repo.HashOf("c");
         var plan = Plan(repo, "a b c");
 
         var applied = await Apply(repo, plan with { Messages = [new(plan.Steps[1][0], "better")] });
 
         Assert.Equal(HistoryApplyRefusal.HookRefused, applied.Refusal);
-        Assert.Equal(old, repo.Git("rev-parse", "feature"));
-        Assert.Empty(Refs(repo, "refs/beagle/"));
+        AssertOnlyTheBranch(repo, old);
     }
 
     [SkippableFact]
@@ -497,7 +473,7 @@ public sealed class GitHistoryApplyServiceTests
     {
         Skip.If(InstalledGit.Version < new Version(2, 40), "git hook run --to-stdin came with 2.40");
         using var repo = Feature();
-        var old = repo.Git("rev-parse", "feature");
+        var old = repo.HashOf("c");
         repo.Hook("commit-msg", "echo 'Checked: yes' >> \"$1\"");
         repo.Hook("post-rewrite", "echo \"$1\" > .git/heard; cat >> .git/heard");
         var plan = Plan(repo, "a b c");
@@ -511,10 +487,8 @@ public sealed class GitHistoryApplyServiceTests
     /// <summary>The middle one of three commits, with two changes, in two pieces. The names are those of <see cref="Plan"/>.</summary>
     private static (ScratchRepo Repo, string Old, Func<string, HistoryPlan> Plan) TwoThings()
     {
-        var repo = new ScratchRepo("history-apply");
-        repo.Commit("a", ("a.txt", "1\n2\n3\n"));
-        var both = repo.Commit("b", ("a.txt", "one\n2\nthree\n"));
-        repo.Commit("c", ("c.txt", "c\n"));
+        var repo = Prepared(new("feature", "a", ("a.txt", "1\n2\n3\n")), new("feature", "b", ("a.txt", "one\n2\nthree\n")), PreparedCommit.On("feature", "c"));
+        var both = repo.HashOf("b");
         var hashes = Plan(repo, "a b c").Steps.Select(s => s[0]).ToArray();
         return (repo, both, steps => new HistoryPlan(
             [.. steps.Split(' ').Select(s => (IReadOnlyList<string>)[.. s.Split('+').Select(n => hashes[n[0] - 'a'] + n[1..])])], [],
@@ -530,7 +504,7 @@ public sealed class GitHistoryApplyServiceTests
         repo.Write("a.txt", "not committed\n");
         repo.Write("staged.txt", "staged\n");
         repo.Git("add", "staged.txt");
-        var (old, before) = (repo.Git("rev-parse", "feature"), Files(repo));
+        var (old, before) = (repo.HashOf("c"), Files(repo));
 
         var applied = await Apply(repo, plan("a b/1 b/2 c") with { Messages = [new(both + "/1", "third line"), new(both + "/2", "first line")] });
 
@@ -591,7 +565,7 @@ public sealed class GitHistoryApplyServiceTests
         using var _ = repo;
         repo.Write("c.txt", "fixed\n");
         repo.Write("new.txt", "new\n");
-        var old = repo.Git("rev-parse", "feature");
+        var old = repo.HashOf("c");
 
         var applied = await Apply(repo, plan("a b/1 b/2 c") with { Uncommitted = [new("new.txt", both + "/1")] });
 
@@ -623,7 +597,7 @@ public sealed class GitHistoryApplyServiceTests
     {
         Skip.If(OperatingSystem.IsWindows(), "the hook kills git by its process id");
         using var repo = Feature();
-        var old = repo.Git("rev-parse", "feature");
+        var old = repo.HashOf("c");
         var commit = theirs ? "git update-ref refs/heads/feature $(git commit-tree 'feature^{tree}' -p feature -m Theirs)" : ":";
         repo.Hook("reference-transaction", $$"""
             [ "$1" = committed ] && [ ! -e .git/killed ] && grep -q ' refs/heads/feature$' || exit 0
@@ -665,7 +639,7 @@ public sealed class GitHistoryApplyServiceTests
         var odd = repo.Git("hash-object", "-t", "commit", "-w", "--literally", repo.Beside("odd"));
         repo.Git("reset", "-q", "--soft", odd);
 
-        var applied = await Apply(repo, "b a c");
+        var applied = await Apply(repo, new HistoryPlan([.. Plan(repo, "b a").Steps, [odd]], []));
 
         Assert.Equal(HistoryApplyRefusal.CannotKeep, applied.Refusal);
         Assert.Equal(odd, repo.Git("rev-parse", "feature"));
@@ -769,7 +743,7 @@ public sealed class GitHistoryApplyServiceTests
         using var repo = Feature();
         var applied = await Apply(repo, "a+c b");
         var points = new GitRestorePointService(new GitHistoryPreviewService());
-        var main = repo.Git("rev-parse", "main");
+        var main = repo.HashOf("Base");
         var feature = repo.Git("rev-parse", "feature");
 
         Task<bool> Delete(string name, string hash, int? told = null) => points.DeleteAsync(repo.Path, name, hash, told);
@@ -885,19 +859,12 @@ public sealed class GitHistoryApplyServiceTests
     /// <summary>a.txt changed and n.txt new for the commit a, c.txt deleted for the commit c; staged.txt is staged and stays so.</summary>
     private static (ScratchRepo Repo, HistoryPlan Plan) WithChangedFiles(string? staged = null, bool newBase = false)
     {
-        var repo = Feature();
-        if (newBase)
-        {
-            repo.Git("checkout", "-q", "main");
-            repo.Commit("Upstream", ("up.txt", "up\n"));
-            repo.Git("checkout", "-q", "feature");
-        }
+        var repo = newBase ? Feature(new PreparedCommit("main", "Upstream", ("up.txt", "up\n"))) : Feature();
         repo.Write("a.txt", "a, fixed\n");
         repo.Write("n.txt", "new\n");
         File.Delete(Path.Combine(repo.Path, "c.txt"));
         repo.Write("staged.txt", "staged\n");
-        repo.Git("add", "staged.txt");
-        if (staged is not null) repo.Git("add", staged);
+        repo.Git(["add", "staged.txt", .. staged is null ? Array.Empty<string>() : [staged]]);
         var plan = Plan(repo, "a b c");
         return (repo, plan with { Uncommitted = [new("a.txt", plan.Steps[0][0]), new("n.txt", plan.Steps[0][0]), new("c.txt", plan.Steps[2][0])] });
     }
@@ -913,7 +880,7 @@ public sealed class GitHistoryApplyServiceTests
     {
         var (repo, plan) = WithChangedFiles(staged);
         using var _ = repo;
-        var (before, old) = (Work(repo), repo.Git("rev-parse", "HEAD"));
+        var (before, old) = (Work(repo), repo.HashOf("c"));
         var written = File.GetLastWriteTimeUtc(Path.Combine(repo.Path, "a.txt"));
 
         var applied = await Apply(repo, plan);
@@ -941,16 +908,25 @@ public sealed class GitHistoryApplyServiceTests
     }
 
     [SkippableFact]
+    public async Task ChangedFiles_AreOnlyInTheCommitThatEachWasChosenFor()
+    {
+        using var repo = Feature();
+        repo.Write("a.txt", "a, fixed\n");
+        repo.Write("b.txt", "b, fixed\n");
+        var plan = Plan(repo, "a b c");
+
+        var applied = await Apply(repo, plan with { Uncommitted = [new("a.txt", plan.Steps[2][0]), new("b.txt", plan.Steps[1][0])] });
+
+        Assert.Null(applied.Refusal);
+        Assert.Equal("c\n\na.txt\nc.txt\nb\n\nb.txt\na\n\na.txt", repo.Git("log", "--format=%s", "--name-only", "main..feature"));
+        Assert.Equal(("a", "b, fixed"), (repo.Git("show", "feature~1:a.txt"), repo.Git("show", "feature~1:b.txt")));
+    }
+
+    [SkippableFact]
     public async Task AChangedFile_ThatMainChangedToo_GetsBoth_AndComesBackAsItWas()
     {
-        using var repo = new ScratchRepo("history-apply");
-        repo.Commit("a", ("a.txt", "one\n\n\n\ntwo\n"));
-        var body = "main\n" + File.ReadAllText(Path.Combine(repo.Path, "a.txt"));
-        repo.Git("branch", "-f", "main", "feature");
-        repo.Commit("b", ("b.txt", "b\n"));
-        repo.Git("checkout", "-q", "main");
-        repo.Commit("Upstream", ("a.txt", body));
-        repo.Git("checkout", "-q", "feature");
+        using var repo = Prepared(new("main", "a", ("a.txt", "one\n\n\n\ntwo\n")), PreparedCommit.On("feature", "b") with { From = "a" },
+            new("main", "Upstream", ("a.txt", "main\none\n\n\n\ntwo\n")));
         repo.Write("a.txt", "one\n\n\n\ntwo, mine\n");
         var before = Work(repo);
         var plan = Plan(repo, "b");
@@ -968,17 +944,19 @@ public sealed class GitHistoryApplyServiceTests
         .Select(i => (edits.FirstOrDefault(e => e.Line == i).Text ?? $"line {i}") + "\n"));
 
     /// <summary>Two changes in p.txt, and the first of them chosen for the commit p, below the commit "later".</summary>
-    private static async Task<(ScratchRepo Repo, HistoryPlan Plan)> WithChosenChange(bool staged, bool crLf = false)
+    /// <param name="upstream">A commit that is new on main.</param>
+    /// <param name="onMain">The commit p is on main already, and the change is chosen for "later".</param>
+    private static async Task<(ScratchRepo Repo, HistoryPlan Plan)> WithChosenChange(
+        bool staged, bool crLf = false, PreparedCommit? upstream = null, bool onMain = false)
     {
-        var repo = new ScratchRepo("history-apply");
+        var repo = Prepared([new(onMain ? "main" : "feature", "p", ("p.txt", Lines())), PreparedCommit.On("feature", "later") with { From = onMain ? "p" : null },
+            .. upstream is null ? Array.Empty<PreparedCommit>() : [upstream]]);
         if (crLf) repo.Git("config", "core.autocrlf", "true");
-        repo.Commit("p", ("p.txt", Lines()));
-        repo.Commit("later", ("later.txt", "later\n"));
         repo.Write("p.txt", Lines((3, "chosen"), (15, "rest")).ReplaceLineEndings(crLf ? "\r\n" : "\n"));
         if (staged) repo.Git("add", "p.txt");
         var changes = await new GitHistoryPreviewService().OpenChangesAsync(repo.Path, "p.txt");
         Assert.Equal([3, 15], Assert.Single(changes.Files).Parts.Select(p => p.Line));
-        var plan = Plan(repo, "p later");
+        var plan = Plan(repo, onMain ? "later" : "p later");
         return (repo, plan with { Chosen = [new("p.txt", plan.Steps[0][0], [0], changes.Diff!)] });
     }
 
@@ -1018,23 +996,15 @@ public sealed class GitHistoryApplyServiceTests
     [InlineData(true)]
     public async Task AChosenChange_InAFileThatMainChangedToo_StopsApply_BecauseTheRestIsInTheWay(bool staged)
     {
-        var (repo, plan) = await WithChosenChange(staged);
+        var (repo, plan) = await WithChosenChange(staged, upstream: new("main", "Upstream", ("p.txt", Lines((20, "main")))), onMain: true);
         using var _ = repo;
-        // On another commit of the same branch, so that the file it is chosen from stays the same.
-        repo.Git("stash", "-q");
-        repo.Git("branch", "-f", "main", "feature~1");
-        repo.Git("checkout", "-q", "main");
-        repo.Commit("Upstream", ("p.txt", Lines((20, "main"))));
-        repo.Git("checkout", "-q", "feature");
-        repo.Git("stash", "pop", "-q", "--index");
-        plan = Plan(repo, "later") with { Chosen = [plan.Chosen[0] with { Into = plan.Steps[1][0] }] };
         var (before, old) = (Work(repo), repo.Git("rev-parse", "HEAD"));
 
         var applied = await Apply(repo, plan);
 
         Assert.Equal((HistoryApplyRefusal.RestInTheWay, "p.txt"), (applied.Refusal, applied.Message));
-        Assert.Equal((before, old), (Work(repo), repo.Git("rev-parse", "feature")));
-        Assert.Empty(Refs(repo, "refs/beagle/"));
+        Assert.Equal(before, Work(repo));
+        AssertOnlyTheBranch(repo, old);
     }
 
     [SkippableFact]
@@ -1057,8 +1027,7 @@ public sealed class GitHistoryApplyServiceTests
     [SkippableFact]
     public async Task AChosenChange_OfAStagedFileThatIsCommittedWithCrLf_GoesIn()
     {
-        using var repo = new ScratchRepo("history-apply");
-        repo.Commit("p", ("p.txt", Lines().ReplaceLineEndings("\r\n")));
+        using var repo = Prepared(new PreparedCommit("feature", "p", ("p.txt", Lines().ReplaceLineEndings("\r\n"))));
         // git keeps CR LF in a file that is committed with it.
         repo.Git("config", "core.autocrlf", "true");
         var text = Lines((3, "chosen"), (15, "rest")).ReplaceLineEndings("\r\n");
@@ -1078,15 +1047,9 @@ public sealed class GitHistoryApplyServiceTests
     [SkippableFact]
     public async Task AllChangesChosen_IsLikeTheWholeFile_AlsoWhenMainChangedItToo()
     {
-        var (repo, plan) = await WithChosenChange(staged: false);
+        var (repo, plan) = await WithChosenChange(staged: false, upstream: new("main", "Upstream", ("p.txt", Lines((20, "main")))), onMain: true);
         using var _ = repo;
-        repo.Git("stash", "-q");
-        repo.Git("branch", "-f", "main", "feature~1");
-        repo.Git("checkout", "-q", "main");
-        repo.Commit("Upstream", ("p.txt", Lines((20, "main"))));
-        repo.Git("checkout", "-q", "feature");
-        repo.Git("stash", "pop", "-q");
-        plan = Plan(repo, "later") with { Chosen = [plan.Chosen[0] with { Into = plan.Steps[1][0], Parts = [0, 1] }] };
+        plan = plan with { Chosen = [plan.Chosen[0] with { Parts = [0, 1] }] };
         var before = Work(repo);
 
         var applied = await Apply(repo, plan);
@@ -1103,13 +1066,8 @@ public sealed class GitHistoryApplyServiceTests
     [InlineData(true)]
     public async Task WhenGitRefuses_AFileWithAChosenChangeIsAsBefore(bool staged)
     {
-        var (repo, plan) = await WithChosenChange(staged);
+        var (repo, plan) = await WithChosenChange(staged, upstream: new("main", "Upstream", ("mine.txt", "theirs\n")));
         using var _ = repo;
-        repo.Git("stash", "-q");
-        repo.Git("checkout", "-q", "main");
-        repo.Commit("Upstream", ("mine.txt", "theirs\n"));
-        repo.Git("checkout", "-q", "feature");
-        repo.Git("stash", "pop", "-q", "--index");
         repo.Write("mine.txt", "in the way\n");
         var before = Work(repo);
 
@@ -1125,23 +1083,17 @@ public sealed class GitHistoryApplyServiceTests
     [InlineData("a.txt")]
     public async Task WhenGitRefuses_TheChangedFilesAreUncommittedAsBefore(string? staged)
     {
-        var (repo, plan) = WithChangedFiles(staged);
+        var (repo, plan) = WithChangedFiles(staged, newBase: true);
         using var _ = repo;
-        repo.Git("stash", "-q", "-u");
-        repo.Git("checkout", "-q", "main");
-        repo.Commit("Upstream", ("mine.txt", "theirs\n"));
-        repo.Git("checkout", "-q", "feature");
-        repo.Git("stash", "pop", "-q", "--index");
-        repo.Write("mine.txt", "in the way\n");
-        var (before, old) = (Work(repo), repo.Git("rev-parse", "HEAD"));
+        repo.Write("up.txt", "in the way\n");
+        var (before, old) = (Work(repo), repo.HashOf("c"));
 
         var applied = await Apply(repo, plan);
 
         Assert.Equal(HistoryApplyRefusal.GitRefused, applied.Refusal);
         Assert.Null(applied.StillOnTop);
-        Assert.Equal(old, repo.Git("rev-parse", "feature"));
+        AssertOnlyTheBranch(repo, old);
         Assert.Equal(before, Work(repo));
-        Assert.Empty(Refs(repo, "refs/beagle/"));
     }
 
     [SkippableFact]
@@ -1259,7 +1211,7 @@ public sealed class GitHistoryApplyServiceTests
         var (repo, plan) = WithChangedFiles(newBase: true);
         using var _ = repo;
         repo.Write("up.txt", "in the way\n");
-        var old = repo.Git("rev-parse", "HEAD");
+        var old = repo.HashOf("c");
 
         var applied = await Apply(repo, plan, after: at => { if (at == "on-top") OnlyStage(repo, "a.txt", "later\n"); });
 
@@ -1288,7 +1240,7 @@ public sealed class GitHistoryApplyServiceTests
     {
         var (repo, plan) = WithChangedFiles(newBase: true);
         using var _ = repo;
-        var old = repo.Git("rev-parse", "HEAD");
+        var old = repo.HashOf("c");
 
         var applied = await Apply(repo, plan, after: at => { if (at == "on-top") File.WriteAllText(Path.Combine(repo.Path, ".git", "index.lock"), ""); });
 
@@ -1320,14 +1272,9 @@ public sealed class GitHistoryApplyServiceTests
     [InlineData("one\r\n\r\n\r\n\r\ntwo, mine\r\n", null)]
     public async Task WhatAFilterLeavesOut_IsOnlyOnDisk_SoGitDoesNotWriteThatFile(string mine, string? refusal)
     {
-        using var repo = new ScratchRepo("history-apply");
+        using var repo = Prepared(new("main", "a", ("a.txt", "one\n\n\n\ntwo\n"), (".gitattributes", "a.txt filter=f text\n")),
+            PreparedCommit.On("feature", "b") with { From = "a" }, new("main", "Upstream", ("a.txt", "main\none\n\n\n\ntwo\n")));
         repo.Git("config", "filter.f.clean", "sed /OUT/d");
-        repo.Commit("a", ("a.txt", "one\n\n\n\ntwo\n"), (".gitattributes", "a.txt filter=f text\n"));
-        repo.Git("branch", "-f", "main", "feature");
-        repo.Commit("b", ("b.txt", "b\n"));
-        repo.Git("checkout", "-q", "main");
-        repo.Commit("Upstream", ("a.txt", "main\none\n\n\n\ntwo\n"));
-        repo.Git("checkout", "-q", "feature");
         repo.Write("a.txt", mine);
         var before = Work(repo);
         var plan = Plan(repo, "b");
@@ -1352,7 +1299,7 @@ public sealed class GitHistoryApplyServiceTests
         var (repo, plan) = WithChangedFiles(newBase: step == "changed");
         using var _ = repo;
         OnlyStage(repo, "staged.txt", "staged\n");
-        var old = repo.Git("rev-parse", "HEAD");
+        var old = repo.HashOf("c");
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => Apply(repo, plan, after: at => { if (at == step) throw new InvalidOperationException(); }));
 
@@ -1389,16 +1336,20 @@ public sealed class GitHistoryApplyServiceTests
         Assert.Equal(onTop, (await Service().UnfinishedAsync(repo.Path))?.OnTop is not null);
     }
 
-    private static ScratchRepo Feature() => new("history-apply", Subjects);
+    private static ScratchRepo Feature(params PreparedCommit[] more) => Prepared([.. Subjects.Select(s => PreparedCommit.On("feature", s)), .. more]);
+    private static ScratchRepo Prepared(params PreparedCommit[] commits) => new("history-apply", commits);
+
+    /// <summary>The branch is at that commit, and no ref of ours is left.</summary>
+    private static void AssertOnlyTheBranch(ScratchRepo repo, string at) => Assert.Equal($"refs/heads/feature {at}",
+        repo.Git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/feature", "refs/beagle/"));
 
     /// <summary>Commits by subject: a space starts a new one, <c>+</c> folds into the one before.</summary>
     private static HistoryPlan Plan(ScratchRepo repo, string steps, string dropped = "")
     {
-        var hashes = repo.Git("log", "--format=%s %H", "main..HEAD").Split('\n').Where(l => l.Split(' ') is [_, { Length: >= 40 }])
-            .ToDictionary(l => l.Split(' ')[0], l => l.Split(' ')[1]);
+        Func<string, string> hash = repo.HashOf;
         return new HistoryPlan(
-            [.. steps.Split(' ').Select(s => (IReadOnlyList<string>)[.. s.Split('+').Select(n => hashes[n])])],
-            [.. dropped.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(n => hashes[n])]);
+            [.. steps.Split(' ').Select(s => (IReadOnlyList<string>)[.. s.Split('+').Select(hash)])],
+            [.. dropped.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(hash)]);
     }
 
     private static Task<HistoryApplied> Apply(
@@ -1411,21 +1362,22 @@ public sealed class GitHistoryApplyServiceTests
         using var hang = TestTimeouts.HangToken();
         var preview = new GitHistoryPreviewService();
         var draft = new HistoryDraft(7, 1, [new HistoryVersion("Edit", plan)]);
-        var shown = await preview.PreviewAsync(repo.Path, "main", hang.Token, _ => draft);
-        var saw = new HistorySeen(shown.Head!, shown.OntoHash!, draft.Version, Uncommitted: shown.Uncommitted);
+        // Only files that are not committed have a name that takes a preview to know.
+        var files = plan.Uncommitted.Count + plan.Chosen.Count > 0 ? (await preview.PreviewAsync(repo.Path, "main", hang.Token, _ => draft)).Uncommitted : null;
+        var saw = new HistorySeen(repo.TipOf("feature"), repo.TipOf("main"), draft.Version, Uncommitted: files);
         var service = new GitHistoryApplyService(preview)
         {
-            After = (at, _) => { after?.Invoke(at); return Task.CompletedTask; },
+            After = (step, _) => { after?.Invoke(step); return Task.CompletedTask; },
         };
         return await service.ApplyAsync(Path.Combine(repo.Path, from), "main", seen?.Invoke(saw) ?? saw, _ => draft, hang.Token);
     }
 
-    /// <summary>Two new files on main, the first of which git writes before it runs <paramref name="command"/> for the second.</summary>
-    private static void WhileFilesChange(ScratchRepo repo, string command, params (string, string)[] also)
+    /// <summary>Two new files on main: git writes the first of them before it asks the filter of <see cref="WhileFilesChange"/> for the second.</summary>
+    private static PreparedCommit NewOnMain(params (string Path, string? Text)[] also) =>
+        new("main", "New on main", [("n.txt", "theirs\n"), ("z.slow", "theirs\n"), .. also]);
+
+    private static void WhileFilesChange(ScratchRepo repo, string command)
     {
-        repo.Git("checkout", "-q", "main");
-        repo.Commit("New on main", [("n.txt", "theirs\n"), ("z.slow", "theirs\n"), .. also]);
-        repo.Git("checkout", "-q", "feature");
         File.WriteAllText(Path.Combine(repo.Path, ".git", "info", "attributes"), "*.slow filter=meanwhile\n");
         repo.Git("config", "filter.meanwhile.smudge", command + "; cat");
     }

@@ -105,6 +105,16 @@ describe('ActionBar', () => {
     expect(bar.querySelector('*')).toBeNull();
   });
 
+  it('shows the warning of a deploy push that is about to close the window', () => {
+    const bar = render();
+    h.handlers.get('update:notice')!({ id: 'n1', goesAt: new Date(Date.now() + 60_000).toISOString(), limitAt: new Date(Date.now() + 3_600_000).toISOString(), choice: null });
+    flushSync();
+    expect(bar.querySelector('[data-testid="action-bar"] [data-testid="update-warning"]')).not.toBeNull();
+    h.handlers.get('update:notice')!({ id: null });
+    flushSync();
+    expect(bar.querySelector('[data-testid="update-warning"]')).toBeNull();
+  });
+
   it('says nothing about a background process that comes straight back, and explains one that does not', () => {
     vi.useFakeTimers();
     h.local = { state: 'reconnecting' };

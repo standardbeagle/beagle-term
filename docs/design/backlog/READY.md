@@ -204,7 +204,7 @@ Known limit: an item that needs another waits until all of that one's work is on
 The user's own `claude` writes them, reading a copy of the code with file-reading tools only (`BacklogPlanner.cs`).
 It runs restricted: the project's own settings, whose hooks would run commands, are ignored. A `claude` too old for that plans nothing and the item says so.
 
-**When the Claude account would run out**, the user's `agy` writes them (`gemini-4-neon-high`, `AgyPlanWriter.cs`), unless its own
+**When the Claude account would run out**, the user's `agy` writes them (`gemini-4-neon-high`, `AgyPlanWriter.cs`, kept to reading by `ReadOnlyAgy.cs`), unless its own
 allowance would run out too. The turns, the tries and the time and size limits are the same. It is only ever the spare of the
 Claude planner: a host without one plans nothing with agy.
 

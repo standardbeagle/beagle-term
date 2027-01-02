@@ -54,9 +54,12 @@ public sealed class GitRestorePointService(GitHistoryPreviewService preview) : G
 
     public async Task<HistoryRestorePoints> ListAsync(string cwd, CancellationToken ct = default)
     {
-        var head = await RunGitAsync(["rev-parse", "HEAD", "HEAD^{tree}"], cwd, ct).ConfigureAwait(false);
-        var here = head.ExitCode == 0 ? head.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries) : [];
-        var branch = await preview.BranchHere(cwd, ct).ConfigureAwait(false);
+        // The last answers fail before the first commit, and the folder is there all the same.
+        var head = await RunGitAsync(["rev-parse", "--absolute-git-dir", "HEAD", "HEAD^{tree}", "--symbolic-full-name", "HEAD"], cwd, ct).ConfigureAwait(false);
+        var said = head.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r')).ToArray();
+        string[] here = head.ExitCode == 0 && said.Length == 4 ? said[1..3] : [];
+        var branch = here.Length == 0 ? await preview.BranchHere(cwd, ct).ConfigureAwait(false)
+            : said[3].StartsWith(HistoryRefs.Heads, StringComparison.Ordinal) ? said[3][HistoryRefs.Heads.Length..] : null;
         if (await ReadAll(cwd, ct).ConfigureAwait(false) is not { } all)
             return new HistoryRestorePoints { Refusal = HistoryPreviewRefusal.Failed };
 
@@ -82,7 +85,7 @@ public sealed class GitRestorePointService(GitHistoryPreviewService preview) : G
         return new HistoryRestorePoints
         {
             Branch = branch, Head = here.FirstOrDefault(), Total = all.Count, Points = points,
-            InProgress = await preview.OperationInProgress(cwd, ct).ConfigureAwait(false),
+            InProgress = said.Length > 0 && HistoryPlace.OperationInProgress(said[0]),
         };
     }
 
@@ -130,7 +133,7 @@ public sealed class GitRestorePointService(GitHistoryPreviewService preview) : G
         if (leaving.ExitCode != 0 || leaving.StdoutTruncated) return [];
         var commits = leaving.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
         var with = new List<HistoryStackMove>();
-        foreach (var b in await preview.OtherBranches(cwd, current: null, ct).ConfigureAwait(false))
+        foreach (var b in (await preview.ReadRefs(cwd, ct).ConfigureAwait(false)).OtherBranches(current: null))
         {
             if (b.Elsewhere || !others.TryGetValue(b.Name, out var back) || back == b.Hash) continue;
             // One whose own commit was dropped went to a commit that can stay in the branch.
