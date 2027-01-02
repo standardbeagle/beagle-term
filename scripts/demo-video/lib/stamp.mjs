@@ -43,7 +43,7 @@ function resultHash({repo, outputs, others = []}) {
   return hash.digest('hex');
 }
 
-export function isCurrent(step) {
+export function isUpToDate(step) {
   try {
     const was = JSON.parse(fs.readFileSync(stampFile(step), 'utf8'));
     return was.inputs === inputHash(step) && was.results === resultHash(step);
@@ -54,7 +54,7 @@ export function isCurrent(step) {
 
 /** Runs `build` unless the step is current. Returns whether it ran. */
 export function ensure(step, build) {
-  if (isCurrent(step)) return false;
+  if (isUpToDate(step)) return false;
   const file = stampFile(step);
   fs.rmSync(file, {force: true});
   let inputs = null;

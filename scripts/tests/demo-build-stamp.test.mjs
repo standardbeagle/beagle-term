@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
-import {ensure, isCurrent} from '../demo-video/lib/stamp.mjs';
+import {ensure, isUpToDate} from '../demo-video/lib/stamp.mjs';
 
 /** A repository with one committed source file, and a step that "builds" it into the ignored out/. */
 function project(t) {
@@ -82,7 +82,7 @@ test('without git, with a damaged stamp or without its result, it runs every tim
   const p = project(t);
   fs.writeFileSync(path.join(p.step.stamps, 'app.stamp'), '{"inputs":'); runs(p);
   const noResult = {...p.step, name: 'none', outputs: ['out/nothing']};
-  ensure(noResult, () => {}); assert.equal(isCurrent(noResult), false);
+  ensure(noResult, () => {}); assert.equal(isUpToDate(noResult), false);
   fs.renameSync(path.join(p.repo, '.git'), path.join(p.repo, 'not-git'));
   assert.equal(ensure(p.step, p.build), true);
   assert.equal(ensure(p.step, p.build), true);

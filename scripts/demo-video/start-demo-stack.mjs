@@ -41,7 +41,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {stackPointer} from './lib/stack.mjs';
-import {ensure, isCurrent} from './lib/stamp.mjs';
+import {ensure, isUpToDate} from './lib/stamp.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..', '..');
@@ -105,7 +105,7 @@ if (process.argv.includes('--prepare')) {
   const dotnet = dotnetStep(payloads);
   const build = (name, project, ...more) => step(name, () => run('dotnet', ['build', project, ...dotnet.flags, ...more]));
   // A build with the payloads is good for a film without them, too.
-  const built = !(!payloads && isCurrent(dotnetStep(true))) && ensure(dotnet, () => {
+  const built = !(!payloads && isUpToDate(dotnetStep(true))) && ensure(dotnet, () => {
     build('session server', 'src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj', '-p:SkipSessionServer=true');
     build('app', 'src/BeagleTerm/BeagleTerm.csproj', ...(payloads ? [] : ['-p:SkipSessionServer=true']));
   });
