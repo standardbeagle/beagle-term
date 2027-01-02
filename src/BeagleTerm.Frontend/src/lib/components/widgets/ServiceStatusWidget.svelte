@@ -91,7 +91,7 @@
 
   .health-badge.unhealthy {
     background-color: color-mix(in srgb, var(--intent-error) 15%, var(--bg-tertiary));
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .uptime {

@@ -67,7 +67,7 @@
   }
 
   .success .label { color: var(--intent-success); }
-  .failure .label { color: var(--intent-error); }
+  .failure .label { color: var(--tx-error); }
 
   .tool-badge {
     font-size: 0.8em;

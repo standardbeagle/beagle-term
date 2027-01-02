@@ -98,6 +98,19 @@ describe.each([darkTheme, lightTheme])('rail contrast in the $label theme', (the
   });
 });
 
+// --intent-error is a mark colour: as text it is 4.06:1 (dark) and 4.44:1 (light) on a card. Words of an error wear --tx-error.
+describe.each([darkTheme, lightTheme, classicDarkTheme, classicLightTheme])('the words of an error in the $label theme', (theme) => {
+  const v = resolver(theme);
+  const error = (r: RGBA): RGBA => [...v('--intent-error').slice(0, 3).map((c, i) => c * 0.2 + r[i] * 0.8), 1] as RGBA;
+
+  it.each(['--surface-base', '--surface-raised', '--surface-hover', '--intent-error-bg'])('are readable on %s', (surface) => {
+    expect(ratio(v('--tx-error'), v(surface))).toBeGreaterThanOrEqual(4.5);
+  });
+  it('are readable on a surface tinted with a fifth of the mark colour', () => {
+    expect(ratio(v('--tx-error'), error(v('--surface-base')))).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
 describe.each([darkTheme, lightTheme, classicDarkTheme, classicLightTheme])('selected text in the $label theme', (theme) => {
   const rule = css.match(/^::selection\s*\{([^}]*)\}/m)![1].replace(/\/\*[\s\S]*?\*\//g, '');
   const slot = (property: string) => rule.match(new RegExp(`(?:^|[\\s;])${property}:\\s*var\\((--[\\w-]+)\\)`))![1];

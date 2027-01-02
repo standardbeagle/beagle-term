@@ -37,7 +37,7 @@
 .settings-card .sk-btn-primary:hover:not(:disabled) { background-color: var(--accent); filter: brightness(1.08); }
 
 /* Destructive actions say so in colour, and only at the moment of confirming. */
-.settings-card .sk-btn-danger { color: var(--intent-error); border-color: var(--intent-error); }
+.settings-card .sk-btn-danger { color: var(--tx-error); border-color: var(--intent-error); }
 .settings-card .sk-btn-danger:hover:not(:disabled) { background-color: var(--intent-error); color: var(--text-on-accent); }
 
 /* Row actions stay quiet until wanted, so a list of twenty items is not forty buttons shouting. */
@@ -62,7 +62,7 @@
 .settings-card .sk-input[aria-invalid='true'] { border-color: var(--intent-error); }
 .settings-card .sk-input:disabled { opacity: 0.7; }
 
-.settings-card .sk-error { color: var(--intent-error); font-size: 0.82em; }
+.settings-card .sk-error { color: var(--tx-error); font-size: 0.82em; }
 .settings-card .sk-warn { color: var(--tx-warn); font-size: 0.82em; }
 .settings-card .sk-hint { color: var(--text-subtle); font-size: 0.82em; line-height: 1.4; }
 .settings-card .sk-muted { color: var(--text-muted); font-size: 0.85em; }

@@ -221,6 +221,6 @@
   }
   .refused {
     flex: 1 0 100%;
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 </style>

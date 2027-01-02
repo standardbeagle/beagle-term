@@ -81,6 +81,6 @@
   .close-btn:not(.resume-btn):hover,
   .close-btn:not(.resume-btn):focus-visible {
     border-color: var(--intent-error);
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 </style>

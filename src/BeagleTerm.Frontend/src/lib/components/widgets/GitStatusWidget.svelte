@@ -1044,7 +1044,7 @@
 
   .sync-badge.behind {
     background-color: color-mix(in srgb, var(--intent-error) 15%, var(--bg-tertiary));
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .sync-badge.clean {
@@ -1111,7 +1111,7 @@
 
   .feedback-toast.error {
     background-color: color-mix(in srgb, var(--intent-error) 12%, var(--bg-secondary));
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   @keyframes fadeIn {
@@ -1487,7 +1487,7 @@
     padding: 6px 12px;
     background-color: color-mix(in srgb, var(--intent-error) 10%, var(--bg-secondary));
     border-bottom: 1px solid color-mix(in srgb, var(--intent-error) 30%, var(--border-color));
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-size: 0.9em;
     font-weight: 500;
   }

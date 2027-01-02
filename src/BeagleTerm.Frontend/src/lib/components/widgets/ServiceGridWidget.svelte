@@ -172,7 +172,7 @@
   }
 
   .stat-error {
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-weight: 500;
   }
 

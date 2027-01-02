@@ -160,7 +160,7 @@
   }
 
   .ps-sessions-error {
-    color: var(--intent-error);
+    color: var(--tx-error);
     margin-top: 6px;
   }
 

@@ -458,7 +458,7 @@
 
   .result-hash {
     font-weight: 600;
-    color: var(--intent-error);
+    color: var(--tx-error);
     word-break: break-all;
   }
 
@@ -547,7 +547,7 @@
 
   .log-bad {
     background-color: color-mix(in srgb, var(--intent-error) 15%, var(--bg-tertiary));
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .log-skip {
@@ -585,7 +585,7 @@
   .reset-btn:hover:not(:disabled) {
     background-color: color-mix(in srgb, var(--intent-error) 15%, var(--bg-tertiary));
     border-color: var(--intent-error);
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .reset-btn:disabled {
@@ -598,7 +598,7 @@
     padding: 6px 8px;
     border-radius: 4px;
     font-size: 0.8rem;
-    color: var(--intent-error, #e06c6c);
+    color: var(--tx-error);
     background: color-mix(in srgb, var(--intent-error, #e06c6c) 10%, transparent);
   }
 </style>
