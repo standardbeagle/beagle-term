@@ -431,6 +431,7 @@ public sealed class BrowserProxyTests : IAsyncLifetime
 
         using var plain = await _http.GetAsync(_proxy.BaseUrl + "/cookies");
         Assert.False(plain.Headers.Contains("Clear-Site-Data"));
+        Assert.Equal(app, plain.Headers.TryGetValues("Content-Security-Policy", out var policy) && policy.Single() == "frame-ancestors 'self' " + window);
         using var request = new HttpRequestMessage(HttpMethod.Get, _proxy.BaseUrl + "/cookies");
         request.Headers.Add("Cookie", "webview=1");
         using var held = await _http.SendAsync(request);

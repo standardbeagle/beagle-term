@@ -209,8 +209,10 @@ internal sealed class BrowserProxy : IDisposable
 
             if (IsInAppWindow)
             {
-                // The window opens the panels, and it is no neighbour of theirs. What comes from one is another panel's page.
+                // The window opens the panels, and it is no neighbour of theirs. What says it comes from one is another panel's page.
                 if (ctx.Request.Headers["Sec-Fetch-Site"] == "same-site") { await RefuseAsync(ctx, 403, "Not allowed"); return; }
+                // A panel's page is shown by the window and by its own site's pages, whatever frames are in between.
+                ctx.Response.AppendHeader("Content-Security-Policy", "frame-ancestors 'self' " + WindowOrigin);
                 // The web view is to hold no cookies for a panel.
                 if (ctx.Request.Headers["Cookie"] is not null) ctx.Response.AppendHeader("Clear-Site-Data", "\"cookies\"");
             }
@@ -378,7 +380,10 @@ internal sealed class BrowserProxy : IDisposable
     // ---- where a request comes from --------------------------------------------------------------------------------------------
     // For the web view every panel's page is 127.0.0.1, so it cannot say which requests come from another site's page.
 
-    /// <summary>The most openings remembered. Past it the oldest counts as led there by another site's link.</summary>
+    /// <summary>
+    /// The most openings remembered, for Back and for a panel that loads its page again. Past it the oldest counts as led there by
+    /// another site's link, as does every address no panel opened.
+    /// </summary>
     internal const int MaxOpened = 64;
     private readonly OrderedDictionary<string, RequestFrom> _opened = new(StringComparer.Ordinal); // the latest is last
 

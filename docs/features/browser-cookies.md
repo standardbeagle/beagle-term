@@ -24,7 +24,8 @@ connections and in its pages' `document.cookie`.
 
 Every page in a panel is served by a local proxy, one for each site. The proxies know the sites' real addresses, so they keep the
 cookies, and the web view is given none. Should it send one all the same, the proxy has it cleared (`Clear-Site-Data`). In BeagleTerm's own
-window a proxy also refuses what another panel's page asks of it. `BrowserProxy` takes each `Set-Cookie` out of an answer and puts
+window a proxy also refuses what another panel's page asks of it, and its pages can be framed only by the window and by their own
+site. `BrowserProxy` takes each `Set-Cookie` out of an answer and puts
 it into `SiteCookies`, one store for all panels, under the site's real address. It drops the `Cookie` header the web view sends and
 adds the site's own.
 
