@@ -16,6 +16,9 @@
 # outside the run's cgroup, so it is capped by docker instead (BEAGLE_DEMO_STACK_CPUS, default 3; BEAGLE_DEMO_STACK_MEM, 4g)
 # and counted here. Measured on 31 Dec 2026: the run itself 0.9 to 1.8 cores and 2.2 GB, its containers 0.7 to 0.9 cores
 # (short peaks of 3) and 1.6 GB. FLEET_CORES and FLEET_MEM book another size.
+#
+# BEAGLE_DEMO_SUMMIT=1 has the summit panel score how each film was made. The runner gathers the evidence; the judges are
+# asked here, where their accounts are (summit-review.sh). Evidence and scores land in out/summit/<name>/.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 name="${FLEET_NAME:-bt-demo-videos}"
@@ -32,9 +35,11 @@ speak() {
   mkdir -p "$ship/$1"; cp "$here/out/voice/$1/cache"/* "$ship/$1/"
 }
 ssh_opts=(-o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o LogLevel=ERROR)
+# When each step here began, for the review.
+declare -A began; at() { began[$1]=$EPOCHREALTIME; }
 # The runner as ssh knows it, from fleet-run's own last line: what a machine calls itself need not resolve here.
 ran_on() { grep -aoE '^fleet-run: .* on [^ ]+: exit ' "$log" | tail -1 | sed -E 's/.* on ([^ ]+): exit $/\1/'; }
-run() { fleet-run --dirty ${FLEET_HOST:+--host "$FLEET_HOST"} --name "$name" --kind e2e --cores "${FLEET_CORES:-3}" --mem "${FLEET_MEM:-4G}" ${FLEET_MAX_TIME:+--max-time "$FLEET_MAX_TIME"} -- "$1" 2>&1 | tee "$log"; }
+run() { at ran; fleet-run --dirty ${FLEET_HOST:+--host "$FLEET_HOST"} --name "$name" --kind e2e --cores "${FLEET_CORES:-3}" --mem "${FLEET_MEM:-4G}" ${FLEET_MAX_TIME:+--max-time "$FLEET_MAX_TIME"} -- "$1" 2>&1 | tee "$log"; }
 
 if [ "${1:-}" = --rehearse ]; then
   shift
@@ -55,8 +60,11 @@ if [ "${1:-}" = --rehearse ]; then
   echo "[fleet] screenshots -> $dest"; exit "$failed"
 fi
 
+at speak
 pull_to="${BEAGLE_DEMO_PULL_TO:-$here/out/deliver}"
-rec="BEAGLE_DEMO_VOICE=$(basename "$ship") BEAGLE_DEMO_DELIVER=\$HOME/bt-demos-out KEEP_TAKES=${KEEP_TAKES:-} POSTER_AT=${POSTER_AT:-} scripts/demo-video/record.sh"
+rec="${BEAGLE_DEMO_SUMMIT:+BEAGLE_DEMO_SUMMIT=collect }BEAGLE_DEMO_VOICE=$(basename "$ship") BEAGLE_DEMO_DELIVER=\$HOME/bt-demos-out KEEP_TAKES=${KEEP_TAKES:-} POSTER_AT=${POSTER_AT:-} scripts/demo-video/record.sh"
+# Another engine or renderer than the pinned one (fetch-engine.sh; agnt's site/screenshots/README.md), named for the runner.
+for v in AGNT_ENGINE_REF AGNT_ENGINE_DIR AGNT_DEMO_RENDERER AGNT_FILMCUT; do [ -z "${!v:-}" ] || rec="$v=$(printf %q "${!v}") $rec"; done
 if [ "${1:-}" = --each ]; then
   # Several demos, one after another in ONE fleet run (one booking, one build): a shared runner is
   # not asked for a slot per video. A demo that fails does not stop the ones after it.
@@ -69,6 +77,7 @@ else
   speak "${demo%/}"
   run "$rec $demo$(printf ' %q' "$@")"
 fi
+at copy
 lines=$(grep -a '^DELIVERED ' "$log")
 [ -n "$lines" ] || { echo "[fleet] no DELIVERED line; nothing to copy" >&2; exit 1; }
 mkdir -p "$pull_to"
@@ -79,4 +88,21 @@ while read -r line; do
   ssh -n "${ssh_opts[@]}" "$host" "rm -rf '$dir'"
   echo "[fleet] $(basename "$dir") -> $pull_to/$(basename "$dir")"
 done <<<"$lines"
+at end
+if [ -n "${BEAGLE_DEMO_SUMMIT:-}" ]; then
+  # "waited 1h02m", "waited 8m58s" or "waited 51s" in fleet-run's own last line.
+  waited=$(grep -aoE '^fleet-run: .*: exit .*, waited [0-9hms]+' "$log" | tail -1 | sed 's/.* //') || waited=""
+  while read -r _ film dir; do
+    to="$here/out/summit/${film#film=}"
+    rm -rf "$to"; mkdir -p "$(dirname "$to")"
+    scp -q -r "${ssh_opts[@]}" "$host:${dir#dir=}" "$to" || { echo "[summit] the evidence of ${film#film=} could not be copied" >&2; continue; }
+    node -e '
+      const [speak, ran, copy, end] = process.argv.slice(1, 5).map(Number);
+      const waited = [...process.argv[5].matchAll(/(\d+)([hms])/g)].reduce((s, [, n, unit]) => s + n * {h: 3600, m: 60, s: 1}[unit], 0);
+      console.log(JSON.stringify({"speak the narration": ran - speak, "fleet-run: ship, wait for room, record": copy - ran,
+        "of which waiting for room": waited, "copy the films back": end - copy}));
+    ' "${began[speak]}" "${began[ran]}" "${began[copy]}" "${began[end]}" "$waited" > "$to/fleet.json" || true
+    "$here/summit-review.sh" "$to" </dev/null || true
+  done < <(grep -a '^EVIDENCE ' "$log")
+fi
 grep -a '^\[fleet\] .* FAILED' "$log" >&2 && exit 1 || exit 0

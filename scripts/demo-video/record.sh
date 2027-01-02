@@ -14,6 +14,8 @@
 #      KEEP_TAKES=1 — keep out/.work (raw takes, mezzanines) for --only / --assemble-only
 #      POSTER_AT=<sec> — where the poster still is taken (default: the demo's "poster" key, else 6)
 #      BEAGLE_DEMO_SKIP_PREPARE=1 — skip the build (it is incremental, but not free)
+#      BEAGLE_DEMO_SUMMIT=1 — afterwards have the summit panel score how the film was made (summit-review.sh);
+#      "collect" only gathers the evidence for it, which is what fleet.sh asks of a runner
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 demo_arg="${1:?usage: record.sh <demo-dir> [engine flags]}"; shift
@@ -22,12 +24,35 @@ demo="$here/${demo_arg%/}"
 name=$(node -e "console.log(require(process.argv[1]).name)" "$demo/demo.json")
 deliver="${BEAGLE_DEMO_DELIVER:-$here/out/deliver}/$name"
 
+# The evidence for the review: when each stage began, what it used (lib/evidence.py), and every call of ffmpeg and
+# filmcut, which the links in bin/ write down. Without BEAGLE_DEMO_SUMMIT, stage does nothing and the rest is left out.
+evidence=""; stage() { :; }
+if [ -n "${BEAGLE_DEMO_SUMMIT:-}" ] && ! command -v python3 >/dev/null; then
+  echo "[record] no python3: recording without evidence for the review" >&2
+elif [ -n "${BEAGLE_DEMO_SUMMIT:-}" ]; then
+  load=$(cut -d' ' -f1 /proc/loadavg)
+  evidence="$here/out/summit/$name"
+  rm -rf "$evidence"; mkdir -p "$evidence/bin"
+  ln -s "$here/lib/evidence.py" "$evidence/bin/ffmpeg"; ln -s "$here/lib/evidence.py" "$evidence/bin/ffprobe"
+  export BEAGLE_DEMO_EVIDENCE="$evidence" PATH="$evidence/bin:$PATH"
+  if [ -n "${AGNT_FILMCUT:-}" ]; then
+    export BEAGLE_DEMO_FILMCUT="$AGNT_FILMCUT" AGNT_FILMCUT="$evidence/bin/filmcut"; ln -s "$here/lib/evidence.py" "$AGNT_FILMCUT"
+  fi
+  stage() { printf '%s\t%s\n' "$(date +%s.%N)" "$1" >> "$evidence/stages.tsv" || true; }
+fi
+stage "fetch the engine"
 engine=$("$here/fetch-engine.sh")
 
 # A port (and container) of this run's own: two recordings on one machine never collide.
 . "$here/lib/port.sh"
 claim_demo_port
 run_dir=$(node "$here/lib/run-spec.mjs" "$demo" "$BEAGLE_DEMO_FRONTEND_PORT")
+if [ -n "$evidence" ]; then
+  python3 "$here/lib/evidence.py" sample "$evidence" "$BEAGLE_DEMO_FRONTEND_PORT" 8>&- &
+  sampler=$!
+  stop_sampler() { kill "$sampler" 2>/dev/null || true; wait "$sampler" 2>/dev/null || true; }
+  trap stop_sampler EXIT   # a failed recording, too
+fi
 
 # The narration, spoken beforehand where the key is (lib/voice.mjs): BEAGLE_DEMO_VOICE is the folder fleet.sh shipped,
 # out/voice/ what was spoken on this machine. Without a key the engine reads the cache only, and a line
@@ -48,6 +73,7 @@ fi
 if [ "$assemble_only" = 0 ] && [ "${BEAGLE_DEMO_SKIP_PREPARE:-}" != 1 ]; then
   # The demo's upstream prepares itself (start-demo-stack.mjs, or lib/ssh-host.mjs around it): slow setup
   # belongs here, because the engine gives a starting upstream only a short wait for the frontend.
+  stage "prepare (build)"
   node "$(node -p 'require(process.argv[1]).setup.upstream' "$run_dir/demo.json")" --prepare
 fi
 
@@ -65,21 +91,32 @@ node -e '
 
 echo "[record] $name: engine $engine" >&2
 # A bound on the whole take: a good one is minutes; anything near this is a hang, not a slow encode.
-(cd "$engine" && timeout --kill-after=30s "${BEAGLE_DEMO_TAKE_TIMEOUT:-35m}" node engine/demo.mjs "$run_dir" "$@")
+take() { (cd "$engine" && timeout --kill-after=30s "${BEAGLE_DEMO_TAKE_TIMEOUT:-35m}" node engine/demo.mjs "$run_dir" "$@"); }
+stage "start the app"
+if [ -z "$evidence" ]; then take "$@"
+else
+  take "$@" | while IFS= read -r line; do   # the engine says when it goes from one part to the next
+    printf '%s\n' "$line"
+    case $line in "segment "*) stage "record $(cut -d' ' -f2 <<<"$line")" ;; "  recorded "*) stage "assemble" ;; esac
+  done
+fi
 
 out="$run_dir/out"
 src="$out/$name.webm"
 [ -f "$src" ] || { echo "[record] no $src after assembly" >&2; exit 1; }
 mkdir -p "$deliver"
+stage "write the WebM and MP4"
 "$here/lib/deliver-video.sh" "$src" "$deliver/$name"
 for vtt in "$out/$name.webm.vtt" "$out/$name.vtt"; do [ -f "$vtt" ] && cp "$vtt" "$deliver/$name.vtt" && break; done
 [ -f "$out/$name.timing.txt" ] && cp "$out/$name.timing.txt" "$deliver/"
 at="${POSTER_AT:-$(node -e "console.log(require(process.argv[1]).poster ?? 6)" "$demo/demo.json")}"
+stage "poster and animation"
 ffmpeg -y -v error -ss "$at" -i "$src" -frames:v 1 -vf scale=960:-1 "$deliver/$name-poster.webp"
 # README animation: loops like a gif; 8 fps at 720 wide keeps it README-sized.
 ffmpeg -y -v error -i "$src" -vf "fps=8,scale=720:-1:flags=lanczos" -loop 0 \
   -c:v libwebp -quality 70 -compression_level 6 "$deliver/$name-demo.webp"
 dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$deliver/$name.webm")
+stage "end"
 
 # Bounded storage: the takes and mezzanines are only needed to re-cut. The voice cache stays
 # (small, and a re-render then reuses the approved read).
@@ -89,3 +126,11 @@ fi
 rm -f "$src"
 ls -la "$deliver"
 echo "DELIVERED host=$(hostname) dir=$deliver duration=${dur%.*}s"
+if [ -n "$evidence" ]; then
+  stop_sampler
+  rm -rf "$evidence/bin"
+  printf '{"film": "%s", "filmSeconds": %s, "cores": %s, "memMb": %s, "machineCores": %s, "load": %s, "renderer": "%s", "engine": "%s"}\n' "$name" "${dur%.*}" \
+    "${FLEET_RUN_CORES:-null}" "${FLEET_RUN_MEM_MB:-null}" "$(nproc --all)" "$load" "${AGNT_DEMO_RENDERER:-the default of the engine}" "$engine" > "$evidence/booking.json"
+  echo "EVIDENCE film=$name dir=$evidence"
+  [ "$BEAGLE_DEMO_SUMMIT" = collect ] || "$here/summit-review.sh" "$evidence" || true
+fi
