@@ -1,7 +1,7 @@
 /**
  * What the app says about a host, and what it does about one (spec v11 §4.2): the sentence a host
  * note or the banner reads, the acts it offers, the footer strip's phrase, and the reconnect act
- * itself — shared, so the rail and `OverlayStack`'s banner say the same thing and press the same
+ * itself — shared, so the rail and `ReconnectBanner` say the same thing and press the same
  * button. A reconnect in flight is ONE state per connection key, read by both.
  *
  * The pure half (labels, sentences, acts, the strip) takes plain facts. The reconnect is a factory
