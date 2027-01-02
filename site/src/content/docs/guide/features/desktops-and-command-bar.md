@@ -57,6 +57,8 @@ When you want to set a desktop aside or end its work:
 
 ## Put vim and htop beside the console
 
+![BeagleTerm opening vim in a pane beside a git log, then htop beside npm run build](film:full-screen-programs)
+
 Full-screen programs like `vim`, `htop`, and `less` run in a console block with plain `Enter`. To open `vim notes.md` or `htop` in a **pane** to the right of the console instead, press `Ctrl+Enter`. A pane opened with `Ctrl+Enter` starts in the folder the command bar shows. In the released 1.2.0 beta 3, it starts in your home folder instead, so give a full path there; this is fixed for the next release. You can also press `Shift+Alt+N` for an empty terminal in a new pane, up to 12 panes on a desktop (counting the console).
 
 While a program's pane has focus, there's no command bar because your keys go to that program. To get the bar back, click the console, or press `Alt+←` to move to it.
@@ -67,11 +69,15 @@ The pane you're in stays wide while the others shrink to narrow strips showing t
 
 ## Keep background programs in the dock
 
+![BeagleTerm dock holding a dev server and test watcher as small live terminals beside the command bar](film:mini-terminals)
+
 When a server or monitor doesn't need a full block or pane, move it to the dock by pressing `Ctrl+Shift+D` in its terminal or clicking a block's **Dock** button.
 
 A docked program keeps running, and its card shows a small live picture of its screen. Hold the pointer on a card for its program, folder, state, and last line, or click the card to bring it back at full size. See [Background tasks and the dock](../background-and-dock/).
 
 ## The same moves from the keyboard
+
+![BeagleTerm leader key menu switching from vim to a desktop running an npm build and back](film:leader-key)
 
 BeagleTerm's **leader key** is `Ctrl+'` (Control and the apostrophe): you press it, let go, and then press the next key. The direct shortcuts below go to the program while a terminal has the keyboard, and the leader key doesn't, so it works even inside `vim` or another program; if you pause after pressing it, a menu shows what comes next so you don't have to memorize the keys. To jump to the next desktop, press `Ctrl+'` and then `j`.
 

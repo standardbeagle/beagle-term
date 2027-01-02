@@ -9,6 +9,8 @@ PsBash runs in the **session server** (the background program that owns your ses
 
 ## Find the biggest files in a folder
 
+![BeagleTerm bash line piping ls and grep into PowerShell Where-Object and Sort-Object, leaving three logs](film:bash-and-powershell)
+
 To list only files over 1 KB in the current folder, run this in the command bar:
 
 ```bash
