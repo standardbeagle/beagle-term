@@ -32,6 +32,25 @@ The Windows app updates itself from signed releases. Nothing is applied without 
 - **When it does not go in:** Windows refuses to replace the directory while a program has a file in it open or a terminal's
   current folder is in it. The updater then starts the old version again, and that one says so (`UpdateAttempt`).
 
+## A development deploy push
+
+`scripts/push-windows.sh` installs a development build and closes the running window for it. Release updates wait for a
+click; a push does not, so it warns first. The Action bar shows a countdown and three choices:
+
+- **Update now.**
+- **Delay 15 minutes.** It can be pressed again.
+- **Wait until I'm done.** Then press Update now.
+
+Without an answer the update goes ahead after 60 seconds. It can be held for 1 hour in all, *Wait until I'm done* included,
+because the push has the machine's push lock meanwhile: another push gives up after `BEAGLE_PUSH_LOCK_WAIT` (20 minutes).
+A window that does not say within 10 seconds that it shows the warning (an older build) is closed as before, and so is the
+install's own second close. Paired devices show nothing.
+
+The push and the window exchange two files in the instance's config folder (`~/.config/beagleterm`, or `instances/<name>`
+under it), because the push runs in another Windows session: `update-notice.json`, rewritten every 5 seconds, and
+`update-answer.json`. A notice older than 20 seconds has no push behind it, and its warning goes away. A choice names its
+notice, and is refused, not kept, while the page has no link to the backend. States: [deploy-update-notice](states/deploy-update-notice.md).
+
 ## Remote hosts (WSL / SSH)
 
 Nothing extra. The updated GUI carries the new session-server payloads; the next connect to a host sees a different

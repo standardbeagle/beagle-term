@@ -188,6 +188,10 @@ The **lens** that lists what waits for the person on every connected **host**, a
 Something a program or agent told the person that stays until they have dealt with it. It belongs to a **project**.
 - Avoid: notification (a toast or system message, which passes), alert. "Post" is the code's record behind notices and questions.
 
+**Update notice**
+What a deploy push leaves for the open window before it closes it, and the window shows as the update warning. It lives as long as the push waits.
+- Avoid: notice alone (that one is kept until the person has dealt with it), shutdown alert (about a **session server**).
+
 **Question**
 A **notice** that asks for an answer: a choice, a text or files. The answer goes back to whoever asked. What a **plan** of a backlog item asks is one too.
 - Avoid: prompt (what a person tells an agent), dialog.
@@ -426,6 +430,10 @@ A build, test run or lint that BeagleTerm recognised, with the **findings** it r
 One thing a **check** reports: a failed test, or a message with its file and line. It is a result, never a failure of BeagleTerm.
 - Avoid: error (something that kept a run from finishing), diagnostic.
 
+**Round**
+One rebuild or rerun inside a **check** that goes on watching, with the **findings** of its own. A check that runs once has one.
+- Avoid: cycle, pass (a check's good result), run (the whole check).
+
 **Service**
 A program of the person's own that the **session server** keeps running by a rule and starts again after a restart.
 - Avoid: daemon, background job.
@@ -441,6 +449,32 @@ The **machines** a person's builds, tests and agents share.
 **Lease**
 One holder's turn on a **machine**, for a limited time. Others wait in line.
 - Avoid: lock, reservation (room booked before a run starts).
+
+## What is joined to what
+
+The design is in [process-model/DESIGN.md](design/process-model/DESIGN.md), sections 4.3 to 4.14; the code follows.
+
+**Part**
+Anything a **connector** can join: a **terminal**, **chat** or **panel**, or a place such as a file or the **notices**. It has **outputs**, **inputs** or both.
+- Avoid: node, endpoint, block (a command and its output).
+
+**Output**
+Something a **part** gives, under a fixed name: `build:findings` is what the checks in the terminal `build` report. It gives lines of text, or
+records with named fields. Alone, "a terminal's output" is still all that it prints.
+- Avoid: port (a network port), pipe (in the code, a process without a terminal), stream.
+
+**Input**
+Something a **part** takes, such as a **message** to an **agent**, rows of a table or lines of a file.
+- Avoid: port, sink, target. What a person types is the **input box**'s or the terminal's.
+
+**Connector**
+One **output** joined to one **input**, with the **filters** between them. The **session server** of the output's **host** keeps it and runs it.
+- States: `asking` (waits for the user's yes), `active`, `resting` (an end is missing or not clear), `paused`, `stopped`.
+- Avoid: rule, automation, route, link. A connector of an AI account (Gmail, Slack) is another thing: say "account connector".
+
+**Filter**
+One step of a **connector** that keeps, drops or changes a record. What it drops was **held back**, and is counted.
+- Avoid: matcher, condition, rule. The filter of a grid or list only hides rows there.
 
 ## Access
 
