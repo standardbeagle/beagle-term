@@ -5,6 +5,7 @@ using BeagleTerm.Capabilities;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace BeagleTerm.Tests.App.Transfers;
@@ -472,15 +473,9 @@ public sealed class HostFileUploadTests : IDisposable
         PasteUploads.Finish(_host.Paste, begun.Result!.Value.GetProperty("uploadId").GetString()!, [1]);
         var attached = await _host.SendRequestAsync(PasteFileMethods.Begin, new { name = "b.txt", size = 1 });
         PasteUploads.Finish(_host.Paste, attached.Result!.Value.GetProperty("uploadId").GetString()!, [1]);
-        foreach (var folder in Directory.GetDirectories(Path.Combine(_tmp.File("daemon"), "pasted-files")))
-        {
-            var old = DateTime.UtcNow.AddDays(-2);
-            foreach (var file in Directory.GetFiles(folder)) { File.SetLastWriteTimeUtc(file, old); File.SetLastAccessTimeUtc(file, old); }
-            Directory.SetLastWriteTimeUtc(folder, old);
-        }
 
-        // The next upload clears it away before it looks at the room, or a full disk would stay full.
-        _host.Replace();
+        // Two days on. The next upload clears it away before it looks at the room, or a full disk would stay full.
+        _host.Replace(new FakeTimeProvider(DateTimeOffset.UtcNow.AddDays(2)));
         await _host.SendRequestAsync("file.place", new { path = Path.Combine(_work, "c.txt"), size = 1 });
 
         Assert.Equal(["b.txt"], _host.Staged.Select(Path.GetFileName));

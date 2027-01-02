@@ -18,6 +18,12 @@ internal static class AppUpdates
 
     public static UpdateService Service => _service.Value;
 
+    private static readonly Lazy<UpdateNotice> _notice = new(() =>
+        new UpdateNotice(BeagleTerm.Utilities.BeagleTermPaths.UpdateNoticeDirectory, log: m => DiagnosticLog.Log($"[UpdateNotice] {m}")));
+
+    /// <summary>A deploy push's warning. Separate from <see cref="Service"/>, which is off in the development builds a push installs.</summary>
+    public static UpdateNotice Notice => _notice.Value;
+
     /// <param name="setting"><c>BEAGLE_UPDATE</c>.</param>
     internal static bool Allowed(BeagleTerm.Utilities.BuildInfo build, string? setting) =>
         !build.IsDevelopment && !string.Equals(setting, "off", StringComparison.OrdinalIgnoreCase);
