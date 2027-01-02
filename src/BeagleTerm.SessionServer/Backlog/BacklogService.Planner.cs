@@ -257,17 +257,6 @@ internal sealed partial class BacklogService
         while (await PlanNextAsync(ct).ConfigureAwait(false)) { }
     }
 
-    /// <summary>
-    /// Room for planning that nobody waits for: the machine is not full. A second plan at the same time only where its
-    /// capacity is measured and free, so that what runs is not slowed by a guess.
-    /// </summary>
-    private bool RoomToPlan(BacklogItem item)
-    {
-        if (NoRoom is not null) return false;
-        var room = RoomFor(item).State;
-        return _planning.Count == 0 ? room != BacklogRoom.Full : room == BacklogRoom.Free;
-    }
-
     /// <summary>Has the next plan written, when one is due. False: none was, or as many as may be are being written.</summary>
     public async Task<bool> PlanNextAsync(CancellationToken ct)
     {
