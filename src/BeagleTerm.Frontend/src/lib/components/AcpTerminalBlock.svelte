@@ -120,11 +120,11 @@
     border: 1px solid var(--intent-error, #e05561);
     border-radius: 3px;
     background: transparent;
-    color: var(--intent-error, #e05561);
+    color: var(--tx-error);
     cursor: pointer;
   }
   .acp-terminal-stop:disabled { opacity: 0.5; cursor: default; }
-  .acp-terminal-error { padding: 0.2rem 0.45rem; font-size: 0.72rem; color: var(--intent-error, #e05561); }
+  .acp-terminal-error { padding: 0.2rem 0.45rem; font-size: 0.72rem; color: var(--tx-error); }
   /* A terminal needs room to be a terminal; the user can make it taller. */
   .acp-terminal-body { height: 16rem; min-height: 6rem; resize: vertical; overflow: hidden; display: flex; flex-direction: column; }
   .acp-terminal-screen {

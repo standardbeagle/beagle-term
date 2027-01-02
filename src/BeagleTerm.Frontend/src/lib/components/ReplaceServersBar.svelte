@@ -245,6 +245,6 @@
   }
 
   .host.failed strong {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 </style>

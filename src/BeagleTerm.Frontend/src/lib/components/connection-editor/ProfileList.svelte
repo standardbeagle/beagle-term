@@ -197,7 +197,7 @@
 
   .test-result.err {
     background-color: color-mix(in srgb, var(--intent-error) 15%, var(--surface-base));
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .test-result.import-error {

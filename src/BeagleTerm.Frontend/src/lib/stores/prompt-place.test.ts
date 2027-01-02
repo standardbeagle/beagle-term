@@ -60,7 +60,8 @@ describe('the machine the prompt names', () => {
 
 describe('one reader', () => {
   // The bug was a second way to ask: these take what the user types, and the tab's own session is not where it runs.
-  it.each(['Terminal.svelte', 'CommandInput.svelte', 'command-input/prompt-target.svelte.ts', 'command-input/submit.svelte.ts', 'command-input/completions.svelte.ts', 'command-input/help.svelte.ts',
+  it.each(['Terminal.svelte', 'terminal/command-launch.svelte.ts', 'terminal/session-commands.ts', 'terminal/typed-transfers.ts', 'terminal/file-drop.svelte.ts',
+      'CommandInput.svelte', 'command-input/prompt-target.svelte.ts', 'command-input/submit.svelte.ts', 'command-input/completions.svelte.ts', 'command-input/help.svelte.ts',
     'command-input/recall.svelte.ts', 'command-input/enhanced-preview.svelte.ts', 'command-input/last-command.svelte.ts', 'command-input/entry-keys.ts',
     'command-input/CompletionList.svelte', 'command-input/LastCommandLines.svelte', 'command-input/PromptPlace.svelte'])('%s never reads the tab\'s own session for a typed line', (file) => {
     const text = readFileSync(fileURLToPath(new URL(`../components/${file}`, import.meta.url)), 'utf8');

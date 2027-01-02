@@ -10,12 +10,22 @@ internal sealed class ScratchRepo : IDisposable
 
     /// <param name="name">Helps a reader of a leftover.</param>
     /// <param name="commits">Commits on <c>feature</c>: <c>a</c> adds <c>a.txt</c> with the line <c>a</c>.</param>
-    public ScratchRepo(string name, params string[] commits)
+    public ScratchRepo(string name, params string[] commits) : this(name, commits.Select(c => PreparedCommit.On("feature", c))) { }
+
+    /// <param name="commits">On top of the one of <c>main</c>, which has <c>shared.txt</c>.</param>
+    public ScratchRepo(string name, IEnumerable<PreparedCommit> commits)
     {
         InstalledGit.SkipUnlessItPreviews();
         _temp = TestTempDir.Create(name);
-        PreparedRepo.Copy(Path, "shared\n", [("core.hooksPath", ".git/hooks")], commits);
+        PreparedCommit[] all = [PreparedCommit.Base("shared\n"), .. commits];
+        var hashes = PreparedRepo.Copy(Path, "feature", [("core.hooksPath", ".git/hooks")], all);
+        foreach (var (commit, hash) in all.Zip(hashes)) _hashes[commit.Subject] = hash;
     }
+
+    private readonly Dictionary<string, string> _hashes = new(StringComparer.Ordinal);
+
+    /// <summary>The hash of a commit that was there when the test began or that <see cref="Commit"/> made, by its subject.</summary>
+    public string HashOf(string subject) => _hashes[subject];
 
     public string Path => System.IO.Path.Combine(_temp.Path, "repo");
     public string Beside(string name) => System.IO.Path.Combine(_temp.Path, name);
@@ -32,13 +42,10 @@ internal sealed class ScratchRepo : IDisposable
 
     public string Commit(string subject, params (string Path, string Text)[] files)
     {
-        foreach (var (path, text) in files)
-        {
-            Write(path, text);
-            Git("add", "--", path);
-        }
-        Git("commit", "-q", "--allow-empty", "-m", subject);
-        return Git("rev-parse", "HEAD");
+        foreach (var (path, text) in files) Write(path, text);
+        if (files.Length > 0) Git(["add", "--", .. files.Select(f => f.Path)]);
+        // "[feature 1234...] subject", and "(root-commit)" can stand before the hash.
+        return _hashes[subject] = Git("-c", "core.abbrev=no", "commit", "--allow-empty", "-m", subject).Split(']')[0].Split(' ')[^1];
     }
 
     /// <summary>A hook that git runs with <c>sh</c>.</summary>
@@ -64,6 +71,9 @@ internal sealed class ScratchRepo : IDisposable
             """);
         return $"powershell -NoProfile -ExecutionPolicy Bypass -File '{script.Replace('\\', '/')}' \"$(git for-each-ref '--format=%(objectname)' {GitHistoryApplyService.ApplyingRefs})\"";
     }
+
+    /// <summary>Where a branch is, for what a test hands in. What it checks it asks git.</summary>
+    public string TipOf(string branch) => File.ReadAllText(System.IO.Path.Combine(Path, ".git", "refs", "heads", branch)).Trim();
 
     public string Git(params string[] args)
     {

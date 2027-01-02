@@ -224,7 +224,7 @@ export function createInlineSpawns(deps: InlineSpawnsDeps) {
   /**
    * The daemon refused the spawn because it no longer knows the session manager: it restarted
    * while this page stayed up. Nothing was started, so resending is safe — once, exactly as
-   * `sm:exec`'s retry (execution-actions `retryAfterSessionManagerGone`): rebind the owning
+   * `sm:exec`'s retry (execution-launch.ts `retryAfterSessionManagerGone`): rebind the owning
    * process under its own key, then spawn again under the new id with a fresh correlation id. A
    * second refusal, a failed rebind, or nothing to resend ends the block with the refusal.
    *
@@ -316,7 +316,7 @@ export function createInlineSpawns(deps: InlineSpawnsDeps) {
     return true;
   }
 
-  /** The tile a block's spawn starts (execution-actions createDesktopPtyTerminal); undefined for a block in a shell's console. */
+  /** The tile a block's spawn starts (terminal-blocks.ts createDesktopPtyTerminal); undefined for a block in a shell's console. */
   function tileStartOf(executionId: string): TileStart | undefined {
     const processId = ctx.getExecutionProcess(executionId);
     const pty = processId && ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId)?.outputs.find((o) => o.type === 'pty');

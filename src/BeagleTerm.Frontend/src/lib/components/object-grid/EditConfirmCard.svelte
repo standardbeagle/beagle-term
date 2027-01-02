@@ -50,7 +50,7 @@
     word-break: break-all;
   }
   .edit-confirm-error {
-    color: var(--intent-error);
+    color: var(--tx-error);
     margin-bottom: 4px;
   }
   .edit-confirm-actions {

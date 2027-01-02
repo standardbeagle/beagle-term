@@ -826,7 +826,7 @@
 
   .test-result.err {
     background-color: color-mix(in srgb, var(--intent-error) 15%, var(--surface-base));
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .form-actions {
@@ -876,7 +876,7 @@
   }
 
   .delete-btn {
-    color: var(--intent-error);
+    color: var(--tx-error);
     border-color: var(--intent-error);
   }
 
@@ -896,7 +896,7 @@
 
   .insecure-notice {
     border-color: var(--intent-error);
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   /* A half-width window: the list above the form. Beside it, its 200 px left the fields too narrow to read a host in. */

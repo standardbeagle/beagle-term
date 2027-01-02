@@ -326,11 +326,16 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
     private bool StillRuns(Server server)
     {
         // This process's own number in another server's part is an old one, given out again.
-        if (server.Pid is not { } id || id == pid || BootIdentity.CauseOf(server.Boot, _boot) == LossCauses.Machine) return false;
+        return server.Pid is { } id && id != pid && BootIdentity.CauseOf(server.Boot, _boot) != LossCauses.Machine && StillRuns(id, server.Started);
+    }
+
+    /// <summary>The server of this process number, started then, still runs. One that can't be looked at counts as running.</summary>
+    internal static bool StillRuns(int pid, long? started)
+    {
         try
         {
-            using var process = System.Diagnostics.Process.GetProcessById(id);
-            return LocalServerDiscovery.IsRecordedProcess(process, server.Started);
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            return LocalServerDiscovery.IsRecordedProcess(process, started);
         }
         catch (ArgumentException) { return false; }
         catch (InvalidOperationException) { return false; }

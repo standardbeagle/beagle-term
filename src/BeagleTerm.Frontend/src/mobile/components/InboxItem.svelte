@@ -655,7 +655,7 @@
   }
 
   .act[data-style='danger'] {
-    color: var(--intent-error);
+    color: var(--tx-error);
     border-color: color-mix(in srgb, var(--intent-error) 50%, transparent);
   }
 
@@ -775,7 +775,7 @@
 
   .error {
     font-size: 14px;
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   /* The card's own action row: its button sits on the left edge like every other row's controls. */

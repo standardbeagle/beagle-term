@@ -156,7 +156,7 @@
 
 <style>
   .form-check.insecure {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .ps-insecure-group {

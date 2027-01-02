@@ -1,0 +1,86 @@
+// Whoever cleans up agents' transcripts asks the session server which conversations open panels have (docs/features/conversations.md,
+// ConversationList). One that is missing there is taken for closed, so it may be missing only when the user closed its panel.
+//
+// One terminal and the two conversations it has in time: c1, then c2 after `/clear`. The terminal can be lost with its server, any number of
+// times, and is then opened again: to the user the same terminal, to the server a new one with a new id.
+//
+// What must hold: a conversation of a terminal that is not closed is listed, with what became of it (`open-panel-keeps-its-conversation`); and
+// none of a closed one is, whichever of the terminal's ids it was under (`closed-panel-has-none`).
+//
+// Unprotected, a lost terminal is taken for a closed one: statewalk check finds loseAll.
+//
+// Driven by ListedConversationDriver over real session servers and a real terminal. Not modelled: chats, several instances, panels of
+// other computers, and records that can't be read (ConversationListTests).
+model "listed-conversation"
+fixture "one-terminal-two-conversations"
+
+actor "user" role="user"
+actor "host" role="host"
+
+machine "Terminal" {
+    state "Open" initial=#true observe="the server runs it"
+    state "Lost" observe="its server went; the next one does not run it, and a desktop still shows it"
+    state "Closed" terminal=#true observe="no desktop shows it, and no server runs it"
+    instance "t"
+
+    action "lose" environment=#true description="the server goes with its terminals, and another one starts over its files" {
+        move from="Open" to="Lost"
+        move from="Lost" to="Lost"
+        roles "host"
+        effect machine="Conversation" from="Running" to="ProcessGone"
+    }
+    action "reopen" environment=#true description="the window starts its shell again: a new terminal in its place" {
+        move from="Lost" to="Open"
+        roles "user"
+    }
+    action "close" environment=#true description="the user closes it, running or lost" {
+        move from="Open" to="Closed"
+        move from="Lost" to="Closed"
+        roles "user"
+        effect machine="Conversation" from="Running" to="Gone"
+        effect machine="Conversation" from="ProcessGone" to="Gone"
+        effect machine="Conversation" from="Ended" to="Gone"
+        effect machine="Conversation" from="Earlier" to="Gone"
+    }
+}
+
+machine "Conversation" {
+    state "NotBegun" initial=#true terminal=#true observe="no id yet"
+    state "Running" observe="conversations.list: running"
+    state "ProcessGone" observe="conversations.list: process-gone"
+    state "Ended" observe="conversations.list: ended-by-user"
+    state "Earlier" observe="conversations.list: among the earlier ids of the other one"
+    state "Gone" terminal=#true observe="it was begun, and the list does not name it"
+    instance "c1" initial="Running"
+    instance "c2"
+
+    action "clear" environment=#true description="/clear: the agent goes on under a new id" {
+        move from="Running" to="Earlier"
+        roles "user"
+        requires "t is Open and c2 is NotBegun" bound=#true
+        effect instance="c2" from="NotBegun" to="Running"
+    }
+    action "end" environment=#true description="the user ends the agent; the terminal's shell goes on" {
+        move from="Running" to="Ended"
+        roles "user"
+        requires "t is Open" bound=#true
+    }
+    action "resume" environment=#true description="claude --resume in the reopened terminal" {
+        move from="ProcessGone" to="Running"
+        roles "user"
+        requires "t is Open" bound=#true
+    }
+}
+
+invariant "open-panel-keeps-its-conversation" "t in (Open, Lost) => count(Conversation, Gone) == 0"
+invariant "closed-panel-has-none" "t is Closed => count(Conversation, Running, ProcessGone, Ended, Earlier) == 0"
+
+variant "unprotected" expect="open-panel-keeps-its-conversation" description="what does not run is taken for closed" {
+    add "Terminal" {
+        action "loseAll" environment=#true description="the next server lists only what it runs itself" {
+            move from="Open" to="Lost"
+            roles "host"
+            effect machine="Conversation" from="Running" to="Gone"
+        }
+    }
+}

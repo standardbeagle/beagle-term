@@ -165,7 +165,7 @@
     font-size: 14px;
   }
   .status[data-kind='error'] {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
   .path {
     word-break: break-all;

@@ -1562,22 +1562,7 @@ public sealed class GitRpcHandlerTests
         var root = rootTmp.Path;
         try
         {
-            InitGit(root);
-            foreach (var setting in new[] { "user.name T", "user.email t@example.com", "commit.gpgsign false", "core.autocrlf false" })
-                RunGit(root, "config " + setting);
-            void Commit(string text)
-            {
-                File.WriteAllText(Path.Combine(root, "a.txt"), text + "\n");
-                RunGit(root, "add a.txt");
-                RunGit(root, $"commit -q -m {text}");
-            }
-            Commit("start");
-            RunGit(root, "branch base");
-            Commit("mine");
-            RunGit(root, "checkout -q -b work");
-            RunGit(root, "checkout -q base");
-            Commit("theirs");
-            RunGit(root, "checkout -q work");
+            PreparedRepo.Copy(root, "work", [], new("base", "start", ("a.txt", "start\n")), new("work", "mine", ("a.txt", "mine\n")), new("base", "theirs", ("a.txt", "theirs\n")));
             var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
             async Task<JsonElement> Look(bool remembers = true, string? at = null) =>
                 await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(at ?? root, "base", remembers));
@@ -1708,18 +1693,9 @@ public sealed class GitRpcHandlerTests
         public TryRepository(string root)
         {
             Root = root;
-            InitGit(root);
-            RunGit(root, "config core.autocrlf false");
-            Commit("base", ("a.txt", "a\n"));
-            RunGit(root, "branch trunk");
-            Commit("one", ("new", "ours\n"), ("f", "1\n"));
-            Commit("two", ("f", "2\n"));
-            var branch = ReadGit(root, "symbolic-ref --short HEAD").Trim();
-            RunGit(root, "checkout -q trunk");
-            Commit("main", ("new", "theirs\n"));
-            RunGit(root, "checkout -q " + branch);
-            string[] log = ReadGit(root, "log --reverse --format=%H -2").Split('\n');
-            (One, Two) = (log[0].Trim(), log[1].Trim());
+            var hashes = PreparedRepo.Copy(root, "mine", [], new("mine", "base", ("a.txt", "a\n")), new("mine", "one", ("new", "ours\n"), ("f", "1\n")),
+                new("mine", "two", ("f", "2\n")), new("trunk", "main", ("new", "theirs\n")));
+            (One, Two) = (hashes[1], hashes[2]);
         }
 
         public GitRpcHandler Handler => _handler;
@@ -1759,7 +1735,8 @@ public sealed class GitRpcHandlerTests
 
         /// <summary>Refs, objects, HEAD, index and files.</summary>
         public string State() => string.Join('|', [
-            ReadGit(Root, "for-each-ref"), ReadGit(Root, "count-objects -v"), File.ReadAllText(Path.Combine(Root, ".git", "HEAD")),
+            ReadGit(Root, "for-each-ref"), File.ReadAllText(Path.Combine(Root, ".git", "HEAD")),
+            .. Directory.EnumerateFiles(Path.Combine(Root, ".git", "objects"), "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal),
             Convert.ToHexString(File.ReadAllBytes(Path.Combine(Root, ".git", "index"))),
             .. Directory.GetFiles(Root).Order(StringComparer.Ordinal).Select(f => f + ":" + File.ReadAllText(f))]);
     }
@@ -2058,9 +2035,6 @@ public sealed class GitRpcHandlerTests
         public ApplyAsker()
         {
             Repo = new TryRepository(_tmp.Path);
-            RunGit(Repo.Root, "config user.name T");
-            RunGit(Repo.Root, "config user.email t@example.com");
-            RunGit(Repo.Root, "config commit.gpgsign false");
             Consent = new UserConsent(_store) { Time = Time };
             _callers = new CallerDirectory(new()) { NameOf = id => id == _process ? "Claude" : null, Consent = Consent };
         }

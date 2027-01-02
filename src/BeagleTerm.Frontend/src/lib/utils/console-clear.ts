@@ -4,7 +4,7 @@
  * It is gone from the page and from its host (`sm:clear-output`: the daemon deletes it from its history and transcript),
  * so no reload, reattach, restart or other window shows it again. Only output goes: the commands stay for recall (the
  * shell's own history file, and `clearedCommands` for another machine's), and what still runs is never touched. A live
- * inline terminal goes to the dock first, still running (execution-actions `clearTranscript`); a command running or
+ * inline terminal goes to the dock first, still running (execution-clear.ts `clearTranscript`); a command running or
  * queued on the shell, or a terminal that has not started, stays where it is.
  *
  * Pure: the store decides when, and owns the state it changes.

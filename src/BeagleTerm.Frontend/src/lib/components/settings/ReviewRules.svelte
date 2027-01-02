@@ -77,7 +77,7 @@
   .review-rules { display: flex; flex-direction: column; gap: 6px; width: 100%; }
   .review-rules h4 { margin: 6px 0 0; font-size: 0.86em; }
   .empty, .rule small { color: var(--fg-secondary); margin: 0; }
-  .error { color: var(--intent-error); margin: 0; }
+  .error { color: var(--tx-error); margin: 0; }
   .rule { display: grid; grid-template-columns: 7.5em minmax(0, 1fr) auto; gap: 10px; align-items: center; }
   .answer { font-weight: 600; font-size: 0.86em; }
   .what { display: flex; flex-direction: column; min-width: 0; }

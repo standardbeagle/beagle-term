@@ -5,6 +5,7 @@
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import { browserOpenPagesIn, OPEN_TARGET_CHOICES, type OpenTarget } from '$lib/stores/browser-preferences.svelte';
   import { browserProfile, browserProfiles, profileLabel } from '$lib/stores/browser-profile.svelte';
+  import { browserClipboard } from '$lib/stores/browser-clipboard.svelte';
   import { CLOCK_CHOICES, formatClock, formatLocale, formatTimeZone } from '$lib/stores/viewer-formats.svelte';
   import { full, isLocale, isTimeZone, viewerFormats } from '$lib/utils/formats.svelte';
   import SettingGroup from './kit/SettingGroup.svelte';
@@ -29,6 +30,11 @@
   const zones = Intl.supportedValuesOf('timeZone');
   const openedAt = Date.now();
   void browserProfiles.refresh();
+  let sitesError = $state<string | null>(null);
+  void browserClipboard.refresh().then((ok) => { if (!ok) sitesError = "The sites couldn't be read. Open Settings again."; });
+  async function takeBack(site: string) {
+    sitesError = (await browserClipboard.remove(site)) ? null : `${site} can still read the clipboard: the change couldn't be saved. Try again.`;
+  }
   const openTargets = OPEN_TARGET_CHOICES.map((c) => ({ value: c.value as OpenTarget, label: c.label }));
 
   // One list, keyed by value: the chosen option stays selected when its profile goes, only its label changes.
@@ -91,6 +97,27 @@
       {/snippet}
     </SettingRow>
   {/if}
+  <SettingRow
+    stacked
+    label="Sites that may read the clipboard"
+    description="In the BeagleTerm browser, a page's own Paste button works for these. A page that tries asks you in its panel. Copy buttons and Ctrl+V work on every site."
+  >
+    {#snippet control({ labelId })}
+      {#if browserClipboard.sites.length > 0}
+        <ul class="sites" aria-labelledby={labelId} data-testid="settings-clipboard-sites">
+          {#each browserClipboard.sites as site (site)}
+            <li>
+              <span>{site}</span>
+              <button type="button" class="sk-btn" aria-label={`Remove ${site}`} onclick={() => takeBack(site)}>Remove</button>
+            </li>
+          {/each}
+        </ul>
+      {:else if !sitesError}
+        <div class="sk-hint" data-testid="settings-clipboard-none">None.</div>
+      {/if}
+    {/snippet}
+    {#snippet footer()}{#if sitesError}<div class="sk-error" role="alert">{sitesError}</div>{/if}{/snippet}
+  </SettingRow>
 </SettingGroup>
 
 <SettingGroup title="Dates and times" description="Follows your system. Terminals and session servers on other machines are told, so what they write for you reads the same.">
@@ -200,3 +227,9 @@
     {/snippet}
   </SettingRow>
 </SettingGroup>
+
+<style>
+  .sites { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .sites li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .sites span { min-width: 0; overflow-wrap: anywhere; }
+</style>
