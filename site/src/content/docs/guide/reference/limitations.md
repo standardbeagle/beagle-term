@@ -14,13 +14,13 @@ Type `/wsl` for a WSL distribution or `/workspace user@host` for an SSH host in 
 
 | Role | Platform | Status today |
 | --- | --- | --- |
-| Desktop client | Windows 11 x64 | Supported, with an installer (`Setup.exe`) and a portable zip that both self-update. The current release needs the [.NET 10 x64 runtime](https://dotnet.microsoft.com/download/dotnet/10.0); the next beta bundles it. |
+| Desktop client | Windows 11 x64 | Supported, with an installer (`Setup.exe`) and a portable zip that both self-update and include the .NET 10 runtime. Needs Microsoft's WebView2 Runtime for the window. |
 | Desktop client | Linux x64 | Self-contained release archive (`BeagleTerm-linux-x64.tar.gz`). Requires WebKitGTK 4.1 and `libnotify4`, with no self-update. |
 | Desktop client | macOS (Apple silicon and Intel) | Unsigned preview shipped as self-contained archives, with no DMG and no self-update. The one-line installer creates an `.app` bundle; unpacking by hand doesn't. |
 | Remote host (`/wsl`, `/workspace`) | Linux x64 | Supported. Uses the host's .NET 10 runtime when present, or uploads a self-contained copy of the session server. |
 | Remote host (`/wsl`, `/workspace`) | Linux ARM64 (`aarch64`), macOS, Windows | Not supported. ARM64 is refused because no session server ships for it; plain `/ssh` terminals still work there. |
 
-On Windows, BeagleTerm installs per user without administrator rights. If .NET 10 is missing, `Setup.exe` downloads Microsoft's runtime installer, which installs machine-wide and asks Windows for administrator approval. Starting `Setup.exe` by hand prompts first; the one-line installer runs it silently. The portable zip brings no runtime, so install .NET 10 yourself first.
+On Windows, BeagleTerm installs per user without administrator rights. Both `Setup.exe` and the portable zip include the .NET 10 and ASP.NET Core 10 runtimes. Neither `Setup.exe` nor the one-line installer needs to download .NET separately. You still need Microsoft's WebView2 Runtime for the window.
 
 - **Raw `/ssh` and `/docker`:** these commands start an `ssh` or `docker exec` client on the current tab's host. Closing the window leaves that client running, and the terminal ends when the client exits or that host's session server stops. They deploy no session server at the destination, so agent chats, port forwarding, the file tree, and git panels aren't available through the raw connection. See [Remoting](../../features/remoting/).
 - **SSH forwarding and `HostKeyAlias`:** for `/workspace` connections, BeagleTerm forces `ForwardAgent=no` and `ForwardX11=no` regardless of your SSH config, so SSH agent forwarding and X11 forwarding aren't supported. It also passes the resolved host name to the SSH library, so `HostKeyAlias` entries in your SSH config aren't applied. Raw `/ssh` runs the host's own `ssh` client and isn't affected by either restriction.

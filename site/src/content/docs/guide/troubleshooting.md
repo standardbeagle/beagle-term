@@ -46,11 +46,9 @@ macOS archives for Apple silicon and Intel were introduced in `v1.2.0-beta.2`.
 
 ## BeagleTerm fails to start on Windows
 
-The current Windows release needs the .NET 10 runtime (x64) and doesn't bundle it; the next beta carries the runtime. If Windows says .NET is missing when you launch BeagleTerm:
+If Windows says .NET is missing when you start BeagleTerm, you're running `v1.2.0-beta.3` or earlier. Install the current release, which includes the .NET 10 and ASP.NET Core 10 runtimes and installs per user without admin rights. If you must stay on an older release, install the [.NET 10 runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0).
 
-- **Portable zip:** The zip brings no runtime, so install the [.NET 10 runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) first, then relaunch BeagleTerm.
-- **`Setup.exe` and the one-line installer:** If the runtime is missing, `Setup.exe` downloads and runs Microsoft's runtime installer, asking first when run by hand and silently in the one-line installer. Microsoft's installer is computer-wide and normally asks for admin approval; BeagleTerm itself installs per user without admin rights.
-- **Phone web host on Windows:** The phone web host is the optional add-on that serves your terminals to a phone browser. If it shows `The web host add-on needs the ASP.NET Core runtime (Microsoft.AspNetCore.App 10), which is not installed.`, install the [ASP.NET Core 10 runtime](https://dotnet.microsoft.com/download/dotnet/10.0) separately.
+**Phone web host on Windows:** The optional phone web host lets you use your terminals in a phone browser. Current Windows packages include the ASP.NET Core 10 runtime it needs. If you see `The web host add-on needs the ASP.NET Core runtime (Microsoft.AspNetCore.App 10), which is not installed.`, install the current release. If you must stay on an older release, install the [ASP.NET Core 10 runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 ## `dotnet` is not on `PATH`
 
@@ -59,9 +57,9 @@ Builds that start the local session server with `dotnet` fail when `dotnet` isn'
 - `The local session server didn't start — ...`
 - `Local session server failed to start: ...`
 
-Linux and macOS archives since `v1.2.0-beta.2` carry the runtime, so this hits only three cases: the current release on Windows, the old `v1.2.0-beta.1` on any system, and builds made with `BEAGLE_SELF_CONTAINED=0`.
+Windows packages include the runtime starting with `v1.2.0-beta.4`, and Linux and macOS archives include it starting with `v1.2.0-beta.2`. This problem affects older releases and builds made without the runtime using `BEAGLE_SELF_CONTAINED=0`. That setting has no effect on Windows packages.
 
-On Windows, run `where.exe dotnet` in PowerShell. If it finds nothing, install the runtime (see [BeagleTerm fails to start on Windows](#beagleterm-fails-to-start-on-windows)) or add an existing `dotnet` folder to your user `PATH`. If it finds `dotnet`, run `dotnet --list-runtimes` to see the installed versions; if `Microsoft.NETCore.App 10` is missing, install it, then relaunch BeagleTerm.
+On Windows, install the current release (see [BeagleTerm fails to start on Windows](#beagleterm-fails-to-start-on-windows)). If you must stay on an older release, run `where.exe dotnet` in PowerShell. If it finds nothing, install the .NET 10 runtime or add an existing `dotnet` folder to your user `PATH`. If it finds `dotnet`, run `dotnet --list-runtimes` and install `Microsoft.NETCore.App 10` if it's missing. Then relaunch BeagleTerm.
 
 On Linux or macOS, upgrade to the current release archive if you can. On a framework-dependent build, install the runtime and expose `dotnet`:
 

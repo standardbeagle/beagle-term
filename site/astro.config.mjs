@@ -100,7 +100,7 @@ export default defineConfig({
             { label: 'Overview', link: '/guide/' },
             {
               label: 'Start here',
-              items: ['download', 'guide/install', 'guide/first-session', 'guide/first-agent', 'guide/inbox'],
+              items: ['download', 'guide/install', 'guide/managed-computers', 'guide/first-session', 'guide/first-agent', 'guide/inbox'],
             },
             {
               label: 'Core features',

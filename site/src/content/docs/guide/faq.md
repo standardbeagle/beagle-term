@@ -14,7 +14,7 @@ BeagleTerm is a free, open-source terminal in beta for Windows 11 and Linux x64,
 
 Desktop clients run on Windows 11 x64 and Linux x64, with an untested macOS preview; remote session servers run on Linux x64.
 
-- **Windows 11 x64:** It ships as a self-updating installer (`Setup.exe`) and a portable zip; the current beta needs the .NET 10 x64 runtime. `Setup.exe` downloads Microsoft's system-wide installer if missing (expect an admin prompt for that step only), and the zip needs the [.NET 10 runtime](https://dotnet.microsoft.com/download/dotnet/10.0) first. BeagleTerm installs per user without admin rights, and the next beta bundles the runtime.
+- **Windows 11 x64:** Choose the installer (`Setup.exe`) or the portable zip. Both self-update and include the .NET 10 runtime. BeagleTerm installs per user without admin rights. You need Microsoft's WebView2 Runtime for the window.
 - **Linux x64:** It ships with a bundled .NET runtime and requires WebKitGTK 4.1 and `libnotify4`.
 - **macOS (Apple silicon and Intel):** Unsigned preview archives ship in the current beta, though they haven't been tested on a Mac yet.
 - **Remote hosts:** `/wsl` opens a WSL distribution and `/workspace user@host` opens an SSH host. Both must be Linux x64, because BeagleTerm runs its session server there. ARM64 hosts aren't supported yet, though plain `/ssh` terminals work there.
