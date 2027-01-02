@@ -585,7 +585,7 @@
   }
 
   .host-error {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .host-actions {
@@ -748,7 +748,7 @@
 
   .state-failed {
     background: var(--intent-error-bg);
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .spinner {

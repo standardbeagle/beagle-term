@@ -153,7 +153,7 @@
   .muted { color: var(--text-muted); }
   .terms { margin-top: 10px; }
   .terms + .terms { margin-top: 4px; }
-  .error { margin-top: 8px; color: var(--intent-error); }
+  .error { margin-top: 8px; color: var(--tx-error); }
   .next { display: flex; flex-direction: column; align-items: flex-start; margin-top: 12px; padding: 10px 12px; border-radius: 6px; background: var(--surface-base); }
   .choices, .actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .choices { margin-top: 6px; }

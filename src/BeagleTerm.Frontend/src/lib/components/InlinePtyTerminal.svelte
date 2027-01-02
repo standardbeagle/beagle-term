@@ -483,7 +483,7 @@
 
   .spawn-failure {
     padding: 6px 10px;
-    color: var(--intent-error);
+    color: var(--tx-error);
     background-color: var(--intent-error-bg);
     border-top: 1px solid var(--border-color);
     font-size: 12px;

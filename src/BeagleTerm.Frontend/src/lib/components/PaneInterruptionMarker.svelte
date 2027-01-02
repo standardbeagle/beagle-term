@@ -248,7 +248,7 @@
   .failure {
     flex-basis: 100%;
     order: 3;
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .choose-cwd {

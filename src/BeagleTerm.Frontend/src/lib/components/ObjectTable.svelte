@@ -737,7 +737,7 @@
 
   .edit-error {
     margin: 2px var(--spacing-sm);
-    color: var(--intent-error);
+    color: var(--tx-error);
     display: flex;
     align-items: center;
     gap: var(--spacing-sm);
@@ -886,7 +886,7 @@
 
   .children-error {
     grid-column: 1 / -1;
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-size: 0.85em;
     padding: 2px var(--spacing-sm);
   }

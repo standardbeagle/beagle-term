@@ -357,7 +357,7 @@
   }
 
   .error-message {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .document-scroll {
@@ -506,7 +506,7 @@
   }
 
   .markdown-body :global(.math-error) {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .markdown-body :global(.code-block) {

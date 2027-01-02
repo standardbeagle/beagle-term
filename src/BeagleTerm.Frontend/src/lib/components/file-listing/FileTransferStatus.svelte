@@ -90,10 +90,10 @@
     line-height: 1;
     padding: 1px 5px;
   }
-  .transfer-row-cancel:hover { color: var(--intent-error); border-color: var(--intent-error); }
+  .transfer-row-cancel:hover { color: var(--tx-error); border-color: var(--intent-error); }
   .transfer-row-spinner { animation: transfer-spin 0.8s linear infinite; display: inline-block; }
   .transfer-row-done { color: var(--intent-success); }
-  .transfer-row-error { color: var(--intent-error); }
+  .transfer-row-error { color: var(--tx-error); }
   .transfer-row-check, .transfer-row-x { font-weight: 700; }
   @keyframes transfer-spin { to { transform: rotate(360deg); } }
 </style>

@@ -29,6 +29,8 @@ internal sealed class BrowserHub : IDisposable
     /// storage, and be taken for it by a panel that still shows the first.
     /// </summary>
     private readonly HashSet<int> _usedPorts = [];
+    /// <summary>One store for all panels, so those on one site share its sign-in.</summary>
+    private readonly SiteCookies _cookies = new();
     private bool _disposed;
 
     /// <param name="windows">
@@ -38,7 +40,7 @@ internal sealed class BrowserHub : IDisposable
     {
         Windows = windows ?? new WindowHub(sender);
         Telemetry = new BrowserTelemetryRelay(Windows);
-        _startProxy = startProxy ?? (uri => BrowserProxy.Start(uri, null, UnusedPort));
+        _startProxy = startProxy ?? (uri => BrowserProxy.Start(uri, null, UnusedPort, cookies: _cookies));
     }
 
     /// <summary>Which daemons watch which panels, and the relay of the page's telemetry to them.</summary>
@@ -86,7 +88,8 @@ internal sealed class BrowserHub : IDisposable
     /// panel, as one browser profile would.
     /// </summary>
     /// <param name="windowOrigin">The origin of the window that shows it, as the window says it.</param>
-    public (string ProxyUrl, string TargetUrl, string Origin) Resolve(string url, string? windowOrigin = null)
+    /// <param name="from">The address of the page that led here; null when the user or a command opened it.</param>
+    public (string ProxyUrl, string TargetUrl, string Origin) Resolve(string url, string? windowOrigin = null, string? from = null)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !BrowserProxy.IsProxyable(uri))
             throw new ControlCommandException("Only http and https addresses can be shown in a browser panel");
@@ -106,7 +109,9 @@ internal sealed class BrowserHub : IDisposable
             if (windowOrigin is not null) proxy.WindowOrigin = windowOrigin;
         }
         evicted?.Dispose();
-        return (proxy.ToProxyUrl(uri), uri.ToString(), origin);
+        var ledBy = from is null || (Uri.TryCreate(from, UriKind.Absolute, out var page) && SiteCookies.SameSiteAs(page, uri))
+            ? RequestFrom.Site : RequestFrom.AnotherSitesLink;
+        return (proxy.Open(uri, ledBy), uri.ToString(), origin);
     }
 
     /// <summary>

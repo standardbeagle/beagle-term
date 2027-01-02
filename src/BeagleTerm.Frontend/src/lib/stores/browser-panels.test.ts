@@ -166,6 +166,20 @@ describe('browser panels', () => {
     expect(p.targetOrigin).toBe('https://example.com');
   });
 
+  it('says which page led to another site, and that none did for an address the user gives', async () => {
+    const asked = () => (mockRequest.mock.lastCall![1] as { from?: string }).from;
+    const p = await browserPanelStore.open(D1, 'http://localhost:3000/a');
+    expect(asked()).toBeUndefined();
+    // A page is where its panel loaded it, whatever it says.
+    browserPanelStore.onPageEvent(p.id, { event: 'url', url: 'https://example.com/' });
+    expect(p.url).toBe('http://localhost:3000/a');
+    browserPanelStore.onPageEvent(p.id, { event: 'navigate', url: 'https://example.com/' });
+    await settle();
+    expect(asked()).toBe('http://localhost:3000');
+    await browserPanelStore.navigate(p.id, 'http://localhost:3000/b');
+    expect(asked()).toBeUndefined();
+  });
+
   it('close ends the panel\'s process, and its page goes with it', async () => {
     const p = await browserPanelStore.open(D1, 'http://localhost:3000/');
     browserPanelStore.close(p.id);
