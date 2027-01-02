@@ -1,7 +1,7 @@
 // e2e: linux
 /**
  * What finished work shows for itself, against the real session server: a stand-in agent's item, proof handed in with the
- * real bctl, looked at, sent back and accepted in the window and on the phone. Then the project's work is summed up; no
+ * real bctl, chosen in Settings, looked at, sent back and accepted in the window and on the phone. Then the project's work is summed up; no
  * writing program runs here, and the page says so.
  *
  * BEAGLE_E2E_CLIP=<folder> also films the window, with captions (fixtures/film.ts).
@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { devices, type Browser, type Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { closeDockedProcesses, resetAppState } from '../fixtures/index';
+import { closeDockedProcesses, openSettings, resetAppState } from '../fixtures/index';
 import { buildBctl } from '../fixtures/bctl';
 import { CLIP, filmed, say, shot } from '../fixtures/film';
 import { TINY_FILM } from '../fixtures/tiny-film';
@@ -93,6 +93,21 @@ test('finished work is looked at, sent back and accepted, in the window and on t
 
     window = (await filmed(browser, baseURL)) ?? localPage;
     window.setDefaultTimeout(STEP);
+    await openSettings(window);
+    const settings = window.getByRole('dialog', { name: /Settings/i });
+    await settings.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: 'Finished work' }).click();
+    const wish = (kind: string) => settings.getByTestId(`proof-wish-${kind}`);
+    await expect(wish('video')).toHaveValue('when-it-applies', { timeout: 30_000 });
+    await expect(wish('presentation')).toHaveValue('always');
+    await expect(wish('report')).toHaveValue('always');
+    await expect(wish('press-release')).toHaveValue('when-it-applies');
+    await say(window, 'You choose what finished work brings, for a computer, a project or one task.', 6);
+    const kept = async () => (await ask<{ hosts: Array<{ result?: { wishes: Record<string, string> } }> }>(localPage, 'proof:settings')).hosts[0]?.result?.wishes.video;
+    await wish('video').selectOption('always');
+    await expect.poll(kept, { message: 'the choice was not kept' }).toBe('always');
+    await wish('video').selectOption('when-it-applies');
+    await expect.poll(kept).toBe('when-it-applies');
+    await settings.getByRole('button', { name: 'Close settings' }).click();
     await say(window, 'An agent has finished a task. Its proof is on the project’s page.', 5);
     const frame = await openProject(window, project);
     await frame.getByTestId('work-show-finished').click();
@@ -110,8 +125,8 @@ test('finished work is looked at, sent back and accepted, in the window and on t
     await say(window, 'The video plays right there.', 6);
     await proof.getByTestId('proof-open-report').click();
     await expect(proof.locator('iframe').contentFrame().getByText('waits one second instead of four')).toBeVisible({ timeout: 30_000 });
-    await shot(window, 'report');
     await say(window, 'So does the report. It runs sealed off from the rest of the window.', 6);
+    await shot(window, 'report');
 
     // No stand-in writes here: said in words, and never a text that looks like one.
     const draft = proof.getByTestId('proof-draft');
@@ -121,10 +136,13 @@ test('finished work is looked at, sent back and accepted, in the window and on t
 
     await proof.getByTestId('proof-send-back').click();
     await proof.getByTestId('proof-comment').fill('Please add the presentation.');
-    await say(window, 'Not enough? Send it back with a comment. Its agent gets the comment.', 6);
+    await say(window, 'Not enough? Send it back with a comment.', 5);
     await proof.getByTestId('proof-send').click();
     await expect(proof).toHaveAttribute('data-stage', 'sentBack', { timeout: 60_000 });
     await expect(proof.locator('blockquote')).toHaveText('Please add the presentation.');
+    // The stand-in has no conversation to go on with.
+    await expect(window.getByTestId('plan-detail')).toContainText('its agent was not told');
+    await say(window, 'The comment goes to its agent. This one’s session is gone, and the page says so.', 7);
 
     bctl('proof', 'add', item.id, 'presentation', file('slides.html', page('Search, before and after', '<table><tr><th>Before</th><td>4 s</td></tr><tr><th>After</th><td>1 s</td></tr></table>')), '--shows', 'Before and after, with figures');
     await expect(proof).toHaveAttribute('data-stage', 'handedIn', { timeout: 60_000 });
@@ -150,8 +168,8 @@ test('finished work is looked at, sent back and accepted, in the window and on t
     const sums = frame.getByTestId('project-summaries');
     await sums.getByTestId('summary-write').first().click();
     await expect(sums.getByTestId('proof-draft')).toHaveAttribute('data-stage', 'unwritten', { timeout: 60_000 });
+    await say(window, 'You can have a project’s finished work summed up. No writing program runs here, so it says “Unwritten”.', 7);
     await shot(window, 'summary');
-    await say(window, 'You can also have a project’s finished work summed up over a time you pick.', 6);
   } catch (error) {
     // First: what fails in the clean-up would hide it.
     console.log(`[proof] ${error instanceof Error ? error.stack : error}`);
