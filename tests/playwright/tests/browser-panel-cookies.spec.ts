@@ -51,6 +51,7 @@ class Site {
       this.seen.push(sent);
       const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
       socket.on('error', () => {});
+      socket.on('data', () => socket.end()); // the page sends nothing but its goodbye
       socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
       socket.write(Buffer.concat([Buffer.from([0x81, Buffer.byteLength(sent)]), Buffer.from(sent)]));
     });
@@ -116,8 +117,9 @@ test.describe("a browser panel's cookies", () => {
     expect(one.seen.filter((c) => c.includes('two'))).toEqual([]);
     expect(two.seen.filter((c) => c.includes('one'))).toEqual([]);
 
-    // Another panel on the same site is signed in with it.
-    await shown(page, `${one.url}/home`, 'one: signed in');
+    // Another panel on the same site is signed in with it. A third one may be behind the others.
+    const third = panelOf(page, await openPanel(page, `${one.url}/home`)).locator('iframe.page').contentFrame();
+    await expect(third.getByText('one: signed in', { exact: true })).toBeAttached({ timeout: 30_000 });
   });
 
   test('carry a sign-in, its token and a sign-out', async ({ page }) => {
