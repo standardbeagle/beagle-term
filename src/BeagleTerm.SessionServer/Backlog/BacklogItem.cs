@@ -55,6 +55,9 @@ internal sealed record BacklogEstimate(double? Cores, long? MemMb);
 /// <summary>A file, or folder, of its plan that a started item let go of, and when (<see cref="BacklogService.ReleaseFilesAsync"/>).</summary>
 internal sealed record ReleasedFile(string Path, DateTime At);
 
+/// <summary>One time an item was put back: put back again later, it is another one.</summary>
+internal sealed record PutBack(string ItemId, DateTime At);
+
 /// <summary>
 /// One queued agent session (docs/design/backlog/DESIGN.md §2): a prompt that, once admitted, starts a fresh
 /// <c>claude</c> or <c>agy</c> terminal in a project on this host. Immutable; the store swaps whole records.
@@ -203,6 +206,11 @@ internal sealed record BacklogItem
     public bool HeldByUser { get; init; }
     /// <summary>Held back while it goes to another host, and by whose move. Letting it go on, holding it or planning it ends that move's say.</summary>
     public BacklogMove? Move { get; init; }
+    /// <summary>The user put it back, and it may never come. Not one that is held for a move to another host, or came by one and was not let go on.</summary>
+    [JsonIgnore]
+    public PutBack? PutBack => IsWaiting && Move is null && HeldAt is { } at && Arrival?.At != at ? new(Id, at) : null;
+    /// <summary>The put-back items its plan depends on, as far as a planner was told: whoever wrote that plan, or was asked for another one and gave none.</summary>
+    public IReadOnlyList<PutBack>? PutBackTold { get; init; }
     /// <summary>It came from another host. While <see cref="HeldAt"/> is that moment, nobody has let it go on or held it since.</summary>
     public BacklogArrival? Arrival { get; init; }
     /// <summary>The user wants this one started next. Until it starts, or is not ready any more.</summary>

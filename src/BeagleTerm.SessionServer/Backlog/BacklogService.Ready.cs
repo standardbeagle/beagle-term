@@ -135,7 +135,7 @@ internal sealed partial class BacklogService
         i.PlanAskedAt is not null && PlanWriter is not null, i.Landing == BacklogLanding.GivenUp,
         // Not one that is over without work that could still land, such as one whose start failed, though its agent may be running.
         Needs: i.Overview?.Needs.Where(n => _store.Get(n) is { } needed && (needed.IsWaiting || needed.HoldsFiles && !needed.MayBeRunning)).ToList(),
-        NoHost: i.UnassignedHost, Released: i.ReleasedFiles?.Select(r => r.Path).ToList());
+        NoHost: i.UnassignedHost, Released: i.ReleasedFiles?.Select(r => r.Path).ToList(), PutBack: i.PutBack is not null);
 
     /// <summary>
     /// No agent looks at its plan again for now: by the limit, because the last try did not reach one, or because planning is off or the AI account
@@ -197,9 +197,56 @@ internal sealed partial class BacklogService
             var weighed = ToWeigh(_store.List()).ToArray();
             if (weighed.Length > 0) _store.Put(weighed);
             changed = PlansFirst ? [.. weighed, .. SettleLocked()] : [.. weighed];
+            changed.AddRange(WaitsOtherwise().Where(i => changed.All(c => c.Id != i.Id)));
         }
         foreach (var i in changed) Changed?.Invoke(i);
         if (changed.Any(i => i.State == BacklogStates.Ready)) Nudge();
+    }
+
+    /// <summary>
+    /// Its plan depends on an item the user put back, and no planner was told of that time yet: as that one may never come, the plan is to be written
+    /// again. Once for each time, so a plan that keeps the dependency stands.
+    /// </summary>
+    internal bool IsPutBackNews(BacklogItem i) =>
+        i is { State: BacklogStates.Entered, Plan.DependsOn.Count: > 0 } && PutBackAmong(i.Plan.DependsOn).Exists(p => i.PutBackTold?.Contains(p) != true);
+
+    private List<PutBack> PutBackAmong(IEnumerable<string> ids) =>
+        [.. ids.Select(_store.Get).Where(i => i is not null && !WorkIsOnMain(i) && i.Landing != BacklogLanding.GivenUp).Select(i => i!.PutBack).OfType<PutBack>()];
+
+    /// <summary>How an item stands to those the user put back: the ones it waits behind, the nearest first, and how many wait behind it when it is one.</summary>
+    internal sealed record PutBackWait(List<string> Before, int Behind);
+
+    private static readonly PutBackWait NoPutBack = new([], 0);
+
+    public PutBackWait PutBackWaitOf(BacklogItem item) => PutBackWaits().GetValueOrDefault(item.Id, NoPutBack);
+
+    /// <summary>Those of every item that has any.</summary>
+    private Dictionary<string, PutBackWait> PutBackWaits()
+    {
+        var waits = new Dictionary<string, PutBackWait>(StringComparer.Ordinal);
+        var items = _store.List();
+        if (!PlansFirst || items.All(i => i.PutBack is null)) return waits;
+        // One that began once, and is over, waits for nothing its plan names.
+        var facts = items.ToDictionary(i => i.Id, i => i.IsWaiting ? AsPlanned(i) : AsPlanned(i) with { Plan = null, Needs = null }, StringComparer.Ordinal);
+        foreach (var i in items.Where(i => i.State == BacklogStates.Entered))
+        {
+            if (BacklogReadiness.PutBackBefore(facts[i.Id], facts) is not { Count: > 0 } before) continue;
+            waits[i.Id] = waits.GetValueOrDefault(i.Id, NoPutBack) with { Before = before };
+            foreach (var id in before) waits[id] = waits.GetValueOrDefault(id, NoPutBack) is var w ? w with { Behind = w.Behind + 1 } : w;
+        }
+        return waits;
+    }
+
+    /// <summary>What the clients were last told of each. Under the lock.</summary>
+    private Dictionary<string, string> _putBackSaid = new(StringComparer.Ordinal);
+
+    /// <summary>The items that stand otherwise to the put-back ones than the clients were told, though nothing of their own changed. Under the lock.</summary>
+    private List<BacklogItem> WaitsOtherwise()
+    {
+        var now = PutBackWaits().ToDictionary(w => w.Key, w => $"{string.Join(' ', w.Value.Before)}/{w.Value.Behind}/{(w.Value.Before.Count > 0 ? _store.Get(w.Value.Before[0])?.Title : null)}", StringComparer.Ordinal);
+        var ids = now.Keys.Union(_putBackSaid.Keys, StringComparer.Ordinal).Where(id => now.GetValueOrDefault(id) != _putBackSaid.GetValueOrDefault(id)).ToList();
+        _putBackSaid = now;
+        return [.. ids.Select(_store.Get).OfType<BacklogItem>()];
     }
 
     private List<BacklogItem> SettleLocked()
@@ -481,7 +528,8 @@ internal sealed partial class BacklogService
     /// Stores a plan for an entered or ready item; the rule then decides. <paramref name="revision"/> is the plan it replaces (0: none):
     /// another one written meanwhile is not lost under it. <c>Problem</c> says what is wrong with a plan that is refused.
     /// </summary>
-    public (Outcome Outcome, BacklogItem? Item, string? Problem) SetPlan(string id, WorkPlan plan, int revision)
+    /// <param name="told">The put-back items its writer was told of; null: those there are now.</param>
+    public (Outcome Outcome, BacklogItem? Item, string? Problem) SetPlan(string id, WorkPlan plan, int revision, IReadOnlyList<PutBack>? told = null)
     {
         var (clean, problem) = Checked(plan);
         if (clean is null) return (Outcome.Refused, null, problem);
@@ -497,7 +545,8 @@ internal sealed partial class BacklogService
             if (WrongNeed(item.Id, clean, items) is { } wrong) return (Outcome.Refused, item, wrong);
             if (clean.RefactorFirst is { Serves.Count: > 0 } first)
                 clean = clean with { RefactorFirst = first with { Serves = [item.Id, .. first.Serves.Where(s => s != item.Id && items.Any(i => i.Id == s)).Distinct(StringComparer.Ordinal)] } };
-            updated = item with { Plan = clean with { Revision = revision + 1 }, PlanRevision = revision + 1, PlanProblem = null, PlanAskedAt = null, StartAskedAt = null };
+            updated = item with { Plan = clean with { Revision = revision + 1 }, PlanRevision = revision + 1, PlanProblem = null, PlanAskedAt = null, StartAskedAt = null,
+                PutBackTold = [.. PutBackAmong(clean.DependsOn).Where(p => told?.Contains(p) != false)] };
             // Whatever the last plan allowed, this one is weighed first.
             if (updated.State == BacklogStates.Ready) updated = updated with { State = BacklogStates.Entered };
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null, null);

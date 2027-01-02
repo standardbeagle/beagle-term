@@ -349,6 +349,10 @@ release. It is *missing* while something that was asked for is not there; the us
 What a **backlog item** will change, needs and waits for, written before it may start.
 - Avoid: spec, estimate.
 
+**Put back**
+Said of a **backlog item** the person holds: it does not start until they let it go on, and may never come. What depends on it waits behind it.
+- Avoid: paused (a project or the whole backlog), held (also said of an item on its way to another **host**).
+
 **Released file**
 A file of its **plan** that a started **backlog item** let go of, because it will not change it (any more). Changed after all, it is held again.
 - Avoid: freed file (all files of an item whose work is on main), dropped file.
