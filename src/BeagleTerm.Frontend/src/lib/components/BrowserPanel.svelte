@@ -333,7 +333,7 @@
   .error {
     margin: 0;
     padding: 4px 8px;
-    color: var(--intent-error, #f66);
+    color: var(--tx-error);
     font-size: calc(12 * var(--px));
   }
   .page-bar {

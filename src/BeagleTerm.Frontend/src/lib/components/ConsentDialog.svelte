@@ -181,7 +181,7 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .refused { color: var(--intent-error); }
+  .refused { color: var(--tx-error); }
 
   .actions {
     flex: none;
@@ -208,7 +208,7 @@
   .quiet { border-color: transparent; }
 
   /* As on the terminal's card: Deny is the safe one. */
-  .danger { border-color: var(--intent-error); color: var(--intent-error); }
+  .danger { border-color: var(--intent-error); color: var(--tx-error); }
 
   .primary {
     background-color: var(--accent);

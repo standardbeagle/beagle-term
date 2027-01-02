@@ -186,5 +186,5 @@
   .row:disabled { cursor: default; }
   .name { font-family: var(--font-mono); font-size: 0.8rem; }
   .desc { flex-basis: 100%; color: var(--text-muted); font-size: 0.78rem; }
-  .error { color: var(--intent-error); font-size: 0.78rem; }
+  .error { color: var(--tx-error); font-size: 0.78rem; }
 </style>

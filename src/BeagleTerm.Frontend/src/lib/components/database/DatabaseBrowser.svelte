@@ -206,6 +206,6 @@
     padding: 6px 10px;
   }
   .db-error {
-    color: var(--intent-error, #f66);
+    color: var(--tx-error);
   }
 </style>

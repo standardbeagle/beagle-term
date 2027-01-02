@@ -295,7 +295,7 @@
 <style>
   .error {
     padding: 8px 12px;
-    color: var(--intent-error, #f87171);
+    color: var(--tx-error);
   }
 
   .env-panel {

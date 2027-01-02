@@ -761,7 +761,7 @@
   }
 
   .lazy-error {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .viewer-layer {

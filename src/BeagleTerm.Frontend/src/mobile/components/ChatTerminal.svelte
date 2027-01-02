@@ -173,7 +173,7 @@
   .error {
     margin: 0;
     padding: 0 10px 8px;
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-size: 13px;
   }
 </style>
