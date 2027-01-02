@@ -6,7 +6,7 @@ head:
     content: Download BeagleTerm for Windows 11 x64 and Linux x64
 ---
 
-BeagleTerm runs your shells, builds, and coding agents in a background session server, so they keep going when you close the window. The current release is the beta [v1.2.0-beta.3](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.3) on [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases/releases), and there's no stable release yet.
+BeagleTerm runs your shells, builds, and coding agents in a background session server, so they keep going when you close the window. The current release is the beta [v1.2.0-beta.4](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.4) on [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases/releases), and there's no stable release yet.
 
 If you just want to get running, the [one-line installer](../guide/install/#install-with-one-line) is the shortest path. To pick a package and check its SHA-256 hash yourself, jump to [Windows](#windows), [Linux x64](#linux-x64), [macOS (preview)](#macos-preview), or [bctl on its own](#bctl-on-its-own).
 
@@ -16,18 +16,18 @@ Both Windows 11 x64 packages contain the same build: BeagleTerm, `bctl` to drive
 
 | Asset | What it does |
 | --- | --- |
-| [`BeagleTerm-beta-win-Setup.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/BeagleTerm-beta-win-Setup.exe) | Installs BeagleTerm per user into `%LOCALAPPDATA%\BeagleTerm` and adds Start Menu and Desktop shortcuts. Needs no admin rights for BeagleTerm's own files. |
-| [`BeagleTerm-beta-win-Portable.zip`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/BeagleTerm-beta-win-Portable.zip) | The app in a folder, without running an installer; needs the [.NET 10 runtime](https://dotnet.microsoft.com/download/dotnet/10.0) (x64) installed first. |
+| [`BeagleTerm-beta-win-Setup.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.4/BeagleTerm-beta-win-Setup.exe) | Installs BeagleTerm per user into `%LOCALAPPDATA%\BeagleTerm` and adds Start Menu and Desktop shortcuts. Needs no admin rights for BeagleTerm's own files. |
+| [`BeagleTerm-beta-win-Portable.zip`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.4/BeagleTerm-beta-win-Portable.zip) | The app in a folder, without running an installer; includes the .NET 10 runtime. |
 
-If the .NET 10 runtime is missing, `Setup.exe` asks first, then downloads and runs Microsoft's machine-wide installer (the one-line installer runs `Setup.exe` silently, so that question isn't asked). Expect Windows to ask for administrator approval for that step; in the next beta, the Windows packages carry the runtime and this requirement goes away.
+Both Windows packages include the .NET 10 and ASP.NET Core 10 runtimes. Neither `Setup.exe` nor the one-line installer downloads .NET separately or asks for administrator approval to install it.
 
 After downloading either package:
 
 1. [Verify the download](#verify-the-download) against `SHA256SUMS`.
-2. Run `Setup.exe`, or unzip the portable archive to any writable location and run `BeagleTerm.exe` (for the portable archive, the .NET 10 runtime must be installed first); if Windows SmartScreen appears, see [Why Windows SmartScreen warns](#why-windows-smartscreen-warns).
+2. Run `Setup.exe`, or unzip the portable archive to any writable location and run `BeagleTerm.exe`; if Windows SmartScreen appears, see [Why Windows SmartScreen warns](#why-windows-smartscreen-warns).
 3. If you used `Setup.exe`, start BeagleTerm from the Start Menu or Desktop shortcut.
 
-Both packages check the signed release feed automatically and download an update only when you ask; in this beta, a downloaded update also installs the next time you start BeagleTerm. Applying an update stops the local session server, so local programs end. BeagleTerm then restarts from the beginning any builds, tests, and dev servers whose folder it knows, so let scripts that mustn't run twice finish first. The next beta normally keeps the session server running; see [Auto-update](../guide/reference/auto-update/).
+Both packages check the signed release feed automatically and download an update only when you ask. A downloaded update waits until you click **Restart to update**. Programs in local terminals normally keep running. If the session server runs from the install folder, the update ends those programs, so BeagleTerm asks before proceeding. If you use the in-app update button in v1.2.0-beta.3, let your local programs finish first. That update stops the local session server and ends those programs. See [Auto-update](../guide/reference/auto-update/).
 
 Windows asset names carry the release channel: beta releases (`vX.Y.Z-beta.N`) ship `BeagleTerm-beta-win-*` and follow the beta channel, and stable releases will ship `BeagleTerm-win-Setup.exe` and `BeagleTerm-win-Portable.zip`. BeagleTerm isn't on winget yet.
 
@@ -46,10 +46,10 @@ You don't need to install .NET separately, because the archive carries the .NET 
 
 ### Unpack and run
 
-The archive includes `bctl`, `beagle-web`, and the agent plugin. Download [`BeagleTerm-linux-x64.tar.gz`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/BeagleTerm-linux-x64.tar.gz), or fetch it with `curl`:
+The archive includes `bctl`, `beagle-web`, and the agent plugin. Download [`BeagleTerm-linux-x64.tar.gz`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.4/BeagleTerm-linux-x64.tar.gz), or fetch it with `curl`:
 
 ```bash
-curl -fsSLO https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/BeagleTerm-linux-x64.tar.gz
+curl -fsSLO https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.4/BeagleTerm-linux-x64.tar.gz
 ```
 
 [Verify the download](#verify-the-download), then unpack it under `~/.local/opt` and start BeagleTerm:
@@ -67,7 +67,7 @@ Linux doesn't self-update yet. BeagleTerm notifies you when a newer release exis
 macOS builds are an unsigned preview and aren't notarized.
 :::
 
-Download [`BeagleTerm-osx-arm64.tar.gz`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/BeagleTerm-osx-arm64.tar.gz) for Apple silicon or [`BeagleTerm-osx-x64.tar.gz`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/BeagleTerm-osx-x64.tar.gz) for Intel.
+Download [`BeagleTerm-osx-arm64.tar.gz`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.4/BeagleTerm-osx-arm64.tar.gz) for Apple silicon or [`BeagleTerm-osx-x64.tar.gz`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.4/BeagleTerm-osx-x64.tar.gz) for Intel.
 
 The [one-line installer](../guide/install/#install-with-one-line) creates `~/Applications/BeagleTerm.app` and clears the quarantine flag. If you unpack an archive by hand, BeagleTerm runs from a terminal with no `.app` bundle; there's no DMG and no self-update. [Verify the download](#verify-the-download) before running it, and see [macOS preview](../guide/install/#macos-preview) for the manual steps.
 
@@ -78,20 +78,20 @@ The [one-line installer](../guide/install/#install-with-one-line) creates `~/App
 On Linux or macOS, run the install script to download the binary for your OS and architecture, verify it against `SHA256SUMS`, and install it to `~/.local/bin`:
 
 ```bash
-curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/install-bctl.sh | BCTL_VERSION=v1.2.0-beta.3 sh
+curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.4/install-bctl.sh | BCTL_VERSION=v1.2.0-beta.4 sh
 ```
 
 Set `BCTL_INSTALL_DIR` if you want it installed in another folder, and add `~/.local/bin` to your `PATH` if `bctl` isn't found afterwards. Leave out `BCTL_VERSION` to pick the newest release, betas included. Because `v1.2.0-beta.1` named the tool `beaglectl`, the script turns an existing `beaglectl` it installed in the same folder into a link to `bctl`.
 
-On Windows, or if you'd rather download and check a binary by hand, pick the `v1.2.0-beta.3` binary for your platform:
+On Windows, or if you'd rather download and check a binary by hand, pick the `v1.2.0-beta.4` binary for your platform:
 
 | Platform | Binary |
 | --- | --- |
-| Linux x64 | [`bctl-linux-amd64`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/bctl-linux-amd64) |
-| Linux ARM64 | [`bctl-linux-arm64`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/bctl-linux-arm64) |
-| macOS Intel | [`bctl-darwin-amd64`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/bctl-darwin-amd64) |
-| macOS Apple silicon | [`bctl-darwin-arm64`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/bctl-darwin-arm64) |
-| Windows x64 | [`bctl-windows-amd64.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/bctl-windows-amd64.exe) |
+| Linux x64 | [`bctl-linux-amd64`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.4/bctl-linux-amd64) |
+| Linux ARM64 | [`bctl-linux-arm64`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.4/bctl-linux-arm64) |
+| macOS Intel | [`bctl-darwin-amd64`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.4/bctl-darwin-amd64) |
+| macOS Apple silicon | [`bctl-darwin-arm64`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.4/bctl-darwin-arm64) |
+| Windows x64 | [`bctl-windows-amd64.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.4/bctl-windows-amd64.exe) |
 
 On Linux or macOS, [verify the download](#verify-the-download) and install the binary as `bctl` (swap in the filename from the table for another platform):
 
@@ -108,16 +108,16 @@ If you have Go 1.22 or later and want to build from source instead, install `bct
 go install github.com/standardbeagle/beagle-term/tools/bctl@latest
 ```
 
-This builds the newest code on `main`, not the `v1.2.0-beta.3` release.
+This builds the newest code on `main`, not the `v1.2.0-beta.4` release.
 
 ## Verify the download
 
-Before you run an installer, archive, or standalone `bctl` binary, check its SHA-256 hash against [`SHA256SUMS`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/SHA256SUMS), which covers every asset in the release.
+Before you run an installer, archive, or standalone `bctl` binary, check its SHA-256 hash against [`SHA256SUMS`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.4/SHA256SUMS), which covers every asset in the release.
 
 On Windows PowerShell, download `SHA256SUMS` into the same folder as your file with `curl.exe` (`curl` in PowerShell 5.1 is a different command):
 
 ```powershell
-curl.exe -fsSLO https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/SHA256SUMS
+curl.exe -fsSLO https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.4/SHA256SUMS
 ```
 
 Open `SHA256SUMS`, copy the hash on your file's line, and put it in place of `<hash from SHA256SUMS>` below (swap in `.\BeagleTerm-beta-win-Portable.zip` or `.\bctl-windows-amd64.exe` for those files):
@@ -131,7 +131,7 @@ A match prints `True` (case doesn't matter).
 On Linux or macOS, download `SHA256SUMS` into the same folder as your file:
 
 ```bash
-curl -fsSLO https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.3/SHA256SUMS
+curl -fsSLO https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.4/SHA256SUMS
 ```
 
 On Linux, check any files you've downloaded in that folder with `sha256sum`:
@@ -166,5 +166,5 @@ Updates are protected separately: the update feed carries an ECDSA P-256 / SHA-2
 4. See every release on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases).
 
 :::note[Links name the beta for now]
-GitHub's `releases/latest` link skips prereleases, so while every release is a beta it returns 404. The download links on this page name `v1.2.0-beta.3` until the first stable release, when they move to `releases/latest/download/`.
+GitHub's `releases/latest` link skips prereleases, so while every release is a beta it returns 404. The download links on this page name `v1.2.0-beta.4` until the first stable release, when they move to `releases/latest/download/`.
 :::
