@@ -1,5 +1,6 @@
 // A packaged BeagleTerm with a script of ours in its page: a copy of the package, in directories and an instance of its own,
-// so nothing of the user's is read or written. What is started is stopped and its directory removed.
+// so nothing of the user's is read or written. What is started is closed in order, and its directory removed: a window ended
+// hard takes the connection away from a web process that is still working, and that process then crashed now and then.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,6 +8,47 @@ import { spawn, spawnSync } from 'node:child_process';
 
 export const windows = process.platform === 'win32';
 export const exe = (name) => (windows ? `${name}.exe` : name);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** The processes that draw a window's page. On macOS the system starts them, not the app, so they are not found there. */
+const webProcessName = windows ? /^msedgewebview2\.exe$/i : /^WebKit\w+Process$/;
+
+/** Every running process, where `started` tells two with the same id apart; none on macOS. */
+function processes() {
+  if (windows) {
+    const query = 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.Ticks) $($_.Name)" }';
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', query], { encoding: 'utf8', timeout: 30000, windowsHide: true });
+    if (r.status !== 0) throw new Error(`no list of processes: ${r.error?.message ?? r.stderr}`);
+    return r.stdout.split(/\r?\n/).map((l) => /^(\d+) (\d+) (\d*) (.+)$/.exec(l)).filter(Boolean)
+      .map(([, pid, parent, started, name]) => ({ pid: +pid, parent: +parent, started, name }));
+  }
+  if (process.platform !== 'linux') return [];
+  return fs.readdirSync('/proc').filter((f) => /^\d+$/.test(f)).flatMap((pid) => {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const [state, parent, ...rest] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      if (state === 'Z') return []; // it has ended; nobody has asked how yet
+      const name = path.basename(fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')[0]);
+      return [{ pid: +pid, parent: +parent, started: rest[17], name }];
+    } catch { return []; } // ended while listed
+  });
+}
+
+/**
+ * Linux says so while a crashed process's memory is written down, which takes seconds; elsewhere a crash is not seen. A
+ * "corrupted double-linked list" here, now and then on a busy machine, is WebKitGTK's own: its GPU painting threads end while
+ * the process is in exit() (https://bugs.webkit.org/show_bug.cgi?id=303336).
+ */
+function isCrashing(pid) {
+  try { return /^CoreDumping:\s*1/m.test(fs.readFileSync(`/proc/${pid}/status`, 'utf8')); } catch { return false; }
+}
+
+/** The web processes below the process `root`. */
+function webProcessesOf(root) {
+  const all = processes();
+  const below = (pid) => all.filter((p) => p.parent === pid && p.pid !== pid).flatMap((p) => [p, ...below(p.pid)]);
+  return below(root).filter((p) => webProcessName.test(p.name));
+}
 
 /**
  * @param {string} source the package: the directory with the BeagleTerm executable
@@ -58,13 +100,46 @@ export function startPackagedWindow(source, instance, script, prepare) {
     debugLog: () => fs.readdirSync(env.BEAGLE_DEBUG_LOG_DIR, { recursive: true, withFileTypes: true })
       .filter((f) => f.isFile() && f.name.endsWith('.log'))
       .map((f) => fs.readFileSync(path.join(f.parentPath ?? f.path, f.name), 'utf8')).join('\n'),
-    async stop() {
-      child.kill();
+    /**
+     * Closes the window in order, waits up to `within` ms for it and its web processes to end, ends what is left, and logs all
+     * of that with what they wrote. A web process that crashes at the end is noticed where the system writes core dumps.
+     * @returns {Promise<string | null>} what was not in order: a failure of the test
+     */
+    async stop(within = 20000) {
+      const at = new Date();
+      const wrong = [];
+      let web = [];
+      const crashed = new Set();
+      if (ended !== null) wrong.push(`the app had ended before: ${ended}`);
+      else {
+        try {
+          web = webProcessesOf(child.pid);
+          if (windows) spawnSync(path.join(app, exe('BeagleTerm')), ['--exit'], { env, timeout: within, stdio: 'ignore', windowsHide: true });
+          else child.kill('SIGTERM');
+          const left = () => { const now = processes(); return web.filter((p) => now.some((n) => n.pid === p.pid && n.started === p.started)); };
+          let outlived = left();
+          for (const end = at.getTime() + within; (ended === null || outlived.length) && Date.now() < end; outlived = left()) {
+            for (const p of outlived) if (isCrashing(p.pid)) crashed.add(`${p.name} ${p.pid}`);
+            await sleep(50);
+          }
+          if (ended === null) wrong.push(`the window did not close within ${within} ms`);
+          else if (ended !== 'exit 0') wrong.push(`the app did not close in order: ${ended}`);
+          if (crashed.size) wrong.push(`web process crashed at the end: ${[...crashed].join(', ')}`);
+          if (outlived.length) wrong.push(`web process outlived the window: ${outlived.map((p) => `${p.name} ${p.pid}`).join(', ')}`);
+          for (const p of outlived) try { process.kill(p.pid, 'SIGKILL'); } catch { /* it has gone by now */ }
+        } catch (err) { wrong.push(`its end could not be followed: ${err.message}`); }
+        if (ended === null) child.kill('SIGKILL');
+      }
+      // The ids and the directory are what a crash record of the system names (coredumpctl).
+      console.log(`${path.basename(process.argv[1])} ended its window at ${at.toISOString()}: app ${child.pid}, web processes ${web.map((p) => p.pid).join(' ') || 'not known'}, in ${dir}; `
+        + (wrong.join('; ') || `all gone after ${Date.now() - at.getTime()} ms`));
+      console.log(`--- what the app and its web processes wrote:\n${fs.readFileSync(printed, 'utf8').slice(-4000)}\n---`);
       const daemon = path.join(app, exe('BeagleTerm.SessionServer'));
       if (fs.existsSync(daemon)) spawnSync(daemon, ['--stop-local'], { env, timeout: 30000, stdio: 'ignore', windowsHide: true });
-      await new Promise((r) => setTimeout(r, 1000));
+      await sleep(1000);
       try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }); }
       catch (err) { console.log(`left behind: ${dir} (${err.code})`); }
+      return wrong.join('; ') || null;
     }
   };
 }

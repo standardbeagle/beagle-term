@@ -203,3 +203,5 @@ jobs:
         run: node --test tests/playwright/scripts/check-e2e-platforms.test.mjs tests/playwright/scripts/specs-for-change.test.mjs
       - name: The Linux E2E script refuses settings it cannot run with
         run: node --test tests/playwright/scripts/run-e2e-linux.test.mjs
+      - name: A packaged window under test closes in order, and a web process that outlives it is a failure
+        run: node --test scripts/tests/packaged-window.test.mjs
