@@ -30,8 +30,8 @@ export const landing = {
     heading: "More than one prompt in one window",
     caption:
       "Watch `npm run build` leave your prompt free for a file table, move to the dock, and survive a reload beside a scripted coding assistant. If you can't play the video, [the user guide](/guide/) covers each feature.",
-    // Set `src` (an .mp4/.webm under public/, or a URL) when the demo-video harness publishes one.
-    src: undefined,
+    // Its folder in the films' repository (films.json).
+    film: 'more-than-one-prompt',
     title: "BeagleTerm walkthrough: more than one prompt in one window",
   },
 

@@ -121,14 +121,7 @@ const jsonLd = [
 
     <section class="wrap section" aria-labelledby="demo-heading">
       <h2 id="demo-heading">{demo.heading}</h2>
-      <DemoVideo
-        src={demo.src}
-        poster={`${base}/media/demo-poster.svg`}
-        posterNarrow={`${base}/media/demo-poster-narrow.svg`}
-        posterAlt="Illustration of the BeagleTerm window: desktop tabs for local, WSL and SSH, a process table, an agent asking a question as option cards, and the dock"
-        title={demo.title}
-        caption={inline(demo.caption)}
-      />
+      <DemoVideo film={demo.film} title={demo.title} caption={inline(demo.caption)} />
     </section>
 
     <section class="wrap section" aria-labelledby="features-heading">
