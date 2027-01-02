@@ -9,7 +9,7 @@
 //   2. copy by script works in the window after a key, and on Linux a program's own copy long after the last one
 //   3. only the window's own page reads the clipboard by script: a framed page of another origin gets nothing on a click,
 //      and has its own copy and Ctrl+V
-//   4. the window closes in order, and no web process outlives it
+//   4. the window closes in order while a terminal prints, and no web process outlives it or crashes
 //
 // On Linux it must not reach a desktop: it refuses to start unless it has the X display of xvfb-run and no Wayland one.
 import fs from 'node:fs';
@@ -250,6 +250,11 @@ async function pastes(what, selector) {
   await empty();
 }
 
+const print = path.join(app.dir, 'print');
+const printed = path.join(app.dir, 'printed');
+/** How far the printing program has come. */
+const lines = () => { try { return Number(fs.readFileSync(printed, 'utf8')); } catch { return 0; } };
+
 try {
   await page('return true', 120_000); // the first start of a web view can take long
   const ready = await until(`const bar = document.querySelector(${JSON.stringify(BAR)});
@@ -319,8 +324,9 @@ try {
     check('a program copies long after the last key', await holds(BAR, 'copied much later'), await page(value(BAR)));
     await user.key('ctrl+a');
     await user.key('Delete');
+    // For the end: a program that prints once it is told to, until its terminal is gone.
     await enter(TERMINAL);
-    await user.type('exit');
+    await user.type(`n=0; while [ -d '${app.dir}' ] && [ ! -e '${print}' ]; do sleep 0.2; done; while seq $n $((n+200)); do n=$((n+200)); echo $n > '${printed}'; sleep 0.02; done`);
     await user.key('Return');
     await sleep(1500);
 
@@ -331,6 +337,13 @@ try {
     const chat = await until(`const box = document.querySelector(${JSON.stringify(CHAT)}); return !!box && !box.disabled`, 40_000);
     check('a chat opens', chat, await page(`return document.querySelector('.desktop-content:not(.hidden)').innerText.slice(-300)`));
     if (chat) { await sleep(1500); await pastes('a chat', CHAT); }
+
+    // ---- the window closes while a program prints: its page is still painting ----------------------------------------------
+    fs.writeFileSync(print, '');
+    await sleep(3000);
+    const before = lines();
+    await sleep(500);
+    check('a terminal prints as the window closes', lines() > before, `${before} then ${lines()}`);
   }
   check('the app is still running', app.ended === null, app.ended);
 } catch (err) {
