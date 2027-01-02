@@ -76,6 +76,8 @@ var cliFeatures = []cliFeature{
 		desc: "bctl conversations --json: the agent conversations open terminals and chats of this host show or can resume, running or not, with {complete} saying whether any could be missing"},
 	{name: "cleanup", verb: "cleanup", method: "cleanup.list",
 		desc: "bctl cleanup [list [path]]: the old transcripts and temporary folders this host's session server cleans up, what a pass would do, why each stays and what was freed"},
+	{name: "proof", verb: "proof", method: "proof.begin",
+		desc: "bctl proof add|skip|list: hand in the video, presentation, report or press release facts that show a finished backlog item's work"},
 	{name: "branches.cleanup", verb: "branches", method: "mergedCleanup.list",
 		desc: "bctl branches cleanup|undo|setting: the worktrees and branches this host's session server removes once their work is merged, why others stay, and bringing one back"},
 	{name: "worktree.show", verb: "worktree", method: "lifetime.show",

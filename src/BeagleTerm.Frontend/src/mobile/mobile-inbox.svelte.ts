@@ -41,6 +41,7 @@ import { acceptHeld, keysRequest, messageRequest, sendTyping, type TypingRequest
 import { readMessages, type WaitingMessage } from '$lib/utils/unread-messages';
 import { hostLabelOf } from '$lib/utils/host-name';
 import type { CardLook } from './card-facts';
+import { createProofs } from './proofs.svelte';
 import { createRunCommand, type RunProject } from './run-command.svelte';
 import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type HostProject } from './terminals-model';
 import { createQuestionFiles, fileQuestionOf, postQuestion, takesFiles } from '$lib/utils/question-files';
@@ -88,6 +89,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
 
   /** Answers on the user's computer, waiting for hosts that are away. */
   const given = createGivenList((method, payload) => transport.request(method, payload));
+  const proofs = createProofs(transport);
   /** Open consent questions, by `consentKey`. */
   let consents = $state<Record<string, ConsentCard>>({});
   let link = $state<LinkStatus>('connecting');
@@ -348,6 +350,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   const run = createRunCommand({ start: (p) => terminals.start(p), where, open: openTerminal });
 
   return {
+    /** What finished work shows for itself; listed while something holds it. */
+    proofs,
     /** The terminal open in the terminal view, as the inbox last heard of it (null: the inbox is showing). */
     get opened(): TerminalActivity | null {
       return opened ? (terminals.activity[opened] ?? openedAs) : null;

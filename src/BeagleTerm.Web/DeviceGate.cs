@@ -148,6 +148,11 @@ internal static partial class DeviceGate
     /// </summary>
     private static readonly string[] BacklogReady = ["backlog:planNow", "backlog:start", "backlog:hold", "backlog:reopen"];
 
+    /// <summary>
+    /// Start agents too: send finished work back. What the user writes is work for its agent, whose conversation is opened again for it.
+    /// </summary>
+    private static readonly string[] ProofSendBack = ["proof:sendBack"];
+
     /// <summary>All that a device's <see cref="BacklogReady"/> may carry.</summary>
     private static readonly FrozenSet<string> BacklogReadyFields =
         new[] { "sessionManagerId", "sessionId", "id", "revision", "held", "correlationId", "requestId" }.ToFrozenSet(StringComparer.Ordinal);
@@ -245,7 +250,7 @@ internal static partial class DeviceGate
     /// </summary>
     public static bool IsPrivateReply(string type) =>
         type.StartsWith("files:", StringComparison.Ordinal) || type.StartsWith("process:messages", StringComparison.Ordinal) || type.StartsWith("screen:commands", StringComparison.Ordinal)
-        || type.StartsWith("addon:", StringComparison.Ordinal) || type.StartsWith("service:", StringComparison.Ordinal)
+        || type.StartsWith("addon:", StringComparison.Ordinal) || type.StartsWith("service:", StringComparison.Ordinal) || type.StartsWith("proof:read", StringComparison.Ordinal)
         || (type.StartsWith("chat:", StringComparison.Ordinal)
             && !type.StartsWith("chat:watch", StringComparison.Ordinal) && !type.StartsWith("chat:event", StringComparison.Ordinal));
 
@@ -279,6 +284,8 @@ internal static partial class DeviceGate
             // The user's goals to look at. No scope lists a change of one (goal:create, edit, delete, restore, link, unlink, take, refuse):
             // those are made in the window on the user's computer, and the daemon takes them from no other.
             "goal:list", "goal:history",
+            // What finished work shows for itself: its list, and the files that were handed in as proof, by their kind and never by a path.
+            "proof:list", "proof:read",
             // What the user gave for a host that is away, and what became of it (answers only: the daemon gives a phone no settings).
             "delivery:given",
         }.Concat(RemoteHostReads).Concat(TerminalViewReads).Concat(BacklogReads).Concat(PromptReads).Concat(AddonReads)
@@ -291,6 +298,8 @@ internal static partial class DeviceGate
             // One choice of the question an agent's own screen shows (process.answerPrompt): less than screen:input, which can
             // type it. The session server checks that the same question still stands there.
             "project:answerPrompt",
+            // The user's word on finished work. Sending it back is the agents scope's.
+            "proof:accept",
             // The same answers, for a host that is away: kept by the user's computer until it is connected, or taken back. The daemon
             // refuses every other kind from a device (DeliveryKinds.ForDevices), and removing the device takes back what waits.
             "delivery:give", "delivery:takeBack",
@@ -304,7 +313,7 @@ internal static partial class DeviceGate
         }.Concat(AgentInput).ToFrozenSet(StringComparer.Ordinal),
         [Approve] = FrozenSet<string>.Empty,
         [Terminal] = AnyTerminalInput.Concat(NewTerminal).Concat(AddonSwitch).ToFrozenSet(StringComparer.Ordinal),
-        [Agents] = AgentStart.Concat(BacklogMove).Concat(BacklogReady).Concat(AddonSwitch).ToFrozenSet(StringComparer.Ordinal),
+        [Agents] = AgentStart.Concat(BacklogMove).Concat(BacklogReady).Concat(ProofSendBack).Concat(AddonSwitch).ToFrozenSet(StringComparer.Ordinal),
         [Files] = FileTransfer.Concat(FileBrowse).Concat(FileEdit).ToFrozenSet(StringComparer.Ordinal),
         [Chats] = ChatTypes.ToFrozenSet(StringComparer.Ordinal),
     }.ToFrozenDictionary(StringComparer.Ordinal);
@@ -429,6 +438,7 @@ internal static partial class DeviceGate
         "surface:changed", "surface:removed", "surface:archived", "surface:archiveRemoved",
         "post:changed", "post:removed",
         "delivery:givenChanged",
+        "proof:changed",
         "notice:changed", "notice:removed",
         "project:changed", "project:removed",
         "desktop:changed",

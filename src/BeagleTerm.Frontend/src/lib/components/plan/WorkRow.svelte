@@ -4,6 +4,8 @@
   import type { PlanAxis } from '$lib/utils/plan-time';
   import { ACT_LABEL, partOf, rowActs, rowLane, rowNote, rowWhen, type WorkAct, type WorkRow } from '$lib/utils/work-list';
   import { capitalized } from '$lib/utils/plan-words';
+  import { proofStore } from '$lib/stores/proof.svelte';
+  import { proofWords } from '$lib/utils/proof';
   import TimeLane from './TimeLane.svelte';
   import WhenDone from './WhenDone.svelte';
   import WorkMark from './WorkMark.svelte';
@@ -37,6 +39,9 @@
   const acts = $derived(rowActs(row, may, plans));
   const when = $derived(rowWhen(row, now));
   const title = $derived(row.item.title);
+  /** Listed by the page; said of what is over only, where the user may have something to look at. */
+  const proof = $derived(part === 'finished' ? proofStore.of(row.hostKey, row.item.id) : null);
+  const proofNote = $derived(proof ? proofWords(proof) : null);
   const changes = $derived(may.manage && isWaiting(row.item) ? change : undefined);
   async function setPriority(select: HTMLSelectElement) {
     // Refused: the list shows again what is so.
@@ -49,6 +54,7 @@
   <button type="button" class="plan-row what" aria-pressed={open} data-work-key={row.key} aria-keyshortcuts={step ? `Alt+ArrowUp Alt+ArrowDown${row.planned?.place != null ? ' Alt+Home' : ''}` : undefined} onclick={onOpen} onkeydown={onKey}>
     <span class="title" title={title}><span>{#if showProject}<b title={row.item.projectName}>{row.item.projectName}</b>{' '}{/if}{title}</span></span>
     <small data-tone={note.tone}>{note.text}</small>
+    {#if proofNote}<small data-testid="row-proof" data-tone={proof?.stage === 'missing' ? 'need' : undefined}>{proofNote}</small>{/if}
   </button>
   <span class="acts">
     {#each acts as a (a)}

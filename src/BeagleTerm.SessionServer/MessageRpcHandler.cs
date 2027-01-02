@@ -1194,9 +1194,11 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// state afterwards. No ownership check: the sender is the daemon on the user's behalf, not a client
     /// acting on a terminal another holds. <paramref name="messageId"/>: for mail that may be sent twice and must arrive once.
     /// <paramref name="stillRunning"/>: one not here runs and is yet to be taken over, so mail for it is saved.
+    /// <paramref name="whenReady"/>: a terminal that has just been opened, or is at work, takes the line once it is idle. It lies in its
+    /// mailbox until then, and stays there when that takes too long or this daemon ends.
     /// </summary>
     internal async Task<Delivery> SendFromDaemonAsync(string processId, string senderName, string text, bool typed, CancellationToken ct, string? messageId = null,
-        bool stillRunning = false, bool makesRoom = false)
+        bool stillRunning = false, bool makesRoom = false, bool whenReady = false)
     {
         var mode = typed ? "typed" : "mailbox";
         if (Resolve(processId) is not { } peer || peer.Id != processId)
@@ -1218,14 +1220,28 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         // Idle only, after the user's draft, no holder check: the input writer's DaemonNote policy.
         var line = $"[{SanitizeTyped(senderName)} | {id}] {SanitizeTyped(text)}";
         if (line.Length > MaxTypedChars) line = line[..MaxTypedChars];
+        var message = new ProcessMailboxes.Message(id, id, null, sender, peer.Address, peer.Id, text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text, "typed", DateTime.UtcNow);
+        if (whenReady)
+        {
+            var kept = DeliveryOf(peer.Address, peer.Id, Mailboxes.EnqueueToBeTyped(message with { Mode = "mailbox" }));
+            if (!kept.Delivered) return kept;
+            var held = await HoldAsync();
+            if (held.Reason != "queue-full") return held;
+            // Nobody will type it, so it is mail like any other.
+            Mailboxes.LeaveToReader(id, peer.Id);
+            Arrived(peer, message.Ping);
+            return kept;
+        }
         var outcome = await _processes.Input.WriteAsync(peer.Process, InputPayload.Line(line, submit: true),
             InputPolicy.DaemonNote, caller: null, ct);
         if (outcome.Written) ServerLog.Log($"msg.daemonNote: {id} -> {peer.Address} typed");
         // As any typed message that finds a dialog in its way.
         if (outcome.Reason == InputOutcome.NoInputBox)
-            return await HoldToTypeAsync(peer, new(id, id, null, sender, peer.Address, peer.Id, text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text,
-                "typed", DateTime.UtcNow), line, caller: null, senderPeer: null, submit: true, InputPolicy.DefaultReadyWait, left => InputPolicy.OnceTheBoxIsBack(InputPolicy.DaemonNote, left));
+            return await HoldAsync();
         return DeliveryOf(peer, mode, outcome);
+
+        Task<Delivery> HoldAsync() => HoldToTypeAsync(peer, message, line, caller: null, senderPeer: null, submit: true, InputPolicy.DefaultReadyWait,
+            left => InputPolicy.OnceTheBoxIsBack(InputPolicy.DaemonNote, left));
     }
 
     /// <summary>A note from BeagleTerm itself into <paramref name="peer"/>'s mailbox, signed <paramref name="senderName"/>, announced as mail is.</summary>

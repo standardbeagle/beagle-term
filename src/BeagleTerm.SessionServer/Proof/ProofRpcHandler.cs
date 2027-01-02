@@ -1,0 +1,167 @@
+using System.Globalization;
+using System.Text.Json;
+using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer.Proof;
+
+/// <summary>
+/// The wire of <see cref="ProofService"/> (<c>bctl proof</c>, the <c>proof_*</c> tools, the window and the phone):
+/// <c>proof.list</c>, <c>proof.read</c>; <c>proof.begin</c>, <c>proof.part</c>, <c>proof.skip</c> to hand in; <c>proof.accept</c>,
+/// <c>proof.sendBack</c>; and the push <c>proof.changed {proof}</c> to every window.
+/// <para>
+/// <b>Who may do what.</b> A terminal hands in for the item it runs, and for no other. Accepting and sending back are the user's: a request
+/// with a terminal's token, or on a connection that ever showed one, is refused. A file comes as bytes, never as a path to read.
+/// </para>
+/// </summary>
+internal sealed class ProofRpcHandler : RpcHandlerBase
+{
+    internal const string ListMethod = "proof.list", ReadMethod = "proof.read", BeginMethod = "proof.begin", PartMethod = "proof.part",
+        SkipMethod = "proof.skip", AcceptMethod = "proof.accept", SendBackMethod = "proof.sendBack", Push = "proof.changed";
+    internal const int MaxListed = 200;
+
+    private readonly Func<string, BacklogItem?> _item;
+    private readonly Func<IEnumerable<ServerClient>> _windows;
+
+    internal ProofService Service { get; }
+
+    /// <summary>The user sent it back: takes the comment to the task's agent. Returns what came of it, for the user; null: it has it.</summary>
+    internal Func<ProofRecord, CancellationToken, Task<string?>>? TellAgent { get; set; }
+
+    /// <summary>Keeps the user's notice about a task's proof as its record is.</summary>
+    internal ProofNotices? Notices { get; set; }
+
+    public ProofRpcHandler(ProofService service, Func<string, BacklogItem?> item, Func<IEnumerable<ServerClient>> windows)
+    {
+        (Service, _item, _windows) = (service, item, windows);
+        service.Changed = Say;
+        // Literal names, beside the consts: bctl's capability test reads the daemon's source for them.
+        Register("proof.list", RpcWork.Plumbing, Answer(HandleList));
+        Register("proof.read", RpcWork.Plumbing, Answer(HandleRead));
+        Register("proof.begin", RpcWork.Plumbing, Answer(HandleBegin));
+        Register("proof.part", RpcWork.Plumbing, Answer(HandlePart));
+        Register("proof.skip", RpcWork.Plumbing, Answer(HandleSkip));
+        Register("proof.accept", RpcWork.Plumbing, Answer(HandleAccept));
+        Register("proof.sendBack", RpcWork.Plumbing, HandleSendBackAsync);
+    }
+
+    internal void CleanupClient(string clientId) => Service.ClientGone(clientId);
+
+    private void Say(ProofRecord record)
+    {
+        var frame = JsonRpcProtocol.SerializeNotification(Push, new { proof = Wire(record) });
+        foreach (var window in _windows()) _ = window.WriteLineAsync(frame, CancellationToken.None);
+        // Not here: a record can change under the service's lock, and the posts have locks of their own.
+        if (Notices is { } notices) _ = Task.Run(() => notices.Sync(record.ItemId));
+    }
+
+    private static string Camel<T>(T value) where T : struct, Enum => JsonNamingPolicy.CamelCase.ConvertName(value.ToString());
+
+    internal static object Wire(ProofRecord r) => new
+    {
+        id = r.ItemId, title = r.Title, project = r.Project, projectName = r.ProjectName, stage = Camel(r.Stage), missing = r.Missing,
+        asked = r.Asked.Select(a => new { kind = a.Kind, ifItApplies = a.IfItApplies }),
+        pieces = r.Pieces.Select(p => new { kind = p.Kind, file = p.File, bytes = p.Bytes, shows = p.Shows, commit = p.Commit, at = p.At, withheld = p.Withheld, goneAt = p.GoneAt }),
+        reasons = r.Reasons.Select(w => new { kind = w.Kind, why = w.Why, at = w.At }),
+        beganAt = r.BeganAt, changedAt = r.ChangedAt, finishedAt = r.FinishedAt, comment = r.Comment, bytes = r.Bytes,
+    };
+
+    private static Func<ServerClient, JsonRpcRequest, CancellationToken, Task> Answer(Func<ServerClient, JsonRpcRequest, object> work) => async (client, request, ct) =>
+    {
+        object answer;
+        try { answer = work(client, request); }
+        catch (Exception ex) when (ex is ProofService.Refusal or IOException or UnauthorizedAccessException or JsonException) { await RefuseAsync(client, request, ex, ct); return; }
+        await client.ReplyAsync(request, answer, ct);
+    };
+
+    private static Task RefuseAsync(ServerClient client, JsonRpcRequest request, Exception ex, CancellationToken ct)
+    {
+        if (ex is ProofService.Refusal refused) return client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refused.Message, new { reason = refused.Reason }, ct);
+        ServerLog.Log($"proof: {request.Method} failed ({ex.GetType().Name}: {ex.Message})");
+        return client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, "The proof of this computer can't be read or written now", new { reason = "disk" }, ct);
+    }
+
+    private object HandleList(ServerClient client, JsonRpcRequest request)
+    {
+        var (id, project) = (request.GetStringParam("id"), request.GetStringParam("project"));
+        if (id is not null) return new { proofs = ProofStore.IsItem(id) && Service.Store.Get(id) is { } one ? new[] { Wire(one) } : [], more = false };
+        var all = Service.Store.List().Where(r => project is null || r.Project == project).ToList();
+        return new { proofs = all.Take(MaxListed).Select(Wire), more = all.Count > MaxListed };
+    }
+
+    private object HandleRead(ServerClient client, JsonRpcRequest request)
+    {
+        var offset = request.GetParam("offset") is { ValueKind: JsonValueKind.Number } n && n.TryGetInt64(out var at) ? at : 0;
+        var (data, length, file) = Service.Read(Named(request, "id"), Named(request, "kind"), offset);
+        return new { data = Convert.ToBase64String(data), offset, length, file };
+    }
+
+    private object HandleBegin(ServerClient client, JsonRpcRequest request)
+    {
+        var id = ItemOfCaller(client, request);
+        var bytes = request.GetParam("bytes") is { ValueKind: JsonValueKind.Number } n && n.TryGetInt64(out var size) ? size : 0;
+        var upload = Service.BeginFile(client.Id, _item(id), id, Named(request, "kind"), Named(request, "name"), Named(request, "shows"),
+            request.GetStringParam("commit") is { Length: > 0 } commit ? commit : null, bytes, request.GetStringParam("sha256"));
+        return new { upload, partBytes = ProofService.MaxPartBytes };
+    }
+
+    private object HandlePart(ServerClient client, JsonRpcRequest request)
+    {
+        var offset = request.GetParam("offset") is { ValueKind: JsonValueKind.Number } n && n.TryGetInt64(out var at) ? at : -1;
+        var (received, done) = Service.Part(client.Id, request.GetStringParam("upload"), offset, request.GetStringParam("data"));
+        return new { received, done = done is not null, proof = done is null ? null : Wire(done) };
+    }
+
+    private object HandleSkip(ServerClient client, JsonRpcRequest request)
+    {
+        var id = ItemOfCaller(client, request);
+        return new { proof = Wire(Service.Explain(_item(id), id, Named(request, "kind"), Named(request, "why"))) };
+    }
+
+    private object HandleAccept(ServerClient client, JsonRpcRequest request)
+    {
+        OnlyTheUser(client, request);
+        return new { proof = Wire(Service.Accept(Named(request, "id"), Seen(request))) };
+    }
+
+    private async Task HandleSendBackAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        ProofRecord record;
+        try
+        {
+            OnlyTheUser(client, request);
+            record = Service.SendBack(Named(request, "id"), Seen(request), Named(request, "comment", ProofService.MaxCommentChars));
+        }
+        catch (Exception ex) when (ex is ProofService.Refusal or IOException or UnauthorizedAccessException or JsonException) { await RefuseAsync(client, request, ex, ct); return; }
+        // On record first; that the agent could not be told does not take it back.
+        string? untold;
+        try { untold = TellAgent is { } tell ? await tell(record, CancellationToken.None).ConfigureAwait(false) : "Nobody can reach its agent here"; }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"proof: the agent of {record.ItemId} was not told that its proof was sent back ({ex.GetType().Name})");
+            untold = "Its agent could not be told";
+        }
+        await client.ReplyAsync(request, new { proof = Wire(record), untold }, ct);
+    }
+
+    private static string Named(JsonRpcRequest request, string name, int most = 1000) =>
+        request.GetStringParam(name) is { Length: > 0 } value && value.Length <= most ? value : throw new ProofService.Refusal("bad-request", $"'{name}' is missing or too long");
+
+    private string ItemOfCaller(ServerClient client, JsonRpcRequest request)
+    {
+        var id = Named(request, "id");
+        if (CallerIdentity.Of(client, request).ProcessId is { } pid ? _item(id)?.ProcessId != pid : CallerIdentity.IsTerminal(client, request))
+            throw new ProofService.Refusal("not-yours", "A terminal hands in proof only for the task it runs");
+        return id;
+    }
+
+    private static DateTime Seen(JsonRpcRequest request) =>
+        DateTimeOffset.TryParse(Named(request, "seen", 40), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) ? at.UtcDateTime
+            : throw new ProofService.Refusal("bad-request", "'seen' is the changedAt of the proof that was looked at");
+
+    private static void OnlyTheUser(ServerClient client, JsonRpcRequest request)
+    {
+        client.TryDeclareWindow(request);
+        if (CallerIdentity.IsTerminal(client, request) || !client.IsWindow) throw new ProofService.Refusal("terminal-refused", "Only the user accepts proof or sends it back");
+    }
+}

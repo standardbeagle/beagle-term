@@ -127,6 +127,7 @@ func init() {
 		{name: "procs", run: cmdProcs},
 		{name: "containers", aliases: []string{"container"}, run: cmdContainers},
 		{name: "cleanup", run: cmdCleanup},
+		{name: "proof", run: cmdProof},
 		{name: "conversations", aliases: []string{"conversation"}, run: cmdConversations},
 		{name: "addon", aliases: []string{"addons"}, run: cmdAddon},
 		{name: "service", aliases: []string{"services"}, run: cmdService},
@@ -361,6 +362,8 @@ Usage:
   bctl backlog add|list|remove|move|pause|resume|limit|retry|source   Queue agent sessions (claude, agy) for a project;
                                 this host's session server starts each when there is room (bctl backlog --help)
   bctl branches [merge|drop]    The work of a project that is not on main; bring it there or give it up on record
+  bctl proof add <id> <kind> <file>|skip <id> <kind>|list   The video, presentation, report and press release facts a finished
+                                backlog item shows for itself (bctl proof --help)
   bctl branches cleanup|undo|setting   What goes once its work is merged, and bringing it back (bctl branches --help)
   bctl worktree show [PATH]     Whose a worktree is, when it ends, and what still needs it
   bctl ask --title <q> [--option id=label[:detail]]... [--recommend id] [--multi|--text|--confirm]

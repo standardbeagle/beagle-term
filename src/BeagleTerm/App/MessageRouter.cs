@@ -430,6 +430,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             new ContainerMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             new CleanupMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             new MergedCleanupMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
+            // What finished work shows for itself on each connected host, and the user's word on it (proof.*).
+            new ProofMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window },
             // Which of Claude's commands each connected host's session server lets run unasked (commandPolicy.*).
             new CommandPolicyMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window },
             // The project view: every connected host's own project summary (project.summary), merged by the page.

@@ -75,6 +75,9 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
     /// <summary>Tells the user of an agent that has not begun; null: nobody is told here (tests).</summary>
     internal BacklogBeginNotices? BeginNotices { get; init; }
 
+    /// <summary>What finished items show for themselves; null: nobody is asked for proof here (tests).</summary>
+    internal Proof.ProofService? Proof { get; init; }
+
     /// <summary>The configured sources and their adapters; null on a daemon wired without them (tests).</summary>
     internal BacklogSources? Sources { get; }
 
@@ -117,6 +120,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             Questions?.SyncAll();
             PlanNotices?.SyncAll();
             BeginNotices?.SyncAll();
+            Proof?.Look(Service.List());
         };
         Service.StateChanged = () => Announcements.Say(() => Broadcast("backlog.state", StateWire()));
         On("backlog.add", HandleAdd);

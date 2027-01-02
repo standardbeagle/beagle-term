@@ -877,6 +877,7 @@
     registerAssistSearch();
     registerAppSearch({ openSettings: () => settingsDialog.open(), power: powerFromPalette });
     registerUiActionSearch();
+    void import('$lib/components/proof/proof-notices').then((m) => m.registerProofNotices()).catch(() => {});
     // A dialog that closes with nowhere to give focus back to hands it to the work (§3.6).
     setFocusTrapFallback(() => centerFocus.request(desktopStore.activeDesktopId));
     // The focus owner's window listeners: what had focus on each desktop, and keys typed while a
