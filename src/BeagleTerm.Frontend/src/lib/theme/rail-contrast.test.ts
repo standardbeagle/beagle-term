@@ -99,12 +99,11 @@ describe.each([darkTheme, lightTheme])('rail contrast in the $label theme', (the
 });
 
 // --intent-error is a mark colour: as text it is 4.06:1 (dark) and 4.44:1 (light) on a card. Words of an error wear --tx-error.
-// Not held here: --surface-hover, where the words are only while the pointer is on them (4.03:1 dark; the mark colour had 2.83:1).
 describe.each([darkTheme, lightTheme, classicDarkTheme, classicLightTheme])('the words of an error in the $label theme', (theme) => {
   const v = resolver(theme);
   const tinted = (share: number, surface: string): RGBA => over([...v('--intent-error').slice(0, 3), share] as unknown as RGBA, v(surface));
 
-  it.each(['--surface-base', '--surface-raised', '--surface-overlay', '--intent-error-bg'])('are readable on %s', (surface) => {
+  it.each(['--surface-base', '--surface-raised', '--surface-overlay', '--surface-hover', '--intent-error-bg'])('are readable on %s', (surface) => {
     expect(ratio(v('--tx-error'), v(surface))).toBeGreaterThanOrEqual(4.5);
   });
   it.each([[0.2, '--surface-base'], [0.12, '--surface-overlay']])('are readable on a tint of %s over %s', (share, surface) => {
@@ -142,7 +141,7 @@ describe('the resolver itself', () => {
     const mixed = v('--tx-error');
     const err = v('--intent-error');
     const text = v('--text-primary');
-    for (let i = 0; i < 3; i++) expect(mixed[i]).toBeCloseTo(err[i] * 0.55 + text[i] * 0.45, 6);
+    for (let i = 0; i < 3; i++) expect(mixed[i]).toBeCloseTo(err[i] * 0.43 + text[i] * 0.57, 6);
   });
 
   it('measures black on white as 21:1', () => {
