@@ -46,6 +46,7 @@ stage() { printf '%s\t%s\n' "$(date +%s.%N)" "$1" >> "$evidence/stages.tsv" || t
 close_evidence() {   # close_evidence <length of the film in seconds, or null>
   if [ -n "$sampler" ]; then kill "$sampler" 2>/dev/null || true; wait "$sampler" 2>/dev/null || true; fi
   rm -rf "$evidence/bin"
+  [ -z "$out" ] || cp "$out/.work/whole-report.json" "$evidence/filmcut.json" 2>/dev/null || true   # what filmcut says of its own cut
   printf '{"film": "%s", "filmSeconds": %s, "cores": %s, "memMb": %s, "machineCores": %s, "load": %s, "renderer": "%s", "engine": "%s"}\n' "$name" "$1" \
     "${FLEET_RUN_CORES:-null}" "${FLEET_RUN_MEM_MB:-null}" "$(nproc --all)" "$load" "$renderer" "$engine" > "$evidence/booking.json"
 }
@@ -67,9 +68,9 @@ on_exit() {
   [ -z "$new" ] || rm -rf "$new"
   if [ -n "$out" ]; then
     cp "$out/$name".timing.* "$evidence/" 2>/dev/null
-    [ "${KEEP_TAKES:-}" = 1 ] || [ -n "$recut" ] || drop_takes
   fi
   close_evidence null
+  [ -z "$out" ] || [ "${KEEP_TAKES:-}" = 1 ] || [ -n "$recut" ] || drop_takes
 }
 trap on_exit EXIT
 # Said at the start: fleet.sh then finds the evidence of a recording that was stopped from outside, too.
@@ -130,12 +131,13 @@ fi
 
 echo "[record] $name: engine $engine" >&2
 # What an earlier recording left here must not pass for this one's.
-rm -f "$out/$name".{webm,mp4,webm.vtt,vtt} "$out/$name-poster.jpg" "$out/$name".timing.*
+rm -f "$out/$name".{webm,mp4,webm.vtt,vtt} "$out/$name-poster.jpg" "$out/$name".timing.* "$out/.work/whole-report.json"
 # A bound on the whole take: a film of 100 to 130 s needs about 4 minutes on a busy machine; anything near this is a hang, not a slow encode.
 take() { (cd "$engine" && timeout --kill-after=30s "${BEAGLE_DEMO_TAKE_TIMEOUT:-15m}" node engine/demo.mjs "$run_dir" "$@"); }
-stage "start the app"
+if [ -n "$assemble_only" ]; then stage "assemble"; else stage "start the app"; fi
 take "$@" | while IFS= read -r line; do   # the engine says when it goes from one part to the next
   printf '%s\n' "$line"
+  printf '%s\t%s\n' "${EPOCHREALTIME/,/.}" "$line" >> "$evidence/engine.tsv" || true   # lib/evidence.py finds the parts of "assemble" in it
   case $line in "segment "*) stage "record $(cut -d' ' -f2 <<<"$line")" ;; "  recorded "*) stage "assemble" ;; esac
 done
 
@@ -153,14 +155,15 @@ stage "write the WebM and MP4"
 stage "poster"
 picture="$out/$name-poster.jpg"; [ -f "$picture" ] || picture=""   # filmcut leaves one, the ffmpeg renderer does not
 "$here/finish.sh" "$demo_arg" "$new" "$picture"
-dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$new/$name.webm")
+stage "check that the film is whole"
+dur=$("$here/lib/check-film.sh" "$new/$name") || { echo "[record] the film is not whole: nothing is delivered" >&2; exit 1; }
 rm -rf "$deliver"; mv "$new" "$deliver"
 stage "end"
 delivered=1
 
+close_evidence "${dur%.*}"
 [ "${KEEP_TAKES:-}" = 1 ] || drop_takes
 rm -f "$out/$name".{webm,mp4} "$out/$name-poster.jpg"
-close_evidence "${dur%.*}"
 ls -la "$deliver"
 echo "DELIVERED host=$(hostname) dir=$deliver duration=${dur%.*}s"
 if [ -z "$summit" ]; then rm -rf "$evidence"
