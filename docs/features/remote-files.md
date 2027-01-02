@@ -22,7 +22,9 @@ play from a local media endpoint that supports seeking, so you can jump to any p
 file without downloading all of it first. To change a text file instead, use `/edit path/to/file`, which opens it in the editor.
 
 You can also open a file from a directory listing: run `ls` (or `Get-ChildItem`) and use the
-View or Edit action on a file row.
+View or Edit action on a file row. In the file tree, click or right-click a file (or press
+**Shift+F10** or the **Menu** key on it) and choose **View** or **Edit**; they open the same
+viewer as `/view` or editor as `/edit`, on the host the tree shows.
 
 ## View a file or folder beside the terminal
 
@@ -159,6 +161,12 @@ choose folders. Other ways to start an upload:
   that listing shows, not to wherever the shell has since moved.
 - Drag a folder onto a console. It goes to the session's current working directory, with the files dropped beside it.
 - Use the **Upload files** and **Upload folder** buttons on a remote directory listing.
+- Drag files or folders from your file manager onto the file tree, on any connected host or on this
+  computer: over a folder (it is marked) they go into it, over a file they go beside it, and
+  elsewhere they go into the folder the tree shows. Folders merge and files of the same name are
+  replaced, as with a drop on a listing.
+- Right-click a folder in the file tree when it shows a WSL or SSH host and choose **Upload files…**
+  or **Upload folder…** to open the system file picker and copy into that folder.
 
 Files without a folder, dropped on a terminal, a chat or a console, are attached instead: they go to its host, and their paths are put
 in its input. In a split, the pane you drop on gets them.

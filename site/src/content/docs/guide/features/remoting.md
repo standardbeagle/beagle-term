@@ -1,7 +1,9 @@
 ---
 title: Remoting
-description: Use BeagleTerm's command bar, panels, and long-lived terminals on SSH servers and WSL distros, or open a Mosh terminal (newer builds) when your network changes or drops.
+description: Use BeagleTerm's command bar, panels, and long-lived terminals on SSH servers and WSL distros, or open a Mosh terminal when your network changes or drops.
 ---
+
+![Plain SSH on build-server, then BeagleTerm: files, uploaded picture, edited page, git, and a build surviving a closed window](film:ssh-host)
 
 When you SSH into a server the usual way, you get a bare prompt—no file tree, no git panel, and no tables. An ordinary SSH session usually ends when its connection drops or your window closes, taking whatever you started with it. In BeagleTerm, that server gets the same command bar and panels as your own computer, and your work keeps running there after your window closes or the link drops.
 
@@ -80,7 +82,9 @@ Neither gives you panels, port forwarding, or persistence at the destination. Cl
 
 ## Terminals over Mosh
 
-Mosh gives you a terminal that follows you across sleep, network switches, and packet loss. It isn't in the current release yet, only in newer builds. Choose it over `/workspace` on a flaky or changing network, or when you can't install a session server on the host. It signs in over SSH and then uses UDP, and it needs the host's own `mosh-server`—BeagleTerm installs nothing there, and you install nothing locally.
+![BeagleTerm Mosh terminal on build-server continuing to run after the network drops and comes back](film:mosh)
+
+Mosh gives you a terminal that follows you across sleep, network switches, and packet loss. Choose it over `/workspace` on a flaky or changing network, or when you can't install a session server on the host. It signs in over SSH and then uses UDP, and it needs the host's own `mosh-server`—BeagleTerm installs nothing there, and you install nothing locally.
 
 There's no `/mosh` command. Click **+ New**, enter `mosh://demo@build-server` in **Connect to a host**, and click **Connect**. You can also save one under **+ New** → **Manage Connections...** → **+ Add** → **Mosh** (jump hosts come from `~/.ssh/config`).
 

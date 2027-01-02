@@ -9,6 +9,8 @@ You can copy files and folders both ways between your computer and local, WSL, o
 
 ## Put files on a host
 
+![A folder dragged from the desktop onto a build-server file listing, and a folder downloaded as "public (2)"](film:drop-folder)
+
 **Uploads merge into folders and replace files of the same name without asking.**
 
 To copy `site-assets` to `demo@build-server`:
@@ -33,6 +35,8 @@ Each upload method works like this:
 | `/sync up [local-folder] [remote-dir]` | Uploads a folder tree (such as `/sync up "C:\Users\demo\Desktop\site-assets"`) to the current folder, or to `remote-dir` when you give one. With no arguments, opens a folder picker. |
 
 Dropping elsewhere tells you to drop on a terminal, a chat, or a console.
+
+In the sidebar's file tree, you can also drop files or folders over a folder (it's marked) to copy into it, over a file to copy beside it, or anywhere else in the tree to copy into the folder it shows—on this computer or any connected WSL or SSH host. When the tree shows a WSL or SSH host, right-click a folder for **Upload files…** or **Upload folder…** to open the file picker and copy into that folder.
 
 More about `/upload`:
 
@@ -91,7 +95,7 @@ Local and WSL folder downloads keep symbolic links. On Windows that needs Develo
 
 ## View and edit remote files
 
-To check a log, inspect an image, or edit a config on `demo@build-server` without downloading it, run `/view` (such as `/view logs/app.log`) or `/edit` (such as `/edit config/site.json`). `/view` opens text, Markdown, HTML, images, audio, video, and PDFs, and `/edit` edits the file on the host.
+To check a log, inspect an image, or edit a config on `demo@build-server` without downloading it, run `/view` (such as `/view logs/app.log`) or `/edit` (such as `/edit config/site.json`). `/view` opens text, Markdown, HTML, images, audio, video, and PDFs, and `/edit` edits the file on the host. You can also click or right-click a file in the file tree (or press Shift+F10 or the Menu key) and choose **View** or **Edit** to open the same viewer or editor on the host the tree shows.
 
 **Both use the session server's file operations, which browse the whole host as the session server's user—they can open whatever your account can open there.**
 

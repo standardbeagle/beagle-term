@@ -18,7 +18,7 @@ type into it and kill it like any other terminal.
 | Where | Menu |
 |-------|------|
 | An `.html`, `.htm`, `.xhtml` or `.svg` file in a listing | Its action menu (right-click, `.`, the Menu key, or long-press) has **Serve ▸** |
-| A file in the file tree | Click it, press Enter, right-click it or press the Menu key: its **File actions** menu has **Serve ▸** for a page file, and **Download file** |
+| A file in the file tree | Click it, press Enter, right-click it or press the Menu key: its **File actions** menu has **Serve ▸** for a page file, alongside **View**, **Edit** and **Download file** |
 | A folder in a listing or in the file tree | Its menu has **Serve ▸** when the folder is a web-app root or has an `index.html` |
 | The folder a listing shows | The listing's toolbar shows a **▶ Serve ▸** button once you point at or focus the listing and its folder can be served |
 
