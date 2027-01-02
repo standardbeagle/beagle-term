@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.Lifetimes;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Capabilities.ClaudeAccounts;
 using BeagleTerm.Sessions;
 
 namespace BeagleTerm.SessionServer;
@@ -370,7 +371,7 @@ internal sealed partial class ProcessRpcHandler
         {
             return BacklogStartResult.Failed($"agent-blocked: {ex.Message}", final: true);
         }
-        catch (WorkingFolderMissingException ex)
+        catch (ExecutableNotFoundException ex) when (ex is WorkingFolderMissingException or ClaudeAccountNotMountedException)
         {
             return BacklogStartResult.Failed($"{ex.Reason}: {ex.Message}", final: true);
         }

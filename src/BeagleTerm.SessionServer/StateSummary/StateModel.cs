@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using BeagleTerm.Acp;
 using BeagleTerm.Lifetimes;
+using BeagleTerm.SessionServer.Capabilities.ClaudeAccounts;
 using BeagleTerm.SessionServer.Secrets;
 using BeagleTerm.Utilities;
 
@@ -129,12 +130,25 @@ internal sealed class ClaudeCliStateModel : IStateModel
 
     public Task<string?> AskAsync(string system, string prompt, CancellationToken ct) => AskInAsync(null, "", system, prompt, ct);
 
+    /// <summary>Why the CLI can't run on <paramref name="account"/> (null the daemon's own) in <paramref name="folder"/>, for a person; null when it can.</summary>
+    internal static string? WhyNotOn(string? account, string folder)
+    {
+        var environment = new ProcessStartInfo().Environment;
+        if (account is not null) ClaudeConversationAccount.Apply(environment!, account);
+        return ClaudeAccountMount.WhyNot(environment.Where(v => v.Value is not null).ToDictionary(v => v.Key, v => v.Value!), folder);
+    }
+
     /// <summary>The same in a folder the model may look around in with <paramref name="tools"/>; null: an empty one, made for the call. With <c>json</c> as <paramref name="format"/> the answer comes with what it used. <paramref name="account"/> is the config folder it runs in, null the daemon's own. <paramref name="alsoReads"/> is one more folder the tools may read.</summary>
     internal async Task<string?> AskInAsync(string? folder, string tools, string system, string prompt, CancellationToken ct, string format = "text", bool restricted = false, string? account = null, string? alsoReads = null)
     {
         var key = _apiKey();
         using var own = new TempFolder("state-summary");
         var dir = folder ?? own.FullName;
+        if (WhyNotOn(account, dir) is { } why)
+        {
+            ServerLog.Log($"{_label}: {why}");
+            return null;
+        }
         var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(_executable))
         {
             RedirectStandardInput = true,
