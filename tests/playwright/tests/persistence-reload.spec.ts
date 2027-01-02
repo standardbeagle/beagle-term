@@ -381,7 +381,7 @@ test.describe('persistence across reload', () => {
         await page.keyboard.type('unsaved draft line');
         await expect(page.locator(`${active}.modified-indicator`)).toBeVisible({ timeout: 5_000 });
 
-        // Draft persistence debounces (1s, overlay-manager): wait until the backend holds the draft.
+        // Draft persistence debounces (1s, overlay-files): wait until the backend holds the draft.
         await waitForLayoutSave(page, (ds) => editorDraft(ds)?.includes('unsaved draft line') === true);
 
         await page.goto('/');
