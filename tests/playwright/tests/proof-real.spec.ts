@@ -50,8 +50,7 @@ async function openProject(window: Page, name: string) {
   await window.getByRole('tab', { name: /^Projects/ }).click();
   await window.getByTestId('plan-nav').getByRole('button', { name: /All projects/ }).click();
   const frame = window.getByTestId('plan-frame');
-  // Among those with nothing open: its only work is finished.
-  await frame.getByTestId('plan-list').getByRole('button').filter({ hasText: name }).first().click({ timeout: 60_000 });
+  await frame.getByTestId('plan-project-name').filter({ hasText: name }).first().click({ timeout: 60_000 });
   return frame;
 }
 
@@ -110,6 +109,8 @@ test('finished work is looked at, sent back and accepted, in the window and on t
     await settings.getByRole('button', { name: 'Close settings' }).click();
     await say(window, 'An agent has finished a task. Its proof is on the project’s page.', 5);
     const frame = await openProject(window, project);
+    await frame.locator('[data-tab="tasks"]').click({ timeout: 30_000 });
+    await frame.getByRole('button', { name: 'Backlog', exact: true }).click();
     await frame.getByTestId('work-show-finished').click();
     const row = frame.getByTestId('work-row').filter({ hasText: 'Make the search find' });
     await expect(row.getByTestId('row-proof')).toContainText('proof missing: presentation', { timeout: 30_000 });

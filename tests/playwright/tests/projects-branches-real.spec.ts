@@ -66,6 +66,7 @@ async function openProject(page: Page, name: string): Promise<Locator> {
   await page.getByTestId('plan-nav').getByRole('button', { name: /All projects/ }).click();
   const frame = page.getByTestId('plan-frame');
   await frame.getByTestId('plan-project-name').filter({ hasText: name }).first().click({ timeout: 60_000 });
+  await frame.locator('[data-tab="folders"]').click({ timeout: 30_000 });
   return frame.getByTestId('project-branches');
 }
 

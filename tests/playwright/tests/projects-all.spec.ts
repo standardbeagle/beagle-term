@@ -29,7 +29,7 @@ if (SCENE_FILE) {
   }
 } else {
   const SIGNS: Array<[SceneName, (f: Locator) => Locator]> = [
-    ['nothingWaits', (f) => f.getByText('No question, permission or sign-in waits for you')],
+    ['nothingWaits', (f) => f.getByTestId('plan-say').getByText('Nothing needs you')],
     ['hostAway', (f) => f.getByTestId('plan-say').getByText('does not answer.')],
     ['olderHost', (f) => f.getByText('needs a newer BeagleTerm').first()],
     ['oldData', (f) => f.getByTestId('plan-caution').getByText('last read')],
