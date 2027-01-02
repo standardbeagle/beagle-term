@@ -19,6 +19,8 @@ public sealed class ProofDraftsTests : IDisposable
     private readonly List<string> _asked = [];
     /// <summary>What each model answers, in turn.</summary>
     private readonly Queue<string?> _writes = new(), _reviews = new();
+    /// <summary>Set: models are at work until they are ended, and the first says so here.</summary>
+    private TaskCompletionSource? _busy;
 
     public ProofDraftsTests()
     {
@@ -31,11 +33,12 @@ public sealed class ProofDraftsTests : IDisposable
 
     private sealed class Model(ProofDraftsTests test, Queue<string?> answers) : IProofModel
     {
-        public Task<(string? Text, string? Problem)> AskAsync(string model, string instructions, string question, CancellationToken ct)
+        public async Task<(string? Text, string? Problem)> AskAsync(string model, string instructions, string question, CancellationToken ct)
         {
             test._asked.Add(question);
+            if (test._busy is { } busy) { busy.TrySetResult(); await Task.Delay(Timeout.Infinite, ct); }
             var text = answers.Dequeue();
-            return Task.FromResult((text, text is null ? "no such CLI on this host" : null));
+            return (text, text is null ? "no such CLI on this host" : null);
         }
     }
 
@@ -97,6 +100,68 @@ public sealed class ProofDraftsTests : IDisposable
         _reviews.Enqueue("none");
         _drafts.Again(Id);
         Assert.Equal(DraftStage.Reviewed, (await SettledAsync(Id)).Draft.Stage);
+    }
+
+    [Fact]
+    public async Task A_rewrite_that_brings_nothing_leaves_the_text_that_is_there()
+    {
+        _writes.Enqueue("# Fast\n\nIt is fast [F1].");
+        _reviews.Enqueue("NONE");
+        _drafts.Follow(Hand(ProofKinds.PressRelease, "facts.md", "It is fast\n"));
+        var (before, text) = await SettledAsync(Id);
+        _writes.Enqueue(null);
+        _drafts.Again(Id);
+        var (draft, still) = await SettledAsync(Id);
+        Assert.Equal((DraftStage.Reviewed, text, before.Bytes, before.Writer, before.Reviewer, before.WrittenAt), (draft.Stage, still, draft.Bytes, draft.Writer, draft.Reviewer, draft.WrittenAt));
+        Assert.Equal(("no such CLI on this host", (string?)null), (draft.RewriteProblem, draft.Problem));
+        // From other facts the earlier text is none.
+        _writes.Enqueue(null);
+        _drafts.Follow(Hand(ProofKinds.PressRelease, "facts.md", "It is faster\n"));
+        Assert.Equal((DraftStage.Unwritten, (string?)null), ((await SettledAsync(Id)).Draft.Stage, _drafts.Get(Id)!.RewriteProblem));
+    }
+
+    [Fact]
+    public async Task No_model_reviews_what_it_wrote_itself()
+    {
+        Assert.Null(_proof.Settings.Write("reviewer", "agy:gemini-4-neon-high"));
+        _writes.Enqueue("# Fast\n\nIt is fast [F1].");
+        _drafts.Follow(Hand(ProofKinds.PressRelease, "facts.md", "It is fast\n"));
+        var (draft, _) = await SettledAsync(Id);
+        Assert.Equal((DraftStage.Unreviewed, (string?)null), (draft.Stage, draft.Reviewer));
+        Assert.Contains("can't be the one that reviews it", draft.Problem);
+        Assert.Single(_asked);
+    }
+
+    [Fact]
+    public async Task A_server_that_stops_ends_its_models_and_leaves_the_text_asked_for()
+    {
+        _busy = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drafts.Follow(Hand(ProofKinds.PressRelease, "facts.md", "It is fast\n"));
+        await _busy.Task.WaitAsync(TestTimeouts.Hang);
+        await _drafts.HoldAsync(TestTimeouts.Hang);
+        await _drafts.SettledAsync().WaitAsync(TestTimeouts.Hang);
+        _drafts.Again(Id);
+        Assert.Equal((DraftStage.Writing, 1), (_drafts.Get(Id)!.Stage, _asked.Count));
+        // The hand-over is called off.
+        _busy = null;
+        _writes.Enqueue("# Fast\n\nIt is fast [F1].");
+        _reviews.Enqueue("NONE");
+        _drafts.GoOn();
+        Assert.Equal(DraftStage.Reviewed, (await SettledAsync(Id)).Draft.Stage);
+    }
+
+    [Fact]
+    public async Task The_days_of_a_summary_are_those_of_the_users_clock()
+    {
+        // 9:00 UTC on the first is still the last of December there.
+        Hand(ProofKinds.Report, "r.html", "<p>Saves time</p>");
+        var midnight = new DateTimeOffset(2026, 12, 31, 0, 0, 0, TimeSpan.FromHours(-10));
+        Assert.Null(_drafts.Summarize("folder:/app", midnight.AddDays(1), midnight.AddDays(2)));
+        _writes.Enqueue("# App\n\nIt helps [F1].");
+        _reviews.Enqueue("NONE");
+        await SettledAsync(_drafts.Summarize("folder:/app", midnight, midnight.AddDays(1))!.Id);
+        Assert.Contains("2026-12-31 until before 2027-01-01", _asked[0]);
+        Assert.DoesNotContain("2027-01-01", _asked[0][_asked[0].IndexOf("The facts:", StringComparison.Ordinal)..]);
     }
 
     [Fact]

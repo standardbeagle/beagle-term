@@ -70,7 +70,8 @@ written again; a program in a terminal and a paired phone can't.
 
 At the start Gemini 4 Neon writes, through `agy`, and an OpenAI model reviews, through `codex`, both as you are signed in on that host. You can name other models of
 these two programs under **Settings, Finished work**. Claude gathers the facts as the agent and can't be chosen here. Where a program is
-missing or gives no answer, the text is shown as *unwritten* or *unreviewed*, with the reason, and you can try again.
+missing or gives no answer, the text is shown as *unwritten* or *unreviewed*, with the reason, and you can try again. When a
+text is there and the same facts could not be written up again, it stays, with the reason.
 
 Private things are taken out of the facts before a model reads them, and out of the text again. Both programs run in an empty folder. `agy` may only
 read there; `codex` has no shell, no web and none of your MCP servers. The model is [proof-draft](../states/proof-draft.md).

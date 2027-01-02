@@ -2030,7 +2030,12 @@ public sealed partial class SessionServer : IAsyncDisposable
                 Move: m => service.MoveProject(m.From, m.To, m.ToName)),
             new("dropped branches", Move: m => ledger.Drops.MoveProject(m.From, m.To)),
             new("branches told", Move: m => told.MoveProject(m.From, m.To)),
-            new("proof", Move: m => { proof.MoveProject(m.From, m.To, m.ToName); drafts.MoveProject(m.From, m.To, m.ToName); }),
+            new("proof", Move: m =>
+            {
+                if (Proof.ProofSettings.MoveProject(_proofSettings, m.From, m.To) is { } problem) ServerLog.Log($"proof: what a moved project wants could not be kept: {problem}");
+                proof.MoveProject(m.From, m.To, m.ToName);
+                drafts.MoveProject(m.From, m.To, m.ToName);
+            }),
             new("running terminals", Folders: () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly)
                 .Select(p => _processHandler.CurrentCwdOf(p) ?? p.LaunchCwd).OfType<string>()),
             new("running chats", Folders: _acpHandler.AgentFolders),
@@ -3609,6 +3614,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         StopHostWatches();
         _backlogHandler?.Sources?.Dispose();
         _backlogHandler?.Service.Dispose();
+        // Its models end with this daemon; whoever starts next has the texts written.
+        _proofHandler?.Drafts?.HoldAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
         _pqService?.Dispose();
         if (_pqListener is { } questions)
             await (_displaced || (_boundSocket && SomeoneElseClaimsEndpoint()) ? questions.LeaveAsync() : questions.DisposeAsync());

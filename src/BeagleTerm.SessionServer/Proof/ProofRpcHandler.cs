@@ -84,7 +84,7 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
     internal static object Wire(ProofDraft d) => new
     {
         id = d.Id, kind = d.Kind, title = d.Title, project = d.Project, projectName = d.ProjectName, stage = Camel(d.Stage), askedAt = d.AskedAt, writtenAt = d.WrittenAt,
-        from = d.From, to = d.To, bytes = d.Bytes, problem = d.Problem, remarks = d.Remarks, writer = d.Writer, reviewer = d.Reviewer, turn = d.Turn,
+        from = d.From, to = d.To, bytes = d.Bytes, problem = d.Problem, remarks = d.Remarks, writer = d.Writer, reviewer = d.Reviewer, rewriteProblem = d.RewriteProblem, turn = d.Turn,
     };
 
     private static string Camel<T>(T value) where T : struct, Enum => JsonNamingPolicy.CamelCase.ConvertName(value.ToString());
@@ -116,10 +116,12 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
     private object HandleList(ServerClient client, JsonRpcRequest request)
     {
         var (id, project) = (request.GetStringParam("id"), request.GetStringParam("project"));
-        var drafts = (Drafts?.List() ?? []).Where(d => id is not null ? d.Id == id : project is null || d.Project == project).Take(ProofDrafts.MaxListed).Select(Wire);
+        var drafts = (Drafts?.List() ?? []).Where(d => id is not null ? d.Id == id : project is null || d.Project == project).GroupBy(d => d.Kind).SelectMany(k => k.Take(ProofDrafts.MaxListed)).Select(Wire);
         if (id is not null) return new { drafts, proofs = ProofStore.IsItem(id) && Service.Store.Get(id) is { } one ? new[] { Wire(one) } : [], more = false };
         var all = Service.Store.List().Where(r => project is null || r.Project == project).ToList();
-        return new { drafts, proofs = all.Take(MaxListed).Select(Wire), more = all.Count > MaxListed };
+        // Of all of them: a project whose work is not among the last changed can still be summed up.
+        var projects = all.Where(r => r.Stage != ProofStage.Open).Select(r => r.Project).Distinct(StringComparer.Ordinal);
+        return new { drafts, projects, proofs = all.Take(MaxListed).Select(Wire), more = all.Count > MaxListed };
     }
 
     private object HandleRead(ServerClient client, JsonRpcRequest request)
@@ -177,8 +179,9 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
         if (to <= from) throw new ProofService.Refusal("bad-request", "The time ends before it begins");
         return new { draft = Wire(drafts.Summarize(Named(request, "project", BacklogRpcHandler.MaxKeyChars), from, to) ?? throw new ProofService.Refusal("not-found", "No work of this project was finished with proof in that time")) };
 
-        DateTime Day(string name) => DateTimeOffset.TryParse(Named(request, name), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at)
-            ? at.UtcDateTime : throw new ProofService.Refusal("bad-request", $"'{name}' is no time");
+        // With its distance from UTC, which makes them the days of the user's calendar.
+        DateTimeOffset Day(string name) => DateTimeOffset.TryParse(Named(request, name), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at)
+            ? at : throw new ProofService.Refusal("bad-request", $"'{name}' is no time");
     }
 
     /// <param name="names">With the private names themselves: they are for the user alone.</param>

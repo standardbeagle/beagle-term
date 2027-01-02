@@ -25,6 +25,8 @@ internal sealed class ProofDrafts(string root, ProofStore proof, SettingsFile<Pr
     private readonly SemaphoreSlim _one = new(1, 1);
     /// <summary>Those somebody here is at. Under <see cref="_gate"/>.</summary>
     private readonly Dictionary<string, Task> _running = new(StringComparer.Ordinal);
+    /// <summary>Cancelled: another daemon writes them from here on. Under <see cref="_gate"/>.</summary>
+    private CancellationTokenSource _serving = new();
 
     /// <summary>A text is another, or stands elsewhere.</summary>
     internal Action<ProofDraft>? Changed { get; set; }
@@ -58,8 +60,32 @@ internal sealed class ProofDrafts(string root, ProofStore proof, SettingsFile<Pr
     /// <summary>A task's record changed: new facts of finished work are written up.</summary>
     internal void Follow(ProofRecord record)
     {
-        if (record.Stage is ProofStage.Open or ProofStage.SentBack || record.Piece(ProofKinds.PressRelease) is not { GoneAt: null } facts) return;
-        if (Get(record.ItemId)?.Facts != facts.File) Ask(Press(record, facts));
+        Ask(() => proof.Get(record.ItemId) is { Stage: not (ProofStage.Open or ProofStage.SentBack) } now && now.Piece(ProofKinds.PressRelease) is { GoneAt: null } facts
+            && Get(now.ItemId)?.Facts != facts.File ? Press(now, facts) : null);
+    }
+
+    /// <summary>
+    /// This daemon ends, or another has its files: the models are ended, and what they were at stays asked for on disk. Waits for them for
+    /// up to <paramref name="bound"/>.
+    /// </summary>
+    internal async Task HoldAsync(TimeSpan bound)
+    {
+        CancellationTokenSource serving;
+        lock (_gate) serving = _serving;
+        await serving.CancelAsync().ConfigureAwait(false);
+        try { await SettledAsync().WaitAsync(bound).ConfigureAwait(false); }
+        catch (TimeoutException) { ServerLog.Log("proof: a model that writes did not end in time"); }
+    }
+
+    /// <summary>A hand-over was called off: goes on with what was asked for.</summary>
+    internal void GoOn()
+    {
+        lock (_gate)
+        {
+            if (!_serving.IsCancellationRequested) return;
+            _serving = new CancellationTokenSource();
+        }
+        CatchUp();
     }
 
     /// <summary>What a restart missed or broke off.</summary>
@@ -77,13 +103,13 @@ internal sealed class ProofDrafts(string root, ProofStore proof, SettingsFile<Pr
     /// <summary>The user wants it written again. Null: there is nothing to write it from.</summary>
     internal ProofDraft? Again(string id)
     {
-        if (ProofStore.IsItem(id)) return proof.Get(id) is { } record && record.Piece(ProofKinds.PressRelease) is { GoneAt: null } facts ? Ask(Press(record, facts)) : null;
-        return IsSummary(id) && Get(id) is { } was ? Ask(new(id, was.Kind, was.Title, was.Project, was.ProjectName, Now) { From = was.From, To = was.To }) : null;
+        if (ProofStore.IsItem(id)) return proof.Get(id) is { } record && record.Piece(ProofKinds.PressRelease) is { GoneAt: null } facts ? Ask(() => Press(record, facts)) : null;
+        return IsSummary(id) && Get(id) is { } was ? Ask(() => new(id, was.Kind, was.Title, was.Project, was.ProjectName, Now) { From = was.From, To = was.To }) : null;
     }
 
     /// <summary>Null: no task of the project was finished in that time.</summary>
-    internal ProofDraft? Summarize(string project, DateTime from, DateTime to) => TasksOf(project, from, to).FirstOrDefault() is not { } any ? null
-        : Ask(new($"ps_{Guid.NewGuid():N}", ProofDraft.Summary, any.ProjectName, project, any.ProjectName, Now) { From = from, To = to });
+    internal ProofDraft? Summarize(string project, DateTimeOffset from, DateTimeOffset to) => TasksOf(project, from, to).FirstOrDefault() is not { } any ? null
+        : Ask(() => new($"ps_{Guid.NewGuid():N}", ProofDraft.Summary, any.ProjectName, project, any.ProjectName, Now) { From = from, To = to });
 
     internal void MoveProject(string from, string to, string? name)
     {
@@ -104,14 +130,16 @@ internal sealed class ProofDrafts(string root, ProofStore proof, SettingsFile<Pr
     }
 
     private ProofDraft Press(ProofRecord r, ProofPiece facts) => new(r.ItemId, ProofDraft.PressRelease, r.Title, r.Project, r.ProjectName, Now, Facts: facts.File);
-    private List<ProofRecord> TasksOf(string project, DateTime from, DateTime to) =>
+    private List<ProofRecord> TasksOf(string project, DateTimeOffset from, DateTimeOffset to) =>
         [.. proof.List().Where(r => r.Project == project && r.Stage != ProofStage.Open && r.FinishedAt >= from && r.FinishedAt < to)];
 
-    private ProofDraft Ask(ProofDraft asked)
+    /// <param name="what">What to write, as things stand now; null: nothing.</param>
+    private ProofDraft? Ask(Func<ProofDraft?> what)
     {
         ProofDraft next;
         lock (_gate)
         {
+            if (what() is not { } asked) return null;
             if (!_running.ContainsKey(asked.Id) && _running.Count >= MaxWaiting) throw new ProofService.Refusal("too-many", $"{MaxWaiting} texts are being written already; wait for one");
             next = DraftRule.Ask(Get(asked.Id), asked);
             Save(next);
@@ -124,50 +152,66 @@ internal sealed class ProofDrafts(string root, ProofStore proof, SettingsFile<Pr
     private void Run(string id)
     {
         // One at work on it sees the newer turn when it is done.
-        lock (_gate) if (!_running.ContainsKey(id)) _running[id] = Task.Run(() => WriteAsync(id));
+        lock (_gate) if (!_serving.IsCancellationRequested && !_running.ContainsKey(id)) _running[id] = Task.Run(() => WriteAsync(id));
     }
 
     private async Task WriteAsync(string id)
     {
         while (true)
         {
-            ProofDraft? draft;
-            lock (_gate)
-            {
-                try { draft = Get(id); }
-                catch (Exception ex) when (Unusable(ex)) { draft = null; }
-                if (draft is not { Stage: DraftStage.Writing }) { _running.Remove(id); return; }
-            }
-            DraftAnswer answer;
-            await _one.WaitAsync().ConfigureAwait(false);
-            try { answer = await ComposeAsync(draft).ConfigureAwait(false); }
-            catch (Exception ex)
-            {
-                ServerLog.Log($"proof: the text {id} could not be written ({ex.GetType().Name})");
-                answer = new(null, null, null, "It could not be written", []);
-            }
-            finally { _one.Release(); }
+            CancellationToken serving;
+            lock (_gate) serving = _serving.Token;
+            try { await _one.WaitAsync(serving).ConfigureAwait(false); }
+            catch (OperationCanceledException) { if (Stopped()) return; continue; }
 
             ProofDraft? next = null;
-            lock (_gate)
+            try
             {
-                try
+                // Read only now: it may have been asked for anew, or its project moved, while another was being written.
+                ProofDraft? draft;
+                lock (_gate)
                 {
-                    var bytes = answer.Text is null ? 0 : Encoding.UTF8.GetByteCount(answer.Text);
-                    if (Get(id) is { } now && (next = DraftRule.Answer(now, draft.Turn, answer, bytes, Now)) is not null)
-                    {
-                        if (answer.Text is { } text) OwnerOnlyFile.ReplaceAllText(FileOf(id, ".md"), text);
-                        Save(next);
-                    }
+                    try { draft = Get(id); }
+                    catch (Exception ex) when (Unusable(ex)) { draft = null; }
+                    if (draft is not { Stage: DraftStage.Writing }) { _running.Remove(id); return; }
                 }
-                // The next start or look of the server takes it up again; not at once, for ever.
-                catch (Exception ex) when (Unusable(ex)) { ServerLog.Log($"proof: the text {id} could not be saved ({ex.GetType().Name})"); _running.Remove(id); return; }
+                DraftAnswer answer;
+                try { answer = await ComposeAsync(draft, serving).ConfigureAwait(false); }
+                catch (Exception ex) when (!serving.IsCancellationRequested)
+                {
+                    ServerLog.Log($"proof: the text {id} could not be written ({ex.GetType().Name})");
+                    answer = new(null, null, null, "It could not be written", []);
+                }
+                lock (_gate)
+                {
+                    // Whoever serves now writes it, and its files are theirs.
+                    serving.ThrowIfCancellationRequested();
+                    try
+                    {
+                        var bytes = answer.Text is null ? 0 : Encoding.UTF8.GetByteCount(answer.Text);
+                        if (Get(id) is { } now && (next = DraftRule.Answer(now, draft.Turn, answer, bytes, Now)) is not null)
+                        {
+                            if (answer.Text is { } text) OwnerOnlyFile.ReplaceAllText(FileOf(id, ".md"), text);
+                            Save(next);
+                        }
+                    }
+                    // The next start or look of the server takes it up again; not at once, for ever.
+                    catch (Exception ex) when (Unusable(ex)) { ServerLog.Log($"proof: the text {id} could not be saved ({ex.GetType().Name})"); _running.Remove(id); return; }
+                }
             }
+            catch (Exception) when (serving.IsCancellationRequested) { if (Stopped()) return; }
+            finally { _one.Release(); }
             if (next is not null) Changed?.Invoke(next);
+        }
+
+        // False: a hand-over was called off meanwhile, and it is this daemon's again.
+        bool Stopped()
+        {
+            lock (_gate) return _serving.IsCancellationRequested && _running.Remove(id);
         }
     }
 
-    private async Task<DraftAnswer> ComposeAsync(ProofDraft draft)
+    private async Task<DraftAnswer> ComposeAsync(ProofDraft draft, CancellationToken ct)
     {
         var (now, facts) = (settings.Now, FactsOf(draft));
         if (facts.Count == 0) return new(null, null, null, "There are no facts to write it from", []);
@@ -175,13 +219,13 @@ internal sealed class ProofDrafts(string root, ProofStore proof, SettingsFile<Pr
         var (how, listed) = (draft.Kind == ProofDraft.Summary ? SummaryText : PressText, ProofFacts.Listed(facts));
         var question = $"{(draft is { From: { } from, To: { } to } ? $"The project: {Clean(draft.ProjectName)}. The time: {from:yyyy-MM-dd} until before {to:yyyy-MM-dd}.\n" : "")}The facts:\n{listed}";
 
-        var (text, problem) = await writer.AskAsync(now.Writer.Model, how, question, CancellationToken.None).ConfigureAwait(false);
+        var (text, problem) = await writer.AskAsync(now.Writer.Model, how, question, ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(text)) return new(null, null, null, problem ?? "The writing model gave no text", []);
 
         var (remarks, unread) = await ReviewAsync(text).ConfigureAwait(false);
         if (remarks.Count > 0)
         {
-            var (better, _) = await writer.AskAsync(now.Writer.Model, how, $"{question}\n\nYour text:\n{text}\n\nMend only what was found in it, and answer with the whole text:\n{string.Join('\n', remarks)}", CancellationToken.None).ConfigureAwait(false);
+            var (better, _) = await writer.AskAsync(now.Writer.Model, how, $"{question}\n\nYour text:\n{text}\n\nMend only what was found in it, and answer with the whole text:\n{string.Join('\n', remarks)}", ct).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(better))
             {
                 text = better;
@@ -194,7 +238,8 @@ internal sealed class ProofDrafts(string root, ProofStore proof, SettingsFile<Pr
         async Task<(IReadOnlyList<string> Remarks, string? Unread)> ReviewAsync(string text)
         {
             var wrong = ProofFacts.Unsupported(text, facts.Count);
-            var (said, why) = await reviewer.AskAsync(now.Reviewer.Model, ReviewText, $"The facts:\n{listed}\n\nThe text:\n{text}", CancellationToken.None).ConfigureAwait(false);
+            if (now.Writer == now.Reviewer) return (wrong, "The model that wrote it can't be the one that reviews it; choose another in Settings, Finished work");
+            var (said, why) = await reviewer.AskAsync(now.Reviewer.Model, ReviewText, $"The facts:\n{listed}\n\nThe text:\n{text}", ct).ConfigureAwait(false);
             return said is null ? (wrong, why ?? "The reviewing model gave no answer") : ([.. wrong, .. RemarksIn(said)], null);
         }
     }
@@ -206,7 +251,7 @@ internal sealed class ProofDrafts(string root, ProofStore proof, SettingsFile<Pr
     /// <summary>Private names are out before a model on another computer reads them.</summary>
     private IReadOnlyList<ProofFact> FactsOf(ProofDraft draft)
     {
-        IReadOnlyList<ProofFact> facts = draft.Kind == ProofDraft.Summary && draft is { From: { } from, To: { } to } ? ProofFacts.OfTasks(TasksOf(draft.Project, from, to), ReadPiece)
+        IReadOnlyList<ProofFact> facts = draft.Kind == ProofDraft.Summary && draft is { From: { } from, To: { } to } ? ProofFacts.OfTasks(TasksOf(draft.Project, from, to), ReadPiece, from.Offset)
             : proof.Get(draft.Id) is { } record && record.Pieces.FirstOrDefault(p => p.File == draft.Facts) is { } piece && ReadPiece(record, piece) is { } lines
                 ? ProofFacts.OfLines(lines, $"{record.Title} ({record.ItemId}{(piece.Commit is { } c ? $", commit {c[..Math.Min(10, c.Length)]}" : "")})") : [];
         return [.. facts.Select(f => new ProofFact(Clean(f.Text), Clean(f.Source)))];

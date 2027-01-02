@@ -24,9 +24,9 @@ internal sealed record ProofDraft(string Id, string Kind, string Title, string P
 {
     internal const string PressRelease = ProofKinds.PressRelease, Summary = "summary";
 
-    /// <summary>The days a summary is of: from the start of the first until before the second.</summary>
-    public DateTime? From { get; init; }
-    public DateTime? To { get; init; }
+    /// <summary>The days a summary is of: from the start of the first until before the second, by the user's clock.</summary>
+    public DateTimeOffset? From { get; init; }
+    public DateTimeOffset? To { get; init; }
     public DraftStage Stage { get; init; }
     public long Bytes { get; init; }
     public string? Problem { get; init; }
@@ -34,6 +34,10 @@ internal sealed record ProofDraft(string Id, string Kind, string Title, string P
     public string? Writer { get; init; }
     public string? Reviewer { get; init; }
     public DateTime? WrittenAt { get; init; }
+    /// <summary>While it is written again from the same facts: where the text stands that is there, and that stays when no other comes.</summary>
+    public DraftStage? Kept { get; init; }
+    /// <summary>Why it could not be written again the last time.</summary>
+    public string? RewriteProblem { get; init; }
 }
 
 /// <summary>What the models made of one turn. No <paramref name="Text"/>: unwritten; no <paramref name="Reviewer"/>: unreviewed.</summary>
@@ -44,13 +48,18 @@ internal static class DraftRule
 {
     /// <summary>It is asked for, for the first time, again, or from other facts. What is there stays readable until the new one is.</summary>
     internal static ProofDraft Ask(ProofDraft? was, ProofDraft asked) =>
-        was is null ? asked : asked with { Turn = was.Turn + 1, Bytes = was.Bytes, Writer = was.Writer, Reviewer = was.Reviewer, WrittenAt = was.WrittenAt };
+        was is null ? asked : asked with
+        {
+            Turn = was.Turn + 1, Bytes = was.Bytes, Writer = was.Writer, Reviewer = was.Reviewer, WrittenAt = was.WrittenAt, Problem = was.Problem, Remarks = was.Remarks,
+            Kept = was.Facts != asked.Facts ? null : was.Stage is DraftStage.Unreviewed or DraftStage.Reviewed ? was.Stage : was.Kept,
+        };
 
     /// <summary>Null: that is the answer to an earlier turn, which has another set of facts.</summary>
     internal static ProofDraft? Answer(ProofDraft now, int turn, DraftAnswer a, long bytes, DateTime at) => now.Turn != turn || now.Stage != DraftStage.Writing ? null
+        : a.Text is null && now.Kept is { } kept ? now with { Stage = kept, Kept = null, RewriteProblem = a.Problem }
         : now with
         {
             Stage = a.Text is null ? DraftStage.Unwritten : a.Reviewer is null ? DraftStage.Unreviewed : DraftStage.Reviewed,
-            Bytes = bytes, Problem = a.Problem, Remarks = a.Remarks, Writer = a.Writer, Reviewer = a.Reviewer, WrittenAt = a.Text is null ? null : at,
+            Bytes = bytes, Problem = a.Problem, Remarks = a.Remarks, Writer = a.Writer, Reviewer = a.Reviewer, WrittenAt = a.Text is null ? null : at, Kept = null,
         };
 }

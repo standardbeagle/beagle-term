@@ -44,12 +44,13 @@ export function proofWords(p: Proof): string | null {
 
 /** Where a written text stands, in one line. */
 export function draftWords(d: ProofDraft): string {
+  const again = d.rewriteProblem ? `. It could not be written again: ${d.rewriteProblem.replace(/\.$/, '')}` : '';
   const why = d.problem ? `: ${d.problem.replace(/\.$/, '')}` : '';
   switch (d.stage) {
     case 'writing': return d.writtenAt ? 'It is being written again' : 'It is being written';
     case 'unwritten': return `Unwritten${why}`;
-    case 'unreviewed': return `Draft by ${d.writer}, unreviewed${why}`;
-    case 'reviewed': return `Draft by ${d.writer}, reviewed by ${d.reviewer}`;
+    case 'unreviewed': return `Draft by ${d.writer}, unreviewed${why}${again}`;
+    case 'reviewed': return `Draft by ${d.writer}, reviewed by ${d.reviewer}${again}`;
   }
 }
 

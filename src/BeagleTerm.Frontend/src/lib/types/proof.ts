@@ -80,13 +80,15 @@ export interface ProofDraft {
   remarks: string[];
   writer?: string | null;
   reviewer?: string | null;
+  /** Why the text that is there could not be written again. */
+  rewriteProblem?: string | null;
   turn: number;
 }
 
 export interface ProofHost {
   hostKey: string;
   label: string;
-  result?: { proofs: Proof[]; drafts?: ProofDraft[]; more: boolean } | null;
+  result?: { proofs: Proof[]; drafts?: ProofDraft[]; /** Those with finished work that has proof. */ projects?: string[]; more: boolean } | null;
   error?: string | null;
   unsupported?: boolean;
 }

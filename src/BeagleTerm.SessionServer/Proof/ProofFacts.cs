@@ -21,11 +21,12 @@ internal static partial class ProofFacts
         [.. facts.Split('\n').Select(l => l.Trim().TrimStart('-', '*', '#', ' ')).Where(l => l.Length > 2).Take(MostFacts).Select(l => new ProofFact(Cut(l, MostFactChars), source))];
 
     /// <summary>The finished tasks of a project, each with its report; the commit it was made at is its evidence.</summary>
-    internal static IReadOnlyList<ProofFact> OfTasks(IEnumerable<ProofRecord> records, Func<ProofRecord, ProofPiece, string?> read) =>
+    /// <param name="ahead">How far the user's clock is ahead of UTC: the days are theirs.</param>
+    internal static IReadOnlyList<ProofFact> OfTasks(IEnumerable<ProofRecord> records, Func<ProofRecord, ProofPiece, string?> read, TimeSpan ahead = default) =>
         [.. records.OrderByDescending(r => r.FinishedAt).Take(MostTasks).Select(r =>
         {
             var report = r.Piece(ProofKinds.Report) is { GoneAt: null } piece ? piece : null;
-            var text = new StringBuilder($"Task \"{r.Title}\", finished {r.FinishedAt?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.");
+            var text = new StringBuilder($"Task \"{r.Title}\", finished {(r.FinishedAt + ahead)?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.");
             foreach (var p in r.Pieces) text.Append($" Its {ProofKinds.Name(p.Kind)} shows: {p.Shows}.");
             if (r.Missing.Count > 0) text.Append($" Not handed in: {string.Join(", ", r.Missing.Select(ProofKinds.Name))}.");
             if (report is not null && read(r, report) is { } page) text.Append($" Its report says: {Cut(PlainText(page), MostReportChars)}");

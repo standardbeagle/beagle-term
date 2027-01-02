@@ -43,6 +43,19 @@ public sealed class ProofSettingsTests : IDisposable
     }
 
     [Fact]
+    public void What_a_project_wants_moves_with_it_unless_the_new_one_wants_something()
+    {
+        Read("project \"video=never folder:/a\"\nproject \"video=always folder:/b\"\nproject \"report=never folder:/c\"\n", out _);
+        var file = ProofSettings.In(_temp.Path, _ => { });
+        Assert.Null(ProofSettings.MoveProject(file, "folder:/a", "repo:x"));
+        Assert.Null(ProofSettings.MoveProject(file, "folder:/b", "folder:/c"));
+        Assert.Null(ProofSettings.MoveProject(file, "folder:/none", "folder:/d"));
+        var projects = ProofSettings.In(_temp.Path, _ => { }).Now.Projects;
+        Assert.Equal(["folder:/c", "repo:x"], projects.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal((ProofWish.Never, ProofWish.Never), (projects["repo:x"][ProofKinds.Video], projects["folder:/c"][ProofKinds.Report]));
+    }
+
+    [Fact]
     public void Private_names_are_taken_out_of_a_text_and_counted()
     {
         var (text, withheld) = ProofText.Clean(

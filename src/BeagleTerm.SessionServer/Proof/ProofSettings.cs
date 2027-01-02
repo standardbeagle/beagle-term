@@ -84,6 +84,18 @@ internal sealed record ProofSettings
     internal IReadOnlyList<string> ProjectLines(string key, IReadOnlyDictionary<string, ProofWish> wishes) =>
         [.. Projects.Where(p => p.Key != key).Append(new(key, wishes)).Where(p => p.Value.Count > 0).OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{WishText(p.Value)} {p.Key}")];
 
+    /// <summary>A project has another key. What the new one wants already stays. The problem, or null.</summary>
+    internal static string? MoveProject(SettingsFile<ProofSettings> file, string from, string to)
+    {
+        // Twice, as before every change of the list: what somebody wrote into the file just now counts once two looks found it.
+        file.Look();
+        file.Look();
+        var now = file.Now;
+        if (!now.Projects.TryGetValue(from, out var wishes)) return null;
+        var rest = now with { Projects = now.Projects.Where(p => p.Key != from).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal) };
+        return file.Write([], ("project", rest.ProjectLines(to, rest.Projects.GetValueOrDefault(to) ?? wishes)));
+    }
+
     internal static ProofSettings Set(ProofSettings s, string name, string? value)
     {
         return name switch

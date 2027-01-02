@@ -2,6 +2,7 @@
 import { createHostDutyStore } from './host-duty.svelte';
 import { on } from './messages';
 import { tryRequest } from './rpc';
+import { isoHere } from '$lib/utils/formats.svelte';
 import { proofActs, type ProofActs } from '$lib/utils/proof';
 import type { Proof, ProofDraft, ProofHost } from '$lib/types/proof';
 
@@ -20,12 +21,12 @@ export const proofStore = {
   },
   /** The summaries of a project, the last asked for first, and the hosts that have finished work of it. */
   summariesOf(project: string): Array<{ hostKey: string; drafts: ProofDraft[] }> {
-    return duty.hosts.filter((h) => h.result?.drafts && h.result.proofs.some((p) => p.project === project && p.stage !== 'open'))
+    return duty.hosts.filter((h) => h.result?.drafts && (h.result.projects?.includes(project) || h.result.drafts.some((d) => d.kind === 'summary' && d.project === project)))
       .map((h) => ({ hostKey: h.hostKey, drafts: h.result!.drafts!.filter((d) => d.kind === 'summary' && d.project === project) }));
   },
   /** Times in ms; `to` is no longer part of it. The refusal, or null. */
   summarize: (hostKey: string, project: string, from: number, to: number) =>
-    duty.act('proof:write', hostKey, { project, from: new Date(from).toISOString(), to: new Date(to).toISOString() }),
+    duty.act('proof:write', hostKey, { project, from: isoHere(from), to: isoHere(to) }),
   start(): () => void {
     const stop = duty.start();
     if (viewers++ === 0) off = on('proof:changed', () => { void duty.refreshChanged(); });

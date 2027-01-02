@@ -11,7 +11,8 @@ namespace BeagleTerm.Statewalk;
 ///
 /// Bindings: facts hands a file in through <see cref="ProofService"/> and tells <see cref="ProofDrafts.Follow"/>, as the daemon does; writeAgain is
 /// <see cref="ProofDrafts.Again"/>; bothAnswer, noReviewer and noWriter let the models answer, or not, until nobody is at work; restart makes the
-/// service anew from its files and has it catch up, while the one before it never gets an answer. Observed: the text's record, whether the text names
+/// service anew from its files and has it catch up, while the one before it never gets an answer; handoverCalledOff is <see cref="ProofDrafts.HoldAsync"/>
+/// and <see cref="ProofDrafts.GoOn"/>. Observed: the text's record, whether the text names
 /// the newest facts, and whether a model is being asked. The writer's text is the facts it was given, so a text says which facts it is from.
 /// </summary>
 sealed class ProofDraftDriver : IScenarioDriver
@@ -30,7 +31,7 @@ sealed class ProofDraftDriver : IScenarioDriver
             public async Task<(string? Text, string? Problem)> AskAsync(string model, string instructions, string question, CancellationToken ct)
             {
                 Interlocked.Increment(ref all.Asked);
-                var (writes, reads) = await all.Answer.Task;
+                var (writes, reads) = await all.Answer.Task.WaitAsync(ct);
                 if (reviews) return reads ? ("NONE", null) : (null, "no codex CLI on this host");
                 return writes ? ($"# News\n\n{question[question.IndexOf("facts number", StringComparison.Ordinal)..].Split('\n')[0]} [F1]", null) : (null, "no agy CLI on this host");
             }
@@ -79,6 +80,13 @@ sealed class ProofDraftDriver : IScenarioDriver
             case "noReviewer": return await Answer(true, false);
             case "noWriter": return await Answer(false, false);
             case "restart": Start(); return Reply.Done();
+            case "handoverCalledOff":
+                await _drafts.HoldAsync(TimeSpan.FromSeconds(20));
+                if (_drafts.Get(Id) is not { Stage: DraftStage.Writing }) return Reply.Fault("what was asked for was settled by a server that stopped");
+                // Whoever is asked from here on is asked anew.
+                Volatile.Write(ref _models.Asked, 0);
+                _drafts.GoOn();
+                return Reply.Done();
             default: return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
         }
 
@@ -99,9 +107,11 @@ sealed class ProofDraftDriver : IScenarioDriver
         if (draft.Stage == DraftStage.Writing)
         {
             for (var i = 0; i < 1000 && Volatile.Read(ref _models.Asked) == 0; i++) await Task.Delay(5);
-            return Reply.Ok(Volatile.Read(ref _models.Asked) > 0 ? "Writing" : "Forgotten");
+            return Reply.Ok(Volatile.Read(ref _models.Asked) > 0 ? $"{(draft.Kept is { } kept ? $"Again{kept}" : "Writing")}" : "Forgotten");
         }
-        if (draft.Stage == DraftStage.Unwritten) return Reply.Ok("Unwritten");
-        return Reply.Ok(Encoding.UTF8.GetString(_drafts.Read(Id)).Contains($"facts number {_facts} [F1]", StringComparison.Ordinal) ? draft.Stage.ToString() : "Stale");
+        var ofTheseFacts = File.Exists(Path.Combine(_directory, "proof", "texts", Id + ".md"))
+            && Encoding.UTF8.GetString(_drafts.Read(Id)).Contains($"facts number {_facts} [F1]", StringComparison.Ordinal);
+        if (draft.Stage == DraftStage.Unwritten) return Reply.Ok(ofTheseFacts ? "Lost" : "Unwritten");
+        return Reply.Ok(ofTheseFacts ? draft.Stage.ToString() : "Stale");
     }
 }

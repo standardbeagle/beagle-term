@@ -84,7 +84,7 @@ describe('ProofView', () => {
   it('closes what is open when the agent replaced it, so that a yes is on what was seen', async () => {
     const { proof: first } = { proof: proof() };
     const state = $state({ proof: first });
-    const acts = { file: vi.fn<ProofActs['file']>(async () => ({ blob: new Blob(['film']) })), accept: vi.fn<ProofActs['accept']>(async () => ({ done: true, say: null })), sendBack: vi.fn<ProofActs['sendBack']>() };
+    const acts = { file: vi.fn<ProofActs['file']>(async () => ({ blob: new Blob(['film']) })), accept: vi.fn<ProofActs['accept']>(async () => ({ done: true, say: null })), sendBack: vi.fn<ProofActs['sendBack']>(), write: vi.fn<ProofActs['write']>() };
     view = mount(ProofView, { target: document.body, props: { get proof() { return state.proof; }, acts } });
     flushSync();
     await press('proof-open-video');

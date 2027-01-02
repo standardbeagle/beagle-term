@@ -133,22 +133,26 @@ public sealed class ProofRpcHandlerTests : IDisposable
     [Fact]
     public async Task Only_the_user_has_a_text_written_and_anybody_who_sees_the_proof_reads_it()
     {
-        Assert.Equal("unsupported", Reason(await AskAsync("proof.write", new { id = Id })));
+        Assert.Equal("unsupported", Reason(await AskAsync("proof.write", new { id = Id }, window: true)));
         var drafts = _handler.Drafts = new ProofDrafts(Path.Combine(_temp.Path, "proof", "texts"), _handler.Service.Store, _handler.Service.Settings, _ => new Writer());
         var facts = "It is fast\n"u8.ToArray();
-        Assert.Equal("not-found", Reason(await AskAsync("proof.write", new { id = Id })));
+        Assert.Equal("not-found", Reason(await AskAsync("proof.write", new { id = Id }, window: true)));
         Assert.Equal("not-found", Reason(await AskAsync("proof.read", new { id = Id, kind = "draft" })));
         var upload = _handler.Service.BeginFile("c", _item, Id, ProofKinds.PressRelease, "f.md", "facts", null, facts.Length, Convert.ToHexStringLower(SHA256.HashData(facts)));
         _handler.Service.Part("c", upload, 0, Convert.ToBase64String(facts));
         Assert.Equal("terminal-refused", Reason(await AskAsync("proof.write", new { id = Id, callerToken = ProcessTokens.Issue(Mine) })));
-        Assert.Equal("writing", (await AskAsync("proof.write", new { id = Id })).GetProperty("result").GetProperty("draft").GetProperty("stage").GetString());
+        Assert.Equal("terminal-refused", Reason(await AskAsync("proof.write", new { id = Id })));
+        Assert.Equal("writing", (await AskAsync("proof.write", new { id = Id }, window: true)).GetProperty("result").GetProperty("draft").GetProperty("stage").GetString());
         await drafts.SettledAsync().WaitAsync(TestTimeouts.Hang);
         var listed = (await AskAsync("proof.list", new { id = Id })).GetProperty("result").GetProperty("drafts")[0];
         var read = (await AskAsync("proof.read", new { id = Id, kind = "draft" })).GetProperty("result");
         Assert.Equal(listed.GetProperty("bytes").GetInt64(), read.GetProperty("length").GetInt64());
         Assert.StartsWith("# News", Encoding.UTF8.GetString(read.GetProperty("data").GetBytesFromBase64()), StringComparison.Ordinal);
+        Assert.Empty((await AskAsync("proof.list", new { })).GetProperty("result").GetProperty("projects").EnumerateArray());
+        _handler.Service.Finished(Id);
+        Assert.Equal("folder:/app", Assert.Single((await AskAsync("proof.list", new { })).GetProperty("result").GetProperty("projects").EnumerateArray()).GetString());
         foreach (var odd in new object[] { new { project = "folder:/app", from = "2027-01-02", to = "2027-01-01" }, new { project = "folder:/app", from = "soon", to = "2027-01-01" } })
-            Assert.Equal("bad-request", Reason(await AskAsync("proof.write", odd)));
+            Assert.Equal("bad-request", Reason(await AskAsync("proof.write", odd, window: true)));
     }
 
     [Fact]
