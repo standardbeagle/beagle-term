@@ -1,6 +1,6 @@
 /**
- * Which of the rail's tabs are shown, and in what order. Pure: DesktopSidebar holds the one list of tabs and the
- * saved arrangement, and asks here.
+ * Which of the rail's tabs are shown, and in what order. Pure: DesktopSidebar holds the one list of tabs,
+ * rail-tabs.svelte.ts the saved arrangement, and that asks here.
  *
  * What is saved is only what the user did: the order, and the tabs put under More. Ids it does not know are kept
  * as they are, because a tab can go (or come back) with a release: hiding only Backlog must never hide the tab that
