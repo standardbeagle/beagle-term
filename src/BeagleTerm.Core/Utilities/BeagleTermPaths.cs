@@ -223,6 +223,12 @@ public static class BeagleTermPaths
         }
     }
 
+    /// <summary>
+    /// Where a deploy push and this instance's window exchange the update notice and its answer. Under <see cref="ConfigRoot"/>
+    /// whatever the <c>data</c> setting says: scripts/push-windows-apply.ps1 names the same folder and does not read the settings.
+    /// </summary>
+    public static string UpdateNoticeDirectory => InstanceDirectory(ConfigRoot, InstanceName);
+
     /// <summary>The deploy status file's name (<see cref="DeployStatusPath"/>).</summary>
     public const string DeployStatusFileName = "deploy-status.json";
 

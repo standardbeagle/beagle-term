@@ -575,7 +575,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
             new ConfigHandler(_dispatcher.Sender),
 
-            _updateHandler = _options.AppUpdates ? new UpdateHandler(_dispatcher.Sender, AppUpdates.Service) : null,
+            _updateHandler = _options.AppUpdates ? new UpdateHandler(_dispatcher.Sender, AppUpdates.Service, AppUpdates.Notice) : null,
 
             // What Windows starts at sign-in is this computer's own business: the desktop window's only.
             _options.RemoteWindow ? null : new SignInStartHandler(_dispatcher.Sender, SignInStart.Offered,

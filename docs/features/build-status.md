@@ -22,7 +22,8 @@ commit. It follows `main` by itself, so the app's own updates are off: a public 
 number. `scripts/push-windows.sh` makes such builds (`BEAGLE_BUILD_CHANNEL=development`, stamped into the window's assembly
 only, so the session server's hash stays the same); a public release carries no channel.
 
-It is silent by rule: nothing else is ever raised — no toast, no notice.
+It is silent by rule: nothing else is ever raised — no toast, no notice. The one exception is a push that is about to close
+the window: the Action bar warns and lets the user delay it ([auto-update](../auto-update.md#a-development-deploy-push)).
 
 ## What's new
 

@@ -6,6 +6,7 @@
    * Each row keeps its own store and logic. The bar only decides where they go and how they look together:
    * - This computer's server is held by one the window will not use (`LocalHolderBar`). Nothing local works
    *   until it is answered.
+   * - A deploy push is about to close this window (`UpdateWarning`). It has a countdown of a minute.
    * - A host's server is about to stop or be replaced (`ShutdownAlertBar`). It has a countdown.
    * - Hosts on an older server, and replacements in flight (`ReplaceServersBar`).
    * - Restore did not finish (`RestoreStatusPanel`).
@@ -19,6 +20,7 @@
   import IsolatedRegion from '$lib/components/IsolatedRegion.svelte';
   import LocalHolderBar from '$lib/components/LocalHolderBar.svelte';
   import LocalServerBar from '$lib/components/LocalServerBar.svelte';
+  import UpdateWarning from '$lib/components/UpdateWarning.svelte';
   import ShutdownAlertBar from '$lib/components/ShutdownAlertBar.svelte';
   import ReplaceServersBar from '$lib/components/ReplaceServersBar.svelte';
   import RestoreStatusPanel from '$lib/components/RestoreStatusPanel.svelte';
@@ -40,6 +42,7 @@
 <section class="action-bar" aria-label="Needs your action" data-testid="action-bar">
   <IsolatedRegion name="local holder bar"><LocalHolderBar /></IsolatedRegion>
   <IsolatedRegion name="local server bar"><LocalServerBar /></IsolatedRegion>
+  <IsolatedRegion name="update warning"><UpdateWarning /></IsolatedRegion>
   <IsolatedRegion name="shutdown alert bar"><ShutdownAlertBar /></IsolatedRegion>
   <IsolatedRegion name="server replace bar"><ReplaceServersBar /></IsolatedRegion>
   <!-- Above the tabs, so the blank-window case (no layout ever arrived) has something to say and a button. -->
