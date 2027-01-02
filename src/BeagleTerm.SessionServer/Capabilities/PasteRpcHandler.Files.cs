@@ -597,7 +597,12 @@ internal sealed partial class PasteRpcHandler
                 foreach (var file in Directory.EnumerateFiles(dir).Where(f => Path.GetFileName(f) != ToPlaceName).ToList()) File.Delete(file);
             Directory.Delete(dir, recursive: true);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        catch (DirectoryNotFoundException) { } // somebody else removed it meanwhile
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The folder's own name only: the exception's text may name the user's file.
+            ServerLog.Log($"attached files: {Path.GetFileName(dir)} could not be removed and is tried again later ({ex.GetType().Name} 0x{ex.HResult:X8})");
+        }
     }
 
     /// <summary>

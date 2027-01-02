@@ -74,7 +74,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'sm:launch-check', 'sm:list-active', 'sm:list-processes', 'sm:list-prompts',
   'status:list', 'surface:getArchived', 'surface:list', 'surface:listArchive',
   'telemetry:log', 'telemetry:preview', 'telemetry:status',
-  'ui:pref:get', 'update:check', 'update:get', 'view:readFile', 'webdevice:pending', 'workspace:doctor'
+  'ui:pref:get', 'update:check', 'update:get', 'update:notice:get', 'view:readFile', 'webdevice:pending', 'workspace:doctor'
 ]);
 
 export function safeToDeliverLate(type: string): boolean {

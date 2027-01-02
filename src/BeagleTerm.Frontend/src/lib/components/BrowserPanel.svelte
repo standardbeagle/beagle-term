@@ -6,6 +6,9 @@
   import PaneControls from './PaneControls.svelte';
   import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import { servedPageLinks } from '$lib/stores/served-page-links.svelte';
+  import { pressedInFrame } from '$lib/utils/press-in-frame';
+  import { detectMotionEngine } from '$lib/utils/motion-engine';
+  import { browserClipboard, clipboardRead, type ClipboardRead } from '$lib/stores/browser-clipboard.svelte';
 
   interface Props {
     panel: BrowserPanel;
@@ -50,6 +53,11 @@
 
     const onMessage = (e: MessageEvent) => {
       if (destroyed || !frame || e.source !== frame.contentWindow) return;
+      const read = clipboardRead(e.data);
+      if (read) {
+        void answerRead(read, e.source as Window, e.origin);
+        return;
+      }
       client.handleMessage(e.data);
     };
     window.addEventListener('message', onMessage);
@@ -62,8 +70,69 @@
       window.removeEventListener('message', onMessage);
       unregister();
       client.dispose('The panel was closed');
+      browserClipboard.forget(panel.id);
     };
   });
+
+  /**
+   * The page wants to read the clipboard. The answer is addressed to the origin that asked, so a page that took its place
+   * meanwhile does not get it.
+   */
+  async function answerRead(read: ClipboardRead, page: Window, origin: string) {
+    const text = await browserClipboard.read(panel, origin, read.pressed, () => {
+      if (!userIsInPage()) throw new Error('The user is not in the page');
+      return navigator.clipboard.readText();
+    });
+    page.postMessage({ __bt: 1, clipboard: read.ask, ...(text === null ? { refused: true } : { text }) }, origin);
+  }
+
+  // What userIsInPage goes by (press-in-frame.ts).
+  const pressUnsure = detectMotionEngine(navigator.userAgent) === 'webkit';
+  let mouseCameAt: number | null = null;
+  let ownPressAt = -Infinity;
+  let otherFrameAt = -Infinity;
+  const noteOwnPress = () => { ownPressAt = performance.now(); };
+  /** A press there can come before the next look at the focus. */
+  let mouseInOtherFrame = false;
+  const noteMouse = (e: PointerEvent) => {
+    if (mouseInOtherFrame) otherFrameAt = performance.now();
+    mouseInOtherFrame = e.target !== frame && e.target instanceof HTMLIFrameElement;
+  };
+  const noteOtherFrame = () => {
+    const focused = document.activeElement;
+    if (mouseInOtherFrame || (focused !== frame && focused instanceof HTMLIFrameElement)) otherFrameAt = performance.now();
+  };
+  // No event says that the focus went from one frame to another.
+  $effect(() => {
+    const timer = setInterval(noteOtherFrame, 1000);
+    return () => clearInterval(timer);
+  });
+
+  /** The user has just pressed something in the page. The page's own word for it is none. */
+  function userIsInPage(): boolean {
+    noteOtherFrame();
+    return !!frame && document.activeElement === frame && document.hasFocus() && navigator.userActivation.isActive
+      && pressedInFrame(performance.now(), { pressUnsure, mouseCameAt, ownPressAt, otherFrameAt });
+  }
+
+  const ask = $derived(browserClipboard.ask(panel.id));
+  const asking = $derived(ask && ask.state !== 'allowed' ? ask.site : null);
+  /** A bar can come, or change, under a press that was meant for something else: its button waits a moment. */
+  const BUTTON_AFTER_MS = 600;
+  function afterAMoment(shown: () => unknown) {
+    let ready = $state(false);
+    $effect(() => {
+      if (!shown()) return;
+      const timer = setTimeout(() => (ready = true), BUTTON_AFTER_MS);
+      return () => {
+        clearTimeout(timer);
+        ready = false;
+      };
+    });
+    return { get ready() { return ready; } };
+  }
+  const allowButton = afterAMoment(() => asking);
+  const outsideButton = afterAMoment(() => panel.wantsWindow);
 
   async function go(e: Event) {
     e.preventDefault();
@@ -99,6 +168,8 @@
   // Folded into a pane as a tab (pane-tabs): its tab carries Move and ×.
   const asTab = $derived(!!desktopId && paneTabs.isFolded(desktopId, panel.id) && !panel.modal);
 </script>
+
+<svelte:window onkeydowncapture={noteOwnPress} onpointerdowncapture={noteOwnPress} onpointerovercapture={noteMouse} />
 
 <section class="browser-panel" class:modal={panel.modal} data-testid="browser-panel" data-panel-id={panel.id} aria-label={`Browser: ${panel.title || panel.url}`}>
   <header class="bar pane-reveal-host">
@@ -140,16 +211,48 @@
     {#if !asTab}<button data-panel-close type="button" title="Close panel" aria-label="Close panel" data-testid="browser-panel-close"
       onpointerdown={(e) => e.stopPropagation()} onclick={() => onClose(panel.id)}>✕</button>{/if}
   </header>
+  <!-- The clipboard's bar is the topmost: nothing a page can bring up moves its button. -->
+  {#if ask}
+    <div class="page-bar" role="status" data-testid="browser-clipboard-bar">
+      <span class="page-bar-text">
+        {#if ask.state === 'allowed'}
+          <strong>{ask.site}</strong> may read your clipboard now. Press Paste in the page again.
+        {:else if ask.state === 'not-saved'}
+          Your choice for <strong>{ask.site}</strong> couldn't be saved. Try again.
+        {:else}
+          <strong>{ask.site}</strong> tried to read your clipboard, and was not allowed to. Ctrl+V always works.
+        {/if}
+      </span>
+      {#if asking}
+        <button type="button" data-testid="browser-clipboard-allow" disabled={!allowButton.ready}
+          title="Settings > General > Browser lists the sites you allowed" onclick={() => browserClipboard.allow(panel.id, asking)}>Allow for this site</button>
+      {/if}
+      <button data-panel-close type="button" aria-label={asking ? 'Not now' : 'Close'} title={asking ? 'Not now' : 'Close'}
+        data-testid="browser-clipboard-close" onclick={() => browserClipboard.closeBar(panel.id)}>✕</button>
+    </div>
+  {/if}
   {#if panel.error}
     <p class="error" role="alert">{panel.error}</p>
   {/if}
+  {#if panel.wantsWindow}
+    <div class="page-bar" role="status" data-testid="browser-window-bar">
+      <span class="page-bar-text">This page asked for a window of its own, which a panel can't give it. Some sign-ins need one.</span>
+      <button type="button" disabled={!outsideButton.ready} onclick={openInSystemBrowser}>Open in system browser</button>
+      <button data-panel-close type="button" aria-label="Close" title="Close" onclick={() => { panel.wantsWindow = false; }}>✕</button>
+    </div>
+  {/if}
+  <!-- Copying, on a press in the page, is the page's own. Reading the clipboard is never given here: browser-clipboard.svelte.ts.
+       No popups: one is a window of its own, which neither `allow` nor the bridge reaches. A link that opens one opens in the panel. -->
   {#key panel.reload}
     <iframe
       bind:this={frame}
       class="page"
       title={panel.title || panel.url}
       src={panel.proxyUrl}
-      sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
+      sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads"
+      allow="clipboard-write"
+      onpointerenter={() => { mouseCameAt = performance.now(); }}
+      onpointerleave={() => { mouseCameAt = null; }}
     ></iframe>
   {/key}
 </section>
@@ -230,8 +333,36 @@
   .error {
     margin: 0;
     padding: 4px 8px;
-    color: var(--intent-error, #f66);
+    color: var(--tx-error);
     font-size: calc(12 * var(--px));
+  }
+  .page-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--border-color, #3a3a3a);
+    font-size: calc(12 * var(--px));
+  }
+  .page-bar-text {
+    flex: 1 1 200px;
+    min-width: 0;
+    /* Whole, never cut: the end of a long address says whose it is. */
+    overflow-wrap: anywhere;
+  }
+  .page-bar button {
+    background: transparent;
+    border: 1px solid var(--border-color, #3a3a3a);
+    color: inherit;
+    cursor: pointer;
+    border-radius: 4px;
+    padding: 2px 8px;
+    font: inherit;
+  }
+  .page-bar button:disabled {
+    cursor: default;
+    opacity: 0.6;
   }
   .page {
     flex: 1;

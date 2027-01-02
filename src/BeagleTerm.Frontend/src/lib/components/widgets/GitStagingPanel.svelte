@@ -324,8 +324,8 @@
   }
 
   .unstage-btn:hover {
-    background-color: color-mix(in srgb, var(--intent-error) 20%, var(--bg-tertiary));
+    background-color: color-mix(in srgb, var(--intent-error) 12%, var(--bg-tertiary));
     border-color: var(--intent-error);
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 </style>

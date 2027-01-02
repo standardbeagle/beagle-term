@@ -282,6 +282,27 @@ public partial class MessageRpcTests
         Assert.Equal(0, rig.Handler.Mailboxes.Count(agent.Model.Id));
     }
 
+    /// <summary>A terminal at work, or opened a moment ago, takes what must reach it once it is idle; until then it is its mail.</summary>
+    [Fact]
+    public async Task InputBox_ALineThatMustArrive_IsHeldWhileTheAgentTakesNone()
+    {
+        var rig = NewRig();
+        var time = WriterClock(rig);
+        var (agent, pty) = await ClaudeAtDialogAsync(rig, PermissionDialog, ActivityClassifier.Working);
+        await ShowAsync(agent, pty, "");
+
+        var d = await rig.Handler.SendFromDaemonAsync(agent.Model.Id, "BeagleTerm backlog", "say who it is for", typed: true, CancellationToken.None, whenReady: true).WaitAsync(Bound);
+        Assert.True(d.Taken);
+        Assert.Equal("", pty.Typed);
+        Assert.Equal(1, rig.Handler.Mailboxes.Count(agent.Model.Id));
+
+        var run = rig.Handler.WhenReadySettled(agent.Model.Id);
+        await TakesTheLineAsync(rig, agent, pty, time);
+        await AdvanceUntil(time, () => run.IsCompleted, "the note settles");
+        Assert.Matches(@"^\[BeagleTerm backlog \| [\w-]+\] say who it is for\r$", pty.Typed);
+        Assert.Equal(0, rig.Handler.Mailboxes.Count(agent.Model.Id));
+    }
+
     /// <summary>The window hears which terminals stand at the account question, and with which choices; of a permission it hears none here.</summary>
     [Fact]
     public async Task InputBox_TheAccountQuestion_IsPublishedWithItsChoices_AndNoOtherQuestionIs()

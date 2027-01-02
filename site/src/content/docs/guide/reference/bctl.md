@@ -413,6 +413,12 @@ Tell the session server how to restart an interactive program after a session-se
 | `bctl resume clear [--pid N] [--strict]` | Withdraw a previously registered resume command. |
 | `bctl resume claude-hook [--debug]` | Claude Code `SessionStart` hook that records `claude ... --resume <session>`. |
 
+### `conversations`
+
+In the next beta, `bctl conversations [--json] [--host H]` lists every agent conversation that an open terminal or chat of the host shows or can resume, whether or not the agent runs (alias: `conversation`). Each has its agent, id, terminal or chat, desktop and state: `running`, `process-gone`, or `ended-by-user` in a terminal that is still open. `--json` also has the ids a conversation had before, such as before `/clear`.
+
+The command exits with 1 and says why when the list can't be complete, and still prints what it found. Panels that run on another computer are listed apart, under `unseen`. Treat a conversation as closed only when the list is complete and it can't be one of the unseen.
+
 ## Messaging, questions, notices, surfaces, and widgets
 
 ### `msg`
@@ -668,6 +674,10 @@ In the next beta, `bctl worktree show [PATH] [--json]` tells whom BeagleTerm mad
 In the next beta, `bctl branches` manages unmerged work for a project (beta). Run `bctl branches [list] [--project P] [--json]`, `merge <branch>`, or `drop <branch> --reason <why> [--tip <commit>]`; usage errors exit `2`.
 
 Once work is merged and its item is over, the session server removes its worktree, its branch and the copy on the remote. `bctl branches cleanup [--all] [--json]` shows what goes next, what can't be told, and what was removed; `undo <id>` brings one back for 90 days; `setting [off|report|auto] [--limit N] [--keep-file PATTERN]...` shows or changes the rules. Changes are refused from a BeagleTerm terminal.
+
+### `proof`
+
+In the next beta, `bctl proof` handles what a finished backlog item shows for itself (beta). `bctl proof add <item> <kind> <file> --shows <line> [--commit <hash>]` hands in a `video`, `presentation`, `report` or `press-release`; `skip <item> <kind> --why <reason>` says why one is not there; `list [<item>] [--project P] [--json]` shows what was handed in, what is missing, and what the user said. A terminal hands in for its own item only.
 
 ### `events`
 

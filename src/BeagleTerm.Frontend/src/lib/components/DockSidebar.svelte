@@ -32,22 +32,13 @@
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
+  import { createDockKeys } from './dock/dock-keys.svelte';
+  import { createDockMenus } from './dock/dock-menus.svelte';
   import DockCard from './DockCard.svelte';
   import DockIcon from './DockIcon.svelte';
-  import { processTitle } from '$lib/stores/process-title';
-  import { messagesMenuItem, revealAskOf, terminalIdsOf } from '$lib/stores/terminal-marks';
+  import { revealAskOf, terminalIdsOf } from '$lib/stores/terminal-marks';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
-  import {
-    DOCK_COLUMN_COLLAPSED_WIDTH,
-    DOCK_COLUMN_LABEL,
-    DOCK_VIEWS,
-    DOCK_VIEW_LABEL,
-    MAX_DOCK_COLUMNS,
-    drawnColumns,
-    isViewColumn,
-    type DockColumn,
-    type DockColumnType
-  } from '$lib/utils/dock-columns';
+  import { DOCK_COLUMN_COLLAPSED_WIDTH, DOCK_VIEW_LABEL, drawnColumns, type DockColumn } from '$lib/utils/dock-columns';
   import SortableList from './SortableList.svelte';
   import TaskPanel from './TaskPanel.svelte';
   import DockWorkItem from './DockWorkItem.svelte';
@@ -64,7 +55,7 @@
   import { dockedAsks } from '$lib/stores/docked-kind';
   import { dockWork } from '$lib/stores/dock-work.svelte';
   import { canShow, removeWork, routeTo, showTerminal, stopWork } from '$lib/stores/work-actions';
-  import { itemLines, itemState, orderItems, type WorkView } from '$lib/utils/work-items';
+  import { orderItems } from '$lib/utils/work-items';
   import { isWorkColumn, placeWork } from '$lib/utils/work-columns';
   import { userPresent } from '$lib/stores/user-present.svelte';
   import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
@@ -72,11 +63,6 @@
   import { tellApart } from '$lib/utils/process-line';
   import { askingPostsOf } from '$lib/utils/post-placement';
   import { posts } from '$lib/stores/posts.svelte';
-  import { processActivity } from '$lib/stores/process-activity.svelte';
-  import { openTerminalAsChat } from '$lib/stores/claude-handover';
-  import { notificationStore } from '$lib/stores/notifications.svelte';
-  import { keybindingsStore } from '$lib/stores/keybindings.svelte';
-  import { entrySelection, moveSelection, selectionAfterRemoval } from '$lib/utils/dock-nav';
   import { tick, untrack } from 'svelte';
   import { processDrag } from '$lib/stores/process-drag-live';
   import { dropIndex } from '$lib/utils/drag-sort';
@@ -135,19 +121,6 @@
   }
 
   /** The × for a running card: the one Close (process-close.ts), which asks first when it ends running work. */
-  /** "Open as chat panel": the daemon moves the terminal's Claude conversation into a /claude chat beside it. */
-  async function openAsChat(proc: DesktopProcess, terminalId: string) {
-    await openTerminalAsChat({ processId: terminalId, sessionManagerId: proc.sessionManagerId }, {
-      confirm: (question) => confirm(question),
-      open: (chatProcessId, sessionManagerId) => {
-        overlayManager?.getOrCreateOverlay(desktop.id).openChat('claude',
-          { attachProcessId: chatProcessId, ...(sessionManagerId ? { sessionManagerId } : {}) },
-          { ownerProcessId: proc.id });
-      },
-      notify: (message) => notificationStore.showToast('Could not open Claude as a chat', message, 'error')
-    });
-  }
-
   function shutDown(proc: DesktopProcess) {
     endProcess(desktop.id, proc.id);
   }
@@ -254,58 +227,25 @@
     const e = openWork;
     openWorkId = null;
     if (e?.item.failed) dockWork.markSeen(e.item);
-    if (e) void tick().then(() => cardButton(e.item.id)?.focus());
+    if (e) void tick().then(() => keys.cardButton(e.item.id)?.focus());
   }
 
-  function workMenu(e: WorkEntry): ContextMenuItem[] {
-    const { commandKey, running } = e.item;
-    const why = e.source === 'terminal' && !routeTo(e) ? { disabled: true, title: 'This window is not connected to its host' } : {};
-    const now = dockStore.itemView(e.item);
-    const other: WorkView = now === 'mini' ? 'icon' : 'mini';
-    return [
-      ...(e.source !== 'terminal' ? [{ label: 'Open its output', testId: 'dock-work-open', action: () => { openWorkId = e.item.id; } }]
-        : e.process.usePty ? [{ label: 'Show on this desktop', testId: 'dock-work-show', action: () => showTerminal(desktop.id, e) }] : []),
-      ...(commandKey ? [{ label: `Always show ${commandKey} as ${other === 'mini' ? 'a mini' : 'an icon'}`, testId: 'dock-work-view',
-        action: () => dockStore.setItemView(commandKey, other) }] : []),
-      running ? { label: e.source === 'terminal' ? 'End…' : 'Stop', testId: 'dock-work-stop', action: () => stopWork(e), ...why }
-        : { label: 'Remove', testId: 'dock-work-remove', action: () => removeWork(e) }
-    ];
-  }
-
-  const finishedWork = $derived(dockWork.finished(work.entries));
-  /** Finished work the dock's menu lists; the rest is cleared with it. */
-  const FINISHED_LISTED = 8;
-
-  function backgroundMenu(): ContextMenuItem[] {
-    const running = work.entries.filter((e) => e.source !== 'terminal' && e.item.running);
-    const items: ContextMenuItem[] = [
-      ...(workNow.length > 0 || dockStore.workHidden ? [{
-        label: dockStore.workHidden ? 'Show background work' : 'Hide background work', testId: 'dock-menu-work',
-        action: () => dockStore.setWorkHidden(!dockStore.workHidden)
-      }] : []),
-      ...(taskCount > 0 ? [{ label: tasksDrawn ? 'Hide the Tasks column' : 'Show the Tasks column', testId: 'dock-menu-tasks',
-        action: () => dockStore.setTasksColumn(tasksDrawn ? 'hidden' : 'shown') }] : []),
-      ...(running.length > 1 ? [{ label: `Stop all ${running.length} background jobs`, testId: 'dock-menu-stop-all',
-        action: () => running.forEach(stopWork) }] : []),
-      ...finishedWork.slice(0, FINISHED_LISTED).map((e) => {
-        const line = itemLines(e.item, 'mini');
-        return { label: `${line.about ? `${line.lead}: ${line.about}` : line.lead} (${itemState(e.item, 0)})`, title: e.item.commandLine,
-          testId: 'dock-menu-finished', action: () => { openWorkId = e.item.id; } };
-      }),
-      ...(finishedWork.length > 0 ? [{ label: `Clear finished (${finishedWork.length})`, testId: 'dock-menu-clear-finished',
-        action: () => finishedWork.forEach(removeWork) }] : [])
-    ];
-    return items.map((item, i) => (i === 0 ? { ...item, separatorBefore: true } : item));
-  }
+  const menus = createDockMenus({
+    get desktop() { return desktop; },
+    get columns() { return columns; },
+    get work() { return work.entries; },
+    get workNow() { return workNow; },
+    get taskCount() { return taskCount; },
+    get tasksDrawn() { return tasksDrawn; },
+    get undrawnCount() { return undrawn.length; },
+    get hiddenCount() { return hiddenCount; },
+    openOutput: (id) => { openWorkId = id; },
+    undockToFront,
+    shutDown
+  }, overlayManager);
+  const { columnName } = menus;
 
   // --- Columns: menus, resize, collapse, moves (dockStore; the daemon keeps the columns) ---------
-
-  function columnName(c: DockColumn, i: number): string {
-    if (isViewColumn(c.id)) return isWorkColumn(c.id) ? 'Background' : c.type === 'compact' ? 'Icons' : 'Minis';
-    // Its place among the desktop's columns, the same while another is closed.
-    const at = columns.findIndex((x) => x.id === c.id);
-    return columns.length > 1 ? `${DOCK_COLUMN_LABEL[c.type]} ${(at < 0 ? i : at) + 1}` : DOCK_COLUMN_LABEL[c.type];
-  }
 
   /** `3 docked, 2 in the background`. */
   function countWords(c: { processes: readonly unknown[]; work: readonly unknown[] }): string {
@@ -313,96 +253,11 @@
       : c.processes.length === 0 ? `${c.work.length} in the background` : `${c.processes.length} docked, ${c.work.length} in the background`;
   }
 
-  /** A tile's menu: move it to another column (the keyboard and touch way), bring it back, end it. */
-  function tileMenu(proc: DesktopProcess): ContextMenuItem[] {
-    const here = dockStore.columnOf(desktop.id, proc.id);
-    // A view draws every column as one: moving between them would show nothing.
-    const movable = dockStore.view === 'both';
-    const items: ContextMenuItem[] = columns
-      .map((c, i) => ({ c, i }))
-      .filter(({ c }) => movable && c.id !== here)
-      .map(({ c, i }) => ({
-        label: `Move to ${columnName(c, i)}`,
-        testId: `dock-move-to-${c.id}`,
-        action: () => dockStore.moveToColumn(desktop.id, proc.id, c.id)
-      }));
-    if (movable && columns.length < MAX_DOCK_COLUMNS) {
-      for (const type of ['preview', 'compact'] as DockColumnType[]) {
-        items.push({
-          label: `Move to a new ${DOCK_COLUMN_LABEL[type]} column`,
-          testId: `dock-move-to-new-${type}`,
-          action: () => {
-            const id = dockStore.addColumn(desktop.id, type);
-            if (id) dockStore.moveToColumn(desktop.id, proc.id, id);
-          }
-        });
-      }
-    }
-    items.push({ label: 'Bring to front', testId: 'dock-tile-restore', action: () => undockToFront(proc) });
-    // A terminal the daemon says runs Claude Code: continue its conversation as a /claude chat. The daemon decides
-    // whether it may (not mid-turn; background work only once the user saw what stops) and ends the CLI itself.
-    for (const terminalId of terminalIdsOf(proc)) {
-      if (processActivity.get(terminalId)?.agent !== 'claude') continue;
-      items.push({ label: 'Open as chat panel', testId: 'dock-open-as-chat', action: () => { void openAsChat(proc, terminalId); } });
-    }
-    const clear = clearActionFor(desktop.id, proc.id);
-    if (clear) items.push({ label: clear.label, testId: 'dock-clear', action: clear.run });
-    else items.push({ label: 'Shut down…', testId: 'dock-shutdown', action: () => shutDown(proc) });
-    const card = () => document.querySelector<HTMLElement>(`[data-testid="dock-card"][data-process-id="${CSS.escape(proc.id)}"] > .dock-open`);
-    return [...messagesMenuItem(terminalIdsOf(proc), processTitle(proc), card), ...items];
-  }
-
-  /** A column's menu: its type, its place, a new column, collapse, and removing it. */
-  function columnMenu(c: DockColumn, at: number): ContextMenuItem[] {
-    const items: ContextMenuItem[] = [];
-    const hide = { label: 'Hide this column', testId: 'dock-column-menu-hide', action: () => dockStore.hideColumn(desktop.id, c.id) };
-    if (isViewColumn(c.id)) return [hide];
-    const i = Math.max(at, columns.findIndex((x) => x.id === c.id));
-    for (const type of ['preview', 'compact'] as DockColumnType[]) {
-      if (type !== c.type) {
-        items.push({ label: `Show as ${DOCK_COLUMN_LABEL[type]}`, testId: `dock-column-type-${type}`,
-          action: () => dockStore.setColumnType(desktop.id, c.id, type) });
-      }
-    }
-    if (i > 0) items.push({ label: 'Move column left', testId: 'dock-column-left', action: () => dockStore.moveColumn(desktop.id, c.id, -1) });
-    if (i < columns.length - 1) items.push({ label: 'Move column right', testId: 'dock-column-right', action: () => dockStore.moveColumn(desktop.id, c.id, 1) });
-    if (columns.length < MAX_DOCK_COLUMNS) {
-      items.push({ label: 'Add a Preview column', testId: 'dock-column-add-preview', action: () => dockStore.addColumn(desktop.id, 'preview') });
-      items.push({ label: 'Add a Compact column', testId: 'dock-column-add-compact', action: () => dockStore.addColumn(desktop.id, 'compact') });
-    }
-    items.push(hide);
-    items.push({
-      label: dockStore.isColumnCollapsed(c.id) ? 'Expand column' : 'Collapse column to a strip',
-      action: () => dockStore.setColumnCollapsed(c.id, !dockStore.isColumnCollapsed(c.id))
-    });
-    if (columns.length > 1) {
-      items.push({
-        label: i === 0 ? 'Remove column (its terminals move to the next)' : 'Remove column (its terminals move to the first)',
-        testId: 'dock-column-remove',
-        action: () => dockStore.removeColumn(desktop.id, c.id)
-      });
-    }
-    return items;
-  }
-
-  /** The dock's own menu: what it shows, and putting it away. The column heads speak only for their column. */
-  function dockMenu(): ContextMenuItem[] {
-    return [
-      ...DOCK_VIEWS.map((v) => ({
-        label: `${dockStore.view === v && undrawn.length === 0 ? '✓ ' : ''}${DOCK_VIEW_LABEL[v]}`,
-        testId: `dock-view-${v}`,
-        action: () => dockStore.setView(v)
-      })),
-      ...(hiddenCount > 0 ? [{ label: `Show the ${hiddenCount} hidden`, testId: 'dock-show-hidden', action: () => dockStore.showHidden(desktop.id) }] : []),
-      ...backgroundMenu()
-    ];
-  }
-
   function openDockMenu(e: MouseEvent) {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     columnMenuAt = {
       x: r.left, y: r.bottom + 2, label: 'What the dock shows',
-      items: [...dockMenu(), ...(sole ? columnMenu(sole.column, 0) : [])]
+      items: [...menus.dockMenu(), ...(sole ? menus.columnMenu(sole.column, 0) : [])]
     };
   }
 
@@ -410,7 +265,7 @@
 
   function openColumnMenu(e: MouseEvent, c: DockColumn, i: number) {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    columnMenuAt = { x: r.left, y: r.bottom + 2, items: columnMenu(c, i), label: `${columnName(c, i)} column` };
+    columnMenuAt = { x: r.left, y: r.bottom + 2, items: menus.columnMenu(c, i), label: `${columnName(c, i)} column` };
   }
 
   function columnCollapsed(c: DockColumn): boolean {
@@ -487,94 +342,17 @@
 
   // --- The dock's key context (keybindings.svelte.ts `dock`, entered with Ctrl+Shift+F) ---
   let asideEl = $state<HTMLElement | null>(null);
-  /** The card the keyboard is on. Per view: a desktop switch starts again from the entry card. */
-  let selectedId = $state<string | null>(null);
   /** Every card, column by column: the keyboard walks them in this order. */
   const cardIds = $derived(byColumn.flatMap((c) => [...c.processes, ...c.work.map((e) => e.item)].map((x) => x.id)));
-  /** The one card Tab lands on (roving tabindex). */
-  const tabStop = $derived(
-    selectedId && cardIds.includes(selectedId) ? selectedId : entrySelection(cardIds, dockStore.lastDockedFor(desktop.id))
-  );
-
-  /** A card's own button (DockOpen): what the keyboard is on. */
-  function cardButton(id: string): HTMLElement | null {
-    return asideEl?.querySelector<HTMLElement>(`.dock-card[data-process-id="${CSS.escape(id)}"] > .dock-open`) ?? null;
-  }
-
-  function focusCard(id: string) {
-    selectedId = id;
-    void tick().then(() => cardButton(id)?.focus());
-  }
-
-  // Ctrl+Shift+F (App focusDock → dockStore.requestFocus): put the keyboard on the asked card. A
-  // request is acted on once, and only by the dock showing its desktop.
-  let handledFocusSeq = 0;
-  $effect(() => {
-    const req = dockStore.focusRequest;
-    if (!req || req.seq === handledFocusSeq || req.desktopId !== desktop.id) return;
-    handledFocusSeq = req.seq;
-    untrack(() => focusCard(req.processId));
+  const keys = createDockKeys({
+    get desktop() { return desktop; },
+    get cardIds() { return cardIds; },
+    get dockedProcesses() { return dockedProcesses; },
+    get workNow() { return workNow; },
+    get asideEl() { return asideEl; },
+    shutDown,
+    onLeave: () => onLeave?.()
   });
-
-  /** Delete on a card: what its × does — clear what is gone, else shut it down (asks first). */
-  async function removeFromKeyboard(proc: DesktopProcess) {
-    const after = selectionAfterRemoval(cardIds, proc.id);
-    const action = clearActionFor(desktop.id, proc.id);
-    if (action) action.run();
-    else shutDown(proc);
-    await tick();
-    if (desktop.processes.some((p) => p.id === proc.id) && dockStore.isDocked(desktop.id, proc.id)) {
-      focusCard(proc.id); // declined, or still closing: stay on it
-    } else if (after) {
-      focusCard(after);
-    } else {
-      onLeave?.();
-    }
-  }
-
-  /** Delete on background work: stop it, or take a finished one off the list. The keyboard stays in the dock. */
-  async function removeWorkFromKeyboard(entry: WorkEntry) {
-    const after = selectionAfterRemoval(cardIds, entry.item.id);
-    if (entry.item.running) stopWork(entry);
-    else removeWork(entry);
-    await tick();
-    if (cardIds.includes(entry.item.id)) focusCard(entry.item.id);
-    else if (after) focusCard(after);
-    else onLeave?.();
-  }
-
-  function onDockKey(e: KeyboardEvent) {
-    if (e.defaultPrevented) return;
-    const target = e.target as HTMLElement | null;
-    if (!target?.classList?.contains('dock-open')) return; // a card's other buttons keep their keys
-    const action = keybindingsStore.matchDockAction(e);
-    const id = target.closest<HTMLElement>('.dock-card')?.dataset.processId ?? '';
-    const proc = dockedProcesses.find((p) => p.id === id);
-    const entry = proc ? undefined : workNow.find((w) => w.item.id === id);
-    if (!action || !(proc || entry)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    switch (action) {
-      case 'dock:undock': target.click(); break; // whatever a click on the card does
-      case 'dock:shutdown': void (proc ? removeFromKeyboard(proc) : removeWorkFromKeyboard(entry!)); break;
-      case 'dock:leave': onLeave?.(); break;
-      default: {
-        const next = moveSelection(cardIds, id, action);
-        if (next) focusCard(next);
-      }
-    }
-  }
-
-  function onDockFocusIn(e: FocusEvent) {
-    const target = e.target as HTMLElement | null;
-    // A press lands on the card, since its button takes no pointer: the button gets the keyboard.
-    if (target?.classList?.contains('dock-card')) {
-      target.querySelector<HTMLElement>(':scope > .dock-open')?.focus({ preventScroll: true });
-      return;
-    }
-    const id = target?.classList?.contains('dock-open') ? target.closest<HTMLElement>('.dock-card')?.dataset.processId : undefined;
-    if (id) selectedId = id;
-  }
 
   // Drop ids for processes the desktop no longer has. Done as an effect rather than during
   // render so the store is never written to while deriving what to draw.
@@ -669,7 +447,6 @@
 
   // A drag still in flight when this unmounts would strand two window listeners.
   $effect(() => () => stopDrag?.());
-
 </script>
 
 <aside
@@ -720,7 +497,7 @@
        columns by dragging across or from their ⋯ menu. The arrows, Home/End, Enter, Delete and Esc
        are the dock's key context (onDockKey). -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="dock-columns" data-testid="dock-columns" onkeydown={onDockKey} onfocusin={onDockFocusIn}>
+  <div class="dock-columns" data-testid="dock-columns" onkeydown={keys.onDockKey} onfocusin={keys.onDockFocusIn}>
     {#if cardIds.length > 0}
       <span class="sr-only" id="dock-keys-{desktop.id}">Arrow keys move between docked processes, Enter brings one back,
         Delete shuts it down, Escape goes back. The menu key opens a card's menu, which moves it to another column.</span>
@@ -801,10 +578,10 @@
                   isForeground={desktop.foregroundProcessId === proc.id}
                   executing={desktopStore.isProcessExecuting(proc.id)}
                   hasError={desktopStore.hasProcessError(proc.id)}
-                  tabIndex={proc.id === tabStop ? 0 : -1}
+                  tabIndex={proc.id === keys.tabStop ? 0 : -1}
                   describedBy="dock-keys-{desktop.id}"
                   onUndock={() => undockToFront(proc)}
-                  menuItems={() => tileMenu(proc)}
+                  menuItems={() => menus.tileMenu(proc)}
                   chat={chatOf(proc)}
                 />
               {:else}
@@ -818,13 +595,13 @@
                   executing={desktopStore.isProcessExecuting(proc.id)}
                   hasError={desktopStore.hasProcessError(proc.id)}
                   collapsed={collapsedCol}
-                  tabIndex={proc.id === tabStop ? 0 : -1}
+                  tabIndex={proc.id === keys.tabStop ? 0 : -1}
                   describedBy="dock-keys-{desktop.id}"
                   onUndock={() => undockToFront(proc)}
                   {...clearFor(proc.id)}
                   onShutdown={() => shutDown(proc)}
                   screen="scaled"
-                  menuItems={() => tileMenu(proc)}
+                  menuItems={() => menus.tileMenu(proc)}
                   chat={chatOf(proc)}
                 />
               {/if}
@@ -888,10 +665,10 @@
           collapsed={collapsedCol}
           sessionManagerId={entry.source === 'terminal' && entry.host.uri !== null
             ? routeTo(entry) : undefined}
-          tabIndex={entry.item.id === tabStop ? 0 : -1}
+          tabIndex={entry.item.id === keys.tabStop ? 0 : -1}
           describedBy="dock-keys-{desktop.id}"
           onOpen={entry.source !== 'terminal' || canShow(entry) ? () => open(entry) : undefined}
-          menuItems={() => workMenu(entry)}
+          menuItems={() => menus.workMenu(entry)}
         />
       {/each}
     </div>

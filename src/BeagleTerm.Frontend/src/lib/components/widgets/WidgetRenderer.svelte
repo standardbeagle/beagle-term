@@ -202,7 +202,7 @@
   }
 
   .widget-load-error .error-label {
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-weight: 600;
   }
 
@@ -264,7 +264,7 @@
   }
 
   .plugin-load-error .error-label {
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-weight: 600;
   }
 
@@ -285,7 +285,7 @@
   }
 
   .widget-render-error .error-label {
-    color: var(--intent-error);
+    color: var(--tx-error);
     font-weight: 600;
   }
 

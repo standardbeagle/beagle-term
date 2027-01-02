@@ -742,7 +742,7 @@
   }
 
   .error-message {
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
 
   .iframe-viewer {

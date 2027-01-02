@@ -1,5 +1,5 @@
 /**
- * When a pane goes back to its end because a command was run in it (Terminal.svelte).
+ * When a pane goes back to its end because a command was run in it (terminal/follow-end.svelte.ts).
  *
  * A block is known by when it was SUBMITTED. Neither its id nor its start time will do: a queued
  * command that starts is renamed and its clock restarts, and the user may have scrolled up to read

@@ -483,7 +483,7 @@
 
   .spawn-failure {
     padding: 6px 10px;
-    color: var(--intent-error);
+    color: var(--tx-error);
     background-color: var(--intent-error-bg);
     border-top: 1px solid var(--border-color);
     font-size: 12px;
@@ -569,7 +569,7 @@
   /* No taller than its pane shows under the terminal's title bar, so the first row of a full-screen program is in
      sight (the title bar sticks to the pane's top, over whatever is scrolled there). The container too: it has a
      height of its own while the block grows with its output, and its size is the program's.
-     --view-height, --shelf-took: Terminal.svelte. Taken off: the title bar, the card's two borders and a touch bar's
+     --view-height, --shelf-took: terminal/follow-end.svelte.ts. Taken off: the title bar, the card's two borders and a touch bar's
      extra pixel, this box's two margins, and the card's margin below. */
   .inline-pty.fits-view {
     --fit: max(100px, calc(var(--view-height, 100000px) + var(--shelf-took, 0px) - 28 * var(--px) - 3px

@@ -7,7 +7,7 @@ subscribe to these instead of polling `term list` / `activity list`. This is P3 
 `docs/design/process-model/DESIGN.md` (§4.1, §4.2, §4.8).
 
 Scope: the events of **one daemon** (one host). Use `--host` to watch another host. Fan-out across
-hosts (`--all-hosts`) and rules ("when X then Y", §4.3) are not built yet.
+hosts (`--all-hosts`) and connectors, which act on an event (§4.3), are not built yet.
 
 ## Where it lives
 
@@ -82,7 +82,7 @@ the length of a lease's `holderName` and `reason` (`holderProgram` says what hel
 - `subject.desktopId` is filled in only when a subscriber asks by desktop. The lookup reads the
   desktop rows, so it is done lazily and never once per event regardless.
 - `subject.tags` is the process's tags as they stood when the event happened.
-- `cause` is reserved for rules (§4.6).
+- `cause` is reserved for connectors (§4.6); its `ruleId` will hold the connector's id.
 
 `tests/fixtures/event-schema.v1.json` is the contract. `EventSchemaTests` validates what the real
 producers emit against it. `events_schema_test.go` validates its examples and checks that the CLI

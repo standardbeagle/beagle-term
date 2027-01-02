@@ -88,7 +88,7 @@ An owner file holds JSON with `pid`, `startTicks` (the start of that process, in
 ## What it did, and why something stays
 
 `bctl cleanup` shows what a pass would do and what was done; `bctl cleanup list <path>` says what is made of one thing and why. Agents have the MCP tool
-`cleanup_list`. A pass now (`bctl cleanup run`), putting back and the setting are the user's and the operator's; a terminal is refused.
+`cleanup_list`. Which conversations open panels still have, for a clean-up of your own, says [`bctl conversations`](conversations.md). A pass now (`bctl cleanup run`), putting back and the setting are the user's and the operator's; a terminal is refused.
 
 Each thing is written to `cleanups.json` before it is touched. One that was cut off, by a restart of the server or an error, is finished by the next
 pass, or taken back when somebody uses it by then. Right before each step it is judged once more.

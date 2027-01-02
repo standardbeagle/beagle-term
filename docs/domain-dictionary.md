@@ -148,6 +148,11 @@ The right side of the **window**, with a card or icon for each terminal moved th
 A page of the **window** beside the terminals, such as git status, checks, a browser or a file. It is bound to what it was opened for.
 - Avoid: widget (what draws a command's structured output; the code also uses it for git panels), overlay.
 
+**Allowed site**
+A site (scheme, host and port) that the user lets read the clipboard in a browser **panel**. It is the page's real address, never that
+of the panel's proxy. The user takes it back in Settings.
+- Avoid: trusted site (it says nothing else about the site), clipboard permission (the web view's own, which no site gets).
+
 **Widget**
 A drawing of structured output, such as a table, list or chart, in place of plain text.
 - Avoid: panel, component.
@@ -164,6 +169,10 @@ One short entry in the status bar, put there by a program or by a command the **
 A command that a program or a person adds to the **window**'s menus and palette, run on the **host** that offered it.
 - Avoid: plugin command, macro.
 
+**What's new**
+The list of recent changes a build of BeagleTerm carries, made from the titles of its merged pull requests. In the code: `changelog`.
+- Avoid: release notes (written for a public release), update (the newer build itself).
+
 ## What needs a person
 
 **Activity state**
@@ -178,6 +187,10 @@ The **lens** that lists what waits for the person on every connected **host**, a
 **Notice**
 Something a program or agent told the person that stays until they have dealt with it. It belongs to a **project**.
 - Avoid: notification (a toast or system message, which passes), alert. "Post" is the code's record behind notices and questions.
+
+**Update notice**
+What a deploy push leaves for the open window before it closes it, and the window shows as the update warning. It lives as long as the push waits.
+- Avoid: notice alone (that one is kept until the person has dealt with it), shutdown alert (about a **session server**).
 
 **Question**
 A **notice** that asks for an answer: a choice, a text or files. The answer goes back to whoever asked. What a **plan** of a backlog item asks is one too.
@@ -231,6 +244,12 @@ A coding program that works from prompts, such as Claude Code or Copilot CLI, in
 **Chat**
 A conversation with an **agent** in its own **pane**, owned by the **session server**.
 - Avoid: session (the agent's own conversation id is one), overlay.
+
+**Conversation**
+What an **agent** and the user said, under an id of the agent's own. It outlives the program: another terminal can resume it. Its id can change as it goes
+on (Claude's `/clear`); those before are its *earlier ids*.
+- An **open panel** has it while its terminal or chat runs, a desktop has that, or BeagleTerm can bring it back.
+- Avoid: session, thread (in BeagleTerm's own texts).
 
 **Draft**
 What the user has written in a **chat**'s message box and not sent. It is kept until it is sent or deleted, or the chat is closed.
@@ -321,9 +340,18 @@ One prompt in the **backlog**, which starts a new agent terminal when it is read
 - States: `entered`, `ready`, `starting`, `running`, `finished`, `failed`.
 - Avoid: task (what an outside tracker calls it), job, ticket.
 
+**Proof**
+What the agent of a finished **backlog item** hands in to show its work: a video, a presentation, an executive report, or the facts for a press
+release. It is *missing* while something that was asked for is not there; the user *accepts* it or *sends it back*.
+- Avoid: evidence (what a claim in a text points to), deliverable, attachment.
+
 **Plan**
 What a **backlog item** will change, needs and waits for, written before it may start.
 - Avoid: spec, estimate.
+
+**Put back**
+Said of a **backlog item** the person holds: it does not start until they let it go on, and may never come. What depends on it waits behind it.
+- Avoid: paused (a project or the whole backlog), held (also said of an item on its way to another **host**).
 
 **Released file**
 A file of its **plan** that a started **backlog item** let go of, because it will not change it (any more). Changed after all, it is held again.
@@ -401,6 +429,10 @@ A build, test run or lint that BeagleTerm recognised, with the **findings** it r
 One thing a **check** reports: a failed test, or a message with its file and line. It is a result, never a failure of BeagleTerm.
 - Avoid: error (something that kept a run from finishing), diagnostic.
 
+**Round**
+One rebuild or rerun inside a **check** that goes on watching, with the **findings** of its own. A check that runs once has one.
+- Avoid: cycle, pass (a check's good result), run (the whole check).
+
 **Service**
 A program of the person's own that the **session server** keeps running by a rule and starts again after a restart.
 - Avoid: daemon, background job.
@@ -416,6 +448,32 @@ The **machines** a person's builds, tests and agents share.
 **Lease**
 One holder's turn on a **machine**, for a limited time. Others wait in line.
 - Avoid: lock, reservation (room booked before a run starts).
+
+## What is joined to what
+
+The design is in [process-model/DESIGN.md](design/process-model/DESIGN.md), sections 4.3 to 4.14; the code follows.
+
+**Part**
+Anything a **connector** can join: a **terminal**, **chat** or **panel**, or a place such as a file or the **notices**. It has **outputs**, **inputs** or both.
+- Avoid: node, endpoint, block (a command and its output).
+
+**Output**
+Something a **part** gives, under a fixed name: `build:findings` is what the checks in the terminal `build` report. It gives lines of text, or
+records with named fields. Alone, "a terminal's output" is still all that it prints.
+- Avoid: port (a network port), pipe (in the code, a process without a terminal), stream.
+
+**Input**
+Something a **part** takes, such as a **message** to an **agent**, rows of a table or lines of a file.
+- Avoid: port, sink, target. What a person types is the **input box**'s or the terminal's.
+
+**Connector**
+One **output** joined to one **input**, with the **filters** between them. The **session server** of the output's **host** keeps it and runs it.
+- States: `asking` (waits for the user's yes), `active`, `resting` (an end is missing or not clear), `paused`, `stopped`.
+- Avoid: rule, automation, route, link. A connector of an AI account (Gmail, Slack) is another thing: say "account connector".
+
+**Filter**
+One step of a **connector** that keeps, drops or changes a record. What it drops was **held back**, and is counted.
+- Avoid: matcher, condition, rule. The filter of a grid or list only hides rows there.
 
 ## Access
 

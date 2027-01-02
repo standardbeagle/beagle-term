@@ -32,13 +32,14 @@ internal static class RepoIdentityResolver
     public static RepoIdentity Resolve(string? cwd) => Resolve(cwd, out _);
 
     /// <summary><see cref="Resolve(string?)"/>, and for an <c>error</c> what could not be read, for the daemon's log.</summary>
-    internal static RepoIdentity Resolve(string? cwd, out string? why)
+    /// <param name="files">Told of everything the identity depends on, each before it is read.</param>
+    internal static RepoIdentity Resolve(string? cwd, out string? why, RepoFiles? files = null)
     {
         why = null;
         try
         {
-            if (Locate(cwd) is not { } found) return RepoIdentity.NoRepo;
-            if (found.GitDir is { } gitDir) return FromGitDir(found.Root, gitDir, out why);
+            if (Locate(cwd, files) is not { } found) return RepoIdentity.NoRepo;
+            if (found.GitDir is { } gitDir) return FromGitDir(found.Root, gitDir, files, out why);
             why = "the .git file names no git directory";
         }
         catch (Exception ex)
@@ -53,16 +54,19 @@ internal static class RepoIdentityResolver
     /// or a submodule, where <c>.git</c> is a file. Null when there is no <c>.git</c> above it; a null
     /// <c>GitDir</c> when the <c>.git</c> file found names none. An unreadable one throws.
     /// </summary>
-    internal static (string Root, string? GitDir)? Locate(string? cwd)
+    internal static (string Root, string? GitDir)? Locate(string? cwd, RepoFiles? files = null)
     {
         if (string.IsNullOrWhiteSpace(cwd)) return null;
         var start = RepoPaths.StripProviderPrefix(cwd);
-        if (!Path.IsPathFullyQualified(start) || !Directory.Exists(start)) return null;
+        if (!Path.IsPathFullyQualified(start)) return null;
+        files?.Note(start);
+        if (!Directory.Exists(start)) return null;
 
         var dir = start;
         for (var depth = 0; dir is not null && depth < MaxDepth; depth++)
         {
             var dotGit = Path.Combine(dir, ".git");
+            files?.Note(dotGit);
             if (Directory.Exists(dotGit)) return (dir, dotGit);
             if (File.Exists(dotGit)) return (dir, GitDirNamedBy(dotGit));
             dir = Path.GetDirectoryName(dir);
@@ -101,9 +105,11 @@ internal static class RepoIdentityResolver
         return Directory.Exists(commonDir) ? commonDir : null;
     }
 
-    private static RepoIdentity FromGitDir(string root, string gitDir, out string? why)
+    private static RepoIdentity FromGitDir(string root, string gitDir, RepoFiles? files, out string? why)
     {
         why = null;
+        files?.Note(Path.Combine(gitDir, "commondir"));
+        files?.Note(Path.Combine(gitDir, "HEAD"));
         // A linked worktree's git directory names the repository's common directory.
         if (CommonDirOf(gitDir) is not { } commonDir) return Unreadable("its common directory is not there", out why);
         var linked = File.Exists(Path.Combine(gitDir, "commondir"));
@@ -129,6 +135,7 @@ internal static class RepoIdentityResolver
             return Unreadable("HEAD is neither a reference nor a commit", out why);
         }
 
+        files?.Note(Path.Combine(commonDir, "config"));
         var config = ReadCapped(Path.Combine(commonDir, "config"), MaxConfigBytes);
         var origin = config is null ? null : ReadOriginUrl(config);
 
@@ -250,6 +257,47 @@ internal static class RepoIdentityResolver
             why = $"{ex.GetType().Name}: {ex.Message}";
             return null;
         }
+    }
+}
+
+/// <summary>
+/// What one read of a repository's identity looked at: the folder, where a <c>.git</c> is or could appear above it, and the
+/// files read. While none of it changed, the identity is what a new read would give (tests/Statewalk/models/repo-identity-kept.kdl).
+/// </summary>
+/// <param name="readAt">When the read began.</param>
+internal sealed class RepoFiles(DateTimeOffset readAt)
+{
+    /// <summary>A file written this shortly before it was read can be written again at what looks like the same time.</summary>
+    internal static readonly TimeSpan Young = TimeSpan.FromSeconds(2);
+
+    /// <summary>Of a directory only that it is one: what is made or removed in it changes its time and not the identity.</summary>
+    private readonly record struct Seen(bool Exists, bool IsDirectory, DateTime WrittenAt, long Length);
+
+    private readonly List<(string Path, Seen Seen)> _noted = [];
+    private bool _isUncertain;
+
+    /// <summary>Call it before the path is read: what is written from here on is then a change.</summary>
+    public void Note(string path)
+    {
+        if (Look(path) is not { } seen || seen is { Exists: true, IsDirectory: false } && readAt.UtcDateTime - seen.WrittenAt < Young) _isUncertain = true;
+        else _noted.Add((path, seen));
+    }
+
+    /// <summary>Whether everything is as it was. Reads the disk; false where that can't be told.</summary>
+    public bool AreUnchanged() => !_isUncertain && _noted.TrueForAll(n => Look(n.Path) == n.Seen);
+
+    /// <summary>Null where it can't be told: not ours to look at, or a file behind a link, whose own time says nothing of the file's.</summary>
+    private static Seen? Look(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            var attributes = info.Attributes;
+            if ((int)attributes == -1) return default(Seen);
+            if (attributes.HasFlag(FileAttributes.Directory)) return new Seen(true, true, default, 0);
+            return attributes.HasFlag(FileAttributes.ReparsePoint) ? null : new Seen(true, false, info.LastWriteTimeUtc, info.Length);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 }
 
@@ -461,7 +509,8 @@ internal static class RepoUrlNormalizer
 /// A small daemon-wide cache of <see cref="RepoIdentityResolver.Resolve"/>, keyed by the
 /// directory asked about. An entry lives <see cref="Ttl"/> (60s): a repository's branch and
 /// origin change under it, so nothing is cached forever, and a command whose first word is
-/// <c>git</c>, or one that changed the folder, re-reads regardless (<see cref="Get"/> with <c>refresh</c>). An <c>error</c> is not kept. Bounded; when full it
+/// <c>git</c>, or one that changed the folder, re-reads regardless (<see cref="Get"/> with <c>refresh</c>).
+/// Whoever asks often and needs it as it is now has <see cref="GetCurrent"/>. An <c>error</c> is not kept. Bounded; when full it
 /// forgets everything rather than tracking recency, which costs one re-read per directory.
 /// </summary>
 internal sealed class RepoIdentityCache(TimeProvider? time = null, Func<string?, RepoIdentity>? resolve = null)
@@ -470,7 +519,7 @@ internal sealed class RepoIdentityCache(TimeProvider? time = null, Func<string?,
     internal const int MaxEntries = 512;
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
-    private readonly Dictionary<string, (RepoIdentity Identity, DateTimeOffset ReadAt)> _entries = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (RepoIdentity Identity, DateTimeOffset ReadAt, RepoFiles Files)> _entries = new(StringComparer.Ordinal);
     private readonly object _lock = new();
     private string? _lastUnreadable;
 
@@ -494,7 +543,8 @@ internal sealed class RepoIdentityCache(TimeProvider? time = null, Func<string?,
         }
 
         // The read is file I/O: never under the lock.
-        var identity = resolve is null ? Read(cwd) : resolve(cwd);
+        var files = new RepoFiles(now);
+        var identity = resolve is null ? Read(cwd, files) : resolve(cwd);
         try { Observed?.Invoke(cwd, identity); }
         catch (Exception) { /* bookkeeping only: never fails the read it describes */ }
         lock (_lock)
@@ -507,15 +557,28 @@ internal sealed class RepoIdentityCache(TimeProvider? time = null, Func<string?,
                 return identity;
             }
             if (_entries.Count >= MaxEntries && !_entries.ContainsKey(cwd)) _entries.Clear();
-            _entries[cwd] = (identity, now);
+            _entries[cwd] = (identity, now, files);
         }
         return identity;
     }
 
-    /// <summary>Reads it, and logs why a repository could not be read: once, not for every look at the same one.</summary>
-    private RepoIdentity Read(string cwd)
+    /// <summary>
+    /// The identity of <paramref name="cwd"/> as it is now: the kept one while nothing it was read from changed, for at most <see cref="Ttl"/>,
+    /// else read again. Looking whether something changed is file I/O too, a fraction of a read, and the project registry hears nothing of it.
+    /// </summary>
+    public RepoIdentity GetCurrent(string? cwd)
     {
-        var identity = RepoIdentityResolver.Resolve(cwd, out var why);
+        if (string.IsNullOrWhiteSpace(cwd)) return RepoIdentity.NoRepo;
+        bool isKept;
+        (RepoIdentity Identity, DateTimeOffset ReadAt, RepoFiles Files) kept;
+        lock (_lock) isKept = _entries.TryGetValue(cwd, out kept);
+        return isKept && _time.GetUtcNow() - kept.ReadAt < Ttl && kept.Files.AreUnchanged() ? kept.Identity : Get(cwd, refresh: true);
+    }
+
+    /// <summary>Reads it, and logs why a repository could not be read: once, not for every look at the same one.</summary>
+    private RepoIdentity Read(string cwd, RepoFiles files)
+    {
+        var identity = RepoIdentityResolver.Resolve(cwd, out var why, files);
         if (why is null) return identity;
         var said = $"repository of {cwd} not read: {why}";
         if (Interlocked.Exchange(ref _lastUnreadable, said) != said) ServerLog.Log(said);

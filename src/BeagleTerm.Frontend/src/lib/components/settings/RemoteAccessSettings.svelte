@@ -598,7 +598,7 @@
   .ra-problem {
     margin: 8px 0;
     font-size: 0.85em;
-    color: var(--intent-error);
+    color: var(--tx-error);
   }
   .ra-pair {
     display: flex;

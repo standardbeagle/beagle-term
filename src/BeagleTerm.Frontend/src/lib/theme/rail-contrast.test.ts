@@ -98,6 +98,20 @@ describe.each([darkTheme, lightTheme])('rail contrast in the $label theme', (the
   });
 });
 
+// --intent-error is a mark colour: as text it is 4.06:1 (dark) and 4.44:1 (light) on a card. Words of an error wear --tx-error.
+// Not held here: --surface-hover, where the words are only while the pointer is on them (4.03:1 dark; the mark colour had 2.83:1).
+describe.each([darkTheme, lightTheme, classicDarkTheme, classicLightTheme])('the words of an error in the $label theme', (theme) => {
+  const v = resolver(theme);
+  const tinted = (share: number, surface: string): RGBA => over([...v('--intent-error').slice(0, 3), share] as unknown as RGBA, v(surface));
+
+  it.each(['--surface-base', '--surface-raised', '--surface-overlay', '--intent-error-bg'])('are readable on %s', (surface) => {
+    expect(ratio(v('--tx-error'), v(surface))).toBeGreaterThanOrEqual(4.5);
+  });
+  it.each([[0.2, '--surface-base'], [0.12, '--surface-overlay']])('are readable on a tint of %s over %s', (share, surface) => {
+    expect(ratio(v('--tx-error'), tinted(share, surface))).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
 describe.each([darkTheme, lightTheme, classicDarkTheme, classicLightTheme])('selected text in the $label theme', (theme) => {
   const rule = css.match(/^::selection\s*\{([^}]*)\}/m)![1].replace(/\/\*[\s\S]*?\*\//g, '');
   const slot = (property: string) => rule.match(new RegExp(`(?:^|[\\s;])${property}:\\s*var\\((--[\\w-]+)\\)`))![1];

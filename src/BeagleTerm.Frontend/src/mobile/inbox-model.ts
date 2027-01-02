@@ -18,6 +18,7 @@
  *  - a turn that ended and a terminal that idles are one thing: the outcome is listed, the idle is not.
  */
 import { readAttention, shownState, shownWhy, type AskAttention } from '$lib/utils/ask-attention';
+import { PROOF_NOTICE } from '$lib/utils/proof';
 import { promptIdOf } from './console-prompt';
 import { asks, asksUser, errandWaits, isCurrent, needsYou, onlyInforms, postSection, snoozedOf, waitedForAs, type Post } from '$lib/stores/post-model';
 import { unreadOf } from '$lib/utils/unread-messages';
@@ -259,10 +260,14 @@ const HOST_QUEUE = 'host:';
 /**
  * A message the inbox lists under To review until it is put away: one that wants something done and asks nothing, and, of a
  * host's own queue, what only informs too, because no project's sheet on the phone shows that queue. The window lists every
- * project's unread news there as well; here that stays on its project's sheet.
+ * project's unread news there as well; here that stays on its project's sheet. The proof of finished work is listed until the user
+ * answered it, read or not: with its agent gone its project can have no terminal, and then the phone has no sheet of it.
  */
 export function postIsToReview(p: Post): boolean {
-  if (!postIsNotice(p) || p.cleared || p.answerWaits) return false;
+  if (!postIsNotice(p)) return false;
+  // News that was read counts as cleared; this waits for the user's yes or no all the same.
+  if (p.category === PROOF_NOTICE) return !p.resolved && !p.snoozedUntil;
+  if (p.cleared || p.answerWaits) return false;
   const section = postSection(p);
   return section === 'needs' || (section === 'review' && p.projectKey === HOST_QUEUE);
 }

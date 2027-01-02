@@ -103,6 +103,7 @@ Inspect, read, type into, or clean up interactive terminals on the session serve
 | `leftover_reap` | | End every `clear` leftover process immediately, leaving `detached` and `unproven` processes alone. |
 | `container_list` | read-only | List running containers by state (`used`, `idle`, `due`, `stays`, or `unproven`) and containers the session server stopped. |
 | `container_start` | | Start a container or compose project this session server stopped for inactivity and wait for its health check; only server-stopped entries can be named. |
+| `conversation_list` | read-only | List the agent conversations that open terminals and chats of this host show or can resume, running or not. `complete: false` means some could be missing. |
 | `cleanup_list` | read-only | Show what this host's session server would clean up of old Claude transcripts and temporary folders (`due`, `early`, `stays`, or `unproven`), why, and what it already freed. Pass `path` for one file or folder. |
 | `terminal_split` | | Split a terminal beside the foreground one (or close it) in the open window, or pass `template` and `task` to start an agent template via the session server. |
 
@@ -299,6 +300,9 @@ Queue follow-up coding-agent sessions (`claude` for Claude Code, or `agy` for Go
 | `backlog_start` | | Start a `ready` item ahead of others as soon as there's room (refused if not ready); the user's call. |
 | `backlog_hold` | | Return a `ready` item to `entered` so it doesn't start, or release the hold (`held=false`); the user's call. |
 | `backlog_done` | | Mark an ended item (or yours before exit) as landed on `main` to free its files, or mark it unsolved anytime (`landed=false`) so its task isn't closed. |
+| `proof_add` | | Hand in a file that shows a finished item's work: a `video`, a `presentation`, a `report`, or the facts for a `press-release`. An agent hands in for its own item only. |
+| `proof_skip` | | Say why a kind of proof doesn't apply to your item or can't be made; the user sees the reason. |
+| `proof_list` | read-only | List what finished items handed in, what is missing, and whether the user accepted it or sent it back with a comment. |
 | `backlog_pause` | | Pause starting queued items globally or for one project while running agents continue. |
 | `backlog_resume` | | Resume starting queued items after `backlog_pause`. |
 | `backlog_retry` | | Re-queue a failed or finished item to start the task anew. |

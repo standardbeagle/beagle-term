@@ -75,7 +75,7 @@
   }
 
   .success .widget-title { color: var(--intent-success); }
-  .failure .widget-title { color: var(--intent-error); }
+  .failure .widget-title { color: var(--tx-error); }
 
   .duration {
     font-size: 0.75em;
@@ -111,7 +111,7 @@
 
   .count { font-family: var(--font-mono); }
   .pass-count { color: var(--intent-success); }
-  .fail-count { color: var(--intent-error); }
+  .fail-count { color: var(--tx-error); }
   .skip-count { color: var(--fg-muted); }
 
   .file-info {

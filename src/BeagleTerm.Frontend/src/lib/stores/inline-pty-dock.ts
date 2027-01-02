@@ -42,7 +42,7 @@ export interface InlinePtyDockDeps {
   dock(desktopId: string, processId: string): void;
   /** On the dock now (dock.svelte `isDocked`). */
   isDocked(desktopId: string, processId: string): boolean;
-  /** An inline terminal block in `ownerProcessId`'s transcript (execution-actions createPtyExecutionForProcess). */
+  /** An inline terminal block in `ownerProcessId`'s transcript (terminal-blocks.ts createPtyExecutionForProcess). */
   createPtyExecution(
     ownerProcessId: string,
     command: string,

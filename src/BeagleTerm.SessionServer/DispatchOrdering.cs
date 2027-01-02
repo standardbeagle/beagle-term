@@ -245,11 +245,16 @@ internal static class DispatchOrdering
         Add(Unordered, Containers.ContainerRpcHandler.ListMethod, Containers.ContainerRpcHandler.StartMethod);
         Add((_, _) => "container", Containers.ContainerRpcHandler.StopIdleMethod, Containers.ContainerRpcHandler.SettingMethod);
         // Clean-up: a list goes through the disk; a pass, an undo and a setting keep the order they were asked in.
-        Add(Unordered, Cleanup.CleanupRpcHandler.ListMethod);
+        Add(Unordered, Cleanup.CleanupRpcHandler.ListMethod, Conversations.ConversationRpcHandler.ListMethod);
         Add((_, _) => "cleanup", Cleanup.CleanupRpcHandler.RunMethod, Cleanup.CleanupRpcHandler.UndoMethod, Cleanup.CleanupRpcHandler.SettingMethod);
         // After a merge: a list answers from the last look; an undo and a setting keep the order they were asked in.
         Add(Unordered, Branches.MergedCleanupRpcHandler.ListMethod);
         Add((_, _) => "mergedCleanup", Branches.MergedCleanupRpcHandler.UndoMethod, Branches.MergedCleanupRpcHandler.SettingMethod);
+        // Proof of finished work: a list and a read go through small files; the parts of a file, and what is done to one task's proof, keep their order.
+        Add(Unordered, Proof.ProofRpcHandler.ListMethod, Proof.ProofRpcHandler.ReadMethod);
+        Add((_, _) => "proof", Proof.ProofRpcHandler.BeginMethod, Proof.ProofRpcHandler.PartMethod, Proof.ProofRpcHandler.SkipMethod, Proof.ProofRpcHandler.AcceptMethod);
+        // May wait until the agent's terminal is open again.
+        Add(Unordered, Proof.ProofRpcHandler.SendBackMethod);
         // Whether terminals' screens are saved: the changes keep the order they were made in.
         Add(Unordered, Shutdown.SavedScreensRpcHandler.GetMethod);
         Add((_, _) => "savedScreens", Shutdown.SavedScreensRpcHandler.SetMethod);

@@ -19,6 +19,7 @@
   import { planView } from '$lib/stores/plan-view.svelte';
   import { registerNavView, stepIndex, type NavAnswer } from '$lib/stores/view-nav';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
+  import { proofStore } from '$lib/stores/proof.svelte';
   import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
   import { goalProgress, groupsIn, pickedGoal, type PieceOf } from '$lib/utils/plan-goals';
   import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
@@ -65,6 +66,7 @@
   $effect(() => projectPlanStore.start('machines', 'accounts', 'backlog'));
   $effect(() => projectSummaryStore.start());
   $effect(() => projectGoalsStore.start());
+  $effect(() => proofStore.start());
   /** The terminals and checks are of the summary: a "Read again" without it kept a project on screen that no host had any more. */
   const readAgain = async () => { await Promise.all([projectPlanStore.refresh(), projectSummaryStore.refresh(), backlogStore.refreshAll(), projectGoalsStore.refresh()]); };
   onMount(planShell.watchTerminals);

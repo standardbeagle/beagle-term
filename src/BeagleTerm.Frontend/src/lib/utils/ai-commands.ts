@@ -9,7 +9,7 @@
 /**
  * Built-in slash commands. The single source of truth for both
  * completion and unknown-command detection — every command dispatched in
- * Terminal.svelte (handlePtySlashCommand / executeSessionCommand) must appear
+ * terminal/command-launch (handlePtySlashCommand) and Terminal.svelte (executeSessionCommand) must appear
  * here so it is offered in completions and never reported as "unknown".
  */
 const BUILTIN_SLASH_COMMANDS: { name: string; usage?: string; description: string }[] = [

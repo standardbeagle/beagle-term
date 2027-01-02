@@ -34,7 +34,7 @@ export const runningCommandSurvivesReload: Scenario = {
       for (const m of text.matchAll(new RegExp(`${tick}(\\d+)`, 'g'))) max = Math.max(max, Number(m[1]));
       return max;
     };
-    // ExecutionBlock.svelte: an outcome badge only renders once the execution has ended.
+    // BlockBadges.svelte: an outcome badge only renders once the execution has ended.
     const outcomeBadge = block.locator('.badge.success, .badge.exit-code, .badge.exit-unknown, .badge.cancelled');
 
     await demo.step('Start a long command that prints a line every half second', async () => {

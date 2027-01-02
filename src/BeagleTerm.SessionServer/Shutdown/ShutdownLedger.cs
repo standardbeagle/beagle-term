@@ -982,6 +982,18 @@ internal sealed class ShutdownLedger
         return id is null ? null : Take(id);
     }
 
+    /// <summary>The user closed what an earlier server recorded here: it does not come back, so nothing says any more that it can.</summary>
+    public void Forget(string processId)
+    {
+        lock (_gate)
+        {
+            var entries = Load();
+            if (!entries.TryGetValue(processId, out var e) || e.Cut == _instanceId || !entries.Remove(processId)) return;
+            Save(entries);
+        }
+        ServerLog.Log($"shutdownLedger: dropped {processId}: the user closed it");
+    }
+
     /// <summary>
     /// This server took the terminal over from its host: the stop that recorded it never ended it (its server died first). It was
     /// not cut off, so its record goes. A line it still holds stays (<see cref="TakeHeld"/>).

@@ -49,6 +49,9 @@
   <ItemGroup>
     <!-- Injected into every page the browser-panel proxy serves (App/Browser/BrowserProxy). -->
     <EmbeddedResource Include="App\Browser\bridge.js" LogicalName="bridge.js" />
+    <EmbeddedResource Include="App\Browser\cookies.js" LogicalName="cookies.js" />
+    <!-- https://publicsuffix.org/list/public_suffix_list.dat as published; see NOTICE. -->
+    <EmbeddedResource Include="App\Browser\public_suffix_list.dat" LogicalName="public_suffix_list.dat" />
   </ItemGroup>
 
   <ItemGroup>

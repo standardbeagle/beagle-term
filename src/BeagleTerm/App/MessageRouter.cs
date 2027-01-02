@@ -430,6 +430,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             new ContainerMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             new CleanupMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             new MergedCleanupMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
+            // What finished work shows for itself on each connected host, and the user's word on it (proof.*).
+            new ProofMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window },
             // Which of Claude's commands each connected host's session server lets run unasked (commandPolicy.*).
             new CommandPolicyMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window },
             // The project view: every connected host's own project summary (project.summary), merged by the page.
@@ -575,7 +577,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
             new ConfigHandler(_dispatcher.Sender),
 
-            _updateHandler = _options.AppUpdates ? new UpdateHandler(_dispatcher.Sender, AppUpdates.Service) : null,
+            _updateHandler = _options.AppUpdates ? new UpdateHandler(_dispatcher.Sender, AppUpdates.Service, AppUpdates.Notice) : null,
 
             // What Windows starts at sign-in is this computer's own business: the desktop window's only.
             _options.RemoteWindow ? null : new SignInStartHandler(_dispatcher.Sender, SignInStart.Offered,

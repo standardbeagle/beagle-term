@@ -1,0 +1,161 @@
+// A push of a development build is about to close the window somebody is working in (scripts/push-windows-apply.ps1). It writes a
+// notice into the instance's config folder first; the window shows a warning with a countdown, and writes back that it does and what the
+// user chose (UpdateNotice.cs). Files, because the push runs in another Windows session than the window.
+//
+// The push goes ahead when the user says so, a minute after the notice when nobody answers, when a delay of 15 minutes is over, and
+// after an hour whatever was chosen, because it has the machine's push lock (push-windows-order.kdl) meanwhile. It also goes ahead when
+// the window does not say within ten seconds that it shows the warning: a build from before this.
+//
+// Safety: `choice-holds`: once the user has chosen, the minute does not close the window. `only-this-notice`: an answer to an earlier
+// push does not close it either. That push was killed and its warning was still up; the user pressed just after the new notice was
+// written. The answer names its notice.
+//
+// A push that is killed cannot take its notice away. It rewrites the notice every 5 seconds while it lives, and the window takes one that
+// is 20 seconds old for gone: so `Shown` always has a way out. A choice can also arrive after the push has gone ahead (`TooLate`); it
+// changes nothing.
+//
+// Driven: the script's own functions and the window's own class, on one test clock and a folder of files. Not in the model: a second
+// delay that runs into the hour, and the window closed by its user (InstallWindowsScriptTests).
+model "deploy-update-notice"
+fixture "a-window-a-push-would-close"
+
+actor "push" role="push"
+actor "window" role="window"
+actor "person" role="person"
+
+machine "Push" {
+    state "Starting" initial=#true terminal=#true observe="it has written no notice"
+    state "Asking" observe="its notice carries no choice"
+    state "Delayed" observe="its notice says delay, and a time 15 minutes on"
+    state "Waiting" observe="its notice says wait, and the end of the hour"
+    state "Told" terminal=#true observe="it goes ahead because the user said so"
+    state "Unasked" terminal=#true observe="it goes ahead because nobody answered, or the window shows no warning"
+    state "TimeOver" terminal=#true observe="it goes ahead because the delay or the hour is over"
+    state "Killed" terminal=#true observe="its notice is there, and nobody rewrites it"
+    instance "p"
+
+    action "writeNotice" environment=#true {
+        move from="Starting" to="Asking"
+        roles "push"
+    }
+    action "notShown" environment=#true description="ten seconds, and the window has not said that it shows the warning" {
+        move from="Asking" to="Unasked"
+        roles "push"
+        requires "w is Plain and a is None" bound=#true
+    }
+    action "minuteEnds" environment=#true description="a minute, and no choice for this notice" {
+        move from="Asking" to="Unasked"
+        roles "push"
+        requires "w is Shown and a is None" bound=#true
+    }
+    action "readNow" environment=#true {
+        move from="Asking" to="Told"
+        move from="Delayed" to="Told"
+        move from="Waiting" to="Told"
+        roles "push"
+        requires "a is Now" bound=#true
+        effect instance="a" from="Now" to="None"
+    }
+    action "readDelay" environment=#true {
+        move from="Asking" to="Delayed"
+        move from="Waiting" to="Delayed"
+        roles "push"
+        requires "a is Delay" bound=#true
+        effect instance="a" from="Delay" to="None"
+    }
+    action "readWait" environment=#true {
+        move from="Asking" to="Waiting"
+        move from="Delayed" to="Waiting"
+        roles "push"
+        requires "a is Wait" bound=#true
+        effect instance="a" from="Wait" to="None"
+    }
+    action "delayEnds" environment=#true {
+        move from="Delayed" to="TimeOver"
+        roles "push"
+        requires "a is None" bound=#true
+    }
+    action "hourEnds" environment=#true {
+        move from="Waiting" to="TimeOver"
+        roles "push"
+        requires "a is None" bound=#true
+    }
+    action "kill" environment=#true description="the push is cancelled, or its connection ends" {
+        move from="Asking" to="Killed"
+        move from="Delayed" to="Killed"
+        move from="Waiting" to="Killed"
+        roles "push"
+        requires "a is None" bound=#true
+    }
+}
+
+machine "Warning" {
+    state "Plain" initial=#true terminal=#true observe="the page was told of no notice, or that it is gone"
+    state "Shown" observe="the page was told of the notice"
+    instance "w"
+
+    action "show" environment=#true {
+        move from="Plain" to="Shown"
+        roles "window"
+        requires "p is Asking and a is None" bound=#true
+    }
+    action "showAfterEarlier" environment=#true description="the push has looked at the earlier answer first; what the window writes for the new notice replaces it" {
+        move from="Plain" to="Shown"
+        roles "window"
+        requires "p is Asking and a is ForEarlier" bound=#true
+        effect instance="a" from="ForEarlier" to="None"
+    }
+    action "takeAway" environment=#true description="the notice is gone, or 20 seconds old" {
+        move from="Shown" to="Plain"
+        roles "window"
+        requires "p in (Told, Unasked, TimeOver, Killed)" bound=#true
+    }
+}
+
+machine "Answer" {
+    state "None" initial=#true terminal=#true observe="no choice that the push has not read"
+    state "ForEarlier" observe="now, for an earlier notice"
+    state "Now" observe="now, not read yet"
+    state "Delay" observe="15 minutes, not read yet"
+    state "Wait" observe="until the user is done, not read yet"
+    state "TooLate" terminal=#true observe="a choice for this notice, after its push ended"
+    instance "a"
+
+    action "pressForEarlier" environment=#true description="now, pressed on the warning of a push that was killed" {
+        move from="None" to="ForEarlier"
+        roles "person"
+        requires "p is Asking and w is Plain" bound=#true
+    }
+    action "chooseNow" environment=#true {
+        move from="None" to="Now"
+        roles "person"
+        requires "w is Shown and p in (Asking, Delayed, Waiting)" bound=#true
+    }
+    action "chooseDelay" environment=#true {
+        move from="None" to="Delay"
+        roles "person"
+        requires "w is Shown and p in (Asking, Waiting)" bound=#true
+    }
+    action "chooseWait" environment=#true {
+        move from="None" to="Wait"
+        roles "person"
+        requires "w is Shown and p in (Asking, Delayed)" bound=#true
+    }
+    action "chooseTooLate" environment=#true {
+        move from="None" to="TooLate"
+        roles "person"
+        requires "w is Shown and p in (Told, Unasked, TimeOver, Killed)" bound=#true
+    }
+}
+
+invariant "choice-holds" "p is Unasked => a in (None, TooLate)"
+invariant "only-this-notice" "a is ForEarlier => p is Asking"
+
+variant "choice-not-read" expect="choice-holds" description="the minute ends the wait without a look at the answer" {
+    change "Push.minuteEnds" "requires" from="w is Shown and a is None" to="w is Shown"
+}
+
+variant "answer-without-its-notice" expect="only-this-notice" description="the answer does not name its notice" {
+    change "Push.readNow" "requires" from="a is Now" to="a in (Now, ForEarlier)"
+    remove "Push.readNow" "effect" instance="a"
+}

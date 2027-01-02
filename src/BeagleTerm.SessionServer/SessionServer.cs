@@ -121,7 +121,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _projectTalkHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _processHandler.Conversations, _startHandler, _firstTaskHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _lifetimeHandler, _containerHandler, _cleanupHandler, _mergedCleanupHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler, _promptCacheHandler, _commandPolicyHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _lifetimeHandler, _containerHandler, _cleanupHandler, _conversationHandler, _mergedCleanupHandler, _proofHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler, _promptCacheHandler, _commandPolicyHandler,
     ];
 
     /// <summary>
@@ -287,6 +287,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly TelemetryRpcHandler _telemetryHandler = new();
     private readonly FormatsRpcHandler _formatsHandler;
     private PromptCache.PromptCacheRpcHandler _promptCacheHandler = null!;
+    private Proof.ProofRpcHandler _proofHandler = null!;
+    private Settings.SettingsFile<Proof.ProofSettings> _proofSettings = null!;
     private Settings.SettingsFile<CommandPolicy.CommandPolicySettings>? _commandPolicySettings;
     private CommandPolicy.CommandPolicyRpcHandler _commandPolicyHandler = null!;
     private readonly BuildStatus.BuildStatusRpcHandler _buildStatusHandler = new();
@@ -306,6 +308,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Settings.SettingsFile<Cleanup.CleanupSettings>? _cleanupSettings;
     private Cleanup.DiskCleanup? _diskCleanup;
     private Cleanup.CleanupRpcHandler _cleanupHandler = null!;
+    private Conversations.ConversationRpcHandler _conversationHandler = null!;
+    private Conversations.ConversationList _conversations = null!;
     private Branches.MergedCleanup? _mergedCleanup;
     private Branches.MergedCleanupRpcHandler _mergedCleanupHandler = null!;
     private Addons.AddonSupervisor? _addons;
@@ -635,6 +639,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             // What the user put off until a time that passed while no daemon ran.
             _noticeHandler.Store.WakeDue();
             _errands.Start();
+            _ = Task.Run(ForgetPastConversations);
         };
         void PosterGone(string pid)
         {
@@ -1285,6 +1290,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireLeftovers();
         WireContainers();
         WireCleanup();
+        WireConversations();
         WireAddons();
         WireServices();
         WireHistoryTests();
@@ -1437,6 +1443,52 @@ public sealed partial class SessionServer : IAsyncDisposable
             };
         }
         _cleanupHandler = new Cleanup.CleanupRpcHandler(_diskCleanup);
+    }
+
+    /// <summary>The conversations open panels have (docs/features/conversations.md). A test daemon reads its own folder only.</summary>
+    private void WireConversations()
+    {
+        var own = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
+        _conversations = new(() => _isolatedStateRoot is { } root ? [new(root, Path.Combine(root, "transcripts"))] : Conversations.PanelRecords.PlacesOfThisHost(),
+            own, LivePanels, WriteConversations, () => KnowsWhatRuns);
+        _conversationHandler = new(_conversations);
+    }
+
+    /// <summary>What the list reads from disk is there: the conversations, and the records that are queued to be written or deleted.</summary>
+    private bool WriteConversations()
+    {
+        try { if (_transcripts?.WrittenAsync().Wait(TranscriptsWritten) == false) return false; }
+        catch (AggregateException) { return false; }
+        return _follow.Save();
+    }
+
+    /// <summary>How long the list waits for the transcripts' writer, which a full disk can hold up.</summary>
+    private static readonly TimeSpan TranscriptsWritten = TimeSpan.FromSeconds(10);
+
+    private IReadOnlyList<Conversations.LivePanel> LivePanels() =>
+    [
+        .. _processHandler.LiveProcesses().Where(p => !IsOnAnotherComputer(p)).Select(p =>
+        {
+            var (agent, conversation) = p.CurrentResume is { } resume ? Conversations.PanelRecords.AgentOf(resume) : default;
+            return new Conversations.LivePanel(p.Id, p.DetectedAgent ?? agent ?? Conversations.PanelRecords.ProgramOf(p.Model.Command),
+                conversation ?? ConversationIn(p).Conversation, _processHandler.WorkCwdOf(p));
+        }),
+        .. _processHandler.LiveProcesses().Where(IsOnAnotherComputer).Select(p => new Conversations.LivePanel(p.Id, null, null, null,
+            _managerRegistry.TryGet(p.Model.SessionManagerId, out var m) && m.HostLabelElsewhere is { } host ? host : "another computer")),
+        .. _acpHandler.LiveChats().Select(c => new Conversations.LivePanel(c.ProcessId, AgentCatalog.AcpChat.Program, c.ConversationKey, c.Folder)),
+    ];
+
+    /// <summary>How long a past conversation is kept at least: what leads to it may be on its way from another server.</summary>
+    private static readonly TimeSpan PastConversationsKept = TimeSpan.FromDays(30);
+
+    /// <summary>Once per server: past conversations that no panel leads to any more go. None when that can't be told.</summary>
+    internal void ForgetPastConversations()
+    {
+        try
+        {
+            if (_conversations.Look() is { Complete: true, Forgotten.Count: > 0 } look) _follow.ForgetPast(look.Forgotten, DateTime.UtcNow - PastConversationsKept);
+        }
+        catch (Exception ex) { ServerLog.Log($"past conversations: not looked through ({ex.GetType().Name})"); }
     }
 
     /// <summary>Starts the passes that clean up the disk (<see cref="Cleanup.DiskCleanup"/>). Called by Program for the real daemon only.</summary>
@@ -1592,6 +1644,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>The git requests as this daemon answers them, with its terminals behind the tests of a draft.</summary>
     internal Capabilities.GitRpcHandler GitForTests => _capabilities.Git;
 
+    /// <summary>The attached files of this daemon.</summary>
+    internal Capabilities.PasteRpcHandler PasteForTests => _capabilities.Paste;
+
     /// <summary>The add-on supervisor, for tests that drive it on an isolated daemon.</summary>
     internal Addons.AddonSupervisor? AddonsForTests => _addons;
 
@@ -1628,7 +1683,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Live = () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly).Select(_processHandler.ProjectTerminalOf),
             ResolveProject = (dir, fresh) =>
             {
-                var id = repos.Get(dir, refresh: fresh);
+                var id = fresh ? repos.GetCurrent(dir) : repos.Get(dir);
                 if (Projects.ProjectRegistry.KeyOf(id, dir) is not { } key) return null;
                 var entry = registry.Get(key);
                 // A folder counts only where the registry keeps it: a shell in the home directory is in no project.
@@ -1938,6 +1993,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Told = told,
             FollowedProjects = () => [.. FollowedProjects().Select(p => (p.Key, p.Name))],
             AskAgent = async (pid, text, ct) => (await _messageHandler.SendFromDaemonAsync(pid, "BeagleTerm backlog", text, typed: true, ct)).Taken,
+            TellAgent = async (pid, text, ct) => (await _messageHandler.SendFromDaemonAsync(pid, "BeagleTerm backlog", text, typed: true, ct, whenReady: true)).Taken,
         };
         backlog = service;
         service.BranchesSeen = (seen, name) => _hostNotices.BranchesLeft(seen.Project, name, [.. seen.Leftovers.Select(b => b.Facts.Name)], Branches.BranchFacts.Lacking(seen.Leftovers.Select(b => b.Facts)), told.News(seen));
@@ -1947,6 +2003,10 @@ public sealed partial class SessionServer : IAsyncDisposable
             var (left, problem) = await ledger.LeftAsync(_projectHandler.Registry.FindNow(root, path => _projectHandler.ResolveRepo(path)).Entry?.Key, root, name => name == thread.Branch, CancellationToken.None);
             return problem is not null ? "Whether its work is on main can't be told: " + problem : left is [var work, ..] ? Backlog.BacklogService.LeftText(work) : null;
         };
+        // What finished work shows for itself: asked of each agent as it starts, before how it says that it is done.
+        var proof = new Proof.ProofService(new Proof.ProofStore(Path.Combine(dir, "proof")), _proofSettings = Proof.ProofSettings.In(dir, m => ServerLog.Log(m, "proof")));
+        _proofHandler = new Proof.ProofRpcHandler(proof, service.Store.Get, _processHandler.WindowClients) { TellAgent = service.TellSentBackAsync };
+        service.AgentIsFinished = id => _ = Task.Run(() => { if (service.Store.Get(id) is { } item && Proof.ProofService.IsFinished(item)) proof.Finished(id); });
         FindPlanWriters();
         // Read by every count of agents: the backlog's, the chat threads' and the one behind the capacity provider.
         _processHandler.FreeWaitsAtOnce = () => settings.Now.FreeWaitsAtOnce;
@@ -1969,6 +2029,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 Move: m => service.MoveProject(m.From, m.To, m.ToName)),
             new("dropped branches", Move: m => ledger.Drops.MoveProject(m.From, m.To)),
             new("branches told", Move: m => told.MoveProject(m.From, m.To)),
+            new("proof", Move: m => proof.MoveProject(m.From, m.To, m.ToName)),
             new("running terminals", Folders: () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly)
                 .Select(p => _processHandler.CurrentCwdOf(p) ?? p.LaunchCwd).OfType<string>()),
             new("running chats", Folders: _acpHandler.AgentFolders),
@@ -1980,7 +2041,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         // Its sources (DESIGN.md §8): other systems' work, imported and leased just before each item starts. The adapter
         // starts nothing until a source of its kind is configured.
         var sources = new Backlog.BacklogSources(service, [new Backlog.WorktrackSource()]);
-        var questions = new Backlog.BacklogPlanQuestions(service, _noticeHandler.Store);
+        var (closingNote, questions) = (service.StartNote, new Backlog.BacklogPlanQuestions(service, _noticeHandler.Store));
+        service.StartNote = item => proof.Begin(item) + closingNote(item);
+        _proofHandler.Notices = new Proof.ProofNotices(proof.Store, _noticeHandler.Store);
+        proof.Looked = _proofHandler.Notices.CatchUp;
         _noticeHandler.AnswerItemRound = questions.Answer;
         _backlogHandler = new Backlog.BacklogRpcHandler(service, _projectHandler.Registry, sources)
         {
@@ -1988,6 +2052,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
             NameOfTerminal = _processHandler.NameOf,
             Questions = questions,
+            Proof = proof,
             PlanNotices = new Backlog.BacklogPlanNotices(service, _noticeHandler.Store),
             BeginNotices = new Backlog.BacklogBeginNotices(service, _noticeHandler.Store),
             Uploads = _capabilities.Paste,
@@ -2120,6 +2185,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         _serverSettings?.Look();
         _backlogSettings?.Look();
+        _proofSettings.Look();
         _containerSettings?.Look();
         _cleanupSettings?.Look();
         _commandPolicySettings?.Look();
@@ -3053,6 +3119,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunCleanupStep("surface", () => _surfaceHandler.CleanupClient(client.Id));
         RunCleanupStep("project", () => _projectHandler.CleanupClient(client.Id));
         RunCleanupStep("backlog", () => _backlogHandler.CleanupClient(client.Id));
+        RunCleanupStep("proof", () => _proofHandler.CleanupClient(client.Id));
         RunCleanupStep("notice", () => _noticeHandler.CleanupClient(client.Id));
         RunCleanupStep("status", () => _statusHandler.CleanupClient(client.Id));
         RunCleanupStep("actions", () => _uiActionHandler.CleanupClient(client.Id));

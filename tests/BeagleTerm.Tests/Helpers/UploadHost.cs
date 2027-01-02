@@ -44,9 +44,9 @@ internal sealed class UploadHost : ISessionBridge
     public HashSet<string> Unknown { get; } = [];
 
     /// <summary>Another session server takes over: what the first one knew of its uploads is gone.</summary>
-    public void Replace() => Paste = NewPaste();
+    public void Replace(TimeProvider? time = null) => Paste = NewPaste(time);
 
-    private PasteRpcHandler NewPaste() => new(Path.Combine(_folder, "pasted-images"));
+    private PasteRpcHandler NewPaste(TimeProvider? time = null) => new(Path.Combine(_folder, "pasted-images"), time);
 
     /// <summary>What is left of uploads on this host.</summary>
     public string[] Staged => Directory.Exists(Path.Combine(_folder, "pasted-files"))
