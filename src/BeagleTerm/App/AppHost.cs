@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Photino.NET;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.PowerShell;
@@ -166,6 +167,7 @@ public sealed class AppHost : IDisposable, IAsyncDisposable
         _window.RegisterWindowCreatedHandler((_, _) =>
         {
             Crash.CrashPhase.MarkRunning();
+            CloseOnSignals();
             // ON the UI thread, so Photino's getter runs inline here. Read anywhere else it marshals
             // to the UI thread and blocks until that thread answers — which is how a busy UI thread
             // used to stall the inbound message pump behind an attention:request. An HWND does not
@@ -238,6 +240,28 @@ public sealed class AppHost : IDisposable, IAsyncDisposable
         });
     }
 
+    /// <summary>
+    /// A stop from outside on Linux and macOS (a log-out, <c>kill</c>, Ctrl+C in the terminal it was started from) closes the
+    /// window like Exit. Unhandled, it ended the process under a web process that was still working, which then crashed now and
+    /// then. Only the first signal: a second one ends the process, so a window that does not close can still be stopped. From
+    /// the window's creation on, because until then there is nothing to close.
+    /// </summary>
+    private void CloseOnSignals()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var asked = 0;
+        _signals = new[] { PosixSignal.SIGTERM, PosixSignal.SIGINT, PosixSignal.SIGHUP }
+            .Select(signal => PosixSignalRegistration.Create(signal, ctx =>
+            {
+                if (Interlocked.Exchange(ref asked, 1) != 0) return;
+                ctx.Cancel = true;
+                DiagnosticLog.Log($"[AppHost] {signal}");
+                RequestCommand(AppCommand.Exit);
+            })).ToArray();
+    }
+
+    private PosixSignalRegistration[] _signals = [];
+
     private bool _minimized;
 
     /// <summary>Raised on the UI thread; <see cref="PhotinoTransport.Send"/> only enqueues.</summary>
@@ -283,8 +307,8 @@ public sealed class AppHost : IDisposable, IAsyncDisposable
         SetForegroundWindow(handle);
     }
 
-    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint hwnd, int cmd);
-    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint hwnd);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint hwnd, int cmd);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint hwnd);
 
     public void Run()
     {
@@ -343,6 +367,7 @@ public sealed class AppHost : IDisposable, IAsyncDisposable
         _transport.Dispose();
         _tray?.Dispose();
         _control?.Dispose();
+        foreach (var signal in _signals) signal.Dispose();
         _router.Dispose();
         _sessionManager.Dispose();
         WorkspaceConnectionManager.Default.Dispose();
