@@ -3,6 +3,8 @@
 #
 #   scripts/demo-video/lib/deliver-video.sh <film.webm> <out without extension>
 #
+# The MP4 is the one that filmcut left beside the film, <film>.mp4; without one (the ffmpeg renderer makes none) it is made here.
+#
 # The browser's screencast is full range (JPEG), and a cut can come out that way. In BeagleTerm's window on a viewer's
 # computer such films flashed their first picture and stopped, while they played on every test machine; the limited-range ones played.
 # So a full-range film is converted here, and a file that does not say it is limited range is refused, before the next encode.
@@ -26,6 +28,12 @@ else
   limited "$src"
   cp "$src" "$out.webm"
   picture=(-pix_fmt yuv420p -color_range tv)
+fi
+made="${src%.webm}.mp4"
+if [ -f "$made" ]; then
+  limited "$made"
+  cp "$made" "$out.mp4"
+  exit 0
 fi
 # The same film for browsers that do not play the WebM; faststart puts the index first, so it starts before it is loaded.
 # medium: slow took a third more processor time for a film no smaller and no better to look at.
