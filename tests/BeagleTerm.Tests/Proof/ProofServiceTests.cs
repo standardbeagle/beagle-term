@@ -60,6 +60,16 @@ public sealed class ProofServiceTests : IDisposable
     }
 
     [Fact]
+    public void What_was_chosen_for_one_task_goes_before_its_project_and_that_before_the_computer()
+    {
+        var proof = Service("press-release \"never\"\nproject \"video=never,report=never folder:/app\"\n");
+        proof.Begin(Item() with { Proof = "report=always" });
+        Assert.Equal([ProofKinds.Presentation, ProofKinds.Report], proof.Store.Get(Id)!.Asked.Select(a => a.Kind));
+        proof.Begin(Item("bl_other1") with { Proof = "hologram=always" });
+        Assert.Equal([ProofKinds.Presentation], proof.Store.Get("bl_other1")!.Asked.Select(a => a.Kind));
+    }
+
+    [Fact]
     public void Where_nothing_is_wanted_nothing_is_asked_and_nothing_is_kept()
     {
         var proof = Service("video \"never\"\npresentation \"never\"\nreport \"never\"\npress-release \"never\"\n");

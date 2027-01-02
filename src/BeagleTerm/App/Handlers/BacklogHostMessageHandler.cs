@@ -250,7 +250,7 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
     private static Dictionary<string, object?> AddArgs(JsonElement item, string? baseBranch, bool agentsHold, string move, BacklogFileMove files)
     {
         var args = new Dictionary<string, object?> { ["held"] = true, ["moved"] = true, ["move"] = move, ["heldByUser"] = !agentsHold };
-        foreach (var name in new[] { "project", "agent", "model", "effort", "prompt", "title", "priority", "estimate", "source" })
+        foreach (var name in new[] { "project", "agent", "model", "effort", "prompt", "title", "priority", "estimate", "source", "proof" })
             if (Prop(item, name) is { } v) args[name] = v;
         if (baseBranch is not null) args["baseBranch"] = baseBranch;
         if (Prop(item, "planning") is { } planning && Prop(planning, "answers") is { ValueKind: JsonValueKind.Array } answers && answers.GetArrayLength() > 0)

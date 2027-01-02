@@ -7,16 +7,17 @@ namespace BeagleTerm.SessionServer.Proof;
 /// <summary>
 /// The wire of <see cref="ProofService"/> (<c>bctl proof</c>, the <c>proof_*</c> tools, the window and the phone):
 /// <c>proof.list</c>, <c>proof.read</c>; <c>proof.begin</c>, <c>proof.part</c>, <c>proof.skip</c> to hand in; <c>proof.accept</c>,
-/// <c>proof.sendBack</c>; and the push <c>proof.changed {proof}</c> to every window.
+/// <c>proof.sendBack</c>; <c>proof.settings</c> and <c>proof.set</c> for what is asked for and how much is kept; and the push <c>proof.changed {proof}</c> to every window.
 /// <para>
 /// <b>Who may do what.</b> A terminal hands in for the item it runs, and for no other. Accepting and sending back are the user's: a request
-/// with a terminal's token, or on a connection that ever showed one, is refused. A file comes as bytes, never as a path to read.
+/// with a terminal's token, or on a connection that ever showed one, is refused. So are the names to take out, the limits and the rule for old
+/// videos. What is asked for a terminal may set too: it counts for the tasks that start afterwards, never for its own. A file comes as bytes, never as a path to read.
 /// </para>
 /// </summary>
 internal sealed class ProofRpcHandler : RpcHandlerBase
 {
     internal const string ListMethod = "proof.list", ReadMethod = "proof.read", BeginMethod = "proof.begin", PartMethod = "proof.part",
-        SkipMethod = "proof.skip", AcceptMethod = "proof.accept", SendBackMethod = "proof.sendBack", Push = "proof.changed";
+        SkipMethod = "proof.skip", AcceptMethod = "proof.accept", SendBackMethod = "proof.sendBack", SettingsMethod = "proof.settings", SetMethod = "proof.set", Push = "proof.changed";
     internal const int MaxListed = 200;
 
     private readonly Func<string, BacklogItem?> _item;
@@ -42,6 +43,8 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
         Register("proof.skip", RpcWork.Plumbing, Answer(HandleSkip));
         Register("proof.accept", RpcWork.Plumbing, Answer(HandleAccept));
         Register("proof.sendBack", RpcWork.Plumbing, HandleSendBackAsync);
+        Register("proof.settings", RpcWork.Plumbing, Answer((client, request) => SettingsWire(!CallerIdentity.IsTerminal(client, request))));
+        Register("proof.set", RpcWork.Plumbing, Answer(HandleSet));
     }
 
     internal void CleanupClient(string clientId) => Service.ClientGone(clientId);
@@ -121,6 +124,61 @@ internal sealed class ProofRpcHandler : RpcHandlerBase
     {
         OnlyTheUser(client, request);
         return new { proof = Wire(Service.Accept(Named(request, "id"))) };
+    }
+
+    /// <param name="names">With the private names themselves: they are for the user alone.</param>
+    private object SettingsWire(bool names)
+    {
+        var now = Service.Settings.Now;
+        return new
+        {
+            wishes = ProofSettings.Words(now.Wishes),
+            projects = now.Projects.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => new { key = p.Key, wishes = ProofSettings.Words(p.Value) }),
+            privateNames = names ? now.Private : null, privateCount = now.Private.Count,
+            taskMb = now.TaskMegabytes, hostGb = now.HostGigabytes, oldVideos = now.OldVideosWord, usedBytes = Service.UsedBytes(), problem = Service.Settings.Problem,
+        };
+    }
+
+    /// <summary><c>proof.set {wishes?: {kind: word}, project?: {key, wishes: {kind: word}}, privateNames?, taskMb?, hostGb?, oldVideos?}</c>: a project's wishes are
+    /// all it has afterwards; none: it has this computer's. The names and a project are two lists of the file, so one request changes one of them.</summary>
+    private object HandleSet(ServerClient client, JsonRpcRequest request)
+    {
+        var (names, own) = (Given(request, "privateNames"), Given(request, "project"));
+        var lines = new List<(string, string)>();
+        foreach (var (field, setting) in new[] { ("taskMb", "task-mb"), ("hostGb", "host-gb"), ("oldVideos", "old-videos") })
+            if (Given(request, field) is { } value) lines.Add((setting, value.ValueKind is JsonValueKind.Number or JsonValueKind.String ? value.ToString() : throw Malformed()));
+        if (lines.Count > 0 || names is not null) OnlyTheUser(client, request);
+        if (Given(request, "wishes") is { } wishes) lines.AddRange(WishesIn(wishes).Select(w => (w.Key, ProofSettings.Word(w.Value))));
+        if (names is not null && own is not null) throw Malformed();
+
+        var settings = Service.Settings;
+        (string, IReadOnlyList<string>)? list = null;
+        if (names is { } given)
+        {
+            if (given.ValueKind != JsonValueKind.Array || given.EnumerateArray().Any(n => n.ValueKind != JsonValueKind.String)) throw Malformed();
+            list = ("private", [.. given.EnumerateArray().Select(n => n.GetString()!.Trim()).Where(n => n.Length > 0).Distinct(StringComparer.Ordinal)]);
+        }
+        else if (own is { ValueKind: JsonValueKind.Object } project)
+        {
+            if (!project.TryGetProperty("key", out var k) || k.ValueKind != JsonValueKind.String || k.GetString() is not { Length: > 0 and <= BacklogRpcHandler.MaxKeyChars } key
+                || key.Any(char.IsControl) || key != key.Trim() || !project.TryGetProperty("wishes", out var its)) throw Malformed();
+            // Twice: what somebody wrote into the file just now counts once two looks found it.
+            settings.Look();
+            settings.Look();
+            list = ("project", settings.Now.ProjectLines(key, WishesIn(its)));
+        }
+        else if (own is not null) throw Malformed();
+        // The words are made for the user (SettingsFile).
+        return settings.Write(lines, list) is { } problem ? throw new ProofService.Refusal("bad-request", $"Not saved: {problem}") : SettingsWire(!CallerIdentity.IsTerminal(client, request));
+
+        static JsonElement? Given(JsonRpcRequest request, string name) => request.GetParam(name) is { ValueKind: not JsonValueKind.Null } value ? value : null;
+        static ProofService.Refusal Malformed() => new("bad-request", "The settings are malformed");
+        static IReadOnlyDictionary<string, ProofWish> WishesIn(JsonElement wishes)
+        {
+            if (wishes.ValueKind != JsonValueKind.Object || wishes.EnumerateObject().Any(w => w.Value.ValueKind != JsonValueKind.String)) throw Malformed();
+            try { return ProofSettings.ParseWishes(string.Join(',', wishes.EnumerateObject().Select(w => $"{w.Name}={w.Value.GetString()}"))); }
+            catch (FormatException ex) { throw new ProofService.Refusal("bad-request", $"Not saved: {ex.Message}"); }
+        }
     }
 
     private async Task HandleSendBackAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)

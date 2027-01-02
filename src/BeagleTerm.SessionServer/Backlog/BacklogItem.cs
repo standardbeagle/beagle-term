@@ -175,6 +175,9 @@ internal sealed record BacklogItem
     /// <summary>The user wants a notice when its planning ends, once (<see cref="BacklogPlanNotices"/>).</summary>
     public bool NotifyOnPlan { get; init; }
 
+    /// <summary>What proof was chosen for it alone as it was queued, as <c>video=never,report=always</c>; null: what its project and this host want (docs/features/proof.md).</summary>
+    public string? Proof { get; init; }
+
     /// <summary>What was asked for can be planned now: it is not held back, for a move either, and a host has it.</summary>
     [JsonIgnore]
     public bool IsPlanDue => this is { PlanAskedAt: not null, HeldAt: null, UnassignedHost: false };

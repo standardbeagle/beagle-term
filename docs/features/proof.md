@@ -17,6 +17,12 @@ The agent is told as it starts, in its first prompt, and is held to what it was 
 start after it. Where something is asked for only when it applies, a reason is enough. Where it is always asked for, a reason is shown to the
 user, and the proof still counts as missing.
 
+You choose it in three places, and the nearest one counts: for the computer and for a project under **Settings, Finished work**, and for a single
+task under **Choose its proof** as you add it. From a terminal: `bctl proof settings`, `bctl proof set [--project KEY] video=never report=always`
+and `bctl backlog add --proof video=never`. A program in a terminal can change what is asked for, which counts for the tasks that start
+afterwards and never for its own. The limits, the rule for old videos and the private names are yours alone: a terminal is refused, and is told
+only how many names there are.
+
 Nothing here holds up the backlog. An item whose proof is missing is as finished as any other: it keeps no slot and no file, and blocks no item.
 
 ## Handing in
@@ -55,7 +61,7 @@ told: the real product with made-up data, on a test machine or in a clean window
 One task keeps up to 300 MB and one computer up to 20 GB. A file over a limit is refused, and the refusal says so. Videos of accepted work are deleted
 only by the rule you set; what they showed stays on record. Reports and presentations are never deleted by themselves.
 
-`proof.kdl` in the server's data folder, a line for each setting:
+Settings, Finished work shows how much is in use. The settings are in `proof.kdl` in the server's data folder, a line for each:
 
 ```kdl
 video "when-it-applies"          // always, when-it-applies or never; the same for the three others

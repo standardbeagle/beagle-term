@@ -4,6 +4,7 @@ using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.Projects;
+using BeagleTerm.SessionServer.Proof;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer.Backlog;
@@ -14,10 +15,11 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// the terminal starts, the argv, the order and when it is admitted.
 ///
 /// <list type="bullet">
-/// <item><c>backlog.add {project?, cwd?, agent?, model?, effort?, prompt?, title?, priority?, estimate?, desktop?, source?, baseBranch?, held?, unassignedHost?, projectName?, files?: [{uploadId}], planNow?, notifyOnPlan?}</c> (<c>held</c>: entered, and held back; no <c>agent</c>: the backlog picks one at the start;
+/// <item><c>backlog.add {project?, cwd?, agent?, model?, effort?, prompt?, title?, priority?, estimate?, desktop?, source?, baseBranch?, held?, unassignedHost?, projectName?, files?: [{uploadId}], planNow?, notifyOnPlan?, proof?}</c> (<c>held</c>: entered, and held back; no <c>agent</c>: the backlog picks one at the start;
 /// <c>baseBranch</c>: the branch its work starts from and ends on, else its project's, else the repository's default;
 /// <c>unassignedHost</c>: it waits here, unplanned, until a host takes it, and its project may be one of another host, by its key and <c>projectName</c>;
 /// <c>planNow</c>: planned next, as with <c>backlog.planNow</c>, once it is neither held back nor without a host; <c>notifyOnPlan</c>: the user gets a notice when that ended;
+/// <c>proof</c>: what proof this one is to bring, as <c>video=never,report=always</c>, else what its project wants;
 /// <c>files</c>: uploads begun for <see cref="BacklogFiles.UploadKey"/>, which <c>backlog.files {id}</c> then tells of) → <c>{item}</c>.</item>
 /// <item><c>backlog.list {project?, subscribe?, window?}</c> → <c>{items, paused, maxRunning, limitSet, running, capacity, …}</c>;
 /// a subscriber then hears <c>backlog.changed {item}</c>, <c>backlog.removed {id}</c> and <c>backlog.state</c>.</item>
@@ -212,6 +214,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             // For a move to another host. `planning.asked` can't say it: a host that plans nothing has no `planning`.
             planNow = i.PlanAskedAt is not null ? true : (bool?)null,
             notifyOnPlan = i.NotifyOnPlan ? true : (bool?)null,
+            proof = i.Proof,
             model = i.Model,
             effort = i.Effort,
             // Only for an item that is to ask before risky commands only: whether its last start did, in words to show. One that
@@ -403,6 +406,14 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         }
         var (readable, baseBranch) = await BaseBranchAsync(client, request, ct);
         if (!readable) return;
+        var proof = NotEmpty(request.GetStringParam("proof"));
+        try { proof = proof is null ? null : NotEmpty(ProofSettings.WishText(ProofSettings.ParseWishes(proof))); }
+        catch (FormatException ex)
+        {
+            // The words of ParseWishes, written for who asked.
+            await RefuseAsync(client, request, ex.Message, "bad-request", ct);
+            return;
+        }
         var desktop = request.GetStringParam("desktop");
         if (desktop is not null && (desktop.Length > MaxDesktopChars || desktop.Any(char.IsControl)))
         {
@@ -491,7 +502,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             moved ? Clean(request.GetStringParam("move"), MaxIdChars) : null, model, effort, asks,
             client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId ?? BacklogItem.ByProgram, settles, UnassignedHost: unassignedHost,
             Id: attached.ItemId, Files: attached.Files, PlanNow: planNow, NotifyOnPlan: request.GetParam("notifyOnPlan") is { ValueKind: JsonValueKind.True },
-            BaseBranch: NotEmpty(baseBranch)));
+            BaseBranch: NotEmpty(baseBranch), Proof: proof));
         if (outcome == BacklogService.Outcome.Done) attached.Keep();
         if (outcome == BacklogService.Outcome.Duplicate)
         {
@@ -615,6 +626,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             // It keeps items no agent and no host was chosen for. An older one would start those on Claude, here.
             takesUnassigned = true,
             takesFiles = TakesFiles,
+            // `backlog.add` takes `proof`; a host from before it would leave that out without a word.
+            takesProof = true,
             host = Service.Host,
             persistent = Service.Store.IsPersistent,
             daemonInstanceId = SessionServer.InstanceId,

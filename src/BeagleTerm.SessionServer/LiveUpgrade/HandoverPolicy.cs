@@ -108,8 +108,8 @@ internal static class HandoverPolicy
         Leftovers.LeftoverRpcHandler.ModeMethod, Containers.ContainerRpcHandler.SettingMethod, Cleanup.CleanupRpcHandler.SettingMethod, Branches.MergedCleanupRpcHandler.SettingMethod, Shutdown.SavedScreensRpcHandler.SetMethod,
         // A small file each, written before the answer.
         Lifetimes.LifetimeRpcHandler.RecordMethod, Lifetimes.LifetimeRpcHandler.ForgetMethod,
-        // The proof of a task: one file, written before the answer.
-        Proof.ProofRpcHandler.SkipMethod, Proof.ProofRpcHandler.AcceptMethod,
+        // The proof of a task, and what is asked for: one file each, written before the answer.
+        Proof.ProofRpcHandler.SkipMethod, Proof.ProofRpcHandler.AcceptMethod, Proof.ProofRpcHandler.SetMethod,
         // Add-ons: a change rewrites addons.kdl and starts or ends one; the successor's supervisor is the one that acts.
         "addon.add", "addon.switch", "addon.remove", "addon.enable", "addon.disable", "addon.restart",
         "service.add", "service.remove", "service.start", "service.stop", "service.restart", "service.attach",
@@ -184,7 +184,7 @@ internal static class HandoverPolicy
         // A page on its way in is its connection's, and is sent again on the next one; a page read is a read.
         "page.begin", "page.part", "page.read",
         // The same for a file of a task's proof; whole, it is on disk before the answer.
-        Proof.ProofRpcHandler.BeginMethod, Proof.ProofRpcHandler.PartMethod, Proof.ProofRpcHandler.ReadMethod, Proof.ProofRpcHandler.ListMethod,
+        Proof.ProofRpcHandler.BeginMethod, Proof.ProofRpcHandler.PartMethod, Proof.ProofRpcHandler.ReadMethod, Proof.ProofRpcHandler.ListMethod, Proof.ProofRpcHandler.SettingsMethod,
         // Read from the outbox's file on every call. Who carries mail and who watches the list is known by connection, and a window
         // says so again on the next one; a claim is its connection's, and none is granted once the mailboxes are frozen.
         "delivery.courier", "delivery.pending", "delivery.claim", "delivery.given",

@@ -1,4 +1,5 @@
 using System.Globalization;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Settings;
 
 namespace BeagleTerm.SessionServer.Proof;
@@ -40,9 +41,11 @@ internal sealed record ProofSettings
     internal static SettingsFile<ProofSettings> In(string directory, Action<string> log) =>
         new(Path.Combine(directory, FileName), () => new ProofSettings(), Set, log);
 
-    /// <summary>What a task's agent is asked for: the project's wishes over this computer's.</summary>
-    internal IReadOnlyList<ProofAsk> AsksOf(string project) => [.. ProofKinds.All
-        .Select(kind => (kind, wish: Projects.GetValueOrDefault(project)?.TryGetValue(kind, out var own) == true ? own : Wishes[kind]))
+    /// <summary>What a task's agent is asked for: the task's own wishes over its project's, and those over this computer's.</summary>
+    /// <param name="own">What was chosen as the task was queued (<see cref="BacklogItem.Proof"/>).</param>
+    internal IReadOnlyList<ProofAsk> AsksOf(string project, IReadOnlyDictionary<string, ProofWish>? own = null) => [.. ProofKinds.All
+        .Select(kind => (kind, wish: own?.TryGetValue(kind, out var its) == true ? its
+            : Projects.GetValueOrDefault(project)?.TryGetValue(kind, out var theirs) == true ? theirs : Wishes[kind]))
         .Where(k => k.wish != ProofWish.Never).Select(k => new ProofAsk(k.kind, k.wish == ProofWish.WhenItApplies))];
 
     internal static string Word(ProofWish wish) => wish switch { ProofWish.Always => "always", ProofWish.Never => "never", _ => "when-it-applies" };
@@ -67,6 +70,16 @@ internal sealed record ProofSettings
 
     internal static string WishText(IReadOnlyDictionary<string, ProofWish> wishes) =>
         string.Join(',', ProofKinds.All.Where(wishes.ContainsKey).Select(k => $"{k}={Word(wishes[k])}"));
+
+    /// <summary>Each kind and its word, for the wire.</summary>
+    internal static IReadOnlyDictionary<string, string> Words(IReadOnlyDictionary<string, ProofWish> wishes) =>
+        ProofKinds.All.Where(wishes.ContainsKey).ToDictionary(k => k, k => Word(wishes[k]), StringComparer.Ordinal);
+
+    internal string OldVideosWord => OldVideos.Days is { } days ? days.ToString(CultureInfo.InvariantCulture) : OldVideos.WhenFull ? "when-full" : "keep";
+
+    /// <summary>The lines of the file that say what each project wants otherwise, with one project's wishes changed; none: it has the computer's.</summary>
+    internal IReadOnlyList<string> ProjectLines(string key, IReadOnlyDictionary<string, ProofWish> wishes) =>
+        [.. Projects.Where(p => p.Key != key).Append(new(key, wishes)).Where(p => p.Value.Count > 0).OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{WishText(p.Value)} {p.Key}")];
 
     internal static ProofSettings Set(ProofSettings s, string name, string? value)
     {

@@ -8,6 +8,7 @@ namespace BeagleTerm.App.Handlers;
 /// What finished backlog items of each connected host show for themselves (docs/features/proof.md), for the window and the phone.
 /// <c>proof:list</c> asks every host and answers <c>{hosts: [...]}</c>; <c>proof:read {hostKey, id, kind, offset}</c> brings one part of a
 /// file, <c>proof:accept {hostKey, id}</c> and <c>proof:sendBack {hostKey, id, comment}</c> are the user's word on it.
+/// <c>proof:settings</c> asks every host what it asks for and keeps, <c>proof:set {hostKey, …}</c> changes that on one.
 /// </summary>
 internal sealed class ProofMessageHandler(MessageSender sender, Func<CancellationToken, Task<ISessionBridge>> localBridge, SessionManagerBridgeResolver routes)
     : HostDutyMessageHandler(sender, localBridge, routes)
@@ -21,5 +22,7 @@ internal sealed class ProofMessageHandler(MessageSender sender, Func<Cancellatio
         register("proof:read", p => ActAsync("proof:read", "proof.read", p, "id", "kind", "offset"));
         register("proof:accept", p => ActAsync("proof:accept", "proof.accept", p, "id"));
         register("proof:sendBack", p => ActAsync("proof:sendBack", "proof.sendBack", p, "id", "comment"));
+        register("proof:settings", p => ListAsync("proof:settings", "proof.settings", p));
+        register("proof:set", p => ActAsync("proof:set", "proof.set", p, "wishes", "project", "privateNames", "taskMb", "hostGb", "oldVideos"));
     }
 }

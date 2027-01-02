@@ -49,7 +49,7 @@ internal sealed class ProofService(ProofStore store, SettingsFile<ProofSettings>
     internal string? Begin(BacklogItem item)
     {
         if (!ProofStore.IsItem(item.Id) || item.IsBranchSettler) return null;
-        var asked = settings.Now.AsksOf(item.Project);
+        var asked = settings.Now.AsksOf(item.Project, WishesOf(item));
         try
         {
             if (asked.Count == 0 && store.Get(item.Id) is null) return null;
@@ -59,6 +59,16 @@ internal sealed class ProofService(ProofStore store, SettingsFile<ProofSettings>
         catch (Exception ex) when (Unusable(ex)) { ServerLog.Log($"proof: {item.Id} starts without being asked for proof ({ex.GetType().Name})"); return null; }
         return asked.Count == 0 ? null : AskText(item.Id, asked);
     }
+
+    /// <summary>What was chosen for this task alone. What can't be read (a newer build's) chooses nothing.</summary>
+    private static IReadOnlyDictionary<string, ProofWish>? WishesOf(BacklogItem item)
+    {
+        try { return item.Proof is { } own ? ProofSettings.ParseWishes(own) : null; }
+        catch (FormatException) { return null; }
+    }
+
+    /// <summary>The bytes of all proof on this computer.</summary>
+    internal long UsedBytes() => store.List().Sum(r => r.Bytes);
 
     /// <summary>The item's agent is finished, and said that its task is solved or ended so.</summary>
     internal void Finished(string id)
@@ -293,7 +303,7 @@ internal sealed class ProofService(ProofStore store, SettingsFile<ProofSettings>
         var records = store.List();
         var over = records.Sum(r => r.Bytes) + _uploads.Values.Sum(u => u.Bytes) + bytes - now.HostGigabytes * 1024L * 1024 * 1024;
         if (over > 0 && now.OldVideos.WhenFull) over -= DropVideos(records, _ => true, over);
-        if (over > 0) throw new Refusal("full", $"The proof on this computer has reached its limit of {now.HostGigabytes} GB. The user sets that limit and what becomes of old videos in Settings, Proof");
+        if (over > 0) throw new Refusal("full", $"The proof on this computer has reached its limit of {now.HostGigabytes} GB. The user sets that limit and what becomes of old videos in Settings, Finished work");
     }
 
     /// <summary>Deletes videos of accepted work, the oldest first, until <paramref name="enough"/> bytes are free. Reports are never deleted.</summary>
