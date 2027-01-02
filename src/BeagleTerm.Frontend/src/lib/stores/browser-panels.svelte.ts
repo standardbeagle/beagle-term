@@ -234,7 +234,7 @@ function createBrowserPanelStore() {
     return panel && desktopId ? { desktopId, panel } : null;
   }
 
-  /** `from`: the address of the page that led there, if one did. */
+  /** `from`: the origin of the page that led there, if one did; the panel's own record of it, never the page's word. */
   async function lookup(url: string, from?: string): Promise<ProxyReply> {
     const outcome = await tryRequest<ProxyReply>('browser:proxy', { url, windowOrigin: location.origin, from });
     if (!outcome.ok) throw new Error(outcome.error.message);
@@ -421,7 +421,7 @@ function createBrowserPanelStore() {
     }
     if (event.event === 'navigate' && event.url) {
       // The page is leaving the proxied origin: hand it to a proxy for the new one.
-      void navigate(panelId, event.url, panel.url).catch((e) => {
+      void navigate(panelId, event.url, panel.targetOrigin).catch((e) => {
         panel.error = e instanceof Error ? e.message : String(e);
         flushSync();
       });
@@ -434,7 +434,8 @@ function createBrowserPanelStore() {
     }
     if (event.url) {
       const real = toTargetUrl(event.url, panel.proxyBase, panel.targetOrigin);
-      if (real !== panel.url) {
+      // A page is on its own proxy; any other address is not where it is.
+      if (real !== event.url && real !== panel.url) {
         panel.url = real;
         change.url = real;
       }

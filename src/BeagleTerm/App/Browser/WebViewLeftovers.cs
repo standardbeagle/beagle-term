@@ -1,7 +1,7 @@
 namespace BeagleTerm.App.Browser;
 
 /// <summary>
-/// Empties the web view's HTTP cache once for each instance, before its web view starts: nothing a browser panel shows is kept
+/// Empties the web view's HTTP cache once, before the web view starts: nothing a browser panel shows is kept
 /// in it any more, and what an earlier version kept is of no use. Only the cache's own folders go; what pages store, the
 /// window's settings among it, stays.
 /// </summary>
@@ -11,14 +11,15 @@ internal static class WebViewLeftovers
     private const string SetAside = ".cleared-";
 
     /// <param name="caches">The cache's folders (<see cref="Utilities.BeagleTermPaths.WebViewHttpCaches"/>).</param>
-    /// <param name="dataDirectory">This instance's own folder, which remembers that it is done.</param>
     /// <returns>The deleting, which the start does not wait for. The folders are out of the web view's way at once.</returns>
-    public static Task ClearHttpCacheOnce(IReadOnlyList<string> caches, string dataDirectory, Action<string> log)
+    public static Task ClearHttpCacheOnce(IReadOnlyList<string> caches, Action<string> log)
     {
-        var marker = Path.Combine(dataDirectory, MarkerName);
+        // Beside the cache, because instances that share one are to empty it once together.
+        static string MarkerFor(string cache) => Path.Combine(Path.GetDirectoryName(cache)!, MarkerName);
+        caches = [.. caches.Where(c => !File.Exists(MarkerFor(c)))];
+        if (caches.Count == 0) return Task.CompletedTask;
         try
         {
-            if (File.Exists(marker)) return Task.CompletedTask;
             foreach (var cache in caches.Where(Directory.Exists)) Directory.Move(cache, cache + SetAside + Guid.NewGuid().ToString("N"));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -34,11 +35,11 @@ internal static class WebViewLeftovers
             {
                 foreach (var cache in caches)
                 {
-                    if (Path.GetDirectoryName(cache) is not { } parent || !Directory.Exists(parent)) continue;
+                    var parent = Path.GetDirectoryName(cache)!;
+                    Directory.CreateDirectory(parent);
                     foreach (var old in Directory.EnumerateDirectories(parent, Path.GetFileName(cache) + SetAside + "*")) Directory.Delete(old, recursive: true);
                 }
-                Directory.CreateDirectory(dataDirectory);
-                File.WriteAllText(marker, "");
+                foreach (var marker in caches.Select(MarkerFor).Distinct()) File.WriteAllText(marker, "");
                 log("[WebViewLeftovers] emptied the web view's cache");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

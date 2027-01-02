@@ -117,7 +117,7 @@ public sealed class BrowserProxyTests : IAsyncLifetime
                 break;
             case "/clear":
                 res.AppendHeader("Clear-Site-Data", "\"cookies\", \"storage\"");
-                res.AppendHeader("Permissions-Policy", "camera=(), sync-xhr=(), geolocation=()");
+                res.AppendHeader("Permissions-Policy", "camera=(), sync-xhr=(), geolocation=(), sync-xhr=(self)");
                 res.Close();
                 break;
             case "/bare":
@@ -275,14 +275,14 @@ public sealed class BrowserProxyTests : IAsyncLifetime
     private const string Scripts = "<script src=\"/__beagle/cookies.js\"></script><script src=\"/__beagle/bridge.js\"></script>";
 
     /// <summary>A request as the web view sends it: where from, and a cookie of its own, which is no site's.</summary>
-    private async Task<HttpResponseMessage> Ask(string path, string? site = "same-origin", string mode = "cors", HttpMethod? method = null,
+    private async Task<HttpResponseMessage> Ask(string path, string? site = "same-origin", string? mode = "cors", HttpMethod? method = null,
         string? body = null, string? origin = null, BrowserProxy? proxy = null)
     {
         var request = new HttpRequestMessage(method ?? HttpMethod.Get, (proxy ?? _proxy).BaseUrl + path);
         if (body is not null) request.Content = new StringContent(body);
         request.Headers.Add("Cookie", "webview=1");
         if (site is not null) request.Headers.Add("Sec-Fetch-Site", site);
-        request.Headers.Add("Sec-Fetch-Mode", mode);
+        if (mode is not null) request.Headers.Add("Sec-Fetch-Mode", mode);
         if (origin is not null) request.Headers.Add("Origin", origin);
         return await _http.SendAsync(request);
     }
@@ -407,6 +407,38 @@ public sealed class BrowserProxyTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AnOpening_IsTheLatestOfItsAddress_AndKnowsItAsTheBrowserWritesIt()
+    {
+        (await Ask(Set("strict=1; SameSite=Strict"))).Dispose();
+        var quoted = new Uri(_proxy.Target, "/cookies?q='a'");
+        _proxy.Open(quoted, RequestFrom.Site);
+        for (var i = 0; i < BrowserProxy.MaxOpened - 1; i++) _proxy.Open(new Uri(_proxy.Target, "/" + i), RequestFrom.Site);
+        _proxy.Open(quoted, RequestFrom.Site);
+        _proxy.Open(new Uri(_proxy.Target, "/last"), RequestFrom.Site);
+        Assert.Equal("strict=1", await Text(Ask("/cookies?q=%27a%27", "cross-site", "navigate")));
+        Assert.Equal("none", await Text(Ask("/cookies?q=%27a%27", null, null, origin: "http://127.0.0.1:1")));
+    }
+
+    [Theory]
+    [InlineData("beagle://app", true)]
+    [InlineData("https://beagle.localhost", true)]
+    [InlineData("http://127.0.0.1:5273", false)]
+    public async Task TheAppsWindow_HoldsNoCookies_AndItsPanelsDoNotReachEachOther(string window, bool app)
+    {
+        _proxy.WindowOrigin = window;
+        using var neighbour = await Ask("/cookies", "same-site", "navigate");
+        Assert.Equal(app ? HttpStatusCode.Forbidden : HttpStatusCode.OK, neighbour.StatusCode);
+
+        using var plain = await _http.GetAsync(_proxy.BaseUrl + "/cookies");
+        Assert.False(plain.Headers.Contains("Clear-Site-Data"));
+        using var request = new HttpRequestMessage(HttpMethod.Get, _proxy.BaseUrl + "/cookies");
+        request.Headers.Add("Cookie", "webview=1");
+        using var held = await _http.SendAsync(request);
+        Assert.Equal("none", await held.Content.ReadAsStringAsync());
+        Assert.Equal(app, held.Headers.TryGetValues("Clear-Site-Data", out var clear) && clear.Single() == "\"cookies\"");
+    }
+
+    [Fact]
     public async Task AnotherSitesRequest_DoesNotPassForThePagesOwn()
     {
         using var res = await Ask("/echo", "cross-site", method: HttpMethod.Post, body: "x", origin: "https://other.test");
@@ -419,21 +451,21 @@ public sealed class BrowserProxyTests : IAsyncLifetime
         (await Ask(Set("sid=abc"))).Dispose();
         using var res = await Ask("/clear");
         Assert.Equal("\"storage\"", Assert.Single(res.Headers.GetValues("Clear-Site-Data")));
-        Assert.DoesNotContain("sync-xhr", string.Join(',', res.Headers.GetValues("Permissions-Policy")));
-        Assert.Contains("geolocation=()", string.Join(',', res.Headers.GetValues("Permissions-Policy")));
+        Assert.Equal("camera=(), geolocation=()", string.Join(',', res.Headers.GetValues("Permissions-Policy")));
         Assert.Equal("none", await Text(Ask("/cookies")));
     }
 
     [Fact]
     public async Task WebSocketHandshake_CarriesTheSitesCookies_AndMaySetSome()
     {
-        (await Ask(Set("sid=abc"))).Dispose();
+        await Script("sid=abc");
+        await Script("name=Kovač"); // ClientWebSocket refuses this one
         using var ws = new ClientWebSocket();
         ws.Options.SetRequestHeader("Cookie", "webview=1");
         ws.Options.SetRequestHeader("Origin", _proxy.BaseUrl);
         await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{_proxy.Port}/ws"), CancellationToken.None).WaitAsync(Bound);
-        Assert.Equal("sid=abc", _handshakeCookie);
-        Assert.Equal("sid=abc; ws=1", await Script());
+        Assert.StartsWith("sid=abc; name=Kova", _handshakeCookie);
+        Assert.Equal("sid=abc; name=Kovač; ws=1", await Script());
 
         using var other = new ClientWebSocket();
         other.Options.SetRequestHeader("Origin", "http://127.0.0.1:1");

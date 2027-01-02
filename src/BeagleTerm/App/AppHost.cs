@@ -49,7 +49,7 @@ public sealed class AppHost : IDisposable, IAsyncDisposable
             DiagnosticLog.Log($"[AppHost] could not use web view data folder {webViewFolder}: {ex.Message}");
         }
         _ = Browser.WebViewLeftovers.ClearHttpCacheOnce(BeagleTerm.Utilities.BeagleTermPaths.WebViewHttpCaches(BeagleTerm.Utilities.PathSettings.Current),
-            BeagleTerm.Utilities.BeagleTermPaths.DataDirectory, line => DiagnosticLog.Log(line));
+            line => DiagnosticLog.Log(line));
         // SetSize does not turn off Photino's UseOsDefaultSize (true by default), and the native side
         // then ignores the size: GTK sizes the window to its content (about 200x200 px), so the page
         // fell back to its narrow layout with no terminal and never opened a session; macOS used

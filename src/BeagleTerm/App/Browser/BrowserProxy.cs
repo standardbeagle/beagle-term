@@ -100,6 +100,9 @@ internal sealed class BrowserProxy : IDisposable
     /// <summary>The origin of the window whose panel shows this, which the bridge obeys (bridge.js); null gives no page a bridge.</summary>
     public string? WindowOrigin { get; set; }
 
+    /// <summary>Whether BeagleTerm's own window shows it. Another browser's (development) may be on 127.0.0.1 itself and has cookies of others there.</summary>
+    private bool IsInAppWindow => WindowOrigin is PackagedResourceServer.CustomSchemeOrigin or PackagedResourceServer.WindowsOrigin;
+
     private BrowserProxy(HttpListener listener, int port, Uri target, HttpMessageHandler? handler,
         Func<IPEndPoint, IPEndPoint, LoopbackPeer.Owner>? ownerOf, SiteCookies? cookies)
     {
@@ -204,6 +207,14 @@ internal sealed class BrowserProxy : IDisposable
             // A site's service worker would stay with the port in the web view's data, and serve whichever site has the port next.
             if (ctx.Request.Headers["Service-Worker"] is not null) { await RefuseAsync(ctx, 403, "Service workers do not run in a browser panel"); return; }
 
+            if (IsInAppWindow)
+            {
+                // The window opens the panels, and it is no neighbour of theirs. What comes from one is another panel's page.
+                if (ctx.Request.Headers["Sec-Fetch-Site"] == "same-site") { await RefuseAsync(ctx, 403, "Not allowed"); return; }
+                // The web view is to hold no cookies for a panel.
+                if (ctx.Request.Headers["Cookie"] is not null) ctx.Response.AppendHeader("Clear-Site-Data", "\"cookies\"");
+            }
+
             var path = ctx.Request.Url?.AbsolutePath ?? "/";
             if (path == BridgePath) { await WriteBridgeAsync(ctx); return; }
             if (path == CookieScriptPath) { await WriteScriptAsync(ctx, CookieScript.Value); return; }
@@ -298,7 +309,7 @@ internal sealed class BrowserProxy : IDisposable
                 }
                 else if (h.Key.Equals("Permissions-Policy", StringComparison.OrdinalIgnoreCase) || h.Key.Equals("Feature-Policy", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (WaitingRequests.Replace(v, "").Trim() is { Length: > 0 } rest) res.AppendHeader(h.Key, rest);
+                    if (WaitingRequests.Replace(v, "").Trim(' ', ',', ';') is { Length: > 0 } rest) res.AppendHeader(h.Key, rest);
                 }
                 else res.AppendHeader(h.Key, v);
             }
@@ -369,20 +380,19 @@ internal sealed class BrowserProxy : IDisposable
 
     /// <summary>The most openings remembered. Past it the oldest counts as led there by another site's link.</summary>
     internal const int MaxOpened = 64;
-    private readonly Dictionary<string, RequestFrom> _opened = new(StringComparer.Ordinal);
-    private readonly Queue<string> _openedOrder = new();
+    private readonly OrderedDictionary<string, RequestFrom> _opened = new(StringComparer.Ordinal); // the latest is last
+
+    /// <summary>.NET leaves an apostrophe as it is, a browser escapes it in a query.</summary>
+    private static string OpenedKey(string pathAndQuery) => pathAndQuery.Replace("'", "%27");
 
     /// <summary>The URL in the proxy at which a panel opens <paramref name="url"/>, remembering who led it there.</summary>
     public string Open(Uri url, RequestFrom from)
     {
         lock (_opened)
         {
-            if (!_opened.ContainsKey(url.PathAndQuery))
-            {
-                _openedOrder.Enqueue(url.PathAndQuery);
-                if (_openedOrder.Count > MaxOpened) _opened.Remove(_openedOrder.Dequeue());
-            }
-            _opened[url.PathAndQuery] = from;
+            _opened.Remove(OpenedKey(url.PathAndQuery));
+            _opened.Add(OpenedKey(url.PathAndQuery), from);
+            if (_opened.Count > MaxOpened) _opened.RemoveAt(0);
         }
         return ToProxyUrl(url);
     }
@@ -390,9 +400,10 @@ internal sealed class BrowserProxy : IDisposable
     private RequestFrom FromOf(HttpListenerRequest req)
     {
         if (IsFromOwnPage(req) || req.Headers["Sec-Fetch-Site"] == "none") return RequestFrom.Site;
-        if (req.IsWebSocketRequest || req.HttpMethod is not ("GET" or "HEAD") || req.Headers["Sec-Fetch-Mode"] is not (null or "navigate"))
+        if (req.IsWebSocketRequest || req.HttpMethod is not ("GET" or "HEAD") || req.Headers["Sec-Fetch-Mode"] is not (null or "navigate")
+            || req.Headers["Origin"] is not null) // opening a page sends none
             return RequestFrom.AnotherSite;
-        lock (_opened) return _opened.GetValueOrDefault(req.RawUrl ?? "/", RequestFrom.AnotherSitesLink);
+        lock (_opened) return _opened.GetValueOrDefault(OpenedKey(req.RawUrl ?? "/"), RequestFrom.AnotherSitesLink);
     }
 
     /// <summary>Whether a page of this proxy sent it. No page can write these headers itself.</summary>
@@ -441,9 +452,9 @@ internal sealed class BrowserProxy : IDisposable
 
         var url = new Uri(_targetOrigin + ctx.Request.Url!.PathAndQuery);
         var from = FromOf(ctx.Request);
-        if (_cookies.HeaderFor(url, from) is { } cookies) upstream.Options.SetRequestHeader("Cookie", cookies);
+        using var invoker = new HttpMessageInvoker(new WithCookies(_client, _cookies.HeaderFor(url, from)), disposeHandler: false);
         var wsUri = new UriBuilder(Target) { Scheme = Target.Scheme == "https" ? "wss" : "ws", Path = ctx.Request.Url!.AbsolutePath, Query = ctx.Request.Url.Query.TrimStart('?') }.Uri;
-        try { await upstream.ConnectAsync(wsUri, _client, ct).ConfigureAwait(false); }
+        try { await upstream.ConnectAsync(wsUri, invoker, ct).ConfigureAwait(false); }
         catch { await WriteTextAsync(ctx, 502, "WebSocket upstream unavailable"); return; }
         if (upstream.HttpResponseHeaders?.TryGetValue("Set-Cookie", out var set) == true)
             foreach (var cookie in set) _cookies.Take(url, cookie, from);
@@ -459,6 +470,16 @@ internal sealed class BrowserProxy : IDisposable
         await Task.WhenAny(pumps).ConfigureAwait(false);
         linked.Cancel();
         try { await Task.WhenAll(pumps).ConfigureAwait(false); } catch { /* the other side ended */ }
+    }
+
+    /// <summary>Adds the cookies to a handshake: ClientWebSocket itself refuses some letters that a cookie may have.</summary>
+    private sealed class WithCookies(HttpClient client, string? cookies) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (cookies is not null) request.Headers.TryAddWithoutValidation("Cookie", cookies);
+            return client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        }
     }
 
     private static async Task Pump(WebSocket from, WebSocket to, CancellationToken ct)
