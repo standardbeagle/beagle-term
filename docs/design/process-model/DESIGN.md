@@ -961,7 +961,7 @@ run on P2's poll.
 
 ## 7. Decisions
 
-Settled with the user before P1 was built.
+Decisions 1 to 5 were settled with the user before P1 was built; 3 to 5 are worded for connectors since.
 
 1. **tmux `new-window` opens a new desktop; `split-window` opens a pane.** A tmux window is a
    desktop. (The recommendation was a pane; overruled.) See 3.6.
@@ -975,3 +975,13 @@ Settled with the user before P1 was built.
    lights the tab and ring and never steals focus. This also covers a desktop another client
    creates: it opens as a tab without being activated.
 5. **No webhooks.** A connector can start a script that calls out, after the user's yes.
+
+Settled with the user on 2027-01-02, with [the mockup](connectors-mockup.html), which is approved as shown:
+
+6. **Reading the lines or findings of another terminal for good needs one yes for each connector** (4.7).
+7. **A busy assistant has one unread message from a connector at a time**; the rest gathers, and what is fixed meanwhile is
+   taken out (4.11).
+8. **When a name fits several, the connector rests and the user chooses** (4.5).
+9. **The words** are part, output, input, connector and filter (4.3).
+10. **Left out of the first version**: the screen as a source, the `desk:` drive, ending, restarting or moving terminals, and one
+    input that reaches several assistants (4.14).
